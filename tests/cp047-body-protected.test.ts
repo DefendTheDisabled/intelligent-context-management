@@ -1,0 +1,486 @@
+/**
+ * CP-ctx-047 step 4b - `body-protected` (§5.2) over §5.1's composed admission.
+ *
+ * These are §10.2's confusable pairs, and they are the acceptance test rather than coverage: each
+ * pair reads ALIKE to a naive implementation and must return OPPOSITE results. A census that
+ * passes coverage tests and collapses a confusable pair is not built.
+ *
+ * Nine rows live here - §5.2's six body-protection rows and §5.1's three admission rows. The
+ * remaining rows of the table belong to §3.5's footer and D-11's fragment rule, which are not this
+ * module's surface.
+ */
+
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+
+import {
+    bodyProtectedUnits,
+    bodyProtectedChars,
+    bodyProtectedColumnApplies,
+    type AdmissionInputs,
+} from "../lib/messages/body-protected.js"
+import { classifyOperation } from "../lib/messages/active-representation.js"
+import { classifyAsyncRegionOperation } from "../lib/messages/async-task-return.js"
+import { resolveManagementCapabilities } from "../lib/state/reset-eligibility.js"
+import { defaultConfig, deepCloneConfig } from "../lib/config.js"
+import type { Unit, UnitChannel } from "../lib/messages/context-observation.js"
+
+// --- fixtures ---------------------------------------------------------------------------------
+// The module reads `active.kind`, and `classifyOperation` reads `active.form`. Nothing here reads
+// `address` or `canonicalPart`, so they are omitted rather than fabricated - a fixture that
+// invented them would imply this module consults them.
+
+const rawTerminal = (form: string): any => ({ kind: "raw-terminal", source: "raw", form })
+const journalBody = (): any => ({
+    kind: "journal-body",
+    source: "extract-distill",
+    form: "ordinary-completed",
+    text: "active",
+})
+const journalPrune = (repr = "ordinary-stub"): any => ({
+    kind: "journal-prune",
+    source: "prune",
+    representation: { kind: repr },
+})
+const journalPartRemoved = (): any => ({ kind: "journal-part-removed", source: "prune", form: "edit-completed" })
+const externalBodyless = (reason: string): any => ({ kind: "external-bodyless", reason })
+
+const unit = (
+    channel: UnitChannel,
+    text: string,
+    owner: Partial<Unit["owner"]>,
+    extra: Partial<Unit> = {},
+): Unit =>
+    ({
+        owner: { messageId: "m1", ...owner },
+        channel,
+        text,
+        managed: false,
+        ...extra,
+    }) as Unit
+
+const CID = "call_abc123"
+const admission = (over: Partial<AdmissionInputs> = {}): AdmissionInputs => ({
+    enabled: { prune: true, distill: true },
+    active: new Map([[CID, rawTerminal("ordinary-completed")]]) as any,
+    protectedTools: ["task"],
+    allPromoted: false,
+    grants: new Set<string>(),
+    toolNameFor: () => "task",
+    ...over,
+})
+
+const charsIn = (units: readonly Unit[], inputs: AdmissionInputs): number =>
+    bodyProtectedChars(units, inputs).chars
+
+// --- FIXTURE GUARD ----------------------------------------------------------------------------
+
+describe("FIXTURE GUARD - the operability matrix these rows assume", () => {
+    it("raw ordinary-completed is SUPPORTED for both ops, reaching the result", () => {
+        const a = rawTerminal("ordinary-completed")
+        assert.deepEqual(classifyOperation(a, "prune"), { kind: "supported", transform: "stub" })
+        assert.deepEqual(classifyOperation(a, "extract-distill"), {
+            kind: "supported",
+            transform: "replacement",
+        })
+    })
+
+    it("question/error forms scrub the INPUT under prune and reject extract-distill", () => {
+        for (const form of ["question-completed", "question-error", "ordinary-error"]) {
+            const a = rawTerminal(form)
+            assert.deepEqual(
+                classifyOperation(a, "prune"),
+                { kind: "supported", transform: "input-scrub" },
+                `${form} prune`,
+            )
+            assert.equal(classifyOperation(a, "extract-distill").kind, "reject", `${form} ED`)
+        }
+    })
+
+    it("edit/write forms are full-part-removal under prune only", () => {
+        const a = rawTerminal("edit-completed")
+        assert.deepEqual(classifyOperation(a, "prune"), {
+            kind: "supported",
+            transform: "full-part-removal",
+        })
+        assert.equal(classifyOperation(a, "extract-distill").kind, "reject")
+    })
+
+    it("journal-prune and journal-part-removed are IDEMPOTENT under prune, never supported", () => {
+        assert.equal(classifyOperation(journalPrune(), "prune").kind, "idempotent")
+        assert.equal(classifyOperation(journalPartRemoved(), "prune").kind, "idempotent")
+    })
+
+    it("external-bodyless rejects for both ops, on ONE row for both bodyless reasons", () => {
+        for (const reason of ["overflow-withheld", "storage-only"]) {
+            const a = externalBodyless(reason)
+            assert.equal(classifyOperation(a, "prune").kind, "reject", reason)
+            assert.equal(classifyOperation(a, "extract-distill").kind, "reject", reason)
+        }
+    })
+
+    it("the REGION matrix is a separate one, and its bodyless arm is likewise total", () => {
+        assert.equal(classifyAsyncRegionOperation({ kind: "bodyless" } as any, "prune").kind, "reject")
+        assert.deepEqual(classifyAsyncRegionOperation({ kind: "raw", body: "b" } as any, "prune"), {
+            kind: "supported",
+            transform: "stub",
+        })
+    })
+})
+
+// --- §5.2 row 1 -------------------------------------------------------------------------------
+
+describe("5.2 row 1 - raw S-protected Task: 20K input + 10K result contributes 10K, not 30K", () => {
+    const input = unit("tool-input", "x".repeat(20000), { callId: CID }, { inputKey: "prompt" })
+    const framing = unit("tool-input-framing", "{}", { callId: CID })
+    const result = unit("tool-result", "y".repeat(10000), { callId: CID })
+
+    it("counts the RESULT only - the call input is raw mass, not protected body reach", () => {
+        assert.equal(charsIn([input, framing, result], admission()), 10000)
+    })
+
+    it("the confusable neighbour: an input-scrub form's affected units really ARE the input", () => {
+        const inputs = admission({
+            active: new Map([[CID, rawTerminal("question-completed")]]) as any,
+        })
+        // prune reaches the input VALUES; extract-distill rejects the form entirely.
+        assert.equal(charsIn([input, framing, result], inputs), 20000)
+    })
+
+    it("and a scrub never reaches the framing spans between values", () => {
+        const inputs = admission({
+            active: new Map([[CID, rawTerminal("question-completed")]]) as any,
+        })
+        const members = bodyProtectedUnits([input, framing, result], inputs).units
+        assert.equal(members.has(framing), false)
+    })
+})
+
+// --- §5.2 row 2 -------------------------------------------------------------------------------
+
+describe("5.2 row 2 - raw S=0 body vs S=0 journal body without a re-refinement grant", () => {
+    const result = unit("tool-result", "r".repeat(500), { callId: CID })
+    // Same tool, same (empty) protection list: S=0 for both.
+    const unprotected = { protectedTools: [] as string[], toolNameFor: () => "read" }
+
+    it("raw body with S=0 is NOT body-protected", () => {
+        const inputs = admission({
+            ...unprotected,
+            active: new Map([[CID, rawTerminal("ordinary-completed")]]) as any,
+        })
+        assert.equal(charsIn([result], inputs), 0)
+    })
+
+    it("journal body with S=0 STILL requires its re-refinement grant", () => {
+        const inputs = admission({
+            ...unprotected,
+            active: new Map([[CID, journalBody()]]) as any,
+        })
+        assert.equal(charsIn([result], inputs), 500)
+    })
+
+    it("and the grant satisfies it", () => {
+        const inputs = admission({
+            ...unprotected,
+            active: new Map([[CID, journalBody()]]) as any,
+            grants: new Set([CID]),
+        })
+        assert.equal(charsIn([result], inputs), 0)
+    })
+})
+
+// --- §5.2 row 3 -------------------------------------------------------------------------------
+
+describe("5.2 row 3 - raw S=0/C=1 vs raw S=1/C=0", () => {
+    const result = unit("tool-result", "r".repeat(300), { callId: CID })
+
+    it("S=0/C=1 is NOT body-protected - a container hold is not body protection", () => {
+        // C=1 is represented by its ABSENCE from this module's inputs: `compress.protectedTools`
+        // is never read. S=0 because the tool name is not in the body list.
+        const inputs = admission({ protectedTools: [], toolNameFor: () => "task" })
+        assert.equal(charsIn([result], inputs), 0)
+    })
+
+    it("S=1/C=0 IS body-protected", () => {
+        const inputs = admission({ protectedTools: ["task"], toolNameFor: () => "task" })
+        assert.equal(charsIn([result], inputs), 300)
+    })
+
+    it("AdmissionInputs carries no compress list at all - the two reaches cannot be conflated", () => {
+        assert.equal(Object.keys(admission()).includes("compressProtectedTools"), false)
+    })
+})
+
+// --- §5.2 row 4 -------------------------------------------------------------------------------
+
+describe("5.2 row 4 - bodyless / idempotent forms contribute nothing", () => {
+    const result = unit("tool-result", "r".repeat(400), { callId: CID })
+
+    it("external-bodyless contributes nothing even with the grant missing", () => {
+        const inputs = admission({ active: new Map([[CID, externalBodyless("overflow-withheld")]]) as any })
+        assert.equal(charsIn([result], inputs), 0)
+    })
+
+    it("journal-prune is IDEMPOTENT under prune and contributes nothing", () => {
+        const inputs = admission({ active: new Map([[CID, journalPrune()]]) as any })
+        assert.equal(charsIn([result], inputs), 0)
+    })
+
+    it("journal-part-removed contributes nothing", () => {
+        const inputs = admission({ active: new Map([[CID, journalPartRemoved()]]) as any })
+        assert.equal(charsIn([result], inputs), 0)
+    })
+
+    it("CONTRAST: the same unit on a supported form does contribute", () => {
+        assert.equal(charsIn([result], admission()), 400)
+    })
+
+    it("STRUCTURAL: an idempotent classification carries no transform, so it reaches nothing", () => {
+        // This is what ACTUALLY excludes idempotent forms. The module's `kind !== "supported"`
+        // gate is deliberate defence-in-depth on top of it and is NOT independently killable:
+        // flipping it to admit `idempotent` changes no outcome, because `reaches` has no arm for
+        // an absent transform. Pinned here so that a future classification which gave
+        // `idempotent` a transform would fail loudly instead of silently entering the column.
+        const c = classifyOperation(journalPrune(), "prune")
+        assert.equal(c.kind, "idempotent")
+        assert.equal((c as any).transform, undefined)
+    })
+})
+
+// --- §5.2 row 5 -------------------------------------------------------------------------------
+
+describe("5.2 row 5 - block under prune-enabled vs compress-only", () => {
+    const carrier = unit("block-carrier", "b".repeat(700), { blockId: 3 })
+
+    it("prune enabled and the block grant missing: counted", () => {
+        assert.equal(charsIn([carrier], admission()), 700)
+    })
+
+    it("the block grant is `block:<n>` in the ONE store, and satisfies it", () => {
+        assert.equal(charsIn([carrier], admission({ grants: new Set(["block:3"]) })), 0)
+    })
+
+    it("prune DISABLED (distill only): a block has no extract-distill reach, so nothing counts", () => {
+        const inputs = admission({ enabled: { prune: false, distill: true } })
+        assert.equal(charsIn([carrier], inputs), 0)
+    })
+
+    it("allPromoted satisfies the block relation too", () => {
+        assert.equal(charsIn([carrier], admission({ allPromoted: true })), 0)
+    })
+})
+
+// --- §5.2 row 6 -------------------------------------------------------------------------------
+
+describe("5.2 row 6 - protected-tool hold vs file-pattern hold", () => {
+    const result = unit("tool-result", "r".repeat(600), { callId: CID })
+
+    it("a protected-TOOL hold is in the column", () => {
+        assert.equal(charsIn([result], admission({ protectedTools: ["task"], toolNameFor: () => "task" })), 600)
+    })
+
+    it("a file-pattern hold is NOT - it is a real hold, and not a missing grant", () => {
+        // A file-held `read` whose tool name is not body-protected. It is ineligible for
+        // management, and it is not body-protected: the column reports missing GRANT policy.
+        const inputs = admission({ protectedTools: ["task"], toolNameFor: () => "read" })
+        assert.equal(charsIn([result], inputs), 0)
+    })
+
+    it("the module takes no file-pattern input, so it cannot report one", () => {
+        assert.equal(Object.keys(admission()).includes("protectedFilePatterns"), false)
+    })
+})
+
+// --- §5.1 row 7 -------------------------------------------------------------------------------
+
+describe("5.1 row 7 - all-tools vs compress-only: the column is OMITTED, not zero", () => {
+    const result = unit("tool-result", "r".repeat(900), { callId: CID })
+
+    it("all tools: the column applies and carries mass", () => {
+        const inputs = admission()
+        assert.equal(bodyProtectedColumnApplies(inputs), true)
+        assert.equal(charsIn([result], inputs), 900)
+    })
+
+    it("compress-only: the column does NOT apply", () => {
+        const inputs = admission({ enabled: { prune: false, distill: false } })
+        assert.equal(bodyProtectedColumnApplies(inputs), false)
+    })
+
+    it("compress-only's total is zero - which is why a zero must never be RENDERED as one", () => {
+        // The discriminator: an applicable column with genuinely no protected mass also totals 0.
+        // Only `bodyProtectedColumnApplies` separates "inapplicable" from "none".
+        const compressOnly = admission({ enabled: { prune: false, distill: false } })
+        const applicableButEmpty = admission({ protectedTools: [], toolNameFor: () => "read" })
+        assert.equal(charsIn([result], compressOnly), 0)
+        assert.equal(charsIn([result], applicableButEmpty), 0)
+        assert.notEqual(
+            bodyProtectedColumnApplies(compressOnly),
+            bodyProtectedColumnApplies(applicableButEmpty),
+        )
+    })
+})
+
+// --- §5.1 row 8 -------------------------------------------------------------------------------
+
+describe("5.1 row 8 - live map entry vs FIFO-evicted tool-cache entry", () => {
+    const result = unit("tool-result", "r".repeat(250), { callId: CID })
+    // Eviction: `toolParameters` dropped the entry, so the tool NAME is unavailable.
+    const evicted = { toolNameFor: () => undefined }
+
+    it("live entry, protected name: decided IN", () => {
+        const m = bodyProtectedUnits([result], admission())
+        assert.equal(m.units.has(result), true)
+        assert.equal(m.unknown.size, 0)
+    })
+
+    it("evicted raw-terminal: membership is UNKNOWN, not silently 'not protected'", () => {
+        const m = bodyProtectedUnits([result], admission({ ...evicted }))
+        assert.equal(m.units.has(result), false)
+        assert.equal(m.unknown.has(result), true)
+    })
+
+    it("and the total is therefore reported as membership-unknown", () => {
+        const total = bodyProtectedChars([result], admission({ ...evicted }))
+        assert.equal(total.membershipUnknown, true)
+    })
+
+    it("evicted JOURNAL body: still fully decided - its relation never reads the tool name", () => {
+        const m = bodyProtectedUnits(
+            [result],
+            admission({ ...evicted, active: new Map([[CID, journalBody()]]) as any }),
+        )
+        assert.equal(m.units.has(result), true)
+        assert.equal(m.unknown.size, 0)
+    })
+
+    it("an evicted entry no operation reaches is decided OUT, never unknown", () => {
+        const input = unit("tool-input", "i".repeat(100), { callId: CID }, { inputKey: "k" })
+        // ordinary-completed reaches the result only, so the input is out on the form gate.
+        const m = bodyProtectedUnits([input], admission({ ...evicted }))
+        assert.equal(m.units.has(input), false)
+        assert.equal(m.unknown.has(input), false)
+    })
+})
+
+// --- §5.1 row 9 -------------------------------------------------------------------------------
+
+describe("5.1 row 9 - storage-only vs overflow-withheld", () => {
+    const interior = unit("callback-region", "i".repeat(800), { regionKey: "region:k" })
+    const envelope = unit("callback-envelope", "e".repeat(50), { regionKey: "region:k" })
+
+    it("a raw region with its grant missing is counted, on the interior only", () => {
+        const inputs = admission({ regionActive: new Map([["region:k", { kind: "raw", body: "b" } as any]]) })
+        const m = bodyProtectedUnits([interior, envelope], inputs)
+        assert.equal(m.units.has(interior), true)
+        assert.equal(m.units.has(envelope), false)
+    })
+
+    it("BOTH bodyless reasons yield the same answer - they share one matrix row", () => {
+        for (const reason of ["overflow-withheld", "storage-only"]) {
+            const inputs = admission({
+                regionActive: new Map([["region:k", { kind: "bodyless", reason } as any]]),
+            })
+            assert.equal(charsIn([interior], inputs), 0, reason)
+        }
+    })
+
+    it("the region grant satisfies it", () => {
+        const inputs = admission({
+            regionActive: new Map([["region:k", { kind: "raw", body: "b" } as any]]),
+            grants: new Set(["region:k"]),
+        })
+        assert.equal(charsIn([interior], inputs), 0)
+    })
+
+    it("a region with no observed form contributes nothing rather than defaulting IN", () => {
+        assert.equal(charsIn([interior], admission({ regionActive: new Map() })), 0)
+    })
+
+    it("an envelope is excluded even when it carries a callId", () => {
+        // What this pins, stated exactly, because the obvious claim would be wrong. The module's
+        // explicit `callback-envelope` early-continue is REDUNDANT BY CONSTRUCTION and no test
+        // can kill it: with the guard removed, an envelope unit falls through to the tool branch
+        // and is still excluded by `reaches`, which returns true only for `tool-*` channels. That
+        // holds whether or not the owner carries a callId, which this shape demonstrates.
+        // So the guard is documentation plus a second line that would only become load-bearing if
+        // `reaches` ever gained a permissive arm - and THAT is what this test would catch.
+        const envWithCall = unit("callback-envelope", "e".repeat(50), {
+            regionKey: "region:k",
+            callId: CID,
+        })
+        const inputs = admission({
+            regionActive: new Map([["region:k", { kind: "raw", body: "b" } as any]]),
+        })
+        assert.equal(bodyProtectedUnits([envWithCall], inputs).units.has(envWithCall), false)
+    })
+})
+
+// --- §10.2's eight capability combinations ----------------------------------------------------
+
+describe("10.2 - all eight distill x prune x compress combinations, via resolveManagementCapabilities", () => {
+    const result = unit("tool-result", "r".repeat(100), { callId: CID })
+
+    const capsFor = (
+        prune: boolean,
+        distill: boolean,
+        compress: boolean,
+        hostDeny: string[] = [],
+    ) => {
+        const config: any = deepCloneConfig(defaultConfig)
+        config.tools.prune.permission = prune ? "allow" : "deny"
+        config.tools.distill.permission = distill ? "allow" : "deny"
+        config.tools.compress.permission = compress ? "allow" : "deny"
+        config.hostPermissions = { agentToolPermissions: new Map([["a", { deny: hostDeny }]]) }
+        return resolveManagementCapabilities({ agentName: "a" } as any, config)
+    }
+
+    for (const p of [true, false]) {
+        for (const d of [true, false]) {
+            for (const c of [true, false]) {
+                it(`prune=${p} distill=${d} compress=${c}`, () => {
+                    const caps = capsFor(p, d, c)
+                    assert.equal(caps.prune, p)
+                    assert.equal(caps.distill, d)
+                    assert.equal(caps.compress, c)
+                    const inputs = admission({ enabled: { prune: caps.prune, distill: caps.distill } })
+                    // The column applies iff a BODY tool exists - compress never makes it apply.
+                    assert.equal(bodyProtectedColumnApplies(inputs), p || d)
+                    assert.equal(charsIn([result], inputs), p || d ? 100 : 0)
+                })
+            }
+        }
+    }
+
+    it("host deny is equivalent to config deny, and raw config alone would miss it", () => {
+        const configAllowsAll = capsFor(true, true, true, ["prune", "extract-distill"])
+        assert.equal(configAllowsAll.prune, false)
+        assert.equal(configAllowsAll.distill, false)
+        const inputs = admission({
+            enabled: { prune: configAllowsAll.prune, distill: configAllowsAll.distill },
+        })
+        assert.equal(bodyProtectedColumnApplies(inputs), false)
+    })
+
+    it("compress-only via host deny still omits the column", () => {
+        const caps = capsFor(true, true, true, ["prune", "extract-distill"])
+        assert.equal(caps.compress, true)
+        assert.equal(bodyProtectedColumnApplies({ ...admission(), enabled: caps }), false)
+    })
+})
+
+// --- union / dedup ----------------------------------------------------------------------------
+
+describe("5.2 - the union deduplicates across overlapping reaches", () => {
+    it("prune and extract-distill both reach an ordinary result; it is counted ONCE", () => {
+        const result = unit("tool-result", "r".repeat(1000), { callId: CID })
+        assert.equal(charsIn([result], admission()), 1000)
+        const m = bodyProtectedUnits([result], admission())
+        assert.equal(m.units.size, 1)
+    })
+
+    it("prose never enters the column - no body operation reaches it", () => {
+        const prose = unit("prose", "p".repeat(5000), { partId: "p1" })
+        assert.equal(charsIn([prose], admission()), 0)
+    })
+})

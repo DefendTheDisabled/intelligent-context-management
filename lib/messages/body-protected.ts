@@ -1,0 +1,282 @@
+/**
+ * §5.2's `body-protected` overlay, composed from §5.1's admission inputs.
+ *
+ * WHY THIS IS NOT IN THE CENSUS. §2's census is pure over presented text: it consults no
+ * configuration, no grants and no policy, which is what lets it be tested by content alone.
+ * §5.1 opens by saying "there is no single existing resolver that answers 'may this be managed,'
+ * and treating one as though it were is the error this section prevents." Authority is composed
+ * from twelve named inputs. Keeping that composition in its own module is that sentence in
+ * structural form: the census cannot accidentally acquire an opinion about authority, and this
+ * module cannot accidentally recount text.
+ *
+ * THE DEFINITION, TAKEN LITERALLY (§5.2). `body-protected` is the deduplicated union of current
+ * counted payload units affected by at least one enabled, representation-supported body operation
+ * whose applicable grant is missing. Three conjuncts per (unit, operation) pair, and every one of
+ * them decides a real confusable case:
+ *
+ *   1. ENABLED      - the operation exists for this agent (`resolveManagementCapabilities`).
+ *   2. SUPPORTED    - `classifyOperation(active, op).kind === "supported"`, and ONLY that.
+ *                     `idempotent` is not supported and `reject` is not supported, which is
+ *                     exactly why §5.2 says "bodyless, idempotent and no-body forms contribute
+ *                     nothing" - a journal-prune under prune classifies `idempotent`, so a
+ *                     pruned occurrence is not body-protected merely by existing.
+ *   3. GRANT MISSING - and only the grant relations §5.2 names: output/region body policy,
+ *                     journal-body re-refinement, and block-prune protection.
+ *
+ * WHAT IS DELIBERATELY NOT COUNTED, each because a naive implementation would count it:
+ *
+ *   - FILE HOLDS, STEP HOLDS, USER-MESSAGE CONTAINMENT. All three make an occurrence ineligible
+ *     (`inject.ts:367-368`, `:369-373`, `:376-383`), and none of them is a missing GRANT. §5.2's
+ *     own row: "Protected-tool hold vs. file-pattern hold - both are real; only the first is in
+ *     `body-protected`." A file hold is not promotion-releasable at all, so reporting it here
+ *     would imply a release this column explicitly does not promise.
+ *   - WITHHELD BODIES. Withholding yields `external-bodyless`, which `classifyOperation` rejects,
+ *     so conjunct 2 already excludes them. Stated because §5.1 lists withheld membership as a
+ *     separate input and a reader may expect a separate test; the form gate subsumes it.
+ *   - CONTAINER HOLDS. `tools.compress.protectedTools` is a DIFFERENT LIST from
+ *     `tools.settings.protectedTools`, and compress anchoring is message-scale. §5.1: "body reach
+ *     and container reach are different questions." This module never reads the compress list.
+ *
+ * REACH IS PER FORM, NOT PER OCCURRENCE. §5.2: "Merely owning a supported occurrence does not put
+ * every unit of that occurrence in this column." The classifier's own `transform` names the reach,
+ * so the mapping is read off the existing type rather than re-derived here:
+ *
+ *   stub | replacement  -> the RESULT unit(s) only. A raw protected Task with a 20K input and a
+ *                          10K result contributes 10K, not 30K.
+ *   input-scrub         -> the INPUT VALUE units only (`tool-input`), never the framing spans
+ *                          between them, which no scrub rewrites.
+ *   full-part-removal   -> every unit of the present part (edit/write forms only).
+ *
+ * Regions reach the interior (`callback-region`), never the retained envelope. Blocks reach the
+ * carrier, and ONLY under prune: `utils.ts:567-569` records that a block has no extract-distill
+ * reach to grant at all, so there is no distill limb to write.
+ */
+
+import type { ActiveOutput, ActiveRepresentationTable, MatrixOperation } from "../state/types"
+import { classifyOperation } from "./active-representation"
+import { classifyAsyncRegionOperation, type ActiveAsyncRegion } from "./async-task-return"
+import type { Unit } from "./context-observation"
+
+/**
+ * §5.1's composed admission inputs, named rather than inferred.
+ *
+ * `grants` is the ONE grant store (`state.promotedCallIds`, CP-038 RA-1 - no second store, no
+ * parallel grant). Three key shapes share it: a bare raw callID for tool outputs, `region:...`
+ * from `regionGrantKey`, and `block:<n>` from `blockGrantKey`. The caller mints region keys
+ * because the grant store is authority and this module must not invent an address into it;
+ * block keys are a pure function of the block id and are formed here.
+ */
+export interface AdmissionInputs {
+    /** From `resolveManagementCapabilities` - config AND per-agent host deny, not raw config. */
+    readonly enabled: { readonly prune: boolean; readonly distill: boolean }
+    /** Form / operability for tool outputs. Absent entry = no live body = no contribution. */
+    readonly active: ActiveRepresentationTable
+    /**
+     * Form / operability for callback regions, keyed by the same `regionKey` the census owns.
+     *
+     * A SEPARATE MATRIX, deliberately. `classifyAsyncRegionOperation` is not the tool matrix with
+     * different names: its `bodyless` arm gives `overflow-withheld` and `storage-only` ONE row
+     * (`async-task-return.ts:1576-1577`), which is exactly why §5.1 records that `storage-only` is
+     * reserved with no producer. Routing regions through the tool matrix would lose that.
+     * An absent entry contributes nothing, on the same rule as an absent tool form.
+     */
+    readonly regionActive?: ReadonlyMap<string, ActiveAsyncRegion>
+    /** `tools.settings.protectedTools` - the BODY list, never the compress list. */
+    readonly protectedTools: readonly string[]
+    /** Reset's all-promoted state: satisfies every grant relation at once. */
+    readonly allPromoted: boolean
+    /** `state.promotedCallIds`, holding all three key shapes. */
+    readonly grants: ReadonlySet<string>
+    /** Tool name for a raw callID, for the protected-name test. */
+    readonly toolNameFor: (callId: string) => string | undefined
+}
+
+/** `blockGrantKey`'s shape (`utils.ts:573`), formed locally: a pure function of the id. */
+const blockGrantKeyOf = (blockId: number): string => `block:${blockId}`
+
+/**
+ * Does `op` reach this unit, given the transform the classifier returned?
+ *
+ * Reads the transform rather than the form, so a future form that maps onto an existing
+ * transform is handled without a new branch here.
+ */
+function reaches(unit: Unit, transform: string): boolean {
+    switch (transform) {
+        case "stub":
+        case "replacement":
+            return unit.channel === "tool-result" || unit.channel === "tool-error"
+        case "input-scrub":
+            // The VALUES, not the framing spans between them.
+            return unit.channel === "tool-input"
+        case "full-part-removal":
+            return (
+                unit.channel === "tool-input" ||
+                unit.channel === "tool-input-framing" ||
+                unit.channel === "tool-result" ||
+                unit.channel === "tool-error"
+            )
+        default:
+            return false
+    }
+}
+
+/**
+ * Is the applicable grant missing for this tool occurrence?
+ *
+ * Two distinct relations, and conflating them loses a confusable pair. A RAW body is protected
+ * only by its tool NAME (`inject.ts:360-365`). A JOURNAL body needs a re-refinement grant
+ * whatever its name (`inject.ts:576`) - which is why "raw S=0 body vs. S=0 journal body without
+ * a re-refinement grant" read alike and must diverge.
+ */
+function toolGrantMissing(
+    active: ActiveOutput,
+    callId: string,
+    inputs: AdmissionInputs,
+): boolean | "unknown" {
+    if (inputs.allPromoted) return false
+    if (inputs.grants.has(callId)) return false
+    // The re-refinement relation does not consult the tool name, so it stays DECIDABLE even when
+    // the tool cache has evicted the entry. This is the asymmetry that makes eviction's effect
+    // form-dependent, and the reason membership has an `unknown` set at all.
+    if (active.kind === "journal-body") return true
+    const tool = inputs.toolNameFor(callId)
+    if (tool === undefined) return "unknown"
+    return inputs.protectedTools.includes(tool)
+}
+
+/**
+ * §5.2's union, over the census's own units.
+ *
+ * Returns the units in the column. Deduplication is by unit identity: §5.2 says "union the
+ * affected units across enabled operations so overlapping reaches do not double-count them", and
+ * prune and distill genuinely overlap on an ordinary completed body (stub and replacement both
+ * reach the result).
+ */
+export interface BodyProtectedMembership {
+    /** Units decided to be in the column. */
+    readonly units: ReadonlySet<Unit>
+    /**
+     * Units whose membership could not be DECIDED, kept apart from units decided to be out.
+     *
+     * The case that forces this distinction is a FIFO-evicted tool-cache entry
+     * (`tool-cache.ts:88-101`, cap 1,000, and the address map is not cleared with it). The
+     * protected-NAME relation needs the tool name, which lives in the evicted collection; a
+     * `journal-body`'s re-refinement relation does not consult the name at all. So eviction
+     * leaves one form's membership unknown and the other's fully decided, and a single
+     * "not protected" answer would be right for one by luck and wrong for the other.
+     *
+     * 2.6 governs what a caller may do with this: "unknown overlay membership" invalidates the
+     * aggregate, so a nonempty set here renders `partial`, never a total.
+     */
+    readonly unknown: ReadonlySet<Unit>
+}
+
+export function bodyProtectedUnits(
+    units: readonly Unit[],
+    inputs: AdmissionInputs,
+): BodyProtectedMembership {
+    const ops: MatrixOperation[] = []
+    if (inputs.enabled.prune) ops.push("prune")
+    if (inputs.enabled.distill) ops.push("extract-distill")
+
+    const out = new Set<Unit>()
+    const unknown = new Set<Unit>()
+    if (ops.length === 0) return { units: out, unknown }
+
+    for (const unit of units) {
+        const { callId, regionKey, blockId } = unit.owner
+
+        // --- blocks: prune only, block-prune grant relation (§5.2) -----------------
+        if (unit.channel === "block-carrier") {
+            if (blockId === undefined) continue
+            if (!inputs.enabled.prune) continue
+            if (inputs.allPromoted) continue
+            if (inputs.grants.has(blockGrantKeyOf(blockId))) continue
+            out.add(unit)
+            continue
+        }
+
+        // --- regions: the interior, never the retained envelope (§5.2) -------------
+        if (unit.channel === "callback-region") {
+            if (regionKey === undefined) continue
+            // Operability FIRST, through the region matrix - a bodyless region (withheld or the
+            // reserved storage-only) and a pruned region's idempotent arm both contribute nothing,
+            // whatever the grant store says.
+            const regionForm = inputs.regionActive?.get(regionKey)
+            if (!regionForm) continue
+            const regionSupported = ops.some(
+                (op) => classifyAsyncRegionOperation(regionForm, op).kind === "supported",
+            )
+            if (!regionSupported) continue
+            if (inputs.allPromoted) continue
+            if (inputs.grants.has(regionKey)) continue
+            out.add(unit)
+            continue
+        }
+        if (unit.channel === "callback-envelope") continue
+
+        // --- tool outputs: form, reach, then grant ---------------------------------
+        if (callId === undefined) continue
+        const active = inputs.active.get(callId)
+        if (!active) continue
+
+        // Form and reach FIRST: a unit that no supported operation reaches is out on the form
+        // gate alone, and its grant relation is then irrelevant - including when undecidable.
+        // Ordering it the other way would report an evicted edit/write input as unknown when
+        // prune's full-part-removal is the only thing that could ever have reached it.
+        let reached = false
+        for (const op of ops) {
+            const classification = classifyOperation(active, op)
+            // ONLY `supported`. `idempotent` and `reject` contribute nothing (§5.2).
+            if (classification.kind !== "supported") continue
+            if (reaches(unit, classification.transform)) {
+                reached = true
+                break
+            }
+        }
+        if (!reached) continue
+
+        const grant = toolGrantMissing(active, callId, inputs)
+        if (grant === "unknown") unknown.add(unit)
+        else if (grant) out.add(unit)
+    }
+
+    return { units: out, unknown }
+}
+
+/**
+ * Character total for the column, over the census's units.
+ *
+ * Chars rather than tokens for the same reason the census's other overlays use them: valuation is
+ * §2.7's single declared counter applied once, at the surface, not per overlay.
+ */
+export interface BodyProtectedTotal {
+    readonly chars: number
+    /**
+     * 2.6: "unknown overlay membership" invalidates the aggregate. A caller holding this true
+     * renders the cell `partial` and never `chars`, because a total computed over a set whose
+     * membership is undecided is not a smaller true total - it is a false one.
+     */
+    readonly membershipUnknown: boolean
+}
+
+export function bodyProtectedChars(
+    units: readonly Unit[],
+    inputs: AdmissionInputs,
+): BodyProtectedTotal {
+    const membership = bodyProtectedUnits(units, inputs)
+    let chars = 0
+    for (const unit of membership.units) chars += unit.text.length
+    return { chars, membershipUnknown: membership.unknown.size > 0 }
+}
+
+/**
+ * §5.2's omission rule, as a predicate the surface asks BEFORE rendering.
+ *
+ * "Body tools disabled / compress-only: the column is omitted entirely - its question is
+ * inapplicable. It never renders a false zero." A zero and an omission are different claims, and
+ * this is the one place that difference is decided.
+ */
+export function bodyProtectedColumnApplies(inputs: AdmissionInputs): boolean {
+    return inputs.enabled.prune || inputs.enabled.distill
+}
