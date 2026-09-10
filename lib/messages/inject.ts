@@ -860,18 +860,17 @@ const buildManageableItemsList = (
     regionEvidenceReadFailed = false,
 ): string => {
     // B6: capture the entry-frozen base ONCE per phase, then re-render it byte-stably every
-    // management step. The map is frozen by buildManageableIdMap; the rendered lines (with the
-    // as-of-entry position hint baked in) are snapshotted into entryListLines so the base is
-    // byte-identical across non-management steps. managementListInitialized marks capture-complete
-    // and is the capacity-list-refresh prerequisite.
+    // management step. The rendered lines (with the as-of-entry position hint baked in) are
+    // snapshotted into entryListLines so the base is byte-identical across non-management steps.
+    // managementListInitialized marks capture-complete and is the capacity-list-refresh
+    // prerequisite.
     if (!state.managementListInitialized) {
-        // §13.4: Freeze the map at entry. Promotions (icm-cmd promote) and — in capacity phases —
-        // append-only growth (growManageableIdMap) modify the MAP afterward; the entry-frozen
-        // BASE (entryListLines) is unaffected — growth surfaces via the landed delta path.
-        if (!state.manageableIdMapFrozen) {
-            buildManageableIdMap(state, config, logger, messages, active)
-            state.manageableIdMapFrozen = true
-        }
+        // CP-ctx-047 §7 item 9: the address map is NOT built here any more. It is built at a
+        // phase-active site in insertManagementContext — this renderer's only caller — which runs
+        // before this point, so the map is already populated and frozen. Promotions (icm-cmd
+        // promote) and, in capacity phases, append-only growth (growManageableIdMap) modify the
+        // MAP afterward; the entry-frozen BASE (entryListLines) is unaffected — growth surfaces
+        // via the landed delta path.
         const refs = [...state.manageableIdMap.keys(), ...state.asyncRegionListMap.keys()]
         const candidates = collectDisplayCandidates(state, refs, messages, config, active, regionInput)
 
@@ -1189,6 +1188,32 @@ export const insertManagementContext = (
     if (!anyToolEnabled && !config.contextAwareness.enabled) {
         unwindUnavailableDisposition(state, logger, "all-disabled")
         return
+    }
+
+    // === CP-ctx-047 §7 item 9: ADDRESS-MAP CONSTRUCTION, RE-HOMED ===
+    // The map is built HERE, at a phase-active site, rather than inside the manageable-items
+    // renderer. Two facts, not one.
+    //
+    // (1) The renderer is going away (§7 item 8), and the map must outlive it.
+    // (2) It repairs a present defect. `buildManageableIdMap` had exactly one production call
+    //     site, nested in `buildManageableItemsList`, which runs only under
+    //     `pruneOrDistillEnabled` — while `compress.ts:247` resolves a compound-ref `preserve`
+    //     through this same map and throws when the lookup misses. In a COMPRESS-ONLY
+    //     configuration nothing ever built the map, so an ordinary compound-ref `preserve`
+    //     could not resolve. A map's lifetime must not depend on a renderer whose capability
+    //     gate is NARROWER than the map's own consumers.
+    //
+    // `anyToolEnabled` is therefore the correct gate: it is the union the capability resolver
+    // already computes (`reset-eligibility.ts:86`), so it covers every staging tool that can
+    // consume the map — compress included — and cannot drift from the resolver.
+    //
+    // Ordering matters and is guaranteed by placement: this runs before the capacity growth
+    // block below, so `growManageableIdMap` always appends to a built map, never creates one.
+    if (state.contextAwareness.managementPhaseActive && anyToolEnabled) {
+        if (!state.manageableIdMapFrozen) {
+            buildManageableIdMap(state, config, logger, messages, active)
+            state.manageableIdMapFrozen = true
+        }
     }
 
     // === THRESHOLD-AWARE GATING ===
