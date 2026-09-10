@@ -16,6 +16,7 @@ import {
 } from "../lib/messages/async-task-return.js"
 import { buildOverflowRegionReplacementNotice } from "../lib/messages/overflow-protection.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
+import { createDistillTool } from "../lib/tools/distill.js"
 import { installStagedQueue, isRegionPrune, prepareStagedQueue } from "../lib/state/staged-queue.js"
 import { bindPreparedQueue } from "../lib/state/bind.js"
 import { regionGrantKey } from "../lib/messages/utils.js"
@@ -882,5 +883,368 @@ Do not re-run this to recover it — it may duplicate completed work. To recover
         assert.match(notice, /exact callback body remains saved in parent session ses_parent99/)
         assert.match(notice, /read the saved callback in parent session storage/)
         assert.match(notice, /Task transcript: ses_child77 \(when available\)/)
+    })
+})
+
+/* ============================================================================================= *
+ * CP-ctx-057 C3 — THE JOINED CHAIN.
+ *
+ * Both halves of this already existed, separately. The B5 describe above proves a region record
+ * can be PRODUCED by the real machinery; the §3.5.1 describe proves the canonical writer refuses
+ * a stored body whose target bytes have changed. What neither establishes — and what C3's new
+ * consumer assumptions actually rest on — is that the two AGREE when joined: that the record the
+ * production path really writes is the record C3's evidence check really reads, and that both
+ * body tools then refuse it.
+ *
+ * So nothing here is hand-written into `regionEvidence` or `regionRevisions`. A real body tool
+ * stages, the real compiler compiles, the real binder binds, the real installer installs — and
+ * only then do the callback bytes change underneath the record that was produced.
+ * ============================================================================================= */
+
+describe("CP-ctx-057 C3 — a produced region record, then changed callback bytes", () => {
+    const REGION_REF = "msg0002-task_result"
+
+    const bodyConfig: any = {
+        manageNotification: "none",
+        manageNotificationType: "chat",
+        protectedFilePatterns: [],
+        protectedUserMessages: true,
+        compactionAuto: false,
+        stepProtection: { enabled: false, steps: 4 },
+        commands: { enabled: true, protectedTools: [] },
+        contextAwareness: {
+            enabled: true,
+            hardFloor: { enabled: false, retentionPct: 0.5 },
+            stepProtection: 0,
+            promotion: { enabled: true },
+        },
+        tools: {
+            settings: { protectedTools: [] },
+            distill: { permission: "allow", showDistillation: false },
+            compress: { permission: "ask", showCompression: false, protectedTools: [] },
+            prune: { permission: "allow" },
+        },
+    }
+
+    /**
+     * The authoring step, parameterised by tool name.
+     *
+     * The shared `authoringMessage` helper hardcodes `tool: "prune"`, which is fine for its own
+     * callers and wrong here: authored-key resolution finds the tool part BY NAME, so an
+     * extract-distill operation authored against a `prune` part has no key, and `compileQueue`
+     * refuses the whole queue as unorderable. The distill leg would then fail at bind for a
+     * reason that has nothing to do with what it is testing.
+     */
+    const authoringFor = (toolName: string, partId: string, callId: string): any => ({
+        info: {
+            id: nextId("msg_authoring"),
+            role: "assistant",
+            sessionID: PARENT,
+            time: { created: 1_756_000_200_000 },
+        },
+        parts: [
+            { id: nextId("prt_"), type: "step-start" },
+            { id: partId, type: "tool", tool: toolName, callID: callId, state: { status: "completed" } },
+        ],
+    })
+
+    function joinedScene(authoringTool: "prune" | "extract-distill") {
+        const raw = bytes("completed.evidence_line")
+        const human = {
+            info: { id: nextId("msg_human"), role: "user", sessionID: PARENT, time: { created: 1 } },
+            parts: [{ id: nextId("prt_"), type: "text", text: "THE ACTUAL INSTRUCTION" }],
+        }
+        const start = taskStartMessage(`toolu_start${++seq}`)
+        const callbackId = nextId("msg_callback")
+        const callbackPartId = nextId("prt_cb")
+        const callback = {
+            info: {
+                id: callbackId,
+                role: "user",
+                sessionID: PARENT,
+                time: { created: 1_756_000_100_000 },
+            },
+            parts: [{ id: callbackPartId, type: "text", synthetic: true, text: raw }],
+        }
+        const authoringPartId = nextId("prt_auth")
+        const authoringCallId = `toolu_auth${++seq}`
+        const authoring = authoringFor(authoringTool, authoringPartId, authoringCallId)
+        const messages: any[] = [human, start, callback, authoring]
+
+        const state: any = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        state.contextAwareness.lastTokenCount = 800
+        state.contextAwareness.usableCapacity = 1_000
+        state.modelContextLimit = 1_000
+        state.modelInputLimit = 1_000
+        state.managementEntryTokenCount = 800
+        state.messageRefs.byRef.set("msg0002", callbackId)
+        state.manageableIdMapFrozen = true
+        state.promotedCallIds.add(regionGrantKey(callbackId, callbackPartId, "task_result"))
+
+        return { messages, state, callbackId, callbackPartId, raw, authoring, authoringPartId, authoringCallId }
+    }
+
+    /**
+     * `client.session.messages` IS the storage read C3 reuses — `distill.ts` and
+     * `prune-shared.ts` both build their one per-call context from it. So handing the tools a
+     * DIFFERENT array here is exactly how "the storage-read callback body changed" is expressed;
+     * there is no second read to intercept.
+     */
+    const ctxFor = (state: any, storage: any[]): any => ({
+        client: {
+            session: { messages: async () => ({ data: storage }), prompt: async () => {} },
+            tui: { showToast: async () => {} },
+        },
+        config: bodyConfig,
+        workingDirectory: "",
+        logger: noopLogger,
+        getState: () => state,
+    })
+
+    const stagePrune = async (state: any, storage: any[], authoringId: string) => {
+        try {
+            return (await executePruneOperation(
+                ctxFor(state, storage),
+                { sessionID: null as any, messageID: authoringId },
+                [REGION_REF],
+                "noise",
+                "Prune",
+            )) as unknown as string
+        } catch (e: any) {
+            return String(e?.message ?? e)
+        }
+    }
+
+    const stageDistill = async (state: any, storage: any[], authoringId: string) => {
+        const tool = createDistillTool(ctxFor(state, storage)) as any
+        try {
+            return (await tool.execute(
+                { targets: [{ id: REGION_REF, distillation: "a distilled account of the return" }] },
+                { sessionID: null as any, messageID: authoringId },
+            )) as string
+        } catch (e: any) {
+            return String(e?.message ?? e)
+        }
+    }
+
+    /** Stage through a real tool, then compile → bind → install through the real machinery. */
+    async function produce(form: "prune" | "extract-distill") {
+        const s = joinedScene(form)
+
+        assert.equal(
+            classifyAsyncCallbacks(s.messages as any).get(s.callbackId)?.kind,
+            "classified",
+            "FIXTURE PRECONDITION: the callback classifies before anything is staged",
+        )
+
+        const staged =
+            form === "prune"
+                ? await stagePrune(s.state, s.messages, s.authoring.info.id)
+                : await stageDistill(s.state, s.messages, s.authoring.info.id)
+
+        assert.equal(
+            s.state.stagedOps.length,
+            1,
+            `the real ${form} tool staged one operation (returned: ${staged})`,
+        )
+
+        const prepared = prepareStagedQueue(s.state, s.messages as any, noopLogger)
+        const bound = bindPreparedQueue({
+            state: s.state,
+            messages: s.messages as any,
+            prepared,
+            currency: {
+                ordinaryCounterId: "provider-usage",
+                legacyCounterId: "legacy-test",
+                ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
+                reading: { kind: "provider-reading" },
+                overflowCounterId: "overflow-o200k",
+                provider: "openai",
+                model: "gpt-5.5",
+                tokenizer: "o200k",
+            } as any,
+            commitBoundary: {
+                kind: "tool-call",
+                messageId: s.authoring.info.id,
+                partId: s.authoringPartId,
+                callId: s.authoringCallId,
+            },
+            countSummaryTokens: (summary: string) => countTokens(summary),
+            path: "execute-management",
+            logger: noopLogger,
+        })
+        assert.ok(bound, `the ${form} queue bound`)
+        installStagedQueue(s.state, prepared, bound)
+
+        // PRECONDITIONS on the PRODUCED graph. If these ever fail, the rest of this describe is
+        // asserting against an empty record and would pass for the wrong reason.
+        const keys = Object.keys(s.state.manage.regionRevisions)
+        assert.equal(keys.length, 1, "exactly one region revision was produced")
+        assert.equal(
+            s.state.manage.regionRevisions[keys[0]][0].representation.kind,
+            form === "prune" ? "prune" : "extract-distill",
+            "and it carries the form the tool actually staged",
+        )
+        assert.ok(s.state.manage.regionEvidence[keys[0]], "with its evidence produced beside it")
+        assert.ok(
+            s.messages.some((m) => m.info.id === s.state.manage.regionRevisions[keys[0]][0].commit.messageId),
+            "the revision's authoring commit names a message that is genuinely present — a commit " +
+                "whose author is absent is inert, and an inert revision proves nothing downstream",
+        )
+
+        return { ...s, key: keys[0] }
+    }
+
+    /**
+     * Change ONLY the region interior, on a copy of the storage array.
+     *
+     * `expectedSubstitution` rebuilds the body inside the SAME envelope, so classification stays
+     * valid and the PartID never moves. That is what makes this a byte-drift control rather than
+     * a "different target" control — the slot is the same slot, and only its content disagrees.
+     */
+    function withChangedBody(s: any) {
+        const storage = structuredClone(s.messages)
+        const message = storage.find((m: any) => m.info.id === s.callbackId)
+        const part = message.parts.find((p: any) => p.id === s.callbackPartId)
+        part.text = expectedSubstitution(s.raw, "THE CALLBACK BODY IS DIFFERENT NOW")
+        assert.notEqual(part.text, s.raw, "FIXTURE PRECONDITION: the bytes genuinely changed")
+        assert.equal(
+            classifyAsyncCallbacks(storage as any).get(s.callbackId)?.kind,
+            "classified",
+            "FIXTURE PRECONDITION: it still classifies, so this is drift and not malformation",
+        )
+        return storage
+    }
+
+    const graphSnapshot = (state: any) =>
+        JSON.stringify({
+            evidence: state.manage.regionEvidence,
+            revisions: state.manage.regionRevisions,
+        })
+
+    for (const form of ["prune", "extract-distill"] as const) {
+        describe(`stored form: ${form}`, () => {
+            it("the writer leaves the changed raw bytes exactly as they are", async () => {
+                const s = await produce(form)
+                const storage = withChangedBody(s)
+                const changed = storage
+                    .find((m: any) => m.info.id === s.callbackId)!
+                    .parts.find((p: any) => p.id === s.callbackPartId)!.text
+
+                applyManagement(s.state, noopLogger, bodyConfig, storage as any)
+
+                const after = storage
+                    .find((m: any) => m.info.id === s.callbackId)!
+                    .parts.find((p: any) => p.id === s.callbackPartId)!.text
+                assert.equal(
+                    after,
+                    changed,
+                    "the canonical writer declined the contradicted record and wrote nothing",
+                )
+            })
+
+            it("POSITIVE CONTROL: with the bytes unchanged, neither tool gives the integrity refusal", async () => {
+                // Without this, the refusal case below could pass for the wrong reason. The
+                // scene carries a grant, a frozen ID map and a promoted region, and a refusal
+                // arising from ANY of those would look identical at the assertion. Running the
+                // same two tools over the SAME produced record with the bytes left alone is what
+                // makes the drift the operative cause rather than an assumed one.
+                const s = await produce(form)
+
+                for (const [label, run] of [
+                    ["prune", stagePrune],
+                    ["extract-distill", stageDistill],
+                ] as const) {
+                    const result = await run(s.state, s.messages, s.authoring.info.id)
+                    assert.equal(
+                        result.includes("stored record no longer matches its content"),
+                        false,
+                        `${label} did not refuse matching bytes (got: ${result})`,
+                    )
+                }
+            })
+
+            it("both body tools refuse the ref, stage nothing, and leave the graph untouched", async () => {
+                const s = await produce(form)
+                const before = graphSnapshot(s.state)
+                const stagedBefore = s.state.stagedOps.length
+                const storage = withChangedBody(s)
+
+                for (const [label, run] of [
+                    ["prune", stagePrune],
+                    ["extract-distill", stageDistill],
+                ] as const) {
+                    const result = await run(s.state, storage, s.authoring.info.id)
+
+                    // Asserted on ASCII substrings rather than the literal template: that string
+                    // carries a U+2014 em-dash, and a console-rendered copy of it would be a
+                    // hyphen — an assertion that silently never matches.
+                    assert.ok(
+                        result.includes(REGION_REF),
+                        `${label} named the ref it refused (got: ${result})`,
+                    )
+                    assert.ok(
+                        result.includes("stored record no longer matches its content"),
+                        `${label} gave the integrity refusal, not some other rejection (got: ${result})`,
+                    )
+                    assert.equal(
+                        s.state.stagedOps.length,
+                        stagedBefore,
+                        `${label} staged nothing`,
+                    )
+                }
+
+                assert.equal(
+                    graphSnapshot(s.state),
+                    before,
+                    "evidence and prior journal rows are byte-identical — a refused operation " +
+                        "cannot remint the slot's shared evidence over retained history",
+                )
+            })
+        })
+    }
+
+    /**
+     * BODYLESS PRECEDENCE — the arm of the integrity check that had no discriminating test.
+     *
+     * `regionEvidenceContradicted` returns `false` for an `absent` or `bodyless` active region
+     * BEFORE it looks at evidence at all. Every other C3 test passes an empty evidence store, so
+     * deleting that arm changes nothing in them and the guard reads as decoration.
+     *
+     * The confusable case is the one below: a region that is genuinely bodyless AND whose stored
+     * evidence is genuinely contradicted. Without the guard, C3 would answer `integrity-mismatch`
+     * and destroy the precise reason the agent needs — a withheld region is not a corrupted one,
+     * and telling the agent its record is quarantined when the body was merely withheld sends it
+     * to the wrong remedy.
+     *
+     * The guard does not branch on WHICH bodyless reason, so one genuinely-driven cause exercises
+     * it completely. `overflow-withheld` is chosen because `state.overflowWithheldRegionKeys` is
+     * a real state field the production context builder reads
+     * (`target-classification.ts` → `asyncRegionWithholdingView`), rather than a hand-built view.
+     */
+    it("BODYLESS PRECEDENCE: a withheld region keeps its own cause even when its evidence is contradicted", async () => {
+        const s = await produce("prune")
+        const storage = withChangedBody(s)
+
+        // PREMISE, asserted rather than assumed: this exact fixture DOES contradict. Without it
+        // the assertion below would hold trivially — for want of a contradiction, not for want
+        // of the guard — and the test would pass while proving nothing.
+        const contradicted = await stagePrune(s.state, storage, s.authoring.info.id)
+        assert.ok(
+            contradicted.includes("stored record no longer matches its content"),
+            `PREMISE: the changed bytes really do contradict the stored record (got: ${contradicted})`,
+        )
+
+        // Now make it bodyless, INDEPENDENTLY of the contradiction, which stays exactly as it was.
+        s.state.overflowWithheldRegionKeys.add(s.key)
+
+        const result = await stagePrune(s.state, storage, s.authoring.info.id)
+        assert.equal(
+            result.includes("stored record no longer matches its content"),
+            false,
+            `the bodyless cause wins — there is no body to operate on, so integrity is never ` +
+                `the question (got: ${result})`,
+        )
     })
 })
