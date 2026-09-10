@@ -948,9 +948,17 @@ const buildManageableItemsList = (
     if (state.entryListOverflow) {
         body += `\n${state.entryListOverflow}`
     }
-    if (state.stagedOps.length > 0) {
-        body += `\n${buildQueueStatusLine(state)}`
-    }
+    // CP-ctx-047 §3.7/E - the queue-status line has MOVED to the management carrier (§3.3's
+    // fixed order: phase indicator, figure, topology, queue line, footer). Its rendered string is
+    // unchanged; only its carrier moves.
+    //
+    // §9 row 11 is why this lands before step 6 rather than during it: the line sat between spans
+    // that step 6 deletes, so removing the list would have taken the queue line with it by
+    // accident. Re-homing first makes that impossible rather than merely watched-for.
+    //
+    // One behaviour follows from the move rather than being chosen: the line was gated on a
+    // NON-EMPTY list body, so a phase whose every target was queued showed no queue line at all.
+    // In the carrier it is gated on the queue itself, which is the condition it actually reports.
 
     return wrapManageableItems(
         body,
@@ -1849,6 +1857,21 @@ export const insertManagementContext = (
     }
     if (topologyBlock) {
         u1Parts.push(topologyBlock)
+    }
+    // §3.7/E - the queue-status line, re-homed from the list body. Same rendered string; the
+    // carrier is what changed. It sits after the topology and ahead of the legacy list content,
+    // which keeps §3.3's relative order (topology, queue line) while the list still trails.
+    //
+    // The phase conjunct is REDUNDANT TODAY, and is kept deliberately rather than trimmed. A
+    // mutation dropping it killed nothing, which is the honest result: `exitManagementPhase`
+    // (`state/phase-lifecycle.ts:38-56`) clears `managementPhaseActive` and empties `stagedOps`
+    // together, and its own docblock records that it is the single ACTUAL-exit path and the only
+    // correct home for that clearing. So a non-empty queue outside a management phase is not
+    // merely untested - it is unreachable by construction, and no fixture could express it.
+    // The conjunct is a second line that becomes load-bearing only if that atomic clearing is
+    // ever split; it is documented here rather than pinned by a test shaped to look like it kills.
+    if (state.contextAwareness.managementPhaseActive && state.stagedOps.length > 0) {
+        u1Parts.push(buildQueueStatusLine(state))
     }
     if (u1ListContent) {
         u1Parts.push(u1ListContent)

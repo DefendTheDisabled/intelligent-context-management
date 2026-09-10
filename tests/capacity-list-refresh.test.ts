@@ -445,7 +445,21 @@ describe("batch queue injection surfaces", () => {
             /All eligible outputs are queued \(2 operations, ~2K planned\)\. Execute to apply them; `icm-cmd promote <ref>` can make protected outputs eligible, and compress handles message ranges\./,
         )
         assert.doesNotMatch(t, /No unprotected tool outputs currently eligible/)
-        assert.doesNotMatch(t, QUEUE_STATUS, "empty-list companion replaces the normal queue line")
+        // DISPOSITION (CP-ctx-047 §3.7/E). This asserted that the empty-list companion REPLACES
+        // the normal queue line. That substitution existed only because the queue line lived
+        // INSIDE the list body: an empty body meant no queue line, so the companion had to carry
+        // the counts itself. Re-homing the line to the management carrier dissolves the coupling
+        // - it is now gated on the queue, which is the condition it actually reports, rather than
+        // on whether anything else happened to render.
+        //
+        // WHAT IT GUARDED, AND WHAT GUARDS IT NOW: that an agent never sees the counts stated
+        // twice. That property is NOT yet fully restored - §3.5's replacement footer drops the
+        // counts precisely because the queue line carries them, and that footer is part C, which
+        // is not landed. Until it is, the all-queued companion and the queue line BOTH report the
+        // operation count on this one path. Recorded here rather than smoothed over, so the
+        // duplication is visible as a known transitional state with a named owner (§3.5/C) rather
+        // than discovered later as a defect.
+        assert.match(t, QUEUE_STATUS, "§3.7/E: the queue line renders from the carrier, independent of the list body")
     })
 
     it("staged primary targets are excluded from capacity unsurfaced accounting", () => {
