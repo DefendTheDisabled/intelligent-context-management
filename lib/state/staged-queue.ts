@@ -2027,6 +2027,48 @@ export function prepareDegradedCommitCandidate(
 }
 
 /**
+ * CP-ctx-057 C4 — the cause, carried as a primitive so it survives serialization.
+ *
+ * The settlement event below already logged `error`, and that field is why the cause was
+ * lost rather than how it is recovered: `Logger.formatData` sends an object through
+ * `JSON.stringify`, and a standard `Error`'s `message` is NON-ENUMERABLE, so
+ * `CompressionGraphError("duplicate block id", 3)` serialized to
+ * `{"blockId":3,"name":"CompressionGraphError"}` — the two own assignments, never the
+ * sentence naming what failed. The same formatter drops an object whose JSON runs to 50
+ * characters or more ENTIRELY, with no truncation and no marker, so a richer error object
+ * makes the loss total rather than partial.
+ *
+ * A primitive string takes `formatData`'s other branch, which has no length gate. That is
+ * the whole mechanism: this is a serialization fix, not a new diagnostic channel.
+ *
+ * LOCAL ON PURPOSE. Teaching the global logger to serialize `Error` would change every log
+ * site in the plugin, could surface stacks, and is a far wider blast radius than the one
+ * event that needs this. The cap bounds VOLUME if a future message embeds large content; it
+ * is not a redactor, and the current graph predicates name topology and IDs rather than
+ * callback or summary bodies.
+ */
+const QUEUE_FAILURE_ERROR_MESSAGE_LIMIT = 1024
+const QUEUE_FAILURE_ERROR_MESSAGE_TRUNCATED = "…[truncated]"
+
+function queueFailureErrorMessage(error: unknown): string {
+    let message: string
+    try {
+        message = error instanceof Error ? String(error.message) : String(error)
+    } catch {
+        // A thrown value whose own string conversion throws must not add a second failure
+        // to settlement. Settlement is the recovery path; it does not get to fail here.
+        return "Unprintable thrown value"
+    }
+    if (message.length <= QUEUE_FAILURE_ERROR_MESSAGE_LIMIT) return message
+    return (
+        message.slice(
+            0,
+            QUEUE_FAILURE_ERROR_MESSAGE_LIMIT - QUEUE_FAILURE_ERROR_MESSAGE_TRUNCATED.length,
+        ) + QUEUE_FAILURE_ERROR_MESSAGE_TRUNCATED
+    )
+}
+
+/**
  * §4.7 obligation 3, single-homed — *"routes through the shared `stayOpenManagementPhase`
  * transition rather than hand-coding a subset"*.
  *
@@ -2072,6 +2114,7 @@ export function settleFailedManagementAttempt(
         retained: state.stagedOps.map((entry) => entry.seq),
         generation: state.managementActivityGeneration,
         error: detail.error,
+        errorMessage: queueFailureErrorMessage(detail.error),
     })
 }
 
