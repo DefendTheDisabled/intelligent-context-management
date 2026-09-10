@@ -48,6 +48,51 @@ export function findNewestTokenizedAssistant(messages: WithParts[]): WithParts |
 }
 
 /**
+ * INPUT-SIDE reading helpers (CP-ctx-047 D-8). The pair above answers "does this message carry a
+ * completed GENERATION" (output/reasoning). This pair answers "does it carry a PROVIDER READING of
+ * the input side" - a different question, with different arithmetic.
+ *
+ * They are exported together, and must be used together, for the same reason
+ * `findNewestTokenizedAssistant` exists: a selector and the arithmetic measured on what it selects
+ * have to ask the SAME question. `/icm context` previously asked two. It selected the session's
+ * first reading on `input > 0 || cache.read > 0`, then measured `input + cache.read` - omitting
+ * `cache.write` from BOTH. On a first request whose prefix is cache-written that drops most of the
+ * fixed tier, which is precisely the case the tier exists to report; and a reading whose input side
+ * is entirely cache-write could be skipped by the selector before the arithmetic ever ran.
+ *
+ * `cache.write` belongs in both. For Anthropic, input / cache.read / cache.write are disjoint
+ * partitions of total input (`hooks.ts:619-625` - "cache.write MUST be included - excluding it
+ * causes dramatic underreporting").
+ */
+type InputSideTokens =
+    | {
+          input?: number | null
+          cache?: { read?: number | null; write?: number | null } | null
+      }
+    | undefined
+    | null
+
+/** Every input-side component the provider reported, summed - ICM's own count convention. */
+export function inputSideTotal(tokens: InputSideTokens): number {
+    return (tokens?.input ?? 0) + (tokens?.cache?.read ?? 0) + (tokens?.cache?.write ?? 0)
+}
+
+/** True when an assistant message carries a provider reading of the input side. */
+export function hasProviderReading(tokens: InputSideTokens): boolean {
+    return inputSideTotal(tokens) > 0
+}
+
+/** The EARLIEST assistant carrying a provider reading: the session's first request, whose input
+ *  side holds the fixed tier plus the first real user message (CP-ctx-047 2.6). */
+export function findFirstProviderReading(messages: readonly WithParts[]): WithParts | null {
+    for (const msg of messages) {
+        if (msg?.info?.role !== "assistant") continue
+        if (hasProviderReading((msg.info as any).tokens)) return msg
+    }
+    return null
+}
+
+/**
  * §9.4 F2-FIRST-PROJECTION — must this step project the FULL current view?
  *
  * True while the session's newest reading is still the one it INHERITED (or while there is no

@@ -14,8 +14,16 @@
  *
  * HOW WE CALCULATE EACH CATEGORY:
  *
- *   SYSTEM = firstAssistant.input + cache.read - tokenizer(firstUserMessage)
- *            The first response's input contains system + first user message.
+ *   SYSTEM = firstReading.input + cache.read + cache.write - tokenizer(firstUserMessage)
+ *            The first response's INPUT SIDE contains the system tier plus the first user
+ *            message and nothing else, so the subtraction isolates the tier. All three
+ *            input-side components are required: for Anthropic they are disjoint partitions of
+ *            total input, and a first request whose prefix is cache-written carries most of its
+ *            mass in cache.write. Omitting it dropped most of the tier (CP-ctx-047 D-8; the
+ *            derivation is shared from messages/context-observation, and the selector and sum
+ *            from token-utils, so this surface and the topology map cannot drift).
+ *            When either endpoint is absent, or the difference is not positive, SYSTEM reports
+ *            unavailable with a cause - never a clamped zero.
  *
  *   TOOLS  = tokenizer(toolInputs + toolOutputs) - managedTokens
  *            We must tokenize tools anyway for management decisions.
@@ -28,6 +36,12 @@
  *               - Assistant text output tokens
  *               - Reasoning tokens (if persisted by the model)
  *               - Any estimation errors
+ *               Because it is the residual it MOVES WITH SYSTEM: recovering the omitted
+ *               cache.write above grows SYSTEM and shrinks ASSISTANT by exactly that amount.
+ *               total and the corpus are unchanged; only the split moves, toward the truth -
+ *               those bytes were always system-tier, merely misattributed here. And when the
+ *               tier is unavailable this residual would silently absorb the whole unknown
+ *               system mass, so it is disclosed unavailable alongside it (CP-ctx-047 D-8).
  *
  *   TOTAL  = input + output + reasoning + cache.read + cache.write
  *            Provider total (incl. reasoning); OpenCode TUI excludes current-response reasoning.
@@ -60,7 +74,14 @@ import {
     materializeRegionAt,
 } from "../messages/target-classification"
 import type { AsyncRegionContext } from "../messages/target-classification"
-import { countTokens, getCurrentParams, hasTokenizedAssistantUsage } from "../token-utils"
+import {
+    countTokens,
+    getCurrentParams,
+    hasTokenizedAssistantUsage,
+    findFirstProviderReading,
+    inputSideTotal,
+} from "../token-utils"
+import { deriveFixedTier } from "../messages/context-observation"
 import type { AssistantMessage, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
 
 export interface ContextCommandContext {
@@ -77,6 +98,14 @@ interface TokenBreakdown {
     user: number
     assistant: number
     tools: number
+    /**
+     * CP-ctx-047 D-8. Non-null when the fixed tier could not be derived, carrying 2.6's cause.
+     *
+     * It disqualifies BOTH `system` and `assistant`: the first is the tier itself, the second is
+     * the residual that would otherwise absorb the whole unknown tier without saying so. `total`,
+     * `user` and `tools` are measured independently and stay valid.
+     */
+    splitUnavailable: string | null
     toolCount: number
     managedTokens: number
     managedToolCount: number
@@ -149,6 +178,7 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
         user: 0,
         assistant: 0,
         tools: 0,
+        splitUnavailable: null,
         toolCount: 0,
         managedTokens: state.stats.totalManageTokens,
         managedToolCount: managed.size,
@@ -157,16 +187,15 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
         total: 0,
     }
 
-    let firstAssistant: AssistantMessage | undefined
-    for (const msg of messages) {
-        if (msg.info.role === "assistant") {
-            const assistantInfo = msg.info as AssistantMessage
-            if (assistantInfo.tokens?.input > 0 || assistantInfo.tokens?.cache?.read > 0) {
-                firstAssistant = assistantInfo
-                break
-            }
-        }
-    }
+    // CP-ctx-047 D-8 - the session's FIRST provider reading, via the SHARED selector.
+    //
+    // This loop used to test `input > 0 || cache.read > 0`, omitting `cache.write` from the
+    // SELECTION exactly as the arithmetic below omitted it from the SUM. Two sites, one defect:
+    // a reading whose input side is wholly cache-write was skipped here before the arithmetic
+    // could mismeasure it, and a heavily cache-written first request - the case the fixed tier
+    // exists to report - was mismeasured when it was selected. Selector and arithmetic now come
+    // from one place and ask one question (`token-utils`).
+    const firstAssistant = findFirstProviderReading(messages)?.info as AssistantMessage | undefined
 
     let lastAssistant: AssistantMessage | undefined
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -341,13 +370,33 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     const toolInputTokens = countTokens(toolInputParts.join("\n"))
     const toolOutputTokens = countTokens(toolOutputParts.join("\n"))
 
-    if (firstAssistant) {
-        const firstInput =
-            (firstAssistant.tokens?.input || 0) + (firstAssistant.tokens?.cache?.read || 0)
-        breakdown.system = Math.max(0, firstInput - firstUserTokens)
-    }
+    // CP-ctx-047 D-8 - the fixed tier, derived through the SHARED path. Two corrections, both
+    // required by 2.6:
+    //
+    //  (1) The sum is the FULL input side: `input + cache.read + cache.write`. The shipped form
+    //      omitted `cache.write`, so on a first request whose prefix is cache-written it dropped
+    //      most of the tier and then clamped what was left toward zero.
+    //  (2) `Math.max(0, ...)` is gone. A derivation that cannot be made now carries its CAUSE
+    //      instead of `0` - which was a fabricated quantity presented as knowledge, and
+    //      indistinguishable from a genuinely empty tier.
+    //
+    // CONSEQUENCE, intended rather than a regression: `assistant` is the RESIDUAL, so a `system`
+    // that grows by the recovered `cache.write` shrinks `assistant` by exactly that much. The
+    // corpus and `total` are untouched; only the System/Assistant split moves, and it moves toward
+    // the truth - those bytes were always system-tier, merely misattributed to the residual.
+    const fixedTier = deriveFixedTier({
+        firstReadingInputSide: firstAssistant ? inputSideTotal(firstAssistant.tokens) : null,
+        // `countTokens("")` is 0, which is a real count of an empty opening prompt. Only the
+        // absence of a first user message is a missing endpoint, so ask the flag, not the count.
+        firstUserTokens: foundFirstUser ? firstUserTokens : null,
+    })
+    breakdown.system = fixedTier.kind === "available" ? fixedTier.tokens : 0
+    breakdown.splitUnavailable = fixedTier.kind === "unavailable" ? fixedTier.cause : null
 
     breakdown.tools = toolInputTokens + toolOutputTokens
+    // The residual is meaningful only when every term it subtracts is known. With the tier
+    // unavailable it would silently ABSORB the whole unknown system mass - the same fabrication
+    // the clamp used to commit, one column over - so it is disclosed with it, not beside it.
     breakdown.assistant = Math.max(
         0,
         breakdown.total - breakdown.system - breakdown.user - breakdown.tools,
@@ -398,6 +447,17 @@ function formatContextMessage(breakdown: TokenBreakdown, config: PluginConfig): 
     lines.push("")
 
     for (const cat of categories) {
+        // CP-ctx-047 D-8 - the fixed tier could not be derived, so neither the System row nor the
+        // Assistant residual is knowledge. Disclose the cause rather than draw a bar for a number
+        // nothing measured. User, Tools and the total are measured independently and still render.
+        if (
+            breakdown.splitUnavailable !== null &&
+            (cat.label === "System" || cat.label === "Assistant")
+        ) {
+            const label = `${cat.label.padEnd(maxLabelLen)} ${"n/a".padStart(5)}  `
+            lines.push(`${label}unavailable (${breakdown.splitUnavailable})`)
+            continue
+        }
         const bar = createBar(cat.value, breakdown.total, barWidth, cat.char)
         const percentage =
             breakdown.total > 0 ? ((cat.value / breakdown.total) * 100).toFixed(1) : "0.0"
