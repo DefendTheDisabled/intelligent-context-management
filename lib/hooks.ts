@@ -2124,6 +2124,9 @@ export function createChatMessageTransformHandler(
             pendingUserWarnings.push({ message: buildUnrenderableBlocksWarning(blockIds) })
         }
 
+        // CP-ctx-047 S3 — withholding membership BEFORE overflow runs, so the consumers below can
+        // tell whether the render snapshot's active table still describes the transcript they see.
+        const withheldBeforeOverflow = new Set(state.overflowWithheldCallIds)
         const overflowResult = applyOverflowProtection(
             state,
             slog,
@@ -2134,6 +2137,36 @@ export function createChatMessageTransformHandler(
             renderSnapshot.resolveUnwithheldActive,
         )
         pendingUserWarnings.push(...overflowResult.warnings)
+        // CP-ctx-047 S3 — `renderSnapshot.activeTable` was materialized at :2084, BEFORE the call
+        // above. Overflow may withhold (adding members) and may clear (removing them); either way
+        // that table can now describe a transcript that no longer exists. Both consumers below
+        // observe the POST-overflow array:
+        //
+        //   - the topology census, whose body-protected overlay otherwise reports a withholding
+        //     notice as a live protected body — the notice is measured correctly (the census walks
+        //     the presented array) but attributed as a body, contradicting the same block's own
+        //     "withheld outputs: N, counted as their notices" line;
+        //   - `insertManagementContext`, which reads the same table for form eligibility. This one
+        //     is DEFENSIVE ONLY and changes no observable behaviour today: `isManageableEligible`
+        //     (`inject.ts:360`) rejects a withheld callID through an explicit guard that never
+        //     consults this table, so the population is already correct with a stale one. Reverting
+        //     just this argument is an EQUIVALENT MUTATION, measured as such rather than claimed as
+        //     a fix. It is passed anyway so the two consumers cannot disagree about the transcript
+        //     they are both describing, and so that explicit guard is belt-and-braces rather than
+        //     the only thing between a stale form and the advertised list.
+        //
+        // Rebuilt ONLY when membership actually changed — the ordinary step pays one Set copy of a
+        // normally-empty registry instead of re-materializing every tool call. Compared by
+        // MEMBERSHIP rather than size: overflow can add and clear within one step, and a size-only
+        // test would report that pair as unchanged. That last distinction is reasoned, NOT pinned:
+        // no fixture drives an add and a clear in the same step, so a size-only comparison survives
+        // the suite. Recorded here rather than defended with a test shaped to kill it.
+        const withheldMembershipChanged =
+            state.overflowWithheldCallIds.size !== withheldBeforeOverflow.size ||
+            [...state.overflowWithheldCallIds].some((callID) => !withheldBeforeOverflow.has(callID))
+        const observedActiveTable = withheldMembershipChanged
+            ? renderSnapshot.resolveCurrentActive()
+            : renderSnapshot.activeTable
 
         // Acquire storage membership only after overflow has had the opportunity to enter a fresh
         // management phase. The classification and chronology above remain pre-management; this
@@ -2188,7 +2221,7 @@ export function createChatMessageTransformHandler(
                 state,
                 presented: output.messages,
                 raw: rawPersistenceEvidence,
-                activeTable: renderSnapshot.activeTable,
+                activeTable: observedActiveTable,
                 activeBlocks: renderSnapshot.view.activeBlocks,
                 callbacks: callbackVerdictsFrom(preManagementClassifications),
                 enabled: { prune: capabilities.prune, distill: capabilities.distill },
@@ -2213,7 +2246,7 @@ export function createChatMessageTransformHandler(
             output.messages,
             asyncRegionListInput,
             asyncRegionListEvidenceReadFailed,
-            renderSnapshot.activeTable,
+            observedActiveTable,
             topologyBlock,
         )
 

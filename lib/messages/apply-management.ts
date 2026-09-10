@@ -73,6 +73,7 @@ export const applyManagement = (
 ): CompressionSnapshot & {
     activeTable: import("../state/types").ActiveRepresentationTable
     resolveUnwithheldActive: () => import("../state/types").ActiveRepresentationTable
+    resolveCurrentActive: () => import("../state/types").ActiveRepresentationTable
 } => {
     // Rendering and public block reach share current graph replay plus per-block certification.
     // Historical summary bridging belongs exclusively to version-scoped migration, never here.
@@ -201,6 +202,32 @@ export const applyManagement = (
         if (state.outputAuthority !== authority) throw new Error("Output authority changed after render snapshot")
         return unwithheld ??= materializeUnwithheld()
     }
+    // CP-ctx-047 S3 - the same graph under the withholding registry AS IT STANDS AT CALL TIME.
+    // `active` above was materialized from that registry as it stood BEFORE
+    // `applyOverflowProtection` ran, and overflow both withholds and clears. A consumer that
+    // observes the POST-overflow transcript therefore pairs a withholding notice with the
+    // representation its body had before it was withheld - the notice is measured (the census
+    // walks the presented array) but attributed as a live, body-protected output, which is
+    // exactly the "withheld notice has no live body" contract inverted.
+    //
+    // Reads `state.overflowWithheldCallIds` HERE rather than through the captured
+    // `materialization`, so correctness does not rest on overflow mutating that set in place
+    // rather than replacing it. That aliasing happens to hold today; it is not a premise worth
+    // depending on silently.
+    //
+    // Deliberately NOT memoized. `unwithheld` may cache because its policy is constant (nothing
+    // withheld); this one's answer changes with the registry, so a cached table would reintroduce
+    // the staleness it exists to remove.
+    const resolveCurrentActive = () => {
+        if (state.outputAuthority !== authority) throw new Error("Output authority changed after render snapshot")
+        return materializeCandidateActiveTable({
+            ...materialization,
+            withholdingView: {
+                withheldCallIds: state.overflowWithheldCallIds,
+                storageOnlyCallIds: new Set<string>(),
+            },
+        }, computeOrderedPartIdsFingerprint, replaySnapshot.commitSurvives)
+    }
     filterCompressedRanges(state, logger, messages, compressionView)
     const canonical = projectCandidateModelView(messages, active, compressionView.omittedMessageIds)
     // Projection already deep-copies addressed raw/replacement tool parts. Complete mutable
@@ -226,7 +253,7 @@ export const applyManagement = (
             replaySnapshot.commitSurvives,
         )
     }
-    return { ...compressionSnapshot, activeTable: active, resolveUnwithheldActive }
+    return { ...compressionSnapshot, activeTable: active, resolveUnwithheldActive, resolveCurrentActive }
 }
 
 type ApplyManagementOptions =
