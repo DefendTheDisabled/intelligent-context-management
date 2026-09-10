@@ -137,7 +137,7 @@ export type UnitChannel =
 /** §2.3's base columns. Named for the CONTAINER, not the direction (`tools` counts input too). */
 export type BaseColumn = "text" | "tools" | "regions" | "blocks"
 
-const CHANNEL_COLUMN: Readonly<Record<UnitChannel, BaseColumn>> = {
+export const CHANNEL_COLUMN: Readonly<Record<UnitChannel, BaseColumn>> = {
     prose: "text",
     "tool-input": "tools",
     "tool-input-framing": "tools",
