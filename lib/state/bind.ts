@@ -1399,10 +1399,11 @@ export function bindPreparedQueue(input: {
  * class's own gate documentation denies: `PersistenceMembershipEvidence` describes a request-only
  * message as "one an earlier plugin in the shared-output chain appended, exactly as ICM appends
  * its own", and `target-classification.ts` says the transform array contains request-only
- * messages, "ICM's own included" — a subset, not the set. The path was always safe, because the
- * guarantee is carried by the envelope-plus-witness conjunction above rather than by any census
- * of who can appear here. Only the stated reason was false, and a future lane reasoning "only
- * U1/U2 can be request-only at this seam" would have inherited it.
+ * messages, "ICM's own included" — a subset, not the set. The path was always safe, for the
+ * reason the paragraph above gives: prior admission against storage, plus this resolver's fresh
+ * re-derivation of target and classification. A census of who can appear here was never what
+ * carried it. Only the stated reason was false, and a future lane reasoning "only U1/U2 can be
+ * request-only at this seam" would have inherited it.
  */
 export function regionEvidenceResolver(
     messages: readonly WithParts[],
