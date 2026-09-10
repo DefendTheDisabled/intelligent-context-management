@@ -754,10 +754,12 @@ function isRenderableRef(
         : renderableCallID(state, ref, active) !== null
 }
 
+// CP-ctx-047 §3.6 — no `messages` parameter. The position now comes from the coordinate captured
+// for this transform, so this renderer no longer supplies the array its percentile is measured
+// against, and cannot supply the wrong one.
 function renderManageableLine(
     c: ManageableDisplayCandidate,
     state: SessionState,
-    messages: WithParts[],
     config: PluginConfig,
 ): string {
     const description = c.description ? `${c.tool}, ${c.description}` : c.tool
@@ -765,7 +767,10 @@ function renderManageableLine(
     const hint = getItemHint(c.tool, c.tokenCount)
     const hintSuffix = hint ? ` [${hint}]` : ""
     // F3a (CP-ICM-cache-aware-operations): continuous context-depth cost signal, appended.
-    const posSuffix = formatPositionHint(c.ref, state, messages, config)
+    // OMITS when no current coordinate exists — the list is rendered by the same transform that
+    // captures one, so absence here means a real fault, not a routine gap worth a suffix on
+    // every line.
+    const posSuffix = formatPositionHint(c.ref, state, config)
     return `${c.ref}: ${description}${tokenSuffix}${hintSuffix}${posSuffix}`
 }
 
@@ -809,7 +814,7 @@ function buildCapacityDeltaNotice(
     if (candidates.length === 0) return null
     const cap = config.contextAwareness.manageableListCap ?? 40
     const { shown, hidden } = applyDisplayCap(candidates, cap)
-    const lines = shown.map((c) => renderManageableLine(c, state, messages, config))
+    const lines = shown.map((c) => renderManageableLine(c, state, config))
     for (const c of shown) state.manageableListSurfacedRefs.add(c.ref)
     const n = shown.length
     const verb = n === 1 ? "output has" : "outputs have"
@@ -939,7 +944,7 @@ const buildManageableItemsList = (
         // surfaced by the landed delta/pagination path, not the durable base.
         state.entryListLines = shown.map((c) => ({
             ref: c.ref,
-            line: renderManageableLine(c, state, messages, config),
+            line: renderManageableLine(c, state, config),
         }))
         state.entryListOverflow =
             hidden > 0

@@ -44,6 +44,11 @@ export function exitManagementPhase(state: SessionState): void {
     state.phaseReason = null
     state.manageableIdMap.clear()
     state.manageableIdMapFrozen = false
+    // CP-ctx-047 §3.6 — `presentationCoordinate` is deliberately NOT cleared here, and the
+    // asymmetry with the line above is the decision, not an omission. The coordinate is
+    // TRANSFORM state, not phase state: closing a phase does not reorder the transcript, so the
+    // captured order is still true afterwards. Clearing it would invent unavailability, and the
+    // generation gate already refuses any coordinate a later transform superseded.
     // CP-ctx-054 L3 — region enumeration is a phase-local cache of derived eligibility. Clear it
     // with the sync map and phase grants so stale refs, forms, or authority cannot cross phases.
     state.asyncRegionListMap.clear()

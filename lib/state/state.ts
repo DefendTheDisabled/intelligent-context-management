@@ -95,6 +95,11 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         toolIdList: [],
         manageableIdMap: new Map<string, string>(),
         manageableIdMapFrozen: false,
+        // CP-ctx-047 §3.6 — no transform has run for this session, so there is no presented order
+        // to report a position from. Null is the honest starting value: every `pos ~N%` surface
+        // discloses unavailable until a transform captures one.
+        presentationCoordinate: null,
+        transformGeneration: 0,
         asyncRegionListMap: new Map(),
         stagedOps: [],
         // CQ-10: the resting/closed value, never an absence.
@@ -239,6 +244,13 @@ export function resetSessionState(state: SessionState): void {
     state.toolIdList = []
     state.manageableIdMap = new Map<string, string>()
     state.manageableIdMapFrozen = false
+    // CP-ctx-047 §3.6 — a new session's transcript is not the old one, so the captured order is
+    // meaningless here. `transformGeneration` ADVANCES rather than resetting, for the same reason
+    // `planGeneration` does above: a generation number a stale record might still carry must never
+    // be reissued. Clearing the coordinate already makes that unreachable; advancing keeps it so
+    // if a later record ever outlives this reset.
+    state.presentationCoordinate = null
+    state.transformGeneration++
     state.asyncRegionListMap = new Map()
     state.stagedOps = []
     state.stagedPrimaryTargets = new Set<string>()

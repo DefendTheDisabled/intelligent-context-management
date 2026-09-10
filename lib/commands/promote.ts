@@ -555,7 +555,12 @@ function promoteCompoundRef(
     state.promotedCallIds.add(callID)
 
     const description = formatToolDescription(entry)
-    const hint = formatPositionHint(ref, state, messages, config)
+    // CP-ctx-047 §3.6 — the position comes from the presented-order coordinate, never from this
+    // handler's `messages`, which is the RAW IPC-fetched array and differs from what the model saw
+    // by omitted parents, generated carriers and withheld bodies. DISCLOSES when no current
+    // coordinate exists: on a single confirmation line, for a ref the agent may have just read
+    // `pos ~66%` for, a silently dropped suffix reads as a changed fact rather than a missing one.
+    const hint = formatPositionHint(ref, state, config, "disclose")
     const standing = compressStanding(compressProtected)
     switch (branch.kind) {
         case "raw-ordinary": {

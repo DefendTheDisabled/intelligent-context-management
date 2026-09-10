@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { isCompleteClosurePair } from "./closure-record"
 import { isMessageOutsideModelView } from "../shared-utils"
 import { Logger } from "../logger"
-import type { SessionState, WithParts } from "../state"
+import type { PresentationCoordinate, SessionState, WithParts } from "../state"
 import type { PluginConfig } from "../config"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
 import {
@@ -697,28 +697,90 @@ export function compoundRefFragmentKind(ref: string): "call-id" | "region" | nul
 }
 
 /**
+ * CP-ctx-047 §3.6 — capture THE one presented-order coordinate for this transform.
+ *
+ * Called once per transform, at the pipeline point §2.1 fixes the observation on: after management
+ * and overflow have had their say, immediately before injection appends this request's carriers.
+ * That is the array the model actually receives, and it is the only array a position percentile
+ * may be measured against.
+ *
+ * Unconditional by design. Gating this on the management phase would leave `icm-cmd promote`
+ * reading a work-phase coordinate on the first step after `icm-cmd init-management` opens a phase
+ * out of band — a reachable ordering, since the CLI runs between transforms, not inside one.
+ */
+export function capturePresentationCoordinate(state: SessionState, messages: WithParts[]): void {
+    const indexById = new Map<string, number>()
+    for (let i = 0; i < messages.length; i++) indexById.set(messages[i].info.id, i)
+    state.presentationCoordinate = {
+        transformGeneration: state.transformGeneration,
+        indexById,
+        total: messages.length,
+    }
+}
+
+/**
+ * CP-ctx-047 §3.6 — the single staleness gate, and the only home of the invalidation rule.
+ *
+ * A coordinate is current when the transform that captured it is the most recent one to have run.
+ * `transformGeneration` advances at the top of every transform while the capture happens just
+ * before injection, so a coordinate whose generation is behind was produced by a transform that
+ * aborted before presenting, or belongs to a transcript this process no longer holds.
+ *
+ * Returning `null` rather than a best-effort value is the point: §3.6 forbids reporting a
+ * different number under the same label, so an unusable coordinate must be visible as absent to
+ * every caller instead of quietly degrading into one.
+ */
+export function currentPresentationCoordinate(state: SessionState): PresentationCoordinate | null {
+    const coordinate = state.presentationCoordinate
+    if (!coordinate) return null
+    return coordinate.transformGeneration === state.transformGeneration ? coordinate : null
+}
+
+/** CP-ctx-047 §3.6 — what a disclosing caller renders when no current coordinate exists. */
+export const POSITION_UNAVAILABLE = " (pos unavailable)"
+
+/**
  * Format a continuous context-depth position hint for a manageable ref (F3a,
  * CP-ICM-cache-aware-operations). Renders the item's message position in the CURRENT context as a
  * percentile — a re-processing COST signal: managing an item invalidates the byte-exact prefix
  * cache from its position to the tip, so low-% items sit in the cache-anchor region and high-%
  * items are nearly free. Message-index proxy BY DESIGN (per-output `tokenCount` is not cumulative
- * byte position). Inform-only — never gates eligibility. Returns "" when positionHints is off or
- * the position cannot be resolved (no banding, no reordering — D2).
+ * byte position). Inform-only — never gates eligibility. Returns "" when positionHints is off (no
+ * banding, no reordering — D2).
+ *
+ * CP-ctx-047 §3.6 — the ordinal comes from the stored coordinate, NOT from an array the caller
+ * hands in. The array parameter is REMOVED rather than merely left unused: the two callers hold
+ * different arrays — the list render runs inside the transform and sees the presented one, while
+ * `icm-cmd promote` runs out of band over raw IPC-fetched messages — and for as long as the helper
+ * accepted an array, passing the wrong one was both possible and silent. It is now unwritable.
+ *
+ * `whenUnavailable` is the one place the two callers legitimately differ. The list OMITS, which is
+ * the incumbent behaviour for an unresolvable position and the right one for a surface whose
+ * coordinate is captured in the very transform that renders it. Promote DISCLOSES: it is a single
+ * confirmation line, the agent may have just read `pos ~66%` for that same ref in the list, and
+ * silently dropping the suffix there reads as a changed fact rather than a missing one. Neither
+ * form substitutes the raw index, which is what §3.6 actually forbids.
  */
 export function formatPositionHint(
     compoundRef: string,
     state: SessionState,
-    messages: WithParts[],
     config: PluginConfig,
+    whenUnavailable: "omit" | "disclose" = "omit",
 ): string {
     if (!config.contextAwareness.positionHints) return ""
     const parsed = parseCompoundRef(compoundRef)
     if (!parsed) return ""
     const rawId = state.messageRefs.byRef.get(parsed.messageRef)
     if (rawId === undefined) return ""
-    const idx = messages.findIndex((m) => m.info.id === rawId)
-    if (idx < 0) return ""
-    const denom = Math.max(1, messages.length - 1)
+    // The two resolution failures above stay silent in both modes: they mean the REF names nothing
+    // in this session, which is a different fact from "the position is unavailable" and is already
+    // reported by whatever rejected the ref. Only a missing or superseded COORDINATE discloses.
+    const unavailable = whenUnavailable === "disclose" ? POSITION_UNAVAILABLE : ""
+    const coordinate = currentPresentationCoordinate(state)
+    if (!coordinate) return unavailable
+    const idx = coordinate.indexById.get(rawId)
+    if (idx === undefined) return unavailable
+    const denom = Math.max(1, coordinate.total - 1)
     return ` (pos ~${Math.round((idx / denom) * 100)}%)`
 }
 

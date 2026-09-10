@@ -33,7 +33,11 @@ import {
     resolveQueueCurrencyIdentity,
 } from "./messages/overflow-protection"
 import { computeJournalReconciliation } from "./messages/journal-reconciliation"
-import { buildToolIdList, stripHallucinations } from "./messages/utils"
+import {
+    buildToolIdList,
+    capturePresentationCoordinate,
+    stripHallucinations,
+} from "./messages/utils"
 import {
     computeReconciliation,
     selectProviderReading,
@@ -1735,6 +1739,15 @@ export function createChatMessageTransformHandler(
             return
         }
 
+        // CP-ctx-047 §3.6 — advance transform identity BEFORE anything that can abort. Sited here
+        // because this is the first point at which a session exists: the two returns above have no
+        // state to stamp, while everything below — the refused-sidecar throw included — can leave
+        // the transform without reaching `capturePresentationCoordinate`. That gap IS the staleness
+        // rule: a coordinate whose generation is behind this one was captured by a transform that
+        // is no longer the most recent, so `icm-cmd promote` discloses unavailable instead of
+        // reporting an ordinal measured against a transcript that has moved on.
+        state.transformGeneration++
+
         // Session-scoped logger (DD-1/R1): the whole transform pipeline (context
         // usage, tool-cache sync, manageable-map build, injection) logs to this
         // session's per-session daily file.
@@ -2183,6 +2196,15 @@ export function createChatMessageTransformHandler(
                 countText: countTokens,
             })
         }
+
+        // CP-ctx-047 §3.6 — capture THE one coordinate, from the same array §2.1 fixes the
+        // observation on and immediately before injection appends this request's carriers. Both
+        // `pos ~N%` surfaces read it: the list render inside the call below, and `icm-cmd promote`
+        // out of band, which holds only the raw IPC-fetched array and must not measure against it.
+        // Unconditional — a management-phase gate here would leave promote reading a superseded
+        // coordinate on the first step after `icm-cmd init-management` opens a phase between
+        // transforms.
+        capturePresentationCoordinate(state, output.messages)
 
         insertManagementContext(
             state,

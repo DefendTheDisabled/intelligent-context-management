@@ -192,6 +192,12 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     state.toolIdList = []
     state.manageableIdMap = new Map<string, string>()
     state.manageableIdMapFrozen = false
+    // CP-ctx-047 §3.6 — native compaction rewrites the transcript, so an order captured against
+    // the pre-compaction presented array describes messages that are no longer there. This is one
+    // of the three homes where the coordinate's MEANING is destroyed rather than merely re-scoped;
+    // the generation gate would also catch it on the next transform, and clearing here means the
+    // window between retirement and that transform discloses instead of relying on it.
+    state.presentationCoordinate = null
     state.asyncRegionListMap = new Map()
     state.stagedOps = []
     state.stagedPrimaryTargets = new Set<string>()

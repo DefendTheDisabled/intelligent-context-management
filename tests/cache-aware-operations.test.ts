@@ -2,6 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
+import { capturePresentationCoordinate } from "../lib/messages/utils.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
@@ -180,6 +181,15 @@ describe("F3a: manageable-items list position hints", () => {
     it("appends a continuous (pos ~N%) — early item low %, last item high %", () => {
         const state = mgmtState()
         const messages = buildSetup(state)
+        // CP-ctx-047 §3.6 — the ordinal now comes from the coordinate the transform captures, not
+        // from the array this renderer is handed, so the fixture must capture one the way
+        // production does. The PROPERTY under test is unchanged and both numbers below are
+        // untouched: an early row reads low and the newest reads 100%. What guards it now is the
+        // capture plus the pairing in `tests/cp047-one-coordinate.test.ts`, where this same array
+        // renders with NO coordinate and gets no hint at all — which is what makes these two
+        // numbers attributable to the coordinate rather than to the array.
+        state.transformGeneration++
+        capturePresentationCoordinate(state, messages)
         insertManagementContext(state, makeConfig({ positionHints: true }), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, /msg0001-aaaaaa:.*\(pos ~20%\)/, "early item annotated ~20%")
@@ -189,10 +199,18 @@ describe("F3a: manageable-items list position hints", () => {
     it("positionHints=false → no hint (current format preserved, D2)", () => {
         const state = mgmtState()
         const messages = buildSetup(state)
+        // CP-ctx-047 §3.6 — capturing here is LOAD-BEARING, not symmetry with the test above.
+        // Without a coordinate this assertion passes whether the toggle works or not, because an
+        // absent coordinate suppresses the hint by itself; the toggle would then be credited for a
+        // suppression it did not cause. Capturing one makes a hint genuinely available, so the
+        // absence below is attributable to `positionHints: false` and to nothing else.
+        state.transformGeneration++
+        capturePresentationCoordinate(state, messages)
         insertManagementContext(state, makeConfig({ positionHints: false }), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, /<manageable-outputs>/, "list still injected")
         assert.doesNotMatch(injected, /\(pos ~/, "no position hint when toggled off")
+        assert.doesNotMatch(injected, /\(pos unavailable\)/, "and no disclosure in its place")
     })
 })
 
@@ -220,6 +238,13 @@ describe("D6: promote confirmation includes the position hint", () => {
             makeUserMessage("u1"),
             makeAssistantTool("a_task", callID, "task"), // task at index 3 → ~100%
         ]
+        // CP-ctx-047 §3.6 — promote no longer measures against the array it is handed; it reads
+        // the coordinate the transform captured. Here the two coincide, which is why the ~100%
+        // below is unchanged. The property that the two can DIVERGE — and that promote must follow
+        // the presented order — is what `tests/cp047-one-coordinate.test.ts` now guards, with a
+        // fixture whose raw and presented ordinals are deliberately different.
+        state.transformGeneration++
+        capturePresentationCoordinate(state, messages)
         const result = await handlePromote({
             client: {},
             state,
@@ -247,6 +272,13 @@ describe("D6: promote confirmation includes the position hint", () => {
         state.messageRefs.byRawId.set("a_t", "msg0001")
         state.messageRefs.byRef.set("msg0001", "a_t")
         const messages = [makeUserMessage("u0"), makeAssistantTool("a_t", callID, "task")]
+        // CP-ctx-047 §3.6 — load-bearing for the same reason as the list toggle above: with no
+        // coordinate this assertion passes regardless of the toggle, since promote would then
+        // render `(pos unavailable)`, which `/\(pos ~/` does not match either. Capture one so a
+        // hint is genuinely available, and assert BOTH forms are absent — otherwise the second
+        // outcome hides behind the first.
+        state.transformGeneration++
+        capturePresentationCoordinate(state, messages)
         const result = await handlePromote({
             client: {},
             state,
@@ -258,6 +290,7 @@ describe("D6: promote confirmation includes the position hint", () => {
         })
         assert.equal(result.success, true)
         assert.doesNotMatch(result.message, /\(pos ~/, "no hint when toggled off")
+        assert.doesNotMatch(result.message, /\(pos unavailable\)/, "and no disclosure in its place")
     })
 })
 
@@ -452,6 +485,14 @@ describe("LOW-2: production default config path (deepCloneConfig(defaultConfig))
         ls.messageRefs.byRawId.set("a1", "msg0001")
         ls.messageRefs.byRef.set("msg0001", "a1")
         const lmsgs = [makeUserMessage("u0"), makeAssistantTool("a1", "toolu_aaaaaa", "bash")]
+        // CP-ctx-047 §3.6 — the production path captures this in `hooks.ts` immediately before
+        // injection; a fixture calling the renderer directly has to stand in for that. What this
+        // test still uniquely guards is unchanged: that `positionHints` is genuinely default-ON
+        // through the REAL config shape, not a hand-built partial. The end-to-end capture-and-read
+        // through the actual transform handler is guarded separately in
+        // `tests/cp047-one-coordinate.test.ts`.
+        ls.transformGeneration++
+        capturePresentationCoordinate(ls, lmsgs)
         insertManagementContext(ls, cfg, noopLogger, lmsgs)
         assert.match(
             collectInjectedText(lmsgs),

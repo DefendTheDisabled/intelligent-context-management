@@ -139,6 +139,10 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // auto-removed content is correctly excluded.
     state.manageableIdMap.clear()
     state.manageableIdMapFrozen = false
+    // CP-ctx-047 §3.6 — `presentationCoordinate` is deliberately NOT cleared here (same reasoning
+    // as `exitManagementPhase`). It would have a cost, too: no transform runs between this command
+    // and a `promote` issued beside it, so clearing would strip the position from exactly the
+    // promotions a retarget exists to enable, for a coordinate that is still accurate.
     // CP-040 §4.2 — cleared with the grants below for the same reason `manageableIdMap` is
     // cleared with them: it is grant-derived, and a retarget re-grants from scratch.
     state.asyncRegionListMap.clear()

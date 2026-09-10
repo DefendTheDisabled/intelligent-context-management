@@ -612,6 +612,36 @@ export interface ContextAwareness {
     inheritedReadingCutoff?: number
 }
 
+/**
+ * CP-ctx-047 §3.6 — THE one presented-order coordinate: where each message sits in the
+ * transcript the model actually receives.
+ *
+ * It exists because two surfaces render `pos ~N%` from two different arrays. The list-candidate
+ * render runs inside the transform and sees the PRESENTED array; `icm-cmd promote` runs out of
+ * band over the IPC-fetched RAW array, and the two differ by omitted parents, generated carriers
+ * and withheld bodies. Deriving the ordinal from whichever array a caller happened to hold
+ * reported a different number under the same label — and not a neutral one: after compression a
+ * raw index OVERSTATES an item's percentile and so UNDERSTATES the reprocessing cost the hint
+ * exists to signal, making early content look cheaper to rewrite than it is.
+ *
+ * `transformGeneration` is the identity of the transform that captured this order, and comparing
+ * it is the WHOLE invalidation rule (`currentPresentationCoordinate`). It is deliberately not a
+ * rule about which mutations move positions: appends leave earlier indices alone while management
+ * shifts them, and any policy reasoning from that breaks the first time an operation is added.
+ * Identity comparison is invariant to all of it.
+ *
+ * `total` is carried rather than read back from `indexById.size` so a duplicate message ID cannot
+ * silently move the denominator.
+ */
+export interface PresentationCoordinate {
+    /** `SessionState.transformGeneration` as it stood when this order was captured. */
+    transformGeneration: number
+    /** Raw message ID to its index in the presented array. */
+    indexById: Map<string, number>
+    /** Presented array length — the denominator's source, independent of `indexById`. */
+    total: number
+}
+
 export interface SessionState {
     /** Immutable, initialized process capability; never persisted or inherited by a fork. */
     ordinaryCounters: import("../accounting/ordinary-body-counter").OrdinaryCounterRegistry
@@ -657,6 +687,28 @@ export interface SessionState {
     /** True when manageableIdMap has been frozen for the current management phase.
      *  Distinguishes "not yet built" from "built and legitimately empty." */
     manageableIdMapFrozen: boolean
+    /** CP-ctx-047 §3.6 — the presented order captured by the most recent transform to reach
+     *  injection, or `null` when none has. Process-local and NEVER persisted (§9 row 14): a
+     *  restored session has no presented array yet, and manufacturing one is exactly the silent
+     *  substitution §3.6 forbids. Distinguishes "no transform has captured one" (null) from
+     *  "captured by a superseded transform" (generation mismatch); both disclose, neither
+     *  substitutes.
+     *
+     *  CLEARED where the presented array's MEANING is destroyed: session init, whole-state reset
+     *  for a new session, and compaction retirement. Deliberately NOT cleared at the two
+     *  phase-scoped homes that clear `manageableIdMap` (`exitManagementPhase`, `icm-cmd reset`):
+     *  a phase transition does not reorder the transcript, so a clear there would invent
+     *  unavailability for a coordinate that is still true, and the generation gate already covers
+     *  every case such a clear could. */
+    presentationCoordinate: PresentationCoordinate | null
+    /** CP-ctx-047 §3.6 — transform identity, advanced once at the TOP of every transform that has
+     *  a session, before any work that can abort. The gap between that bump and the capture just
+     *  before injection is precisely "a transform ran but produced no presented order", so a
+     *  coordinate left from an earlier transform fails `currentPresentationCoordinate` and
+     *  discloses rather than reporting a superseded ordinal. Process-local; on whole-state reset
+     *  it ADVANCES rather than resetting to 0, for the reason `planGeneration` does — reusing a
+     *  generation a stale record might still carry is the one thing an identity must never do. */
+    transformGeneration: number
     /** CP-040 §4.2 — region ref → promoted async region. The sibling enumeration `manageableIdMap`
      *  cannot hold, because a region has no callID. Appended by `icm-cmd promote`, never at entry:
      *  a region's eligibility only ever ARRIVES mid-phase, so it is structurally delta-only.
