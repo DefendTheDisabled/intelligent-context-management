@@ -240,3 +240,90 @@ describe("CP-ctx-047 9 row 8: /icm context is the second consumer", () => {
         assert.deepEqual(v, { kind: "available", tokens: 1_000 })
     })
 })
+
+/**
+ * AUDIT S5, second half - `/icm context` moved to the SAME endpoint as the topology map.
+ *
+ * D-8 requires shared derivation, and sharing `deriveFixedTier` never constrained what was fed
+ * INTO it. The map was corrected first; leaving this consumer on the old test would have kept a
+ * known-wrong endpoint alive to preserve a number, which preserves a WRONG number.
+ *
+ * The old admission test was `!isHiddenUser && !isTaskOutputMessage` - visible host content that
+ * is not a delivered Task callback. It excluded a callback correctly and ADMITTED every other
+ * all-synthetic host message as the opening prompt. The two tests below are the two shapes that
+ * distinguishes, and the third pins what deliberately did NOT move.
+ */
+describe("CP-ctx-047 audit S5: /icm context derives the AUTHORED endpoint (D-8 parity)", () => {
+    // No cache terms, so System is exactly `input - firstUserTokens`: a moved endpoint shows up
+    // as a moved System and nothing else can account for the difference.
+    const READING = { input: 40_000, output: 10, reasoning: 0, cache: { read: 0, write: 0 } }
+    /** All-synthetic and NOT a classified callback - precisely the class the old test admitted. */
+    const CONTINUATION = "CONTINUATION AFTER COMPACTION. ".repeat(40)
+    const AUTHORED = "THE REAL OPENING INSTRUCTION. ".repeat(6)
+    /** A host-added expansion riding the SAME message as a genuine instruction. */
+    const EXPANSION = "<file path=/src/big.ts>" + "X".repeat(1_500) + "</file>"
+
+    const syntheticText = (id: string, text: string) => ({ ...textPart(id, text), synthetic: true })
+
+    it("FIXTURE GUARD: the authored and pre-S5 endpoints are genuinely different figures", () => {
+        // If either pair coincided, the assertions below would pass for both the corrected and the
+        // uncorrected endpoint, and this block would silently stop testing anything.
+        assert.notEqual(countTokens(AUTHORED), countTokens(CONTINUATION))
+        assert.notEqual(countTokens(AUTHORED), countTokens(AUTHORED + "\n" + EXPANSION))
+    })
+
+    it("an all-synthetic non-callback host message is NOT the opening prompt", () => {
+        const messages = [
+            message("u_cont", "user", 100, [syntheticText("p1", CONTINUATION)]),
+            message("u_open", "user", 200, [textPart("p2", AUTHORED)]),
+            message("a1", "assistant", 300, [textPart("p3", "reply")], READING),
+        ]
+        const b = analyzeTokens(createSessionState(), messages as any)
+        assert.equal(
+            b.system,
+            inputSideTotal(READING) - countTokens(AUTHORED),
+            "System must subtract the authored prompt, not the compaction continuation",
+        )
+        assert.notEqual(
+            b.system,
+            inputSideTotal(READING) - countTokens(CONTINUATION),
+            "that is the figure the pre-S5 CLI reported for this session",
+        )
+    })
+
+    it("an instruction sharing its message with a host expansion IS the opening prompt", () => {
+        const messages = [
+            message("u_open", "user", 100, [
+                textPart("p1", AUTHORED),
+                syntheticText("p2", EXPANSION),
+            ]),
+            message("a1", "assistant", 200, [textPart("p3", "reply")], READING),
+        ]
+        const b = analyzeTokens(createSessionState(), messages as any)
+        assert.equal(
+            b.system,
+            inputSideTotal(READING) - countTokens(AUTHORED),
+            "the endpoint counts the authored part only - admitting the message and then counting " +
+                "all of its text would move the defect rather than fix it",
+        )
+    })
+
+    it("the USER tier does NOT move: host-synthetic bytes stay counted there", () => {
+        // The scope boundary, pinned. `isHiddenUser` still governs the User tier, and DR-8 bullet 3
+        // keeps a co-part's bytes in User while present - the model pays for them. Only the
+        // ENDPOINT narrowed, so a change that also moved User would be a different, wider change.
+        const messages = [
+            message("u_open", "user", 100, [
+                textPart("p1", AUTHORED),
+                syntheticText("p2", EXPANSION),
+            ]),
+            message("a1", "assistant", 200, [textPart("p3", "reply")], READING),
+        ]
+        const b = analyzeTokens(createSessionState(), messages as any)
+        assert.equal(
+            b.user,
+            countTokens([AUTHORED, EXPANSION].join("\n")),
+            "User keeps the expansion; only the endpoint stopped counting it",
+        )
+    })
+})

@@ -65,7 +65,7 @@ import { sendIgnoredMessage } from "../ui/notification"
 import { formatTokenCount } from "../ui/utils"
 import { isMessageOutsideModelView } from "../shared-utils"
 import { deriveCommandCompressionView } from "./message-counts"
-import { isVisibleHostUserMessage } from "../messages/utils"
+import { isUserAuthoredMessage, isVisibleHostUserMessage } from "../messages/utils"
 import { getActiveRegionPartText, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import type { AsyncCallbackRegionTag } from "../messages/async-task-return"
 import {
@@ -292,7 +292,13 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
         const callbackRegion = isClassifiedAsyncCallback(callbackOutcome)
             ? callbackOutcome.value.regionTag
             : null
-        const isTaskOutputMessage = callbackPartId !== null
+        // The MESSAGE-level question above is no longer asked here. It existed to keep a delivered
+        // callback from being taken as the opening prompt, and the endpoint gate below now asks the
+        // shared authored class instead — which excludes a callback by the property that makes it
+        // host machinery (no part that is neither ignored nor synthetic) rather than by naming its
+        // producer, and excludes the other all-synthetic host messages the old flag let through.
+        // The PART-level question is still live and still separate: `callbackPartId` is consumed
+        // directly at the text branch, so the two questions have not been re-merged.
 
         for (const part of parts) {
             if (part.type === "tool") {
@@ -350,17 +356,35 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
                     )
                 } else {
                     userTextParts.push(text)
-                    if (!foundFirstUser) {
+                    // The ENDPOINT counts authored parts only, matching the admission test below
+                    // and the topology map's extraction: a message qualifies on its authored parts,
+                    // so it must be MEASURED on them. `userTextParts` deliberately keeps the
+                    // synthetic co-part — DR-8 bullet 3 keeps its bytes in User while present, and
+                    // the model pays for them. Two different questions, so two different filters.
+                    if (!foundFirstUser && !(part as any).synthetic) {
                         firstUserText += text
                     }
                 }
             }
         }
 
-        // A classified callback is not the session's first USER message under any reading — it
-        // is a delivered tool result. Excluding it here keeps `firstUserText` the real opening
-        // prompt, which is what the SYSTEM subtraction below depends on being.
-        if (msg.info.role === "user" && !isHiddenUser && !isTaskOutputMessage && !foundFirstUser) {
+        // §2.6's endpoint is the earliest message a human WROTE in, and D-8 requires this consumer
+        // and the topology map to derive it the SAME way. Both now ask the one named shared class.
+        //
+        // WHAT THIS REPLACED, and why the replacement is wider. The old test was `!isHiddenUser &&
+        // !isTaskOutputMessage`: visible host content that is not a delivered Task callback. That
+        // correctly excluded a callback, but it ADMITTED every other all-synthetic host message —
+        // a compaction continuation, command summary or shell wrapper — as the session's opening
+        // prompt. `isUserAuthoredMessage` asks the question directly ("at least one part that is
+        // neither .ignored nor .synthetic"), so a callback is still excluded, by the property that
+        // makes it host machinery rather than by naming its producer.
+        //
+        // CONSEQUENCE, accepted rather than incidental: for a session whose first user message is
+        // such a host message, System moves — the subtraction now runs against the first message a
+        // human actually wrote. That is a corrected figure, not a changed one; the old endpoint was
+        // simply the wrong message. `isHiddenUser` still governs the User tier above, which does
+        // NOT move: host-synthetic bytes stay counted there because the model pays for them.
+        if (isUserAuthoredMessage(msg) && !foundFirstUser) {
             foundFirstUser = true
         }
     }
