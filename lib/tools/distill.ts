@@ -234,10 +234,10 @@ function resolveRegionDistillTarget(
     const messageRef = parsed?.messageRef ?? ref
     const rawMessageId = parsed ? state.messageRefs.byRef.get(parsed.messageRef) : undefined
 
-    const resolved = materializeRegionRef(context, ref, rawMessageId)
+    const resolved = materializeRegionRef(context, ref, rawMessageId, state.manage.regionEvidence)
     if (!resolved) return { ok: false, message: identityReject(ref) }
 
-    const { resolution, active } = resolved
+    const { resolution, active, integrityMismatch } = resolved
     if (resolution.kind === "absent") {
         return {
             ok: false,
@@ -261,6 +261,15 @@ function resolveRegionDistillTarget(
             ok: false,
             message: regionAuthorityReject(ref, messageRef, promotionEnabled, taskCompressAnchored),
         }
+    }
+    // Integrity is disclosed AFTER S, never before it. The verdict was computed at
+    // materialization, but telling an ungranted S-protected target that its stored record is
+    // contradicted would disclose a fact about its representation that the gate above exists to
+    // withhold. Detecting and disclosing are separate acts, which is why the verdict rides the
+    // result rather than being folded into `resolution.kind` upstream. S=0 or a granted target
+    // reaches this refusal before the independent journal-body grant response below.
+    if (integrityMismatch) {
+        return { ok: false, message: regionAbsenceReject(ref, "integrity-mismatch") }
     }
     // An active distillation is re-refinable only through promotion, independent of S.
     if (active.kind === "journal-body" && !granted) {

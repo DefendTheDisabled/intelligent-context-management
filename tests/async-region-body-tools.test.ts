@@ -20,7 +20,16 @@ import {
     regionTargetsOf,
     stageOperation,
 } from "../lib/state/staged-queue.js"
-import { asyncRegionKey, asyncRegionTargetFor } from "../lib/messages/async-task-return.js"
+import {
+    asyncRegionKey,
+    asyncRegionTargetFor,
+    classifyAsyncCallbacks,
+    isClassifiedAsyncCallback,
+} from "../lib/messages/async-task-return.js"
+import {
+    buildAsyncRegionContext,
+    materializeRegionRef,
+} from "../lib/messages/target-classification.js"
 import { countTokens } from "../lib/token-utils.js"
 
 /**
@@ -1224,5 +1233,268 @@ describe("CP-ctx-057 C2.2/C2.3 — compress-second region composition", () => {
         )
         assert.ok(ok, message)
         assert.deepEqual(regionNotes(message), [])
+    })
+})
+
+/* ============================================================================================= *
+ * CP-ctx-057 C3 — the body-ref integrity gate (T-5)
+ *
+ * THE GAP THESE COVER. The canonical writer has always gated on `corroborateRegionRecord`; the
+ * body-ref path never did. So a stored revision could be read as a manageable body — or reported
+ * as "already a stub" — against a callback whose raw bytes had changed underneath it. These drive
+ * the REAL body tools from their REAL storage response: `toolCtx` supplies
+ * `client.session.messages`, so handing it a different array IS a changed storage read rather
+ * than a simulated one.
+ *
+ * WHY THE FIXTURE MUST INSTALL A *SURVIVING* REVISION. `materializeActiveAsyncRegion` selects on
+ * `commitSurvives` ALONE. A revision whose commit names no resolvable message is never selected,
+ * so there would be no stale body to read and every assertion here would pass identically before
+ * and after the repair — an assertion no mutation could break. The commit below names the
+ * task-start message, which is in the array, and the first case asserts the SELECTION rather than
+ * assuming it from the fixture's shape.
+ * ============================================================================================= */
+describe("CP-ctx-057 C3 — a contradicted stored record refuses body operations", () => {
+    /** The exact existing template, pinned by equality so a reworded cause fails here. */
+    const INTEGRITY_REFUSAL = `${REGION_REF}: this task return's stored record no longer matches its content — it has been quarantined.`
+    /**
+     * Distill reports per-target causes inside its aggregate envelope, so the whole output is
+     * pinned rather than the cause alone: this catches a reworded cause AND a change in how a
+     * total failure is reported — including one that quietly stopped being total.
+     */
+    const DISTILL_INTEGRITY_FAILURE = `Extract-distill failed for all targets:\nFailed: ${INTEGRITY_REFUSAL}`
+
+    /**
+     * Install a region record the way bind does: the REAL classifier's witness (so the stored
+     * hash is genuinely taken over the original bytes) and a commit naming a real tool call that
+     * is present in the array (so the revision survives selection).
+     */
+    function installRegionRecord(
+        s: ReturnType<typeof scenario>,
+        representation: { kind: "extract-distill"; text: string } | { kind: "prune" },
+        opts: { storedPartId?: string } = {},
+    ) {
+        const outcome: any = classifyAsyncCallbacks(s.messages as any).get(s.callbackId)
+        assert.ok(isClassifiedAsyncCallback(outcome), "fixture: the callback must classify")
+        const start: any = s.messages[1]
+        const boundary = {
+            kind: "tool-call" as const,
+            messageId: start.info.id,
+            partId: start.parts[1].id,
+            callId: start.parts[1].callID,
+        }
+        const target = {
+            kind: "async-task-return-region" as const,
+            parentMessageId: s.callbackId,
+            partId: opts.storedPartId ?? s.callbackPartId,
+            region: outcome.value.regionTag,
+        }
+        const key = asyncRegionKey(target)
+        s.state.manage.regionEvidence[key] = {
+            target,
+            witness: opts.storedPartId
+                ? { ...outcome.witness, partId: opts.storedPartId }
+                : outcome.witness,
+            sourceDescription: "run the analysis",
+        }
+        s.state.manage.regionRevisions[key] = [
+            {
+                representation,
+                commit: boundary,
+                authoredKey: {
+                    messageOrdinal: 1,
+                    messageCreatedAt: 1_756_000_050_000,
+                    messageId: start.info.id,
+                    partIndex: 1,
+                    partId: start.parts[1].id,
+                    callId: start.parts[1].callID,
+                },
+                source: representation.kind === "prune" ? "prune" : "extract-distill",
+            },
+        ]
+        return { key, target }
+    }
+
+    /** Same message id, same PART id, different bytes — a storage-read change, not a new target. */
+    const withCallbackText = (messages: any[], text: string): any[] =>
+        messages.map((m: any, i: number) =>
+            i === 2 ? { ...m, parts: [{ ...m.parts[0], text }] } : m,
+        )
+
+    const CHANGED = () => bytes("completed.plain")
+
+    const activeKindOf = (state: any, messages: any[]): string => {
+        const context = buildAsyncRegionContext(state, messages as any)
+        const got = materializeRegionRef(context, REGION_REF, state.messageRefs.byRef.get("msg0002"), {})
+        assert.ok(got, "the region ref resolves")
+        return got!.active.kind
+    }
+
+    const assertNoRegionOpStaged = (state: any) => {
+        const staged = state.stagedOps.filter(
+            (op: any) => "regions" in op || "region" in op,
+        )
+        assert.equal(staged.length, 0, "the refusal must stage nothing")
+    }
+
+    it("PRECONDITION: the installed revision is SELECTED as active, not merely present", () => {
+        const s = scenario()
+        installRegionRecord(s, { kind: "extract-distill", text: "STORED REPLACEMENT" })
+        // Survival, not presence. If this ever reports `raw`, every case below is vacuous.
+        assert.equal(activeKindOf(s.state, s.messages), "journal-body")
+
+        const pruned = scenario()
+        installRegionRecord(pruned, { kind: "prune" })
+        assert.equal(activeKindOf(pruned.state, pruned.messages), "journal-prune")
+    })
+
+    it("stored extract-distill + changed raw: distill refuses and stages nothing", async () => {
+        const s = scenario()
+        installRegionRecord(s, { kind: "extract-distill", text: "STORED REPLACEMENT" })
+
+        const message = await distill(s.state, withCallbackText(s.messages, CHANGED()), [
+            { id: REGION_REF, distillation: "short core" },
+        ])
+        assert.equal(message, DISTILL_INTEGRITY_FAILURE)
+        assertNoRegionOpStaged(s.state)
+    })
+
+    it("stored prune + changed raw: prune refuses, and never reports 'already a stub'", async () => {
+        const s = scenario()
+        installRegionRecord(s, { kind: "prune" })
+
+        const message = await prune(s.state, withCallbackText(s.messages, CHANGED()), [REGION_REF])
+        assert.match(message, /no longer matches its content/, message)
+        // The pre-repair answer for a stored prune was the matrix's already-pruned cause. The
+        // integrity refusal must PRECEDE it, or the agent is told the wrong thing about a
+        // callback whose visible bytes are not the ones that were pruned.
+        assert.doesNotMatch(message, /already/i, message)
+        assertNoRegionOpStaged(s.state)
+    })
+
+    it("refusal leaves evidence and the prior journal exactly as they were", async () => {
+        const s = scenario()
+        const { key } = installRegionRecord(s, { kind: "extract-distill", text: "STORED" })
+        const evidenceBefore = JSON.stringify(s.state.manage.regionEvidence[key])
+        const journalBefore = JSON.stringify(s.state.manage.regionRevisions[key])
+
+        await distill(s.state, withCallbackText(s.messages, CHANGED()), [
+            { id: REGION_REF, distillation: "short core" },
+        ])
+
+        // A refused operation must not remint the slot's shared evidence: that upsert is what
+        // could make an older revision eligible under a fresh witness.
+        assert.equal(JSON.stringify(s.state.manage.regionEvidence[key]), evidenceBefore)
+        assert.equal(JSON.stringify(s.state.manage.regionRevisions[key]), journalBefore)
+    })
+
+    it("AUTHORITY: S=1 ungranted keeps the protection response, never the integrity fact", async () => {
+        const s = scenario({ promote: false })
+        installRegionRecord(s, { kind: "extract-distill", text: "STORED" })
+
+        const message = await prune(
+            s.state,
+            withCallbackText(s.messages, CHANGED()),
+            [REGION_REF],
+            protectedTaskConfig(),
+        )
+        assert.match(message, /protected/, message)
+        // The disclosure order is the point: an ungranted S-protected target learns nothing
+        // about its stored representation, contradicted or not.
+        assert.doesNotMatch(message, /no longer matches its content/, message)
+        assertNoRegionOpStaged(s.state)
+    })
+
+    it("AUTHORITY: S=1 WITH the grant reaches the integrity refusal", async () => {
+        const s = scenario()
+        installRegionRecord(s, { kind: "extract-distill", text: "STORED" })
+
+        const message = await prune(
+            s.state,
+            withCallbackText(s.messages, CHANGED()),
+            [REGION_REF],
+            protectedTaskConfig(),
+        )
+        assert.match(message, /no longer matches its content/, message)
+        assertNoRegionOpStaged(s.state)
+    })
+
+    it("MATCHING evidence is not a mismatch — an unchanged read behaves normally", async () => {
+        const s = scenario()
+        installRegionRecord(s, { kind: "prune" })
+
+        // Same array the record was installed against: the corroborator agrees, so the ordinary
+        // matrix answer stands rather than an integrity refusal.
+        const message = await prune(s.state, s.messages, [REGION_REF])
+        assert.doesNotMatch(message, /no longer matches its content/, message)
+    })
+
+    it("NO RECORD: a never-managed raw callback is unaffected", async () => {
+        const s = scenario()
+        assert.deepEqual(s.state.manage.regionEvidence, {})
+
+        const message = await prune(s.state, s.messages, [REGION_REF])
+        assert.doesNotMatch(message, /no longer matches its content/, message)
+        // POSITIVE CONTROL for every `assertNoRegionOpStaged` above: with no contradicting
+        // record the same call genuinely stages, so those silences report a refusal rather than
+        // a fixture that could never stage anything.
+        const staged = s.state.stagedOps.filter((op: any) => "regions" in op || "region" in op)
+        assert.equal(staged.length, 1, "an uncontradicted region prune stages normally")
+    })
+
+    it("PartID drift at the same slot is a mismatch, not a new raw target", async () => {
+        const s = scenario()
+        // The stored record addresses the same parent and tag but an older PartID. Selecting
+        // stored evidence by the CURRENT key would find nothing here and report "no prior
+        // record" — hiding the exact disagreement the check exists to detect.
+        installRegionRecord(s, { kind: "prune" }, { storedPartId: "prt_old00000000000000000000" })
+
+        const message = await prune(s.state, s.messages, [REGION_REF])
+        assert.match(message, /no longer matches its content/, message)
+        assertNoRegionOpStaged(s.state)
+    })
+
+    it("a matching record in the slot cannot hide a contradicted one", async () => {
+        const s = scenario()
+        // Two records for one parent+tag slot: one agrees with the current callback, one names an
+        // older PartID and does not. Any quarantined verdict must win.
+        installRegionRecord(s, { kind: "prune" })
+        installRegionRecord(s, { kind: "prune" }, { storedPartId: "prt_old00000000000000000000" })
+        assert.equal(Object.keys(s.state.manage.regionEvidence).length, 2, "fixture: two records")
+
+        const message = await prune(s.state, s.messages, [REGION_REF])
+        assert.match(message, /no longer matches its content/, message)
+    })
+
+    it("adds no storage read: the integrity check reuses the caller's one response", async () => {
+        const s = scenario()
+        installRegionRecord(s, { kind: "extract-distill", text: "STORED" })
+        const changed = withCallbackText(s.messages, CHANGED())
+
+        let reads = 0
+        const client: any = {
+            session: {
+                messages: async () => {
+                    reads++
+                    return { data: changed }
+                },
+                prompt: async () => {},
+            },
+            tui: { showToast: async () => {} },
+        }
+        const ctx: any = {
+            client,
+            config: makeConfig(),
+            workingDirectory: "",
+            logger: noopLogger,
+            getState: () => s.state,
+        }
+        const tool = createDistillTool(ctx) as any
+        const message = (await tool.execute(
+            { targets: [{ id: REGION_REF, distillation: "short core" }] },
+            { sessionID: null as any, messageID: "" },
+        )) as string
+
+        assert.equal(message, DISTILL_INTEGRITY_FAILURE)
+        assert.equal(reads, 1, "one storage read, reused — the check adds none of its own")
     })
 })

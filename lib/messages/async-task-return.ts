@@ -941,11 +941,22 @@ export type AsyncRegionRequest = {
 }
 
 /**
- * `integrity-mismatch` and `fork-filtered` are RESERVED and are not produced by
- * `resolveAsyncRegion`. Both compare a resolution against DURABLE state — a stored hash, a fork
- * remap — which does not exist until lane B4 persists the graph. They are declared here so the
- * union is stable across the lane rather than widened later, and deliberately left untested: a
- * test asserting the resolver emits them would assert against code that does not exist.
+ * NEITHER IS PRODUCED BY `resolveAsyncRegion`, and that much is unchanged — but they are no
+ * longer reserved for the same reason, so the two are stated apart.
+ *
+ * `integrity-mismatch` HAS A PRODUCER, outside this resolver. The durable state its comparison
+ * needs exists: the region graph persists, and `corroborateRegionRecord` compares a stored
+ * witness against the current classification. CP-ctx-057 C3 wired that comparison into the
+ * body-ref path, which refuses a contradicted stored record with this reason before any body is
+ * extracted or staged. `resolveAsyncRegion` still does not manufacture the absence itself — the
+ * verdict rides `materializeRegionRef`'s result and is disclosed by the body tools after S-body
+ * authority — so a test asserting THIS function emits it would still assert against code that
+ * does not exist.
+ *
+ * `fork-filtered` REMAINS RESERVED, and for a reason that is structural rather than pending:
+ * `forkedRegionState` drops unmapped, unclassified and source-not-copied entries BEFORE child
+ * refs are derived, so a filtered region has no ref left to resolve. Do not wire a synthetic
+ * producer for it.
  *
  * `not-host-recorded` is NOT in CP-040 §3.5.1's union and is added here — see
  * `PersistenceMembershipEvidence` for why the omission is a defect rather than a choice.
@@ -1365,10 +1376,12 @@ export const reconcileRestoredRegionEvidence = (
  *
  * `storage-only` SURVIVES IN `AsyncRegionBodylessReason`, which is CP-040 §3.5.1's declared union
  * and not this view's to narrow. It is reserved there in exactly the sense
- * `AsyncRegionAbsenceReason`'s `integrity-mismatch`/`fork-filtered` are — a stable union member
- * with no producer. That is the cheap, safe form of reserved vocabulary: a union member cannot be
- * mis-wired, whereas a reserved SET is a parameter every caller must construct and any caller
- * could populate.
+ * `AsyncRegionAbsenceReason`'s `fork-filtered` is — a stable union member with no producer. The
+ * comparison names `fork-filtered` ALONE now: `integrity-mismatch` acquired a producer with
+ * CP-ctx-057 C3, where the body-ref path refuses a contradicted stored record, so it is no
+ * longer an example of producerless vocabulary. That is the cheap, safe form of reserved
+ * vocabulary: a union member cannot be mis-wired, whereas a reserved SET is a parameter every
+ * caller must construct and any caller could populate.
  */
 export type AsyncRegionWithholdingView = {
     readonly withheldRegionKeys: ReadonlySet<AsyncRegionKey>

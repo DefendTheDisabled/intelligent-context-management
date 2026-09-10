@@ -5,6 +5,7 @@ import type {
     AsyncCallbackClassificationMap,
     AsyncCallbackRegionTag,
     AsyncRegionJournal,
+    AsyncRegionKey,
     AsyncRegionResolution,
     AsyncRegionRevision,
     AsyncRegionTargetEvidenceStore,
@@ -14,6 +15,7 @@ import type {
 import {
     asyncRegionWithholdingView,
     classifyAsyncCallbacks,
+    corroborateRegionRecord,
     isClassifiedAsyncCallback,
     materializeActiveAsyncRegion,
     resolveAsyncRegion,
@@ -309,27 +311,114 @@ export function exposedRegionForMessage(
 }
 
 /**
+ * Does stored evidence for this region's SLOT contradict what the callback carries NOW?
+ *
+ * THE GAP THIS CLOSES. `materializeActiveAsyncRegion` selects a revision on `commitSurvives`
+ * alone — whether the AUTHORING act survives, never whether the raw bytes that act was authored
+ * against are the bytes present now. The canonical writer does ask, gating on
+ * `corroborateRegionRecord` before it resolves anything; the body-ref path did not. So a body
+ * tool could read a stored replacement over changed raw text, or report "already a stub" for a
+ * callback whose visible content is no longer the one that was pruned.
+ *
+ * WHY THE SLOT, NOT THE KEY. `asyncRegionKey` includes `partId`, so a lookup by the CURRENT
+ * key finds nothing precisely when the PartID has drifted — reporting "no prior record" for the
+ * disagreement it exists to detect. PartID is one of the fields `corroborateRegionRecord`
+ * checks, so it cannot also be the lookup prerequisite. Selection is therefore by parent
+ * MessageID + requested region tag, and EVERY record in that slot is compared: a second matching
+ * record must not let a contradicted one hide behind it.
+ *
+ * WHY `raw` IS CHECKED AND NOT ONLY THE JOURNAL FORMS. The hazard is not merely reading stale
+ * text. `installBoundCommit` appends a revision without deleting old rows and then upserts the
+ * slot's shared evidence, and that one record is what corroborates the whole journal before a
+ * surviving revision is chosen. Admitting new work against an already-contradicted slot can
+ * therefore remint evidence over retained history and make an older revision eligible under it.
+ * A slot with no live revision is still a slot that can be reminted, so `raw` is checked too.
+ *
+ * ONLY `quarantined`, NEVER `dropped`. `dropped` means the record addresses an occurrence that
+ * is simply gone — no callback, no part, unfinalized episode. That is an absence the ordinary
+ * resolution already reports in its own vocabulary; treating it as contradiction would refuse
+ * targets that are merely unmanaged. `quarantined` is the disagreement: same slot, different
+ * bytes, PartID, or tag.
+ *
+ * READ-ONLY BY CONSTRUCTION. No upsert, delete, re-key or repair happens here. The verdict is a
+ * transient fact computed for one tool call; the remedy for a contradicted slot is refusal, not
+ * mutation.
+ */
+const regionEvidenceContradicted = (
+    context: AsyncRegionContext,
+    resolution: AsyncRegionResolution,
+    active: ActiveAsyncRegion,
+    evidence: AsyncRegionTargetEvidenceStore,
+): boolean => {
+    // Rule 1 — a non-present resolution keeps its own absence and asserts nothing about integrity.
+    if (resolution.kind !== "present") return false
+    // Rule 2 — an external-bodyless form (withheld, compressed, natively compacted) has no body
+    // to authorize, so its precise existing refusal stands rather than being restated as drift.
+    if (active.kind === "absent" || active.kind === "bodyless") return false
+
+    const { parentMessageId, region } = resolution.target
+    const outcome = context.classifications.get(parentMessageId)
+
+    for (const key of Object.keys(evidence) as AsyncRegionKey[]) {
+        const record = evidence[key]
+        if (record?.target.parentMessageId !== parentMessageId) continue
+        if (record.target.region !== region) continue
+        if (corroborateRegionRecord(record, outcome).kind === "quarantined") return true
+    }
+    return false
+}
+
+/**
  * Resolve one region compound ref against a prepared context and materialize its active form.
  *
  * Returns `null` only when the ref is not region-SHAPED at all — a dispatch answer, never a
  * membership one. Every other outcome, including "this message exposes no such region", arrives
  * as a resolved `absent`/`bodyless` form carrying its own reason, because those are answers the
  * agent needs told apart (§3.4).
+ *
+ * THE EVIDENCE STORE IS REQUIRED, AND IS A PARAMETER RATHER THAN A CONTEXT FIELD. Required
+ * because an omitted store and an empty one are different claims: empty means "no regions are
+ * recorded", which is a real and common state, while omitted would silently disable the
+ * integrity gate at whichever caller forgot it. A parameter rather than a field on
+ * `AsyncRegionContext` because only this entry point needs it — the coordinate entry point and
+ * its accounting consumers construct that context manually and must not acquire a store they
+ * have no use for.
+ *
+ * THE VERDICT IS ON THIS RETURN TYPE ONLY. `materializeRegionAt` keeps its exact signature and
+ * result, so `/icm context`, `computeJournalReconciliation` and the promotion surface are
+ * untouched. The two shapes are structurally independent declarations; widening the shared one
+ * would have pushed a body-tool concern into accounting paths this repair deliberately leaves
+ * alone (their behaviour under byte drift is a separate, still-open question).
  */
 export function materializeRegionRef(
     context: AsyncRegionContext,
     ref: string,
     rawMessageId: string | undefined,
-): { resolution: AsyncRegionResolution; active: ActiveAsyncRegion } | null {
+    evidence: AsyncRegionTargetEvidenceStore,
+): {
+    resolution: AsyncRegionResolution
+    active: ActiveAsyncRegion
+    integrityMismatch: boolean
+} | null {
     const parsed = parseCompoundRef(ref)
     if (!parsed || classifyCompoundRefFragment(parsed.fragment) !== "region") return null
 
-    return materializeRegionAt(
+    const materialized = materializeRegionAt(
         context,
         rawMessageId,
         parsed.fragment as AsyncCallbackRegionTag,
         ref,
     )
+
+    return {
+        ...materialized,
+        integrityMismatch: regionEvidenceContradicted(
+            context,
+            materialized.resolution,
+            materialized.active,
+            evidence,
+        ),
+    }
 }
 
 /**

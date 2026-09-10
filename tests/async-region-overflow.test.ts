@@ -1068,10 +1068,14 @@ describe("CP-040 §4.7 — a withheld region is bodyless at a body tool", () => 
         const key = s.key
 
         // CONTROL FIRST: before withholding, the region is a supported body target.
+        // EMPTY EVIDENCE STORE ON PURPOSE. This scene installs no revision, so it records no
+        // evidence; passing an empty store states that and keeps the subject overflow selection.
+        // A populated store would add an integrity question to a test about withholding.
         const before = materializeRegionRef(
             buildAsyncRegionContext(state as any, msgs as any),
             "msg0003-task_result",
             "cb1",
+            {},
         )
         assert.ok(before, "the ref resolves to a live region")
         assert.equal(before!.active.kind, "raw")
@@ -1089,6 +1093,7 @@ describe("CP-040 §4.7 — a withheld region is bodyless at a body tool", () => 
             buildAsyncRegionContext(state as any, msgs as any),
             "msg0003-task_result",
             "cb1",
+            {},
         )
         assert.ok(after)
         assert.equal(

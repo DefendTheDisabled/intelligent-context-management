@@ -588,7 +588,17 @@ describe("CP-040 §3.5.1 — the materializer reads the installed journal (the B
      */
     const activeFor = (state: SessionState, e: Episode) => {
         const context = buildAsyncRegionContext(state, e.messages as any)
-        return materializeRegionRef(context, "msg0002-task_result", e.target.parentMessageId)
+        // THE REAL EVIDENCE STORE, not an empty one, because this fixture installs through the
+        // production path and its messages are unchanged between install and materialization. So
+        // every case here is also a corroboration positive control: a freshly installed region
+        // MUST corroborate, and if the slot check ever mis-scanned or treated `dropped` as
+        // contradiction, these three cases would refuse instead of reporting their form.
+        return materializeRegionRef(
+            context,
+            "msg0002-task_result",
+            e.target.parentMessageId,
+            state.manage.regionEvidence,
+        )
     }
 
     const commit = (state: SessionState, e: Episode, op: StagedOperation, key: AuthoredMutationKey) => {
