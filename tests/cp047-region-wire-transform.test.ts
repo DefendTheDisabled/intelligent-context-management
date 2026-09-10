@@ -241,23 +241,22 @@ function conversation(): any[] {
                 },
             ],
         },
-        {
-            info: {
-                id: "a2",
-                sessionID: SES,
-                role: "assistant",
-                providerID: PROVIDER,
-                modelID: MODEL,
-                time: { created: 5, completed: 6 },
-                finish: "stop",
-            },
-            parts: [
-                { id: pid(), type: "step-start", messageID: "a2", sessionID: SES },
-                { id: pid(), type: "text", text: "TAIL REPLY", messageID: "a2", sessionID: SES },
-            ],
-        },
     ]
 }
+/**
+ * NO TRAILING PLAIN-TEXT ASSISTANT - and its removal is a CORRECTION, not a tidy-up.
+ *
+ * This scene used to end with an assistant carrying only text and `finish: "stop"`. That is a
+ * TURN BOUNDARY: ICM observes a terminal assistant with `liveContinuationTool: false` and TIER 2
+ * (`phase-transitions.ts:131`) closes the management phase during this very transform. The topology
+ * was still emitted afterwards - which is exactly the S4 defect - so this test was PASSING BECAUSE
+ * OF IT, and would have gone red the moment the defect was fixed. It did.
+ *
+ * Nothing about the region wire needed a closing transform; the boundary was incidental to the
+ * fixture. Ending mid-tool-call keeps the phase open, which is the state a management-phase
+ * observation actually describes. The assertion in the test body now pins that, so this file can
+ * never again depend on a closed phase without saying so.
+ */
 
 function emittedText(messages: any[]): string {
     let out = ""
@@ -270,7 +269,7 @@ function emittedText(messages: any[]): string {
     return out
 }
 
-async function runTransform(): Promise<string> {
+async function runTransform(): Promise<{ text: string; state: any }> {
     const limit = 1_000_000
     const s = managementState(limit)
     const messages = conversation()
@@ -281,7 +280,7 @@ async function runTransform(): Promise<string> {
         config(),
     )
     await handler({}, { messages })
-    return emittedText(messages)
+    return { text: emittedText(messages), state: s }
 }
 
 function topologyOf(text: string): string {
@@ -305,7 +304,20 @@ function regionBand(topology: string): { regions: string; bodyProtected: string 
 
 describe("CP-ctx-047 S2: the regionActive wire, through the real transform", () => {
     it("a classified region is reported body-protected with a FIGURE, not `partial`", async () => {
-        const topology = topologyOf(await runTransform())
+        const { text, state } = await runTransform()
+
+        // S4 GUARD. This scene must observe a LIVE management phase. It previously ended at a turn
+        // boundary, so the phase closed mid-transform and the grid arrived only because topology
+        // was appended after the close. Pinning the phase here keeps the region assertions below
+        // measuring the wire rather than a defect that happened to leave the block in place.
+        assert.equal(
+            state.contextAwareness.managementPhaseActive,
+            true,
+            "the region scene must run under an ACTIVE phase - a closing transform emits no " +
+                "topology, so every assertion below would be measuring the wrong situation",
+        )
+
+        const topology = topologyOf(text)
 
         // POSITIVE CONTROLS FIRST, both anchored. A bare `unavailable (` substring test would
         // report a false positive on a healthy grid, whose `fixed` line legitimately reads

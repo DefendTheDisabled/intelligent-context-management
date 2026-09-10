@@ -2000,7 +2000,23 @@ export const insertManagementContext = (
     if (carrierFigure) {
         u1Parts.push(carrierFigure)
     }
-    if (topologyBlock) {
+    // §3.2 gates the topology to a management step, and the phase indicator above is
+    // deliberately post-transition — so on a CLOSING transform the two disagreed. The block
+    // is built by `hooks.ts` while the phase is still active, survives `exitManagementPhase`
+    // at :1792 of this function, and was then appended under a `WORK PHASE` indicator beside
+    // a "Management complete" notice: a management surface addressed to an agent that has
+    // just been told to return to the work.
+    //
+    // This conjunct is LOAD-BEARING, unlike the queue line's below. `hooks.ts:2254` builds a
+    // block only when `managementPhaseActive && anyStageTool`, so HOLDING one while the phase
+    // is inactive can ONLY mean this transform closed it. The check is therefore exactly
+    // targeted at the closing step and a no-op on every other — and it is reachable, which is
+    // what separates it from the redundant-by-construction conjunct documented below.
+    //
+    // Suppression, not annotation: withholding the block adds no model-visible text, so the
+    // §11 surface is untouched. Re-labelling the indicator was rejected — the phase really
+    // did close, and the indicator is the one carrier that must stay phase-truthful.
+    if (topologyBlock && state.contextAwareness.managementPhaseActive) {
         u1Parts.push(topologyBlock)
     }
     // §3.7/E - the queue-status line, re-homed from the list body. Same rendered string; the
