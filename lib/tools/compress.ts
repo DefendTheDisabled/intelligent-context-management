@@ -800,11 +800,16 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 })
             }
             const plannedDelta = liveRemoved === null ? 0 : liveRemoved - newSummaryTokens
-            const compositionNotes = formatCompressCompositionNotes(
-                state,
+            // CP-ctx-057 C2.1 — all four collections, named. The first two continue to drive
+            // the CallID loop; the message-domain pair lets the region loop decide subsumption
+            // against what this compress will actually remove or explicitly preserve, rather
+            // than against its span.
+            const compositionNotes = formatCompressCompositionNotes(state, {
                 manageableToolIds,
                 preserveCallIds,
-            )
+                manageableMessageIds,
+                preserveMessageIds,
+            })
             // `counterEpoch` is stamped by `stageOperation` (CP-ctx-053), not by call sites —
             // the same omission the block/region staging inputs use in `staged-queue.ts`.
             const stagedInput: Omit<

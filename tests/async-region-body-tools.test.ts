@@ -953,10 +953,17 @@ describe("CP-040 §3.5.2 — a region inside a folding compress gets its subsump
         ])
 
         assert.match(result, /Queued extract-distill for 1 target/, result)
-        assert.match(result, /^Note: msg0002-task_result sits in a callback message/m, result)
+        // CP-ctx-057 C2.4 re-pins this to FULL EQUALITY. The previous assertion matched
+        // `/^Note: msg0002-task_result sits in a callback message/` — a prefix of prose shared
+        // with the prune note, so it would have survived the rewrite it exists to detect.
+        const note = result.split("\n").find((line) => line.startsWith("Note:"))
+        assert.equal(
+            note,
+            "Note: a queued compression removes the message containing msg0002-task_result, including its queued extract-distill result.",
+        )
     })
 
-    it("the note names the MESSAGE ref for preserve — the argument compress actually takes", async () => {
+    it("the note states the fact and names NO remedy (CP-ctx-057 C2.4 standard)", async () => {
         const s = scenario()
         stageCompressFolding(s.state, [s.callbackId])
 
@@ -966,10 +973,17 @@ describe("CP-040 §3.5.2 — a region inside a folding compress gets its subsump
         const note = result.split("\n").find((line) => line.startsWith("Note:"))
         assert.ok(note, `expected a subsumption note in:\n${result}`)
 
-        assert.match(note!, /add msg0002 to the compress's preserve/, note!)
-        // The failure this discriminates against: reusing the tool-output note verbatim would
-        // have told the agent to preserve the REGION ref, which compress rejects outright.
+        // This note used to end "add msg0002 to the compress's preserve". C2.4 deletes every
+        // remedy from every composition note: `system.md:61` and `:69` single-home `preserve`
+        // and the staging protocol, and a note that restates them competes with the standing
+        // text and misfires where it does not apply.
+        assert.doesNotMatch(note!, /\badd\b/, note!)
+        assert.doesNotMatch(note!, /preserve/, note!)
+        // The original protective intent is retained, and now holds a fortiori: the note could
+        // never advise preserving the REGION ref, which compress rejects outright.
         assert.doesNotMatch(note!, /add msg0002-task_result to/, note!)
+        // Still names the target it is about, so the silence above is not silence about everything.
+        assert.match(note!, /msg0002-task_result/, note!)
     })
 
     it("rejects an in-range region preserve at its real whole-message scale (BIR-4)", async () => {
@@ -1085,16 +1099,130 @@ describe("CP-040 §3.5.2 — a region inside a folding compress gets its subsump
         assert.doesNotMatch(result, /^Note:/m, result)
     })
 
-    it("prune carries the same note — the omission reached that caller too", async () => {
+    it("prune inside a folding range is SILENT — the note carried no consequence (C2.4)", async () => {
         const s = scenario()
         stageCompressFolding(s.state, [s.callbackId])
+
+        // PRECONDITION, asserted rather than assumed. A bare `doesNotMatch` degrades with its
+        // own subject: if nothing staged, or the compress did not fold this callback, the
+        // silence below would be true for the wrong reason. The sibling extract-distill test
+        // above runs this exact setup and DOES emit its note, which is what proves the fold is
+        // real and makes this silence attributable to the tool rather than the fixture.
+        assert.equal(
+            s.state.stagedOps.filter((op: any) => op.tool === "compress").length,
+            1,
+            "precondition: a compress record is staged",
+        )
 
         const result = await prune(s.state, s.messages, [REGION_REF])
 
         assert.match(result, /Queued prune for 1 target/, result)
-        assert.match(result, /^Note: msg0002-task_result sits in a callback message/m, result)
-        // Prune's advice differs from extract-distill's, as it does for tool outputs: there is no
-        // distilled product to keep, so the note reports redundancy rather than offering preserve.
-        assert.match(result, /redundant within the range/, result)
+        // C2.4 deleted this note. The range removes the whole callback message anyway, so a
+        // queued prune on the region reports an outcome the agent cannot act on.
+        assert.doesNotMatch(result, /^Note:/m, result)
+    })
+})
+
+/**
+ * CP-ctx-057 C2.2/C2.3 — the compress-SECOND direction, which had no region branch at all.
+ *
+ * PRODUCER-DRIVEN, per §7.2: every case stages its region operation through the REAL body tool
+ * and then runs the REAL compress tool, so the removal and preserve sets these notes are decided
+ * against are the ones compress actually computes. Hand-authoring a removal set and asserting the
+ * formatter against it would prove only that the formatter agrees with the fixture.
+ */
+describe("CP-ctx-057 C2.2/C2.3 — compress-second region composition", () => {
+    /** Composition notes only — scoped to notes naming a ref, never the floor advisory. */
+    const regionNotes = (message: string): string[] =>
+        message.split("\n").filter((line: string) => /^Note: .*msg\d{4}/.test(line))
+
+    function assertRegionOpStaged(state: any, tool: "prune" | "extract-distill") {
+        // PRECONDITION, asserted rather than assumed. Every silence case below is otherwise
+        // indistinguishable from "the body tool refused and nothing staged".
+        const staged = state.stagedOps.filter(
+            (op: any) => op.tool === tool && ("regions" in op || "region" in op),
+        )
+        assert.equal(staged.length, 1, `precondition: one region ${tool} is staged`)
+    }
+
+    it("removed parent + queued extract-distill → names the loss", async () => {
+        const s = scenario()
+        await distill(s.state, s.messages, [{ id: REGION_REF, distillation: "core" }])
+        assertRegionOpStaged(s.state, "extract-distill")
+
+        const { ok, message } = await compressPreserving(s.state, s.messages, [])
+        assert.ok(ok, message)
+        assert.deepEqual(regionNotes(message), [
+            "Note: the range removes the message containing msg0002-task_result, including its queued extract-distill result.",
+        ])
+    })
+
+    it("removed parent + queued prune → SILENT (both remove it)", async () => {
+        const s = scenario()
+        await prune(s.state, s.messages, [REGION_REF])
+        assertRegionOpStaged(s.state, "prune")
+
+        const { ok, message } = await compressPreserving(s.state, s.messages, [])
+        assert.ok(ok, message)
+        assert.deepEqual(regionNotes(message), [])
+    })
+
+    it("preserved parent + queued prune → reports that preserve does not cancel the prune", async () => {
+        const s = scenario()
+        await prune(s.state, s.messages, [REGION_REF])
+        assertRegionOpStaged(s.state, "prune")
+
+        const { ok, message } = await compressPreserving(s.state, s.messages, ["msg0002"])
+        assert.ok(ok, message)
+        assert.deepEqual(regionNotes(message), [
+            "Note: msg0002 is in `preserve`, and msg0002-task_result is queued for prune; the region remains as a removal stub.",
+        ])
+    })
+
+    it("preserved parent + queued extract-distill → SILENT (the outcome the agent asked for)", async () => {
+        const s = scenario()
+        await distill(s.state, s.messages, [{ id: REGION_REF, distillation: "core" }])
+        assertRegionOpStaged(s.state, "extract-distill")
+
+        const { ok, message } = await compressPreserving(s.state, s.messages, ["msg0002"])
+        assert.ok(ok, message)
+        assert.deepEqual(regionNotes(message), [])
+    })
+
+    it("ANCHORED SPAN: range spans a callback that survives without preserve → SILENT", async () => {
+        // THE DISCRIMINATING CONTROL for C2.2's third branch. A mutation that swapped
+        // `manageableMessageIds` membership for range-span membership would keep both emitting
+        // cases green and break only this one — which is why the two emitters above cannot
+        // establish the branch on their own.
+        //
+        // The callback is anchored by a PROTECTED CO-PART (compress.ts:551-557): it sits inside
+        // the range, is not in the removal set, and is not explicitly preserved. Note the grant
+        // is untouched — an ungranted callback would make the body tool refuse to stage, leaving
+        // nothing to be silent about, so defeating the grant could not produce this state.
+        const s = scenario()
+        const config = makeConfig({
+            tools: { compress: { permission: "ask", showCompression: false, protectedTools: ["read"] } },
+        })
+        s.messages[2].parts.push({
+            id: "prt_copart",
+            type: "tool",
+            tool: "read",
+            callID: "call-copart",
+            state: { status: "completed", input: {}, output: "CO-PART OUTPUT ".repeat(40) },
+        })
+
+        await distill(s.state, s.messages, [{ id: REGION_REF, distillation: "core" }])
+        assertRegionOpStaged(s.state, "extract-distill")
+
+        const { ok, message } = await compressPreserving(
+            s.state,
+            s.messages,
+            [],
+            "msg0000",
+            "msg0002",
+            config,
+        )
+        assert.ok(ok, message)
+        assert.deepEqual(regionNotes(message), [])
     })
 })

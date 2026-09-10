@@ -7,6 +7,7 @@ import {
     isBlockPrune,
     isRegionExtractDistill,
     isRegionPrune,
+    regionTargetsOf,
     stagedTotals,
 } from "../state/staged-queue"
 import { formatTokenCount } from "../messages/inject"
@@ -157,13 +158,25 @@ export function formatSupersessionNotes(
  * it. The result was silence — a staged region extract-distill inside a compress range that will
  * fold it warned the agent about nothing.
  *
- * THE REGION NOTE IS NOT THE TOOL-OUTPUT NOTE WITH A DIFFERENT REF, and reusing that text would
- * have been worse than the silence it replaced. The tool-output note ends *"add it to the
- * compress's preserve"* — advice compress REJECTS for a region: `preserve` resolves a non-message
- * ref through `manageableIdMap`, which is callID-valued, so `msg0042-task_result` throws
- * `preserve ref … not found in range` (`compress.ts` preserve loop). What retains a promoted
- * callback is its MESSAGE ref, which the same loop routes to `preserveMessageIds` and step 3 of
- * §4.6's anchor order honours. So the note names `msgNNNN` — the argument that works.
+ * THE REGION NOTE IS NOT THE TOOL-OUTPUT NOTE WITH A DIFFERENT REF. The two differ in WHAT IS
+ * REMOVED, and CP-ctx-057 C2.4 keeps that distinction while dropping the advice both used to
+ * carry: an ordinary output inside a queued range is removed whether its message goes or its
+ * message is retained by a preserved sibling (CP-ctx-054 Rev3 §3.1 item 4), so its note says
+ * "removes ${ref}"; a region is removed WITH the callback message that carries it, so its note
+ * says "the message containing ${ref}".
+ *
+ * NEITHER NOTE NAMES A REMEDY (C2.3's standard, user-approved 2026-09-09). A composition note
+ * supplies a fact the agent may not have noticed and nothing else; `system.md:61` and `:69`
+ * single-home `preserve` and the staging protocol, and a directive that restates them competes
+ * with the standing text. The prune-side notes are gone entirely rather than rewritten, because
+ * a prune inside a range that removes it anyway has no consequence the agent could act on.
+ *
+ * The fact that motivated the old advice REMAINS TRUE and still governs the compress-second
+ * region note in `formatCompressCompositionNotes`: `preserve` resolves a non-message ref through
+ * `manageableIdMap`, which is callID-valued, so `msg0042-task_result` throws `preserve ref …
+ * not found in range`. What retains a promoted callback is its MESSAGE ref. That is why the
+ * preserved-parent note over there names `msgNNNN` — it is reporting the argument the agent
+ * actually passed, not recommending one.
  */
 export function formatQueuedCompressSubsumptionNotes(
     state: SessionState,
@@ -172,42 +185,35 @@ export function formatQueuedCompressSubsumptionNotes(
     regionTargets: readonly QueueResultRegionTarget[] = [],
 ): string[] {
     const notes: string[] = []
+
+    // C2.4 — THE PRUNE SIDE OF BOTH LOOPS IS DELETED, NOT REWRITTEN. A queued prune inside a
+    // range that removes the same content reports an outcome with no consequence the agent
+    // could act on: both remove it. Returning early is the whole prune behaviour now, and the
+    // T-3 matrix pins that silence directly rather than inferring it from an absent substring.
+    if (tool !== "extract-distill") {
+        return notes
+    }
+
     for (const target of targets) {
         if (!isInsideStagedCompressRange(state.stagedOps, target.callID)) {
             continue
         }
-        if (tool === "prune") {
-            notes.push(
-                `Note: ${target.ref} falls inside a queued compress range — the range removes it anyway; this prune is redundant within the range.`,
-            )
-        } else {
-            notes.push(
-                `Note: ${target.ref} falls inside a queued compress range — the range removal will subsume it; add it to the compress's preserve to keep the distilled output.`,
-            )
-        }
+        // "removes ${target.ref}", NOT "the message containing" it: `isInsideStagedCompressRange`
+        // tests the removable OUTPUTS, and an ordinary output inside a queued range is removed
+        // whether its message goes or its message is retained by a preserved sibling.
+        notes.push(
+            `Note: a queued compression removes ${target.ref}, including its queued extract-distill result.`,
+        )
     }
     for (const target of regionTargets) {
         if (!isFoldedByStagedCompress(state.stagedOps, target.parentMessageId)) {
             continue
         }
-        // The preserve argument is SPLIT FROM THE REGION REF ITSELF, not looked up in
-        // `messageRefs.byRawId`. Both would usually agree — `assignMessageRefs` writes the two
-        // directions together — but this derivation is guaranteed rather than usually right: a
-        // region ref IS `msgNNNN-<tag>` (§3.2), and the agent typed it moments ago, so its left
-        // half is exactly the message ref that resolves in preserve. A second map is a second
-        // thing that can be stale, absent, or disagree with the ref this very note is reporting;
-        // splitting cannot. The fallback below is for an unparseable ref only, which
-        // `StagedRegionTarget.ref` excludes by construction.
-        const messageRef = parseCompoundRef(target.ref)?.messageRef
-        if (tool === "prune") {
-            notes.push(
-                `Note: ${target.ref} sits in a callback message a queued compress range folds — the range removes the whole message anyway; this prune is redundant within the range.`,
-            )
-        } else {
-            notes.push(
-                `Note: ${target.ref} sits in a callback message a queued compress range folds — the range removal will subsume it; add ${messageRef ?? target.parentMessageId} to the compress's preserve to keep the distilled output.`,
-            )
-        }
+        // "the message containing" it, because `isFoldedByStagedCompress` tests the removable
+        // MESSAGES and a region is removed with the callback message that carries it.
+        notes.push(
+            `Note: a queued compression removes the message containing ${target.ref}, including its queued extract-distill result.`,
+        )
     }
     return notes
 }
@@ -268,13 +274,29 @@ export function assertNoStaleQueuedCompressPreserve(state: SessionState, raw: Ra
     }
 }
 
+/**
+ * CP-ctx-057 C2.1 — the two identity domains arrive NAMED and SEPARATE.
+ *
+ * The formatter needed message-domain inputs, not a new accounting algorithm. Regions are
+ * deliberately absent from `stagedPrimaryTargets`, `manageableToolIds`, `preserveCallIds` and
+ * `primaryTargetsFor`, and this type does not change that: a region contributes no call ID, so
+ * mixing an `AsyncRegionKey` into a call-ID `Set<string>` is the collision shape the wave-end
+ * audit already found in `regionGrantKey`. The region loop below answers its question over its
+ * own domain instead.
+ */
+export interface CompressCompositionTargets {
+    manageableToolIds: readonly string[]
+    preserveCallIds: ReadonlySet<string>
+    manageableMessageIds: readonly string[]
+    preserveMessageIds: ReadonlySet<string>
+}
+
 export function formatCompressCompositionNotes(
     state: SessionState,
-    manageableToolIds: string[],
-    preserveCallIds: Set<string>,
+    targets: CompressCompositionTargets,
 ): string[] {
     const notes: string[] = []
-    const candidateIds = new Set([...manageableToolIds, ...preserveCallIds])
+    const candidateIds = new Set([...targets.manageableToolIds, ...targets.preserveCallIds])
     for (const callID of candidateIds) {
         if (!state.stagedPrimaryTargets.has(callID)) {
             continue
@@ -285,22 +307,74 @@ export function formatCompressCompositionNotes(
             continue
         }
 
-        if (tool === "extract-distill" && preserveCallIds.has(callID)) {
-            notes.push(`preserved: queued extract-distill output for ${ref} rides alongside the summary.`)
+        if (tool === "extract-distill" && targets.preserveCallIds.has(callID)) {
+            // C2.4 — DELETED. A distilled output riding alongside the summary is exactly the
+            // outcome the agent asked for by preserving it; confirming it carries no fact.
             continue
         }
-        if (tool === "prune" && preserveCallIds.has(callID)) {
-            notes.push(`preserved ref ${ref} is queued for prune — it will render as a removal stub.`)
+        if (tool === "prune" && targets.preserveCallIds.has(callID)) {
+            notes.push(`Note: ${ref} is in \`preserve\` and queued for prune; it remains as a removal stub.`)
             continue
         }
         if (tool === "extract-distill") {
-            notes.push(
-                `Note: ${ref} is queued for extract-distill and falls inside this range — the range removal will subsume it; add it to preserve to keep the distilled output.`,
-            )
-        } else {
-            notes.push(
-                `Note: ${ref} is queued for prune and falls inside this range — the range removes it anyway; the prune is redundant within the range.`,
-            )
+            notes.push(`Note: the range removes ${ref}, including its queued extract-distill result.`)
+        }
+        // C2.4 — DELETED. A queued prune inside a range that removes it anyway has no
+        // consequence to act on.
+    }
+
+    // -----------------------------------------------------------------------------------
+    // C2.2 — the sibling region loop, decided in the MESSAGE domain.
+    //
+    // THE THIRD BRANCH (silence) IS THE DEFAULT, NOT AN EDGE CASE, and that is why membership
+    // is tested against `manageableMessageIds` rather than the range span. That list holds the
+    // messages the compress will actually REMOVE, after §4.6's anchor order has run. A callback
+    // excluded by any of seven guards — file/step hold, ambiguous delivery step, Task protection
+    // without a grant, the `retryable` window, explicit preserve, protected user message, or a
+    // protected co-part — is inside the span and absent from the list. Since shipped
+    // `compress.protectedTools` is `["task"]`, the Task-protection exclusion alone fires for
+    // EVERY unpromoted callback, so testing span would warn on nearly every compress that
+    // crosses one. Span is not subsumption.
+    //
+    // Branch order is unambiguous because the two sets are disjoint: `manageableMessageIds` is
+    // built by a loop that `continue`s on an explicit preserve before it pushes.
+    // -----------------------------------------------------------------------------------
+    const removedMessageIds = new Set(targets.manageableMessageIds)
+    for (const op of state.stagedOps) {
+        const regionPrune = isRegionPrune(op)
+        const regionDistill = isRegionExtractDistill(op)
+        if (!regionPrune && !regionDistill) {
+            continue
+        }
+        // Queue order, then each operation's own authored target order — last-write-wins
+        // staging already leaves a single current owner for any given region.
+        for (const target of regionTargetsOf(op)) {
+            if (removedMessageIds.has(target.parentMessageId)) {
+                if (regionDistill) {
+                    notes.push(
+                        `Note: the range removes the message containing ${target.ref}, including its queued extract-distill result.`,
+                    )
+                }
+                // A queued prune here is silent: both remove it.
+                continue
+            }
+            if (targets.preserveMessageIds.has(target.parentMessageId)) {
+                if (regionPrune) {
+                    // Split from the region ref itself rather than looked up in a second map:
+                    // a region ref IS `msgNNNN-<tag>`, so its left half is exactly the message
+                    // ref the agent passed to `preserve`. A map is a second thing that can be
+                    // stale or disagree with the ref this very note reports; splitting cannot.
+                    const messageRef = parseCompoundRef(target.ref)?.messageRef ?? target.parentMessageId
+                    notes.push(
+                        `Note: ${messageRef} is in \`preserve\`, and ${target.ref} is queued for prune; the region remains as a removal stub.`,
+                    )
+                }
+                // A queued extract-distill here is silent: preserving the parent produces
+                // exactly the outcome the agent asked for.
+                continue
+            }
+            // Third branch — the range spans a callback that survives on its own anchor,
+            // protection or retryability. Nothing is subsumed, so nothing is reported.
         }
     }
     return notes

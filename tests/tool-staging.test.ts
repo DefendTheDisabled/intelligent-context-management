@@ -35,6 +35,19 @@ const noopLogger: any = {
     },
 }
 
+/**
+ * CP-ctx-057 C2.4 — COMPOSITION notes only, and the scoping is load-bearing.
+ *
+ * `buildQueuedProjectionLines` emits its own line beginning "Note:" — the over-management floor
+ * advisory — so filtering on that prefix alone sweeps in an unrelated message. That made a first
+ * draft of these assertions wrong in both directions: the equality checks picked up the advisory,
+ * and the silence checks failed against it. Every composition note names the ref it is about;
+ * the advisory names a percentage and no ref. That is the discriminator.
+ */
+function compositionNotes(result: string): string[] {
+    return result.split("\n").filter((line: string) => /^Note: .*msg\d{4}/.test(line))
+}
+
 function makeConfig(overrides: any = {}): any {
     return {
         manageNotification: "detailed",
@@ -325,7 +338,11 @@ describe("prune tool staging", () => {
         const { result } = await runPrune(state, messages, config)
 
         assert.match(result, /Replaced the previously queued extract-distill operation for msg0001-read01\./)
-        assert.match(result, /falls inside a queued compress range .* prune is redundant within the range\./)
+        // CP-ctx-057 C2.4 — the reverse-order ordinary PRUNE note is deleted: the queued range
+        // removes the target anyway, so the note reported an outcome with no consequence. The
+        // replacement line asserted above is the precondition that keeps this silence
+        // attributable to the formatter rather than to a call that never staged.
+        assert.deepEqual(compositionNotes(result), [])
         assert.equal(state.stagedOps.some((op: any) => op.tool === "extract-distill"), false)
         assert.equal(state.stagedOps.some((op: any) => op.tool === "compress"), true)
         assert.equal(state.stagedOps.some((op: any) => op.tool === "prune"), true)
@@ -436,7 +453,16 @@ describe("extract-distill tool staging", () => {
         const { result } = await runDistill(state, messages, config)
 
         assert.match(result, /Replaced the previously queued prune operation for msg0001-read01\./)
-        assert.match(result, /falls inside a queued compress range .* add it to the compress's preserve/)
+        // CP-ctx-057 C2.4 rewrite, pinned by FULL EQUALITY over the whole note set. The old
+        // assertion was a two-fragment partial match on prose shared with the prune note, so it
+        // would have survived the rewrite it exists to detect; asserting the ARRAY also pins
+        // that no second note appeared.
+        assert.deepEqual(
+            compositionNotes(result),
+            [
+                "Note: a queued compression removes msg0001-read01, including its queued extract-distill result.",
+            ],
+        )
         assert.equal(state.stagedOps.some((op: any) => op.tool === "prune"), false)
         assert.equal(state.stagedOps.some((op: any) => op.tool === "compress"), true)
         assert.equal(state.stagedOps.some((op: any) => op.tool === "extract-distill"), true)
@@ -594,9 +620,14 @@ describe("compress tool staging", () => {
 
         const { result } = await runCompress(state, messages, config)
 
-        assert.match(result, /msg0001-read01 is queued for extract-distill and falls inside this range/)
-        assert.match(result, /msg0001-otherr is queued for prune and falls inside this range/)
-        assert.match(result, /the prune is redundant within the range/)
+        // CP-ctx-057 C2.4 — the extract-distill note is rewritten as a fact; the prune note is
+        // DELETED. Asserting the whole note array pins both at once: the surviving text, and
+        // the silence where `msg0001-otherr`'s prune note used to be. Two separate matchers
+        // could not have shown the deletion.
+        assert.deepEqual(
+            compositionNotes(result),
+            ["Note: the range removes msg0001-read01, including its queued extract-distill result."],
+        )
     })
 
     it("surfaces rule 3 concert and rule 8 preserved-prune notes", async () => {
@@ -628,8 +659,16 @@ describe("compress tool staging", () => {
             "msg0001-otherr",
         ])
 
-        assert.match(result, /preserved: queued extract-distill output for msg0001-read01 rides alongside the summary/)
-        assert.match(result, /preserved ref msg0001-otherr is queued for prune — it will render as a removal stub/)
+        // CP-ctx-057 C2.4 — the preserved+extract-distill note is DELETED (a distilled output
+        // riding alongside the summary is exactly what the agent asked for by preserving it),
+        // and the preserved+prune note is rewritten as a fact in the C2.3 grammar.
+        assert.deepEqual(
+            compositionNotes(result),
+            ["Note: msg0001-otherr is in `preserve` and queued for prune; it remains as a removal stub."],
+        )
+        // Both old notes began "preserved…" rather than "Note:", so the filter above could not
+        // by itself show the deleted one is gone. This is the assertion that does.
+        assert.doesNotMatch(result, /^preserved/m, result)
     })
 
     it("rejects overlapping staged compress ranges with queue-clear guidance", async () => {
