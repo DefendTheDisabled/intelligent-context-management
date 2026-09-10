@@ -29,11 +29,46 @@
  * copies. If the total passes under generous bounds it passes a fortiori under the real strings.
  * A bound that is too tight would be the failure worth catching; a bound that is too loose can
  * only make this test stricter than production.
+ *
+ * ── AUDIT S8: WHAT THIS FILE ESTABLISHES, AND WHAT IT DOES NOT ────────────────────────────────
+ *
+ * THE CORRECTION. This file measures a CHOSEN FIXTURE, not the claimed maximum. `BOUND.*` and
+ * `U2_HIGH_WATER` are declared numbers, so the gate establishes a conditional — IF the carrier
+ * fits these bounds and U2 fits 1,400 chars, THEN the payload fits 3,000 — and never that the real
+ * producers fall inside them. It should be read as a SIZING SAMPLE. It was cited as the successor
+ * guard for the retired categorical cadence assertions, and for that purpose the ground is weaker
+ * than the citation implied: no actual overrun was established, and neither was its absence.
+ *
+ * WHAT IS NOW MEASURED (the S8 test at the foot of this file). Two of the four short components
+ * have callable producers, and their real maxima are now taken from them rather than declared:
+ * `buildStarvationFooter` at its longest variant (the `unknown` branch, two-operation phrase,
+ * cause at the 80-code-point cap) and `formatContextFigure` at a derived-provenance shape with the
+ * compaction suffix. Those two bounds are facts; the topology block was already exact.
+ *
+ * WHAT WOULD BE NEEDED TO CLOSE THE TRANSPORT CLAIM, stated plainly:
+ *   1. `buildPhaseIndicator` and `buildQueueStatusLine` are not exported, so their bounds remain
+ *      DECLARED. Closing them means either exporting the builders — a production change made for
+ *      test convenience, which is why it was not taken here — or driving the real transform.
+ *   2. `U2_HIGH_WATER` needs assembling from coexisting producers rather than choosing a round
+ *      number over their summed lengths. The producers are internal to `insertManagementContext`.
+ *   3. Even with 1 and 2 done, a transform-driven measurement yields ONE assembled case. The claim
+ *      is about the MAXIMUM coexisting payload, so a single case is a LOWER BOUND on it. Closing
+ *      the claim additionally requires showing which components can fire on the same step — the
+ *      file's own note that "most are mutually exclusive by condition" is currently an assertion,
+ *      and it is the load-bearing one.
+ *   4. Repeated `"x"` filler is weak tokenizer stress: under BPE a long identical run merges into
+ *      far fewer tokens than real prose of the same length. It does NOT corrupt this gate's
+ *      verdict, because bytelen decides it and n ASCII chars are n bytes either way — but any
+ *      future assertion made under the o200k or Anthropic arms must use realistic text.
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import { renderTopology, renderTopologyUnavailable } from "../lib/messages/topology-surface.js"
+import { buildStarvationFooter } from "../lib/messages/starvation-footer.js"
+import { formatContextFigure } from "../lib/messages/inject.js"
+import { createSessionState } from "../lib/state/state.js"
+import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 /** `overflow-protection.ts:51` — transcribed, and pinned by the guard test below. */
 const FUTURE_ICM_INJECTION_BUDGET = 3_000
@@ -99,8 +134,10 @@ function maximalCarrier(): string {
  *
  * NOT a claim that all 17 `contentParts` push sites (`inject.ts:1385-1758`) can fire on one step
  * — most are mutually exclusive by condition. This is a deliberate OVER-estimate: the status
- * line, the capacity re-arm notice (the longest recurring notice, ~470 chars at
- * `inject.ts:841`), a wrapped directive, and a landed-delta notice, all at once and all padded.
+ * line, the capacity re-arm notice (the longest recurring notice, built by
+ * `buildCapacityRearmNotice`, `inject.ts:972` — the previous citation, `:841`, pointed at
+ * `applyDisplayCap`'s parameter list and had drifted, which is exactly how an asserted bound
+ * becomes uncheckable), a wrapped directive, and a landed-delta notice, all at once and padded.
  * If the gate holds against a U2 larger than the assembly can actually produce, it holds.
  */
 const U2_HIGH_WATER = 1_400
@@ -220,8 +257,10 @@ describe("CP-047 §3.3 — carrier + U2 fits the futureIcmInjection allowance", 
         const realCarrier = [phase, figure, maximalTopology(), queue, footer].join("\n")
 
         // U2's realistic high-water: status + the capacity re-arm notice (the longest recurring
-        // notice, `inject.ts:841`) + one wrapped directive. Padded to a round number above their
-        // summed real lengths rather than to U2_HIGH_WATER's deliberate over-estimate.
+        // notice, `buildCapacityRearmNotice` at `inject.ts:972`) + one wrapped directive. Padded to
+        // a round number above their summed real lengths rather than to U2_HIGH_WATER's deliberate
+        // over-estimate. STILL A CHOSEN NUMBER, not an assembled one — see the S8 note in the file
+        // docblock for what closing that would require.
         const realU2 = filler(1_050)
         const realPayload = realCarrier + "\n" + realU2
 
@@ -260,4 +299,52 @@ describe("CP-047 §3.3 — carrier + U2 fits the futureIcmInjection allowance", 
             )
         }
     })
+
+    /**
+     * AUDIT S8 — TWO OF THE FOUR DECLARED BOUNDS ARE NOW MEASURED FROM THEIR PRODUCERS.
+     *
+     * The audit's finding is that this file measures a CHOSEN FIXTURE rather than the claimed
+     * maximum: `BOUND.*` and `U2_HIGH_WATER` are numbers a reader must take on trust, so the gate
+     * establishes "IF the carrier is within these bounds THEN it fits", never that the real
+     * builders fall inside them. Where a producer is reachable, that gap is closable by calling it
+     * — which is what this does. It does not close the whole claim; see the file docblock.
+     */
+    it("AUDIT S8: the REACHABLE producers' real maxima fit inside their declared bounds", () => {
+        // The footer's longest variant. `unknown` OUTRANKS both population claims (it is tested
+        // first), the two-operation phrase is the longest `enabledBodyOperationNames` yields, and
+        // the cause sits at its 80-code-point cap — so this is the maximum this producer can emit.
+        const footerMax = buildStarvationFooter({
+            enabled: { distill: true, prune: true },
+            population: { kind: "unknown", cause: "z".repeat(80) },
+        })
+        assert.ok(footerMax !== null, "the unknown branch must render a footer, or this measures nothing")
+        assert.ok(
+            footerMax!.length <= BOUND.starvationFooter,
+            `real footer maximum is ${footerMax!.length} chars but the declared bound is ` +
+                `${BOUND.starvationFooter} — the gate would then be measured against a payload ` +
+                `SMALLER than production can emit, which is the one direction that matters`,
+        )
+
+        // The figure, at a deliberately unfavourable shape: derived provenance (both `~` markers
+        // present), a large used/limit pair, and the compaction suffix rendered.
+        const state: any = createSessionState()
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.lastTokenCount = 938_000
+        state.contextAwareness.lastUsagePct = 94
+        state.contextAwareness.lastTokenCountProvenance = "derived"
+        const config = deepCloneConfig(defaultConfig)
+        config.contextAwareness.enabled = true
+        const figure = formatContextFigure(state, config)
+        assert.ok(figure.length > 0, "the figure must render, or this measures the empty-string path")
+        assert.ok(
+            figure.length <= BOUND.figure,
+            `real figure is ${figure.length} chars ("${figure}") but the declared bound is ${BOUND.figure}`,
+        )
+
+        console.log(
+            `\n  S8 MEASURED BOUNDS: footer ${footerMax!.length}/${BOUND.starvationFooter}, ` +
+                `figure ${figure.length}/${BOUND.figure} chars\n`,
+        )
+    })
+
 })
