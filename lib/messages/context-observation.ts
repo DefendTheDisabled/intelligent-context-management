@@ -60,6 +60,9 @@ import type { SessionState } from "../state/types"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
 import { bodyCounterId, countBody, resolveEpochBodyCounter } from "../state/ordinary-accounting"
+import { matchCallbackEnvelope } from "./async-task-return"
+import { generateStableId } from "./utils"
+import type { CompressSummary } from "../state/types"
 import {
     isProvisionalAnthropicModel,
     requestMatchesOrdinaryReading,
@@ -314,26 +317,161 @@ function partIsRemoved(active: ActiveOutput | undefined): boolean {
  * in `incomplete` rather than skipped silently - without them the precedence cannot be honoured,
  * because a block carrier or a callback envelope would fall through and be counted as prose.
  */
-export function censusComposition(input: {
+/** A pre-management callback verdict, carried to the presented part it classifies. */
+export interface CallbackVerdict {
+    readonly messageId: string
+    readonly partId: string
+    readonly regionKey: string
+    readonly childSessionId: string
+    readonly state: "completed" | "error" | "cancelled"
+}
+
+export interface CensusInput {
     readonly messages: readonly WithParts[]
     readonly activeTable?: ActiveRepresentationTable
-}): CensusComposition {
+    /**
+     * SUPPLYING A SNAPSHOT INPUT IS WHAT MARKS ITS CLASS WALKED. An empty map or array means
+     * "walked, none found" - a complete known zero. OMITTING it means "not walked", and the class
+     * joins `incomplete`, which withholds every number (2.6). That is the known-zero vs unavailable
+     * distinction made structural rather than promised.
+     */
+    readonly activeBlocks?: ReadonlyMap<number, CompressSummary>
+    readonly callbacks?: readonly CallbackVerdict[]
+    /** Region keys whose interior IS a recorded ICM transformation (2.4). */
+    readonly managedRegionKeys?: ReadonlySet<string>
+    /** Region keys whose body was WITHHELD. Transport, not refinement - never managed (2.6). */
+    readonly withheldRegionKeys?: ReadonlySet<string>
+}
+
+/**
+ * A carrier matches on EVERY element the renderer sets, not on its ID.
+ *
+ * 2.2 is explicit that "a matching ID or broad ICM-generated prefix alone is insufficient: the
+ * renderer's duplicate-insertion guard is ID-only". So a message that merely occupies the carrier's
+ * ID is not evidence that the certified summary is what is presented there. A present mismatch is
+ * disclosed as unattributed - never counted as `blocks`, and never priced as though the stored
+ * summary were on screen.
+ */
+function matchBlockCarrier(
+    message: WithParts,
+    summary: CompressSummary,
+): { ok: true; partId: string } | { ok: false; cause: string } {
+    const expectedPartId = generateStableId("prt_icm_summary", summary.anchorMessageId)
+    if ((message.info as any)?.role !== "user") {
+        return { ok: false, cause: "block carrier is not a user message" }
+    }
+    const parts = Array.isArray(message.parts) ? (message.parts as any[]) : []
+    if (parts.length !== 1) return { ok: false, cause: "block carrier is not a single part" }
+    const part = parts[0]
+    if (part?.type !== "text") return { ok: false, cause: "block carrier part is not text" }
+    if (part.id !== expectedPartId) return { ok: false, cause: "block carrier part id differs" }
+    if (part.synthetic !== true) return { ok: false, cause: "block carrier part is not synthetic" }
+    if (part.text !== summary.summary) {
+        return { ok: false, cause: "block carrier text differs from the certified summary" }
+    }
+    return { ok: true, partId: expectedPartId }
+}
+
+/**
+ * Walk the presented array and emit units, in 2.2's ownership order.
+ *
+ * ORDER IS THE SPEC'S: certified block carriers, then tool parts, then classified callback spans,
+ * then remaining text as prose. A span already owned is never emitted again, which is what keeps
+ * the classes disjoint - and it is why a carrier or a callback part `continue`s even when its match
+ * FAILS: the bytes are disclosed as unattributed, never re-attributed to prose. Re-emitting a
+ * failed carrier as prose would move mass between classes on a matching failure, which is exactly
+ * the silent misattribution positive extraction exists to prevent.
+ *
+ * OFFSETS ARE RE-DERIVED, NEVER CARRIED. The verdict's own `bodyStart`/`bodyEnd` are stale the
+ * moment a region is replaced or withheld, so the spans come from `matchCallbackEnvelope` against
+ * the PRESENTED text. Trusting the recorded offsets is how a plausible-looking number silently
+ * attributes the wrong characters.
+ */
+export function censusComposition(input: CensusInput): CensusComposition {
     const units: Unit[] = []
     const unattributed: UnattributedSpan[] = []
-    const { messages, activeTable } = input
+    const incomplete: string[] = []
+    const { messages, activeTable, activeBlocks, callbacks } = input
+
+    if (!activeBlocks) incomplete.push("block-carrier")
+    if (!callbacks) incomplete.push("callback-envelope", "callback-region")
+
+    const carriers = new Map<string, CompressSummary>()
+    if (activeBlocks) {
+        for (const summary of activeBlocks.values()) {
+            carriers.set(generateStableId("msg_icm_summary", summary.anchorMessageId), summary)
+        }
+    }
+    const callbackKey = (m: string, p: string) => `${m}\u0000${p}`
+    const callbackByPart = new Map<string, CallbackVerdict>()
+    for (const verdict of callbacks ?? []) {
+        callbackByPart.set(callbackKey(verdict.messageId, verdict.partId), verdict)
+    }
 
     for (const message of messages) {
         const messageId = message?.info?.id
         if (!messageId) continue
-        const parts = Array.isArray(message.parts) ? message.parts : []
 
-        for (const part of parts as any[]) {
+        const summary = carriers.get(messageId)
+        if (summary) {
+            const match = matchBlockCarrier(message, summary)
+            if (match.ok) {
+                units.push({
+                    owner: { messageId, partId: match.partId, blockId: summary.blockId },
+                    channel: "block-carrier",
+                    text: summary.summary,
+                    managed: true,
+                })
+            } else {
+                unattributed.push({ messageId, cause: match.cause, chars: 0 })
+            }
+            continue
+        }
+
+        const parts = Array.isArray(message.parts) ? (message.parts as any[]) : []
+        for (const part of parts) {
             const partId: string | undefined = part?.id
-            const owner = (extra?: Partial<UnitOwner>): UnitOwner => ({
-                messageId,
-                partId,
-                ...extra,
-            })
+            const owner = (extra?: Partial<UnitOwner>): UnitOwner => ({ messageId, partId, ...extra })
+
+            const verdict = partId ? callbackByPart.get(callbackKey(messageId, partId)) : undefined
+            if (verdict) {
+                const text: string = typeof part.text === "string" ? part.text : ""
+                const span = matchCallbackEnvelope(text, verdict.childSessionId, verdict.state as any)
+                if (!span) {
+                    unattributed.push({
+                        messageId,
+                        partId,
+                        cause: "callback envelope did not match the presented text",
+                        chars: text.length,
+                    })
+                    continue
+                }
+                const regionOwner = owner({ regionKey: verdict.regionKey })
+                const prefix = text.slice(0, span.bodyStart)
+                const interior = text.slice(span.bodyStart, span.bodyEnd)
+                const suffix = text.slice(span.bodyEnd)
+                // A RETAINED ENVELOPE IS NOT MANAGED (2.4); only the interior can be.
+                // EMISSION FOLLOWS SOURCE ORDER: prefix, interior, suffix. §2.2 requires the spans
+                // to "preserve source order and every character exactly once", and order is a
+                // separate property from coverage - emitting the suffix before the interior yields
+                // exactly the right total mass while reconstructing the wrong string. A sum-of-
+                // lengths check cannot see that; the reconstruction assertion can, and did.
+                if (prefix) units.push({ owner: regionOwner, channel: "callback-envelope", text: prefix, managed: false })
+                if (interior) {
+                    // WITHHOLDING WINS OVER ANY MANAGED CLAIM. It is a transport action, not
+                    // semantic refinement, so the presented notice is valued once and is not
+                    // managed - enforced here rather than trusted to the caller.
+                    const withheld = input.withheldRegionKeys?.has(verdict.regionKey) ?? false
+                    units.push({
+                        owner: regionOwner,
+                        channel: "callback-region",
+                        text: interior,
+                        managed: !withheld && (input.managedRegionKeys?.has(verdict.regionKey) ?? false),
+                    })
+                }
+                if (suffix) units.push({ owner: regionOwner, channel: "callback-envelope", text: suffix, managed: false })
+                continue
+            }
 
             if (part?.type === "tool") {
                 const callId: string | undefined = part.callID
@@ -364,27 +502,14 @@ export function censusComposition(input: {
 
                 const managedResult = resultChannelManaged(active)
                 if (typeof state.output === "string" && state.output.length > 0) {
-                    units.push({
-                        owner: owner({ callId }),
-                        channel: "tool-result",
-                        text: state.output,
-                        managed: managedResult,
-                    })
+                    units.push({ owner: owner({ callId }), channel: "tool-result", text: state.output, managed: managedResult })
                 }
                 if (typeof state.error === "string" && state.error.length > 0) {
-                    units.push({
-                        owner: owner({ callId }),
-                        channel: "tool-error",
-                        text: state.error,
-                        managed: managedResult,
-                    })
+                    units.push({ owner: owner({ callId }), channel: "tool-error", text: state.error, managed: managedResult })
                 }
                 continue
             }
 
-            // §2.2: reasoning counts, and it uses its real message/part identity and whole span,
-            // just like ordinary prose. The two are the SAME channel and must not be told apart by
-            // the census - only their part type differs, and that is not a compositional fact.
             if (part?.type === "text" || part?.type === "reasoning") {
                 const text: unknown = part.text
                 if (typeof text === "string" && text.length > 0) {
@@ -394,12 +519,7 @@ export function censusComposition(input: {
         }
     }
 
-    return {
-        units,
-        unattributed,
-        // Stated, not omitted. A caller rendering a grid must treat this as `unavailable`.
-        incomplete: ["block-carrier", "callback-envelope", "callback-region"],
-    }
+    return { units, unattributed, incomplete }
 }
 
 /** §2.3 aggregation. Returns raw character sums; valuation under a counter identity is §2.7. */
