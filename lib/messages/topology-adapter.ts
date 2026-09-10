@@ -34,7 +34,12 @@ import type {
     ActiveRepresentationTable,
     CompressSummary,
 } from "../state/types"
-import type { ActiveAsyncRegion } from "./async-task-return"
+import type {
+    ActiveAsyncRegion,
+    AsyncCallbackClassificationMap,
+    AsyncRegionTarget,
+} from "./async-task-return"
+import { asyncRegionKey } from "./async-task-return"
 import { findFirstProviderReading, inputSideTotal } from "../token-utils"
 import {
     censusComposition,
@@ -214,16 +219,47 @@ export function buildTopologyBlock(input: TopologyAdapterInput): string {
  * The raw `bodyStart`/`bodyEnd` those classifications carry are STALE after management (§2.2), so
  * they are deliberately NOT forwarded: the census re-derives spans from the presented text via
  * `matchCallbackEnvelope`. Only identity and state cross this boundary.
+ *
+ * THE PARAMETER IS THE PRODUCER'S OWN TYPE, AND THAT IS THE REPAIR (audit B1). This function
+ * previously took `ReadonlyMap<string, any>` and destructured `messageId`/`partId`/`regionKey`
+ * straight off the outcome. The real producer nests them — identity lives on `witness`, region and
+ * state on `value` — so all three read `undefined`, the arity guard skipped EVERY genuine
+ * classification, and the adapter supplied `callbacks: []`. That is not a near-miss: an empty array
+ * MEANS "walked, none found" (§2.6), so real callback mass was silently reported as prose with its
+ * managed attribution gone. The `any` is what let a structural echo of the shape stand in for the
+ * contract; naming `AsyncCallbackClassificationMap` makes the flattened form unwritable rather than
+ * merely wrong, which is the only repair that survives the producer changing again.
+ *
+ * `regionKey` IS THE `asyncRegionKey` DOMAIN, NOT THE GRANT DOMAIN. The census matches this value
+ * against `managedRegionKeys` (built from `manage.regionRevisions`) and `withheldRegionKeys`
+ * (`overflowWithheldRegionKeys`), and both are minted by `asyncRegionKey` — `types.ts:257` names it
+ * "the equality/supersession domain". `regionGrantKey`'s `region:<len>:...` form is a DIFFERENT
+ * identity serving the promotion grant set, and emitting it here would leave every lookup missing
+ * while looking entirely plausible.
+ *
+ * No runtime guard builds the target: `value.regionTag` is already an `AsyncCallbackRegionTag`, so
+ * `asyncRegionTargetFor`'s validation could not fail here. Constructing the target directly keeps
+ * the type doing the work instead of adding a branch that cannot be taken.
  */
 export function callbackVerdictsFrom(
-    classifications: ReadonlyMap<string, any>,
+    classifications: AsyncCallbackClassificationMap,
 ): readonly CallbackVerdict[] {
     const verdicts: CallbackVerdict[] = []
     for (const outcome of classifications.values()) {
-        if (outcome?.kind !== "classified") continue
-        const { messageId, partId, regionKey, childSessionId, state } = outcome
-        if (!messageId || !partId || !regionKey) continue
-        verdicts.push({ messageId, partId, regionKey, childSessionId, state })
+        if (outcome.kind !== "classified") continue
+        const target: AsyncRegionTarget = {
+            kind: "async-task-return-region",
+            parentMessageId: outcome.witness.parentMessageId,
+            partId: outcome.witness.partId,
+            region: outcome.value.regionTag,
+        }
+        verdicts.push({
+            messageId: outcome.witness.parentMessageId,
+            partId: outcome.witness.partId,
+            regionKey: asyncRegionKey(target),
+            childSessionId: outcome.value.childSessionId,
+            state: outcome.value.state,
+        })
     }
     return verdicts
 }

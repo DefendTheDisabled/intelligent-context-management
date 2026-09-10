@@ -27,7 +27,7 @@ import {
     TEST_REQUEST_OBSERVATION,
 } from "./ordinary-epoch-fixture.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
-import { buildTopologyBlock, callbackVerdictsFrom } from "../lib/messages/topology-adapter.js"
+import { buildTopologyBlock } from "../lib/messages/topology-adapter.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import { assignMessageRefs } from "../lib/message-ids.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
@@ -300,33 +300,20 @@ describe("CP-ctx-047 §7 item 1 - the adapter RUNS the census", () => {
         assert.ok(checkpoint.includes("1 (0-20%)"), "bands must still render")
     })
 
-    it("callbackVerdictsFrom carries identity only, and drops unclassified outcomes", () => {
-        const verdicts = callbackVerdictsFrom(
-            new Map<string, any>([
-                [
-                    "p1",
-                    {
-                        kind: "classified",
-                        messageId: "m1",
-                        partId: "p1",
-                        regionKey: "rk1",
-                        childSessionId: "ses_child",
-                        state: "completed",
-                        bodyStart: 10,
-                        bodyEnd: 99,
-                    },
-                ],
-                ["p2", { kind: "declined" }],
-            ]),
-        )
-        assert.equal(verdicts.length, 1, "only classified outcomes become verdicts")
-        assert.equal(verdicts[0].regionKey, "rk1")
-        // The stale offsets must NOT cross the boundary - the census re-derives spans from the
-        // presented text, and forwarding a pre-management offset is how wrong characters get
-        // attributed (§2.2).
-        assert.equal((verdicts[0] as any).bodyStart, undefined, "stale bodyStart must not be carried")
-        assert.equal((verdicts[0] as any).bodyEnd, undefined, "stale bodyEnd must not be carried")
-    })
+    // REMOVED (audit B1) - "callbackVerdictsFrom carries identity only, and drops unclassified
+    // outcomes". It hand-built `{kind:"classified", messageId, partId, regionKey, ...}` through a
+    // `Map<string, any>`: precisely the FLATTENED object the broken implementation expected, and a
+    // shape `classifyAsyncTaskReturnPart` never emits. It even asserted `regionKey === "rk1"`, a
+    // field the real classification has no equivalent of. Passing green, it certified a contract
+    // the producer never signed - so re-pointing it here, or adding mutations to it, would have
+    // preserved the wrong contract rather than caught it.
+    //
+    // BOTH properties it guarded survive, driven from the real producer over captured host bytes,
+    // in `tests/cp047-callback-verdict-join.test.ts`: identity-only carriage with no stale
+    // `bodyStart`/`bodyEnd` ("a genuine classification becomes exactly one verdict, with identity
+    // from the witness"), and declined outcomes yielding nothing ("CONTROL: an unpaired callback
+    // yields no verdict"). Deleted rather than relocated, because a hand-built input at THIS
+    // boundary is the defect class itself.
 })
 
 describe("CP-ctx-047 §3.3 - the block reaches U1", () => {
