@@ -42,11 +42,14 @@ import type {
  * unblocks the paths that observe them". B3 does NOT unblock them. It landed the whole commit
  * path — draft, bind, fingerprint, install — but deliberately LEFT the fail-closed arm standing,
  * because `applyManagement` mutates only `part.type === "tool"` parts and so cannot render a
- * region revision until lane B5's canonical writer exists. `compileQueue` therefore still returns
- * `{valid:false}` for a region intent and discards the plan that computed the valuation. The two
- * claims belong to whichever lane deletes that arm — B5 at the earliest, and only with B4's
- * durable graph beside it. Corrected here rather than left standing: a docblock naming a lane
- * that cannot deliver is the same defect class this wave's audit already repaired twice.
+ * region revision until lane B5's canonical writer exists. AT B3, `compileQueue` therefore
+ * returned `{valid:false}` for a region intent and discarded the plan that computed the
+ * valuation. THAT IS HISTORY: B5c opened the arm, the compiler now drafts through
+ * `regionRevisionDraftsFor`, and this file's own tests below assert valid region drafts. B4's
+ * durable graph landed beside it, so the two claims are no longer owed to a future lane at all.
+ * The history is kept rather than deleted, and marked as history: a docblock naming a lane that
+ * cannot deliver is the same defect class this wave's audit already repaired twice, and the
+ * correction reads better beside the claim than in a changelog.
  */
 
 /* ------------------------------------------------------------------------------------------ *

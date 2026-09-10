@@ -2660,7 +2660,7 @@ export function compileQueue(
                 outputRevisionDrafts,
                 compressBlockDrafts,
                 blockRemovalDrafts,
-                // CP-040 §3.5.2 — LIVE as of lane B5. The region arm above now drafts through
+                // CP-040 §3.5.2 — LIVE as of lane B5c. The region arm above now drafts through
                 // `regionRevisionDraftsFor`, so this carries real revisions into bind, the
                 // fingerprint, and install. The field was landed empty by B3 precisely so those
                 // three could be built and tested against the real plan shape rather than being
@@ -2705,13 +2705,10 @@ function targetsOf(op: StagedOperation): string[] {
 /**
  * CP-040 §3.5.2 — the region drafts one staged operation contributes, in its own target order.
  *
- * EXPORTED AND SEPARATE FROM `compileQueue` ON PURPOSE. `compileQueue`'s region arm is still a
- * lane boundary that refuses to execute (see it below), so this producer has no production caller
- * yet: it is machinery landed ahead of its routing, which is the shape this portfolio uses when a
- * capability's parts land across waves. Keeping it a named pure function is what makes it
- * exercisable now — bind, fingerprint, and install are tested against drafts this function built
- * from real staged operations, rather than against hand-written literals that could drift from
- * whatever `compileQueue` will eventually emit.
+ * EXPORTED AND SEPARATE FROM `compileQueue` ON PURPOSE. `compileQueue` calls this producer for every
+ * counted region body operation. Keeping the draft construction in one named pure function makes
+ * the production compiler and the independent bind/fingerprint/install tests consume the same
+ * shape, rather than letting either side hand-build a literal that can drift from the other.
  *
  * THROWS rather than skipping on an unmintable target, and that is the B2 lesson applied one lane
  * on: a region operation that silently contributes no draft is exactly the phantom-saving defect

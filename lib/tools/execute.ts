@@ -630,12 +630,13 @@ export function projectPostInstallState(
         ordinaryCounters: state.ordinaryCounters,
         manage: {
             ...state.manage,
-            // CP-040 §3.5.2 — cloned for ISOLATION only, not for candidate fidelity, and the
+            // CP-040 §3.5.2 — cloned for ISOLATION and for persisted-candidate fidelity, and the
             // difference is worth stating because the docblock above turns on it: the region
-            // stores are NOT persisted until lane B4's v6 graph, so what this clone holds does
-            // not reach the sidecar. `installBoundCommit` appends to them immutably exactly as
-            // it does to the two above, so a shallow clone is sufficient here too. When B4 lands,
-            // this becomes a fidelity clone as well and this note is what says so.
+            // stores ARE persisted — `persistence.ts` publishes both beside the tool-output
+            // stores, and the v6 decoder hard-requires them — so what this clone holds does
+            // reach the sidecar. `installBoundCommit` appends revisions and upserts evidence
+            // immutably exactly as it does to the two above, so a shallow clone is sufficient
+            // here too.
             regionRevisions: { ...state.manage.regionRevisions },
             regionEvidence: { ...state.manage.regionEvidence },
         },

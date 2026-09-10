@@ -517,8 +517,8 @@ export interface BindInput {
      * bytes the host owns, and §3.5.1's whole integrity contract is that the witness and hash are
      * re-derived from fresh bytes and compared. Required rather than optional because an absent
      * resolver and an unresolvable target are different failures, and a default would silently
-     * merge them — `regionRevisionDrafts` is empty on this build, so the cost of requiring it is
-     * one line at each of five test sites.
+     * merge them. Counted region operations now produce region drafts on the live compile path,
+     * so the required field makes omission of their fresh-evidence gate unrepresentable.
      */
     resolveRegionEvidence: (target: AsyncRegionTarget) => AsyncRegionTargetEvidence | null
 }
@@ -1362,8 +1362,8 @@ export function bindPreparedQueue(input: {
  * commit is bound against.
  *
  * LAZY, and deliberately so. `classifyAsyncCallbacks` is a pass over every message; a batch with
- * no region drafts must not pay for it, and on this build every batch has none. The closure
- * captures the arrays and classifies on first use.
+ * no region drafts must not pay for it. Region-bearing batches invoke the closure, which captures
+ * the arrays and classifies on first use.
  *
  * ON THE MEMBERSHIP ARGUMENT, stated as plainly as B2 stated it at the body tools. This is
  * `membershipFromPersistedMessages` over the index bind already built, so at this call site the
@@ -1381,9 +1381,18 @@ export function bindPreparedQueue(input: {
  * or `missing-part`, which is the honest reason, not a membership one.
  *
  * The overflow-preflight caller passes the transform view rather than a storage read. That is
- * safe for the same reason and one more: a request-only message cannot be admitted as an async
- * callback, because `admitStructuralCandidate` requires the host's own `<task id=… state=…>`
- * envelope AND a correlated one-to-one Task witness. No false admission is reachable.
+ * safe for the reason above, and the reason above is the whole of it: a body tool already
+ * admitted this target against a storage read and staged it, and this resolver independently
+ * re-checks target and classification against the snapshot it is given.
+ *
+ * NARROWED (CP-ctx-057 C1.5c). This previously added a second warrant — that
+ * `admitStructuralCandidate`'s `<task id=… state=…>` envelope plus a correlated one-to-one Task
+ * witness make false admission unreachable. That conjunction is a necessary STRUCTURAL filter,
+ * not evidence that the host RECORDED the callback: §3.1.2's membership gate is a separate
+ * question with a separate source, and a syntactically valid tag does not answer it. The path
+ * was always safe, because admission-against-storage and fresh re-derivation carry it; only the
+ * second warrant was unsound, and a later lane reasoning "the envelope proves membership" would
+ * have inherited it.
  *
  * NARROWED 2026-08-27 (wave-end audit F-3). This previously said "ICM's own U1/U2 **are** the
  * request-only messages in that array" — a definite form asserting EXHAUSTIVENESS, which the
