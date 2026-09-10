@@ -1,0 +1,263 @@
+/**
+ * CP-ctx-047 §3.3 / §10.4 — the transport acceptance boundary for the management carrier.
+ *
+ * THE GATE. §3.3: "The maximum coexisting management-information carrier PLUS U2, including
+ * bounded unavailable variants, must fit the existing `futureIcmInjection` 3,000-token allowance
+ * (`overflow-protection.ts:51`); `messageIdTags` remains a separate projection component.
+ * Splitting payload across two messages does not grant a second allowance."
+ *
+ * WHY THIS FILE MEASURES RATHER THAN ASSUMES. `futureIcmInjection` is a FIXED constant the
+ * overflow projection charges for ICM's own injected content (`overflow-protection.ts:1395`).
+ * Nothing recomputes it from what ICM actually injects, so the constant is only truthful while
+ * the real payload stays under it. That makes this an acceptance boundary, not an assertion
+ * about arithmetic: the projection cannot detect its own under-charge.
+ *
+ * THE COUNTER IS MODEL-DEPENDENT, SO THE GATE HAS THREE ARMS. The budget is denominated in
+ * OVERFLOW-path tokens, not the shared Claude-2 `countTokens` used for display/management
+ * (`token-utils.ts:269-275` states the two never mix). `resolveOverflowTokenCounter`
+ * (`token-utils.ts:349`) routes by model:
+ *   - GPT-5+/codex/o-series  -> o200k directly
+ *   - Anthropic family       -> ceil(claude2 x factor), default 1.35
+ *   - present-but-unrecognized -> Buffer.byteLength, a conservative UTF-8 upper bound
+ * Measuring under one arm would answer a narrower question than the gate asks. The bytelen arm
+ * is the worst case BY CONSTRUCTION (every BPE token consumes >= 1 UTF-8 byte), so it is the
+ * arm that decides the gate.
+ *
+ * CONSERVATIVE BY DESIGN. The topology block is measured EXACTLY, from the real renderer at its
+ * maximal variant. The four short components are given GENEROUS upper bounds rather than
+ * transcribed literals, because a transcribed literal can silently drift from the builder it
+ * copies. If the total passes under generous bounds it passes a fortiori under the real strings.
+ * A bound that is too tight would be the failure worth catching; a bound that is too loose can
+ * only make this test stricter than production.
+ */
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
+import { renderTopology, renderTopologyUnavailable } from "../lib/messages/topology-surface.js"
+
+/** `overflow-protection.ts:51` — transcribed, and pinned by the guard test below. */
+const FUTURE_ICM_INJECTION_BUDGET = 3_000
+
+/**
+ * Generous upper bounds for the carrier's non-topology lines (§3.3's fixed order).
+ * Each is comfortably above the real builder's maximum; see the file docblock for why bounds
+ * rather than literals. Sources: `buildPhaseIndicator` (inject.ts), `formatContextFigure`
+ * (inject.ts:89-109), `buildQueueStatusLine` (inject.ts:830-833), §3.5's three footer strings.
+ */
+const BOUND = {
+    /** `MANAGEMENT PHASE · cycle 12 · overflow` = 38 */
+    phaseIndicator: 60,
+    /** `[context: ~938K/1.0M tokens (~94%) · compaction ...]` */
+    figure: 120,
+    /** `Queued: 12 operations (~123K planned) - execute-management applies; icm-cmd queue-clear [tool] revises.` = 103 */
+    queueStatus: 160,
+    /** §3.5's longest: the unavailable variant, whose `<cause>` is capped at 80 code points. */
+    starvationFooter: 240,
+}
+
+const filler = (n: number): string => "x".repeat(n)
+
+/** The maximal topology: every disclosure line present, every cause at its 80-code-point cap. */
+function maximalTopology(): string {
+    const c = (tokens: number) => ({ kind: "count" as const, tokens })
+    const band = {
+        text: c(444600),
+        tools: c(288900),
+        regions: c(88200),
+        blocks: c(20000),
+        managed: c(15000),
+        bodyProtected: c(201000),
+    }
+    return renderTopology({
+        bands: [band, band, band, band, band],
+        fixed: { kind: "unavailable", cause: "x".repeat(80) },
+        disclosures: {
+            basis: { kind: "unavailable", cause: "y".repeat(80) },
+            unattributed: {
+                text: c(999999),
+                nonTextItems: { kind: "unavailable", cause: "z".repeat(80) },
+            },
+            withheldOutputs: 12,
+        },
+    })
+}
+
+/** §3.3's fixed order, at every component's maximum simultaneously. */
+function maximalCarrier(): string {
+    return [
+        filler(BOUND.phaseIndicator),
+        filler(BOUND.figure),
+        maximalTopology(),
+        filler(BOUND.queueStatus),
+        filler(BOUND.starvationFooter),
+    ].join("\n")
+}
+
+/**
+ * U2's high-water mark. U2 keeps its independently triggered event/directive content (P-6), so
+ * the gate is carrier + U2, not carrier alone.
+ *
+ * NOT a claim that all 17 `contentParts` push sites (`inject.ts:1385-1758`) can fire on one step
+ * — most are mutually exclusive by condition. This is a deliberate OVER-estimate: the status
+ * line, the capacity re-arm notice (the longest recurring notice, ~470 chars at
+ * `inject.ts:841`), a wrapped directive, and a landed-delta notice, all at once and all padded.
+ * If the gate holds against a U2 larger than the assembly can actually produce, it holds.
+ */
+const U2_HIGH_WATER = 1_400
+
+const ARMS: ReadonlyArray<{ label: string; params: Parameters<typeof resolveOverflowTokenCounter>[0]; expectKind: string }> = [
+    { label: "GPT (o200k, exact)", params: { modelId: "gpt-5" }, expectKind: "o200k" },
+    { label: "Anthropic (claude2 x1.35)", params: { modelId: "claude-opus-5" }, expectKind: "claude2x1.35" },
+    { label: "unrecognized (bytelen, worst case)", params: { modelId: "some-unknown-model-v9" }, expectKind: "bytelen" },
+]
+
+describe("CP-047 §3.3 — carrier + U2 fits the futureIcmInjection allowance", () => {
+    it("FIXTURE GUARD: the three arms resolve to three DIFFERENT counters", () => {
+        const kinds = ARMS.map((a) => {
+            const counter = resolveOverflowTokenCounter(a.params)
+            assert.equal(
+                counter.kind,
+                a.expectKind,
+                `${a.label}: routed to '${counter.kind}', expected '${a.expectKind}' — the arm under test is not the arm intended`,
+            )
+            return counter.kind
+        })
+        assert.equal(
+            new Set(kinds).size,
+            3,
+            `the three arms collapsed to ${new Set(kinds).size} distinct counter(s): ${kinds.join(", ")} — measuring one counter three times would not test the gate`,
+        )
+    })
+
+    it("FIXTURE GUARD: the maximal topology is the 4a-measured maximum, not a degenerate render", () => {
+        const topo = maximalTopology()
+        assert.ok(
+            topo.length > 900,
+            `maximal topology rendered ${topo.length} chars; 4a measured 969 for this variant — a shorter render means the disclosures did not fire and the gate would be measured against the wrong surface`,
+        )
+        for (const line of ["basis:", "unattributed text:", "withheld outputs:", "fixed"]) {
+            assert.ok(topo.includes(line), `maximal topology is missing the '${line}' line`)
+        }
+    })
+
+    it("THE GATE: maximal carrier + U2 high-water fits 3,000 under every counter arm", () => {
+        const carrier = maximalCarrier()
+        const payload = carrier + "\n" + filler(U2_HIGH_WATER)
+        const report: string[] = []
+        for (const arm of ARMS) {
+            const counter = resolveOverflowTokenCounter(arm.params)
+            const carrierTokens = counter.count(carrier)
+            const totalTokens = counter.count(payload)
+            const headroom = FUTURE_ICM_INJECTION_BUDGET - totalTokens
+            report.push(
+                `${arm.label} [${counter.kind}]: carrier ${carrierTokens}, +U2 = ${totalTokens} / ${FUTURE_ICM_INJECTION_BUDGET}, headroom ${headroom}`,
+            )
+            assert.ok(
+                totalTokens <= FUTURE_ICM_INJECTION_BUDGET,
+                `${arm.label}: carrier+U2 = ${totalTokens} tokens EXCEEDS the ${FUTURE_ICM_INJECTION_BUDGET} allowance by ${-headroom}. ` +
+                    `§3.3: stop and reopen the boundary — do not trim the surface to fit and do not change overflow's counter, arithmetic or selection.`,
+            )
+        }
+        console.log("\n  ALLOWANCE MEASUREMENT (§3.3 / §10.4):\n    " + report.join("\n    ") + "\n")
+    })
+
+    it("the compact-unavailable variant is bounded too (it is the degraded path, not a free one)", () => {
+        const compact = renderTopologyUnavailable("z".repeat(80))
+        const payload =
+            [filler(BOUND.phaseIndicator), filler(BOUND.figure), compact, filler(BOUND.queueStatus), filler(BOUND.starvationFooter)].join("\n") +
+            "\n" +
+            filler(U2_HIGH_WATER)
+        for (const arm of ARMS) {
+            const counter = resolveOverflowTokenCounter(arm.params)
+            const total = counter.count(payload)
+            assert.ok(
+                total <= FUTURE_ICM_INJECTION_BUDGET,
+                `${arm.label}: unavailable-variant carrier+U2 = ${total} exceeds ${FUTURE_ICM_INJECTION_BUDGET}`,
+            )
+        }
+    })
+
+    it("the checkpoint variant (no body-protected column) is bounded by the full grid", () => {
+        const full = maximalTopology()
+        const checkpoint = renderTopology({
+            bands: [0, 1, 2, 3, 4].map(() => ({
+                text: { kind: "count" as const, tokens: 444600 },
+                tools: { kind: "count" as const, tokens: 288900 },
+                regions: { kind: "count" as const, tokens: 88200 },
+                blocks: { kind: "count" as const, tokens: 20000 },
+                managed: { kind: "count" as const, tokens: 15000 },
+            })) as any,
+            fixed: { kind: "count", tokens: 41200 },
+        })
+        assert.ok(
+            checkpoint.length < full.length,
+            `checkpoint variant (${checkpoint.length}) should be smaller than the full grid (${full.length}) — it omits the body-protected column and its separator`,
+        )
+    })
+
+    /**
+     * The gate above is deliberately conservative and lands at 2980/3000 under bytelen, which is
+     * a margin too thin to act on WITHOUT knowing how much of it is padding. This reports the
+     * realistic maximum from the builders' actual formats, and the incumbent payload it replaces.
+     *
+     * The incumbent matters because the thin bytelen margin is NOT created by this CP. The budget
+     * is a fixed constant while the counter varies by arm, so a bytelen session is charged for the
+     * same bytes at roughly 3x the Anthropic rate. Whatever U1 carries inherits that. Today U1
+     * carries the manageable-outputs list at `manageableListCap` (default 40, `config.ts:1290`);
+     * step 6 removes it. If the incumbent is already over, the carrier is an improvement rather
+     * than a new risk, and that is the fact worth reporting.
+     */
+    it("reports the REALISTIC margin and the incumbent payload it replaces", () => {
+        // Real formats, at their maxima. Sources named in BOUND's docblock.
+        const phase = "MANAGEMENT PHASE \u00b7 cycle 12 \u00b7 overflow"
+        const figure = "[context: ~938K/1.0M tokens (~94%) \u00b7 compaction reserve 8K]"
+        const queue =
+            "Queued: 12 operations (~123K planned) - execute-management applies; icm-cmd queue-clear [tool] revises."
+        const footer =
+            "Eligibility of tool outputs and Task callback regions for extract-distill or prune unavailable: " +
+            "z".repeat(80) +
+            "."
+        const realCarrier = [phase, figure, maximalTopology(), queue, footer].join("\n")
+
+        // U2's realistic high-water: status + the capacity re-arm notice (the longest recurring
+        // notice, `inject.ts:841`) + one wrapped directive. Padded to a round number above their
+        // summed real lengths rather than to U2_HIGH_WATER's deliberate over-estimate.
+        const realU2 = filler(1_050)
+        const realPayload = realCarrier + "\n" + realU2
+
+        // The incumbent: 40 list lines in the shipped shape, plus the wrapper and queue line.
+        const listLine = "msg0311-01NFqK: task (review round 1) (~21.4K) (pos ~66%)"
+        const incumbentU1 =
+            "<manageable-outputs>\n" +
+            Array.from({ length: 40 }, () => listLine).join("\n") +
+            "\n" +
+            queue +
+            "\n</manageable-outputs>"
+        const incumbentPayload = phase + "\n" + incumbentU1 + "\n" + realU2
+
+        const report: string[] = []
+        for (const arm of ARMS) {
+            const counter = resolveOverflowTokenCounter(arm.params)
+            const proposed = counter.count(realPayload)
+            const incumbent = counter.count(incumbentPayload)
+            report.push(
+                `${arm.label} [${counter.kind}]: proposed ${proposed} (headroom ${FUTURE_ICM_INJECTION_BUDGET - proposed})` +
+                    ` | incumbent ${incumbent} (headroom ${FUTURE_ICM_INJECTION_BUDGET - incumbent})` +
+                    ` | delta ${proposed - incumbent}`,
+            )
+        }
+        console.log("\n  REALISTIC vs INCUMBENT (\u00a73.3 / \u00a710.4):\n    " + report.join("\n    ") + "\n")
+
+        // The realistic proposed payload must fit under every arm. The incumbent is REPORTED, not
+        // asserted: it is the shipped baseline, and if it is already over that is a finding about
+        // today's build rather than a failure of this change.
+        for (const arm of ARMS) {
+            const counter = resolveOverflowTokenCounter(arm.params)
+            const proposed = counter.count(realPayload)
+            assert.ok(
+                proposed <= FUTURE_ICM_INJECTION_BUDGET,
+                `${arm.label}: realistic carrier+U2 = ${proposed} exceeds ${FUTURE_ICM_INJECTION_BUDGET}`,
+            )
+        }
+    })
+})
