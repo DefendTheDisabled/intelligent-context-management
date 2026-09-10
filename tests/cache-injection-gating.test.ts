@@ -2101,9 +2101,35 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         c.contextAwareness.hardFloor.enabled = false // avoid Tier-1 floor exit at sub-threshold
         return c
     }
-    function driver(state: any): any {
+    /**
+     * AUDIT S6 - the capturing twin of `fakeLogger` above, `saveContext` INCLUDED. The transform
+     * calls that method, and the module-level `captureLogger` does not define it, so borrowing it
+     * here would change what the driver exercises rather than only what it records.
+     */
+    function capturingLogger(): any {
+        const entries: { level: string; message: string; data?: any }[] = []
+        const l: any = {
+            entries,
+            debug(message: string, data?: any) { entries.push({ level: "debug", message, data }) },
+            info(message: string, data?: any) { entries.push({ level: "info", message, data }) },
+            warn(message: string, data?: any) { entries.push({ level: "warn", message, data }) },
+            error(message: string, data?: any) { entries.push({ level: "error", message, data }) },
+            async saveContext() {},
+        }
+        l.forSession = () => l
+        return l
+    }
+    /**
+     * The logger is a PARAMETER so a caller can observe the injection PATH, not just its
+     * after-state. Building one internally left every test here able to see only the flags - and
+     * §3.4 had already made the output proxy blind by routing the carrier's own figure into U1, so
+     * a `[context:` match no longer separates an injected status from a carrier figure.
+     * `Context status injected` (`inject.ts:1575`) is logged on exactly one side of that branch,
+     * which is why the PATH is what the M1 pair has to observe.
+     */
+    function driver(state: any, logger: any = fakeLogger()): any {
         const sessions = new Map<string, any>([[state.sessionId, state]])
-        return createChatMessageTransformHandler({}, sessions, fakeLogger(), cfg())
+        return createChatMessageTransformHandler({}, sessions, logger, cfg())
     }
     // user + assistant carrying token data → updateContextUsage runs; count=200K = 20% (sub-threshold)
     function tokenMessages(userId: string): any[] {
@@ -2158,11 +2184,24 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         state.cliManagementOccurredLastStep = true // sunset-reset (updateContextUsage consumes it)
         state.managementStatusDueThisStep = true // status (the audit M1 fix)
         const out = { messages: tokenMessages("u1") }
-        await driver(state)({}, out)
+        const logger = capturingLogger()
+        await driver(state, logger)({}, out)
+        // AUDIT S6 EXTENDED: the audit named the NEGATIVE's assertions as non-discriminating. The
+        // positive's were too, and for the reason §3.4 gives - `midPhaseState` sets the phase
+        // ACTIVE, so `carrierTakesFigure` holds and `inject.ts:1581`'s else-branch puts a figure on
+        // the carrier even when no status is injected. `[context:` therefore matches in BOTH
+        // worlds, so this match alone proved nothing about the promote event.
+        // ORDER IS DELIBERATE, as in the regression below: the OLD output proxy runs first and the
+        // discriminator last, so a mutation suppressing status injection shows the proxy PASSING
+        // while only the path check fails - the blindness, demonstrated rather than asserted.
         assert.match(
             collectInjectedText(out.messages),
             STATUS,
-            "status injected for the promote event",
+            "a figure is present - but see below: on a management step the CARRIER supplies one",
+        )
+        assert.ok(
+            logger.entries.some((e: any) => e.message === "Context status injected"),
+            "status injection must actually run for the promote event",
         )
         assert.equal(
             state.cliManagementOccurredLastStep,
@@ -2177,13 +2216,24 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         state.cliManagementOccurredLastStep = true
         // managementStatusDueThisStep stays false → proves the old single-flag path was silent
         const out = { messages: tokenMessages("u1") }
-        await driver(state)({}, out)
-        // DISPOSITION (CP-ctx-047 §3.4) - full rationale at the S85 test above. M1's property is
-        // NOT superseded: the old single-flag path must not carry status. Its subject is the FLAG
-        // path, so it is asserted on the flags directly - stronger than the output proxy it
-        // replaces, which §3.4 made blind by routing the carrier's own figure into U1 as well.
-        // (`driver` builds its own logger, so the path is observed through state here rather than
-        // through the debug record used by the direct-injection tests above.)
+        const logger = capturingLogger()
+        await driver(state, logger)({}, out)
+        // DISPOSITION (CP-ctx-047 §3.4), CORRECTED BY AUDIT S6. The previous note claimed
+        // asserting on the flags was "stronger than the output proxy it replaces". It is not:
+        // BOTH flags read false after the positive case too - `updateContextUsage` consumes the
+        // sunset flag before inject, and the status flag is consumed after inject - so these two
+        // assertions PASS IDENTICALLY whether or not status was injected. They observe cleanup,
+        // which is invariant across the very branch this test exists to discriminate.
+        //
+        // The subject really is the FLAG path, but the observable that separates the branches is
+        // neither the flags nor the output: §3.4 routes the carrier's own figure into U1, so
+        // `[context:` matches in both worlds. `Context status injected` is logged on exactly one
+        // side of `inject.ts:1570`'s if/else, so the PATH is what discriminates.
+        //
+        // ORDER IS DELIBERATE: the cleanup assertions run FIRST and the discriminator LAST, so a
+        // mutation that breaks the gating demonstrates the finding rather than merely failing -
+        // the two flag checks PASS and only the path check fails, which is precisely the blindness
+        // the audit identified.
         assert.equal(
             state.cliManagementOccurredLastStep,
             false,
@@ -2192,7 +2242,11 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         assert.equal(
             state.managementStatusDueThisStep,
             false,
-            "M1 preserved: the old single-flag path never raised the status trigger",
+            "cleanup contract: no status trigger was raised or consumed",
+        )
+        assert.ok(
+            !logger.entries.some((e: any) => e.message === "Context status injected"),
+            "M1: the old single-flag path must not reach the status-injection branch",
         )
     })
 
