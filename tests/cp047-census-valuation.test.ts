@@ -29,6 +29,7 @@ import {
     COUNTER_CAUSES,
     COUNTER_CAUSE_MAX_CODE_POINTS,
     censusComposition,
+    CHANNEL_COLUMN,
     type CensusComposition,
 } from "../lib/messages/context-observation.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
@@ -40,16 +41,25 @@ import {
 } from "./ordinary-epoch-fixture.js"
 
 /** A counter carrying only what the decision and `countBody` actually read. */
-const counter = (profileId: string, opts: { fail?: boolean } = {}): any => ({
+/**
+ * `failOn` (AUDIT C2) fails for ONE unit's text rather than all of them. Without it the
+ * all-or-nothing `fail` cannot express C2's question at all: with every unit failing, "discard the
+ * whole observation" and "discard only the failed unit's aggregate" are the same outcome.
+ */
+const counter = (profileId: string, opts: { fail?: boolean; failOn?: string } = {}): any => ({
     profileId,
     algorithmRevision: "alg-1",
     assetId: "asset-1",
     count: (t: string) => {
-        if (opts.fail) throw new Error("counting failed")
+        if (opts.fail || (opts.failOn !== undefined && t === opts.failOn)) {
+            throw new Error("counting failed")
+        }
         return t.length
     },
     countBatch: (ts: readonly string[]) => {
-        if (opts.fail) throw new Error("counting failed")
+        if (opts.fail || (opts.failOn !== undefined && ts.includes(opts.failOn))) {
+            throw new Error("counting failed")
+        }
         return ts.reduce((n, t) => n + t.length, 0)
     },
 })
@@ -364,6 +374,71 @@ describe("CP-ctx-047 §2.7: the constraints a diagnostic may not relax", () => {
             s.ordinaryCounterEpoch,
             buildOrdinaryCounterEpoch(TEST_ORDINARY_READING, FAILING),
             "a counting failure changes NO accounting state",
+        )
+    })
+
+    /**
+     * AUDIT C2 — THE SCOPE OF A COUNT FAILURE. Pinned as a DELIBERATE CONTRACT, not discovered
+     * behaviour, because the two governing texts do not agree and the code silently follows one.
+     *
+     *   §2.6 (line 247): "A numeric aggregate is valid iff its constituent membership is known and
+     *   every unit it purports to total has a count. This applies to band cells, row totals,
+     *   channel totals and both overlays. A count failure in an unrelated, known-excluded unit
+     *   does not poison a smaller valid aggregate."
+     *
+     *   §2.7 (line 278): "Any operation-time counting failure makes that numeric observation
+     *   unavailable, without changing its selected identity or any accounting state."
+     *
+     * Every unit belongs to exactly ONE column, so a failing `tool-result` unit is precisely
+     * "unrelated, known-excluded" with respect to the text column — which still holds a count for
+     * every unit IT purports to total. §2.6 therefore says `text` survives. `valueCensus` wraps the
+     * whole loop in one `try` and discards all four columns, which is §2.7's global reading.
+     *
+     * THE IMPLEMENTED BEHAVIOUR IS THE GLOBAL ONE, and this test states it as such. It is NOT
+     * asserted here as the correct reading — see the reconciliation note on `valueCensus` for why
+     * closing the gap is a design change rather than a repair, and why it was not taken silently.
+     * When that decision is made, this is the test that should go red first.
+     *
+     * The prior count-failure test above cannot reach this question: its counter fails on every
+     * unit and its census holds one, so both readings produce the same answer there.
+     */
+    it("AUDIT C2: one unit's failure discards ALL columns (§2.7's global reading, pinned)", () => {
+        const FAIL_TEXT = "FAILHERE"
+        const SELECTIVE = counter("modern-profile", { failOn: FAIL_TEXT })
+        const s = stateWith({
+            legacy: LEGACY,
+            known: [LEGACY, SELECTIVE],
+            preferred: SELECTIVE,
+            epochCounter: SELECTIVE,
+        })
+        const decision = decideObservationCounter(s)
+        assert.equal(decision.kind, "validated")
+
+        // FIXTURE GUARD: the two units must land in DIFFERENT columns, or the distinction this
+        // test exists for is inexpressible — exactly the flaw in the all-or-nothing fixture above.
+        const survivingText = "TEXTMASS"
+        const census = completeCensus([
+            unit("prose", survivingText), // -> text
+            unit("tool-result", FAIL_TEXT), // -> tools
+        ])
+        assert.notEqual(
+            CHANNEL_COLUMN["prose"],
+            CHANNEL_COLUMN["tool-result"],
+            "fixture premise: the surviving and failing units must occupy different columns",
+        )
+
+        const valued = valueCensus(census, decision)
+        assert.equal(valued.kind, "unavailable", "current contract: the WHOLE observation is withheld")
+        assert.equal((valued as any).cause, COUNTER_CAUSES.countFailed)
+
+        // The §2.6 reading this does NOT implement, stated as a computable fact rather than prose:
+        // the text column had a count for every unit it purports to total.
+        const textOnly = valueCensus(completeCensus([unit("prose", survivingText)]), decision)
+        assert.equal(textOnly.kind, "valued", "the text column is independently countable")
+        assert.equal(
+            (textOnly as any).columns.text,
+            survivingText.length,
+            "so §2.6's 'smaller valid aggregate' genuinely exists here — it is discarded by choice",
         )
     })
 

@@ -782,6 +782,47 @@ export type ValuedCensus =
  * `OrdinaryAccountingError` by design, because ordinary accounting must fail loudly. A diagnostic
  * has the opposite duty - "Diagnostic unavailability never fails transport" - so the throw is
  * caught here and converted, leaving the selected identity and every accounting field untouched.
+ *
+ * AUDIT C2 - THE SCOPE OF THAT CONVERSION IS A DESIGN CHOICE, AND THE TWO GOVERNING TEXTS DISAGREE.
+ * Recorded here rather than resolved, because resolving it silently would be the worse error.
+ *
+ *   2.6 (CP line 247): "A numeric aggregate is valid iff its constituent membership is known and
+ *   every unit it purports to total has a count. This applies to band cells, row totals, channel
+ *   totals and both overlays. A count failure in an unrelated, known-excluded unit does not poison
+ *   a smaller valid aggregate."
+ *
+ *   2.7 (CP line 278): "Any operation-time counting failure makes that numeric observation
+ *   unavailable, without changing its selected identity or any accounting state."
+ *
+ * WHAT THE CODE DOES: the `try` wraps the WHOLE loop, so one unit's failure discards all four
+ * columns and both overlays - 2.7's global reading.
+ *
+ * WHY 2.6 POINTS THE OTHER WAY: `CHANNEL_COLUMN` maps every unit to exactly ONE column, so the
+ * columns are sums over disjoint sets. A failing `tool-result` unit is therefore precisely
+ * "unrelated, known-excluded" with respect to `text`, which still holds a count for every unit IT
+ * purports to total. Under 2.6 that smaller aggregate survives; here it does not.
+ *
+ * WHY THIS IS A DESIGN CHANGE RATHER THAN A REPAIR, and so was not taken here:
+ *   - `ValuedCensus` cannot express it. It is `valued` with a complete `Record<BaseColumn, number>`
+ *     or `unavailable` outright; per-column availability needs a different value type, which
+ *     changes every consumer of `columns` and `overlay`.
+ *   - The SURFACE could carry it - 2.6 supplies the vocabulary ("A known partial can be shown only
+ *     as `partial`, never as the total") and `TopologyCell` already has a `partial` kind - so the
+ *     gap is in the value type, not the renderer. That makes the change tractable, not trivial.
+ *   - It is model-visible. A count failure would begin rendering `partial` cells beside real
+ *     figures where today the block renders `unavailable`, and CP-047's model-visible text is
+ *     user-approved. Changing what an agent reads is not an implementation detail.
+ *
+ * 2.7's sentence is ALSO not obviously a granularity claim: its subject is step 6 of the counter
+ * decision and its operative half is "without changing its selected identity or any accounting
+ * state" - isolation from accounting, which is a different question from how much of the
+ * observation a single failure withholds. Read that way the texts are reconcilable and 2.6, being
+ * the specific rule about aggregates, would govern. Read literally they conflict. Either way the
+ * decision belongs to whoever owns the CP text, not to this function's implementer.
+ *
+ * The current contract is PINNED by "AUDIT C2: one unit's failure discards ALL columns" in
+ * `tests/cp047-census-valuation.test.ts`, which should be the first test to go red if this is
+ * decided the other way.
  */
 export function valueCensus(
     census: CensusComposition,
