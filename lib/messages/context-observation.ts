@@ -183,9 +183,45 @@ export interface UnattributedSpan {
     readonly chars: number
 }
 
+/**
+ * §2.6's OTHER disclosed population: content the walk OBSERVED but the text counter cannot value,
+ * because it is not text. Kept as its own collection, and the separation is the point.
+ *
+ * WHY IT IS NOT A UNIT. A unit carries `text` and is summed into a band's column (§2.3), so
+ * minting one for a part with no text would either contribute zero - understating the window while
+ * looking like a measurement - or invite a fabricated character count. The map's claim is narrow
+ * and stated on its own surface: "estimates of observable TEXT content". Non-text is therefore
+ * disclosed BY COUNT and excluded from the grid, which is what lets the count be honest.
+ *
+ * WHY IT IS NOT `incomplete` EITHER. A non-empty `incomplete` makes the whole map render
+ * `unavailable` (see below). One attached image would blank a grid that is otherwise entirely
+ * correct - the walk did not fail, it observed something it does not price.
+ *
+ * SCOPE, stated because it is partial. This counts TOP-LEVEL file parts, the shape
+ * `overflow-protection.ts:1773` already treats as media (`type: "file"` with a `mime`; "image" is
+ * a normalized metadata label there, NOT a part type). Media also reaches a request as tool-result
+ * `state.attachments`, which this parts walk never sees - those ride a tool part that already mints
+ * its own units. Internal marker parts (`step-start`, `step-finish`, `toast`) are deliberately NOT
+ * counted: they are not user-visible content, and sweeping them in with a catch-all `else` would
+ * replace one misstated population with another.
+ */
+export interface NonTextItem {
+    readonly messageId: string
+    readonly partId?: string
+    /** The part's own `type`, retained so a later reader can see WHAT went uncounted. */
+    readonly partType: string
+    /** Present when the part declares one - the media kind, never its payload. */
+    readonly mime?: string
+}
+
 export interface CensusComposition {
     readonly units: readonly Unit[]
     readonly unattributed: readonly UnattributedSpan[]
+    /**
+     * Observed, counted, and NOT valued (§2.6). Empty means a complete walk saw none — the same
+     * "silence means none" rule the disclosure above follows, never "not checked".
+     */
+    readonly nonText: readonly NonTextItem[]
     /**
      * Classes whose walk could not be completed or is not implemented. NON-EMPTY MEANS THE MAP
      * RENDERS `unavailable` (§2.6) - a caller must never total the supported classes and present
@@ -461,6 +497,7 @@ function matchBlockCarrier(
 export function censusComposition(input: CensusInput): CensusComposition {
     const units: Unit[] = []
     const unattributed: UnattributedSpan[] = []
+    const nonText: NonTextItem[] = []
     const incomplete: string[] = []
     const { messages, activeTable, activeBlocks, callbacks } = input
 
@@ -587,11 +624,24 @@ export function censusComposition(input: CensusInput): CensusComposition {
                 if (typeof text === "string" && text.length > 0) {
                     units.push({ owner: owner(), channel: "prose", text, managed: false })
                 }
+                continue
+            }
+
+            // §2.6's non-text population. ENUMERATED, never a catch-all `else`: `step-start`,
+            // `step-finish` and `toast` parts also reach here and are not user-visible content,
+            // so counting them would inflate a figure that claims to describe attached media.
+            if (part?.type === "file") {
+                nonText.push({
+                    messageId,
+                    ...(typeof part.id === "string" ? { partId: part.id } : {}),
+                    partType: part.type,
+                    ...(typeof part.mime === "string" ? { mime: part.mime } : {}),
+                })
             }
         }
     }
 
-    return { units, unattributed, incomplete }
+    return { units, unattributed, nonText, incomplete }
 }
 
 /** §2.3 aggregation. Returns raw character sums; valuation under a counter identity is §2.7. */

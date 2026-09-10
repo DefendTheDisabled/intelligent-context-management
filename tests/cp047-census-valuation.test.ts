@@ -94,6 +94,9 @@ const MODERN = counter("modern-profile")
 const completeCensus = (units: any[]): CensusComposition => ({
     units,
     unattributed: [],
+    // A complete walk that observed no non-text content. Empty means NONE OBSERVED here, which is
+    // exactly what this helper's name asserts — not "not checked".
+    nonText: [],
     incomplete: [],
 })
 

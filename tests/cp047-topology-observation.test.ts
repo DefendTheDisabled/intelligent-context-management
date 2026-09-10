@@ -48,8 +48,20 @@ const FALLBACK: CounterDecision = {
 const unit = (messageId: string, channel: UnitChannel, text: string, managed = false): Unit =>
     ({ owner: { messageId }, channel, text, managed }) as Unit
 
-const census = (units: Unit[], over: Partial<CensusComposition> = {}): CensusComposition =>
-    ({ units, unattributed: [], incomplete: [], ...over }) as CensusComposition
+/**
+ * THE `as CensusComposition` CAST IS GONE, and its removal is the point. The cast asserted
+ * conformance this literal did not have, so when `nonText` was added to the interface every one of
+ * these fixtures kept compiling and 15 tests failed at RUNTIME with `Cannot read properties of
+ * undefined` inside production code. The genuinely-annotated fixture in `cp047-census-valuation`
+ * failed at COMPILE time instead, on the same change — which is the contrast worth keeping.
+ */
+const census = (units: Unit[], over: Partial<CensusComposition> = {}): CensusComposition => ({
+    units,
+    unattributed: [],
+    nonText: [],
+    incomplete: [],
+    ...over,
+})
 
 const ids = (n: number): string[] => Array.from({ length: n }, (_, i) => `m${i}`)
 
@@ -354,12 +366,80 @@ describe("CP-047 §3.1 — banded topology observation", () => {
                     }),
                 ),
             )
-            assert.equal(some.disclosures?.unattributed?.nonTextItems, 2)
+            // AUDIT S1 — REPAIRED CONTRACT. This asserted `nonTextItems === 2` for two UNATTRIBUTED
+            // spans: a count drawn from one population reported under a label naming another, which
+            // is what made the rendered line ("non-text content: N items") false. The quantity half
+            // is unchanged and still the point of the test; the count half now belongs to the
+            // non-text population, which is EMPTY in this fixture.
+            assert.equal(
+                some.disclosures?.unattributed?.nonTextItems,
+                0,
+                "no non-text part was observed here — the span count is not this field's subject",
+            )
             assert.equal(
                 (some.disclosures?.unattributed?.text as any)?.kind,
                 "unavailable",
                 "the spans keep chars, not text — reporting 100 chars as 100 tokens is a category error",
             )
+        })
+
+        it("AUDIT S1: a non-text part is counted, and does NOT enter the token grid", () => {
+            const withFile = ok(
+                buildTopologyObservation(
+                    base({
+                        messageIds: ids(1),
+                        census: census([], {
+                            nonText: [
+                                { messageId: "m0", partId: "p1", partType: "file", mime: "image/png" },
+                            ] as any,
+                        }),
+                    }),
+                ),
+            )
+            assert.equal(withFile.disclosures?.unattributed?.nonTextItems, 1)
+            // The line renders for the NON-TEXT population alone, and its text half must then be a
+            // real zero rather than `unavailable`: a complete walk valued every piece of text it
+            // found, so naming a failure there would be a fabrication in the opposite direction.
+            assert.equal((withFile.disclosures?.unattributed?.text as any)?.kind, "zero")
+            // §2.6's narrow claim — the grid estimates observable TEXT. A part with no text must not
+            // mint a unit, or the window is understated by something that looks like a measurement.
+            for (const band of withFile.bands) {
+                assert.equal(
+                    (band.text as any).kind,
+                    "zero",
+                    "a non-text part must contribute no text mass to any band",
+                )
+            }
+        })
+
+        it("AUDIT S1: both populations present are reported INDEPENDENTLY", () => {
+            // The discriminating case. With one source feeding both halves this was structurally
+            // impossible to get right: the two figures could not disagree, so a fixture carrying
+            // both could never expose the conflation.
+            const both = ok(
+                buildTopologyObservation(
+                    base({
+                        messageIds: ids(1),
+                        census: census([], {
+                            unattributed: [
+                                { messageId: "m0", cause: "envelope match failed", chars: 40 },
+                                { messageId: "m0", cause: "carrier text differs", chars: 60 },
+                            ] as any,
+                            nonText: [
+                                { messageId: "m0", partId: "p1", partType: "file", mime: "image/png" },
+                                { messageId: "m0", partId: "p2", partType: "file", mime: "image/jpeg" },
+                                { messageId: "m0", partId: "p3", partType: "file" },
+                            ] as any,
+                        }),
+                    }),
+                ),
+            )
+            assert.equal(
+                both.disclosures?.unattributed?.nonTextItems,
+                3,
+                "three non-text parts — NOT the two unattributed spans",
+            )
+            assert.equal((both.disclosures?.unattributed?.text as any)?.kind, "unavailable")
         })
 
         it("withheld outputs disclose only when observed; zero is not a standing line", () => {

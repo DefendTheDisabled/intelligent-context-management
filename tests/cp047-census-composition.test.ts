@@ -450,3 +450,106 @@ describe("CP-ctx-047: the fixed tier is excluded from the census by construction
  * (retained callback envelope vs. managed region interior; withheld body vs. genuinely managed
  * body), which land with those channels.
  */
+
+/**
+ * AUDIT S1 — the non-text population, driven through the REAL WALK.
+ *
+ * The disclosure tests in `cp047-topology-observation` hand `nonText` to the observation builder,
+ * which proves the two populations are reported independently but says nothing about whether the
+ * walk ever COLLECTS one. That was the actual defect: a file part matched neither the `tool` branch
+ * nor the `text`/`reasoning` branch and fell out of the walk entirely — no unit, no disclosure, no
+ * `incomplete` marker. These drive `censusComposition` itself.
+ */
+describe("CP-ctx-047 audit S1 — the census collects non-text content without valuing it", () => {
+    const filePart = (id: string, mime?: string): any => ({
+        type: "file",
+        id,
+        messageID: "a1",
+        sessionID: SES,
+        ...(mime === undefined ? {} : { mime }),
+        url: "data:image/png;base64,PAYLOAD-THAT-MUST-NEVER-BE-TOKENIZED",
+    })
+
+    it("collects a file part, carrying its identity and mime but never its payload", () => {
+        const r = walk([filePart("p1", "image/png")])
+        assert.equal(r.nonText.length, 1)
+        assert.deepEqual(r.nonText[0], {
+            messageId: "a1",
+            partId: "p1",
+            partType: "file",
+            mime: "image/png",
+        })
+        // The URL/data payload is the one thing that must not be retained: §2.2 keeps a record, not
+        // a transcript copy, and a base64 image is the worst possible thing to hold or tokenize.
+        assert.equal(
+            JSON.stringify(r.nonText[0]).includes("PAYLOAD-THAT-MUST-NEVER-BE-TOKENIZED"),
+            false,
+            "the record must carry the media KIND, never its bytes",
+        )
+    })
+
+    it("mints NO unit for it, so it cannot enter the token grid", () => {
+        const r = walk([filePart("p1", "image/png")])
+        assert.equal(r.units.length, 0, "a part with no text must not be summed into a column")
+        assert.equal(
+            baseColumnChars(r.units).text,
+            0,
+            "§2.6's claim is observable TEXT — a file part contributes none",
+        )
+    })
+
+    it("does NOT mark the walk incomplete: one image must not blank an otherwise correct map", () => {
+        // `incomplete` makes the WHOLE map render `unavailable`. Observing something the counter
+        // does not price is not a failed walk, and conflating the two would make the map
+        // unavailable far more often than anything is actually unknown.
+        //
+        // ASSERTED DIFFERENTIALLY, and the first draft here got it wrong in an instructive way: it
+        // asserted `incomplete` was EMPTY, which failed because this harness supplies no
+        // `activeBlocks` and no `callbacks`, so those classes are correctly "not walked". That is a
+        // property of the fixture, not of file parts. Comparing the two walks isolates the only
+        // thing this test is about — whether the file part ADDS anything.
+        const without = walk([{ type: "text", id: "t0", messageID: "a1", text: "x" } as any])
+        const withFile = walk([
+            { type: "text", id: "t0", messageID: "a1", text: "x" } as any,
+            filePart("p1", "image/png"),
+        ])
+        assert.deepEqual(
+            [...withFile.incomplete].sort(),
+            [...without.incomplete].sort(),
+            "a file part must not make any class unwalked",
+        )
+    })
+
+    it("a file part with no declared mime is still counted, without inventing one", () => {
+        const r = walk([filePart("p2")])
+        assert.equal(r.nonText.length, 1)
+        assert.equal(Object.hasOwn(r.nonText[0], "mime"), false, "absent means absent, not guessed")
+    })
+
+    it("ENUMERATION GUARD: internal marker parts are not non-text CONTENT", () => {
+        // The reason the branch enumerates `file` instead of catching every unmatched part in an
+        // `else`. These reach the same walk and are not user-visible content; counting them would
+        // report a figure that reads as attached media and is not, replacing one misstated
+        // population with another.
+        const r = walk([
+            { type: "step-start", id: "s1", messageID: "a1" } as any,
+            { type: "step-finish", id: "s2", messageID: "a1" } as any,
+            { type: "toast", id: "t1", messageID: "a1" } as any,
+        ])
+        assert.equal(r.nonText.length, 0)
+        assert.equal(r.units.length, 0)
+    })
+
+    it("CONTROL: text still mints prose, and the two populations coexist in one message", () => {
+        // Proves the new branch did not swallow the text path — a `continue` in the wrong place
+        // would silently stop prose being collected, and every non-text assertion above would
+        // still pass.
+        const r = walk([
+            { type: "text", id: "t0", messageID: "a1", text: "REAL PROSE" } as any,
+            filePart("p1", "image/png"),
+        ])
+        assert.equal(byChannel(r.units, "prose").length, 1)
+        assert.equal(byChannel(r.units, "prose")[0].text, "REAL PROSE")
+        assert.equal(r.nonText.length, 1)
+    })
+})

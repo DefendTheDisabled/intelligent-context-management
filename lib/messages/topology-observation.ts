@@ -253,18 +253,33 @@ function buildDisclosures(
         disclosures.basis = { kind: "declared-fallback", counterId: decision.counterId }
     }
 
-    if (input.census.unattributed.length > 0) {
-        // The spans' TEXT is not retained — §2.2 keeps `chars` and a cause, because a retained
-        // transcript copy is exactly what the unit record exists to avoid. So the token quantity is
-        // genuinely unavailable rather than withheld: reporting a CHARACTER count inside a token
-        // grid would be a category error dressed as a number. The span count is the honest
-        // companion fact, and it is what tells the agent the silence is not "none observed".
+    // ONE line carrying TWO populations (§2.6; the approved render is `unattributed text: <value>;
+    // non-text content: <count> items, not counted as text`). BOTH halves used to be fed from
+    // `unattributed`, so the "non-text" figure reported unattributed TEXT spans — a label naming
+    // one population over a count drawn from another, and a genuine non-text part contributed to
+    // neither, having been dropped by the walk entirely. Each half now has its own source, and the
+    // line renders when EITHER population was observed.
+    const unattributedSpans = input.census.unattributed.length
+    const nonTextCount = input.census.nonText.length
+    if (unattributedSpans > 0 || nonTextCount > 0) {
         disclosures.unattributed = {
-            text: {
-                kind: "unavailable",
-                cause: TOPOLOGY_OBSERVATION_CAUSES.unattributedNotValued,
-            },
-            nonTextItems: input.census.unattributed.length,
+            // The spans' TEXT is not retained — §2.2 keeps `chars` and a cause, because a retained
+            // transcript copy is exactly what the unit record exists to avoid. So the token
+            // quantity is genuinely unavailable rather than withheld: reporting a CHARACTER count
+            // inside a token grid would be a category error dressed as a number.
+            //
+            // With NO unattributed span observed, the honest value is ZERO, not that cause: the
+            // walk valued every piece of text it found, and this line is rendering only because the
+            // other population is non-empty. Reporting `unavailable` there would name a failure
+            // that did not occur — the same fabrication in the opposite direction.
+            text:
+                unattributedSpans > 0
+                    ? {
+                          kind: "unavailable",
+                          cause: TOPOLOGY_OBSERVATION_CAUSES.unattributedNotValued,
+                      }
+                    : { kind: "zero" },
+            nonTextItems: nonTextCount,
         }
     }
 
