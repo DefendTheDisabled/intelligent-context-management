@@ -1,0 +1,229 @@
+/**
+ * CP-ctx-047 §7 item 1 — THE ADAPTER: the thing that RUNS the census.
+ *
+ * Chunks 1-9 built the census (§2), the `body-protected` overlay (§5.2), the banded composition
+ * (§3.1) and the renderer (§3.1). None of them had a production caller: "the census exists" and
+ * "the census runs" are separate milestones, and §10.1's step 3 names only the first. This module
+ * is the second, and it is deliberately the ONLY place where transform state becomes an
+ * observation.
+ *
+ * WHY IT IS PURE. Every input arrives as a parameter; nothing here reads a global, the host, or
+ * the transform. That is not stylistic — it is what lets the whole chain be driven in a test
+ * without a live session, and it keeps the pipeline-point knowledge (which array, gathered when)
+ * in `hooks.ts` where the ordering constraints actually live. §2.1 fixes that point as the
+ * post-management, post-overflow, pre-ICM-injection presented transcript; a caller that supplies
+ * a different array produces a different — and wrong — observation, so the parameter names say
+ * which array each one is.
+ *
+ * TWO ARRAYS, NOT ONE, AND THEY ARE NOT INTERCHANGEABLE:
+ *
+ *  - `presented` is what the census walks. It is the surviving conversation at §2.1's point, and
+ *    it is what the map reports: current mass, never historical mass.
+ *  - `raw` is used ONLY for the `fixed` tier, because §2.6 defines that tier's endpoints against
+ *    the STORED array ("the earliest stored assistant message carrying a provider reading" and
+ *    "the earliest real user message of the same stored array"). Deriving them from the presented
+ *    array would let management move a tier that by construction does not move with management.
+ *
+ * The `fixed` derivation is `/icm context`'s, SHARED not duplicated (D-8): the same
+ * `findFirstProviderReading` / `inputSideTotal` seam and the same `deriveFixedTier`, so the two
+ * consumers cannot drift. `context.ts:387` is the other caller.
+ */
+import type {
+    SessionState,
+    WithParts,
+    ActiveRepresentationTable,
+    CompressSummary,
+} from "../state/types"
+import type { ActiveAsyncRegion } from "./async-task-return"
+import { findFirstProviderReading, inputSideTotal } from "../token-utils"
+import {
+    censusComposition,
+    decideObservationCounter,
+    deriveFixedTier,
+    type CallbackVerdict,
+    type CensusInput,
+} from "./context-observation"
+import { bodyProtectedColumnApplies, bodyProtectedUnits, type AdmissionInputs } from "./body-protected"
+import { buildTopologyObservation } from "./topology-observation"
+import { renderTopology, renderTopologyUnavailable } from "./topology-surface"
+
+export interface TopologyAdapterInput {
+    readonly state: SessionState
+    /** §2.1's pipeline point: post-management, post-overflow, pre-ICM-injection. */
+    readonly presented: readonly WithParts[]
+    /** The pre-management stored array — ONLY for the `fixed` tier's two endpoints (§2.6). */
+    readonly raw: readonly WithParts[]
+    readonly activeTable: ActiveRepresentationTable
+    /**
+     * Supplying these MARKS THE CLASS WALKED (§2.6). An empty map is a complete known zero;
+     * omitting it makes the map unavailable. The adapter never substitutes an empty collection
+     * for one it could not obtain — that is the whole known-zero-vs-unavailable distinction.
+     */
+    readonly activeBlocks?: ReadonlyMap<number, CompressSummary>
+    readonly callbacks?: readonly CallbackVerdict[]
+    readonly regionActive?: ReadonlyMap<string, ActiveAsyncRegion>
+    /** From `resolveManagementCapabilities` — config AND per-agent host deny. */
+    readonly enabled: { readonly prune: boolean; readonly distill: boolean }
+    /** `tools.settings.protectedTools` — the BODY list, never the compress list (§5.1/§5.2). */
+    readonly protectedTools: readonly string[]
+    /** The counter for the first user message's local count (§2.6's subtraction). */
+    readonly countText: (text: string) => number
+    /**
+     * U-5's checkpoint variant: composition WITHOUT authority. Omits `body-protected` entirely —
+     * which is not the same as rendering it zero (§3.2, §5.2).
+     */
+    readonly omitBodyProtected?: boolean
+}
+
+/**
+ * §2.6: a hidden or callback user message is not the session's first USER message — it is a
+ * delivered tool result. `/icm context` draws the same distinction at `context.ts:331-336`, and
+ * getting it wrong shifts the tier's subtraction onto the wrong message.
+ */
+const isRealUserMessage = (msg: WithParts): boolean => {
+    if (msg?.info?.role !== "user") return false
+    const info = msg.info as any
+    if (info.hidden === true) return false
+    // A Task callback is delivered AS a user message; its parts carry the synthetic marker.
+    const parts = Array.isArray(msg.parts) ? msg.parts : []
+    if (parts.some((p: any) => p?.synthetic === true)) return false
+    return true
+}
+
+const firstRealUserText = (raw: readonly WithParts[]): string | null => {
+    for (const msg of raw) {
+        if (!isRealUserMessage(msg)) continue
+        const parts = Array.isArray(msg.parts) ? msg.parts : []
+        return parts
+            .filter((p: any) => p?.type === "text" && typeof p.text === "string")
+            .map((p: any) => p.text)
+            .join("\n")
+    }
+    return null
+}
+
+/**
+ * §2.4 for regions: a region is managed iff its interior is the product of a recorded ICM
+ * transformation. The record is the region-revision journal (`state.manage.regionRevisions`,
+ * read the same way at `inject.ts:676`), so a key holding at least one revision is managed.
+ *
+ * Withholding is decided SEPARATELY and wins: §2.6 makes a withheld body transport rather than
+ * refinement, so it is never managed. The census enforces that rather than trusting this caller,
+ * but passing both sets keeps the two facts distinct at the seam instead of pre-merging them.
+ */
+const managedRegionKeysOf = (state: SessionState): ReadonlySet<string> => {
+    const journal = (state as any)?.manage?.regionRevisions
+    if (!journal || typeof journal !== "object") return new Set<string>()
+    const keys = new Set<string>()
+    for (const key of Object.keys(journal)) {
+        const revisions = journal[key]
+        if (Array.isArray(revisions) && revisions.length > 0) keys.add(key)
+    }
+    return keys
+}
+
+/** Withheld tool outputs still present in the walked array — §2.6's `withheld outputs: <count>`. */
+const withheldOutputsIn = (
+    presented: readonly WithParts[],
+    withheldCallIds: ReadonlySet<string>,
+): number => {
+    if (withheldCallIds.size === 0) return 0
+    let count = 0
+    for (const msg of presented) {
+        const parts = Array.isArray(msg.parts) ? msg.parts : []
+        for (const part of parts as any[]) {
+            if (part?.type === "tool" && part.callID && withheldCallIds.has(part.callID)) count++
+        }
+    }
+    return count
+}
+
+/**
+ * Run the census and render §3.1's block.
+ *
+ * ALWAYS returns a block. §2.6 is explicit that an incomplete or unvalued observation renders the
+ * compact `unavailable (<cause>)` template rather than a silent absence or a sum of the visited
+ * prefix — silence would read as "a complete walk found none". Whether to render AT ALL is the
+ * caller's decision (§3.2 gates it to a management step), not this function's.
+ */
+export function buildTopologyBlock(input: TopologyAdapterInput): string {
+    const { state, presented, raw, activeTable, activeBlocks, callbacks, regionActive } = input
+
+    // --- the fixed tier, from the STORED array's two endpoints (§2.6, D-8) -------------------
+    const firstReading = findFirstProviderReading(raw)
+    const firstUserText = firstRealUserText(raw)
+    const fixed = deriveFixedTier({
+        firstReadingInputSide: firstReading ? inputSideTotal((firstReading.info as any).tokens) : null,
+        // `countText("")` is 0 — a real count of an empty opening prompt. Only ABSENCE is a
+        // missing endpoint, so ask whether the message was found, not whether it counted to zero.
+        firstUserTokens: firstUserText === null ? null : input.countText(firstUserText),
+    })
+
+    // --- the census over the PRESENTED array --------------------------------------------------
+    const censusInput: CensusInput = {
+        messages: presented,
+        activeTable,
+        activeBlocks,
+        callbacks,
+        managedRegionKeys: managedRegionKeysOf(state),
+        withheldRegionKeys: state.overflowWithheldRegionKeys ?? new Set<string>(),
+    }
+    const census = censusComposition(censusInput)
+    const decision = decideObservationCounter(state)
+
+    // --- the authority overlay, or its deliberate absence --------------------------------------
+    const admission: AdmissionInputs = {
+        enabled: input.enabled,
+        active: activeTable,
+        regionActive,
+        protectedTools: input.protectedTools,
+        allPromoted: state.allPromoted === true,
+        grants: state.promotedCallIds ?? new Set<string>(),
+        toolNameFor: (callId: string) => state.toolParameters?.get(callId)?.tool,
+    }
+    // Three distinct outcomes, and collapsing any two of them is a reported falsehood: the U-5
+    // variant omits the column, a compress-only configuration omits it because the question is
+    // inapplicable, and an APPLICABLE column with nothing protected renders a zero.
+    const bodyProtected =
+        input.omitBodyProtected || !bodyProtectedColumnApplies(admission)
+            ? undefined
+            : bodyProtectedUnits(census.units, admission)
+
+    const withheldOutputs = withheldOutputsIn(
+        presented,
+        state.overflowWithheldCallIds ?? new Set<string>(),
+    )
+
+    const observation = buildTopologyObservation({
+        messageIds: presented.map((m) => m.info.id),
+        census,
+        decision,
+        fixed,
+        bodyProtected,
+        withheldOutputs: withheldOutputs > 0 ? withheldOutputs : undefined,
+    })
+
+    return observation.kind === "available"
+        ? renderTopology(observation.input)
+        : renderTopologyUnavailable(observation.cause)
+}
+
+/**
+ * Map the transform's pre-management classifications onto the census's verdict shape.
+ *
+ * The raw `bodyStart`/`bodyEnd` those classifications carry are STALE after management (§2.2), so
+ * they are deliberately NOT forwarded: the census re-derives spans from the presented text via
+ * `matchCallbackEnvelope`. Only identity and state cross this boundary.
+ */
+export function callbackVerdictsFrom(
+    classifications: ReadonlyMap<string, any>,
+): readonly CallbackVerdict[] {
+    const verdicts: CallbackVerdict[] = []
+    for (const outcome of classifications.values()) {
+        if (outcome?.kind !== "classified") continue
+        const { messageId, partId, regionKey, childSessionId, state } = outcome
+        if (!messageId || !partId || !regionKey) continue
+        verdicts.push({ messageId, partId, regionKey, childSessionId, state })
+    }
+    return verdicts
+}

@@ -1152,6 +1152,16 @@ export const insertManagementContext = (
     regionInput?: AsyncRegionListInput,
     regionEvidenceReadFailed = false,
     requestActiveTable?: ActiveRepresentationTable,
+    /**
+     * CP-ctx-047 §3.3 — the rendered `<context-topology>` block, ALREADY BUILT by the caller.
+     *
+     * It arrives pre-rendered rather than being computed here because §2.1 fixes the observation
+     * at the post-management, post-overflow, pre-injection point, and the inputs that define that
+     * point (`activeBlocks`, the callback verdicts, the raw pre-management array) live in the
+     * transform. Threading four more parameters in so this function could re-derive what the
+     * caller already holds would move the pipeline-point knowledge to the wrong module.
+     */
+    topologyBlock?: string,
 ): void => {
     // === ACTIVATION GATE ===
     // If ICM has not activated, no operational injection of any kind
@@ -1806,6 +1816,12 @@ export const insertManagementContext = (
     const phaseIndicator = buildPhaseIndicator(state, config)
     if (phaseIndicator) {
         u1Parts.push(phaseIndicator)
+    }
+    // §3.3's fixed carrier order is phase indicator, figure, topology, queue line, footer. The
+    // figure (B) and the queue line (E) have not moved yet, so the topology sits directly after
+    // the phase indicator and ahead of the list content that still carries them.
+    if (topologyBlock) {
+        u1Parts.push(topologyBlock)
     }
     if (u1ListContent) {
         u1Parts.push(u1ListContent)

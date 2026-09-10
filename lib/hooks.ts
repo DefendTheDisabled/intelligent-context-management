@@ -83,6 +83,7 @@ import {
 } from "./messages/async-task-return"
 import { buildAsyncRegionContext } from "./messages/target-classification"
 import type { AsyncRegionListInput } from "./messages/inject"
+import { buildTopologyBlock, callbackVerdictsFrom } from "./messages/topology-adapter"
 import {
     bindPreparedQueue,
     COMMIT_BOUNDARY_UNRESOLVED,
@@ -2158,6 +2159,31 @@ export function createChatMessageTransformHandler(
         // assessment-close notice or close an exiting management phase.
         const saveSnapshotThisStep = shouldSaveContextSnapshot(config.snapshots, state)
 
+        // CP-ctx-047 §7 item 1 — RUN the census. This is the only production caller of the
+        // observation chain, and it sits here because §2.1 fixes the observation at the
+        // post-management, post-overflow, pre-ICM-injection presented transcript: `applyManagement`
+        // has run (:2070), overflow has had its opportunity to withhold and to open a fresh phase
+        // (:2113), and injection has not yet added this request's carriers (:2161 below).
+        //
+        // Gated per §3.2 to a management step and to a configuration with some content-management
+        // tool; with none enabled the capability is not exposed at all. `rawPersistenceEvidence`
+        // is the PRE-management copy taken at :2069, and it is passed for the `fixed` tier alone,
+        // whose endpoints §2.6 defines against the stored array rather than the presented one.
+        let topologyBlock: string | undefined
+        if (state.contextAwareness.managementPhaseActive && capabilities.anyStageTool) {
+            topologyBlock = buildTopologyBlock({
+                state,
+                presented: output.messages,
+                raw: rawPersistenceEvidence,
+                activeTable: renderSnapshot.activeTable,
+                activeBlocks: renderSnapshot.view.activeBlocks,
+                callbacks: callbackVerdictsFrom(preManagementClassifications),
+                enabled: { prune: capabilities.prune, distill: capabilities.distill },
+                protectedTools: config.tools.settings.protectedTools,
+                countText: countTokens,
+            })
+        }
+
         insertManagementContext(
             state,
             config,
@@ -2166,6 +2192,7 @@ export function createChatMessageTransformHandler(
             asyncRegionListInput,
             asyncRegionListEvidenceReadFailed,
             renderSnapshot.activeTable,
+            topologyBlock,
         )
 
         // CP-ICM-cache-injection-gating: remember the phase-active level for the NEXT step's
