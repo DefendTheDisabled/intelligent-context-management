@@ -42,11 +42,16 @@ import type { AsyncRegionTarget } from "../lib/messages/async-task-return.js"
  * Six bounded repairs. These cases establish each repair's REFUSAL and its adjacent preservation
  * controls, and every one is mutation-discriminated with its named victim asserted
  * (`scripts/cp056-mutation-survival.mjs`). They do NOT discharge all of §6: the independent audit
- * recorded open gaps - R-1 is driven through `bindCommitCandidate` directly rather than through
- * the real body tools and the overflow auto-apply caller, R-3 has no cold-load path case, R-8
- * stops at the discard rather than a flush/cold-reload cycle, and R-6 does not exercise the real
- * fork handler. Those are named in the implementation report rather than implied to be covered
- * here. Three standards shape almost every case below and are worth stating once:
+ * recorded open gaps. Two are now closed and the list is shortened rather than left stale:
+ * R-3's cold-load refusal is exercised here through the real `loadSessionState`, and R-1's
+ * staging premise - that an unrecordable identity is ADMITTED at staging because the floor sits
+ * at bind - is exercised in `cp056-r1-real-paths.test.ts`.
+ *
+ * THREE GAPS REMAIN OPEN, and this file does not cover them: R-1 is still not driven through
+ * either real caller (explicit `execute-management` or the overflow auto-apply path), so the
+ * withholding fallback and the multi-target refusal are unproven; R-8 stops at the discard
+ * rather than a flush/cold-reload cycle; and R-6 does not exercise the real fork handler. They
+ * are named in the implementation report rather than implied to be covered here. Three standards shape almost every case below and are worth stating once:
  *
  *  1. AN ACCEPTANCE TEST DRIVES THE PRODUCER. Where a record is produced by ICM, it is produced
  *     here by the real producer — the real classifier, the real evidence resolver, the real
