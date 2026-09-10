@@ -47,6 +47,7 @@ import {
 import { buildOverflowDirectiveText } from "./overflow-protection"
 import { applyRequestPresentation } from "./request-presentation"
 import { TASK_FOLD_LINE } from "./task-fold-line"
+import { buildStarvationFooter, type EligiblePopulation } from "./starvation-footer"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -827,6 +828,54 @@ function buildCapacityDeltaNotice(
 // CP-ICM-capacity-list-refresh (MF8): content-less re-arm — nothing new to surface, still above the
 // capacity threshold. Split from the content-bearing delta: it does NOT claim new items ("the items
 // above"); neutral, non-nag, returns the decision to the agent. Bounded by config.maxRearms.
+/**
+ * CP-ctx-047 §3.5 - the eligible output/region population, from the REAL admission,
+ * representation, host-evidence and policy gates, BEFORE display capping or staging suppression.
+ *
+ * Two sources make membership UNDECIDABLE rather than empty, and both are checked before any
+ * count is trusted, because a partially-known population supports neither population claim:
+ *
+ *   - §5.1's eviction finding, reached from the other side. `toolParameters` is FIFO-evicted
+ *     while the address map is NOT cleared with it, and the evicted entry is where the TOOL NAME
+ *     lives. Without the name the protected-name relation cannot be evaluated at all, so that
+ *     occurrence's eligibility is undecidable - the same shape as `body-protected`'s
+ *     `membershipUnknown`, and the second consumer §3.5's unknown branch was written for.
+ *   - A failed region-evidence read, which leaves region membership undetermined for the same
+ *     reason: absence of evidence is not evidence of absence.
+ *
+ * Regions are counted conservatively. If a region's staged disposition is not recorded under its
+ * ref it reads as unqueued, which SUPPRESSES the all-queued claim rather than asserting it -
+ * §3.5's safe direction, since "some eligible targets are not queued" needs no footer at all.
+ */
+function eligibleBodyPopulation(
+    state: SessionState,
+    config: PluginConfig,
+    messages: WithParts[],
+    active: ActiveRepresentationTable,
+    regionEvidenceReadFailed: boolean,
+): EligiblePopulation {
+    for (const callID of state.manageableIdMap.values()) {
+        if (!state.toolParameters.has(callID)) {
+            return { kind: "unknown", cause: "an admitted output was evicted from the tool cache" }
+        }
+    }
+    if (regionEvidenceReadFailed) {
+        return { kind: "unknown", cause: "region eligibility evidence could not be read" }
+    }
+    let total = 0
+    let queued = 0
+    for (const [callID, entry] of state.toolParameters) {
+        if (!isManageableEligible(state, config, callID, entry, messages, active)) continue
+        total++
+        if (state.stagedPrimaryTargets.has(callID)) queued++
+    }
+    for (const ref of state.asyncRegionListMap.keys()) {
+        total++
+        if (state.stagedPrimaryTargets.has(ref)) queued++
+    }
+    return { kind: "known", total, queued }
+}
+
 function buildQueueStatusLine(state: SessionState): string {
     const totals = stagedTotals(state)
     return `Queued: ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — execute-management applies; icm-cmd queue-clear [tool] revises.`
@@ -927,19 +976,27 @@ const buildManageableItemsList = (
     }
 
     if (survivingLines.length === 0) {
-        // H1/E.5: Starvation guard — every-step feedback when nothing remains eligible.
+        // CP-ctx-047 §3.5/C - the starvation feedback has MOVED to the management carrier, where
+        // its claims are derived from the eligible POPULATION rather than inferred from this
+        // render being empty. Both old inferences were unsound in the same direction: an empty
+        // DISPLAY conflates a genuinely empty population with one that was capped, filtered or
+        // staged out of view, and "a queue exists" was never evidence that the queue COVERS every
+        // eligible target. The counts the old text carried are not lost - the queue-status line
+        // reports them from the carrier (§3.7), which is why that move had to land first.
+        //
+        // THE WRAPPER STAYS (user ruling). Moving the footer out is not the same as removing the
+        // element around it: the wrapper's PRESENCE is the B6 durable base, which §7 item 8
+        // retires in step 6, not here. Dropping it only on starvation steps would not remove that
+        // property but make it FLICKER - present on ordinary steps, absent on starvation ones -
+        // which is worse than either endpoint and breaks a property step 6 owns before step 6
+        // arrives. So an empty body is emitted through the ordinary wrapper.
         if (state.contextAwareness.managementPhaseActive) {
-            if (state.stagedOps.length > 0) {
-                const totals = stagedTotals(state)
-                const queuedHint = config.contextAwareness.promotion.enabled
-                    ? " Execute to apply them; `icm-cmd promote <ref>` can make protected outputs eligible, and compress handles message ranges."
-                    : " Execute to apply them; compress handles message ranges."
-                return `<manageable-outputs>\nAll eligible outputs are queued (${totals.opCount} operations, ~${formatTokenCount(totals.plannedTotal)} planned).${queuedHint}\n</manageable-outputs>`
-            }
-            const promotionHint = config.contextAwareness.promotion.enabled
-                ? " Use the `icm-cmd promote <ref>` CLI command to make protected outputs eligible, or use compress for message-range management."
-                : " Use compress for message-range management."
-            return `<manageable-outputs>\nNo unprotected tool outputs currently eligible for extract-distill or prune.${promotionHint}\n</manageable-outputs>`
+            return wrapManageableItems(
+                "",
+                true,
+                state.phaseReason,
+                state.resolvedMode ?? configuredMode,
+            )
         }
         return ""
     }
@@ -1872,6 +1929,25 @@ export const insertManagementContext = (
     // ever split; it is documented here rather than pinned by a test shaped to look like it kills.
     if (state.contextAwareness.managementPhaseActive && state.stagedOps.length > 0) {
         u1Parts.push(buildQueueStatusLine(state))
+    }
+    // §3.5/C - the body-target starvation footer, last in §3.3's fixed order. The capability
+    // guard is not an optimization: in a compress-only configuration no body operation exists, so
+    // the footer's question is INAPPLICABLE rather than answered "none", and skipping the
+    // population walk is what that means in code.
+    if (state.contextAwareness.managementPhaseActive && (pruneEnabled || distillEnabled)) {
+        const starvationFooter = buildStarvationFooter({
+            enabled: { distill: distillEnabled, prune: pruneEnabled },
+            population: eligibleBodyPopulation(
+                state,
+                config,
+                messages,
+                active,
+                regionEvidenceReadFailed,
+            ),
+        })
+        if (starvationFooter) {
+            u1Parts.push(starvationFooter)
+        }
     }
     if (u1ListContent) {
         u1Parts.push(u1ListContent)

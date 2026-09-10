@@ -440,11 +440,27 @@ describe("batch queue injection surfaces", () => {
         insertManagementContext(state, makeConfig(), noopLogger, m2)
         const t = injectedText(m2)
 
+        // DISPOSITION (CP-ctx-047 §3.5/C). The old companion stated the counts inline AND carried
+        // a promotion hint. Both are gone, for different reasons. The counts live in the
+        // queue-status line alone - §3.5 forbids the footer repeating what that line carries, and
+        // the order was forced, since the premise only became true once §3.7/E re-homed it out of
+        // the list body. The promotion affordance is single-homed in the standing prompt (U-8:
+        // runtime feedback supplies facts the agent lacks, never directives it already carries).
+        //
+        // The replacement claim is also SCOPED where the old one was not: it names the population
+        // (tool outputs and Task callback regions) and the relation (the enabled body operations),
+        // so it can no longer be read as a claim about management eligibility in general.
         assert.match(
             t,
-            /All eligible outputs are queued \(2 operations, ~2K planned\)\. Execute to apply them; `icm-cmd promote <ref>` can make protected outputs eligible, and compress handles message ranges\./,
+            /All tool outputs and Task callback regions currently eligible for extract-distill or prune are queued\./,
+            "§3.5: the all-queued claim, scoped to its population and relation",
         )
-        assert.doesNotMatch(t, /No unprotected tool outputs currently eligible/)
+        assert.doesNotMatch(t, /No tool outputs or Task callback regions currently eligible/)
+        assert.doesNotMatch(
+            t,
+            /queued \(\d+ operations, ~\d+K? planned\)/,
+            "§3.5: the footer no longer repeats what the queue line states",
+        )
         // DISPOSITION (CP-ctx-047 §3.7/E). This asserted that the empty-list companion REPLACES
         // the normal queue line. That substitution existed only because the queue line lived
         // INSIDE the list body: an empty body meant no queue line, so the companion had to carry
@@ -588,12 +604,24 @@ describe("batch queue injection surfaces", () => {
         insertManagementContext(state, config, noopLogger, next)
         const text = injectedText(next)
 
-        assert.ok(
-            text.includes(
-                "All eligible outputs are queued (2 operations, ~2K planned). Execute to apply them; compress handles message ranges.",
-            ),
+        // DISPOSITION (CP-ctx-047 §3.5/C). This asserted that `promotion.enabled: false` REMOVES
+        // the promote clause from the starvation hint - i.e. that the footer varied with the
+        // config. Under §3.5 the footer carries no promotion affordance in EITHER configuration,
+        // because U-8 single-homes it: runtime feedback supplies facts the agent lacks, never
+        // directives its standing instructions already carry, and `system.md` teaches promote
+        // under its own `promotion-enabled` conditional.
+        //
+        // The property is not lost, it is inverted into something stronger. The old test could
+        // only show the clause absent when disabled; this shows the footer is promotion-AGNOSTIC,
+        // which is what single-homing actually requires. The enabled-configuration sibling above
+        // asserts the same string from a config where promotion is on.
+        assert.match(
+            text,
+            /All tool outputs and Task callback regions currently eligible for extract-distill or prune are queued\./,
+            "§3.5: the same scoped claim, whatever the promotion setting",
         )
-        assert.equal(text.includes("`icm-cmd promote <ref>` can make protected outputs eligible"), false)
+        assert.equal(text.includes("icm-cmd promote"), false, "U-8: no promotion directive in runtime feedback")
+        assert.equal(text.includes("compress handles message ranges"), false, "U-8: no alternative-tool directive either")
     })
 
     it("E=false removes promote from both capacity re-arm variants", () => {

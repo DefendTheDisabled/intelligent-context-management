@@ -1419,10 +1419,21 @@ describe("manageable-items base durable during management (B6)", () => {
         seedCurrentOutputRepresentation(state, { callId: callID })
         const m2 = baseMessages(rawId, callID)
         insertManagementContext(state, makeConfig(), noopLogger, m2)
+        // DISPOSITION (CP-ctx-047 §3.5/C). The starvation text moved OUT of the wrapper and into
+        // the management carrier, where it is derived from the eligible POPULATION rather than
+        // from this render happening to be empty. The property under test is unchanged - a
+        // managed item drops off the durable base - and is now observed in three separable parts
+        // rather than inferred from one string, which is what the old assertion conflated.
+        //
+        // The wrapper itself STAYS: its presence is B6's durable base, which §7 item 8 retires in
+        // step 6, not here.
+        const t2 = collectInjectedText(m2)
+        assert.match(t2, /<manageable-outputs>/, "B6: the durable base still renders")
+        assert.doesNotMatch(t2, /msg0001-/, "the managed item has dropped off it")
         assert.match(
-            collectInjectedText(m2),
-            /No unprotected tool outputs currently eligible/,
-            "managed item drops off; base falls to the starvation guard",
+            t2,
+            /No tool outputs or Task callback regions currently eligible for extract-distill or prune\./,
+            "§3.5: the carrier states the none-eligible claim from the population, not the render",
         )
     })
 
