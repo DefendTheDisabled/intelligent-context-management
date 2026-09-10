@@ -38,13 +38,15 @@
  *     and container reach are different questions." This module never reads the compress list.
  *
  * REACH IS PER FORM, NOT PER OCCURRENCE. §5.2: "Merely owning a supported occurrence does not put
- * every unit of that occurrence in this column." The classifier's own `transform` names the reach,
- * so the mapping is read off the existing type rather than re-derived here:
+ * every unit of that occurrence in this column." The classifier's `transform` names the CHANNEL
+ * reach for most rows, read off the existing type rather than re-derived here - but `input-scrub`
+ * is MEMBER-level and form-specific, so that row alone consults the form (`inputScrubReach`):
  *
  *   stub | replacement  -> the RESULT unit(s) only. A raw protected Task with a 20K input and a
  *                          10K result contributes 10K, not 30K.
- *   input-scrub         -> the INPUT VALUE units only (`tool-input`), never the framing spans
- *                          between them, which no scrub rewrites.
+ *   input-scrub         -> only the input values the scrub REALLY rewrites: `questions` on a
+ *                          question-completed form, every string-valued member on the error
+ *                          forms. Never the framing spans, never an untouched sibling member.
  *   full-part-removal   -> every unit of the present part (edit/write forms only).
  *
  * Regions reach the interior (`callback-region`), never the retained envelope. Blocks reach the
@@ -100,14 +102,43 @@ const blockGrantKeyOf = (blockId: number): string => `block:${blockId}`
  * Reads the transform rather than the form, so a future form that maps onto an existing
  * transform is handled without a new branch here.
  */
-function reaches(unit: Unit, transform: string): boolean {
+const NO_SCRUB_KEYS: ReadonlySet<string> = new Set<string>()
+
+/**
+ * Which input members a scrub would ACTUALLY replace on this form.
+ *
+ * AUDIT B2. 5.2 defines the affected-unit set as "that operation's real FORM-SPECIFIC reach ...
+ * question/error scrubs affect their ACTUAL input values", and 5.4's row grammar requires a
+ * question-input scrub row to render its own reachable size. One `input-scrub` transform spans
+ * THREE forms carrying TWO different scrubs (`active-representation.ts:661-672`), so the transform
+ * alone cannot name the reach - which is why this one row reads the form, against the general rule
+ * above. Counting every input value here overstated the column by every untouched sibling member.
+ *
+ *   question-completed              -> `withScrubbedQuestions`  : `questions`, and only if defined
+ *   question-error | ordinary-error -> `withScrubbedErrorInputs`: EVERY string-valued member
+ */
+function inputScrubReach(active: ActiveOutput): ReadonlySet<string> {
+    const input: unknown = (active as { canonicalPart?: { state?: { input?: unknown } } }).canonicalPart?.state?.input
+    if (input === null || typeof input !== "object" || Array.isArray(input)) return NO_SCRUB_KEYS
+    const members = input as Record<string, unknown>
+    if ((active as { form?: string }).form === "question-completed") {
+        return members.questions !== undefined ? new Set(["questions"]) : NO_SCRUB_KEYS
+    }
+    const keys = new Set<string>()
+    for (const [key, value] of Object.entries(members)) if (typeof value === "string") keys.add(key)
+    return keys
+}
+
+function reaches(unit: Unit, transform: string, active: ActiveOutput): boolean {
     switch (transform) {
         case "stub":
         case "replacement":
             return unit.channel === "tool-result" || unit.channel === "tool-error"
         case "input-scrub":
-            // The VALUES, not the framing spans between them.
-            return unit.channel === "tool-input"
+            // The VALUES the scrub really rewrites - never the framing spans between them, and
+            // never a sibling member it leaves untouched.
+            if (unit.channel !== "tool-input") return false
+            return unit.inputKey !== undefined && inputScrubReach(active).has(unit.inputKey)
         case "full-part-removal":
             return (
                 unit.channel === "tool-input" ||
@@ -229,7 +260,7 @@ export function bodyProtectedUnits(
             const classification = classifyOperation(active, op)
             // ONLY `supported`. `idempotent` and `reject` contribute nothing (§5.2).
             if (classification.kind !== "supported") continue
-            if (reaches(unit, classification.transform)) {
+            if (reaches(unit, classification.transform, active)) {
                 reached = true
                 break
             }

@@ -26,11 +26,18 @@ import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import type { Unit, UnitChannel } from "../lib/messages/context-observation.js"
 
 // --- fixtures ---------------------------------------------------------------------------------
-// The module reads `active.kind`, and `classifyOperation` reads `active.form`. Nothing here reads
-// `address` or `canonicalPart`, so they are omitted rather than fabricated - a fixture that
-// invented them would imply this module consults them.
+// The module reads `active.kind`, `classifyOperation` reads `active.form`, and - since AUDIT B2 -
+// `inputScrubReach` reads `canonicalPart.state.input` to resolve a scrub's MEMBER-level reach
+// (5.2's "actual input values"). `address` is still unread, so it stays omitted rather than
+// fabricated. A form that can yield `input-scrub` MUST supply its input here, or the fixture
+// asserts a reach the scrub could not have performed.
 
-const rawTerminal = (form: string): any => ({ kind: "raw-terminal", source: "raw", form })
+const rawTerminal = (form: string, input?: Record<string, unknown>): any => ({
+    kind: "raw-terminal",
+    source: "raw",
+    form,
+    ...(input === undefined ? {} : { canonicalPart: { state: { input } } }),
+})
 const journalBody = (): any => ({
     kind: "journal-body",
     source: "extract-distill",
@@ -140,18 +147,54 @@ describe("5.2 row 1 - raw S-protected Task: 20K input + 10K result contributes 1
     })
 
     it("the confusable neighbour: an input-scrub form's affected units really ARE the input", () => {
+        // The scrub must be able to REACH the member this unit names. A question-completed form
+        // rewrites `questions` (withScrubbedQuestions) and nothing else, so naming the unit
+        // `prompt` - as this fixture did before AUDIT B2 - asserted a pairing the producer cannot
+        // emit, and passed only because reach was evaluated per channel rather than per member.
+        const questions = unit("tool-input", "x".repeat(20000), { callId: CID }, { inputKey: "questions" })
         const inputs = admission({
-            active: new Map([[CID, rawTerminal("question-completed")]]) as any,
+            active: new Map([[CID, rawTerminal("question-completed", { questions: "x".repeat(20000) })]]) as any,
         })
         // prune reaches the input VALUES; extract-distill rejects the form entirely.
-        assert.equal(charsIn([input, framing, result], inputs), 20000)
+        assert.equal(charsIn([questions, framing, result], inputs), 20000)
+    })
+
+    it("AUDIT B2: the scrub does NOT reach a sibling member it leaves untouched", () => {
+        const questions = unit("tool-input", "q".repeat(300), { callId: CID }, { inputKey: "questions" })
+        const untouched = unit("tool-input", "z".repeat(20000), { callId: CID }, { inputKey: "other" })
+        const inputs = admission({
+            active: new Map([
+                [CID, rawTerminal("question-completed", { questions: "q".repeat(300), other: "z".repeat(20000) })],
+            ]) as any,
+        })
+        const members = bodyProtectedUnits([questions, untouched, framing, result], inputs).units
+        assert.equal(members.has(questions), true, "the scrubbed member is reachable body")
+        assert.equal(
+            members.has(untouched),
+            false,
+            "5.2 counts a scrub's ACTUAL input values; counting every input value overstated this " +
+                "column by every sibling member the scrub leaves alone",
+        )
+        assert.equal(charsIn([questions, untouched, framing, result], inputs), 300)
+    })
+
+    it("AUDIT B2: an ERROR form reaches every STRING member and no non-string one", () => {
+        const msg = unit("tool-input", "m".repeat(400), { callId: CID }, { inputKey: "message" })
+        const limit = unit("tool-input", "5", { callId: CID }, { inputKey: "limit" })
+        const inputs = admission({
+            active: new Map([[CID, rawTerminal("ordinary-error", { message: "m".repeat(400), limit: 5 })]]) as any,
+        })
+        const members = bodyProtectedUnits([msg, limit, framing], inputs).units
+        assert.equal(members.has(msg), true, "withScrubbedErrorInputs replaces every string member")
+        assert.equal(members.has(limit), false, "a non-string member is never rewritten")
     })
 
     it("and a scrub never reaches the framing spans between values", () => {
+        const questions = unit("tool-input", "x".repeat(20000), { callId: CID }, { inputKey: "questions" })
         const inputs = admission({
-            active: new Map([[CID, rawTerminal("question-completed")]]) as any,
+            active: new Map([[CID, rawTerminal("question-completed", { questions: "x".repeat(20000) })]]) as any,
         })
-        const members = bodyProtectedUnits([input, framing, result], inputs).units
+        const members = bodyProtectedUnits([questions, framing, result], inputs).units
         assert.equal(members.has(framing), false)
     })
 })
