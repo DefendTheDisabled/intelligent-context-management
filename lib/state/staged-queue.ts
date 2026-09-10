@@ -2059,6 +2059,23 @@ function queueFailureErrorMessage(error: unknown): string {
         // to settlement. Settlement is the recovery path; it does not get to fail here.
         return "Unprintable thrown value"
     }
+    // ESCAPE THE LINE BREAKS, AND DO IT BEFORE THE CAP. Both halves are load-bearing.
+    //
+    // WHY AT ALL: `formatData` pushes a primitive as a bare `key=value` with no escaping, and
+    // `Logger.write` is newline-delimited. A raw CR or LF inside the message therefore ENDS
+    // the record: `new Error("first\nsecond")` emits `errorMessage=first` followed by an orphan
+    // line that no longer belongs to any event, and a message that merely STARTS with a newline
+    // emits an empty `errorMessage=`. Either outcome defeats the point of carrying the message
+    // at all, which is that a queue failure has to be greppable in a line-oriented log.
+    //
+    // WHY BEFORE THE CAP: escaping EXPANDS length (one code unit becomes two). Capping first
+    // would bound a string that is not the one serialized, so the 1,024-unit limit would
+    // under-measure the record it exists to bound — by up to a factor of two for a message that
+    // is mostly line breaks. Cap the serialized form, not its shorter pre-image.
+    //
+    // Narrow on purpose: CR and LF are the two characters that break the record. Tabs and other
+    // control characters do not, and escaping them would damage readability for no gain.
+    message = message.replace(/\r/g, "\\r").replace(/\n/g, "\\n")
     if (message.length <= QUEUE_FAILURE_ERROR_MESSAGE_LIMIT) return message
     return (
         message.slice(

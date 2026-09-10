@@ -85,8 +85,15 @@ function stagedState() {
  * `logger.ts:206` composes `${timestamp} ${level} ${component}: ${message} | ${dataStr}`,
  * and `formatData` walks `Object.entries` in insertion order, so `errorMessage` — added
  * last in the payload — is the final field on the line. Everything after `errorMessage=`
- * up to the newline is therefore its value, which is what makes a message containing
- * spaces recoverable without ambiguity.
+ * up to the newline is therefore its value.
+ *
+ * THAT PARSE IS ONLY SOUND BECAUSE THE PRODUCER ESCAPES LINE BREAKS, and saying so is the
+ * point of this note. `formatData` pushes a primitive as a bare `key=value` with no escaping
+ * and `Logger.write` is newline-delimited, so a raw CR or LF inside the message would END the
+ * record: the reader below would return a truncated value and the remainder would appear as an
+ * orphan line belonging to no event. `queueFailureErrorMessage` escapes CR and LF before
+ * capping, which is what makes "up to the newline" equal "the whole message" — and that
+ * escaping is itself under test here rather than assumed.
  */
 async function settleAndReadLine(error: unknown, stage: "prepare" | "commit" | "persist" | "overflow-commit" = "commit") {
     const home = freshHome()
@@ -201,6 +208,54 @@ describe("CP-ctx-057 C4 — queue-failure diagnostics through the real logger", 
         const value = errorMessageField(line)
         assert.equal(value.length, 1024)
         assert.equal(value.includes("…[truncated]"), false, "no marker at the boundary")
+    })
+
+    // -----------------------------------------------------------------------
+    // Line breaks — the record boundary, and the escape/cap ORDER
+    // -----------------------------------------------------------------------
+
+    it("keeps a multi-line message on one record instead of emitting an orphan line", async () => {
+        // The defect stated as a test. `formatData` pushes a primitive unescaped and
+        // `Logger.write` is newline-delimited, so an unescaped LF would end the record here:
+        // `errorMessage=first`, then a bare `second` line belonging to no event. C4 exists to
+        // make a queue failure greppable in a line-oriented log; a split record defeats it.
+        const { line, contents } = await settleAndReadLine(new Error("first\nsecond"))
+
+        assert.equal(errorMessageField(line), "first\\nsecond", "one field, both halves, escaped")
+        assert.equal(
+            contents.split("\n").some((entry) => entry.trim() === "second"),
+            false,
+            "no orphan line — the tail did not escape into the log as its own record",
+        )
+    })
+
+    it("does not emit an empty field when the message begins with a newline", async () => {
+        // The confusable sibling of the case above: a leading break would make the field
+        // present but EMPTY, which reads as "no cause available" rather than as a defect.
+        const { line } = await settleAndReadLine(new Error("\nleading break"))
+        assert.equal(errorMessageField(line), "\\nleading break")
+    })
+
+    it("escapes CR as well as LF, so a CRLF message survives whole", async () => {
+        const { line } = await settleAndReadLine(new Error("a\r\nb"))
+        assert.equal(errorMessageField(line), "a\\r\\nb")
+    })
+
+    it("ORDER CONTROL: escaping happens before the cap, so the cap bounds what is serialized", async () => {
+        // This is the case that discriminates the ordering, and nothing above can.
+        //
+        // 600 raw line breaks are 600 UTF-16 units — comfortably UNDER the 1,024 cap — but
+        // 1,200 units once escaped. Cap-then-escape would therefore pass the message through
+        // untouched and serialize 1,200 units, overrunning by 17% the bound the cap exists to
+        // enforce. Escape-then-cap measures the string that actually reaches the log.
+        const mostlyBreaks = "\n".repeat(600)
+        assert.ok(mostlyBreaks.length < 1024, "FIXTURE PRECONDITION: the raw message is under the cap")
+
+        const { line } = await settleAndReadLine(new Error(mostlyBreaks))
+        const value = errorMessageField(line)
+
+        assert.equal(value.length, 1024, "the SERIALIZED form is bounded, not its shorter pre-image")
+        assert.ok(value.endsWith("…[truncated]"), "and it is marked as truncated")
     })
 
     // -----------------------------------------------------------------------
