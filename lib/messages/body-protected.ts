@@ -89,6 +89,21 @@ export interface AdmissionInputs {
     readonly allPromoted: boolean
     /** `state.promotedCallIds`, holding all three key shapes. */
     readonly grants: ReadonlySet<string>
+    /**
+     * Granted regions, in the `asyncRegionKey` domain THIS module's region owners carry.
+     *
+     * A SEPARATE SCOPE, already converted by the caller, and that is the whole point. `grants`
+     * above holds `regionGrantKey`'s `region:<len>:...` form for regions, which never compares
+     * equal to the `asyncRegionKey` a `callback-region` unit's owner carries - so asking `grants`
+     * directly (as this module did) misses every time while reading as a plain set lookup. The
+     * conversion belongs to whoever holds both encodings, which is the adapter: it derives the
+     * grant key and the census key from the same three fields, so it can answer "is this region
+     * granted?" once and hand the answer over in the domain asked here.
+     *
+     * Absent means NO REGION GRANTS, a known zero - not "unwalked". Region evidence availability
+     * is carried by `regionActive` instead, on the supplying-means-walked rule above.
+     */
+    readonly regionGrants?: ReadonlySet<string>
     /** Tool name for a raw callID, for the protected-name test. */
     readonly toolNameFor: (callId: string) => string | undefined
 }
@@ -176,6 +191,40 @@ function toolGrantMissing(
 }
 
 /**
+ * Is the applicable grant missing for this region?
+ *
+ * The exact sibling of `toolGrantMissing`, splitting on the SAME two relations that
+ * `regionListEligible` (`inject.ts:494-513`) splits on - and that correspondence is the point:
+ * list admission and body-protection are one question asked from opposite sides, so they must not
+ * drift. A RAW region is protected only by its source task's tool NAME, which for a callback
+ * region is always `task` (`inject.ts:505` decides it with the same literal). A JOURNAL body needs
+ * a re-refinement grant whatever the name (`inject.ts:507`).
+ *
+ * THE MISSING NAME TEST WAS THE DEFECT. This arm previously went straight from the form gate to
+ * the grant store, so every supported raw region counted as body-protected even when `task` was
+ * not in the body list - reporting ordinary manageable mass under the protected column.
+ *
+ * Returns a plain boolean, unlike its tool sibling. The tool arm's `"unknown"` exists because a
+ * FIFO-evicted cache entry can hide the tool NAME while the relation still applies; a region's
+ * name is a constant, so the only thing that can be missing here is the region evidence itself -
+ * and that is decided before this helper, at the `regionActive` lookup.
+ *
+ * `isStepProtected` is deliberately NOT mirrored from `regionListEligible`: the tool arm does not
+ * consult step holds either, and a step hold is not body protection. Folding it in would report a
+ * differently-caused exclusion under this column's name.
+ */
+function regionGrantMissing(
+    active: ActiveAsyncRegion,
+    regionKey: string,
+    inputs: AdmissionInputs,
+): boolean {
+    if (inputs.allPromoted) return false
+    if (inputs.regionGrants?.has(regionKey)) return false
+    if (active.kind === "journal-body") return true
+    return inputs.protectedTools.includes("task")
+}
+
+/**
  * §5.2's union, over the census's own units.
  *
  * Returns the units in the column. Deduplication is by unit identity: §5.2 says "union the
@@ -230,18 +279,27 @@ export function bodyProtectedUnits(
         // --- regions: the interior, never the retained envelope (§5.2) -------------
         if (unit.channel === "callback-region") {
             if (regionKey === undefined) continue
+            // NOT WALKED vs WALKED-AND-EMPTY, on `CensusInput`'s own rule: supplying the input is
+            // what marks a class walked, and omitting it means the class is undecided. Falling
+            // through this arm on an absent map - as it did - is a REPORTED FALSEHOOD: the column
+            // claims no region is protected at exactly the moment it holds no evidence to say so.
+            // An undecided membership belongs in `unknown`, which renders `partial`, never a total.
+            if (inputs.regionActive === undefined) {
+                unknown.add(unit)
+                continue
+            }
             // Operability FIRST, through the region matrix - a bodyless region (withheld or the
             // reserved storage-only) and a pruned region's idempotent arm both contribute nothing,
-            // whatever the grant store says.
-            const regionForm = inputs.regionActive?.get(regionKey)
+            // whatever the grant store says. This is also where a WITHHELD region leaves the
+            // column: overflow renders it bodyless, and a bodyless region has no live body to
+            // protect, so it is out on form rather than on any protection judgement.
+            const regionForm = inputs.regionActive.get(regionKey)
             if (!regionForm) continue
             const regionSupported = ops.some(
                 (op) => classifyAsyncRegionOperation(regionForm, op).kind === "supported",
             )
             if (!regionSupported) continue
-            if (inputs.allPromoted) continue
-            if (inputs.grants.has(regionKey)) continue
-            out.add(unit)
+            if (regionGrantMissing(regionForm, regionKey, inputs)) out.add(unit)
             continue
         }
         if (unit.channel === "callback-envelope") continue

@@ -51,6 +51,7 @@ import {
 import { bodyProtectedColumnApplies, bodyProtectedUnits, type AdmissionInputs } from "./body-protected"
 import { buildTopologyObservation } from "./topology-observation"
 import { renderTopology, renderTopologyUnavailable } from "./topology-surface"
+import { regionGrantKey } from "./utils"
 
 export interface TopologyAdapterInput {
     readonly state: SessionState
@@ -176,6 +177,23 @@ export function buildTopologyBlock(input: TopologyAdapterInput): string {
     const census = censusComposition(censusInput)
     const decision = decideObservationCounter(state)
 
+    // --- region grants, converted HERE because this is the only place holding both encodings ----
+    // `promotedCallIds` keys a granted region by `regionGrantKey`; a `callback-region` unit's owner
+    // carries the `asyncRegionKey`, and the two never compare equal. The verdicts derive both from
+    // the same three fields, so the conversion is answered once here rather than left to the
+    // overlay, which would have to reconstruct a scope its caller already holds. An empty set is a
+    // known zero (no region is granted), never "unwalked" - region evidence availability travels on
+    // `regionActive`.
+    // Absent `callbacks` yields an empty scope, and that is not a lost distinction: the census
+    // marks an unsupplied callback class incomplete, so no `callback-region` unit exists for the
+    // overlay to judge in the first place. There is nothing to be undecided ABOUT here.
+    const promotedKeys = state.promotedCallIds ?? new Set<string>()
+    const regionGrants = new Set<string>()
+    for (const verdict of callbacks ?? []) {
+        const grantKey = regionGrantKey(verdict.messageId, verdict.partId, verdict.regionTag)
+        if (promotedKeys.has(grantKey)) regionGrants.add(verdict.regionKey)
+    }
+
     // --- the authority overlay, or its deliberate absence --------------------------------------
     const admission: AdmissionInputs = {
         enabled: input.enabled,
@@ -183,7 +201,8 @@ export function buildTopologyBlock(input: TopologyAdapterInput): string {
         regionActive,
         protectedTools: input.protectedTools,
         allPromoted: state.allPromoted === true,
-        grants: state.promotedCallIds ?? new Set<string>(),
+        grants: promotedKeys,
+        regionGrants,
         toolNameFor: (callId: string) => state.toolParameters?.get(callId)?.tool,
     }
     // Three distinct outcomes, and collapsing any two of them is a reported falsehood: the U-5
@@ -257,6 +276,12 @@ export function callbackVerdictsFrom(
             messageId: outcome.witness.parentMessageId,
             partId: outcome.witness.partId,
             regionKey: asyncRegionKey(target),
+            // The SAME three fields that built `target` above, carried forward rather than
+            // discarded. Both region identities are derivable here and NOWHERE ELSE downstream:
+            // this function is the only point holding the tag beside the census key, so dropping
+            // it left the body-protected overlay unable to convert and asking the promotion grant
+            // set a question in the wrong domain. See `CallbackVerdict.regionTag`.
+            regionTag: outcome.value.regionTag,
             childSessionId: outcome.value.childSessionId,
             state: outcome.value.state,
         })

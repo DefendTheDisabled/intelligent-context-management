@@ -84,8 +84,9 @@ import {
     classifyAsyncCallbacks,
     isClassifiedAsyncCallback,
     reconcileRestoredRegionEvidence,
+    type ActiveAsyncRegion,
 } from "./messages/async-task-return"
-import { buildAsyncRegionContext } from "./messages/target-classification"
+import { buildAsyncRegionContext, materializeRegionAt } from "./messages/target-classification"
 import type { AsyncRegionListInput } from "./messages/inject"
 import { buildTopologyBlock, callbackVerdictsFrom } from "./messages/topology-adapter"
 import {
@@ -2215,6 +2216,40 @@ export function createChatMessageTransformHandler(
         // tool; with none enabled the capability is not exposed at all. `rawPersistenceEvidence`
         // is the PRE-management copy taken at :2069, and it is passed for the `fixed` tier alone,
         // whose endpoints §2.6 defines against the stored array rather than the presented one.
+        // CP-ctx-047 §5.2 — the region arm's operability evidence, in the census's key domain.
+        //
+        // MATERIALIZED FRESH, NEVER READ FROM `state.asyncRegionListMap`. That map is a phase-local
+        // MINT-ONCE cache whose producer deliberately skips entries it has already minted, so a
+        // cached region can since have been pruned, withheld or removed without ever leaving it.
+        // Treating it as the current set is precisely the substitution audit B3 found in the
+        // starvation footer, and it would land here as a region reported protected after its body
+        // was gone.
+        //
+        // ABSENT vs EMPTY IS LOAD-BEARING, on `CensusInput`'s own supplying-means-walked rule: an
+        // empty map means "walked, no regions" — a known zero — while `undefined` means the
+        // evidence could not be obtained, and the overlay then reports those units `unknown` and
+        // renders `partial`. A failed storage read is exactly the case that must not silently
+        // become a confident zero, which is what an unthreaded map produced before.
+        let regionActive: Map<string, ActiveAsyncRegion> | undefined
+        if (asyncRegionListInput) {
+            regionActive = new Map<string, ActiveAsyncRegion>()
+            for (const [rawMessageId, outcome] of asyncRegionListInput.context.classifications) {
+                if (outcome.kind !== "classified") continue
+                const { resolution, active } = materializeRegionAt(
+                    asyncRegionListInput.context,
+                    rawMessageId,
+                    outcome.value.regionTag,
+                    // Diagnostic echo, deliberately NOT ref-shaped (`target-classification.ts:447`).
+                    `${rawMessageId}:${outcome.value.regionTag}`,
+                )
+                if (resolution.kind === "absent") continue
+                regionActive.set(resolution.key, active)
+            }
+        } else if (!asyncRegionListEvidenceReadFailed && !hasRegionCandidate) {
+            // No candidate region in the transcript: a complete walk that found none.
+            regionActive = new Map<string, ActiveAsyncRegion>()
+        }
+
         let topologyBlock: string | undefined
         if (state.contextAwareness.managementPhaseActive && capabilities.anyStageTool) {
             topologyBlock = buildTopologyBlock({
@@ -2224,6 +2259,7 @@ export function createChatMessageTransformHandler(
                 activeTable: observedActiveTable,
                 activeBlocks: renderSnapshot.view.activeBlocks,
                 callbacks: callbackVerdictsFrom(preManagementClassifications),
+                regionActive,
                 enabled: { prune: capabilities.prune, distill: capabilities.distill },
                 protectedTools: config.tools.settings.protectedTools,
                 countText: countTokens,

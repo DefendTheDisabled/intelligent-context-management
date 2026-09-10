@@ -20,7 +20,8 @@ import {
     type AdmissionInputs,
 } from "../lib/messages/body-protected.js"
 import { classifyOperation } from "../lib/messages/active-representation.js"
-import { classifyAsyncRegionOperation } from "../lib/messages/async-task-return.js"
+import { asyncRegionKey, classifyAsyncRegionOperation } from "../lib/messages/async-task-return.js"
+import { regionGrantKey } from "../lib/messages/utils.js"
 import { resolveManagementCapabilities } from "../lib/state/reset-eligibility.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import type { Unit, UnitChannel } from "../lib/messages/context-observation.js"
@@ -409,11 +410,36 @@ describe("5.1 row 8 - live map entry vs FIFO-evicted tool-cache entry", () => {
 // --- §5.1 row 9 -------------------------------------------------------------------------------
 
 describe("5.1 row 9 - storage-only vs overflow-withheld", () => {
-    const interior = unit("callback-region", "i".repeat(800), { regionKey: "region:k" })
-    const envelope = unit("callback-envelope", "e".repeat(50), { regionKey: "region:k" })
+    // TWO IDENTITIES, MINTED BY THE REAL PRODUCERS - and that is the repair.
+    //
+    // This block previously used ONE literal, `"region:k"`, for the census key AND the grant key.
+    // The module read the grant store with the census key, which in production never matches; the
+    // fixture used the same string for both, so the pair agreed and stayed green while the
+    // relation was broken. A fixture that cannot express a difference cannot test for it. Minting
+    // each with its own producer makes a wrong-domain grant a WRITEABLE, FAILING case, which the
+    // negative below now occupies.
+    const REGION_TARGET = {
+        kind: "async-task-return-region" as const,
+        parentMessageId: "msg_callback",
+        partId: "prt_callback",
+        region: "task_result" as const,
+    }
+    const CENSUS_KEY = asyncRegionKey(REGION_TARGET)
+    const GRANT_KEY = regionGrantKey("msg_callback", "prt_callback", "task_result")
+
+    const interior = unit("callback-region", "i".repeat(800), { regionKey: CENSUS_KEY })
+    const envelope = unit("callback-envelope", "e".repeat(50), { regionKey: CENSUS_KEY })
+    const rawRegion = () => new Map([[CENSUS_KEY, { kind: "raw", body: "b" } as any]])
+
+    it("FIXTURE GUARD - the two region identities are genuinely different strings", () => {
+        assert.notEqual(CENSUS_KEY, GRANT_KEY)
+        assert.equal(GRANT_KEY.startsWith("region:"), true)
+        // The census key is the canonical-JSON supersession form, not the grant form.
+        assert.equal(CENSUS_KEY.startsWith("region:"), false)
+    })
 
     it("a raw region with its grant missing is counted, on the interior only", () => {
-        const inputs = admission({ regionActive: new Map([["region:k", { kind: "raw", body: "b" } as any]]) })
+        const inputs = admission({ regionActive: rawRegion() })
         const m = bodyProtectedUnits([interior, envelope], inputs)
         assert.equal(m.units.has(interior), true)
         assert.equal(m.units.has(envelope), false)
@@ -422,22 +448,85 @@ describe("5.1 row 9 - storage-only vs overflow-withheld", () => {
     it("BOTH bodyless reasons yield the same answer - they share one matrix row", () => {
         for (const reason of ["overflow-withheld", "storage-only"]) {
             const inputs = admission({
-                regionActive: new Map([["region:k", { kind: "bodyless", reason } as any]]),
+                regionActive: new Map([[CENSUS_KEY, { kind: "bodyless", reason } as any]]),
             })
             assert.equal(charsIn([interior], inputs), 0, reason)
         }
     })
 
-    it("the region grant satisfies it", () => {
+    it("the region grant satisfies it, asked in the CENSUS key domain", () => {
         const inputs = admission({
-            regionActive: new Map([["region:k", { kind: "raw", body: "b" } as any]]),
-            grants: new Set(["region:k"]),
+            regionActive: rawRegion(),
+            regionGrants: new Set([CENSUS_KEY]),
         })
         assert.equal(charsIn([interior], inputs), 0)
     })
 
+    it("a grant in the GRANT-KEY domain does NOT satisfy it - the caller must convert", () => {
+        // The defect, as a test. `promotedCallIds` holds `GRANT_KEY` for a promoted region, and
+        // handing that set to this module unconverted leaves every lookup missing. The adapter
+        // converts at the boundary precisely so this case cannot arise in production.
+        const inputs = admission({
+            regionActive: rawRegion(),
+            regionGrants: new Set([GRANT_KEY]),
+        })
+        assert.equal(charsIn([interior], inputs), 800)
+    })
+
+    it("the legacy `grants` set is NOT consulted for regions, in either domain", () => {
+        for (const key of [CENSUS_KEY, GRANT_KEY]) {
+            const inputs = admission({ regionActive: rawRegion(), grants: new Set([key]) })
+            assert.equal(charsIn([interior], inputs), 800, key)
+        }
+    })
+
+    it("allPromoted satisfies the region relation without any key", () => {
+        const inputs = admission({ regionActive: rawRegion(), allPromoted: true })
+        assert.equal(charsIn([interior], inputs), 0)
+    })
+
+    it("a raw region is NOT counted when `task` is absent from the body list", () => {
+        // The protected-NAME relation, which this arm previously skipped entirely: every supported
+        // raw region was counted whatever the body list said, reporting ordinary manageable mass
+        // under the protected column.
+        const inputs = admission({ regionActive: rawRegion(), protectedTools: [] })
+        assert.equal(charsIn([interior], inputs), 0)
+    })
+
+    it("a journal-body region needs a grant even when `task` is NOT protected", () => {
+        // The second relation, and it does not consult the name - the same asymmetry
+        // `toolGrantMissing` carries for journal bodies.
+        const journal = new Map([[CENSUS_KEY, { kind: "journal-body", body: "b" } as any]])
+        assert.equal(charsIn([interior], admission({ regionActive: journal, protectedTools: [] })), 800)
+        assert.equal(
+            charsIn(
+                [interior],
+                admission({
+                    regionActive: journal,
+                    protectedTools: [],
+                    regionGrants: new Set([CENSUS_KEY]),
+                }),
+            ),
+            0,
+        )
+    })
+
     it("a region with no observed form contributes nothing rather than defaulting IN", () => {
         assert.equal(charsIn([interior], admission({ regionActive: new Map() })), 0)
+    })
+
+    it("an ABSENT map is undecided, not a zero - supplying is what marks the class walked", () => {
+        // `new Map()` above is "walked, none found". `undefined` is "not walked", and the two are
+        // different claims: reporting the second as a zero asserts nothing is protected at exactly
+        // the moment there is no evidence to say so. `membershipUnknown` makes the surface render
+        // `partial` instead of a false total.
+        const inputs = admission({ regionActive: undefined })
+        const m = bodyProtectedUnits([interior], inputs)
+        assert.equal(m.units.has(interior), false)
+        assert.equal(m.unknown.has(interior), true)
+        assert.equal(bodyProtectedChars([interior], inputs).membershipUnknown, true)
+        // And the walked-but-empty case must NOT be undecided, or the distinction is lost.
+        assert.equal(bodyProtectedChars([interior], admission({ regionActive: new Map() })).membershipUnknown, false)
     })
 
     it("an envelope is excluded even when it carries a callId", () => {
@@ -449,12 +538,10 @@ describe("5.1 row 9 - storage-only vs overflow-withheld", () => {
         // So the guard is documentation plus a second line that would only become load-bearing if
         // `reaches` ever gained a permissive arm - and THAT is what this test would catch.
         const envWithCall = unit("callback-envelope", "e".repeat(50), {
-            regionKey: "region:k",
+            regionKey: CENSUS_KEY,
             callId: CID,
         })
-        const inputs = admission({
-            regionActive: new Map([["region:k", { kind: "raw", body: "b" } as any]]),
-        })
+        const inputs = admission({ regionActive: rawRegion() })
         assert.equal(bodyProtectedUnits([envWithCall], inputs).units.has(envWithCall), false)
     })
 })

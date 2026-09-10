@@ -65,6 +65,10 @@ const verdictFor = (id: string): CallbackVerdict => ({
     messageId: id,
     partId: `${id}_p`,
     regionKey: REGION_KEY,
+    // The census does not read the tag - it rides the verdict so the ADAPTER can convert between
+    // the census key domain and `regionGrantKey`'s. Carried here to keep this fixture a shape a
+    // real producer can emit.
+    regionTag: "task_result",
     childSessionId: CHILD,
     state: "completed",
 })

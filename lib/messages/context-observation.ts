@@ -375,6 +375,24 @@ export interface CallbackVerdict {
     readonly messageId: string
     readonly partId: string
     readonly regionKey: string
+    /**
+     * The region's tag, retained so a caller holding BOTH encodings can convert between them.
+     *
+     * `regionKey` above is the `asyncRegionKey` equality/supersession domain - the one this
+     * census's owners carry, and the one `managedRegionKeys`/`withheldRegionKeys` are minted in.
+     * The promotion grant set is keyed by `regionGrantKey`'s `region:<len>:<msgId>:<len>:<partId>:
+     * <tag>` form instead, and the two NEVER compare equal. `callbackVerdictsFrom` derives both
+     * from the same three fields and used to discard the tag, which left no caller able to convert
+     * - so the body-protected overlay asked the grant set its question in the census domain and
+     * every lookup missed while looking entirely plausible.
+     *
+     * Carried HERE rather than on `UnitOwner` deliberately: the owner type is about ATTRIBUTION,
+     * and coupling it to protection's key format would make the census reconstruct a scope its
+     * caller already holds. Typed `string` rather than `AsyncCallbackRegionTag` because the census
+     * never interprets it and `regionGrantKey` takes plain strings; the producer assigns from an
+     * already-narrowed tag, so the real type still governs what can be written.
+     */
+    readonly regionTag: string
     readonly childSessionId: string
     readonly state: "completed" | "error" | "cancelled"
 }
