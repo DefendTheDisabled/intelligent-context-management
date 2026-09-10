@@ -200,22 +200,42 @@ function runSuite() {
  */
 const norm = (s) => s.replace(/[^\x20-\x7E]/g, "").replace(/\s+/g, " ").trim()
 
+/**
+ * EVERY file carrying this CP's own cases.
+ *
+ * `preExisting` is `failed - mine`, so it is an AUTHORSHIP split only while `mine` covers all of
+ * this CP's cases. A file missing from this list does not go uncounted — its cases get counted as
+ * SOMEBODY ELSE'S, which reads as "this mutation broke pre-existing tests" and invites a hunt for
+ * a regression that never happened. That is not hypothetical: the CP-056 harness carried exactly
+ * this defect against `cp056-r1-real-paths.test.ts` and reported a phantom `pre-existing=1`.
+ *
+ * `from` restricts parsing to this CP's describes in a file that also holds older cases.
+ * A NEW FILE OF THIS CP'S CASES MUST BE ADDED HERE.
+ */
+const TITLE_SOURCES = [
+    { file: "tests/cp057-lane-boundary-reconciliation.test.ts" },
+    { file: "tests/async-region-body-tools.test.ts", from: /^describe\("CP-ctx-057/ },
+    { file: "tests/async-region-canonical-write.test.ts", from: /^describe\("CP-ctx-057/ },
+]
+
 function newCaseTitles() {
     const titles = new Set()
     const add = (line) => {
         const m = line.match(/^\s*it\("(.+?)",/)
         if (m) titles.add(norm(m[1]))
     }
-    for (const line of readFileSync(
-        join(ROOT, "tests/cp057-lane-boundary-reconciliation.test.ts"),
-        "utf8",
-    ).split("\n")) {
-        add(line)
+    for (const source of TITLE_SOURCES) {
+        const lines = readFileSync(join(ROOT, source.file), "utf8").split("\n")
+        if (!source.from) {
+            for (const line of lines) add(line)
+            continue
+        }
+        const start = lines.findIndex((l) => source.from.test(l))
+        if (start < 0) {
+            throw new Error(`could not locate this CP's describes in ${source.file}`)
+        }
+        for (const line of lines.slice(start)) add(line)
     }
-    const body = readFileSync(join(ROOT, "tests/async-region-body-tools.test.ts"), "utf8").split("\n")
-    const start = body.findIndex((l) => /^describe\("CP-ctx-057/.test(l))
-    if (start < 0) throw new Error("could not locate this CP's describes in async-region-body-tools")
-    for (const line of body.slice(start)) add(line)
     if (titles.size < 20) throw new Error(`implausibly few new-case titles parsed: ${titles.size}`)
     return titles
 }
@@ -260,7 +280,17 @@ for (const m of mutations) {
         }
         const r = runSuite()
         const { mine, other } = classify(r.failed)
-        results.push({ id: m.id, note: m.note, newKilled: mine.length, preExisting: other.length, other })
+        results.push({
+            id: m.id,
+            note: m.note,
+            newKilled: mine.length,
+            preExisting: other.length,
+            // `mine` and `fail` are retained, not just counted: the expected-victim check needs
+            // the NAMES, and the classifier-drift check needs the runner's own failure total.
+            mine,
+            other,
+            fail: r.fail,
+        })
         console.log(
             `\n${m.id}\n  ${m.note}\n  pass=${r.pass} fail=${r.fail} | new killed=${mine.length} | PRE-EXISTING killed=${other.length}`,
         )
@@ -271,15 +301,59 @@ for (const m of mutations) {
     }
 }
 
+/**
+ * The case written FOR each repair must be among the dead.
+ *
+ * A bare count is a weaker claim than it looks: a mutation can kill the right NUMBER of cases
+ * while killing the wrong ones, and a coincidental victim reads exactly like a deliberate one.
+ * Naming the victim is what turns "something failed" into "the case built to detect this failed".
+ *
+ * Substrings, matched against the runner's normalised titles. An entry that is absent asserts
+ * nothing (`?? []`), so partial population is safe — but a populated entry that stops matching
+ * is a hard failure, which is the point.
+ *
+ * DELIBERATELY PARTIAL. Only entries verified by an observed run belong here. The eight
+ * mutations below predate this check and their victims were never recorded per-mutation, so
+ * populating them from inference would assert something never observed — the exact substitution
+ * of plausibility for evidence this harness exists to prevent. Populate on the next full run.
+ */
+const EXPECTED_VICTIMS = {}
+
+const problems = []
+
 console.log("\n=== summary ===")
 for (const r of results) {
     console.log(
         `${r.id.padEnd(28)} new=${String(r.newKilled).padStart(3)}  pre-existing=${String(r.preExisting).padStart(3)}`,
     )
+
+    if (r.newKilled === 0) {
+        problems.push(`${r.id}: NO new case discriminates this mutation`)
+    }
+
+    // Retained attribution: a mutation that failed cases which classified as NEITHER mine nor
+    // pre-existing means the title parser and the runner have drifted apart, and every count in
+    // this table is then unsafe to read.
+    if (r.fail > 0 && r.newKilled === 0 && r.preExisting === 0) {
+        problems.push(
+            `${r.id}: ${r.fail} failures classified as neither new nor pre-existing — the ` +
+                `classifier is not seeing the runner's titles`,
+        )
+    }
+
+    const expected = EXPECTED_VICTIMS[r.id] ?? []
+    const missing = expected.filter((needle) => !r.mine.some((n) => n.includes(needle)))
+    if (missing.length) {
+        problems.push(`${r.id}: expected victim(s) survived: ${missing.join(" | ")}`)
+    }
 }
-const blind = results.filter((r) => r.newKilled === 0)
-console.log(
-    blind.length
-        ? `\nNON-DISCRIMINATING (must be fixed or declared): ${blind.map((b) => b.id).join(", ")}`
-        : "\nevery mutation is discriminated by at least one new case",
-)
+
+if (problems.length) {
+    console.error("\n=== THIS RUN DOES NOT ESTABLISH DISCRIMINATION ===")
+    for (const p of problems) console.error(`  - ${p}`)
+    // Non-zero exit, because a harness that reports a blind mutation and then exits 0 is a
+    // harness whose failure looks exactly like its success to anything but a careful reader.
+    process.exit(1)
+}
+
+console.log("\nevery mutation is discriminated by at least one new case")

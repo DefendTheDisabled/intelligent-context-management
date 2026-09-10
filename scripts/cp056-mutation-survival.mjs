@@ -12,7 +12,19 @@
 import { execSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 
-const NEW_FILE = "tests/cp056-validator-producer-coherence.test.ts"
+// EVERY CP-056 test file, not just the first one.
+//
+// `preExisting = whole.fail - mine.fail` is only an authorship split if `mine` covers all of
+// this CP's OWN cases. While this lane named one file, the cases D later added in
+// `cp056-r1-real-paths.test.ts` fell outside it, so a mutation they caught was subtracted as
+// somebody else's test and reported as `pre-existing=1`. The count was right about the suite
+// and wrong about who wrote the case — an attribution error, not a discrimination finding.
+//
+// A new CP-056 test file MUST be added here, or its cases will be silently misattributed.
+const NEW_FILES = [
+    "tests/cp056-validator-producer-coherence.test.ts",
+    "tests/cp056-r1-real-paths.test.ts",
+].join(" ")
 
 /** Each `from` is the SHIPPED text; each `to` restores the behaviour that shipped before it. */
 const mutations = [
@@ -159,7 +171,7 @@ function runSuite(cmd) {
 // same instrument. A pre-existing failure in the new file would have inflated every `new` count
 // and deflated every `pre-existing` count by the same constant, invisibly.
 const baselineWhole = runSuite("npm test")
-const baselineMine = runSuite(`npm run test:file -- ${NEW_FILE}`)
+const baselineMine = runSuite(`npm run test:file -- ${NEW_FILES}`)
 for (const [label, b] of [["whole suite", baselineWhole], ["test:file lane", baselineMine]]) {
     if (b.fail !== 0) {
         throw new Error(
@@ -170,7 +182,7 @@ for (const [label, b] of [["whole suite", baselineWhole], ["test:file lane", bas
 }
 console.log(
     `baseline whole: pass=${baselineWhole.pass} fail=${baselineWhole.fail} | ` +
-        `baseline ${NEW_FILE}: pass=${baselineMine.pass} fail=${baselineMine.fail}\n`,
+        `baseline ${NEW_FILES}: pass=${baselineMine.pass} fail=${baselineMine.fail}\n`,
 )
 
 const results = []
@@ -187,7 +199,7 @@ for (const m of mutations) {
         writeFileSync(m.file, mutated)
 
         const whole = runSuite("npm test")
-        const mine = runSuite(`npm run test:file -- ${NEW_FILE}`)
+        const mine = runSuite(`npm run test:file -- ${NEW_FILES}`)
 
         // The new file's failures are a SUBSET of the whole suite's. A violation means the two
         // lanes disagree about the same mutated tree, so neither number can be trusted.
