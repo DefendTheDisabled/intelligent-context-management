@@ -639,22 +639,21 @@ export const findMessageIndex = (messages: WithParts[], messageId: string): numb
     return messages.findIndex((msg) => msg.info.id === messageId)
 }
 
-/**
- * Extract a 6-character fragment from a callID for compound ref construction.
- * Strips known provider prefixes (e.g., "toolu_" for Anthropic) before taking chars.
- * If no prefix recognized, takes last N characters.
+/*
+ * `extractFragment` WAS HERE, AND ITS REMOVAL IS D-11's REPAIR RATHER THAN A CLEANUP.
+ *
+ * It took `length` characters after a known provider prefix, or the LAST `length` characters when
+ * no prefix matched, and callers passed `8` to re-mint on a collision. Three rules for one thing:
+ * a fallback sequence that stopped at eight, so two outputs sharing eight characters silently
+ * overwrote one another's binding — and, because the suffix branch and the prefix branch produce
+ * unrelated strings, a ref displayed at six could not be resolved by typing seven.
+ *
+ * KEEPING IT AS A HELPER WOULD HAVE LEFT THE RETIRED RULE WRITABLE. Its replacement lives in
+ * `ref-grammar` beside the production it must agree with: `stripCallIdPrefix` for the prefix half
+ * that survives, `mintCallIdFragment` for the mint, `resolveCallIdFragment` for tolerant
+ * resolution. A site that wants "six characters of a CallID" now has to say which message's
+ * outputs it means, which is the question the old signature let callers skip.
  */
-export function extractFragment(callID: string, length: number = 6): string {
-    // Known provider prefixes
-    const prefixes = ["toolu_", "call_"]
-    for (const prefix of prefixes) {
-        if (callID.startsWith(prefix)) {
-            return callID.slice(prefix.length, prefix.length + length)
-        }
-    }
-    // No prefix recognized — use last N chars
-    return callID.slice(-length)
-}
 
 /**
  * Parse a compound ref into its components: `msgNNNN-<fragment>`.
@@ -670,6 +669,11 @@ export function extractFragment(callID: string, length: number = 6): string {
  *    independent counts. It is now one production holding two DISJOINT alternatives (a minted
  *    CallID fragment, or a region tag), never one loosened character class: the disjointness is the
  *    property, and merging the alternatives is what would destroy it.
+ *
+ * D-11 LATER REMOVED THE CallID ALTERNATIVE'S CEILING (`{6,8}` → `{6,}`), which retires the LENGTH
+ * half of the "two independent counts" above. The character class still carries disjointness on
+ * its own — an exposed tag's underscore can never satisfy `[a-zA-Z0-9]` — but a reader reasoning
+ * from length alone is now reasoning from a repealed premise.
  */
 export function parseCompoundRef(ref: string): { messageRef: string; fragment: string } | null {
     return parseCompoundRefGrammar(ref)

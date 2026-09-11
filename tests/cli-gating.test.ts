@@ -14,7 +14,7 @@ import {
 } from "../lib/commands/context-status.js"
 import { ICM_CLI_COMMANDS } from "../lib/commands/types.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
-import { extractFragment } from "../lib/messages/utils.js"
+import { mintCallIdFragment } from "../lib/ref-grammar.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
@@ -805,7 +805,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const state = createSessionState()
         state.contextAwareness.managementPhaseActive = true
         const callID = "toolu_distilled1"
-        const ref = "msg0005-" + extractFragment(callID, 6)
+        const ref = "msg0005-" + mintCallIdFragment(callID, [callID])
         state.manageableIdMap.set(ref, callID) // still in frozen map (within-phase)
         seedCurrentOutputRepresentation(state, {
             callId: callID,
@@ -860,7 +860,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const state = createSessionState()
         state.contextAwareness.managementPhaseActive = true
         const callID = "toolu_pruned1"
-        const ref = "msg0006-" + extractFragment(callID, 6)
+        const ref = "msg0006-" + mintCallIdFragment(callID, [callID])
         state.manageableIdMap.set(ref, callID)
         seedCurrentOutputRepresentation(state, { callId: callID })
         // NOT in extractDistillReplacements → purely pruned (the v3 flat-store shape)
@@ -901,7 +901,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         config.tools.compress.protectedTools = ["task", "special"]
 
         const callID = "toolu_special1"
-        const compoundRef = "msg0007-" + extractFragment(callID, 6)
+        const compoundRef = "msg0007-" + mintCallIdFragment(callID, [callID])
         // compress-only-protected → present in map (map's protected check uses settings only)
         state.manageableIdMap.set(compoundRef, callID)
         state.toolParameters.set(callID, {
@@ -953,7 +953,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const state = createSessionState()
         state.contextAwareness.managementPhaseActive = true
         const callID = "toolu_mixed1"
-        const ref = "msg0008-" + extractFragment(callID, 6)
+        const ref = "msg0008-" + mintCallIdFragment(callID, [callID])
         state.manageableIdMap.set(ref, callID)
         state.toolParameters.set(callID, { tool: "task", parameters: {}, step: 0, tokenCount: 50 })
         state.turnHasUnresolvedManagementRetry = true

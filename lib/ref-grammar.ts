@@ -113,10 +113,35 @@ export function isMessageRef(ref: string): boolean {
  * ------------------------------------------------------------------------------------------ */
 
 /**
- * Alternative 1 — a minted CallID fragment. `extractFragment` produces six characters, or eight on
- * a same-message collision, always from `[a-zA-Z0-9]`.
+ * Alternative 1 — a minted CallID fragment: at least six characters from `[a-zA-Z0-9]`, with NO
+ * UPPER BOUND (CP-ctx-047 §7 item 16, D-11).
+ *
+ * THE CEILING'S RETIREMENT REMOVED ONE OF THE TWO DISJOINTNESS ARGUMENTS, and saying so is the
+ * point of this note. The old `{6,8}` made every exposed region tag fail alternative 1 on TWO
+ * independent counts — length (`task_result` is eleven, past the ceiling of eight) and character
+ * class (`_` is outside `[a-zA-Z0-9]`). Only the character class survives. That is sufficient, and
+ * it was always the load-bearing count (see the note on `REGION_TAG_REGEX` below, which argued
+ * disjointness "on the character class alone, independently of length" before the ceiling went) —
+ * but a reader who remembers the two-count argument must know that half of it is now repealed
+ * rather than merely unmentioned.
+ *
+ * WHAT THE WIDENING ADMITS THAT THE CEILING REJECTED: a bare-alphanumeric string longer than eight
+ * — `abcdefghi`, `toolongfragment` — is now a well-formed CallID fragment. It resolves to nothing
+ * unless some output's CallID actually carries it as a prefix, which is the same "well-formed and
+ * unresolved" boundary `msg0042-summary` already sat on. The floor is unchanged and still bites:
+ * `abc` is rejected.
  */
-const CALL_ID_FRAGMENT_REGEX = /^[a-zA-Z0-9]{6,8}$/
+const CALL_ID_FRAGMENT_REGEX = /^[a-zA-Z0-9]{6,}$/
+
+/**
+ * The minimum fragment length, shared by the grammar above and the mint/resolve rule below (D-11).
+ *
+ * ONE CONSTANT, because these are one number. The grammar's floor and the mint's floor drifting
+ * apart would mint refs the parser rejects — which is exactly the failure the retired rule had in
+ * the other direction, minting eight-character refs while the parser capped at eight and a longer
+ * canonical ref would have been minted and then rejected.
+ */
+export const CALL_ID_FRAGMENT_MIN_LENGTH = 6
 
 /**
  * Alternative 2 — an exposed region tag: the host's own body-element name, typed by the agent
@@ -163,13 +188,23 @@ export function classifyCompoundRefFragment(fragment: string): CompoundRefFragme
 /**
  * The normative constraint of §3.2, as an executable check rather than a comment.
  *
- * > An exposed region tag MUST NOT match `^[a-zA-Z0-9]{6,8}$`.
+ * > An exposed region tag MUST NOT match the CallID-fragment production.
  *
- * Every tag today's envelope can carry fails the CallID production on TWO independent counts —
- * length (`task_result` 11, `task_error` 10, both past the ceiling of 8) and character class (`_`
- * is outside `[a-zA-Z0-9]`). But that is a fact about today's NAMES, not about the productions:
- * `summary` is seven bare alphanumerics and would be a well-formed CallID fragment. Assert over
- * the exposed set rather than assuming the coincidence holds for whatever is exposed next.
+ * THE PRODUCTION IS NAMED, NOT RESTATED (D-11). This docblock previously spelled it out as
+ * `^[a-zA-Z0-9]{6,8}$`, and that literal went stale the moment the ceiling was removed — a prose
+ * copy is a second definition that cannot be kept honest. `CALL_ID_FRAGMENT_REGEX` above is the
+ * one definition; this check reads it.
+ *
+ * D-11 ALSO REPEALED THE LENGTH ARGUMENT. The retired text reasoned that every exposed tag fails
+ * on TWO independent counts — length (`task_result` 11, `task_error` 10, both past the ceiling of
+ * 8) and character class. With six-or-more there is no ceiling, so LENGTH NO LONGER SEPARATES
+ * THEM; the character class does it alone, and does it at any length because `_` is outside
+ * `[a-zA-Z0-9]`. The widening makes this check BIND MORE, not less: a bare-alphanumeric tag of
+ * any length at or above the floor now collides, where nine characters once slipped past.
+ *
+ * That is still a fact about the PRODUCTIONS, not about today's NAMES: `summary` is seven bare
+ * alphanumerics and would be a well-formed CallID fragment. Assert over the exposed set rather
+ * than assuming the coincidence holds for whatever is exposed next.
  */
 export function exposedRegionTagCollides(tag: string): boolean {
     return CALL_ID_FRAGMENT_REGEX.test(tag)
@@ -178,6 +213,116 @@ export function exposedRegionTagCollides(tag: string): boolean {
 /** Every member of an exposed region-tag set is a well-formed, non-colliding region tag. */
 export function exposedRegionTagsAreWellFormed(tags: readonly string[]): boolean {
     return tags.every((tag) => !exposedRegionTagCollides(tag) && REGION_TAG_REGEX.test(tag))
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * 2b. The fragment RULE — one mint, one resolver (D-11)
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * Provider prefixes stripped before a fragment is computed. Extending this list is the documented
+ * response to a provider whose IDs share long common prefixes (D-11's "what would reverse it"):
+ * extend the stripped-prefix list, never the rule.
+ */
+const CALL_ID_PREFIXES = ["toolu_", "call_"] as const
+
+/** The prefix-stripped CallID. Returns the input unchanged when no known prefix applies. */
+export function stripCallIdPrefix(callID: string): string {
+    for (const prefix of CALL_ID_PREFIXES) {
+        if (callID.startsWith(prefix)) return callID.slice(prefix.length)
+    }
+    return callID
+}
+
+/**
+ * THE MINT (D-11): a tool output's displayed fragment is the shortest prefix of at least six
+ * characters of its prefix-stripped CallID that is unique among the message's outputs.
+ *
+ * WHY THIS REPLACED THREE RULES. The shipped chain was `first six after the prefix`, else `the LAST
+ * six`, then `eight on a same-message collision` — three rules for one thing, reading as a fallback
+ * sequence. Worse, its two minting sites DISAGREED: admission gave the first collider six and the
+ * second eight, while message-wide promotion gave both eight, so the same output could carry
+ * different refs depending on which path minted it. And the collision re-mint stopped at eight: two
+ * outputs sharing eight characters silently overwrote one another's binding.
+ *
+ * `siblingCallIDs` IS THE WHOLE MESSAGE'S OUTPUTS, NOT A FILTERED SUBSET, and that is what makes
+ * the ref "a pure function of its message's CallIDs" (§4.2). The retired sites each scoped
+ * uniqueness to their own working set — admission to what it had admitted so far, promotion to the
+ * parts it deemed promotable — so the same output's ref depended on which outputs its caller
+ * happened to be looking at. Pass every tool part's CallID and every surface computes the same
+ * answer with no issuance record and no round-trip collision check.
+ *
+ * ORDER-INDEPENDENT AND TOTAL. The result depends on the SET of siblings, never on their order or
+ * on which one is minted first. Two degenerate cases are handled rather than excluded:
+ *
+ *  - A stripped ID shorter than six characters has no six-character prefix; it mints as itself.
+ *  - When one stripped ID is a prefix of another (`task_result` inside `task_resultX`), NO prefix
+ *    of the shorter is unique. It mints as its full stripped form, which is still distinct from the
+ *    longer one. `resolveCallIdFragment` matches exact stripped IDs BEFORE prefixes precisely so
+ *    this fragment resolves to the output that minted it rather than reading as an ambiguous prefix.
+ *
+ * The one case that cannot be rescued is two DIFFERENT raw CallIDs with identical stripped forms
+ * (`toolu_abc123` beside `call_abc123` — two providers inside one message). Both mint the same
+ * fragment and the resolver reports the ambiguity as unresolvable. That is fail-closed and
+ * truthful, and strictly better than the retired rule's silent overwrite.
+ */
+export function mintCallIdFragment(callID: string, siblingCallIDs: readonly string[]): string {
+    const stripped = stripCallIdPrefix(callID)
+    const others: string[] = []
+    for (const sibling of siblingCallIDs) {
+        if (sibling === callID) continue
+        others.push(stripCallIdPrefix(sibling))
+    }
+    for (let length = CALL_ID_FRAGMENT_MIN_LENGTH; length < stripped.length; length++) {
+        const candidate = stripped.slice(0, length)
+        if (!others.some((other) => other.startsWith(candidate))) return candidate
+    }
+    return stripped
+}
+
+/**
+ * THE RESOLVER (D-11): any unique prefix of at least six characters — of the stripped OR of the raw
+ * CallID — names the output. Returns the CallID, or null when the fragment matches no sibling or
+ * more than one.
+ *
+ * TOLERANCE IS THE POINT. The prompt can teach "six, or more where six would repeat" and never a
+ * canonical length, because an agent that writes seven where seven suffices, or eight, names the
+ * same output. The retired resolution sites instead RECOMPUTED the mint at whatever length the
+ * agent typed and compared for equality — which happened to work for prefixed IDs and silently
+ * failed for unprefixed ones, where the retired mint took a SUFFIX: the six- and seven-character
+ * forms of one CallID were different strings, so typing seven characters of a ref displayed at six
+ * resolved to nothing.
+ *
+ * THE RAW DOMAIN IS ACCEPTED TOO, so an agent reading `toolu_01NFqK…` out of its own transcript and
+ * typing what it sees is not punished for including the prefix.
+ *
+ * EXACT BEFORE PREFIX, in both domains, for the degenerate case documented on the mint: when one
+ * stripped ID is a prefix of another, the shorter mints as its full stripped form, and only an
+ * exact-match-first resolver returns the output that minted it instead of rejecting it as ambiguous.
+ */
+export function resolveCallIdFragment(
+    fragment: string,
+    siblingCallIDs: readonly string[],
+): string | null {
+    if (fragment.length < CALL_ID_FRAGMENT_MIN_LENGTH) return null
+    const exact = (project: (id: string) => string): string | null | undefined => {
+        const hits = siblingCallIDs.filter((id) => project(id) === fragment)
+        return hits.length === 1 ? hits[0] : hits.length > 1 ? null : undefined
+    }
+    const prefix = (project: (id: string) => string): string | null | undefined => {
+        const hits = siblingCallIDs.filter((id) => project(id).startsWith(fragment))
+        return hits.length === 1 ? hits[0] : hits.length > 1 ? null : undefined
+    }
+    for (const attempt of [
+        () => exact(stripCallIdPrefix),
+        () => exact((id) => id),
+        () => prefix(stripCallIdPrefix),
+        () => prefix((id) => id),
+    ]) {
+        const hit = attempt()
+        if (hit !== undefined) return hit
+    }
+    return null
 }
 
 /**

@@ -89,8 +89,17 @@ export type AsyncCallbackRegionTag = (typeof ASYNC_CALLBACK_REGION_TAGS)[number]
  * an implementation that derived it would expose all of them.
  *
  * CP-040 §3.2 attaches a NORMATIVE CONSTRAINT to this set: no member may match the CallID-fragment
- * production `^[a-zA-Z0-9]{6,8}$`, or it would be silently read as a CallID fragment. The check is
+ * production, or it would be silently read as a CallID fragment. The check is
  * `exposedRegionTagsAreWellFormed` in `ref-grammar`, asserted over THIS constant.
+ *
+ * D-11 WIDENED THAT PRODUCTION to six-or-more, so the constraint BINDS MORE THAN IT DID, not less:
+ * a bare-alphanumeric tag of any length at or above the floor now collides, where the retired
+ * ceiling let a nine-character one through. Today's tags pass on the character class — each one
+ * carries an underscore — which is the count that survives the widening.
+ *
+ * THE PRODUCTION IS DELIBERATELY NOT RESTATED HERE. This comment previously spelled it out as a
+ * regex literal, and that literal is exactly what went stale when the bound moved; `ref-grammar`
+ * is the single home, and a prose copy is a second definition that cannot be kept honest.
  */
 export const EXPOSED_ASYNC_REGION_TAGS: readonly string[] = ASYNC_CALLBACK_REGION_TAGS
 

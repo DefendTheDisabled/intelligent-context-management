@@ -38,7 +38,6 @@ import {
     isCompoundRef,
     isMessageRef,
     parseCompoundRef,
-    extractFragment,
     extractParameterKey,
     formatPositionHint,
     getInstructionBeingExecuted,
@@ -49,6 +48,7 @@ import {
     blockGrantKey,
     regionGrantKey,
 } from "../messages/utils"
+import { mintCallIdFragment, resolveCallIdFragment } from "../ref-grammar"
 import {
     classifyAsyncCallbacks,
     isClassifiedAsyncCallback,
@@ -156,9 +156,19 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
                 if (mapped) { ids.add(mapped); continue }
                 const rawId = state.messageRefs.byRef.get(parsed?.messageRef ?? ref)
                 const parent = rawId ? snapshot.raw.messagesById.get(rawId) : undefined
+                // D-11: one shared resolver, so this pre-filter and `resolveRefToOccurrence` cannot
+                // disagree about which output a typed fragment names. A bare message ref (no
+                // `parsed`) still gathers every tool part; an ambiguous fragment gathers none,
+                // which matches what the resolution below will conclude.
+                const siblings: string[] = []
                 for (const part of parent?.parts ?? []) {
-                    if (part.type !== "tool") continue
-                    if (!parsed || extractFragment(part.callID, parsed.fragment.length) === parsed.fragment) ids.add(part.callID)
+                    if (part.type === "tool" && part.callID) siblings.push(part.callID)
+                }
+                if (!parsed) {
+                    for (const id of siblings) ids.add(id)
+                } else {
+                    const hit = resolveCallIdFragment(parsed.fragment, siblings)
+                    if (hit) ids.add(hit)
                 }
             }
             return activeCache = buildManagementActiveView(state, messages, ids, undefined, snapshot)
@@ -257,17 +267,18 @@ function resolveRefToOccurrence(
     const msg = messages.find((m) => m.info.id === rawId)
     if (!msg) return null
 
-    const parts = Array.isArray(msg.parts) ? msg.parts : []
-    for (const part of parts) {
-        if (part.type === "tool" && part.callID) {
-            // Match at the fragment's actual length (6 default, 8 for collision extension)
-            const fragment = extractFragment(part.callID, parsed.fragment.length)
-            if (fragment === parsed.fragment) {
-                return { callID: part.callID, parentMessageId: msg.info.id }
-            }
-        }
+    // D-11: ANY unique prefix of at least six characters names the output, of the stripped or the
+    // raw CallID. The retired form recomputed the mint at whatever length the agent typed and
+    // compared for equality — which worked for prefixed IDs by coincidence and failed silently for
+    // unprefixed ones, where the mint took a SUFFIX: the six- and seven-character forms of one
+    // CallID are different strings, so typing seven characters of a ref displayed at six resolved
+    // to nothing. An ambiguous fragment resolves to null rather than to its first match.
+    const siblingCallIDs: string[] = []
+    for (const part of Array.isArray(msg.parts) ? msg.parts : []) {
+        if (part.type === "tool" && part.callID) siblingCallIDs.push(part.callID)
     }
-    return null
+    const callID = resolveCallIdFragment(parsed.fragment, siblingCallIDs)
+    return callID ? { callID, parentMessageId: msg.info.id } : null
 }
 
 /**
@@ -1122,7 +1133,15 @@ function promoteMessageRef(
     const parts = Array.isArray(msg.parts) ? msg.parts : []
 
     // Collect promotable tool parts: protected (union) OR extract-distilled (re-eligible).
-    const promotableParts: Array<{ part: any; fragment6: string }> = []
+    const promotableParts: Array<{ part: any }> = []
+    // D-11: the mint's uniqueness domain is the MESSAGE's outputs — every tool part here, not the
+    // promotable subset collected below. Scoping it to the subset is one of the two disagreements
+    // the shared rule retires: this site saw only what it deemed promotable while admission saw
+    // only what it had admitted, so one output could be minted two different refs by two paths.
+    const siblingCallIDs: string[] = []
+    for (const part of parts) {
+        if (part.type === "tool" && part.callID) siblingCallIDs.push(part.callID)
+    }
     const activeParts = views.active()
     // Grant changes do not change active representation. Resolve this message's exceptional
     // uncached age only once, lazily; no per-part transcript/prefix work in the inner loop.
@@ -1134,10 +1153,7 @@ function promoteMessageRef(
         const isProtectedPart = protectedTools.has(part.tool)
         const isExtractDistilled = activeParts.get(part.callID)?.kind === "journal-body"
         if (isProtectedPart || isExtractDistilled) {
-            promotableParts.push({
-                part,
-                fragment6: extractFragment(part.callID, 6),
-            })
+            promotableParts.push({ part })
         }
     }
 
@@ -1146,17 +1162,12 @@ function promoteMessageRef(
         return { successes, failures }
     }
 
-    // Detect 6-char fragment collisions — extend to 8 chars when needed
-    const fragmentCounts = new Map<string, number>()
-    for (const { fragment6 } of promotableParts) {
-        fragmentCounts.set(fragment6, (fragmentCounts.get(fragment6) || 0) + 1)
-    }
-
-    // Build compound ref and promote each promotable tool part via the unified logic
-    for (const { part, fragment6 } of promotableParts) {
-        const hasCollision = (fragmentCounts.get(fragment6) || 0) > 1
-        const fragment = hasCollision ? extractFragment(part.callID, 8) : fragment6
-        const compoundRef = `${msgRef}-${fragment}`
+    // Build compound ref and promote each promotable tool part via the unified logic.
+    // D-11: no collision pass. `mintCallIdFragment` lengthens the prefix only as far as the
+    // message's own outputs require, so the retired count-then-extend-to-eight step — which gave
+    // BOTH colliders eight here while admission gave six and eight — has nothing left to do.
+    for (const { part } of promotableParts) {
+        const compoundRef = `${msgRef}-${mintCallIdFragment(part.callID, siblingCallIDs)}`
 
         const result = promoteCompoundRef(compoundRef, state, messages, config, views, {
             activeView: activeParts, occurrence: { callID: part.callID, parentMessageId: msg.info.id },

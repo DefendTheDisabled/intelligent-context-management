@@ -15,7 +15,6 @@ import { ensureEnrolledContextAwarenessPolicy } from "../config"
 import type { EnrolledContextAwarenessPolicy } from "../state/types"
 import {
     extractParameterKey,
-    extractFragment,
     parseCompoundRef,
     createSyntheticUserMessage,
     formatPositionHint,
@@ -32,7 +31,7 @@ import {
 } from "../state/phase-lifecycle"
 import { markPersistPending } from "../state/persistence"
 import { stagedTotals, stagedRegionToolFor } from "../state/staged-queue"
-import { classifyCompoundRefFragment } from "../ref-grammar"
+import { classifyCompoundRefFragment, mintCallIdFragment } from "../ref-grammar"
 import type { AsyncRegionListEntry } from "./async-task-return"
 import { isClassifiedAsyncCallback } from "./async-task-return"
 import type { AsyncRegionContext } from "./target-classification"
@@ -283,22 +282,36 @@ function getItemHint(tool: string, tokenCount?: number): string | null {
 /**
  * Find the message ref (msgNNNN) for a given callID by looking up the message
  * that contains the tool part with that callID.
+ *
+ * Returns the MESSAGE rather than its ref (D-11): the mint needs that message's other tool
+ * CallIDs, so resolving the ref and collecting the siblings must come from one walk and one
+ * message. Returning only the ref is what forced the retired rule to track fragment occupancy
+ * separately, and occupancy is what made minting order-dependent.
  */
-function findMessageRefForCallID(
-    state: SessionState,
-    callID: string,
-    messages: WithParts[],
-): string | null {
+function findContainingMessage(callID: string, messages: WithParts[]): WithParts | null {
     for (const msg of messages) {
         const parts = Array.isArray(msg.parts) ? msg.parts : []
         for (const part of parts) {
-            if (part.type === "tool" && part.callID === callID) {
-                const rawId = msg.info.id
-                return state.messageRefs.byRawId.get(rawId) ?? null
-            }
+            if (part.type === "tool" && part.callID === callID) return msg
         }
     }
     return null
+}
+
+/**
+ * Every tool-part CallID in one message — the mint's uniqueness domain (D-11, §4.2).
+ *
+ * THE WHOLE MESSAGE, not the admitted or promotable subset. This is what makes a ref "a pure
+ * function of its message's CallIDs": admission and promotion now compute the same fragment
+ * because they ask the same question of the same message, rather than each scoping uniqueness to
+ * its own working set.
+ */
+function toolCallIDsOf(msg: WithParts): string[] {
+    const ids: string[] = []
+    for (const part of Array.isArray(msg.parts) ? msg.parts : []) {
+        if (part.type === "tool" && part.callID) ids.push(part.callID)
+    }
+    return ids
 }
 
 /**
@@ -314,13 +327,11 @@ function buildManageableIdMap(
     messages: WithParts[],
     active: ActiveRepresentationTable,
 ): void {
-    const fragmentsByMessage = new Map<string, Map<string, string>>()
-
     state.toolParameters.forEach((entry, callID) => {
         // CP-ICM-capacity-list-refresh (MF5): shared eligibility predicate + ref minter, so the
         // entry build here and growManageableIdMap (capacity append) cannot drift.
         if (!isManageableEligible(state, config, callID, entry, messages, active, LIST_ADMISSION_OPS)) return
-        const compoundRef = addManageableEntry(state, callID, messages, fragmentsByMessage)
+        const compoundRef = addManageableEntry(state, callID, messages)
         if (compoundRef) {
             logger.debug(
                 `Manageable item mapped — Ref: ${compoundRef}, Tool: ${entry.tool}, Call ID: ${callID}`,
@@ -334,6 +345,11 @@ function buildManageableIdMap(
     // DROPPED log line (the S78 false-diagnosis failure mode); per-item lines >
     // count ⇒ a compound-ref COLLISION (a later set() overwrote an earlier entry —
     // one map slot, two log lines), NOT a drop.
+    // D-11 NARROWED THE COLLISION CAUSE RATHER THAN REMOVING IT. The mint is unique among a
+    // message's outputs by construction, so the retired six-then-eight overwrite cannot occur.
+    // What remains is the one case no fragment rule can separate: two DIFFERENT raw CallIDs whose
+    // prefix-stripped forms are identical (`toolu_abc123` beside `call_abc123` in one message).
+    // Read an excess of per-item lines as that, not as the old ordering defect.
     // `count` uses the data object → renders as "| count=N". The refs list is built
     // INTO the message string (R3): formatData slices arrays to 3 elements, which
     // would silently truncate a refs data-array.
@@ -386,26 +402,27 @@ function isManageableEligible(
     return true
 }
 
-// CP-ICM-capacity-list-refresh (MF5): mint a collision-free compound ref for callID and add it to
-// the map. Replicates the 6→8-char collision logic INCLUDING the messageFragments.set record.
-// Returns the ref, or null if no message ref resolves.
+// D-11: mint the compound ref for callID and add it to the map. The fragment is the shortest
+// prefix of at least six characters of the prefix-stripped CallID that is unique among its
+// MESSAGE's outputs (`mintCallIdFragment`).
+//
+// NO OCCUPANCY PARAMETER, and its absence is the repair rather than a tidy-up. The retired form
+// threaded a per-message fragment map, took six characters, re-minted at eight when six was taken,
+// and then OVERWROTE the earlier binding when eight collided as well. Scoping uniqueness to what a
+// caller had already admitted is what made the ref depend on admission order and on which path
+// minted it — admission gave the first collider six and the second eight while message-wide
+// promotion gave both eight, so one output could carry two refs. Asking the message instead makes
+// every surface compute the same answer, so there is nothing left for an occupancy record to do.
 function addManageableEntry(
     state: SessionState,
     callID: string,
     messages: WithParts[],
-    fragmentsByMessage: Map<string, Map<string, string>>,
 ): string | null {
-    const messageRef = findMessageRefForCallID(state, callID, messages)
+    const containing = findContainingMessage(callID, messages)
+    if (!containing) return null
+    const messageRef = state.messageRefs.byRawId.get(containing.info.id) ?? null
     if (!messageRef) return null
-    let fragment = extractFragment(callID)
-    if (!fragmentsByMessage.has(messageRef)) {
-        fragmentsByMessage.set(messageRef, new Map())
-    }
-    const messageFragments = fragmentsByMessage.get(messageRef)!
-    if (messageFragments.has(fragment)) {
-        fragment = extractFragment(callID, 8)
-    }
-    messageFragments.set(fragment, callID)
+    const fragment = mintCallIdFragment(callID, toolCallIDsOf(containing))
     const compoundRef = `${messageRef}-${fragment}`
     state.manageableIdMap.set(compoundRef, callID)
     return compoundRef
@@ -420,22 +437,7 @@ export function admitManageableCallID(
     for (const [ref, mappedCallID] of state.manageableIdMap) {
         if (mappedCallID === callID) return ref
     }
-    return addManageableEntry(state, callID, messages, seedFragmentOccupancy(state))
-}
-
-// Seed per-message fragment occupancy from existing map entries so capacity-append refs cannot
-// collide with already-issued refs (MF5).
-function seedFragmentOccupancy(state: SessionState): Map<string, Map<string, string>> {
-    const fragmentsByMessage = new Map<string, Map<string, string>>()
-    for (const [compoundRef, callID] of state.manageableIdMap) {
-        const parsed = parseCompoundRef(compoundRef)
-        if (!parsed) continue
-        if (!fragmentsByMessage.has(parsed.messageRef)) {
-            fragmentsByMessage.set(parsed.messageRef, new Map())
-        }
-        fragmentsByMessage.get(parsed.messageRef)!.set(parsed.fragment, callID)
-    }
-    return fragmentsByMessage
+    return addManageableEntry(state, callID, messages)
 }
 
 // CP-ICM-capacity-list-refresh (MF5): append-only growth of the manageable map for capacity phases.
@@ -443,6 +445,12 @@ function seedFragmentOccupancy(state: SessionState): Map<string, Map<string, str
 // Runs in insertManagementContext (toolParameters/toolIdList are fresh there — buildToolIdList runs
 // before it in hooks.ts; NOT in updateContextUsage, where they are a step stale). Existing entries
 // are never rewritten (stable refs preserve in-flight tool targets + the cache prefix).
+//
+// UNDER D-11 THAT STABILITY HOLDS BY CONSTRUCTION, not by bookkeeping. The mint reads the
+// containing MESSAGE's tool CallIDs, which do not change between the initial build and a later
+// capacity append, so an output admitted in either pass mints the same fragment. The retired form
+// had to reconstruct fragment occupancy from the existing map on every append precisely because it
+// scoped uniqueness to what had already been admitted.
 function growManageableIdMap(
     state: SessionState,
     config: PluginConfig,
@@ -451,12 +459,11 @@ function growManageableIdMap(
     active: ActiveRepresentationTable,
 ): void {
     const existingCallIDs = new Set(state.manageableIdMap.values())
-    const fragmentsByMessage = seedFragmentOccupancy(state)
     let appended = 0
     state.toolParameters.forEach((entry, callID) => {
         if (existingCallIDs.has(callID)) return
         if (!isManageableEligible(state, config, callID, entry, messages, active, LIST_ADMISSION_OPS)) return
-        const ref = addManageableEntry(state, callID, messages, fragmentsByMessage)
+        const ref = addManageableEntry(state, callID, messages)
         if (ref) appended++
     })
     if (appended > 0) {

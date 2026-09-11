@@ -1,7 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
-    extractFragment,
     parseCompoundRef,
     isCompoundRef,
     isMessageRef,
@@ -13,48 +12,142 @@ import {
     exposedRegionTagsAreWellFormed,
     formatMessageRef,
     parseMessageRef,
+    mintCallIdFragment,
+    resolveCallIdFragment,
+    stripCallIdPrefix,
+    CALL_ID_FRAGMENT_MIN_LENGTH,
 } from "../lib/ref-grammar.js"
 import { EXPOSED_ASYNC_REGION_TAGS } from "../lib/messages/async-task-return.js"
 import { assignMessageRefs } from "../lib/message-ids.js"
 
 // ================================================================
-// extractFragment — Call ID → fragment for compound ref construction
+// D-11 — the fragment RULE: one mint, one tolerant resolver
+//
+// THIS BLOCK REPLACED `extractFragment`'s, and the replacement is the point rather than a
+// re-pointing. That function was the retired rule: `length` characters after a known prefix, else
+// the LAST `length`, with callers passing 8 to re-mint on a collision. Its suite asserted each of
+// those branches as a contract — "unknown prefix → uses last 6 chars" was a test OF the branch
+// D-11 retires — so keeping the block and swapping the callee would have re-certified a rule the
+// source no longer implements.
 // ================================================================
-describe("extractFragment", () => {
-    it("Anthropic callID with toolu_ prefix → strips prefix, takes first 6 chars", () => {
-        assert.equal(extractFragment("toolu_01NFqKabcdefghij"), "01NFqK")
+describe("D-11 fragment rule — mint", () => {
+    it("§9 row 17: a prefixed CallID with no collision mints BYTE-IDENTICALLY to the retired rule", () => {
+        // The retired chain took `callID.slice(prefixLen, prefixLen + 6)` for these, and so does
+        // the shortest-unique-prefix rule when nothing collides. This is the compatibility claim
+        // the CP makes, pinned rather than asserted in prose: existing refs do not churn.
+        assert.equal(mintCallIdFragment("toolu_01NFqKabcdefghij", ["toolu_01NFqKabcdefghij"]), "01NFqK")
+        assert.equal(mintCallIdFragment("call_abcdef123456", ["call_abcdef123456"]), "abcdef")
+        assert.equal(mintCallIdFragment("call_abcdef", ["call_abcdef"]), "abcdef")
     })
 
-    it("OpenAI callID with call_ prefix → strips prefix, takes first 6 chars", () => {
-        assert.equal(extractFragment("call_abcdef123456"), "abcdef")
+    it("the LAST-SIX branch is retired: an unprefixed CallID now mints from its FRONT", () => {
+        // The retired rule read a SUFFIX here, which is why typing seven characters of a
+        // six-character ref could not resolve: the two were unrelated strings rather than nested
+        // prefixes. This is a deliberate ref change for unprefixed IDs, and §9 row 17 claims
+        // byte-identity only for `toolu_`/`call_`.
+        assert.equal(mintCallIdFragment("unknown_abcdef123456", ["unknown_abcdef123456"]), "unknow")
+        assert.equal(mintCallIdFragment("plainidwithnoprefix", ["plainidwithnoprefix"]), "plaini")
     })
 
-    it("unknown prefix → uses last 6 chars", () => {
-        assert.equal(extractFragment("unknown_abcdef123456"), "123456")
+    it("a stripped ID shorter than the floor mints as itself", () => {
+        assert.equal(mintCallIdFragment("toolu_abc", ["toolu_abc"]), "abc")
+        assert.equal(mintCallIdFragment("", [""]), "")
+        assert.equal(mintCallIdFragment("toolu_", ["toolu_"]), "")
     })
 
-    it("short callID (< 6 chars after prefix) → returns what's available", () => {
-        assert.equal(extractFragment("toolu_abc"), "abc")
+    it("a collision lengthens MINIMALLY and SYMMETRICALLY, and the result is order-independent", () => {
+        // The retired sites disagreed here, which is the defect: admission gave the first collider
+        // six and the second eight; message-wide promotion gave BOTH eight. One rule gives both
+        // seven — the shortest length that actually separates them — from either ordering.
+        const a = "toolu_01NFqKaaaa"
+        const b = "toolu_01NFqKbbbb"
+        assert.equal(mintCallIdFragment(a, [a, b]), "01NFqKa")
+        assert.equal(mintCallIdFragment(b, [a, b]), "01NFqKb")
+        assert.equal(mintCallIdFragment(a, [b, a]), "01NFqKa", "set, not sequence")
+        assert.equal(mintCallIdFragment(b, [b, a]), "01NFqKb", "set, not sequence")
     })
 
-    it("custom length parameter (8 chars for collision extension)", () => {
-        assert.equal(extractFragment("toolu_01NFqKmnopqrst", 8), "01NFqKmn")
+    it("THE SILENT OVERWRITE: colliders needing NINE characters are why the ceiling had to go", () => {
+        // Under the retired rule both of these minted `01NFqKmn` — byte-identical at the eight
+        // character ceiling — so the second `set()` overwrote the first and one output became
+        // unaddressable. The separating prefix is NINE characters, which the old `{6,8}` grammar
+        // could not even express. The ceiling and the overwrite were ONE defect, not two.
+        const c = "toolu_01NFqKmnZZZZ"
+        const d = "toolu_01NFqKmnYYYY"
+        assert.equal(mintCallIdFragment(c, [c, d]), "01NFqKmnZ")
+        assert.equal(mintCallIdFragment(d, [c, d]), "01NFqKmnY")
+        assert.notEqual(mintCallIdFragment(c, [c, d]), mintCallIdFragment(d, [c, d]))
+        // ...and the widened grammar admits what the mint now produces. A mint the parser rejects
+        // is the failure mode the shared floor constant exists to prevent.
+        assert.equal(classifyCompoundRefFragment(mintCallIdFragment(c, [c, d])), "call-id")
     })
 
-    it("empty string edge case", () => {
-        assert.equal(extractFragment(""), "")
+    it("DEGENERATE: when one stripped ID is a prefix of another, the shorter mints as its whole self", () => {
+        // No PROPER prefix of `task_result` is unique against `task_resultX`, so the rule falls
+        // through to the full stripped form, which is still distinct. Resolution handles it by
+        // matching exact stripped IDs before prefixes.
+        const e = "toolu_task_result"
+        const f = "toolu_task_resultX"
+        assert.equal(mintCallIdFragment(e, [e, f]), "task_result")
+        assert.equal(mintCallIdFragment(f, [e, f]), "task_resultX")
+        assert.equal(resolveCallIdFragment("task_result", [e, f]), e, "exact beats prefix")
+        assert.equal(resolveCallIdFragment("task_resultX", [e, f]), f)
     })
 
-    it("exact prefix with nothing after → empty string", () => {
-        assert.equal(extractFragment("toolu_"), "")
+    it("the one irreducible case — identical stripped forms — is fail-closed, not silently overwritten", () => {
+        // Two providers inside one message. No fragment rule can separate these, so both mint the
+        // same string and the RESOLVER reports the ambiguity instead of picking a winner. The
+        // retired rule picked one by `set()` order and lost the other without a word.
+        const g = "toolu_abc123"
+        const h = "call_abc123"
+        assert.equal(mintCallIdFragment(g, [g, h]), "abc123")
+        assert.equal(mintCallIdFragment(h, [g, h]), "abc123")
+        assert.equal(resolveCallIdFragment("abc123", [g, h]), null)
     })
 
-    it("call_ prefix with exactly 6 chars after", () => {
-        assert.equal(extractFragment("call_abcdef"), "abcdef")
+    it("stripCallIdPrefix strips exactly the known prefixes and nothing else", () => {
+        assert.equal(stripCallIdPrefix("toolu_xyz"), "xyz")
+        assert.equal(stripCallIdPrefix("call_xyz"), "xyz")
+        assert.equal(stripCallIdPrefix("other_xyz"), "other_xyz")
+        assert.equal(stripCallIdPrefix("xyz"), "xyz")
+    })
+})
+
+describe("D-11 fragment rule — tolerant resolution", () => {
+    const g = "toolu_01NFqKabcdefghij"
+
+    it("ANY unique prefix at or above the floor names the output — stripped OR raw", () => {
+        // This is what lets the prompt teach "six, or more where six would repeat" and never a
+        // canonical length. The retired resolver recomputed the mint at the typed length and
+        // compared for equality, which worked for prefixed IDs by coincidence only.
+        for (const typed of [
+            "01NFqK",
+            "01NFqKa",
+            "01NFqKab",
+            "01NFqKabcdefghij",
+            "toolu_01NFqK",
+            "toolu_01NFqKabcdefghij",
+        ]) {
+            assert.equal(resolveCallIdFragment(typed, [g]), g, `"${typed}" names the output`)
+        }
     })
 
-    it("no recognized prefix with short string → returns all (last N)", () => {
-        assert.equal(extractFragment("abc"), "abc")
+    it("below the floor resolves to nothing, and the floor is the grammar's own constant", () => {
+        assert.equal(CALL_ID_FRAGMENT_MIN_LENGTH, 6)
+        assert.equal(resolveCallIdFragment("01NFq", [g]), null)
+        assert.equal(resolveCallIdFragment("", [g]), null)
+    })
+
+    it("an unknown fragment and an AMBIGUOUS one both resolve to null", () => {
+        assert.equal(resolveCallIdFragment("zzzzzz", [g]), null, "matches nothing")
+        const a = "toolu_01NFqKaaaa"
+        const b = "toolu_01NFqKbbbb"
+        assert.equal(resolveCallIdFragment("01NFqK", [a, b]), null, "matches two — fail closed")
+        assert.equal(resolveCallIdFragment("01NFqKa", [a, b]), a, "one more character separates them")
+    })
+
+    it("resolution is total over an empty sibling set", () => {
+        assert.equal(resolveCallIdFragment("01NFqK", []), null)
     })
 })
 
@@ -102,8 +195,20 @@ describe("parseCompoundRef", () => {
         assert.equal(parseCompoundRef(""), null)
     })
 
-    it("invalid — fragment too long (> 8 chars) → null", () => {
-        assert.equal(parseCompoundRef("msg0005-abcdefghi"), null)
+    it("D-11 REPEALED THE CEILING: a long bare-alphanumeric fragment is now VALID", () => {
+        // This asserted `null` on the grounds "fragment too long (> 8 chars)" — a direct encoding
+        // of the bound D-11 removes. It was NOT in the footprint the CP enumerated for item 16,
+        // and it is not in the disjointness block either; the suite found it. Re-deriving means
+        // stating what is true now rather than deleting the case: the ref parses as a well-formed
+        // CallID fragment that resolves to nothing, the same well-formed-but-unresolved boundary
+        // `msg0042-summary` already sat on.
+        assert.deepEqual(parseCompoundRef("msg0005-abcdefghi"), {
+            messageRef: "msg0005",
+            fragment: "abcdefghi",
+        })
+        // The FLOOR is untouched and still the discriminating bound.
+        assert.equal(parseCompoundRef("msg0005-abc"), null)
+        assert.equal(parseCompoundRef("msg0005-"), null)
     })
 
     it("invalid — message ref too short (< 4 digits) → null", () => {
@@ -231,40 +336,59 @@ describe("CP-040 §3.2 — the fragment production admits an exposed region tag"
     })
 
     /**
-     * §10.4: "the two fragment alternatives are disjoint by construction ... on both independent
-     * counts — length and character class."
+     * RE-DERIVED FOR D-11, NOT RE-RUN — and the distinction is the whole reason this comment is
+     * long. §10.4's original claim was that the two alternatives are disjoint "on both independent
+     * counts — length and character class". D-11 widened the CallID production from `{6,8}` to
+     * six-or-more, which REPEALS THE LENGTH COUNT. Every assertion in the old test would still
+     * have passed — today's tags carry underscores, so they fail the class check whatever the
+     * bound — and that is exactly the danger: the test would have gone green while half its stated
+     * justification no longer existed, certifying a property the source had stopped providing.
+     *
+     * TWO THINGS CHANGED, and only the first is a narrowing of the argument:
+     *
+     *  1. Disjointness of the PRODUCTIONS now rests on the character class alone. That is
+     *     sufficient — `_` lies outside `[a-zA-Z0-9]`, so no underscore-bearing tag can ever
+     *     satisfy alternative 1, at any length.
+     *  2. The old TITLE ("no minted CallID fragment can equal an exposed region tag") is now
+     *     FALSE, and the fixture below proves it rather than quietly dropping it. The retired
+     *     ceiling made equality impossible by arithmetic; six-or-more allows a mint to reach the
+     *     length of a tag and, in the degenerate prefix case, to equal one exactly.
      */
-    it("no minted CallID fragment can equal an exposed region tag — both counts", () => {
-        // COUNT 1 — LENGTH. `extractFragment` slices at most `length` characters (6, or 8 on a
-        // same-message collision), and every exposed tag is longer than 8. Equality is impossible
-        // whatever bytes the callID happens to carry — which is what makes this count decisive on
-        // its own, independently of count 2.
-        const minted = [
-            extractFragment("toolu_task_resultXXXX"),
-            extractFragment("toolu_task_resultXXXX", 8),
-            extractFragment("call_task_error12345"),
-            extractFragment("call_task_error12345", 8),
-            extractFragment("task_result"),
-            extractFragment("task_error"),
-        ]
-        for (const fragment of minted) {
-            assert.ok(fragment.length <= 8, `minted fragment ${fragment} is within the ceiling`)
+    it("PRODUCTION DISJOINTNESS survives on the character class, which never depended on length", () => {
+        for (const tag of EXPOSED_ASYNC_REGION_TAGS) {
             assert.equal(
-                EXPOSED_ASYNC_REGION_TAGS.includes(fragment),
-                false,
-                `minted fragment ${fragment} is not an exposed region tag`,
+                classifyCompoundRefFragment(tag),
+                "region",
+                `${tag} is a region tag, never a CallID fragment`,
             )
+            assert.equal(exposedRegionTagCollides(tag), false, `${tag} fails the CallID class`)
         }
-        for (const tag of EXPOSED_ASYNC_REGION_TAGS) {
-            assert.ok(tag.length > 8, `${tag} exceeds the CallID ceiling`)
-        }
+        // The class check is what carries it, and it is INDEPENDENT of the widening: a long bare
+        // alphanumeric string is now a well-formed CallID fragment, while a long underscored one
+        // is still not.
+        assert.equal(classifyCompoundRefFragment("abcdefghijkl"), "call-id")
+        assert.equal(classifyCompoundRefFragment("abcdef_ghijkl"), "region")
+    })
 
-        // COUNT 2 — CHARACTER CLASS. This is a property of the PRODUCTION, not of the mint: the
-        // CallID alternative excludes `_`, so no exposed tag can satisfy it. Stating it as "minted
-        // fragments carry no underscore" would be FALSE — see the next test.
-        for (const tag of EXPOSED_ASYNC_REGION_TAGS) {
-            assert.equal(/^[a-zA-Z0-9]{6,8}$/.test(tag), false, `${tag} fails the CallID class`)
-        }
+    it("D-11 CONSEQUENCE: a minted fragment CAN now equal an exposed tag — resolution must carry it", () => {
+        // Reachable only in the degenerate prefix case, and only for a provider ID that literally
+        // spells the tag: `toolu_task_result` beside `toolu_task_resultX` forces the shorter to
+        // mint as its whole stripped form, which IS `task_result`.
+        const e = "toolu_task_result"
+        const f = "toolu_task_resultX"
+        const minted = mintCallIdFragment(e, [e, f])
+        assert.equal(minted, "task_result")
+        assert.equal(
+            EXPOSED_ASYNC_REGION_TAGS.includes(minted),
+            true,
+            "the retired ceiling made this impossible by length; six-or-more permits it",
+        )
+        // NO NEW GUARD IS ADDED FOR THIS, and that is deliberate. The constraint recorded on the
+        // next test already governs it: resolution tries the concrete lookups and lets the target
+        // that actually exists decide, so a fragment that is both a mintable prefix and a tag name
+        // is settled by what the message holds — never by the grammar's kind. A guard here would
+        // be unreachable for any real provider ID and would duplicate that doctrine.
+        assert.equal(resolveCallIdFragment(minted, [e, f]), e, "the CallID lookup still answers")
     })
 
     /**
@@ -285,7 +409,12 @@ describe("CP-040 §3.2 — the fragment production admits an exposed region tag"
      * resolution makes it reachable; kind-dispatch would make it mis-rejected.
      */
     it("a minted fragment MAY carry an underscore — resolution must not dispatch on kind", () => {
-        const minted = extractFragment("toolu_task_resultXXXX")
+        // SURVIVES D-11 UNCHANGED: the mint reads prefixes of the STRIPPED id, and the six-character
+        // prefix of `task_resultXXXX` still carries the underscore. The constraint below is now
+        // load-bearing for a second case as well — see the D-11 consequence test above, where a
+        // mint equals an exposed tag exactly.
+        const src = "toolu_task_resultXXXX"
+        const minted = mintCallIdFragment(src, [src])
         assert.equal(minted, "task_r")
         assert.equal(classifyCompoundRefFragment(minted), "region", "the grammar reads it as a tag")
         assert.equal(EXPOSED_ASYNC_REGION_TAGS.includes(minted), false, "but it is not exposed")
@@ -304,18 +433,33 @@ describe("CP-040 §3.2 — the fragment production admits an exposed region tag"
      * silently re-admitted. `abc` and `abcdefghi` are the CallID production's own floor and ceiling
      * violations; a permissive alternative repeals both.
      */
-    it("LOOSENING NEGATIVE: a permissive range would re-admit every malformed CallID fragment", () => {
+    it("LOOSENING NEGATIVE: the FLOOR still discriminates; the ceiling half is repealed by D-11", () => {
         const loosened = /^[a-z][a-z0-9_]*$/
-        for (const bad of ["abc", "abcdefghi", "toolongfragment"]) {
-            assert.equal(loosened.test(bad), true, `the loosened range WOULD admit ${bad}`)
-            assert.equal(
-                parseCompoundRef(`msg0005-${bad}`),
+
+        // THE FLOOR — the half of the original argument D-11 leaves fully intact, and the reason
+        // this test still bites at all.
+        assert.equal(loosened.test("abc"), true, "the loosened range WOULD admit abc")
+        assert.equal(parseCompoundRef("msg0005-abc"), null, "the shipped disjunction rejects it")
+
+        // THE CEILING — `abcdefghi` and `toolongfragment` were the CallID production's ceiling
+        // violations under `{6,8}`, and six-or-more admits them deliberately. Asserting their
+        // rejection now would be asserting a retired bound, which is precisely the failure this
+        // re-derivation exists to avoid. What still discriminates is the KIND: a loosened
+        // alternative 2 would claim them as REGION tags, while the shipped disjunction reads them
+        // as ordinary CallID fragments — well-formed, and resolving to nothing.
+        for (const bare of ["abcdefghi", "toolongfragment"]) {
+            assert.equal(loosened.test(bare), true, `the loosened range WOULD claim ${bare}`)
+            assert.equal(classifyCompoundRefFragment(bare), "call-id", `${bare} is a CallID fragment`)
+            assert.notEqual(
+                parseCompoundRef(`msg0005-${bare}`),
                 null,
-                `the shipped disjunction rejects msg0005-${bad}`,
+                `${bare} is well-formed under six-or-more, merely unresolved`,
             )
         }
-        // ...while still admitting what the disjunction is FOR.
+
+        // ...while still admitting what the disjunction is FOR, as the right kind.
         assert.notEqual(parseCompoundRef("msg0005-task_result"), null)
+        assert.equal(classifyCompoundRefFragment("task_result"), "region")
     })
 
     /**
@@ -346,7 +490,15 @@ describe("CP-040 §3.2 — the fragment production admits an exposed region tag"
         // CallID fragment. The check must reject the SET, not shrug.
         assert.equal(exposedRegionTagCollides("summary"), true)
         assert.equal(exposedRegionTagsAreWellFormed(["task_result", "summary"]), false)
-        // And a tag with no underscore at all is not a region tag under the production.
+
+        // D-11 CHANGED WHICH MECHANISM REJECTS THE NEXT ONE, so both are now named instead of left
+        // to a comment. `taskresultlong` is fourteen bare alphanumerics. Under the retired `{6,8}`
+        // it was rejected ONLY by the region production (no underscore) — its length put it past
+        // the CallID ceiling, so it did not "collide". Under six-or-more it collides too, and the
+        // collision check short-circuits FIRST. The final assertion was true before and is true
+        // now, for a different reason: exactly the silent substitution a green test can hide.
+        assert.equal(exposedRegionTagCollides("taskresultlong"), true, "D-11: now collides")
+        assert.equal(classifyCompoundRefFragment("taskresultlong"), "call-id", "never a region tag")
         assert.equal(exposedRegionTagsAreWellFormed(["taskresultlong"]), false)
     })
 })
