@@ -41,6 +41,8 @@ import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 import { handleReset } from "../lib/commands/reset.js"
 import { buildObservationSpine } from "../lib/messages/observation-spine.js"
 import { censusComposition, decideObservationCounter } from "../lib/messages/context-observation.js"
+import { stepChronology } from "../lib/state/utils.js"
+import { mintCallIdFragment } from "../lib/ref-grammar.js"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const SES = "ses_cp047_spine"
@@ -401,6 +403,207 @@ describe("CP-ctx-047 §4.4 — phase boundaries deliberately do NOT clear the sp
             "no transform runs between `icm-cmd reset` and a `promote` issued beside it, so " +
                 "clearing here would strip the composition from exactly the retarget a reset exists " +
                 "to enable",
+        )
+    })
+})
+
+// ============================================================================
+// E. The four authority-INPUT fields `enumerate`'s rows need (§5.3, §4.2).
+//
+// Each is captured rather than derived because the handler runs OUT OF BAND — an IPC command with
+// no message array — and each answers a question the raw array cannot. They are inputs to a LIVE
+// authority evaluation, never frozen verdicts: §4.4 keeps the observer cache, the query spine and
+// authority distinct, and a frozen verdict is what would make a row promise an eligibility that
+// had since lapsed.
+// ============================================================================
+
+const PAIR_A = "toolu_01NFqKaaaa"
+const PAIR_B = "toolu_01NFqKbbbb"
+
+/**
+ * A message holding TWO tool parts where only ONE produces units.
+ *
+ * This shape is the whole point. `SpineMessage.toolCallIds` must be the message's WHOLE tool-part
+ * set, and the only way to tell that apart from "the set of occurrences" is a part that is a real
+ * tool part and yet contributes no unit. The two CallIDs also collide through six characters, so
+ * the subset defect changes an actual displayed REF rather than only an internal collection.
+ */
+function makePairMessage(): any {
+    return {
+        info: { id: "m_pair", sessionID: SES, role: "assistant", time: { created: 1 } },
+        parts: [
+            { type: "step-start", id: "m_pair_s", messageID: "m_pair", sessionID: SES },
+            {
+                type: "tool",
+                callID: PAIR_A,
+                tool: "bash",
+                id: "m_pair_a",
+                messageID: "m_pair",
+                sessionID: SES,
+                state: { status: "completed", input: { command: "npm test" }, output: "result body" },
+            },
+            // No input and no output: a live tool part that mints no unit.
+            {
+                type: "tool",
+                callID: PAIR_B,
+                tool: "bash",
+                id: "m_pair_b",
+                messageID: "m_pair",
+                sessionID: SES,
+                state: { status: "running" },
+            },
+        ],
+    }
+}
+
+function captureWith(state: any, presented: any[], extra: Record<string, unknown> = {}): any {
+    const census = censusComposition({
+        messages: presented,
+        activeTable: new Map(),
+        activeBlocks: new Map(),
+        callbacks: [],
+        managedRegionKeys: new Set<string>(),
+        withheldRegionKeys: new Set<string>(),
+    })
+    return buildObservationSpine({
+        transformGeneration: state.transformGeneration,
+        presented,
+        census,
+        decision: decideObservationCounter(state),
+        ...extra,
+    })
+}
+
+describe("CP-ctx-047 §4.2 — `toolCallIds` is the message's WHOLE tool-part set", () => {
+    it("carries a tool part that produced no unit, which the occurrence list cannot", () => {
+        const presented = [makeUserMessage("m_user"), makePairMessage()]
+        const spine = captureWith(createSessionState(), presented)
+        assert.equal(spine.kind, "available", "FIXTURE GUARD: the walk completed")
+
+        const tools = spine.occurrences.filter((o: any) => o.kind === "tool")
+        assert.equal(
+            tools.length,
+            1,
+            "FIXTURE GUARD: exactly one of the two tool parts produced a unit. If BOTH did, this " +
+                "fixture cannot express the difference the test exists to catch, and every " +
+                "assertion below would pass for the wrong reason",
+        )
+        assert.equal(tools[0].callId, PAIR_A, "FIXTURE GUARD: and it is the one with a body")
+
+        const row = spine.messages.find((m: any) => m.messageId === "m_pair")
+        assert.deepEqual(
+            [...row.toolCallIds],
+            [PAIR_A, PAIR_B],
+            "every tool part carrying a callID, in part order — `toolCallIDsOf`'s own rule. The " +
+                "unit-producing subset would hold only the first",
+        )
+    })
+
+    it("so the mint over it agrees with admission — a seven-character ref, not six", () => {
+        const presented = [makeUserMessage("m_user"), makePairMessage()]
+        const spine = captureWith(createSessionState(), presented)
+        const row = spine.messages.find((m: any) => m.messageId === "m_pair")
+
+        const fromWholeMessage = mintCallIdFragment(PAIR_A, row.toolCallIds)
+        assert.equal(
+            fromWholeMessage,
+            "01NFqKa",
+            "the two stripped IDs share six characters, so D-11's shortest unique prefix is SEVEN",
+        )
+
+        // The defect, made explicit: minting over the OCCURRENCE subset drops the collider.
+        const occurrenceSubset = spine.occurrences
+            .filter((o: any) => o.kind === "tool" && o.messageId === "m_pair")
+            .map((o: any) => o.callId)
+        const fromSubset = mintCallIdFragment(PAIR_A, occurrenceSubset)
+        assert.equal(
+            fromSubset,
+            "01NFqK",
+            "NEGATIVE CONTROL: the subset yields SIX — a different displayed ref for the same " +
+                "output. §10.2 requires admission, message-wide promotion and enumerate to agree " +
+                "on every displayed ref, so this is the defect the field exists to prevent",
+        )
+        assert.notEqual(
+            fromWholeMessage,
+            fromSubset,
+            "and the two really do differ, so the assertion above discriminates",
+        )
+    })
+})
+
+describe("CP-ctx-047 §5.3 — `step` is the POSITIVE fact the ruling requires", () => {
+    it("comes from the real chronology, keyed by the part object", () => {
+        const state: any = createSessionState()
+        const presented = [makeUserMessage("m_user"), makePairMessage()]
+        const chronology = stepChronology(state, presented as any, new Set<string>(), {
+            includeToolParts: true,
+        })
+        assert.ok(
+            chronology.toolStepAtPart.size > 0,
+            "FIXTURE GUARD: the chronology really allocated per-tool steps — without " +
+                "`includeToolParts` the map is empty and every step below would read undefined",
+        )
+
+        const spine = captureWith(state, presented, {
+            toolStepAtPart: chronology.toolStepAtPart,
+        })
+        const tool = spine.occurrences.find((o: any) => o.kind === "tool")
+        const partObject = presented[1].parts.find((p: any) => p.callID === PAIR_A)
+        assert.equal(
+            tool.step,
+            chronology.toolStepAtPart.get(partObject),
+            "the spine reports the chronology's own answer for THIS part — not a second walk that " +
+                "merely looks alike (`state/utils.ts:39`)",
+        )
+        assert.equal(tool.step, 1, "a tool after `[step-start, tool]` takes the incremented step")
+    })
+
+    it("is ABSENT when no chronology is supplied — known-nothing, never a zero", () => {
+        const presented = [makeUserMessage("m_user"), makePairMessage()]
+        const spine = captureWith(createSessionState(), presented)
+        const tool = spine.occurrences.find((o: any) => o.kind === "tool")
+        assert.equal(
+            tool.step,
+            undefined,
+            "NEGATIVE CONTROL: absence must not read as step 0. Step 0 is a real, ancient step — " +
+                "`isStepProtected` would evaluate it and decide NOT held, which is a decided " +
+                "answer. Undefined suppresses the `(step)` parenthetical instead, which is the " +
+                "safe direction: it declines to claim a hold rather than asserting a false one",
+        )
+    })
+})
+
+describe("CP-ctx-047 §5.3 — `role` and `grantKey` carry what the raw array cannot answer", () => {
+    it("`role` is the CONTAINER's role, which the occurrence has none of", () => {
+        const presented = [makeUserMessage("m_user"), makePairMessage()]
+        const spine = captureWith(createSessionState(), presented)
+        assert.equal(
+            spine.messages.find((m: any) => m.messageId === "m_user").role,
+            "user",
+            "`protectedUserMessages` holds a tool output by the role of the message CONTAINING it",
+        )
+        assert.equal(
+            spine.messages.find((m: any) => m.messageId === "m_pair").role,
+            "assistant",
+            "and the ordinary case is distinguished, so the field is not constant",
+        )
+    })
+
+    it("`grantKey` is keyed by region owner only — the two domains never cross", () => {
+        const presented = [makeUserMessage("m_user"), makePairMessage()]
+        // A map that WOULD match if the spine keyed grants by callId instead of regionKey.
+        const wrongDomain = new Map<string, string>([[PAIR_A, "region:9:wrong"]])
+        const spine = captureWith(createSessionState(), presented, {
+            regionGrantKeys: wrongDomain,
+        })
+        const tool = spine.occurrences.find((o: any) => o.kind === "tool")
+        assert.equal(
+            tool.grantKey,
+            undefined,
+            "a tool occurrence takes no region grant key. `regionGrantKey`'s `region:<len>:...` " +
+                "form and a raw callID are different identities, and `body-protected.ts:92-101` " +
+                "records what happens when one is asked in the other's domain: the lookup misses " +
+                "every time while reading as a plain set lookup",
         )
     })
 })

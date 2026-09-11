@@ -83,6 +83,17 @@ export interface TopologyAdapterInput {
     /** The counter for the first user message's local count (§2.6's subtraction). */
     readonly countText: (text: string) => number
     /**
+     * `stepChronology(...).toolStepAtPart` — forwarded to the spine, used by nothing here.
+     *
+     * §5.3's `(step)` parenthetical needs the step a tool part was issued at, and the §5.1 ruling
+     * requires it as a POSITIVE fact rather than inferred from an absent tool name. The chronology
+     * is keyed by part OBJECT, so only a caller holding the array can supply it — and it must be
+     * the same walk `syncToolCache` ages the cache by (`hooks.ts:2031`), or the row would report a
+     * hold different from the one that actually gated admission. Absent simply leaves occurrences
+     * without a step, which suppresses the parenthetical rather than asserting a false one.
+     */
+    readonly toolStepAtPart?: ReadonlyMap<object, number>
+    /**
      * U-5's checkpoint variant: composition WITHOUT authority. Omits `body-protected` entirely —
      * which is not the same as rendering it zero (§3.2, §5.2).
      */
@@ -233,8 +244,15 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
     // overlay to judge in the first place. There is nothing to be undecided ABOUT here.
     const promotedKeys = state.promotedCallIds ?? new Set<string>()
     const regionGrants = new Set<string>()
+    // CP-ctx-047 §5.3 — the SAME conversion, retained rather than discarded. The overlay needs
+    // only the answer ("is this region granted NOW?"), which is why the set above is enough for it.
+    // `enumerate` asks the question at PAGE time, steps later and out of band, against a grant
+    // store that may have changed since — so it needs the KEY, not a frozen answer. Caching the
+    // answer instead would be the one thing §4.4 forbids: authority frozen into the observer cache.
+    const regionGrantKeys = new Map<string, string>()
     for (const verdict of callbacks ?? []) {
         const grantKey = regionGrantKey(verdict.messageId, verdict.partId, verdict.regionTag)
+        regionGrantKeys.set(verdict.regionKey, grantKey)
         if (promotedKeys.has(grantKey)) regionGrants.add(verdict.regionKey)
     }
 
@@ -281,6 +299,11 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
         presented,
         census,
         decision,
+        toolStepAtPart: input.toolStepAtPart,
+        // Supplied only when the callback class was actually walked. Absent `callbacks` means no
+        // `callback-region` unit exists for the spine to key anyway, so this is empty-vs-absent
+        // with no lost distinction — the same reasoning the `regionGrants` scope above records.
+        regionGrantKeys: callbacks === undefined ? undefined : regionGrantKeys,
     })
 
     return {

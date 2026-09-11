@@ -1925,10 +1925,23 @@ export function createChatMessageTransformHandler(
         // One absolute chronology supplies both the current step and the callback delivery map
         // consumed later. Reusing it avoids a second full-transcript walk/allocation on steps that
         // contain an async-region candidate while keeping both values on the same raw snapshot.
+        // CP-ctx-047 §5.3 — `includeToolParts` opts this ONE walk into the per-tool allocations
+        // the spine needs for `enumerate`'s `(step)` parenthetical. It is added HERE, to the
+        // existing call, rather than taken as a second walk: `state/utils.ts:39` states the
+        // constraint as a prohibition ("there is one walk"), and
+        // `context-accounting-bootstrap.test.ts:960` pins it as a source-text invariant.
+        //
+        // THIS IS ALSO THE CORRECT ARRAY, not merely the permitted one. `syncToolCache` ages the
+        // tool cache from `output.messages` + `preAccountingOmissions` at `:2031` — the same two
+        // arguments this call already holds — and it does so BEFORE `applyManagement` folds
+        // messages out of the array in place. A chronology taken later would measure a different
+        // transcript than the one the cache's step assignment was made against, so a row would
+        // report a hold other than the one that actually gated admission.
         const preManagementChronology = stepChronology(
             state,
             output.messages,
             preAccountingOmissions,
+            { includeToolParts: true },
         )
         state.currentStep = preManagementChronology.total
 
@@ -2263,6 +2276,8 @@ export function createChatMessageTransformHandler(
                 enabled: { prune: capabilities.prune, distill: capabilities.distill },
                 protectedTools: config.tools.settings.protectedTools,
                 countText: countTokens,
+                // The ONE shared walk's per-tool allocation (`:1928`), not a second chronology.
+                toolStepAtPart: preManagementChronology.toolStepAtPart,
             })
             topologyBlock = topologyView.block
             // CP-ctx-047 §4.4 — publish the observer cache from the SAME walk that rendered the

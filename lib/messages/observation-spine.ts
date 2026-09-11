@@ -72,6 +72,51 @@ export interface SpineOccurrence {
     readonly total: number
     /** §2.4's overlay, per occurrence: mass whose CURRENT content is an ICM transformation of it. */
     readonly managed: number
+    /**
+     * The LLM-call step this tool part was issued at, for §5.3's `(step)` parenthetical.
+     *
+     * CAPTURED BECAUSE IT CANNOT BE DERIVED OUT OF BAND, and the §5.1 ruling needs it as a
+     * POSITIVE fact. Step protection is applied upstream in `syncToolCache`: a step-held part hits
+     * `continue` (`tool-cache.ts:48-50`) and never enters `toolParameters`, so `toolNameFor`
+     * returns `undefined` for it — BYTE-IDENTICAL to a FIFO-evicted entry. The census meanwhile
+     * walks the PRESENTED array, so the occurrence is fully present here. Deriving `protected:`
+     * from the absent name would render one of those two as the other; the ruling (user,
+     * 2026-09-10) is to derive from positive reasons and leave eviction as the residual.
+     *
+     * `stepChronology` keys `toolStepAtPart` by part OBJECT (`state/utils.ts:39`), and `enumerate`
+     * runs out of band with no message array, so the handler cannot call it. This is §3.6's
+     * finding one layer further down: there, nothing stored a presented-ORDER coordinate; the
+     * spine stored the composition that order indexes; and the step the row's authority field
+     * needs is a third thing only the transform can see.
+     *
+     * FROZEN FACT, LIVE PREDICATE. The step a part was issued at is immutable history. Whether it
+     * is HELD is `isStepProtected(state, config, step)` — evaluated live at page time against
+     * `state.currentStep`, exactly as compress does it (`compress.ts:275,:300`). So a hold ages
+     * out correctly as the session advances, and nothing about authority is frozen into the cache
+     * (§4.4's third distinction).
+     *
+     * Absent on region and block occurrences, which have no tool part to age.
+     */
+    readonly step?: number
+    /**
+     * A region occurrence's PROMOTION-GRANT key — `regionGrantKey`'s domain, not this record's.
+     *
+     * TWO IDENTITIES, AND THEY NEVER COMPARE EQUAL. `regionKey` above is `asyncRegionKey`'s
+     * "equality/supersession domain" (`types.ts:257`), which is what the census matches against
+     * `managedRegionKeys` and `withheldRegionKeys`. The grant store keys a granted region by
+     * `regionGrantKey`'s `region:<len>:...` form instead — so asking `promotedCallIds` with a
+     * `regionKey` "misses every time while reading as a plain set lookup"
+     * (`body-protected.ts:92-101`, which hit exactly this and had the adapter convert for it).
+     *
+     * CAPTURED RATHER THAN RECONSTRUCTED, for the same reason the overlay's is: `callbackVerdictsFrom`
+     * is the only point downstream holding the region tag beside the census key, and `enumerate`
+     * runs out of band with neither. Without it a region row could not decide whether a grant had
+     * released its protection, and would have to overstate protection — telling an agent something
+     * is unreachable when it is reachable, which is the wrong direction to be wrong in.
+     *
+     * Absent on tool and block occurrences, which carry their own grant identities.
+     */
+    readonly grantKey?: string
     /** Presented ordinal of the owning message, fixed at capture — the default order's first key. */
     readonly messageOrdinal: number
     /** Opening part ordinal within that message — the default order's second key. */
@@ -82,6 +127,32 @@ export interface SpineOccurrence {
 export interface SpineMessage {
     readonly messageId: string
     readonly ordinal: number
+    /**
+     * The presented message's role, for §5.3's `(user message)` parenthetical.
+     *
+     * `protectedUserMessages` keeps raw tool outputs inside a user-role container out of the body
+     * list and the body tools (`inject.ts:394-401`), and that hold is not promotion-releasable, so
+     * §4.1 requires the row to name it. The predicate is the CONTAINER's role, which only the
+     * presented array carries — the occurrence itself has no role of its own.
+     */
+    readonly role: string
+    /**
+     * Every tool-part CallID in this message — D-11's uniqueness domain (§4.2), captured whole.
+     *
+     * NOT DERIVABLE FROM `occurrences`, and the difference is a real ref defect rather than a
+     * tidiness point. The census mints a unit per tool part that HAS text, so a tool part
+     * contributing none produces no occurrence. Deriving siblings from the occurrence list would
+     * hand `mintCallIdFragment` a SUBSET of the message's CallIDs, and a subset is exactly what
+     * D-11 retired: the old sites "each scoped uniqueness to their own working set … so the same
+     * output's ref depended on which outputs its caller happened to be looking at"
+     * (`ref-grammar.ts:248-253`). enumerate would then display a six-character ref where admission
+     * displayed seven, and §10.2 requires that "admission, message-wide promotion and enumerate
+     * agree on every displayed ref in a fixture message".
+     *
+     * Captured with the same rule as `toolCallIDsOf` (`inject.ts:309-315`): every part of type
+     * `tool` carrying a `callID`, in part order.
+     */
+    readonly toolCallIds: readonly string[]
     /** Presented parts of EVERY kind (§4.1), not just those that produced units. */
     readonly partCount: number
     readonly columns: Readonly<Record<BaseColumn, number>>
@@ -134,6 +205,8 @@ interface OccurrenceAccumulator {
     channels: Partial<Record<UnitChannel, number>>
     total: number
     managed: number
+    step?: number
+    grantKey?: string
     messageOrdinal: number
     partOrdinal: number
 }
@@ -150,8 +223,32 @@ export function buildObservationSpine(input: {
     presented: readonly WithParts[]
     census: CensusComposition
     decision: CounterDecision
+    /**
+     * `stepChronology(...).toolStepAtPart` — the ONE absolute chronology, passed in rather than
+     * recomputed here.
+     *
+     * `state/utils.ts:39` states the constraint as a prohibition: two independent walks that
+     * merely LOOK alike satisfy it today "and diverge the moment one gains a filter — and the
+     * divergence would be silent, surfacing only as content protected for the wrong number of
+     * steps." Replicating the `[step-start, tool]` rule inline would be exactly such a walk, so
+     * the caller supplies the map it already builds.
+     *
+     * Optional, and its absence is a known-nothing rather than a known-zero: an occurrence simply
+     * carries no `step`, and the row then cannot claim a step hold. That is the safe direction —
+     * it suppresses a `(step)` parenthetical rather than asserting a false one.
+     */
+    toolStepAtPart?: ReadonlyMap<object, number>
+    /**
+     * `regionKey` → `regionGrantKey`, built by the caller that holds both encodings.
+     *
+     * See `SpineOccurrence.grantKey`. Absent leaves region occurrences without a grant key, which
+     * makes a grant UNDECIDABLE rather than absent — the row must then say so rather than claim a
+     * protection it cannot establish.
+     */
+    regionGrantKeys?: ReadonlyMap<string, string>
 }): ObservationSpine {
-    const { transformGeneration, presented, census, decision } = input
+    const { transformGeneration, presented, census, decision, toolStepAtPart, regionGrantKeys } =
+        input
 
     // Gate 1 — an unbounded gap. No counter identity makes an incomplete walk countable.
     if (census.incomplete.length > 0) {
@@ -170,16 +267,33 @@ export function buildObservationSpine(input: {
     const ordinalById = new Map<string, number>()
     const partOrdinalById = new Map<string, Map<string, number>>()
     const partCountById = new Map<string, number>()
+    const roleById = new Map<string, string>()
+    const toolCallIdsById = new Map<string, string[]>()
+    // callID → issuing step, resolved HERE because this is the one walk holding the part objects
+    // the chronology is keyed by. `SpineOccurrence.step` documents why it has to be carried.
+    const stepByCallId = new Map<string, number>()
     presented.forEach((message, ordinal) => {
         const id = message.info.id
         ordinalById.set(id, ordinal)
-        const parts = (message as { parts?: readonly { id?: string }[] }).parts ?? []
+        roleById.set(id, String((message.info as { role?: unknown }).role ?? ""))
+        const parts =
+            (message as { parts?: readonly { id?: string; type?: string; callID?: string }[] })
+                .parts ?? []
         partCountById.set(id, parts.length)
         const byPart = new Map<string, number>()
+        const callIds: string[] = []
         parts.forEach((part, index) => {
             if (part?.id !== undefined) byPart.set(part.id, index)
+            // `toolCallIDsOf`'s rule verbatim (`inject.ts:309-315`) — EVERY tool part carrying a
+            // callID, whether or not it went on to produce a unit. See `SpineMessage.toolCallIds`.
+            if (part?.type === "tool" && part.callID) {
+                callIds.push(part.callID)
+                const step = toolStepAtPart?.get(part as unknown as object)
+                if (step !== undefined) stepByCallId.set(part.callID, step)
+            }
         })
         partOrdinalById.set(id, byPart)
+        toolCallIdsById.set(id, callIds)
     })
 
     const occurrences = new Map<string, OccurrenceAccumulator>()
@@ -236,6 +350,12 @@ export function buildObservationSpine(input: {
                     channels: {},
                     total: 0,
                     managed: 0,
+                    step:
+                        owner.callId !== undefined ? stepByCallId.get(owner.callId) : undefined,
+                    grantKey:
+                        owner.regionKey !== undefined
+                            ? regionGrantKeys?.get(owner.regionKey)
+                            : undefined,
                     messageOrdinal: ordinalById.get(owner.messageId) ?? Number.MAX_SAFE_INTEGER,
                     partOrdinal,
                 }
@@ -258,6 +378,8 @@ export function buildObservationSpine(input: {
         return {
             messageId: id,
             ordinal,
+            role: roleById.get(id) ?? "",
+            toolCallIds: toolCallIdsById.get(id) ?? [],
             partCount: partCountById.get(id) ?? 0,
             columns,
             toolCount: bucket?.tools.size ?? 0,
@@ -282,6 +404,8 @@ export function buildObservationSpine(input: {
             channels: acc.channels,
             total: acc.total,
             managed: acc.managed,
+            step: acc.step,
+            grantKey: acc.grantKey,
             messageOrdinal: acc.messageOrdinal,
             partOrdinal: acc.partOrdinal,
         })),
