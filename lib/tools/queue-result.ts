@@ -4,10 +4,10 @@ import type { PluginConfig } from "../config"
 import type { RawMessageIndex, SessionState, StagedOperation, ToolParameterEntry } from "../state"
 import type { AppliedStagedOperationSummary, SupersededTarget } from "../state/staged-queue"
 import {
-    isBlockPrune,
     isRegionExtractDistill,
     isRegionPrune,
     regionTargetsOf,
+    stagedPrimaryToolFor,
     stagedTotals,
 } from "../state/staged-queue"
 import { formatTokenCount } from "../messages/inject"
@@ -455,29 +455,11 @@ function isFoldedByStagedCompress(ops: StagedOperation[], messageId: string): bo
     return ops.some((op) => op.tool === "compress" && op.manageableMessageIds.includes(messageId))
 }
 
-function stagedPrimaryToolFor(
-    state: SessionState,
-    callID: string,
-): PrimaryQueueTool | null {
-    for (const op of state.stagedOps) {
-        // CP-033 §4.5 / CP-040 §3.5.2 — this answers "which primary tool has queued THIS CALL
-        // ID". Neither a block nor a region queues one, so both payload-bearing variants are
-        // subtracted before the field is read. The region's own answer is
-        // `stagedRegionToolFor(state, regionKey)`, keyed over its own domain.
-        if (
-            !isBlockPrune(op) &&
-            !isRegionPrune(op) &&
-            op.tool === "prune" &&
-            op.callIDs.includes(callID)
-        ) {
-            return "prune"
-        }
-        if (!isRegionExtractDistill(op) && op.tool === "extract-distill" && op.callID === callID) {
-            return "extract-distill"
-        }
-    }
-    return null
-}
+// `stagedPrimaryToolFor` MOVED to `state/staged-queue.ts` (CP-ctx-047 §4.3), beside the region
+// sibling whose docblock already called this "the callID form". It was private here and needed by
+// `enumerate`'s `queued: <op>` field; relocating beats exporting because the pair then shares one
+// home, and beats writing a second because two implementations would be free to disagree about
+// which payload-bearing variants get subtracted — the one thing this function is.
 
 function refForCallID(state: SessionState, callID: string): string {
     for (const [ref, mappedCallID] of state.manageableIdMap) {

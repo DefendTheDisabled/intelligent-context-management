@@ -3107,6 +3107,42 @@ function removeSupersededRegion(state: SessionState, regionKey: string): Superse
     return superseded
 }
 
+/**
+ * Which primary tool has already queued THIS CALL ID, or `null`.
+ *
+ * CO-HOMED WITH ITS REGION SIBLING BELOW, which is where it was always described as living: that
+ * helper's docblock calls itself "the sibling of the callID form" while the callID form sat
+ * private in `tools/queue-result.ts`, reachable by nothing else. CP-ctx-047 §4.3 needs it for a
+ * row's `queued: <op>` field, and the fix is to move the existing one rather than write a second
+ * — two implementations of "which tool queued this" would be free to disagree about exactly the
+ * subtractions below, which is the disagreement that matters.
+ *
+ * BOTH PAYLOAD-BEARING VARIANTS ARE SUBTRACTED FIRST, and that is the whole content of the
+ * function. A block prune and a region prune both carry a `tool` of `"prune"`, and a region
+ * extract-distill carries `"extract-distill"`, but none of them queues a CALL ID — so reading
+ * `op.callIDs` / `op.callID` without subtracting them would attribute another domain's operation
+ * to this one. The region's own answer is `stagedRegionToolFor`, keyed over its own domain.
+ */
+export function stagedPrimaryToolFor(
+    state: SessionState,
+    callID: string,
+): "prune" | "extract-distill" | null {
+    for (const op of state.stagedOps) {
+        if (
+            !isBlockPrune(op) &&
+            !isRegionPrune(op) &&
+            op.tool === "prune" &&
+            op.callIDs.includes(callID)
+        ) {
+            return "prune"
+        }
+        if (!isRegionExtractDistill(op) && op.tool === "extract-distill" && op.callID === callID) {
+            return "extract-distill"
+        }
+    }
+    return null
+}
+
 /** Which primary tool has already queued THIS region, or `null`. The sibling of the callID form. */
 export function stagedRegionToolFor(
     state: SessionState,

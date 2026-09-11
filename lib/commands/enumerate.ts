@@ -51,7 +51,19 @@
  * `context-status`'s exclusion note occupies at `:53-58`.
  */
 
-import type { SpineOccurrence } from "../messages/observation-spine"
+import type { PluginConfig } from "../config"
+import type { SessionState } from "../state"
+import type {
+    ObservationSpine,
+    SpineMessage,
+    SpineOccurrence,
+} from "../messages/observation-spine"
+import { mintCallIdFragment } from "../ref-grammar"
+import { isStepProtected } from "../state/utils"
+import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
+import { stagedPrimaryToolFor, stagedRegionToolFor } from "../state/staged-queue"
+import { currentPresentationCoordinate } from "../messages/utils"
+import { bandForOrdinal, formatTopologyTokens } from "../messages/topology-surface"
 
 // ============================================================================
 // Bounds — §4.3. Engineering bounds to be cost-sampled (P-5), not empirical optima.
@@ -346,4 +358,487 @@ export function decodeCursor(cursor: string): { scopeId: string; offset: number 
     const offset = Number(decoded.slice(colon + 1))
     if (!Number.isInteger(offset) || offset < 0) return null
     return { scopeId: decoded.slice(0, colon), offset }
+}
+
+// ============================================================================
+// Authority on the row — §5.3's THREE SOURCES, and §5.1's positive-reason ruling
+// ============================================================================
+
+/** The operations a row can be protected against, in §4.3's fixed rendering order. */
+export type EnabledOp = "extract-distill" | "prune" | "compress"
+const OP_ORDER: readonly EnabledOp[] = ["extract-distill", "prune", "compress"]
+
+/** A hold promotion cannot release — named in parentheses so no futile promote is attempted. */
+export type NonPromotableHold = "file" | "step" | "user message"
+
+export interface EnabledOps {
+    readonly distill: boolean
+    readonly prune: boolean
+    readonly compress: boolean
+}
+
+/**
+ * What a row states about one occurrence — its EXCEPTIONS only (§5.3, U-8).
+ *
+ * `protectedOps` empty, `queued` null and `withheld` false together mean "currently eligible for
+ * every enabled operation that applies to its form". Absence states eligibility; there is no
+ * `eligible` token, and neither `queued` nor a hold implies eligibility either.
+ */
+export interface RowAuthority {
+    readonly protectedOps: readonly EnabledOp[]
+    readonly hold: NonPromotableHold | null
+    /** §5.1's RESIDUAL: no positive reason explains the missing name, so the address is dead. */
+    readonly deadAddress: boolean
+    readonly queued: "prune" | "extract-distill" | null
+    readonly withheld: boolean
+}
+
+const orderOps = (s: ReadonlySet<EnabledOp>): EnabledOp[] => OP_ORDER.filter((op) => s.has(op))
+
+/**
+ * Derive a tool occurrence's exceptions.
+ *
+ * === THE ORDER IS THE RULING, NOT A STYLE CHOICE (§5.1, user 2026-09-10) ===
+ *
+ * "Derive `protected:` from POSITIVE REASONS, never from a missing tool name." Step protection and
+ * FIFO eviction produce the SAME OBSERVABLE — `toolNameFor` returns `undefined` for both, because
+ * a step-held part is skipped upstream in `syncToolCache` (`inject.ts:387-391`) and never enters
+ * `toolParameters` at all. The census meanwhile walks the PRESENTED array, so the occurrence is
+ * fully present and IS a row either way. Testing for the tool name first therefore renders one of
+ * these two as the other, collapsing a KNOWN-PROTECTED occurrence into an UNDECIDABLE one.
+ *
+ * So every positive fact is asked first, each from a source that does not need the cache entry:
+ *
+ *   step            `occ.step` (frozen history) + `isStepProtected` (LIVE against currentStep)
+ *   user container  the spine's `role`, which is the CONTAINER's and which the occurrence has none of
+ *   file            the cache entry's parameters — needs the entry, so it is asked after the two above
+ *
+ * and ONLY when none of them explains the absence is a missing entry read as eviction. That keeps
+ * the two epistemic states distinct — one known-protected, the other undecidable — rather than
+ * collapsing them into a single "not protected" answer that is right for one by luck.
+ *
+ * WHY A STEP OR FILE HOLD PROTECTS `compress` TOO. Grounding §3.3: step protection "anchors either
+ * class against compress", and a file pattern "hard-anchors its containing message". Neither is
+ * promotion-liftable. The user-container hold is deliberately NOT extended to compress: §5.3
+ * sources its parenthetical from `isManageableEligible`'s BODY gate (`inject.ts:394-401`), and
+ * whether the containing message also anchors a range is a separate question about user AUTHORSHIP
+ * that the spine's bare `role` cannot answer. Claiming it from role alone would report a container
+ * hold this row cannot establish.
+ */
+export function toolAuthority(
+    occ: SpineOccurrence,
+    message: SpineMessage | undefined,
+    state: SessionState,
+    config: PluginConfig,
+    enabled: EnabledOps,
+): RowAuthority {
+    const callId = occ.callId as string
+    const withheld = state.overflowWithheldCallIds?.has(callId) === true
+    const queued = stagedPrimaryToolFor(state, callId)
+    const protectedOps = new Set<EnabledOp>()
+
+    const bodyOps = (): void => {
+        if (enabled.distill) protectedOps.add("extract-distill")
+        if (enabled.prune) protectedOps.add("prune")
+    }
+    const everyOp = (): void => {
+        bodyOps()
+        if (enabled.compress) protectedOps.add("compress")
+    }
+
+    // --- POSITIVE REASON 1: a step hold, established without the cache entry -------------------
+    if (occ.step !== undefined && isStepProtected(state, config, occ.step)) {
+        everyOp()
+        return { protectedOps: orderOps(protectedOps), hold: "step", deadAddress: false, queued, withheld }
+    }
+
+    // --- POSITIVE REASON 2: a user-role container, established from the spine ------------------
+    if (config.protectedUserMessages === true && message?.role === "user") {
+        bodyOps()
+        return {
+            protectedOps: orderOps(protectedOps),
+            hold: "user message",
+            deadAddress: false,
+            queued,
+            withheld,
+        }
+    }
+
+    const entry = state.toolParameters?.get(callId)
+
+    // --- THE RESIDUAL: no positive reason accounts for the absent name -------------------------
+    if (entry === undefined) {
+        return { protectedOps: [], hold: null, deadAddress: true, queued, withheld }
+    }
+
+    // --- POSITIVE REASON 3: a protected file pattern, which promotion never lifts --------------
+    if (isProtected(getFilePathsFromParameters(entry.tool, entry.parameters), config.protectedFilePatterns)) {
+        everyOp()
+        return { protectedOps: orderOps(protectedOps), hold: "file", deadAddress: false, queued, withheld }
+    }
+
+    // --- SOURCE 1: the grant relation (§5.2's column, asked per occurrence) ---------------------
+    const granted = state.allPromoted === true || state.promotedCallIds?.has(callId) === true
+    if (!granted && config.tools.settings.protectedTools.includes(entry.tool)) bodyOps()
+
+    // --- SOURCE 3: the compress relation, which `body-protected.ts` never reads -----------------
+    if (enabled.compress && config.tools.compress.protectedTools.includes(entry.tool)) {
+        protectedOps.add("compress")
+    }
+
+    return { protectedOps: orderOps(protectedOps), hold: null, deadAddress: false, queued, withheld }
+}
+
+/**
+ * A region's exceptions.
+ *
+ * Its body relation is its source task's tool NAME, which for a callback region is always `task`
+ * (`inject.ts:505` decides it with the same literal), and its grant is keyed by `regionGrantKey` —
+ * the spine's `grantKey`, never its `regionKey`. Asking the grant store in the census domain
+ * "misses every time while reading as a plain set lookup" (`body-protected.ts:92-101`).
+ *
+ * An ABSENT `grantKey` makes the grant UNDECIDABLE rather than absent, so the row declines to
+ * claim protection it cannot establish — the same safe direction the spine's own field records.
+ */
+export function regionAuthority(
+    occ: SpineOccurrence,
+    state: SessionState,
+    config: PluginConfig,
+    enabled: EnabledOps,
+): RowAuthority {
+    const regionKey = occ.regionKey as string
+    const withheld = state.overflowWithheldRegionKeys?.has(regionKey) === true
+    const queued = stagedRegionToolFor(state, regionKey)
+    const protectedOps = new Set<EnabledOp>()
+
+    const granted =
+        state.allPromoted === true ||
+        (occ.grantKey !== undefined && state.promotedCallIds?.has(occ.grantKey) === true)
+
+    if (!granted && config.tools.settings.protectedTools.includes("task")) {
+        if (enabled.distill) protectedOps.add("extract-distill")
+        if (enabled.prune) protectedOps.add("prune")
+    }
+    if (enabled.compress && config.tools.compress.protectedTools.includes("task")) {
+        protectedOps.add("compress")
+    }
+
+    return { protectedOps: orderOps(protectedOps), hold: null, deadAddress: false, queued, withheld }
+}
+
+/**
+ * A block's exceptions — the block-prune grant relation, and ONLY where prune is enabled.
+ *
+ * §5.2: "Blocks count only the block-prune grant relation, and only where prune is enabled.
+ * Compress replacement is a different operation with a different grant and is not counted here."
+ * `utils.ts:567-569` records that a block has no extract-distill reach to grant at all, so there
+ * is no distill limb to write.
+ */
+export function blockAuthority(
+    occ: SpineOccurrence,
+    state: SessionState,
+    enabled: EnabledOps,
+): RowAuthority {
+    const protectedOps = new Set<EnabledOp>()
+    if (enabled.prune) {
+        const granted =
+            state.allPromoted === true ||
+            state.promotedCallIds?.has(`block:${occ.blockId}`) === true
+        if (!granted) protectedOps.add("prune")
+    }
+    return { protectedOps: orderOps(protectedOps), hold: null, deadAddress: false, queued: null, withheld: false }
+}
+
+// ============================================================================
+// Row rendering — §4.1's field list and §4.3's row grammar
+// ============================================================================
+
+/**
+ * `protected: <ops>` — `all` when EVERY enabled operation protects it (§4.3, user 2026-09-08).
+ *
+ * `all` is relative to what is ENABLED, so in a single-operation configuration a protected
+ * occurrence reads `protected: all`. That is deliberate: the field names the operations the agent
+ * actually has, not an abstract set it does not.
+ */
+export function formatProtected(auth: RowAuthority, enabled: EnabledOps): string | null {
+    if (auth.protectedOps.length === 0) return null
+    const enabledCount = (enabled.distill ? 1 : 0) + (enabled.prune ? 1 : 0) + (enabled.compress ? 1 : 0)
+    const body =
+        auth.protectedOps.length === enabledCount && enabledCount > 0
+            ? "all"
+            : auth.protectedOps.join("/")
+    return auth.hold ? `protected: ${body} (${auth.hold})` : `protected: ${body}`
+}
+
+/** §4.1's channel breakdown: a 20K input beside a 10-token stub renders as BOTH, never as one. */
+export function formatChannels(occ: SpineOccurrence): string | null {
+    const c = occ.channels
+    const sum = (...keys: (keyof typeof c)[]): number =>
+        keys.reduce((n, k) => n + (c[k] ?? 0), 0)
+
+    if (occ.kind === "tool") {
+        const input = sum("tool-input", "tool-input-framing")
+        const result = sum("tool-result", "tool-error")
+        const parts: string[] = []
+        if (input > 0) parts.push(`input ~${formatTopologyTokens(input)}`)
+        if (result > 0) parts.push(`result ~${formatTopologyTokens(result)}`)
+        return parts.length > 0 ? parts.join(", ") : null
+    }
+    if (occ.kind === "region") {
+        const envelope = sum("callback-envelope")
+        const region = sum("callback-region")
+        const parts: string[] = []
+        if (envelope > 0) parts.push(`envelope ~${formatTopologyTokens(envelope)}`)
+        if (region > 0) parts.push(`region ~${formatTopologyTokens(region)}`)
+        return parts.length > 0 ? parts.join(", ") : null
+    }
+    return null
+}
+
+/**
+ * The occurrence's displayed ref, COMPUTED — never admitted (§4.2).
+ *
+ * `admitManageableCallID` is not called and `manageableIdMap` is not written: that map is
+ * admission state, and populating it for display "would silently widen what the body tools
+ * accept". A tool ref is a pure function of its MESSAGE's CallIDs under D-11's shared mint, so
+ * admission, promotion and enumeration all compute the same string with no issuance record.
+ *
+ * Returns null when no address can be formed — a region with no captured tag, or a message whose
+ * ref this session never minted. The caller renders §4.2 item 3's descriptive form instead of
+ * inventing an address the resolver would then reject.
+ */
+export function occurrenceRef(
+    occ: SpineOccurrence,
+    message: SpineMessage | undefined,
+    state: SessionState,
+): string | null {
+    if (occ.kind === "block") return `b${occ.blockId}`
+    const messageRef = state.messageRefs?.byRawId?.get(occ.messageId)
+    if (!messageRef) return null
+    if (occ.kind === "region") {
+        return occ.regionTag === undefined ? null : `${messageRef}-${occ.regionTag}`
+    }
+    const siblings = message?.toolCallIds ?? []
+    if (occ.callId === undefined || siblings.length === 0) return null
+    return `${messageRef}-${mintCallIdFragment(occ.callId, siblings)}`
+}
+
+/** §3.6's ONE coordinate — the same denominator `formatPositionHint` and `bandForOrdinal` use. */
+export function positionPct(state: SessionState, messageId: string): number | null {
+    const coordinate = currentPresentationCoordinate(state)
+    if (!coordinate) return null
+    const idx = coordinate.indexById.get(messageId)
+    if (idx === undefined) return null
+    return Math.round((idx / Math.max(1, coordinate.total - 1)) * 100)
+}
+
+/** The band an occurrence currently sits in — live, so it may leave the band a scope selected. */
+export function occurrenceBand(state: SessionState, messageId: string): number | null {
+    const coordinate = currentPresentationCoordinate(state)
+    if (!coordinate) return null
+    const idx = coordinate.indexById.get(messageId)
+    if (idx === undefined) return null
+    return bandForOrdinal(idx, coordinate.total)
+}
+
+/**
+ * `tool (hint)` — the label, whose hint carries a FILE NAME AND NEVER A PATH (U-8, §4.1).
+ *
+ * "The agent holds the path in its own context and matches the name to the message", so a path
+ * would spend the row's width re-stating what the agent already has. One line, at most 80 code
+ * points — measured in CODE POINTS, not UTF-16 units, so an astral character counts once.
+ *
+ * Returns null when the cache entry is gone. That is the deliberate consequence of leaving the
+ * tool name OFF the spine: `toolParameters` answers for every live entry, and the two populations
+ * it misses are both non-actionable — a step-held output is protected, an evicted one is a dead
+ * address — so a row without a label is always a row the agent was not going to target. The
+ * exception field carries the reason in both cases.
+ */
+export function occurrenceLabel(occ: SpineOccurrence, state: SessionState): string | null {
+    if (occ.kind !== "tool" || occ.callId === undefined) return null
+    const entry = state.toolParameters?.get(occ.callId)
+    if (entry === undefined) return null
+    const hint = labelHint(entry.tool, entry.parameters)
+    const label = hint ? `${entry.tool} (${hint})` : entry.tool
+    return capCodePoints(label, ENUMERATE_LABEL_MAX_CODE_POINTS)
+}
+
+function labelHint(tool: string, parameters: unknown): string | null {
+    // A file tool names its FILE, stripped of every directory — the one rule U-8 states outright.
+    const files = getFilePathsFromParameters(tool, parameters)
+    if (files.length > 0) {
+        const last = files[0].split(/[\\/]/).filter(Boolean).pop()
+        if (last) return oneLine(last)
+    }
+    const p = (parameters ?? {}) as Record<string, unknown>
+    for (const key of ["description", "command", "pattern", "query", "url"]) {
+        const value = p[key]
+        if (typeof value === "string" && value.trim().length > 0) return oneLine(value.trim())
+    }
+    return null
+}
+
+/** Collapse to one line — a row is one line, and an embedded newline would forge a second. */
+const oneLine = (s: string): string => s.replace(/\s+/g, " ")
+
+/** Cap by CODE POINTS. `slice` would cut UTF-16 units and can split a surrogate pair in half. */
+export function capCodePoints(s: string, max: number): string {
+    const points = [...s]
+    return points.length <= max ? s : points.slice(0, max).join("")
+}
+
+/**
+ * One occurrence row (§4.3's grammar).
+ *
+ * Fields are `;`-separated and the size breakdown follows the total after `:`. Only exceptions are
+ * rendered: `managed` appears only when nonzero, `protected:` only when protected, the hold
+ * parenthetical only when promotion cannot release it. A row showing none of them is currently
+ * eligible for every enabled operation that applies to its form — absence states eligibility, and
+ * no `eligible` token is ever emitted.
+ */
+export function renderOccurrenceRow(
+    occ: SpineOccurrence,
+    message: SpineMessage | undefined,
+    state: SessionState,
+    config: PluginConfig,
+    enabled: EnabledOps,
+): string {
+    const auth =
+        occ.kind === "tool"
+            ? toolAuthority(occ, message, state, config, enabled)
+            : occ.kind === "region"
+              ? regionAuthority(occ, state, config, enabled)
+              : blockAuthority(occ, state, enabled)
+
+    const ref = occurrenceRef(occ, message, state)
+    const fields: string[] = []
+
+    // §4.2 item 3: a classified occurrence with no formable address is DESCRIPTIVE, not actionable.
+    const identity = ref ?? `${state.messageRefs?.byRawId?.get(occ.messageId) ?? occ.messageId} part ?`
+    const label = occurrenceLabel(occ, state)
+    const head = label ? `${identity}  ${label}` : identity
+
+    // §4.3: `withheld` REPLACES a withheld result's size rather than sitting beside it.
+    const channels = formatChannels(occ)
+    const size = auth.withheld
+        ? "withheld"
+        : channels
+          ? `~${formatTopologyTokens(occ.total)}: ${channels}`
+          : `~${formatTopologyTokens(occ.total)}`
+    fields.push(`${head}  ${size}`)
+
+    if (occ.managed > 0) fields.push(`managed ~${formatTopologyTokens(occ.managed)}`)
+    const pos = positionPct(state, occ.messageId)
+    if (pos !== null) fields.push(`pos ~${pos}%`)
+    if (ref === null && occ.kind === "region") fields.push("no region ref (no host evidence)")
+    if (auth.deadAddress) fields.push("no ref (address evicted)")
+    const prot = formatProtected(auth, enabled)
+    if (prot) fields.push(prot)
+    if (auth.queued) fields.push(`queued: ${auth.queued}`)
+
+    return fields.join("; ")
+}
+
+/**
+ * One messages-view row.
+ *
+ * `all` is a PART-row value: a message row names `compress`, the one operation that takes a
+ * message (§4.3). Body protection is per occurrence and is never aggregated onto the message —
+ * doing so would report a message as protected because something inside it was.
+ */
+export function renderMessageRow(
+    msg: SpineMessage,
+    state: SessionState,
+    enabled: EnabledOps,
+    compressProtected: boolean,
+    queuedCount: number,
+): string {
+    const fields: string[] = []
+    const ref = state.messageRefs?.byRawId?.get(msg.messageId) ?? msg.messageId
+
+    const classes: string[] = []
+    if (msg.columns.text > 0) classes.push(`text ~${formatTopologyTokens(msg.columns.text)}`)
+    if (msg.columns.tools > 0)
+        classes.push(`tools ~${formatTopologyTokens(msg.columns.tools)} (${msg.toolCount})`)
+    if (msg.columns.regions > 0)
+        classes.push(`regions ~${formatTopologyTokens(msg.columns.regions)} (${msg.regionCount})`)
+    if (msg.columns.blocks > 0)
+        classes.push(`blocks ~${formatTopologyTokens(msg.columns.blocks)} (${msg.blockCount})`)
+
+    const parts = `${msg.partCount} part${msg.partCount === 1 ? "" : "s"}`
+    fields.push(
+        classes.length > 0
+            ? `${ref}  ~${formatTopologyTokens(msg.total)}, ${parts}: ${classes.join(", ")}`
+            : `${ref}  ~${formatTopologyTokens(msg.total)}, ${parts}`,
+    )
+
+    if (msg.managed > 0) fields.push(`managed ~${formatTopologyTokens(msg.managed)}`)
+    const pos = positionPct(state, msg.messageId)
+    if (pos !== null) fields.push(`pos ~${pos}%`)
+    if (compressProtected && enabled.compress) fields.push("protected: compress")
+    // §4.3: the field COUNTS a message's queued targets when there is more than one, because
+    // prune and extract-distill take outputs rather than messages.
+    if (queuedCount === 1) fields.push("queued: prune")
+    else if (queuedCount > 1) fields.push(`queued: prune ×${queuedCount}`)
+
+    return fields.join("; ")
+}
+
+// ============================================================================
+// Paging — §4.3's bounds. A view returns its WHOLE scope; only the byte bound divides one (D-14).
+// ============================================================================
+
+export interface PageFill {
+    readonly shown: readonly string[]
+    /** Members past this page — the remainder line is computed over THESE, never the whole scope. */
+    readonly remainingCount: number
+    readonly exhausted: boolean
+}
+
+/**
+ * Fill a page in stable order until the next row would cross the byte bound.
+ *
+ * NO ROW IS SPLIT (§4.3): a row that would cross the bound ends the page instead. The bound counts
+ * UTF-8 BYTES including the remainder and cursor lines, which is why `reserve` exists — computing
+ * the page first and appending its trailer afterwards is how a response passes its own bound and
+ * then exceeds it on the wire.
+ *
+ * A nonempty remainder MUST advance by at least one complete row; a single row too large for the
+ * whole budget is still emitted, because a page that advanced by nothing would make the cursor a
+ * loop rather than a boundary.
+ */
+export function fillPage(
+    rows: readonly string[],
+    limit: number | null,
+    byteBudget: number = ENUMERATE_RESPONSE_BYTES,
+    reserve = 0,
+): PageFill {
+    const ceiling = Math.max(0, byteBudget - reserve)
+    const shown: string[] = []
+    let used = 0
+    const wanted = limit === null ? rows.length : Math.min(limit, rows.length)
+
+    for (let i = 0; i < wanted; i++) {
+        const cost = Buffer.byteLength(rows[i], "utf8") + 1
+        if (shown.length > 0 && used + cost > ceiling) break
+        shown.push(rows[i])
+        used += cost
+    }
+
+    const remainingCount = rows.length - shown.length
+    return { shown, remainingCount, exhausted: remainingCount === 0 }
+}
+
+/**
+ * §4.3's remainder line, over the scope's UNSHOWN members only.
+ *
+ * "Row count alone does not decide whether the rest is worth another call: fifty unseen rows may
+ * hold 8K or 300K, and under the default order nothing on the page bounds what is below it." So
+ * the mass and the largest single member are both stated. An exhausted page states no remainder.
+ */
+export function formatRemainder(unshownTotals: readonly number[]): string | null {
+    if (unshownTotals.length === 0) return null
+    const mass = unshownTotals.reduce((a, b) => a + b, 0)
+    const largest = unshownTotals.reduce((a, b) => (b > a ? b : a), 0)
+    return `remaining: ${unshownTotals.length} rows, ~${formatTopologyTokens(mass)}; largest ~${formatTopologyTokens(largest)}`
 }
