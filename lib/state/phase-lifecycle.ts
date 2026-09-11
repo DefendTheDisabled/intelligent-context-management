@@ -44,11 +44,17 @@ export function exitManagementPhase(state: SessionState): void {
     state.phaseReason = null
     state.manageableIdMap.clear()
     state.manageableIdMapFrozen = false
-    // CP-ctx-047 §3.6 — `presentationCoordinate` is deliberately NOT cleared here, and the
-    // asymmetry with the line above is the decision, not an omission. The coordinate is
-    // TRANSFORM state, not phase state: closing a phase does not reorder the transcript, so the
-    // captured order is still true afterwards. Clearing it would invent unavailability, and the
-    // generation gate already refuses any coordinate a later transform superseded.
+    // CP-ctx-047 §3.6/§4.4 — `presentationCoordinate` and `observationSpine` are deliberately NOT
+    // cleared here, and the asymmetry with the line above is the decision, not an omission. Both
+    // are TRANSFORM state, not phase state: closing a phase neither reorders the transcript nor
+    // recomposes it, so the captured order and the captured composition are both still true
+    // afterwards. Clearing either would invent unavailability, and the generation gate already
+    // refuses any record a later transform superseded.
+    //
+    // Pinned by `tests/cp047-observation-spine.test.ts`, which drives this exit and asserts the
+    // spine survives it — with the address map's clear as its control, so a silently no-opped
+    // exit cannot satisfy the property. Restoring the symmetry here fails a test that states the
+    // reason, rather than quietly costing `enumerate` the composition it browses.
     // CP-ctx-054 L3 — region enumeration is a phase-local cache of derived eligibility. Clear it
     // with the sync map and phase grants so stale refs, forms, or authority cannot cross phases.
     state.asyncRegionListMap.clear()
