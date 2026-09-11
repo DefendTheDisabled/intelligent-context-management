@@ -52,7 +52,9 @@
  */
 
 import type { PluginConfig } from "../config"
+import type { Logger } from "../logger"
 import type { SessionState } from "../state"
+import type { CommandResult } from "./types"
 import type {
     ObservationSpine,
     SpineMessage,
@@ -64,6 +66,7 @@ import { getFilePathsFromParameters, isProtected } from "../protected-file-patte
 import { stagedPrimaryToolFor, stagedRegionToolFor } from "../state/staged-queue"
 import { currentPresentationCoordinate } from "../messages/utils"
 import { bandForOrdinal, formatTopologyTokens } from "../messages/topology-surface"
+import { resolveManagementCapabilities } from "../state/reset-eligibility"
 
 // ============================================================================
 // Bounds — §4.3. Engineering bounds to be cost-sampled (P-5), not empirical optima.
@@ -291,10 +294,425 @@ export interface EnumerateScope {
     readonly createdAt: number
     readonly view: "messages" | EnumerateClass
     readonly selector: EnumerateSelector
-    /** The transform whose observation opened this scope — the restart detector. */
-    readonly transformGeneration: number
+    /**
+     * The identity a continuation is checked against — §4.3's restart table.
+     *
+     * NOT `transformGeneration`, which an earlier draft of this file named "the restart detector"
+     * and which cannot be one: it advances on EVERY transform, so keying on it would restart a
+     * walk on the next ordinary step. §4.3 says the opposite outright — "New tail material,
+     * recency changes, and promotions do not invalidate a scope or restart a walk."
+     */
+    readonly identity: ScopeIdentity
     /** Ordered member keys: message IDs for the messages view, occurrence keys for a class view. */
     readonly members: readonly string[]
+}
+
+/**
+ * The four facts a retained scope is validated against, each answering one row of §4.3's table.
+ *
+ * Every one of them is a POSITIVE signal of a change that reorders or reconstitutes the
+ * transcript. None is a proxy for "something happened": `transformGeneration` and the spine's own
+ * contents both change on ordinary steps, and §4.3 requires those to leave a walk alone.
+ */
+export interface ScopeIdentity {
+    /** §4.3 row 1 — applied management, explicit execute OR autonomous overflow. */
+    readonly queueApplicationGeneration: number
+    /** §4.3 row 2 — `icm-cmd reset`. */
+    readonly resetCount: number
+    /** §4.3 row 4 — native compaction or rewind. */
+    readonly lastCompaction: number
+    /** §4.3 row 3 — a later phase expires an older cursor rather than restarting it. */
+    readonly managementCycleCount: number
+}
+
+export function captureScopeIdentity(state: SessionState): ScopeIdentity {
+    return {
+        queueApplicationGeneration: state.queueApplicationGeneration ?? 0,
+        resetCount: state.resetCount ?? 0,
+        lastCompaction: state.lastCompaction ?? 0,
+        managementCycleCount: state.contextAwareness?.managementCycleCount ?? 0,
+    }
+}
+
+/**
+ * §4.3's dispositions, as a returned RESULT rather than a silent skip or a substituted scope.
+ *
+ * "Named restart cases — returned as a named result, never a silent skip or a substituted scope."
+ * The distinction between `restart` and `expired` is §4.3's own: a phase change EXPIRES a cursor
+ * ("expired: phase changed; start a fresh query"), while the events that reconstitute the
+ * transcript RESTART the walk.
+ */
+export type ScopeStatus =
+    | { readonly kind: "live" }
+    | { readonly kind: "restart"; readonly cause: string }
+    | { readonly kind: "expired"; readonly cause: string }
+
+/**
+ * Validate a retained scope against current state.
+ *
+ * ORDER IS SEMANTIC. The phase check comes first because §4.3 gives it a different disposition —
+ * expiry, not restart — and a cursor from a closed phase should say so rather than report whichever
+ * transcript event happened to also fire. After that the three reconstitution causes are checked in
+ * the order §4.3 lists them, so a session that both applied management and compacted names the
+ * management, which is the one the agent acted on.
+ *
+ * WHAT IS DELIBERATELY NOT CHECKED: the spine's contents. New tail material, refreshed values,
+ * changed recency and new promotions all leave a scope alone (§4.3), and a scope's members are
+ * fixed at opening precisely so later arrivals cannot appear behind a cursor.
+ */
+export function scopeStatus(scope: EnumerateScope, state: SessionState): ScopeStatus {
+    const now = captureScopeIdentity(state)
+    const was = scope.identity
+
+    if (now.managementCycleCount !== was.managementCycleCount) {
+        return { kind: "expired", cause: "phase changed; start a fresh query" }
+    }
+    if (now.queueApplicationGeneration !== was.queueApplicationGeneration) {
+        return { kind: "restart", cause: "management was applied; start a fresh query" }
+    }
+    if (now.resetCount !== was.resetCount) {
+        return { kind: "restart", cause: "in-session reset; start a fresh query" }
+    }
+    if (now.lastCompaction !== was.lastCompaction) {
+        return { kind: "restart", cause: "the conversation was compacted; start a fresh query" }
+    }
+    return { kind: "live" }
+}
+
+/**
+ * §4.3's sixth row, asked over the spine rather than over state: has a RETAINED member's identity
+ * or segmentation changed so its original ownership no longer resolves?
+ *
+ * "A new tail member alone is not such a change" — which falls out of asking only about members
+ * the scope already holds, never about what the spine has gained.
+ */
+export function membersStillResolve(
+    scope: EnumerateScope,
+    live: ReadonlySet<string>,
+): boolean {
+    for (const key of scope.members) {
+        if (!live.has(key)) return false
+    }
+    return true
+}
+
+// ============================================================================
+// Ordering and member selection — §4.1's default order, §4.3's scope rules
+// ============================================================================
+
+const CLASS_RANK: Readonly<Record<SpineOccurrence["kind"], number>> = {
+    tool: 0,
+    region: 1,
+    block: 2,
+}
+
+/**
+ * §4.1's default order: presented-message ordinal, then opening part ordinal, then class rank
+ * `tools < regions < blocks`, then identity in deterministic code-unit order.
+ *
+ * "Chronological, the map's own axis and the reprocessing-cost axis." Position is the default
+ * BECAUSE it is the cost axis — D-13 declined size-as-default for occurrence views, so `--sort
+ * size` is a sort the agent asks for rather than a second default.
+ */
+function compareDefault(a: SpineOccurrence, b: SpineOccurrence): number {
+    if (a.messageOrdinal !== b.messageOrdinal) return a.messageOrdinal - b.messageOrdinal
+    if (a.partOrdinal !== b.partOrdinal) return a.partOrdinal - b.partOrdinal
+    if (a.kind !== b.kind) return CLASS_RANK[a.kind] - CLASS_RANK[b.kind]
+    return occurrenceKey(a) < occurrenceKey(b) ? -1 : occurrenceKey(a) > occurrenceKey(b) ? 1 : 0
+}
+
+/** `--sort size`: largest first, ties in the default order (§4.1). */
+function compareSize(a: SpineOccurrence, b: SpineOccurrence): number {
+    return b.total !== a.total ? b.total - a.total : compareDefault(a, b)
+}
+
+export interface MessageSetResolution {
+    readonly ids: ReadonlySet<string> | null
+    readonly error: string | null
+}
+
+/**
+ * Resolve a message set to raw message IDs against the PRESENTED array.
+ *
+ * A ref outside the presented array is REJECTED rather than skipped (§4.3): silently narrowing to
+ * the members that happened to resolve would answer a question the agent did not ask, about a
+ * context it cannot re-examine. A reversed range rejects for the same reason — `msg0150..msg0100`
+ * is far more likely a mistake than a request for nothing.
+ */
+export function resolveMessageSet(
+    members: readonly MessageSetMember[],
+    spine: Extract<ObservationSpine, { kind: "available" }>,
+    state: SessionState,
+): MessageSetResolution {
+    if (members.length === 0) return { ids: null, error: null }
+    const indexOf = new Map<string, number>()
+    spine.messageIds.forEach((id, i) => indexOf.set(id, i))
+
+    const ids = new Set<string>()
+    for (const member of members) {
+        const fromRaw = state.messageRefs?.byRef?.get(member.from)
+        const toRaw = state.messageRefs?.byRef?.get(member.to)
+        const fromIdx = fromRaw === undefined ? undefined : indexOf.get(fromRaw)
+        const toIdx = toRaw === undefined ? undefined : indexOf.get(toRaw)
+        if (fromIdx === undefined) return { ids: null, error: `${member.from} is not in this conversation.` }
+        if (toIdx === undefined) return { ids: null, error: `${member.to} is not in this conversation.` }
+        if (toIdx < fromIdx) {
+            return { ids: null, error: `${member.from}..${member.to} is reversed; give the earlier ref first.` }
+        }
+        // Members UNION and an overlap lists each occurrence once — which a Set gives for free.
+        for (let i = fromIdx; i <= toIdx; i++) ids.add(spine.messageIds[i])
+    }
+    return { ids, error: null }
+}
+
+export interface BuiltScope {
+    readonly view: "messages" | EnumerateClass
+    readonly members: readonly string[]
+    readonly error: string | null
+}
+
+/**
+ * Fix membership and order ONCE, at query opening (§4.3).
+ *
+ * Class membership is independent of eligibility, so "promotion or recency does not add previously
+ * skipped rows behind a cursor". Band and `--managed` are applied HERE, at opening, against the
+ * live coordinate — after which a row's position may move outside the band originally selected
+ * while the scope keeps its original concrete members. §4.3 calls that deliberate: "freezing
+ * position to preserve a tidy band would report a stale coordinate."
+ */
+export function buildScope(
+    spine: Extract<ObservationSpine, { kind: "available" }>,
+    selector: EnumerateSelector,
+    state: SessionState,
+): BuiltScope {
+    const set = resolveMessageSet(selector.messageSet, spine, state)
+    if (set.error) return { view: "messages", members: [], error: set.error }
+
+    const bandOk = (messageId: string): boolean => {
+        if (selector.bands.length === 0) return true
+        const band = occurrenceBand(state, messageId)
+        return band !== null && selector.bands.includes(band)
+    }
+    const inSet = (messageId: string): boolean => set.ids === null || set.ids.has(messageId)
+
+    // The messages view: one row per presented message, in presented order.
+    if (selector.klass === null) {
+        const members = spine.messages
+            .filter((m) => inSet(m.messageId) && bandOk(m.messageId))
+            .filter((m) => !selector.managedOnly || m.managed > 0)
+            .sort((a, b) =>
+                selector.sort === "size" ? b.total - a.total || a.ordinal - b.ordinal : a.ordinal - b.ordinal,
+            )
+            .map((m) => m.messageId)
+        return { view: "messages", members, error: null }
+    }
+
+    const wantKind: SpineOccurrence["kind"] =
+        selector.klass === "tools" ? "tool" : selector.klass === "regions" ? "region" : "block"
+
+    const members = spine.occurrences
+        .filter((o) => o.kind === wantKind && inSet(o.messageId) && bandOk(o.messageId))
+        .filter((o) => !selector.managedOnly || o.managed > 0)
+        .sort(selector.sort === "size" ? compareSize : compareDefault)
+        .map((o) => occurrenceKey(o))
+
+    return { view: selector.klass, members, error: null }
+}
+
+// ============================================================================
+// The handler — §7 item 7. Management-gated, authority-free, and it logs.
+// ============================================================================
+
+export interface EnumerateHandlerInput {
+    readonly state: SessionState
+    readonly config: PluginConfig
+    readonly logger: Logger
+    readonly args: readonly string[]
+}
+
+/**
+ * `icm-cmd enumerate`.
+ *
+ * IT OBSERVES AND DOES NOT ADMIT. `admitManageableCallID` is never called and `manageableIdMap` is
+ * never written: a ref is COMPUTED from the containing message's own CallIDs (§4.2). It also does
+ * NOT set `cliManagementOccurredLastStep` the way `promote.ts:221` and `queue-clear.ts:83` do —
+ * that flag resets the Tier-3 sunset counter, so setting it from a read would silently extend
+ * management phases. The only state it writes is the bounded scope registry (§4.4).
+ *
+ * OUTSIDE `AUTHORITY_COMMANDS`, so `ipc-server.ts:306-308` already dispatches it outside the
+ * mutation lane; that set needs no change.
+ */
+export function handleEnumerate(input: EnumerateHandlerInput): CommandResult {
+    const { state, config, logger, args } = input
+
+    // U-6's gate, in `queue-clear.ts:37`'s exact shape: addresses and authority detail are not
+    // live in every phase, so the command is management-gated rather than always-on.
+    if (!state.contextAwareness?.managementPhaseActive) {
+        logger.info("enumerate rejected - not in management phase")
+        return { success: false, message: "enumerate requires active management phase." }
+    }
+
+    const parsed = parseEnumerateArgs(args)
+    if (parsed.kind === "reject") {
+        logger.info("enumerate rejected - invalid selector", { args: [...args] })
+        return { success: false, message: parsed.message }
+    }
+    if (parsed.kind === "help") {
+        // Block 9b's approved help text lands WITH registration, so nothing is invented here.
+        return { success: true, message: "icm-cmd enumerate - see `--help` once registered." }
+    }
+
+    const spine = state.observationSpine
+    if (!spine || spine.kind !== "available") {
+        const cause = spine?.kind === "unavailable" ? spine.cause : "no observation captured yet"
+        logger.info("enumerate unavailable", { cause })
+        return { success: true, message: `enumerate unavailable (${cause})` }
+    }
+
+    const capabilities = resolveManagementCapabilities(state, config)
+    const enabled: EnabledOps = {
+        distill: capabilities.distill,
+        prune: capabilities.prune,
+        compress: capabilities.compress,
+    }
+
+    let scope: EnumerateScope
+    let offset = 0
+    let continuation = false
+
+    if (parsed.kind === "continuation") {
+        continuation = true
+        const decoded = decodeCursor(parsed.cursor)
+        const found = decoded === null ? undefined : lookupScope(state.sessionId ?? "", decoded.scopeId)
+        if (decoded === null || !found) {
+            return { success: true, message: "expired: unknown cursor; start a fresh query" }
+        }
+        const status = scopeStatus(found, state)
+        if (status.kind !== "live") {
+            return { success: true, message: `${status.kind}: ${status.cause}` }
+        }
+        const liveKeys = liveMemberKeys(spine, found.view)
+        if (!membersStillResolve(found, liveKeys)) {
+            return { success: true, message: "restart: a scope member changed; start a fresh query" }
+        }
+        scope = found
+        offset = decoded.offset
+    } else {
+        const built = buildScope(spine, parsed.selector, state)
+        if (built.error) {
+            logger.info("enumerate rejected - unresolvable selector", { cause: built.error })
+            return { success: false, message: built.error }
+        }
+        scope = {
+            id: `s${++scopeCounter}`,
+            createdAt: Date.now(),
+            view: built.view,
+            selector: parsed.selector,
+            identity: captureScopeIdentity(state),
+            members: built.members,
+        }
+        registerScope(state.sessionId ?? "", scope)
+    }
+
+    const rendered = renderScopePage(scope, spine, state, config, enabled, offset)
+
+    // §7 item 7's REQUIRED diagnostic record, following `promote.ts:222`'s per-handler convention.
+    // §10.6's merge gate reads agent reports against this log, and the transcript is no substitute:
+    // Bash is not in `compress.protectedTools`, so compress can fold the command into a summary and
+    // prune can remove the response — the real-management sessions the gate most wants are the
+    // likeliest to have erased their own usage record.
+    logger.info("enumerate completed", {
+        view: scope.view,
+        ...(scope.selector.klass ? { class: scope.selector.klass } : {}),
+        messageSetProvided: scope.selector.messageSet.length > 0,
+        sort: scope.selector.sort,
+        ...(scope.selector.limit === null ? {} : { limit: scope.selector.limit }),
+        remainderReported: rendered.remainderReported,
+        continuation,
+    })
+
+    return { success: true, message: rendered.text }
+}
+
+/** The member keys a view would currently produce — §4.3's sixth row asks against this. */
+export function liveMemberKeys(
+    spine: Extract<ObservationSpine, { kind: "available" }>,
+    view: "messages" | EnumerateClass,
+): ReadonlySet<string> {
+    if (view === "messages") return new Set(spine.messages.map((m) => m.messageId))
+    const wantKind = view === "tools" ? "tool" : view === "regions" ? "region" : "block"
+    return new Set(spine.occurrences.filter((o) => o.kind === wantKind).map((o) => occurrenceKey(o)))
+}
+
+export interface RenderedPage {
+    readonly text: string
+    readonly remainderReported: boolean
+}
+
+/** Compose one page: header, rows, and — only when the scope did not exhaust — its remainder. */
+export function renderScopePage(
+    scope: EnumerateScope,
+    spine: Extract<ObservationSpine, { kind: "available" }>,
+    state: SessionState,
+    config: PluginConfig,
+    enabled: EnabledOps,
+    offset: number,
+): RenderedPage {
+    const byMessage = new Map(spine.messages.map((m) => [m.messageId, m]))
+    const byKey = new Map(spine.occurrences.map((o) => [occurrenceKey(o), o]))
+    const remaining = scope.members.slice(offset)
+
+    const rowFor = (key: string): { row: string; total: number } | null => {
+        if (scope.view === "messages") {
+            const m = byMessage.get(key)
+            if (!m) return null
+            const occs = spine.occurrences.filter((o) => o.messageId === key)
+            const compressProtected = occs.some((o) => {
+                const a =
+                    o.kind === "tool"
+                        ? toolAuthority(o, m, state, config, enabled)
+                        : o.kind === "region"
+                          ? regionAuthority(o, state, config, enabled)
+                          : blockAuthority(o, state, enabled)
+                return a.protectedOps.includes("compress") || a.hold === "step" || a.hold === "file"
+            })
+            const queued = occs.filter((o) => {
+                const a =
+                    o.kind === "tool"
+                        ? toolAuthority(o, m, state, config, enabled)
+                        : o.kind === "region"
+                          ? regionAuthority(o, state, config, enabled)
+                          : blockAuthority(o, state, enabled)
+                return a.queued !== null
+            }).length
+            return { row: renderMessageRow(m, state, enabled, compressProtected, queued), total: m.total }
+        }
+        const o = byKey.get(key)
+        if (!o) return null
+        return {
+            row: renderOccurrenceRow(o, byMessage.get(o.messageId), state, config, enabled),
+            total: o.total,
+        }
+    }
+
+    const built = remaining.map(rowFor).filter((r): r is { row: string; total: number } => r !== null)
+    const fill = fillPage(built.map((b) => b.row), scope.selector.limit)
+    const unshown = built.slice(fill.shown.length).map((b) => b.total)
+    const remainder = formatRemainder(unshown)
+
+    const first = offset + 1
+    const last = offset + fill.shown.length
+    const bands = scope.selector.bands.length > 0 ? ` · band ${scope.selector.bands.join(",")}` : ""
+    const sort = scope.selector.sort === "size" ? " · sort size" : ""
+    const state_ = remainder === null ? "exhausted" : "continue"
+    const header = `${scope.view}${bands}${sort} · rows ${first}-${last} of ${scope.members.length} · ${state_}`
+
+    const lines = [header, "", ...fill.shown]
+    if (remainder !== null) {
+        lines.push("", remainder)
+        lines.push(`continue: icm-cmd enumerate --after ${encodeCursor(scope.id, last)}`)
+    }
+    return { text: lines.join("\n"), remainderReported: remainder !== null }
 }
 
 /** Stable per-occurrence key, matching the spine's own grouping. */

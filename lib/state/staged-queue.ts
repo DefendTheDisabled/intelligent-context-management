@@ -2173,6 +2173,25 @@ export function installStagedQueue(
 ): ApplyStagedQueueResult {
     const { ops, effectiveOps, candidate: computed } = prepared
 
+    // CP-ctx-047 §4.3 — THE APPLICATION SIGNAL, advanced here and nowhere else.
+    //
+    // THIS FUNCTION IS THE POINT BOTH APPLICATION PATHS SHARE: `execute.ts:371` (explicit) and
+    // overflow's `hooks.ts:460`. That shared-ness is the entire reason the counter lives here
+    // rather than at either caller — §4.3 names BOTH paths, and `postManagementBaseline` was
+    // unusable for this precisely because it is armed by execute only.
+    //
+    // UNCONDITIONAL, and deliberately so. An install that withholds every effect (a block prune
+    // with no bound commit, below) still consumed the queue and still changed what a retained
+    // `enumerate` scope describes, so it is an application by the only test §4.3 applies. Gating
+    // this on "did anything actually land" would reintroduce the silent-miss class the field
+    // exists to close.
+    //
+    // Safe on the projection path. `execute.ts:664` runs this same function over a shallow-cloned
+    // `projected` state for 6.1's candidate bytes; a number is copied by value, so the throwaway
+    // run advances the clone and cannot touch live state — which is exactly what `execute.ts:595`
+    // records about this field's process-local neighbours.
+    state.queueApplicationGeneration++
+
     // CP-033 B-1 — with no bound commit there is no removal record, so a block prune must be a
     // TRUE NO-OP rather than a silent non-effect. Every effect it contributed is withheld here:
     // it adds no removal record to the graph, contributes no applied line item, and earns no

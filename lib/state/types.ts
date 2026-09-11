@@ -775,6 +775,37 @@ export interface SessionState {
     lastUserMessageId: string | null
     /** Phase-local generation advanced by effective management activity. NOT persisted/forked. */
     managementActivityGeneration: number
+    /**
+     * CP-ctx-047 §4.3 — APPLICATION identity: advanced once per queue INSTALL, and nowhere else.
+     *
+     * WHY NEITHER NEIGHBOUR COULD SERVE. §4.3's first restart row requires applied management —
+     * explicit execute OR autonomous overflow — to restart a retained `enumerate` scope, and every
+     * existing signal answers a different question. `managementActivityGeneration` advances on
+     * STAGING and on promote (it "counts phase-lifecycle ACTIVITY"), so keying on it would restart
+     * a scope because the agent queued something, contradicting §10.3 control 3's pinned "staged is
+     * not unusable". `planGeneration` counts plan revisions, and §5.3 says outright that "neither
+     * substitutes for the other". `postManagementBaseline` is armed by `execute-management` only —
+     * grounding §3.2 records that overflow application "deliberately does not" arm it — so it
+     * misses exactly the path §4.3 names. And the composition cannot be re-derived either: a prune
+     * leaves a STUB whose occurrence still resolves, so a scope member survives its own pruning.
+     *
+     * HOMED ON `installStagedQueue`, THE ONE POINT BOTH PATHS SHARE — `execute.ts:371` and
+     * overflow's `hooks.ts:460`. Deliberately NOT `applyStagedQueue`, which reads like the natural
+     * home and is a no-journal wrapper with NO production caller (`staged-queue.ts:986`): a counter
+     * there would never fire, repeating `postManagementBaseline`'s omission in a form that looks
+     * more correct. Deliberately not `prepareStagedQueue` either, which advances on the ATTEMPT
+     * (CP-042 obligation 1) and would count an attempt whose every operation was dropped.
+     *
+     * MONOTONIC AND NEVER CLEARED, which is the whole of its lifecycle. A scope compares the value
+     * it opened against to the current one, so any clear would either invent an application that
+     * never happened or let a reset value collide with a stored one. Phase exit, `icm-cmd reset`
+     * and compaction all leave it alone: none of them applies a queue, and each is separately a
+     * named restart case in its own right.
+     *
+     * Process-local (QF-3), like the spine and the staged queue it describes: a browsing restart
+     * has no meaning across a restart that discards the scopes anyway, so nothing persists.
+     */
+    queueApplicationGeneration: number
     /** Generation stamped onto the current terminal-assistant boundary signal. */
     turnBoundaryGeneration: number | null
     /** Grade carried by the boundary signal: true = voluntary (V), false = indeterminate (I). */

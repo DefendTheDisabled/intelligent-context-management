@@ -115,6 +115,11 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         cooldownPending: false,
         lastUserMessageId: null,
         managementActivityGeneration: 0,
+        // CP-ctx-047 §4.3 — initialized HERE and cleared NOWHERE. See the field's docblock: the
+        // five sites that clear the sibling above are each a place no queue is applied, and a
+        // clear would let a scope's stored value collide with a later climb back to it, silently
+        // missing the applications in between. Monotonic is what makes the comparison sound.
+        queueApplicationGeneration: 0,
         turnBoundaryGeneration: null,
         turnBoundaryVoluntary: false,
         turnHasUnresolvedManagementRetry: false,
