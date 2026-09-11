@@ -36,6 +36,11 @@ lib/log-maintenance/**/*.generated.ts
 
 # Tests
 tests/results/
+# Per-test scratch roots created by the suite (cp047-closing-transform-topology,
+# cp047-region-wire-transform). Recreated by every full run and not cleaned up, so
+# without this pattern each run dirties the tree and every scoped commit has to step
+# around them. A pattern, not two literals, so a new test's root is covered too.
+tests/.tmp-*/
 notes/
 test-update.ts
 
