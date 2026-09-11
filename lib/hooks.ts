@@ -88,7 +88,7 @@ import {
 } from "./messages/async-task-return"
 import { buildAsyncRegionContext, materializeRegionAt } from "./messages/target-classification"
 import type { AsyncRegionListInput } from "./messages/inject"
-import { buildTopologyBlock, callbackVerdictsFrom } from "./messages/topology-adapter"
+import { buildTopologyView, callbackVerdictsFrom } from "./messages/topology-adapter"
 import {
     bindPreparedQueue,
     COMMIT_BOUNDARY_UNRESOLVED,
@@ -2252,7 +2252,7 @@ export function createChatMessageTransformHandler(
 
         let topologyBlock: string | undefined
         if (state.contextAwareness.managementPhaseActive && capabilities.anyStageTool) {
-            topologyBlock = buildTopologyBlock({
+            const topologyView = buildTopologyView({
                 state,
                 presented: output.messages,
                 raw: rawPersistenceEvidence,
@@ -2264,6 +2264,17 @@ export function createChatMessageTransformHandler(
                 protectedTools: config.tools.settings.protectedTools,
                 countText: countTokens,
             })
+            topologyBlock = topologyView.block
+            // CP-ctx-047 §4.4 — publish the observer cache from the SAME walk that rendered the
+            // block above. Gated with the block rather than captured unconditionally like §3.6's
+            // coordinate, and the asymmetry is deliberate: the coordinate is an ordinal map over
+            // an array the transform already holds, while a spine costs a full census walk and
+            // valuation. `enumerate` is management-gated (U-6), so a spine outside management
+            // would be paid for on every step and read on none. A phase opened between transforms
+            // leaves the previous transform's spine standing — still a true observation of an
+            // unchanged transcript — and the generation it carries is what tells the browsing
+            // surface which transform it describes.
+            state.observationSpine = topologyView.spine
         }
 
         // CP-ctx-047 §3.6 — capture THE one coordinate, from the same array §2.1 fixes the

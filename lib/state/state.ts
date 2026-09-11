@@ -99,6 +99,7 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         // to report a position from. Null is the honest starting value: every `pos ~N%` surface
         // discloses unavailable until a transform captures one.
         presentationCoordinate: null,
+        observationSpine: null,
         transformGeneration: 0,
         asyncRegionListMap: new Map(),
         stagedOps: [],
@@ -250,6 +251,10 @@ export function resetSessionState(state: SessionState): void {
     // be reissued. Clearing the coordinate already makes that unreachable; advancing keeps it so
     // if a later record ever outlives this reset.
     state.presentationCoordinate = null
+    // §4.4's observer cache goes with it: a composition of the OLD transcript would describe
+    // messages this session no longer has, and the advancing generation below is what keeps a
+    // later reader from mistaking it for the current one.
+    state.observationSpine = null
     state.transformGeneration++
     state.asyncRegionListMap = new Map()
     state.stagedOps = []

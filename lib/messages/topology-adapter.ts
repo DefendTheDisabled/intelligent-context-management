@@ -58,6 +58,7 @@ import {
 import { bodyProtectedColumnApplies, bodyProtectedUnits, type AdmissionInputs } from "./body-protected"
 import { buildTopologyObservation } from "./topology-observation"
 import { renderTopology, renderTopologyUnavailable } from "./topology-surface"
+import { buildObservationSpine, type ObservationSpine } from "./observation-spine"
 import { isUserAuthoredMessage, regionGrantKey } from "./utils"
 
 export interface TopologyAdapterInput {
@@ -188,7 +189,14 @@ const withheldOutputsIn = (
  * prefix — silence would read as "a complete walk found none". Whether to render AT ALL is the
  * caller's decision (§3.2 gates it to a management step), not this function's.
  */
-export function buildTopologyBlock(input: TopologyAdapterInput): string {
+export interface TopologyView {
+    /** What §3.3's carrier assembles — unchanged, always present, `unavailable (...)` when unvalued. */
+    readonly block: string
+    /** §4.4's observer cache, captured from the same census this block rendered. */
+    readonly spine: ObservationSpine
+}
+
+export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
     const { state, presented, raw, activeTable, activeBlocks, callbacks, regionActive } = input
 
     // --- the fixed tier, from the STORED array's two endpoints (§2.6, D-8) -------------------
@@ -263,9 +271,36 @@ export function buildTopologyBlock(input: TopologyAdapterInput): string {
         withheldOutputs: withheldOutputs > 0 ? withheldOutputs : undefined,
     })
 
-    return observation.kind === "available"
-        ? renderTopology(observation.input)
-        : renderTopologyUnavailable(observation.cause)
+    // §4.4's observer cache falls out of THIS walk, never a second one. A separate census for
+    // `enumerate` would be a second source of truth for one observation, and the two would
+    // diverge exactly when something interesting had happened — which is when a diagnostic is
+    // read. The spine carries its own `unavailable` for the same two gates the block honours, so
+    // the browsing surface can never publish figures the map itself refuses to show.
+    const spine = buildObservationSpine({
+        transformGeneration: state.transformGeneration,
+        presented,
+        census,
+        decision,
+    })
+
+    return {
+        block:
+            observation.kind === "available"
+                ? renderTopology(observation.input)
+                : renderTopologyUnavailable(observation.cause),
+        spine,
+    }
+}
+
+/**
+ * The rendered block alone — every caller that wants only what it always got.
+ *
+ * Kept as a wrapper rather than widening the existing contract at each call site and fixture,
+ * which would be churn for no behavioural gain. `buildTopologyView` is the seam the transform
+ * uses, because the transform is the only caller with anywhere to PUT a spine.
+ */
+export function buildTopologyBlock(input: TopologyAdapterInput): string {
+    return buildTopologyView(input).block
 }
 
 /**

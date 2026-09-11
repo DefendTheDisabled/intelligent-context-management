@@ -198,6 +198,11 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // the generation gate would also catch it on the next transform, and clearing here means the
     // window between retirement and that transform discloses instead of relying on it.
     state.presentationCoordinate = null
+    // §4.4's observer cache is destroyed by the same event and for the same reason: a composition
+    // keyed to messages compaction has removed cannot be joined against the live transcript, and
+    // §4.3's restart rule reads a member that no longer resolves as a NAMED restart — which it can
+    // only do if the spine is absent rather than silently stale.
+    state.observationSpine = null
     state.asyncRegionListMap = new Map()
     state.stagedOps = []
     state.stagedPrimaryTargets = new Set<string>()

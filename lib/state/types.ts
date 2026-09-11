@@ -709,6 +709,24 @@ export interface SessionState {
      *  it ADVANCES rather than resetting to 0, for the reason `planGeneration` does — reusing a
      *  generation a stale record might still carry is the one thing an identity must never do. */
     transformGeneration: number
+    /** CP-ctx-047 §4.4 — the OBSERVER CACHE: the composition spine of the most recent transform to
+     *  render a topology, or `null` when none has. Process-local and NEVER persisted, for §3.6's
+     *  reason one layer up: a restored session has no presented array, and manufacturing a
+     *  composition for one is the same silent substitution §4.2 forbids for refs.
+     *
+     *  Captured beside `presentationCoordinate` and carrying the SAME `transformGeneration`,
+     *  because the two are one lifecycle object in halves — the order, and what that order
+     *  indexes. `enumerate` joins both or reports unavailable.
+     *
+     *  CLEARED at the same three sites as `presentationCoordinate`, reached by asking the same
+     *  question rather than by mirroring its set: where the presented array's MEANING is destroyed
+     *  — session init, whole-state reset for a new session, and compaction retirement.
+     *  Deliberately NOT cleared at the two phase-scoped homes that clear `manageableIdMap`
+     *  (`exitManagementPhase`, `icm-cmd reset`): a phase transition does not recompose the
+     *  transcript, so a clear there would invent unavailability for a composition that is still
+     *  true. A prior-phase CURSOR is a different question, and §4.3 answers it with the scope's own
+     *  phase epoch rather than by destroying the observation that scope reads. */
+    observationSpine: import("../messages/observation-spine").ObservationSpine | null
     /** CP-040 §4.2 — region ref → promoted async region. The sibling enumeration `manageableIdMap`
      *  cannot hold, because a region has no callID. Appended by `icm-cmd promote`, never at entry:
      *  a region's eligibility only ever ARRIVES mid-phase, so it is structurally delta-only.
