@@ -137,9 +137,11 @@ export interface ContextAwarenessConfig {
      *  Empty array = all agents managed (default). */
     disabledAgents: string[]
     /** Context-status injection cadence (CP-ICM-cache-injection-gating). "event-gated" (default):
-     *  inject the [context: N%] status line only at meaningful events (turn starts, phase
-     *  transitions, assessment checkpoints, threshold crossings, post-management steps) so
-     *  ordinary in-loop steps inject nothing and stay cache-clean. "every-step": legacy per-step
+     *  inject the volatile [context: N%] line only at meaningful events (turn starts, phase
+     *  transitions, assessment checkpoints, threshold crossings, post-management steps). This is
+     *  a COST and STALENESS control, not a cache safeguard - the request-only tail is excluded
+     *  from breakpoint selection either way (grounding 6.6) - and it does not mean silent steps
+     *  inject nothing: U1 still rides every management step. "every-step": legacy per-step
      *  injection (rollback escape + CP-OC-ephemeral-cache-breakpoints adversarial test vector). */
     statusInjection: "event-gated" | "every-step"
     /** Annotate `icm-cmd enumerate` rows (and promote confirmations) with a context-depth

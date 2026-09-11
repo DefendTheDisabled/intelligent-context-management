@@ -1075,10 +1075,13 @@ export const insertManagementContext = (
     }
 
     // === CP-ICM-cache-injection-gating: event-gated status injection ===
-    // The bare ambient [context: N%] status line is the only per-step injection surface; on
-    // ordinary in-loop steps it poisons OpenCode's tail cache-breakpoints (no durable boundary
-    // forms → zero-read regime → full-context rewrites; S85). Gate it to meaningful events so
-    // silent steps inject NOTHING (cache-clean), while every notice is preserved.
+    // The bare ambient [context: N%] status line is the only per-step VOLATILE injection. Gate
+    // it to meaningful events. NOT for the cache reason this comment used to give: OpenCode
+    // excludes the request-only tail from breakpoint selection, so an ordinary-step status
+    // poisons no breakpoint (grounding 6.6). The reasons that survive are cost and staleness -
+    // each injected step is fresh uncached input, and a pushed figure is stale once its step
+    // ends. Nor do silent steps inject "nothing": U1 still rides every management step and now
+    // carries the current figure; what event-gating suppresses is the volatile U2 surface.
     //
     // CRITICAL (must-have #1, audit H1): the advisory/management-phase/critical notices are
     // emitted BY buildContextStatus, which is BRANCH-PRIORITIZED (first matching tier returns)
