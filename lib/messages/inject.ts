@@ -184,8 +184,8 @@ const buildContextStatus = (
 // CP-ICM-injection-redesign (B3): wrap an imperative directive in the <system-reminder>
 // convention with the `ICM ·` attribution prefix. The agent honors `ICM ·` directives per the
 // Stage-A "Directive authority" protocol in system.md (## How ICM Communicates). Used for the
-// IMPERATIVE notices only (assessment checkpoint, concluding, reset, management-entry) — never
-// for the status line or the informational capacity re-arm (B4b).
+// IMPERATIVE notices only (assessment checkpoint, concluding, reset, management-entry) - never
+// for the status line.
 export const wrapDirective = (text: string): string => {
     return `<system-reminder>\nICM · ${text}\n</system-reminder>`
 }
@@ -657,15 +657,6 @@ function regionListMembership(
     return entry
 }
 
-
-
-
-
-
-
-// CP-ICM-capacity-list-refresh (MF8): content-less re-arm — nothing new to surface, still above the
-// capacity threshold. Split from the content-bearing delta: it does NOT claim new items ("the items
-// above"); neutral, non-nag, returns the decision to the agent. Bounded by config.maxRearms.
 /**
  * CP-ctx-047 §3.5 - the eligible output/region population, from the REAL admission,
  * representation, host-evidence and policy gates, BEFORE display capping or staging suppression.
@@ -991,7 +982,7 @@ export const insertManagementContext = (
     // The map is built HERE, at a phase-active site, rather than inside the manageable-items
     // renderer. Two facts, not one.
     //
-    // (1) The renderer has gone (7 item 8), and the map outlives it.
+    // (1) The renderer has gone (§7 item 8), and the map outlives it.
     // (2) It repairs a present defect. `buildManageableIdMap` had exactly one production call
     //     site, nested in `buildManageableItemsList`, which runs only under
     //     `pruneOrDistillEnabled` — while `compress.ts:247` resolves a compound-ref `preserve`
@@ -1040,7 +1031,7 @@ export const insertManagementContext = (
         // None of above = work phase — context status only (fall through)
     }
 
-    // CP-ctx-047 7 item 10 - GROWTH IS PHASE-WIDE, and since step 6 that is the only regime
+    // CP-ctx-047 §7 item 10 - GROWTH IS PHASE-WIDE, and since step 6 that is the only regime
     // there is. It is deliberately the same condition as the build site above, plus map
     // readiness, so build and growth cannot diverge about which phases own a map.
     //
@@ -1509,7 +1500,7 @@ export const insertManagementContext = (
     if (phaseIndicator) {
         u1Parts.push(phaseIndicator)
     }
-    // 3.3's fixed carrier order is phase indicator, figure, topology, queue line, footer. The
+    // §3.3's fixed carrier order is phase indicator, figure, topology, queue line, footer. The
     // figure (B) has moved into the carrier and the queue line (E) followed it there, so the
     // whole order is now carrier-local. `carrierFigure` was decided beside its build above -
     // never re-derived here, because a second `buildContextStatus` call would drop the notice
@@ -1533,10 +1524,17 @@ export const insertManagementContext = (
     // Suppression, not annotation: withholding the block adds no model-visible text, so the
     // §11 surface is untouched. Re-labelling the indicator was rejected — the phase really
     // did close, and the indicator is the one carrier that must stay phase-truthful.
-    if (topologyBlock && state.contextAwareness.managementPhaseActive) {
+    // CP-ctx-047 §3.2 - management carries it every step; an assessment checkpoint carries the
+    // U-5 variant when `topologyAtCheckpoint` is enabled. WHICH variant was built is decided by
+    // the build gate in `hooks.ts`; this gate only decides whether a built block is carried, so
+    // a caller that supplies no block still gets nothing (the adapter suite's negative control).
+    if (
+        topologyBlock &&
+        (state.contextAwareness.managementPhaseActive || state.assessmentCheckpointActive)
+    ) {
         u1Parts.push(topologyBlock)
     }
-    // carrier is what changed. It sits after the topology block, which keeps 3.3's relative
+    // carrier is what changed. It sits after the topology block, which keeps §3.3's relative
     // order (topology, then queue line). Step 6 removed the list body it was re-homed from.
     //
     // The phase conjunct is REDUNDANT TODAY, and is kept deliberately rather than trimmed. A

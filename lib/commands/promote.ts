@@ -975,7 +975,7 @@ function promoteAsyncCallbackMessage(
     ])
     const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
 
-    // CP-040 4.2 - APPEND THE ENUMERATION. This is the one write that closes the asymmetry:
+    // CP-040 §4.2 - APPEND THE ENUMERATION. This is the one write that closes the asymmetry:
     // a region has no callID and is absent from `manageableIdMap`, so without a sibling
     // enumeration a promoted region would have no membership record at all.
     //

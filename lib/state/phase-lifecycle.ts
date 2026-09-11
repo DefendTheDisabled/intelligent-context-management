@@ -82,8 +82,6 @@ export function exitManagementPhase(state: SessionState): void {
     state.overflowQueueAppliedThisStep = undefined
     state.lastOverflowProjection = undefined
     // CP-ICM-capacity-list-refresh: phase-local surfacing state (must-fix 9)
-    state.capacitySurfaceCounter = 0
-    state.capacityRearmCount = 0
     state.managementActivityGeneration = 0
     clearTurnBoundary(state)
     state.turnHasUnresolvedManagementRetry = false

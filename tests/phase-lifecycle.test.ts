@@ -24,8 +24,6 @@ function readPhaseFields(state: any) {
         lastExitTier: state.lastExitTier,
         phaseHadManagementTool: state.phaseHadManagementTool,
         cliManagementOccurredLastStep: state.cliManagementOccurredLastStep,
-        capacitySurfaceCounter: state.capacitySurfaceCounter,
-        capacityRearmCount: state.capacityRearmCount,
         stagedOpsLen: state.stagedOps.length,
         stagedPrimaryTargetsSize: state.stagedPrimaryTargets.size,
         executeCompletedPendingExit: state.executeCompletedPendingExit,
@@ -49,8 +47,6 @@ const CANONICAL = {
     lastExitTier: null,
     phaseHadManagementTool: false,
     cliManagementOccurredLastStep: false,
-    capacitySurfaceCounter: 0,
-    capacityRearmCount: 0,
     stagedOpsLen: 0,
     stagedPrimaryTargetsSize: 0,
     executeCompletedPendingExit: false,
@@ -75,8 +71,6 @@ function dirtyState(): any {
     state.lastExitTier = 3
     state.phaseHadManagementTool = true
     state.cliManagementOccurredLastStep = true
-    state.capacitySurfaceCounter = 7
-    state.capacityRearmCount = 2
     state.stagedOps = [
         {
             tool: "prune",

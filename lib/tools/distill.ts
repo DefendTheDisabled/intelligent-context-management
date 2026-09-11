@@ -528,7 +528,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         continue
                     }
 
-                    // 3.2's SCALE-MISMATCH cause, the sibling of the region dispatch above. A
+                    // §3.2's SCALE-MISMATCH cause, the sibling of the region dispatch above. A
                     // bare `msgNNNN` is not a missing tool output; the generic identity cause
                     // below would name no reachable target for a form that cannot carry one.
                     if (parseMessageRef(ref) !== null) {

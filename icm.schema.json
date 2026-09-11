@@ -469,11 +469,10 @@
                     "default": true,
                     "description": "Annotate icm-cmd enumerate rows (and promote confirmations) with a context-depth position hint (pos ~N%). Informs the agent's judgment about cache re-processing cost (low % = cache-anchor region); never prohibits early-region management."
                 },
-                "maxRearms": {
-                    "type": "number",
-                    "default": 2,
-                    "minimum": 0,
-                    "description": "Max content-less re-arm notices per capacity phase (anti-nag). New-content delta surfacing is rate-limited separately by surfaceInterval = max(stepProtection, sunsetSteps)."
+                "topologyAtCheckpoint": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Render the <context-topology> composition variant at an assessment checkpoint as well as during management. The variant omits the body-protected column - composition without authority or addresses - and it does not open a management phase, license management tools, or admit icm-cmd enumerate. Init-only: a change takes effect on the next OpenCode start."
                 }
             }
         }

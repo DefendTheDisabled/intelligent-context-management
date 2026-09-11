@@ -188,8 +188,6 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
             pendingUnrenderableBlockIds: [],
             unrenderableBlocksWarned: new Set<number>(),
         // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
-        capacitySurfaceCounter: 0,
-        capacityRearmCount: 0,
         // Persistence transients (NOT persisted)
         persistPending: false,
         persistPendingReason: undefined,
@@ -339,8 +337,6 @@ export function resetSessionState(state: SessionState): void {
         // be re-reported, and a later block reusing an ID must not inherit its silence.
         state.unrenderableBlocksWarned = new Set<number>()
     // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
-    state.capacitySurfaceCounter = 0
-    state.capacityRearmCount = 0
     // Persistence transients (NOT persisted)
     state.persistPending = false
     state.persistPendingReason = undefined

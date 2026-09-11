@@ -56,7 +56,7 @@ after(() => __setPhysicalWriteForTests(null))
  * this one had. Measured against the real `defaultConfig`, exactly ONE of its ~20 enumerated
  * values differed (`mode`); every other line restated a default. What it did NOT restate is the
  * problem — it omitted `overflowProtection`, `statusInjection`, `positionHints`,
- * `capacityListRefresh`, `manageableListCap`, `maxRearms` and `agentOverrides` from
+ * `capacityListRefresh`, `manageableListCap`, `topologyAtCheckpoint` and `agentOverrides` from
  * `contextAwareness`, plus `debug`, `snapshots`, `snapshotRetention`, `manageNotification`,
  * `manageNotificationType`, `commands` and top-level `stepProtection`.
  *

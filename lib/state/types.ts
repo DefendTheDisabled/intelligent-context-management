@@ -1061,14 +1061,6 @@ export interface SessionState {
      * and a fresh process re-deriving the condition should re-report it to whoever is there.
      */
     unrenderableBlocksWarned: Set<number>
-    /** Path-B rate-limit counter: increments each capacity-above-threshold step; resets to 0 on
-     *  any surfacing emission or a management op. Drives the <=1/surfaceInterval standalone delta /
-     *  re-arm. NOT stepsSinceManagement — PATH A pins that to 0 above threshold (must-fix 3).
-     *  Phase-local. */
-    capacitySurfaceCounter: number
-    /** Content-less re-arm notices emitted this capacity phase, bounded by config.maxRearms
-     *  (anti-nag). New-content delta surfacing is bounded separately by surfaceInterval. Phase-local. */
-    capacityRearmCount: number
     // === Persistence transients (CP-ICM-state-persistence — NOT persisted) ===
     /** Set at every persisted-field set-site (via markPersistPending); drives the coalesced
      *  end-of-step flush (A1). Reset false on compaction. */

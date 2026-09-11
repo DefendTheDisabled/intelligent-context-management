@@ -146,9 +146,11 @@ export interface ContextAwarenessConfig {
      *  position hint `(pos ~N%)` (CP-ICM-cache-aware-operations F3). Default true. Informs the
      *  agent's judgment about re-processing cost (low % = cache-anchor region); never prohibits. */
     positionHints: boolean
-    /** Max content-less re-arm notices per capacity phase (CP-ICM-capacity-list-refresh, anti-nag).
-     *  New-content delta surfacing is bounded separately by the surfaceInterval rate limit. Default 2. */
-    maxRearms: number
+    /** Render the `<context-topology>` composition variant at an assessment checkpoint as well as
+     *  during management (CP-ctx-047 U-5). Default false. The variant omits the `body-protected`
+     *  column - composition without authority or addresses - and it neither opens a management
+     *  phase nor publishes the observation spine `icm-cmd enumerate` browses. Init-only. */
+    topologyAtCheckpoint: boolean
 }
 
 export interface HostAgentPermissions {
@@ -303,7 +305,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.disabledAgents",
     "contextAwareness.statusInjection",
     "contextAwareness.positionHints",
-    "contextAwareness.maxRearms",
+    "contextAwareness.topologyAtCheckpoint",
 ])
 
 const DYNAMIC_CONFIG_MAP_PATHS = new Set([
@@ -906,18 +908,16 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 actual: typeof contextAwareness.positionHints,
             })
         }
-        // maxRearms. CP-ctx-047 step 6 retired `capacityListRefresh` and `manageableListCap`
-        // with the manageable-outputs list they scoped. `maxRearms` is RETAINED pending D-9,
-        // but the capacity re-arm gate that read it went with the list, so it presently
-        // bounds nothing. Validate it; do not read it as a live consumer.
+        // CP-ctx-047 U-5 / item 13. `topologyAtCheckpoint` is INIT-ONLY like every ICM config
+        // value: a change takes effect on the next OpenCode start, never mid-session.
         if (
-            contextAwareness.maxRearms !== undefined &&
-            (typeof contextAwareness.maxRearms !== "number" || contextAwareness.maxRearms < 0)
+            contextAwareness.topologyAtCheckpoint !== undefined &&
+            typeof contextAwareness.topologyAtCheckpoint !== "boolean"
         ) {
             errors.push({
-                key: "contextAwareness.maxRearms",
-                expected: "number >= 0",
-                actual: String(contextAwareness.maxRearms),
+                key: "contextAwareness.topologyAtCheckpoint",
+                expected: "boolean",
+                actual: typeof contextAwareness.topologyAtCheckpoint,
             })
         }
         if (contextAwareness.overflowProtection !== undefined) {
@@ -1253,7 +1253,7 @@ export const defaultConfig: PluginConfig = {
         disabledAgents: [],
         statusInjection: "event-gated",
         positionHints: true,
-        maxRearms: 2,
+        topologyAtCheckpoint: false,
     },
     tools: {
         settings: {
@@ -2087,7 +2087,7 @@ function mergeContextAwareness(
         disabledAgents: override.disabledAgents ?? base.disabledAgents ?? [],
         statusInjection: override.statusInjection ?? base.statusInjection,
         positionHints: override.positionHints ?? base.positionHints,
-        maxRearms: override.maxRearms ?? base.maxRearms,
+        topologyAtCheckpoint: override.topologyAtCheckpoint ?? base.topologyAtCheckpoint,
     }
 }
 
@@ -2173,7 +2173,7 @@ export function deepCloneConfig(config: PluginConfig): PluginConfig {
             disabledAgents: [...config.contextAwareness.disabledAgents],
             statusInjection: config.contextAwareness.statusInjection,
             positionHints: config.contextAwareness.positionHints,
-            maxRearms: config.contextAwareness.maxRearms,
+            topologyAtCheckpoint: config.contextAwareness.topologyAtCheckpoint,
         },
         tools: {
             settings: {

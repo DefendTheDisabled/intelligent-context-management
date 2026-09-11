@@ -64,9 +64,7 @@ function makeConfig(over: any = {}): any {
             disabledAgents: [],
             statusInjection: "event-gated",
             positionHints: false,
-            capacityListRefresh: true,
-            manageableListCap: 40,
-            maxRearms: 2,
+            topologyAtCheckpoint: false,
             ...contextAwarenessOverrides,
         },
         tools: {

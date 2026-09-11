@@ -41,7 +41,7 @@ const createSessionState = (): any => {
  *
  * Every assignment here is a value that GENUINELY differs from the shipped default; everything
  * the predecessor literal spelled out beyond these was a restatement, and what it omitted
- * (`positionHints`, `capacityListRefresh`, `manageableListCap`, `maxRearms`, `agentOverrides`,
+ * (`positionHints`, `capacityListRefresh`, `manageableListCap`, `topologyAtCheckpoint`, `agentOverrides`,
  * `debug`, `snapshots`, `snapshotRetention`, `manageNotification`, `manageNotificationType`)
  * was the latent throw. Its own top-level `stepProtection` was byte-identical to the default
  * and is simply gone.

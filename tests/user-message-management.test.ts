@@ -125,7 +125,7 @@ after(() => __setPhysicalWriteForTests(null))
  * `reset` value, `sunsetSteps`, `modeAutoThreshold`, the three tool permission blocks, top-level
  * `stepProtection` and `hostPermissions` — all byte-identical to the default — while OMITTING
  * `overflowProtection`, `statusInjection`, `positionHints`, `capacityListRefresh`,
- * `manageableListCap`, `maxRearms`, `agentOverrides`, `debug`, `snapshots` and
+ * `manageableListCap`, `topologyAtCheckpoint`, `agentOverrides`, `debug`, `snapshots` and
  * `snapshotRetention`. The omissions are the latent throw this conversion retires.
  *
  * `protectedUserMessages` is this file's SUBJECT and is no longer written here: the default is

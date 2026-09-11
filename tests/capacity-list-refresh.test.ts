@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
+import { TASK_FOLD_LINE } from "../lib/messages/task-fold-line.js"
 import { clearStagedOps, stageOperation } from "../lib/state/staged-queue.js"
 
 // ================================================================
@@ -44,7 +45,7 @@ function makeConfig(over: any = {}): any {
             positionHints: false, // keep line assertions simple (no pos suffix)
             // CP-ctx-047 step 6 (E-48): `capacityListRefresh` and `manageableListCap` are retired
             // with the surface they configured - the capacity delta and its display cap.
-            maxRearms: 2,
+            topologyAtCheckpoint: false,
             ...over,
         },
         tools: {
@@ -174,8 +175,6 @@ const REARM = /Context remains above the capacity threshold/
 const QUEUE_STATUS = /Queued: \d+ operations \(~\d+K? planned\) — execute-management applies; icm-cmd queue-clear \[tool\] revises\./
 const QUEUE_REARM = /Your queue holds \d+ operations \(~\d+K? planned\) — would executing recover enough capacity for the work to proceed\? Execute to realize them/
 const STATUS = /\[context:/
-const TASK_FOLD_LINE =
-    "Task returns are not compress anchors in this configuration — a range containing one can fold its whole message into your summary; to keep it, name it in `preserve` (a callback by its message ref, `msgNNNN`)."
 
 function stagePrune(state: any, i: number, plannedDelta = 1000): void {
     stageOperation(state, {
@@ -489,7 +488,7 @@ describe("batch queue injection surfaces", () => {
         insertManagementContext(state, config, noopLogger, messages)
         const text = injectedText(messages)
 
-        assert.ok(text.includes(`reaches message ranges. ${TASK_FOLD_LINE} You are mapping`))
+        assert.ok(text.includes(`reaches message ranges.${TASK_FOLD_LINE} You are mapping`))
         assert.equal((text.match(new RegExp(TASK_FOLD_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g")) ?? []).length, 1)
     })
 
@@ -619,11 +618,7 @@ describe("exitManagementPhase clears capacity-refresh fields", () => {
     // `phase-lifecycle.test.ts` and in `cli-gating.test.ts`'s 12-shared-field snapshot.
     it("counter / rearm count reset on phase exit", () => {
         const state = createSessionState()
-        state.capacitySurfaceCounter = 5
-        state.capacityRearmCount = 2
         exitManagementPhase(state)
-        assert.equal(state.capacitySurfaceCounter, 0, "counter cleared")
-        assert.equal(state.capacityRearmCount, 0, "rearm count cleared")
     })
 })
 
@@ -641,8 +636,6 @@ describe("(MF-A) FIFO-evicted ref does not phantom-fire", () => {
         state.manageableIdMap.set(refOf(9), cidOf(9)) // in map + toolIdList...
         state.toolIdList.push(cidOf(9))
         // ...but NO toolParameters entry (evicted)
-        state.capacitySurfaceCounter = 6 // would fire IF hasNew were true
-        state.capacityRearmCount = 2 // == maxRearms → re-arm off, isolates the phantom
         const messages = messagesFor([9]) // tool part exists; toolParameters does not
         const seen: string[] = []
         const logger: any = { info() {}, debug(m: string) { seen.push(m) }, warn() {}, error() {} }

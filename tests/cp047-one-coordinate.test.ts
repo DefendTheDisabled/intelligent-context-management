@@ -569,7 +569,7 @@ function transformConfig(): any {
     c.contextAwareness.agentOverrides = {}
     c.contextAwareness.capacityListRefresh = true
     c.contextAwareness.manageableListCap = 40
-    c.contextAwareness.maxRearms = 2
+    c.contextAwareness.topologyAtCheckpoint = false
     c.contextAwareness.overflowProtection = {
         enabled: true,
         safetyMargin: 2_000,

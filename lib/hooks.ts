@@ -2263,8 +2263,32 @@ export function createChatMessageTransformHandler(
             regionActive = new Map<string, ActiveAsyncRegion>()
         }
 
+        // CP-ctx-047 §3.2 / U-5 - the observation adapter runs on EVERY management render, and
+        // additionally on an assessment checkpoint when `topologyAtCheckpoint` is enabled.
+        //
+        // The checkpoint path is deliberately narrower in TWO independent ways, kept as two
+        // separate lines rather than one flag because they answer different questions:
+        //
+        //   omitBodyProtected   drops the authority column. §3.2 defines the variant by its
+        //                       controlling PROPERTY - composition without authority or
+        //                       addresses - not by a column position, so `managed` stays
+        //                       (it reports representation state, which is composition) and
+        //                       `body-protected` goes (it reports a missing body grant, which
+        //                       is authority). A positional rule would have silently dropped
+        //                       `managed` when it became an overlay.
+        //
+        //   the spine          is NOT published. `icm-cmd enumerate` browses it and is
+        //                       management-gated (U-6), so publishing here would admit the
+        //                       enumeration §3.2 says a checkpoint render does not admit.
+        //
+        // Config is init-only, so enabling this takes effect on the next OpenCode start.
         let topologyBlock: string | undefined
-        if (state.contextAwareness.managementPhaseActive && capabilities.anyStageTool) {
+        const managementRender = state.contextAwareness.managementPhaseActive
+        const checkpointRender =
+            !managementRender &&
+            state.assessmentCheckpointActive &&
+            config.contextAwareness.topologyAtCheckpoint
+        if ((managementRender || checkpointRender) && capabilities.anyStageTool) {
             const topologyView = buildTopologyView({
                 state,
                 presented: output.messages,
@@ -2278,18 +2302,22 @@ export function createChatMessageTransformHandler(
                 countText: countTokens,
                 // The ONE shared walk's per-tool allocation (`:1928`), not a second chronology.
                 toolStepAtPart: preManagementChronology.toolStepAtPart,
+                omitBodyProtected: checkpointRender,
             })
             topologyBlock = topologyView.block
-            // CP-ctx-047 §4.4 — publish the observer cache from the SAME walk that rendered the
-            // block above. Gated with the block rather than captured unconditionally like §3.6's
-            // coordinate, and the asymmetry is deliberate: the coordinate is an ordinal map over
-            // an array the transform already holds, while a spine costs a full census walk and
-            // valuation. `enumerate` is management-gated (U-6), so a spine outside management
-            // would be paid for on every step and read on none. A phase opened between transforms
-            // leaves the previous transform's spine standing — still a true observation of an
-            // unchanged transcript — and the generation it carries is what tells the browsing
-            // surface which transform it describes.
-            state.observationSpine = topologyView.spine
+            if (managementRender) {
+                // CP-ctx-047 §4.4 - publish the observer cache from the SAME walk that rendered
+                // the block above. Gated with the block rather than captured unconditionally
+                // like §3.6's coordinate, and the asymmetry is deliberate: the coordinate is an
+                // ordinal map over an array the transform already holds, while a spine costs a
+                // full census walk and valuation. `enumerate` is management-gated (U-6), so a
+                // spine outside management would be paid for on every step and read on none. A
+                // phase opened between transforms leaves the previous transform's spine
+                // standing - still a true observation of an unchanged transcript - and the
+                // generation it carries is what tells the browsing surface which transform it
+                // describes.
+                state.observationSpine = topologyView.spine
+            }
         }
 
         // CP-ctx-047 §3.6 — capture THE one coordinate, from the same array §2.1 fixes the

@@ -123,9 +123,7 @@ function config(): any {
             disabledAgents: [],
             statusInjection: "event-gated",
             positionHints: true,
-            capacityListRefresh: true,
-            manageableListCap: 40,
-            maxRearms: 2,
+            topologyAtCheckpoint: false,
             overflowProtection: {
                 enabled: true,
                 safetyMargin: 2_000,

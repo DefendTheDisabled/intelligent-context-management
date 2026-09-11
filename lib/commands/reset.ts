@@ -154,20 +154,10 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // cleared with them: it is grant-derived, and a retarget re-grants from scratch.
     state.asyncRegionListMap.clear()
     state.promotedCallIds.clear()
-    // F-6 (13.5 design audit, INFO) - DISMISSED, and since CP-ctx-047 step 6 the question no
-    // longer arises. Entry deliberately does not clear `capacitySurfaceCounter` or
-    // `capacityRearmCount`, which `exitManagementPhase` does clear, so a reset that RETARGETS
-    // an active capacity phase carries them. They were inert while it did, and are now inert
-    // generally: step 6 removed the capacity delta and its re-arm, which were their only
-    // readers, so both are written and cleared but never consulted. They are RETAINED pending
-    // D-9 rather than removed here. `manageableListSurfacedRefs`, the third member of the
-    // original trio, went with the list.
-    //
-    // Map growth is not one of those consumers either. 7 item 10 moved `growManageableIdMap`
-    // onto a phase-wide gate, so the map DOES grow during an in-session reset. That is
-    // intended: this function clears the map above and unsets the frozen flag so the next
-    // injection rebuilds it under `allPromoted`, and growth then appends outputs arriving
-    // later in the phase. Growth reads and writes only `manageableIdMap`, never either counter.
+    // CP-ctx-047 §7 item 10 - map growth reaches an in-session reset. `growManageableIdMap` sits
+    // on a phase-wide gate, so the map DOES grow during one. That is intended: this function
+    // clears the map above and unsets the frozen flag so the next injection rebuilds it under
+    // `allPromoted`, and growth then appends outputs arriving later in the phase.
 
     // allPromoted lifts protected-TOOL-NAME checks for EXISTING content, and (CP-037) the
     // compress veto on user-authored messages. Step protection is NOT its lift: that is

@@ -85,7 +85,7 @@ function clientWith(contextLimit: number): any {
     }
 }
 
-function config(): any {
+function config(over: Record<string, any> = {}): any {
     return {
         compactionAuto: false,
         compactionReserved: 20_000,
@@ -108,9 +108,7 @@ function config(): any {
             disabledAgents: [],
             statusInjection: "event-gated",
             positionHints: true,
-            capacityListRefresh: true,
-            manageableListCap: 40,
-            maxRearms: 2,
+            topologyAtCheckpoint: over.topologyAtCheckpoint === true,
             overflowProtection: {
                 enabled: true,
                 safetyMargin: 2_000,
@@ -228,7 +226,9 @@ function emittedText(messages: any[]): string {
     return out
 }
 
-async function runTransform(opts: { managementActive?: boolean } = {}): Promise<{
+async function runTransform(
+    opts: { managementActive?: boolean; checkpoint?: boolean; topologyAtCheckpoint?: boolean } = {},
+): Promise<{
     messages: any[]
     text: string
     state: any
@@ -237,11 +237,21 @@ async function runTransform(opts: { managementActive?: boolean } = {}): Promise<
     if (opts.managementActive === false) {
         s.contextAwareness.managementPhaseActive = false
     }
+    if (opts.checkpoint) {
+        // The REAL checkpoint state rather than a flag read straight back: `sync.ts:449` carries
+        // `assessmentCheckpointActive` forward and skips the firing block precisely BECAUSE it is
+        // already open, so a seeded checkpoint survives the transform's own phase recomputation.
+        // The fixture guard below asserts it did - otherwise "no topology" could hold because the
+        // checkpoint closed, which has nothing to do with the gate under test.
+        s.contextAwareness.managementPhaseActive = false
+        s.contextAwareness.managementPhaseShown = false
+        s.assessmentCheckpointActive = true
+    }
     const handler = createChatMessageTransformHandler(
         clientWith(1_000_000),
         new Map([[SES, s]]),
         captureLogger(),
-        config(),
+        config({ topologyAtCheckpoint: opts.topologyAtCheckpoint }),
     )
     const messages = conversation()
     await handler({}, { messages })
@@ -275,6 +285,70 @@ describe("CP-ctx-047 seam 3 - hooks.ts joins the adapter to the carrier", () => 
         assert.ok(
             !text.includes("<context-topology>"),
             "§3.2 gates the topology to a management step; it rendered outside one",
+        )
+    })
+})
+
+/**
+ * CP-ctx-047 U-5 / item 13 - the checkpoint variant, END TO END through the real transform.
+ *
+ * Before item 13 the adapter accepted `omitBodyProtected` but no config path reached it, so the
+ * variant was unreachable. Reachability needs BOTH gates: the build gate in `hooks.ts` and the
+ * carry gate in `inject.ts`. These drive the real handler, so a break in either fails here.
+ */
+describe("CP-ctx-047 U-5 - topologyAtCheckpoint makes the checkpoint variant reachable", () => {
+    it("FIXTURE GUARD: the checkpoint survives the transform and a carrier is emitted", async () => {
+        const { messages, state } = await runTransform({ checkpoint: true, topologyAtCheckpoint: true })
+        assert.equal(
+            state.assessmentCheckpointActive,
+            true,
+            "the checkpoint closed during the transform - every assertion below would be true for the wrong reason",
+        )
+        assert.equal(state.contextAwareness.managementPhaseActive, false, "not a checkpoint at all")
+        assert.ok(messages.length > 3, "transform appended nothing - it never ran")
+    })
+
+    it("DEFAULT OFF: a checkpoint renders no topology", async () => {
+        const { text } = await runTransform({ checkpoint: true })
+        assert.ok(
+            !text.includes("<context-topology>"),
+            "the checkpoint variant rendered with topologyAtCheckpoint defaulted off",
+        )
+    })
+
+    it("ENABLED: the same checkpoint renders a real grid", async () => {
+        const { text } = await runTransform({ checkpoint: true, topologyAtCheckpoint: true })
+        assert.ok(text.includes("<context-topology>"), "no topology element at an enabled checkpoint")
+        // Not merely the element: the grid proves the census ran rather than the adapter
+        // short-circuiting to its unavailable template.
+        assert.ok(text.includes("1 (0-20%)"), "topology present but not a rendered grid")
+    })
+
+    it("THE U-5 PROPERTY: the checkpoint variant omits body-protected, management keeps it", async () => {
+        const mgmt = await runTransform()
+        // POSITIVE CONTROL first. If a management render did not carry the column either, the
+        // absence below would say nothing about the variant.
+        assert.ok(
+            mgmt.text.includes("body-protected"),
+            "management render lacks body-protected - the contrast below cannot discriminate",
+        )
+        const cp = await runTransform({ checkpoint: true, topologyAtCheckpoint: true })
+        assert.ok(
+            !cp.text.includes("body-protected"),
+            "§3.2: the checkpoint variant must omit the authority column",
+        )
+        // and it is the VARIANT, not an empty render - composition survives.
+        assert.ok(cp.text.includes("<context-topology>"), "variant lost its block entirely")
+    })
+
+    it("NO ENUMERATION: a checkpoint render does not publish the observation spine", async () => {
+        const mgmt = await runTransform()
+        // POSITIVE CONTROL: management does publish it, so absence below is a real difference.
+        assert.ok(mgmt.state.observationSpine, "management render published no spine")
+        const cp = await runTransform({ checkpoint: true, topologyAtCheckpoint: true })
+        assert.ok(
+            !cp.state.observationSpine,
+            "§3.2: a checkpoint render must not admit enumeration, which browses the spine",
         )
     })
 })

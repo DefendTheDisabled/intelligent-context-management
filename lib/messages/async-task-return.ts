@@ -933,7 +933,7 @@ export type AsyncRegionListEntry = {
  * enters durable state (§3.3).
  *
  * IT IS ALSO THE ENUMERATION, which is why the value grew past the bare key. A region has no
- * callID and is absent from `manageableIdMap` (11 B2), so without a sibling enumeration a
+ * callID and is absent from `manageableIdMap` (§11 B2), so without a sibling enumeration a
  * promoted region would have no membership record at all. Appending here at the grant is what
  * closes that gap, and appending is all it does: the map is never rebuilt mid-phase, so an
  * in-flight ref stays valid for the whole phase exactly as a callID ref does.

@@ -1,5 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import {
     getInvalidConfigKeys,
     validateConfigTypes,
@@ -226,5 +227,37 @@ describe("CP-044 snapshot config back-compat", () => {
             sweepIntervalHours: 24,
             sessionCapGiB: 4,
         })
+    })
+})
+
+describe("CP-ctx-047 U-5 - the topologyAtCheckpoint config path", () => {
+    it("ships OFF by default, in code and in the schema, and the two agree", () => {
+        // 3.2 states the default explicitly. The step-7A mutation calibration found it
+        // UNGUARDED: flipping the shipped default killed nothing across the whole suite, which
+        // would silently enable the checkpoint variant for every user who never sets the key.
+        const cfg = deepCloneConfig(defaultConfig)
+        assert.equal(cfg.contextAwareness.topologyAtCheckpoint, false, "code default must be off")
+        const schema = JSON.parse(readFileSync(new URL("../icm.schema.json", import.meta.url), "utf8"))
+        const declared = schema.properties.contextAwareness.properties.topologyAtCheckpoint
+        assert.equal(declared.type, "boolean")
+        assert.equal(declared.default, false, "schema default must be off")
+        // Code and schema can drift independently, so agreement is its own assertion.
+        assert.equal(declared.default, cfg.contextAwareness.topologyAtCheckpoint)
+    })
+
+    it("is a KNOWN key, so a user can actually set it (reachability)", () => {
+        const invalid = getInvalidConfigKeys({ contextAwareness: { topologyAtCheckpoint: true } } as any)
+        assert.deepEqual(invalid, [], "setting it would be rejected as an unknown key")
+        // POSITIVE CONTROL: the same probe must still reject a genuinely unknown key.
+        const control = getInvalidConfigKeys({ contextAwareness: { definitelyNotAKey: true } } as any)
+        assert.ok(control.length > 0, "probe is void - it accepts anything")
+    })
+
+    it("rejects a non-boolean", () => {
+        const errs = validateConfigTypes({ contextAwareness: { topologyAtCheckpoint: "yes" } } as any)
+        assert.ok(
+            errs.some((e: any) => e.key === "contextAwareness.topologyAtCheckpoint"),
+            "a non-boolean was accepted",
+        )
     })
 })

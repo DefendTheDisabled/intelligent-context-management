@@ -314,9 +314,7 @@ async function runParent(): Promise<void> {
             stepProtection: 0,
             statusInjection: "every-step",
             positionHints: false,
-            capacityListRefresh: true,
-            manageableListCap: 0,
-            maxRearms: 0,
+            topologyAtCheckpoint: false,
             disabledAgents: [],
         },
         tools: {

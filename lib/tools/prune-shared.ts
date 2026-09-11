@@ -188,7 +188,7 @@ export async function executePruneOperation(
 
     // Validate and filter IDs — compound refs resolved via Map lookup
     for (const ref of toolRefs) {
-        // 3.2's SCALE-MISMATCH cause. A bare `msgNNNN` is not a missing tool output, and the
+        // §3.2's SCALE-MISMATCH cause. A bare `msgNNNN` is not a missing tool output, and the
         // generic identity cause below would name no reachable target for a form that cannot
         // carry one. That is the misdirection shape the wave-end audit repaired. What it did
         // wrong is structural and one keystroke from correct, so the cause says so.
