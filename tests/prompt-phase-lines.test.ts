@@ -114,11 +114,12 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
                 [
                     "- **`icm-cmd init-management`** — enter management phase",
                     "- **`icm-cmd promote <ref> [<ref> ...]`** — make protected outputs eligible during management",
+                    "- **`icm-cmd enumerate [tools|regions|blocks] [<msgNNNN> ...] [--sort size]`** — sizes, position and protection by message, class or message set during management; `--help` for bands, ranges, limits and paging",
                     "- **`icm-cmd queue-clear [prune|extract-distill|compress]`** — clear your staged queue (all of it, or one tool's operations) during management",
                     "- **`icm-cmd context-status`** — read your current context figure and checkpoint distance; the result stays in your context as an anchor you can return to",
                 ].join("\n"),
             ),
-            "system prompt preserves the four-line agent CLI block byte-exactly",
+            "system prompt preserves the five-line agent CLI block byte-exactly",
         )
     })
 
@@ -171,11 +172,32 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         const positionSentence =
             "**Sequence by reprocessing cost.** When an item shows a position (`pos ~N%`), it marks how deep it sits from your context's foundation, not how full your context is — a re-processing cost: refining it rebuilds everything from that depth forward, so the earliest items anchor a stable foundation while recent ones are nearly free to touch."
         const statusLine =
-            "1. **Environmental status** — `[context: <used>/<limit> tokens (N%) | ~NK before model input limit]`. The current state of your workspace, like a gauge reading. It is *information* — not a directive, and not the result of a call you made. ICM measures your usage every step but shows you this line only at meaningful moments (turn starts, phase transitions, checkpoints, threshold crossings), and the gap between them is unpredictable — a step, or most of a long turn. So it tells you what ICM reported then, and nothing about the steps since. When context capacity is about to change what you do, get a current figure first: `icm-cmd context-status` returns one on demand. Otherwise let it sit in the background."
+            "1. **Environmental status** — `[context: <used>/<limit> tokens (N%) | ~NK before model input limit]`: your usage as ICM last measured it — every management step when a figure is available; outside management, at the cadence your configuration sets. `icm-cmd context-status` returns a current figure on demand."
 
         assert.ok(rendered.includes(positionSentence), "position-hint disambiguation is exact")
         assert.ok(rendered.includes(statusLine), "environmental-status passage is exact")
         assert.doesNotMatch(rendered, /the figure reflects the previous turn and may lag/)
+        // CP-ctx-047 Block 10: retired phrasings, asserted negatively so a revert fails loudly
+        assert.doesNotMatch(rendered, /only at meaningful moments/)
+        assert.doesNotMatch(rendered, /like a gauge reading/)
+        assert.doesNotMatch(rendered, /The current state of your workspace/)
+        assert.doesNotMatch(rendered, /nothing about the steps since/)
+    })
+
+    it("renders CP-ctx-047 landing-1 CLI and licensing surfaces byte-exactly", () => {
+        const rendered = renderSystemPrompt(allTools)
+
+        // Block 3: the enumerate CLI entry, inserted after promote
+        const enumerateEntry =
+            "- **`icm-cmd enumerate [tools|regions|blocks] [<msgNNNN> ...] [--sort size]`** — sizes, position and protection by message, class or message set during management; `--help` for bands, ranges, limits and paging"
+        assert.ok(rendered.includes(enumerateEntry), "enumerate CLI entry is exact")
+
+        // Block 6: licensing is phase state alone, never coupled to a rendered surface
+        assert.ok(
+            rendered.includes("are licensed only during a management phase."),
+            "tool licensing names the phase alone",
+        )
+        assert.doesNotMatch(rendered, /when the environment surfaces management targets/)
     })
 
     it("renders the Attribution exemplar handles byte-exactly", () => {
