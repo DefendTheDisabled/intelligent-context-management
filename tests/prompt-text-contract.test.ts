@@ -53,7 +53,7 @@ const system = () => renderSystemPrompt(ALL_TOOLS)
 const S7 =
     "Prune removes a tool output's content, or an eligible block, when it carries no signal forward."
 const S1 =
-    "`preserve` keeps the whole message containing any output you name beside your summary — co-located reasoning and assistant text included; name a tool output by its compound ref and a Task callback by its message ref. A protected task return is kept the same way without your naming it: compression flows *around* its whole message. To consolidate a finished Task-bearing message *into* the summary, `icm-cmd promote` it first, then compress."
+    "`preserve` keeps a message whole by its message ref. By a tool output's compound ref it keeps that output with its message's reasoning and text; the message's other tool outputs are removed unless protected from compression. A protected task return is kept the same way without your naming it: compression flows *around* it. To consolidate a finished Task-bearing message *into* the summary, `icm-cmd promote` it first, then compress."
 
 describe("CP-038 4.15.1 - system.md (S-1, S-6, S-7)", () => {
     it("S-7 + S-1 land as ONE composed edit, S-7 immediately followed by S-1 byte-identical", () => {
@@ -97,9 +97,14 @@ describe("CP-038 4.15.2 + CP-ctx-048 - compress.md", () => {
         assert.ok(c.includes("replacing the messages in the range"), "C-0")
         assert.ok(c.includes("identified by message or compressed-block IDs."), "C-8")
         assert.ok(c.includes("Protected anchors are retained"), "C-1 header")
-        assert.ok(c.includes("entire containing message"), "C-1 retention unit")
-        assert.ok(c.includes("keeping its whole containing message"), "C-2")
-        assert.ok(c.includes("whole containing message"), "C-3 preserve unit")
+        assert.ok(c.includes("keeping its message's reasoning and assistant text."), "C-1 retention unit")
+        assert.ok(
+            c.includes(
+                "An anchor passes through any compress range while the eligible surrounding messages consolidate into your summary.",
+            ),
+            "C-2",
+        )
+        assert.ok(c.includes("are the anchors your summary consolidates around"), "C-3 surviving bullet")
         assert.ok(c.includes("where its text belongs"), "C-9")
         assert.ok(c.includes("boundary must resolve"), "C-10")
     })
@@ -135,6 +140,11 @@ describe("CP-038 4.15.2 + CP-ctx-048 - compress.md", () => {
         assert.ok(!c.includes("task returns always pass through as anchors regardless"), "C-6")
         assert.ok(!c.includes("where that block's content is relevant"), "C-9")
         assert.ok(!c.includes("must reference a message **at or before**"), "C-10")
+        // CP-ctx-047 Block 11 retires reading A ("preserve keeps the whole containing message").
+        // These are the regression guards: reverting any of the three surfaces re-introduces one.
+        assert.ok(!c.includes("whole containing message"), "Block 11: retired preserve/anchor unit")
+        assert.ok(!c.includes("entire containing message"), "Block 11: retired C-1 retention unit")
+        assert.ok(!c.includes("not surgical part-only retention"), "Block 11: :20 sentence deleted")
     })
 
     it("RET: C-4/C-5 and the untouched neighbours survive", () => {
@@ -147,9 +157,9 @@ describe("CP-038 4.15.2 + CP-ctx-048 - compress.md", () => {
         assert.ok(c.includes("signal lost is *irreversible*"), "C-5")
         assert.ok(
             c.includes(
-                "An anchor passes through any compress range, keeping its whole containing message, while the eligible surrounding messages consolidate into your summary.",
+                "An anchor passes through any compress range while the eligible surrounding messages consolidate into your summary.",
             ),
-            "CP-ctx-054 C-2 rule",
+            "CP-ctx-054 C-2 rule, as amended by CP-ctx-047 Block 11",
         )
         assert.ok(
             !c.includes(
@@ -195,7 +205,7 @@ describe("CP-038 4.15.9 - compress argument-schema describes", () => {
         assert.ok(s.includes("Complete technical summary replacing the range's eligible messages"))
         assert.ok(
             s.includes(
-                "Compound refs of tool outputs to preserve within the range \u2014 each keeps its whole containing message beside the summary",
+                "Refs within the range to keep beside the summary: a message ref keeps the whole message; a tool output's compound ref keeps that output and its message's text, and its other tool outputs are removed unless protected from compression",
             ),
         )
         // Negatives pin the COMPLETE emitted describe, not a fragment. 4.15.9's corpus governs

@@ -38,7 +38,7 @@ the context you will work from?" Three dispositions:
 Where eligibility arrived by the reset rather than from a promotion you chose, supply the
 weighing that promotion would have forced — item by item. Most of it still releases. Retain's
 objective and constraints are often the user's own words; anything eligible that you mean to
-keep must sit outside the range you compress — `preserve` reaches tool outputs, not messages.
+keep must sit outside the range you compress, or in its `preserve`.
 
 ### Plan, stage, execute
 

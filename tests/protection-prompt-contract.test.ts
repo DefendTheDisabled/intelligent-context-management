@@ -23,11 +23,11 @@ const BASE_FLAGS: ToolFlags = {
 }
 
 const TASK_ANCHOR_SENTENCE =
-    "A protected task return is kept the same way without your naming it: compression flows *around* its whole message."
+    "A protected task return is kept the same way without your naming it: compression flows *around* it."
 const TASK_PROMOTE_SENTENCE =
     "To consolidate a finished Task-bearing message *into* the summary, `icm-cmd promote` it first, then compress."
 const PRESERVE_SENTENCE =
-    "`preserve` keeps the whole message containing any output you name beside your summary — co-located reasoning and assistant text included; name a tool output by its compound ref and a Task callback by its message ref."
+    "`preserve` keeps a message whole by its message ref. By a tool output's compound ref it keeps that output with its message's reasoning and text; the message's other tool outputs are removed unless protected from compression."
 const TASK_FOLD_LINE =
     "Task returns are not compress anchors in this configuration — a range containing one can fold its whole message into your summary; to keep it, name it in `preserve` (a callback by its message ref, `msgNNNN`)."
 
@@ -183,7 +183,7 @@ describe("CP-ctx-054 L7a config-neutral compress prompt", () => {
         )
         assert.ok(
             prompt.includes(
-                "An anchor passes through any compress range, keeping its whole containing message, while the eligible surrounding messages consolidate into your summary.",
+                "An anchor passes through any compress range while the eligible surrounding messages consolidate into your summary.",
             ),
         )
         assert.ok(
@@ -232,7 +232,7 @@ describe("CP-ctx-054 L7a model-visible parameter descriptions", () => {
         )
         assert.ok(
             compress.includes(
-                "Compound refs of tool outputs to preserve within the range — each keeps its whole containing message beside the summary; an asynchronous Task callback's message ref keeps that message",
+                "Refs within the range to keep beside the summary: a message ref keeps the whole message; a tool output's compound ref keeps that output and its message's text, and its other tool outputs are removed unless protected from compression",
             ),
         )
         assert.equal(distill.includes("promoted asynchronous Task callback"), false)

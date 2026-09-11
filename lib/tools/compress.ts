@@ -116,7 +116,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 .array(tool.schema.string())
                 .optional()
                 .describe(
-                    "Compound refs of tool outputs to preserve within the range — each keeps its whole containing message beside the summary; an asynchronous Task callback's message ref keeps that message",
+                    "Refs within the range to keep beside the summary: a message ref keeps the whole message; a tool output's compound ref keeps that output and its message's text, and its other tool outputs are removed unless protected from compression",
                 ),
             replace: tool.schema
                 .array(tool.schema.string())
@@ -211,9 +211,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // Resolve preserve refs to callIDs (§5.5 — survive alongside summary)
             //
             // CP-040 §4.4/§4.6 — `preserve` is ADDITIVE here, not redefined. A tool-output
-            // COMPOUND ref keeps its whole containing message exactly as before; a MESSAGE ref
-            // now keeps that message directly, which is what retains a promoted callback whose
-            // Task hold the grant has released. What `preserve` still does not take is a
+            // COMPOUND ref keeps that output with its message's reasoning and text, while the
+            // message's OTHER tool outputs are removed unless protected from compression
+            // (CP-ctx-047 Block 11); a MESSAGE ref keeps that message whole, which is what
+            // retains a promoted callback
+            // whose Task hold the grant has released. What `preserve` still does not take is a
             // REGION ref (`msgNNNN-task_result`): regions exist below the scale compress
             // operates at, and that is the sense in which §4.6 says compress "rejects a
             // compound ref" — a region one. A tool-output compound ref remains valid, as the
@@ -320,7 +322,10 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 ) {
                     protectedToolIds.add(toolCallId)
                 } else if (preserveCallIds.has(toolCallId)) {
-                    // Preserve parameter — each keeps its whole containing message beside the summary
+                    // Preserve parameter (compound ref) - protects THIS output only. Its message is
+                    // retained because it holds a protected part, but the message's OTHER tool
+                    // outputs still fall to `manageableToolIds` below and are removed by this
+                    // compress unless separately protected (CP-ctx-047 Block 11)
                     protectedToolIds.add(toolCallId)
                 } else {
                     manageableToolIds.push(toolCallId)
