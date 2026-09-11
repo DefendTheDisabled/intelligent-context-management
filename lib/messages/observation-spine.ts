@@ -117,6 +117,30 @@ export interface SpineOccurrence {
      * Absent on tool and block occurrences, which carry their own grant identities.
      */
     readonly grantKey?: string
+    /**
+     * A region occurrence's CLASSIFIED REGION TAG — the `task_result` in `msg0042-task_result`.
+     *
+     * CAPTURED BECAUSE THE KEY IS WRITE-ONLY, which is a stronger reason than `grantKey`'s. A
+     * region's ref is its message ref plus this tag (§4.1, §4.2 item 3), and `regionKey` already
+     * contains the tag — but `asyncRegionKey` is `stableCanonicalJson([kind, parentMessageId,
+     * partId, region])` and its docblock states the constraint outright: "nothing reads the key
+     * back." Parsing it here would make a reader of an identity whose whole safety argument is
+     * that it has none, and would silently couple the ref grammar to an encoding free to change.
+     * `grantKey`'s length-prefixed form is equally unparsed, for the same reason.
+     *
+     * WITHOUT IT EVERY REGION ROW LOSES ITS ADDRESS, not merely its tidiness. §4.2 item 3 reserves
+     * the descriptive `msgNNNN part N` / `no region ref (<cause>)` form for a classified region
+     * with no positive host evidence; rendering every region that way would report absent evidence
+     * that is in fact present — overstating unaddressability, which is the wrong direction to be
+     * wrong in (the same asymmetry `grantKey` records one field up).
+     *
+     * SOURCED WHERE BOTH IDENTITIES EXIST. `callbackVerdictsFrom` is the only point downstream
+     * holding the tag beside the census key, exactly as `grantKey` records — so the caller that
+     * derives one derives the other, from the same three fields, in the same loop.
+     *
+     * Absent on tool and block occurrences, which have no region tag.
+     */
+    readonly regionTag?: string
     /** Presented ordinal of the owning message, fixed at capture — the default order's first key. */
     readonly messageOrdinal: number
     /** Opening part ordinal within that message — the default order's second key. */
@@ -207,6 +231,7 @@ interface OccurrenceAccumulator {
     managed: number
     step?: number
     grantKey?: string
+    regionTag?: string
     messageOrdinal: number
     partOrdinal: number
 }
@@ -246,9 +271,24 @@ export function buildObservationSpine(input: {
      * protection it cannot establish.
      */
     regionGrantKeys?: ReadonlyMap<string, string>
+    /**
+     * `regionKey` → the classified region tag, built by the caller in the same loop as
+     * `regionGrantKeys`. See `SpineOccurrence.regionTag`.
+     *
+     * Absent leaves region occurrences without a tag, which costs them their ref and nothing else:
+     * the row falls back to §4.2 item 3's descriptive form rather than inventing an address.
+     */
+    regionTags?: ReadonlyMap<string, string>
 }): ObservationSpine {
-    const { transformGeneration, presented, census, decision, toolStepAtPart, regionGrantKeys } =
-        input
+    const {
+        transformGeneration,
+        presented,
+        census,
+        decision,
+        toolStepAtPart,
+        regionGrantKeys,
+        regionTags,
+    } = input
 
     // Gate 1 — an unbounded gap. No counter identity makes an incomplete walk countable.
     if (census.incomplete.length > 0) {
@@ -356,6 +396,10 @@ export function buildObservationSpine(input: {
                         owner.regionKey !== undefined
                             ? regionGrantKeys?.get(owner.regionKey)
                             : undefined,
+                    regionTag:
+                        owner.regionKey !== undefined
+                            ? regionTags?.get(owner.regionKey)
+                            : undefined,
                     messageOrdinal: ordinalById.get(owner.messageId) ?? Number.MAX_SAFE_INTEGER,
                     partOrdinal,
                 }
@@ -406,6 +450,7 @@ export function buildObservationSpine(input: {
             managed: acc.managed,
             step: acc.step,
             grantKey: acc.grantKey,
+            regionTag: acc.regionTag,
             messageOrdinal: acc.messageOrdinal,
             partOrdinal: acc.partOrdinal,
         })),

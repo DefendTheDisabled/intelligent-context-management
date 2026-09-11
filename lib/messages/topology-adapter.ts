@@ -250,9 +250,16 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
     // store that may have changed since — so it needs the KEY, not a frozen answer. Caching the
     // answer instead would be the one thing §4.4 forbids: authority frozen into the observer cache.
     const regionGrantKeys = new Map<string, string>()
+    // CP-ctx-047 §4.1/§4.2 — the region's ADDRESS, derived in the same loop and for the same
+    // reason as the grant key beside it. A region ref is its message ref plus this tag, and
+    // `asyncRegionKey` — which already contains it — is explicitly write-only ("nothing reads the
+    // key back"), so the tag has to travel rather than be recovered. This loop is the only point
+    // holding it beside the census key. See `SpineOccurrence.regionTag`.
+    const regionTags = new Map<string, string>()
     for (const verdict of callbacks ?? []) {
         const grantKey = regionGrantKey(verdict.messageId, verdict.partId, verdict.regionTag)
         regionGrantKeys.set(verdict.regionKey, grantKey)
+        regionTags.set(verdict.regionKey, verdict.regionTag)
         if (promotedKeys.has(grantKey)) regionGrants.add(verdict.regionKey)
     }
 
@@ -304,6 +311,7 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
         // `callback-region` unit exists for the spine to key anyway, so this is empty-vs-absent
         // with no lost distinction — the same reasoning the `regionGrants` scope above records.
         regionGrantKeys: callbacks === undefined ? undefined : regionGrantKeys,
+        regionTags: callbacks === undefined ? undefined : regionTags,
     })
 
     return {

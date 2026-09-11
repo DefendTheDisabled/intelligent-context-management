@@ -35,6 +35,9 @@
 
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+import { dirname, join } from "node:path"
 import { createSessionState, resetSessionState } from "../lib/state/state.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
@@ -604,6 +607,156 @@ describe("CP-ctx-047 §5.3 — `role` and `grantKey` carry what the raw array ca
                 "form and a raw callID are different identities, and `body-protected.ts:92-101` " +
                 "records what happens when one is asked in the other's domain: the lookup misses " +
                 "every time while reading as a plain set lookup",
+        )
+    })
+})
+
+// ============================================================================
+// F. The FIFTH authority-input field — `regionTag`, the region's own ADDRESS (§4.1, §4.2 item 3).
+//
+// WHY IT IS CAPTURED AND NOT DERIVED, which is a STRONGER reason than its four siblings'. A
+// region's ref is its message ref plus this tag, and `regionKey` already contains the tag — but
+// `asyncRegionKey` is `stableCanonicalJson([...])` whose docblock states the constraint outright:
+// "nothing reads the key back." Recovering the tag by parsing would make a reader of an identity
+// whose entire safety argument is that it has none.
+//
+// THE COST OF ABSENCE IS AN ADDRESS, NOT A FIGURE. Without the tag a region row falls back to
+// §4.2 item 3's descriptive `msgNNNN part N` / `no region ref (<cause>)` form. That form is
+// reserved for a region with NO positive host evidence, so applying it to every region would
+// report absent evidence that is in fact present — overstating unaddressability. Erring toward
+// "you cannot reach this" when the agent can is the wrong direction, the same asymmetry
+// `grantKey` records.
+//
+// These fixtures use a REAL classified callback envelope, because a `callback-region` unit only
+// exists when the census matches one. The four groups above all pass `callbacks: []` and so
+// contain no region occurrence at all — a regionTag assertion there would observe nothing.
+// ============================================================================
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ENVELOPES = JSON.parse(
+    readFileSync(join(HERE, "fixtures", "opencode-task-return-envelopes.json"), "utf8"),
+)
+const CHILD: string = ENVELOPES.childSessionId
+const REGION_KEY = "region-key-spine"
+const REGION_TAG = "task_result"
+
+function callbackEnvelopeText(name: string): string {
+    const found = ENVELOPES.cases.find((c: any) => c.name === name)
+    assert.ok(found, `fixture case "${name}" is missing`)
+    return found.text
+}
+
+function callbackMessage(id: string, text: string): any {
+    return {
+        info: { id, sessionID: SES, role: "user", time: { created: 100 } },
+        parts: [
+            { id: `${id}_p`, type: "text", synthetic: true, text, messageID: id, sessionID: SES },
+        ],
+    }
+}
+
+const REGION_VERDICT: any = {
+    messageId: "m_cb",
+    partId: "m_cb_p",
+    regionKey: REGION_KEY,
+    regionTag: REGION_TAG,
+    childSessionId: CHILD,
+    state: "completed",
+}
+
+/** Capture over a presented array that really holds a classified callback region. */
+function captureWithRegion(extra: Record<string, unknown> = {}): any {
+    const presented = [
+        makeUserMessage("m_user"),
+        callbackMessage("m_cb", callbackEnvelopeText("completed.evidence_line")),
+    ]
+    const state: any = createSessionState()
+    const census = censusComposition({
+        messages: presented,
+        activeTable: new Map(),
+        activeBlocks: new Map(),
+        callbacks: [REGION_VERDICT],
+        managedRegionKeys: new Set<string>(),
+        withheldRegionKeys: new Set<string>(),
+    })
+    return buildObservationSpine({
+        transformGeneration: state.transformGeneration,
+        presented,
+        census,
+        decision: decideObservationCounter(state),
+        ...extra,
+    })
+}
+
+describe("CP-ctx-047 §4.2 — `regionTag` is the region's address, carried not parsed", () => {
+    it("FIXTURE GUARD: the walk really produced a region occurrence to carry a tag", () => {
+        const spine = captureWithRegion()
+        assert.equal(spine.kind, "available", "FIXTURE GUARD: the census completed")
+        const regions = spine.occurrences.filter((o: any) => o.kind === "region")
+        assert.equal(
+            regions.length,
+            1,
+            "FIXTURE GUARD: the envelope matched and minted exactly one `callback-region` " +
+                "occurrence. If this is 0 the fixture cannot express the property at all, and " +
+                "every assertion below would pass vacuously against an empty filter",
+        )
+        assert.equal(regions[0].regionKey, REGION_KEY, "FIXTURE GUARD: keyed as the verdict says")
+    })
+
+    it("carries the tag the caller supplied, keyed by regionKey", () => {
+        const spine = captureWithRegion({
+            regionTags: new Map<string, string>([[REGION_KEY, REGION_TAG]]),
+        })
+        const region = spine.occurrences.find((o: any) => o.kind === "region")
+        assert.equal(
+            region.regionTag,
+            REGION_TAG,
+            "the tag rides the spine so `enumerate` can compose `msgNNNN-task_result` out of band",
+        )
+    })
+
+    it("is ABSENT when no map is supplied — no address invented from nothing", () => {
+        const spine = captureWithRegion()
+        const region = spine.occurrences.find((o: any) => o.kind === "region")
+        assert.equal(
+            region.regionTag,
+            undefined,
+            "NEGATIVE CONTROL: absence must not materialize a default tag. A fabricated " +
+                "`task_result` would render an address the resolver then rejects; undefined " +
+                "routes the row to §4.2 item 3's descriptive form instead",
+        )
+    })
+
+    it("DOMAIN CONTROL: a map keyed in the callId domain never reaches a region", () => {
+        // The shape that WOULD match if the lookup were keyed by anything but `regionKey`.
+        const spine = captureWithRegion({
+            regionTags: new Map<string, string>([
+                ["m_cb_p", "wrong_by_partid"],
+                ["m_cb", "wrong_by_messageid"],
+            ]),
+        })
+        const region = spine.occurrences.find((o: any) => o.kind === "region")
+        assert.equal(
+            region.regionTag,
+            undefined,
+            "neither the partId nor the messageId is the key. This is `grantKey`'s lesson in the " +
+                "tag's domain: a lookup in the wrong domain misses every time while reading as a " +
+                "plain map get",
+        )
+    })
+
+    it("a TOOL occurrence never takes a region tag, whatever the map holds", () => {
+        const presented = [makeUserMessage("m_user"), makePairMessage()]
+        const spine = captureWith(createSessionState(), presented, {
+            regionTags: new Map<string, string>([[PAIR_A, "task_result"]]),
+        })
+        const tool = spine.occurrences.find((o: any) => o.kind === "tool")
+        assert.equal(
+            tool.regionTag,
+            undefined,
+            "a tool output's ref is its CallID fragment, never a region tag. Leaking one here " +
+                "would produce `msgNNNN-task_result` for a synchronous output — a ref in the " +
+                "wrong grammar that the region resolver would then claim",
         )
     })
 })
