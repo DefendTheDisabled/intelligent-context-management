@@ -523,6 +523,36 @@ export function buildScope(
 // The handler — §7 item 7. Management-gated, authority-free, and it logs.
 // ============================================================================
 
+/**
+ * Block 9b — the APPROVED help text, byte-exact from CP-ctx-047 §11.
+ *
+ * NOT PARAPHRASED AND NOT REGENERATED. This is user-approved model-visible text: it spells the
+ * whole grammar, and the command is atomic on it — registering while advertising something the
+ * command does not honour is the one failure this piece has spent six sessions avoiding. The
+ * em-dash on the first body line is U+2014; a console renders it as a plain hyphen, so it was
+ * copied from the source file after a codepoint audit rather than transcribed from a terminal.
+ *
+ * It states that a view returns its whole scope, because that is what tells an agent it does not
+ * need to plan for paging — and what makes `--limit` legible as a request for less rather than a
+ * cap to work around. What a row's FIELDS mean is single-homed in Block 1, not repeated here.
+ */
+export const ENUMERATE_HELP = `icm-cmd enumerate [tools|regions|blocks] [<msgNNNN>|<msgNNNN>..<msgMMMM> ...] [--managed] [--band <1-5[,1-5...]>] [--sort size] [--limit <n>]
+icm-cmd enumerate --after <cursor>
+
+  No selector: one row per message — size and part count, size by class with
+  tool-output and region counts, position, protection. tools|regions|blocks:
+  one row per occurrence, with its ref. Message refs and ranges low..high,
+  in any combination: those messages' occurrences; with a class, only that
+  class.
+  --managed: only rows with managed content. --band: bands 1-5, oldest to
+  newest, comma-separated. --sort size: largest first. --limit: fewer rows
+  than the scope holds, 1-999.
+  A view returns its whole scope. A page that did not exhaust it states the
+  rows, mass and largest member it did not show, then the cursor that
+  continues past them; --after <cursor> takes no other arguments.
+  A query fixes which rows you browse and their order; values and positions
+  refresh per page. New material needs a fresh query. Management phase only.`
+
 export interface EnumerateHandlerInput {
     readonly state: SessionState
     readonly config: PluginConfig
@@ -558,8 +588,7 @@ export function handleEnumerate(input: EnumerateHandlerInput): CommandResult {
         return { success: false, message: parsed.message }
     }
     if (parsed.kind === "help") {
-        // Block 9b's approved help text lands WITH registration, so nothing is invented here.
-        return { success: true, message: "icm-cmd enumerate - see `--help` once registered." }
+        return { success: true, message: ENUMERATE_HELP }
     }
 
     const spine = state.observationSpine
@@ -696,7 +725,15 @@ export function renderScopePage(
     }
 
     const built = remaining.map(rowFor).filter((r): r is { row: string; total: number } => r !== null)
-    const fill = fillPage(built.map((b) => b.row), scope.selector.limit)
+    // `--limit` BINDS TO THE CALL THAT GAVE IT, never to the scope (D-14).
+    //
+    // Re-applying it on continuation would make it a PAGE SIZE, which is the thing D-14 removed:
+    // "A view returns its whole scope ... the 48 KiB bound alone divides a scope." It would also
+    // be unescapable — §4.3 rejects a cursor mixed with any selection flag, so an agent that once
+    // said `--limit 3` could never ask for more without abandoning the walk. That is precisely the
+    // "session setting becomes hidden state the agent forgets it set" the pre-field poll rejected
+    // (§10.6). So a continuation returns the rest of the scope, bounded only by the byte budget.
+    const fill = fillPage(built.map((b) => b.row), offset === 0 ? scope.selector.limit : null)
     const unshown = built.slice(fill.shown.length).map((b) => b.total)
     const remainder = formatRemainder(unshown)
 

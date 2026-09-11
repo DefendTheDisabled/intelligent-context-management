@@ -5,6 +5,7 @@ const USAGE = `Usage: icm-cmd <command> [args]
 Commands:
   init-management        Enter management phase
   promote <ref> [...]    Promote protected outputs for this management phase
+  enumerate [class|msg]  Sizes, position and protection (management phase)
   queue-clear [tool]     Clear queued management operations
   context-status         Read current context figure and checkpoint distance
   reset                  Initiate in-session reset`

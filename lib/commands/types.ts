@@ -6,6 +6,7 @@ export interface CommandResult {
 export const ICM_CLI_COMMANDS = [
     "init-management",
     "promote",
+    "enumerate",
     "reset",
     "queue-clear",
     "context-status",

@@ -7,6 +7,7 @@ import { handlePromote } from "./commands/promote"
 import { handleQueueClear } from "./commands/queue-clear"
 import { handleReset } from "./commands/reset"
 import { handleContextStatus } from "./commands/context-status"
+import { handleEnumerate } from "./commands/enumerate"
 import { ICM_CLI_COMMANDS, type CommandResult } from "./commands/types"
 import { resolveInvokerBoundary } from "./state/invoker-boundary"
 import { runLocalMutation } from "./state/mutation-lane"
@@ -265,6 +266,16 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     }
                     if (payload.command === "context-status") {
                         return handleContextStatus({ state, config })
+                    }
+                    // CP-ctx-047 §7 item 7 — deliberately OUTSIDE `AUTHORITY_COMMANDS` above, so
+                    // `:306-308` already dispatches it outside the mutation lane. It changes no
+                    // ICM authority, and "adding a new authority barrier without need would
+                    // convert a diagnostic read into one more thing that can fail" (§4.4). It
+                    // takes neither `client` nor `messages`: composition rides
+                    // `state.observationSpine`, position rides `state.presentationCoordinate`,
+                    // and grants and queue are both already on `state`.
+                    if (payload.command === "enumerate") {
+                        return handleEnumerate({ state, config, logger: slog, args: payload.args })
                     }
                     return { success: false, message: `Unknown ICM CLI command: ${payload.command}` }
                 }
