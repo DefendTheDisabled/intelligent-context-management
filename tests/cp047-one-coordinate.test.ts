@@ -39,6 +39,7 @@ import {
     formatPositionHint,
 } from "../lib/messages/utils.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
+import { positionPct } from "../lib/commands/enumerate.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
 
@@ -257,31 +258,37 @@ describe("CP-ctx-047 §3.6 — presented, not raw", () => {
         )
     })
 
-    it("the same coordinate serves the list render", () => {
+    // CP-ctx-047 step 6: the second consumer here WAS the `<manageable-outputs>` row, and the
+    // FIXTURE GUARD above the assertion existed because the list wrapper rendered even over an
+    // empty population — so an absent row could have made the percentile assertion pass or fail
+    // for reasons unrelated to the coordinate. With the list gone, the "ONE coordinate" claim is
+    // asserted against the two consumers that remain, and the guard's job disappears with the
+    // wrapper: `positionPct` and `formatPositionHint` each return a value or an explicit nothing,
+    // so there is no empty-container state that could fake either result.
+    //
+    // This is a STRONGER form of the same claim. The old pair proved promote and the list each
+    // read A coordinate; this proves the two surviving consumers read THE SAME one, by asserting
+    // both against one occurrence in one state — which is what §3.6 actually says.
+    it("the same coordinate serves enumerate's row and promote's line alike", () => {
         const { state, presented } = promoteFixture()
-        state.managementPhaseEntryThisStep = true
-        state.phaseReason = "optimization-checkpoint"
-        state.managementListInitialized = false
-        state.modelContextLimit = 1_000_000
-        state.contextAwareness.usableCapacity = 1_000_000
-        state.contextAwareness.lastTokenCount = 200_000
-        state.contextAwareness.lastUsagePct = 20
-        state.toolIdList = [TASK_CALL_ID, BASH_CALL_ID]
-
         const messages = [...presented]
         state.transformGeneration++
         capturePresentationCoordinate(state, messages)
-        insertManagementContext(state, makeConfig({ positionHints: true }), noopLogger, messages)
 
-        const injected = collectInjectedText(messages)
-        // The wrapper renders even with nothing in it, so guard on the LINE. Without this, both
-        // assertions below could pass over a list that has no rows to annotate.
-        assert.match(injected, /msg0010-bcoord:/, "FIXTURE GUARD: a real list row rendered")
-        // 83% is the bash occurrence's PRESENTED ordinal (index 5 of 7). Paired with "the list
-        // OMITS on the very state where promote discloses", which renders this identical array
-        // with no coordinate and gets no hint — so the number here is attributable to the stored
+        // 83% is the bash occurrence's PRESENTED ordinal (index 5 of 7 → 5/6). Paired with the
+        // "both consumers OMIT" test below, which uses this identical fixture with NO coordinate
+        // captured and gets nothing from either — so the number here is attributable to the stored
         // coordinate and to nothing else about the array.
-        assert.match(injected, /msg0010-bcoord:.*\(pos ~83%\)/, "list reads the coordinate")
+        assert.equal(
+            formatPositionHint("msg0010-bcoord", state, makeConfig({ positionHints: true })),
+            " (pos ~83%)",
+            "promote's consumer reads the presented ordinal",
+        )
+        assert.equal(
+            positionPct(state, "a_bash"),
+            83,
+            "enumerate's consumer reads the SAME ordinal from the SAME coordinate",
+        )
     })
 })
 
@@ -342,29 +349,22 @@ describe("CP-ctx-047 §3.6 — an unavailable position renders nothing, on every
         assert.match(result.message, /against compress$/, "the line ends clean at the standing clause")
     })
 
-    it("the list OMITS on the very state where promote discloses", () => {
-        const { state, presented } = promoteFixture()
-        state.managementPhaseEntryThisStep = true
-        state.phaseReason = "optimization-checkpoint"
-        state.managementListInitialized = false
-        state.modelContextLimit = 1_000_000
-        state.contextAwareness.usableCapacity = 1_000_000
-        state.contextAwareness.lastTokenCount = 200_000
-        state.contextAwareness.lastUsagePct = 20
-        state.toolIdList = [TASK_CALL_ID, BASH_CALL_ID]
-
-        const messages = [...presented]
+    // CP-ctx-047 step 6: was "the list OMITS on the very state where promote discloses". Re-pointed
+    // onto the two surviving consumers for the reason given on its partner above — and the ROW
+    // fixture guard retires with the wrapper that made it necessary, not with the property.
+    it("both consumers OMIT on the very state that would otherwise disclose", () => {
+        const { state } = promoteFixture()
         assert.equal(state.presentationCoordinate, null, "FIXTURE GUARD: nothing captured")
-        insertManagementContext(state, makeConfig({ positionHints: true }), noopLogger, messages)
 
-        const injected = collectInjectedText(messages)
-        // Guard on the ROW, not the wrapper: the wrapper renders over an empty population, and
-        // both absence assertions below would then be true of a list with nothing in it.
-        assert.match(injected, /msg0010-bcoord:/, "FIXTURE GUARD: a real list row rendered")
-        // Paired with "list reads the coordinate" above, which renders THIS SAME array WITH a
-        // captured coordinate and gets `(pos ~83%)`: the absence here is attributable to the
-        // missing coordinate, not to a list that never annotates anything.
-        assert.doesNotMatch(injected, /\(pos /, "no position in any spelling, and nothing manufactured")
+        // Paired with "the same coordinate serves enumerate's row and promote's line alike", which
+        // uses THIS SAME fixture and ref WITH a captured coordinate and gets `83`: the absence here
+        // is attributable to the missing coordinate, not to consumers that never report one.
+        assert.equal(
+            formatPositionHint("msg0010-bcoord", state, makeConfig({ positionHints: true })),
+            "",
+            "no position in any spelling, and nothing manufactured",
+        )
+        assert.equal(positionPct(state, "a_bash"), null, "and enumerate states none either")
     })
 
     it("positionHints=false suppresses the hint, on a state that would otherwise render one", async () => {
@@ -688,22 +688,24 @@ describe("CP-ctx-047 §3.6 — the transform captures it (production path)", () 
         assert.ok(coordinate.total < messages.length, "and the array really did grow after it")
     })
 
-    it("the list rendered by that transform carries a percentile", async () => {
-        const state = transformState()
-        const handler = createChatMessageTransformHandler(
-            transformClient(),
-            new Map([[T_SES, state]]),
-            transformLogger(),
-            transformConfig(),
-        )
-        const messages = transformConversation()
-        await handler({}, { messages })
-        const injected = collectInjectedText(messages)
-        // FIXTURE GUARD: a real row, not just the wrapper. An empty population would make the
-        // percentile assertion below fail for a reason that has nothing to do with the coordinate.
-        assert.match(injected, /-coord0/, "FIXTURE GUARD: the transform listed a real occurrence")
-        assert.match(injected, /\(pos ~\d+%\)/, "the production list lost its position hint")
-    })
+    // CP-ctx-047 step 6: "the list rendered by that transform carries a percentile" is RETIRED
+    // rather than re-pointed, because after the removal the property is no longer true of the
+    // transform and there is nothing dishonest about saying so. Both surviving percentile
+    // consumers are AGENT-INVOKED — `icm-cmd enumerate` and `icm-cmd promote` — so a transform
+    // renders no `pos ~N%` at all. Re-pointing this at a carrier the transform does emit would
+    // have meant inventing a claim, and asserting the absence would have been the degenerate
+    // shape: trivially true, since nothing in the transform path can produce the string.
+    //
+    // The production-path property this test shared with its neighbour is UNCHANGED and still
+    // guarded, split across the two halves it always really had:
+    //   - THE TRANSFORM CAPTURES a current coordinate, before injection, from the presented order
+    //     — "a real transform stores a current coordinate, taken BEFORE injection", directly above,
+    //     including the `total === 3` assertion that refuses a capture sited after injection.
+    //   - THE CONSUMERS READ IT, continuously and identically — the pair earlier in this file, and
+    //     `tests/cp047-enumerate-rows.test.ts`'s "an early row reads low and the newest reads 100%"
+    //     with its no-coordinate negative control.
+    // What is genuinely gone is only the third link: a percentile rendered unprompted into the
+    // request. That link no longer exists in the product.
 
     /**
      * REACHABILITY. The generation gate is only worth its weight if a transform can really run

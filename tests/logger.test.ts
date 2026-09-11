@@ -343,8 +343,12 @@ describe("C3 — authoritative manageable-map summary line", () => {
         state.contextAwareness.managementPhaseActive = true
         state.phaseReason = "capacity-threshold"
         state.resolvedMode = "optimize"
+        // CP-ctx-047 step 6: `managementListInitialized` was seeded here beside the freeze flag
+        // because the growth gate read BOTH. Item 10 replaced that list-owned readiness conjunct
+        // with `manageableIdMapFrozen` (above), and step 6 deletes the field, so the seed is
+        // dead. The gate's readiness contract is guarded where it lives, by the growth-gate
+        // tests; this fixture only needs the surviving flag.
         state.manageableIdMapFrozen = false
-        state.managementListInitialized = false
         for (const id of callIds) {
             state.toolParameters.set(id, {
                 tool: "bash",

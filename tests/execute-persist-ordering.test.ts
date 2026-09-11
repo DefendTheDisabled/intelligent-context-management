@@ -868,12 +868,19 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
         assert.equal(projected.executeCompletedPendingExit, true, "and takes the ordinary branch")
     })
 
-    it("the candidate never clears the three containers it does not clone", () => {
-        // The reason the split exists. `exitManagementPhase` clears `promotedCallIds`,
-        // `manageableIdMap` and `manageableListSurfacedRefs`; `projectPostInstallState`
-        // shallow-clones neither of them, so running the FULL completion over the candidate
-        // would clear them on the LIVE session before the persist that gates the mutation —
-        // erasing a grant the agent was already told succeeded.
+    it("the candidate never clears the two containers it does not clone", () => {
+        // The reason the split exists. `exitManagementPhase` clears `promotedCallIds` and
+        // `manageableIdMap`; `projectPostInstallState` shallow-clones neither of them, so
+        // running the FULL completion over the candidate would clear them on the LIVE session
+        // before the persist that gates the mutation — erasing a grant the agent was already
+        // told succeeded.
+        //
+        // CP-ctx-047 step 6: `manageableListSurfacedRefs` was the third container named here.
+        // It is deleted with the `<manageable-outputs>` list, and `exitManagementPhase` no
+        // longer clears it. COMMENT-ONLY narrowing — the two runtime assertions below already
+        // covered exactly the two surviving containers and are unchanged, so this test's
+        // discriminating power is untouched (pairs with the same narrowing at
+        // `phase-lifecycle.ts`'s own docblock).
         const live = seededReset("ses_reset_containers")
         const msgs = messages()
         const prepared = prepareReady(live, msgs)

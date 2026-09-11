@@ -27,6 +27,7 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { buildObservationSpine } from "../lib/messages/observation-spine.js"
 import { censusComposition, decideObservationCounter } from "../lib/messages/context-observation.js"
+import { capturePresentationCoordinate } from "../lib/messages/utils.js"
 import {
     blockAuthority,
     capCodePoints,
@@ -337,6 +338,43 @@ describe("CP-ctx-047 §4.3 — a row states its exceptions and nothing else", ()
         const row = renderOccurrenceRow(occ, msg, state, makeConfig({ protectedTools: [] }), ALL_ON)
         assert.match(row, /queued: prune/)
     })
+
+    // PORTED HERE BY CP-ctx-047 step 6, from `async-region-capacity-delta.test.ts`'s retired
+    // "delists a withheld sync output..." - 10.3 control 3's WITHHELD meaning, which the CP says
+    // must port as a MEANING rather than as the delta's display exclusion. The old form asserted
+    // a withheld output vanished from a rendered list; the row form is stronger, because a row
+    // still EXISTS and says why, which is 4.3's "withheld REPLACES a withheld result's size rather
+    // than sitting beside it" (`enumerate.ts:1178`). Nothing pinned that before this port.
+    it("a WITHHELD occurrence reports `withheld` in place of a size", () => {
+        const build = (withhold: boolean) => {
+            const state: any = createSessionState()
+            state.sessionId = SES
+            state.transformGeneration++
+            state.currentStep = 99
+            const presented = [userMessage("m_user"), assistantTool("m_tool", CALL_A, "bash", { command: "x" })]
+            const spine = spineOver(presented, state)
+            const occ = spine.occurrences.find((o: any) => o.kind === "tool")
+            const msg = spine.messages.find((m: any) => m.messageId === occ.messageId)
+            state.toolParameters.set(CALL_A, { tool: "bash", parameters: { command: "x" } })
+            if (withhold) state.overflowWithheldCallIds.add(CALL_A)
+            return renderOccurrenceRow(occ, msg, state, makeConfig({ protectedTools: [] }), ALL_ON)
+        }
+
+        const withheldRow = build(true)
+        assert.match(withheldRow, /withheld/, "the row names the exception")
+        assert.doesNotMatch(
+            withheldRow,
+            /input ~|result ~/,
+            "and REPLACES the size rather than sitting beside it - a withheld result has no body to size",
+        )
+
+        // NEGATIVE CONTROL. Same fixture, same ref, withholding the ONLY difference. Without it the
+        // pair above passes on a renderer that never emits a size breakdown at all, which is
+        // exactly how the absence assertion would rot.
+        const ordinaryRow = build(false)
+        assert.match(ordinaryRow, /input ~|result ~/, "unwithheld, the size really does render")
+        assert.doesNotMatch(ordinaryRow, /withheld/, "and claims no exception")
+    })
 })
 
 // ============================================================================
@@ -491,5 +529,71 @@ describe("CP-ctx-047 §5.2 — region and block relations are their own", () => 
 
         state.promotedCallIds.add("region:2:mm") // the GRANT domain
         assert.deepEqual([...regionAuthority(withKey, state, cfg, ALL_ON).protectedOps], [], "released")
+    })
+})
+
+// ============================================================================
+// H. POSITION - ported here by CP-ctx-047 step 6.
+//
+// This property was guarded against the `<manageable-outputs>` render, in
+// `tests/cache-aware-operations.test.ts`'s F3a pair, until step 6 removed that surface. A row's
+// `pos ~N%` (`enumerate.ts:1187`, `:1232`) is now one of the two carriers the coordinate survives
+// on, and NOTHING pinned it before this port - so the guard is re-homed rather than retired.
+//
+// It is the CONTINUITY half only. The toggle half stays on promote's confirmation, because
+// `positionPct` takes no config: an `enumerate` row reports position whether or not
+// `positionHints` is set, so a toggle test written here would pass for the wrong reason.
+// ============================================================================
+
+describe("CP-ctx-047 3.6 - a row's position is the ONE coordinate, read continuously", () => {
+    const CALL_EARLY = "toolu_01EARLYaa"
+    const CALL_LATE = "toolu_01LATEbbb"
+
+    /** Six presented messages, tools at index 1 and index 5 - so 1/5 and 5/5 of the span. */
+    function twoToolFixture() {
+        const state: any = createSessionState()
+        state.sessionId = SES
+        state.transformGeneration++
+        state.currentStep = 5
+        const presented = [
+            userMessage("m0"),
+            assistantTool("m1", CALL_EARLY, "bash", { command: "echo early" }),
+            userMessage("m2"),
+            userMessage("m3"),
+            userMessage("m4"),
+            assistantTool("m5", CALL_LATE, "bash", { command: "echo late" }),
+        ]
+        const spine = spineOver(presented, state)
+        const early = spine.occurrences.find((o: any) => o.callId === CALL_EARLY)
+        const late = spine.occurrences.find((o: any) => o.callId === CALL_LATE)
+        assert.ok(early && late, "FIXTURE GUARD: the walk minted BOTH tool occurrences")
+        assert.notEqual(
+            early.messageId,
+            late.messageId,
+            "FIXTURE GUARD: the two occurrences sit in DIFFERENT messages - same-message tools " +
+                "share one coordinate, which would make the contrast below unobservable",
+        )
+        return { state, presented, spine, early, late }
+    }
+
+    const rowFor = (f: any, occ: any): string =>
+        renderOccurrenceRow(occ, f.spine.messages.find((m: any) => m.messageId === occ.messageId), f.state, makeConfig(), ALL_ON)
+
+    it("an early row reads low and the newest reads 100%", () => {
+        const f = twoToolFixture()
+        capturePresentationCoordinate(f.state, f.presented)
+
+        assert.match(rowFor(f, f.early), /pos ~20%/, "index 1 of 6 is a fifth of the span")
+        assert.match(rowFor(f, f.late), /pos ~100%/, "the newest message is the full span")
+    })
+
+    it("NEGATIVE CONTROL: with no captured coordinate a row states no position at all", () => {
+        // Without this the two numbers above are not attributable to the COORDINATE - a renderer
+        // deriving an ordinal from the array it was handed would satisfy them identically. Here
+        // the same fixture and the same rows are asked with nothing captured, and must go silent.
+        const f = twoToolFixture()
+
+        assert.doesNotMatch(rowFor(f, f.early), /pos ~/)
+        assert.doesNotMatch(rowFor(f, f.late), /pos ~/)
     })
 })

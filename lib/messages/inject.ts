@@ -180,42 +180,6 @@ const buildContextStatus = (
     return contextFigure
 }
 
-// XML wrappers
-export const wrapManageableItems = (
-    content: string,
-    inManagementCycle: boolean,
-    phaseReason?: PhaseReason,
-    _mode?: ManagementMode | string,
-): string => {
-    // Pass 2b: the header sits above the DURABLE base every management step (B6), so it is a
-    // minimal, byte-stable LABEL only. The entry imperative (orient to purpose, plan, apply
-    // Context Optimization) now lives in the standalone management-entry directive (A7) — not
-    // here, so it is not duplicated and does not churn per step. Phase STATE lives in the U1
-    // phase indicator (M2); the reset note is list-scope info (what is eligible), not phase state.
-    let header: string
-    if (inManagementCycle) {
-        header =
-            phaseReason === "in-session-reset"
-                ? // CP-036 §7.2 — byte-stable label, corrected by CP-037 §10.1(ii)/C-7.
-                  //
-                  // CP-036 predicted this line would survive CP-037 unedited because it "does
-                  // not enumerate what is NOT lifted". The trailing clause did exactly that:
-                  // `all other eligibility rules unchanged` is a universal non-lift claim, and
-                  // `allPromoted` now also lifts the compress veto on user-authored messages.
-                  //
-                  // The fix BOUNDS the closure claim rather than naming the new lift, because
-                  // this is the header of the manageable-outputs LIST and the user-message lift
-                  // adds nothing to it: a promoted or reset-reached user message is
-                  // compress-only and never listed here (C-5). Naming it would send the agent
-                  // looking for entries that cannot appear. The reach itself single-homes in
-                  // `system.md` ("A promoted one is reachable by compress alone").
-                  `Manageable outputs — in-session reset: tool-name and step protection lifted, retention floor suspended; all other rules governing this list are unchanged.`
-                : `Manageable outputs — extract-distill or prune by ref; compress targets message ranges (by icm-id), not listed here.`
-    } else {
-        header = `The following tool outputs are in your context. No action is needed unless context management would serve your current work. If you do manage, batch for efficiency.`
-    }
-    return `<manageable-outputs>\n${header}\n${content}\n</manageable-outputs>`
-}
 
 // CP-ICM-injection-redesign (B3): wrap an imperative directive in the <system-reminder>
 // convention with the `ICM ·` attribution prefix. The agent honors `ICM ·` directives per the
@@ -602,13 +566,13 @@ function bodyFormEligible(
 }
 
 /**
- * The list-admission operation set. The manageable list and the capacity delta advertise refs for
+ * The admission operation set. Address-map admission advertises refs for
  * management generally, and that contract is UNCHANGED by B3: these sites keep evaluating forms
  * against `prune` exactly as before, stated explicitly rather than buried in a hardcoded literal.
  *
- * Whether the LIST should itself become operation-qualified in a distill-only configuration is a
- * real question this constant makes visible — but it changes which refs are advertised, so it is
- * reported for decision rather than settled here. B3's finding was scoped to the footer.
+ * Whether ADMISSION should itself become operation-qualified in a distill-only configuration is
+ * a real question this constant makes visible - but it changes which refs are addressable, so it
+ * is reported for decision rather than settled here. B3's finding was scoped to the footer.
  */
 const LIST_ADMISSION_OPS: readonly MatrixOperation[] = ["prune"]
 
@@ -641,39 +605,10 @@ function messageIndexOf(state: SessionState, ref: string, messages: WithParts[])
     return messages.findIndex((m) => m.info.id === rawId)
 }
 
-// CP-040 §4.2 — the region sibling of `renderableCallID`, arm for arm, and the arms are what make
-// it a sibling rather than a lookalike:
-//
-//   in `manageableIdMap`     → in `asyncRegionListMap` (a region has no callID; §11 B2 keeps that
-//                              map callID-valued, so the enumeration lives beside it)
-//   not `stagedPrimaryTargets` → not `stagedRegionToolFor` (the queue's own region domain)
-//   not `manage.toolIds`      → no surviving region revision (the class-local managed set)
-//   in `toolIdList`           → the callback message still resolves in this array
-//   in `toolParameters`       → covered by map membership; regions are not in the tool cache, so
-//                              there is no FIFO eviction to defend against here
-//
-// Overflow-withheld content is bodyless for both target classes. `renderableCallID` excludes a
-// withheld sync tool output, and the region materializer excludes a withheld async callback region;
-// neither may be advertised to a body tool while its body is absent. Exclusion is not erasure:
-// after withholding clears, a still-eligible output or region can re-enter the phase-local list.
-//
-// Returns the entry iff renderable, else null — the same shape, so the two walks read alike.
-function renderableRegionRef(
-    state: SessionState,
-    config: PluginConfig,
-    ref: string,
-    messages: WithParts[],
-    input: AsyncRegionListInput | undefined,
-): AsyncRegionListEntry | null {
-    const entry = state.asyncRegionListMap.get(ref)
-    if (!entry) return null
-    if (stagedRegionToolFor(state, entry.regionKey)) return null
-    return regionListMembership(state, config, ref, messages, input)
-}
 
 /**
- * CP-ctx-047 B3: `renderableRegionRef` minus its staging arm — every LIVE eligibility arm, with
- * the queue question left to the caller.
+ * CP-ctx-047 B3: every LIVE region eligibility arm, with the queue question left to the
+ * caller.
  *
  * The split exists because two consumers ask different questions of the same relation. The list
  * renders what an agent can act on, so a staged region is not renderable. The starvation footer
@@ -722,177 +657,11 @@ function regionListMembership(
     return entry
 }
 
-/**
- * Display-only fallback for an entry-frozen region when this step's storage evidence read failed.
- * It cannot mint a ref or authorize a body tool. Apply every invalidator knowable without raw
- * storage; uncertain revision survival waits for the next successful evidence read.
- */
-function regionRefSurvivesEvidenceFailure(
-    state: SessionState,
-    ref: string,
-    messages: WithParts[],
-): boolean {
-    const entry = state.asyncRegionListMap.get(ref)
-    if (!entry) return false
-    if (stagedRegionToolFor(state, entry.regionKey)) return false
-    if (state.overflowWithheldRegionKeys.has(entry.regionKey)) return false
-    if (messageIndexOf(state, ref, messages) < 0) return false
 
-    const latestRevision = state.manage.regionRevisions[entry.regionKey]?.at(-1)
-    if (!latestRevision) return true
-    if (latestRevision.representation.kind === "prune") return false
 
-    // A journal body remains grant-gated in every S state. The durable evidence supplies the
-    // exact target needed to reconstruct the relation-local grant key without consulting raw.
-    const evidence = state.manage.regionEvidence[entry.regionKey]
-    if (!evidence) return false
-    return (
-        state.allPromoted ||
-        state.promotedCallIds.has(
-            regionGrantKey(
-                evidence.target.parentMessageId,
-                evidence.target.partId,
-                evidence.target.region,
-            ),
-        )
-    )
-}
 
-// Collect renderable candidates for the given refs, preserving the given ref order. Dispatches on
-// the ref's own form — `classifyCompoundRefFragment` is the same discriminator the body tools use,
-// so the list cannot disagree with them about what a ref names.
-function collectDisplayCandidates(
-    state: SessionState,
-    refs: Iterable<string>,
-    messages: WithParts[],
-    config: PluginConfig,
-    active: ActiveRepresentationTable,
-    regionInput?: AsyncRegionListInput,
-): ManageableDisplayCandidate[] {
-    const out: ManageableDisplayCandidate[] = []
-    for (const ref of refs) {
-        const parsed = parseCompoundRef(ref)
-        if (parsed && classifyCompoundRefFragment(parsed.fragment) === "region") {
-            const entry = renderableRegionRef(state, config, ref, messages, regionInput)
-            if (!entry) continue
-            out.push({
-                ref,
-                tool: "task",
-                description: entry.description,
-                tokenCount: entry.tokens,
-                messageIdx: messageIndexOf(state, ref, messages),
-            })
-            continue
-        }
-        const callID = renderableCallID(state, ref, active)
-        if (!callID) continue
-        const entry = state.toolParameters.get(callID)!
-        const form = active.get(callID)!
-        out.push({
-            ref,
-            tool: entry.tool,
-            description: extractParameterKey(entry.tool, entry.parameters),
-            tokenCount: "canonicalPart" in form ? countToolTokens(form.canonicalPart) : undefined,
-            messageIdx: messageIndexOf(state, ref, messages),
-        })
-    }
-    return out
-}
 
-function isRenderableRef(
-    state: SessionState,
-    config: PluginConfig,
-    ref: string,
-    messages: WithParts[],
-    active: ActiveRepresentationTable,
-    regionInput?: AsyncRegionListInput,
-    regionEvidenceReadFailed = false,
-): boolean {
-    const parsed = parseCompoundRef(ref)
-    return parsed && classifyCompoundRefFragment(parsed.fragment) === "region"
-        ? regionInput
-            ? renderableRegionRef(state, config, ref, messages, regionInput) !== null
-            : regionEvidenceReadFailed
-              ? regionRefSurvivesEvidenceFailure(state, ref, messages)
-              : false
-        : renderableCallID(state, ref, active) !== null
-}
 
-// CP-ctx-047 §3.6 — no `messages` parameter. The position now comes from the coordinate captured
-// for this transform, so this renderer no longer supplies the array its percentile is measured
-// against, and cannot supply the wrong one.
-function renderManageableLine(
-    c: ManageableDisplayCandidate,
-    state: SessionState,
-    config: PluginConfig,
-): string {
-    const description = c.description ? `${c.tool}, ${c.description}` : c.tool
-    const tokenSuffix = c.tokenCount !== undefined ? ` (~${c.tokenCount} tokens)` : ""
-    const hint = getItemHint(c.tool, c.tokenCount)
-    const hintSuffix = hint ? ` [${hint}]` : ""
-    // F3a (CP-ICM-cache-aware-operations): continuous context-depth cost signal, appended.
-    // OMITS when no current coordinate exists — the list is rendered by the same transform that
-    // captures one, so absence here means a real fault, not a routine gap worth a suffix on
-    // every line.
-    const posSuffix = formatPositionHint(c.ref, state, config)
-    return `${c.ref}: ${description}${tokenSuffix}${hintSuffix}${posSuffix}`
-}
-
-// CP-ICM-capacity-list-refresh (D7 + MF-B): display-only cap. The eligibility MAP is never capped —
-// only the rendered lines. Selection is structural: PRIMARY = message recency (later message =
-// newer). Post-entry items (appended by growManageableIdMap) live in strictly later messages than
-// the entry-frozen set, so recency-DESC GUARANTEES newly-arrived content wins cap slots before
-// older entry-overflow — the content this CP exists to surface is never starved. Token size DESC is
-// the secondary tiebreaker. cap <= 0 (or candidates <= cap) ⇒ uncapped, original order preserved.
-function applyDisplayCap(
-    candidates: ManageableDisplayCandidate[],
-    cap: number,
-): { shown: ManageableDisplayCandidate[]; hidden: number } {
-    if (cap <= 0 || candidates.length <= cap) return { shown: candidates, hidden: 0 }
-    const ordered = [...candidates].sort((a, b) => {
-        if (a.messageIdx !== b.messageIdx) return b.messageIdx - a.messageIdx
-        return (b.tokenCount ?? 0) - (a.tokenCount ?? 0)
-    })
-    return { shown: ordered.slice(0, cap), hidden: candidates.length - cap }
-}
-
-// CP-ICM-capacity-list-refresh: content-bearing delta — items that cooled into eligibility AFTER
-// phase entry. Applies the display cap, records DISPLAYED refs as surfaced (MF2: the capped-out
-// overflow stays unsurfaced → surfaces in a later window), position hints per line.
-function buildCapacityDeltaNotice(
-    state: SessionState,
-    config: PluginConfig,
-    messages: WithParts[],
-    unsurfacedRefs: string[],
-    active: ActiveRepresentationTable,
-    regionInput?: AsyncRegionListInput,
-): string | null {
-    const candidates = collectDisplayCandidates(
-        state,
-        unsurfacedRefs,
-        messages,
-        config,
-        active,
-        regionInput,
-    )
-    if (candidates.length === 0) return null
-    const cap = config.contextAwareness.manageableListCap ?? 40
-    const { shown, hidden } = applyDisplayCap(candidates, cap)
-    const lines = shown.map((c) => renderManageableLine(c, state, config))
-    for (const c of shown) state.manageableListSurfacedRefs.add(c.ref)
-    const n = shown.length
-    const verb = n === 1 ? "output has" : "outputs have"
-    let body =
-        `${n} ${verb} become manageable since this phase began:\n` +
-        `${lines.join("\n")}\n` +
-        `Eligible for extract-distill / prune now.`
-    if (hidden > 0) {
-        body += ` +${hidden} more eligible — eligibility map remains complete.`
-    }
-    // B4b: the capacity delta carries NEW actionable refs → render under <manageable-items>
-    // growth framing (self-labelling list content, consistent with the B6 base) — NOT a directive.
-    return `<manageable-outputs>\n${body}\n</manageable-outputs>`
-}
 
 // CP-ICM-capacity-list-refresh (MF8): content-less re-arm — nothing new to surface, still above the
 // capacity threshold. Split from the content-bearing delta: it does NOT claim new items ("the items
@@ -976,149 +745,7 @@ function buildQueueStatusLine(state: SessionState): string {
     return `Queued: ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — execute-management applies; icm-cmd queue-clear [tool] revises.`
 }
 
-function buildCapacityRearmNotice(state: SessionState, config: PluginConfig): string {
-    if (state.stagedOps.length > 0) {
-        const totals = stagedTotals(state)
-        const extendHint = config.contextAwareness.promotion.enabled
-            ? "`icm-cmd promote <ref>` for protected outputs, compress for message ranges"
-            : "compress for message ranges"
-        return `Context remains above the capacity threshold. Your queue holds ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — would executing recover enough capacity for the work to proceed? Execute to realize them; extend the plan if recoverable capacity sits beyond it (${extendHint}); or \`icm-cmd queue-clear\` releases it if you've reconsidered.`
-    }
-    // B4b: the re-arm is informational re-surfacing of the standing management opportunity — a
-    // plain list-adjacent annotation, NOT an imperative. It must NOT carry <system-reminder> /
-    // `ICM ·` directive framing (that would over-weight it toward management, contra anti-eagerness).
-    const bodyHint = config.contextAwareness.promotion.enabled
-        ? "extract-distill / prune; `icm-cmd promote <ref>` reaches protected outputs"
-        : "extract-distill / prune"
-    return `Context remains above the capacity threshold. Recoverable capacity may sit in the manageable outputs (${bodyHint}) or in message ranges (compress) — weigh where it sits, and whether an operation would recover enough for the work to proceed; or continue, if the current context serves the work ahead.`
-}
 
-const buildManageableItemsList = (
-    state: SessionState,
-    config: PluginConfig,
-    logger: Logger,
-    messages: WithParts[],
-    configuredMode: ManagementMode,
-    active: ActiveRepresentationTable,
-    regionInput?: AsyncRegionListInput,
-    regionEvidenceReadFailed = false,
-): string => {
-    // B6: capture the entry-frozen base ONCE per phase, then re-render it byte-stably every
-    // management step. The rendered lines (with the as-of-entry position hint baked in) are
-    // snapshotted into entryListLines so the base is byte-identical across non-management steps.
-    // managementListInitialized marks capture-complete and is the capacity-list-refresh
-    // prerequisite.
-    if (!state.managementListInitialized) {
-        // CP-ctx-047 §7 item 9: the address map is NOT built here any more. It is built at a
-        // phase-active site in insertManagementContext — this renderer's only caller — which runs
-        // before this point, so the map is already populated and frozen. Promotions (icm-cmd
-        // promote) and, in capacity phases, append-only growth (growManageableIdMap) modify the
-        // MAP afterward; the entry-frozen BASE (entryListLines) is unaffected — growth surfaces
-        // via the landed delta path.
-        const refs = [...state.manageableIdMap.keys(), ...state.asyncRegionListMap.keys()]
-        const candidates = collectDisplayCandidates(state, refs, messages, config, active, regionInput)
-
-        // CP-ICM-capacity-list-refresh (D7 + MF-C): the display cap is CAPACITY-SCOPED and pairs
-        // with Path-B surfacing (which paginates the capped-out overflow into view as the agent
-        // manages the top-N away). It applies ONLY when capacityListRefresh is on. optimize/reset
-        // phases stay UNCAPPED, so their entry list is byte-identical to the freeze.
-        const capScoped =
-            (state.phaseReason === "capacity-threshold" || state.phaseReason === "overflow") &&
-            config.contextAwareness.capacityListRefresh !== false
-        const cap = capScoped ? (config.contextAwareness.manageableListCap ?? 40) : 0
-        const { shown, hidden } = applyDisplayCap(candidates, cap)
-
-        // Snapshot the rendered base — per ref, with the position hint frozen at entry (the line
-        // is captured verbatim, so formatPositionHint's per-step drift cannot churn it). In a
-        // capacity phase the entry set is the capped `shown` subset; capped-out overflow is
-        // surfaced by the landed delta/pagination path, not the durable base.
-        state.entryListLines = shown.map((c) => ({
-            ref: c.ref,
-            line: renderManageableLine(c, state, config),
-        }))
-        state.entryListOverflow =
-            hidden > 0
-                ? `+${hidden} more eligible — eligibility map remains complete (target any by ref; compress handles ranges).`
-                : ""
-
-        // MF2: seed surfaced-refs with the DISPLAYED refs (capacity only) so the delta surfaces
-        // only genuinely-new (or capped-out) items, never re-lists the entry set.
-        if (capScoped) {
-            for (const c of shown) state.manageableListSurfacedRefs.add(c.ref)
-        }
-        state.managementListInitialized = true
-    }
-
-    // B6: re-render the entry-frozen base, emitting only still-renderable refs (a managed/removed/
-    // FIFO-evicted item drops off — that drop rides the management op's own cache invalidation).
-    // Surviving lines are byte-identical to entry → cache-safe across non-management steps. On a
-    // transient storage-read failure, only this already-proven base may use the local-invalidator
-    // fallback; fresh admission, capacity deltas, and body tools still require positive evidence.
-    const survivingLines: string[] = []
-    for (const { ref, line } of state.entryListLines) {
-        if (
-            isRenderableRef(
-                state,
-                config,
-                ref,
-                messages,
-                active,
-                regionInput,
-                regionEvidenceReadFailed,
-            )
-        )
-            survivingLines.push(line)
-    }
-
-    if (survivingLines.length === 0) {
-        // CP-ctx-047 §3.5/C - the starvation feedback has MOVED to the management carrier, where
-        // its claims are derived from the eligible POPULATION rather than inferred from this
-        // render being empty. Both old inferences were unsound in the same direction: an empty
-        // DISPLAY conflates a genuinely empty population with one that was capped, filtered or
-        // staged out of view, and "a queue exists" was never evidence that the queue COVERS every
-        // eligible target. The counts the old text carried are not lost - the queue-status line
-        // reports them from the carrier (§3.7), which is why that move had to land first.
-        //
-        // THE WRAPPER STAYS (user ruling). Moving the footer out is not the same as removing the
-        // element around it: the wrapper's PRESENCE is the B6 durable base, which §7 item 8
-        // retires in step 6, not here. Dropping it only on starvation steps would not remove that
-        // property but make it FLICKER - present on ordinary steps, absent on starvation ones -
-        // which is worse than either endpoint and breaks a property step 6 owns before step 6
-        // arrives. So an empty body is emitted through the ordinary wrapper.
-        if (state.contextAwareness.managementPhaseActive) {
-            return wrapManageableItems(
-                "",
-                true,
-                state.phaseReason,
-                state.resolvedMode ?? configuredMode,
-            )
-        }
-        return ""
-    }
-
-    let body = survivingLines.join("\n")
-    if (state.entryListOverflow) {
-        body += `\n${state.entryListOverflow}`
-    }
-    // CP-ctx-047 §3.7/E - the queue-status line has MOVED to the management carrier (§3.3's
-    // fixed order: phase indicator, figure, topology, queue line, footer). Its rendered string is
-    // unchanged; only its carrier moves.
-    //
-    // §9 row 11 is why this lands before step 6 rather than during it: the line sat between spans
-    // that step 6 deletes, so removing the list would have taken the queue line with it by
-    // accident. Re-homing first makes that impossible rather than merely watched-for.
-    //
-    // One behaviour follows from the move rather than being chosen: the line was gated on a
-    // NON-EMPTY list body, so a phase whose every target was queued showed no queue line at all.
-    // In the carrier it is gated on the queue itself, which is the condition it actually reports.
-
-    return wrapManageableItems(
-        body,
-        state.contextAwareness.managementPhaseActive,
-        state.phaseReason,
-        state.resolvedMode ?? configuredMode,
-    )
-}
 
 /**
  * E.12 reset-availability firing condition (§13.5.2), side-effect-free. Extracted
@@ -1364,7 +991,7 @@ export const insertManagementContext = (
     // The map is built HERE, at a phase-active site, rather than inside the manageable-items
     // renderer. Two facts, not one.
     //
-    // (1) The renderer is going away (§7 item 8), and the map must outlive it.
+    // (1) The renderer has gone (7 item 8), and the map outlives it.
     // (2) It repairs a present defect. `buildManageableIdMap` had exactly one production call
     //     site, nested in `buildManageableItemsList`, which runs only under
     //     `pruneOrDistillEnabled` — while `compress.ts:247` resolves a compound-ref `preserve`
@@ -1413,37 +1040,19 @@ export const insertManagementContext = (
         // None of above = work phase — context status only (fall through)
     }
 
-    // === Capacity SURFACING decision (CP-ICM-capacity-list-refresh) ===
-    // capacityActive: a capacity-threshold phase that is active and NOT exiting (MF7 — never on the
-    // cooldown step). Default-on (undefined ⇒ enabled). Since CP-ctx-047 §7 item 10 this gates the
-    // capacity DELTA SURFACE and its counters ONLY — map growth moved out from under it, below.
-    // SURFACING additionally requires being above threshold (below it, the phase is exiting —
-    // nothing to surface for).
-    const capacityRefreshEnabled = config.contextAwareness.capacityListRefresh !== false
-    const capacityActive =
-        capacityRefreshEnabled &&
-        (state.phaseReason === "capacity-threshold" || state.phaseReason === "overflow") &&
-        state.contextAwareness.managementPhaseActive &&
-        !state.cooldownPending
-    const capAboveThreshold =
-        thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
-    // CP-ctx-047 §7 item 10 - GROWTH IS PHASE-WIDE. This is deliberately the same condition as
-    // the build site above, plus map readiness, so build and growth cannot diverge about which
-    // phases own a map. All three conjuncts changed, each for its own reason:
+    // CP-ctx-047 7 item 10 - GROWTH IS PHASE-WIDE, and since step 6 that is the only regime
+    // there is. It is deliberately the same condition as the build site above, plus map
+    // readiness, so build and growth cannot diverge about which phases own a map.
     //
-    //   phase       capacityActive -> managementPhaseActive. Growth now reaches EVERY management
-    //               phase, optimize and reset included. This is an INTENTIONAL ADMISSION CHANGE:
-    //               more outputs enter the map in those phases than did before. Growth is
-    //               cache-neutral (it mutates only the map, never message bytes), so no phase
-    //               needs excluding. It also drops `capacityRefreshEnabled`, which governs the
-    //               capacity delta surface: a capacity-named key must not decide whether an
-    //               optimize phase can address its own outputs.
-    //   readiness   managementListInitialized -> manageableIdMapFrozen. The list renderer no
-    //               longer owns map lifetime (item 9); the flag the build site sets does.
-    //               `managementListInitialized` is written ONLY inside the list builder, which
-    //               never runs in compress-only, so it could not serve this gate at all.
-    //   capability  (pruneEnabled || distillEnabled) -> anyToolEnabled, the same resolver union
-    //               the build site uses, so every map consumer is covered - compress included.
+    //   phase       every management phase, optimize and reset included. This was an
+    //               INTENTIONAL ADMISSION CHANGE when item 10 landed: more outputs enter the
+    //               map in those phases than did before. Growth is cache-neutral (it mutates
+    //               only the map, never message bytes), so no phase needs excluding.
+    //   readiness   `manageableIdMapFrozen`, the flag the build site sets. Step 6 removed the
+    //               list renderer that formerly owned map lifetime, along with the list-only
+    //               readiness flag that could never serve a compress-only session.
+    //   capability  `anyToolEnabled`, the same resolver union the build site uses, so every
+    //               map consumer is covered, compress included.
     if (
         state.contextAwareness.managementPhaseActive &&
         state.manageableIdMapFrozen &&
@@ -1451,8 +1060,9 @@ export const insertManagementContext = (
     ) {
         growManageableIdMap(state, config, logger, messages, active)
     }
-    // One derivation feeds entry, capacity delta, and frozen revalidation. Candidate entries are
-    // minted only from storage-backed evidence and only on their first eligible encounter.
+    // One derivation feeds the region population the starvation footer counts. Candidate
+    // entries are minted only from storage-backed evidence and only on their first eligible
+    // encounter.
     //
     // CP-ctx-047 §7 item 10 - DISPOSITION for this parallel gate: BOTH conjuncts stay as they are,
     // and the capability one is deliberately NARROWER than the growth gate's just above.
@@ -1472,40 +1082,6 @@ export const insertManagementContext = (
     ) {
         deriveAsyncRegionListEntries(state, config, regionInput)
     }
-    // Unsurfaced = in the map, eligible, not yet DISPLAYED (MF2 — includes capped-out overflow).
-    // MF-A: filter through the SAME renderableCallID gate the delta renderer uses (incl. the
-    // toolParameters-presence check) so capacityHasNew cannot drift from what actually renders — a
-    // FIFO-evicted entry no longer produces a phantom hasNew (which would self-sustain injection).
-    const capacityUnsurfaced: string[] = []
-    if (capacityActive && state.managementListInitialized) {
-        for (const ref of state.manageableIdMap.keys()) {
-            if (state.manageableListSurfacedRefs.has(ref)) continue
-            if (!renderableCallID(state, ref, active)) continue
-            capacityUnsurfaced.push(ref)
-        }
-        // CP-ctx-054 L3 — async regions are walked second through their class-specific renderer.
-        // Entries may already have been admitted for the management-entry snapshot, grown during
-        // a capacity/overflow phase, or admitted after promotion/reset. The separate survivor walk
-        // preserves region-specific form and eligibility checks instead of conflating ref classes.
-        for (const ref of state.asyncRegionListMap.keys()) {
-            if (state.manageableListSurfacedRefs.has(ref)) continue
-            if (!renderableRegionRef(state, config, ref, messages, regionInput)) continue
-            capacityUnsurfaced.push(ref)
-        }
-    }
-    const capacityHasNew = capacityUnsurfaced.length > 0
-    // MF1 floor: Path B never fires faster than content cools into eligibility.
-    const surfaceInterval = Math.max(
-        config.contextAwareness.stepProtection ?? 0,
-        config.contextAwareness.sunsetSteps ?? 0,
-    )
-    const maxRearms = config.contextAwareness.maxRearms ?? 2
-    const capacitySurfaceDueThisStep =
-        capacityActive &&
-        capAboveThreshold &&
-        state.managementListInitialized &&
-        state.capacitySurfaceCounter >= surfaceInterval &&
-        (capacityHasNew || state.stagedOps.length > 0 || state.capacityRearmCount < maxRearms)
 
     // === CP-ICM-cache-injection-gating: event-gated status injection ===
     // The bare ambient [context: N%] status line is the only per-step injection surface; on
@@ -1549,15 +1125,9 @@ export const insertManagementContext = (
         state.managementStatusDueThisStep || // CLI management event: promote / reset (audit M1/M2)
         state.overflowEventThisStep || // overflow withholding event (entry or nested active phase)
         thresholdStatusDue || // threshold notices (branch-prioritized; mirrors buildContextStatus first-match)
-        capacitySurfaceDueThisStep || // CP-ICM-capacity-list-refresh: rate-limited delta / re-arm (Path B)
         isResetNoticeDue(state, config, enrolledPolicy.configuredMode, capabilities) // E.12 reset-availability notice
 
     const contentParts: string[] = []
-    // CP-ICM-injection-redesign (B1, increment 1): the manageable-items list rides U1
-    // (byte-stable bucket), separate from the volatile U2 bucket (contentParts). The
-    // once-at-entry emission logic is preserved here; durable re-render (B6) is a later
-    // increment.
-    let u1ListContent: string | null = null
 
     // Context status leads (when this step qualifies). Build it ONLY inside the gate so the
     // *Shown latch side-effects never fire on a suppressed step.
@@ -1890,7 +1460,7 @@ export const insertManagementContext = (
                     : ""
                 contentParts.push(
                     wrapDirective(
-                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible tool outputs are now shown — compress additionally reaches message ranges the list cannot show.${taskFoldLine} You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible${promoteClause}; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
+                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; \`<context-topology>\` reports what your context holds and \`icm-cmd enumerate\` names its occurrences — compress additionally reaches message ranges.${taskFoldLine} You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible${promoteClause}; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
                     ),
                 )
             }
@@ -1900,69 +1470,8 @@ export const insertManagementContext = (
             contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
         }
 
-        const pruneOrDistillEnabled = pruneEnabled || distillEnabled
-
-        // §3.7/§13.4 (B6): the manageable-items base is DURABLE during management — emitted
-        // EVERY management step (not once at entry). buildManageableItemsList captures the
-        // entry-frozen set on its first call (setting managementListInitialized) and re-renders
-        // it byte-stably thereafter; the starvation guard (E.5) rides the same every-step
-        // emission. `icm-cmd promote` confirmations and the landed capacity delta supplement it.
-        if (pruneOrDistillEnabled && state.contextAwareness.managementPhaseActive) {
-            const manageableItemsList = buildManageableItemsList(
-                state,
-                config,
-                logger,
-                messages,
-                enrolledPolicy.configuredMode,
-                active,
-                regionInput,
-                regionEvidenceReadFailed,
-            )
-            if (manageableItemsList) {
-                // Route the durable base to U1 (byte-stable bucket), not the volatile U2.
-                u1ListContent = manageableItemsList
-            }
-        }
     }
 
-    // === CP-ICM-capacity-list-refresh: emit delta / re-arm (MF7/MF8) ===
-    // capacitySurfaceDueThisStep ⊂ statusInjectThisStep, so any emission below rides a step where
-    // the status line is already pushed (CP-A1 notice-implies-status invariant holds). Path A:
-    // status injecting for ANOTHER reason + new content → the delta rides it free. Path B: the
-    // rate-limited standalone (new content, or the bounded content-less re-arm). Guarded
-    // capacityActive (⇒ !cooldownPending) so it never fires on exit / in optimize-reset phases.
-    let capacityEmitted = false
-    if (capacityActive && capAboveThreshold && state.managementListInitialized) {
-        if (capacityHasNew && statusInjectThisStep) {
-            const deltaNotice = buildCapacityDeltaNotice(
-                state,
-                config,
-                messages,
-                capacityUnsurfaced,
-                active,
-                regionInput,
-            )
-            if (deltaNotice) {
-                contentParts.push(deltaNotice)
-                capacityEmitted = true
-                state.capacityRearmCount = 0 // new content surfaced → not stuck
-            }
-        } else if (capacitySurfaceDueThisStep) {
-            contentParts.push(buildCapacityRearmNotice(state, config))
-            if (state.stagedOps.length === 0) {
-                state.capacityRearmCount++
-            }
-            capacityEmitted = true
-        }
-    }
-    // Counter bookkeeping (MF3): reset on emit or management-op, else increment each
-    // capacity-above-threshold step. Phase-local; never persisted (MF4 — no markPersistPending).
-    if (capacityActive && capAboveThreshold) {
-        state.capacitySurfaceCounter =
-            capacityEmitted || state.lastStepHadManagementTool
-                ? 0
-                : state.capacitySurfaceCounter + 1
-    }
 
     // CP-ICM-cache-injection-gating invariant (debug): in event-gated mode, every separate
     // notice should ride a step where the predicate already injected the status line — each
@@ -2000,10 +1509,11 @@ export const insertManagementContext = (
     if (phaseIndicator) {
         u1Parts.push(phaseIndicator)
     }
-    // §3.3's fixed carrier order is phase indicator, figure, topology, queue line, footer. The
-    // figure (B) has now moved; the queue line (E) has not, so it still rides the list content
-    // below. `carrierFigure` was decided beside its build above - never re-derived here, because
-    // a second `buildContextStatus` call would drop the notice text the first one produced.
+    // 3.3's fixed carrier order is phase indicator, figure, topology, queue line, footer. The
+    // figure (B) has moved into the carrier and the queue line (E) followed it there, so the
+    // whole order is now carrier-local. `carrierFigure` was decided beside its build above -
+    // never re-derived here, because a second `buildContextStatus` call would drop the notice
+    // text the first one produced.
     if (carrierFigure) {
         u1Parts.push(carrierFigure)
     }
@@ -2026,9 +1536,8 @@ export const insertManagementContext = (
     if (topologyBlock && state.contextAwareness.managementPhaseActive) {
         u1Parts.push(topologyBlock)
     }
-    // §3.7/E - the queue-status line, re-homed from the list body. Same rendered string; the
-    // carrier is what changed. It sits after the topology and ahead of the legacy list content,
-    // which keeps §3.3's relative order (topology, queue line) while the list still trails.
+    // carrier is what changed. It sits after the topology block, which keeps 3.3's relative
+    // order (topology, then queue line). Step 6 removed the list body it was re-homed from.
     //
     // The phase conjunct is REDUNDANT TODAY, and is kept deliberately rather than trimmed. A
     // mutation dropping it killed nothing, which is the honest result: `exitManagementPhase`
@@ -2065,9 +1574,6 @@ export const insertManagementContext = (
         if (starvationFooter) {
             u1Parts.push(starvationFooter)
         }
-    }
-    if (u1ListContent) {
-        u1Parts.push(u1ListContent)
     }
 
     if (u1Parts.length === 0 && u2Parts.length === 0) {

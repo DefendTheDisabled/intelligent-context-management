@@ -105,20 +105,29 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
         assert.match(source, /not current authority/i)
     })
 
-    it("retires all four CP-owned stale internal comments without changing their executable sites", () => {
-        const inject = read("lib/messages/inject.ts")
+    // CP-ctx-047 step 6: the two `inject.ts` members of this group are RETIRED, not weakened.
+    // CP-ctx-054 corrected two stale docblocks that both sat inside the `<manageable-outputs>`
+    // machinery — the withheld-asymmetry note above the delta's `renderableCallID` filter, and the
+    // class-separated survivor walk in the capacity-surfacing block. CP-ctx-047 deletes that
+    // machinery, so BOTH the stale claims and their corrections are gone: the negatives could no
+    // longer fail for the right reason and the positives named text that no longer exists.
+    //
+    // The PROPERTIES survive executably and are guarded behaviorally, which is stronger than the
+    // comment regex was:
+    //   - withheld symmetry (a withheld sync output and a withheld async region are both excluded)
+    //     is executable at `inject.ts` `renderableCallID` and the `eligibleBodyPopulation` region
+    //     walk, and is guarded by `async-region-overflow.test.ts` "rejects body operations while
+    //     withheld, and supports them when it is not" (which asserts the sync/region PARITY
+    //     directly, control-first) and `cp047-withheld-form-currency.test.ts` "POPULATION ... a
+    //     withheld output is never advertised".
+    //   - the class-separated walk (regions walked through their own renderer rather than
+    //     conflated with sync ref classes) survives in `eligibleBodyPopulation` and in
+    //     `enumerate`'s row composition, guarded by `cp047-starvation-population.test.ts`.
+    it("retires the CP-owned stale internal comments without changing their executable sites", () => {
         const queue = read("lib/tools/queue-result.ts")
         const phase = read("lib/state/phase-lifecycle.ts")
         const compress = read("lib/tools/compress.ts")
 
-        assert.doesNotMatch(inject, /A withheld region is excluded; a withheld tool OUTPUT is not/)
-        assert.match(inject, /overflow-withheld.*sync tool output.*async callback region/is)
-        assert.doesNotMatch(inject, /the ONLY surface on which a promoted region reaches the list/)
-        assert.doesNotMatch(inject, /structurally delta-only/)
-        assert.match(
-            inject,
-            /management-entry snapshot.*capacity\/overflow phase.*promotion\/reset.*separate survivor walk.*ref classes/is,
-        )
         assert.match(queue, /file-pattern or step hold/)
         assert.doesNotMatch(phase, /region enumeration rests with the grants that produced it/)
         assert.match(phase, /phase-local.*derived eligibility/is)

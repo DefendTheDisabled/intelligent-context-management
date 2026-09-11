@@ -920,21 +920,6 @@ export interface SessionState {
     lastExitTier: ExitTier
     /** True if at least one management tool succeeded during current management phase. Used for §3.6 cycle count. */
     phaseHadManagementTool: boolean
-    /** True once the entry build + entryListLines capture has completed for the current
-     *  management phase (B6). The capacity-list-refresh machinery uses this as the prerequisite
-     *  that the entry list exists before it appends/deltas. The base list itself now emits EVERY
-     *  management step (driven by managementPhaseActive + renderable candidates), not off this
-     *  flag. Phase-local, not persisted. (Renamed from managementListInjected.) */
-    managementListInitialized: boolean
-    /** B6: the entry-frozen manageable-items base — one rendered line per ref, captured at the
-     *  first base-list render (with the as-of-entry position hint frozen in). Re-rendered
-     *  byte-stably every management step (filtered through renderableCallID so managed/removed/
-     *  evicted items drop off). Phase-local, not persisted. */
-    entryListLines: { ref: string; line: string }[]
-    /** B6: the entry-frozen capacity-phase overflow suffix ("+N more eligible …"), or "" when
-     *  there was no overflow at entry. Frozen for byte-stability (stale-but-stable, like the
-     *  position hint). Phase-local, not persisted. */
-    entryListOverflow: string
     /** True for one step after a successful `icm-cmd promote`. Consumed by the exit evaluation to
      *  reset the within-turn sunset counter without touching token-accounting flags (§3.5, C1).
      *  Per-step, not persisted. */
@@ -1076,12 +1061,6 @@ export interface SessionState {
      * and a fresh process re-deriving the condition should re-report it to whoever is there.
      */
     unrenderableBlocksWarned: Set<number>
-    // === CP-ICM-capacity-list-refresh transients (phase-local — NOT persisted) ===
-    /** Compound refs actually DISPLAYED in the manageable-items list (after the display cap),
-     *  not merely eligible. Seeded with displayed refs at entry; the capped-out overflow stays
-     *  UNsurfaced so it can surface later via the delta as the agent manages the top-N away
-     *  (must-fix 2). Capacity phase only; cleared on phase exit / compaction. */
-    manageableListSurfacedRefs: Set<string>
     /** Path-B rate-limit counter: increments each capacity-above-threshold step; resets to 0 on
      *  any surfacing emission or a management op. Drives the <=1/surfaceInterval standalone delta /
      *  re-arm. NOT stepsSinceManagement — PATH A pins that to 0 above threshold (must-fix 3).
@@ -1157,9 +1136,9 @@ export interface SessionState {
      *  transform step from the isNewTurn computation (hooks.ts); consumed by the status-injection
      *  event predicate (inject.ts). Per-step transient — NOT persisted. */
     isNewTurnThisStep: boolean
-    /** True on the first transform step of a management phase (managementPhaseActive false→true),
+    /** True on the first transform step of a management phase (managementPhaseActive false->true),
      *  regardless of entry path (capacity / init-management / reset). Drives the status line to
-     *  accompany the entry-step manageable-items list. Per-step transient — NOT persisted. */
+     *  accompany the entry-step carrier. Per-step transient - NOT persisted. */
     managementPhaseEntryThisStep: boolean
     /** managementPhaseActive value at the end of the previous transform step. Cross-step memory
      *  used only to derive managementPhaseEntryThisStep (entry = active now AND not active last

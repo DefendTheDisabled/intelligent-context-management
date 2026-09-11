@@ -194,8 +194,8 @@ function toolGrantMissing(
  * Is the applicable grant missing for this region?
  *
  * The exact sibling of `toolGrantMissing`, splitting on the SAME two relations that
- * `regionListEligible` (`inject.ts:494-513`) splits on - and that correspondence is the point:
- * list admission and body-protection are one question asked from opposite sides, so they must not
+ * `regionListEligible` splits on, and that correspondence is the point: region-list admission
+ * and body-protection are one question asked from opposite sides, so they must not drift.
  * drift. A RAW region is protected only by its source task's tool NAME, which for a callback
  * region is always `task` (`inject.ts:505` decides it with the same literal). A JOURNAL body needs
  * a re-refinement grant whatever the name (`inject.ts:507`).

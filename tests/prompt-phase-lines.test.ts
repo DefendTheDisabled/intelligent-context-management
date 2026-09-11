@@ -169,8 +169,13 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
 
     it("renders CP-045 status and position wording byte-exactly", () => {
         const rendered = renderSystemPrompt(allTools)
+        // CP-ctx-047 Block 5 (E-04): the opening clause was rewritten because `pos ~N%` is no
+        // longer the only place a position appears — it is now an `enumerate` row's field, beside
+        // `<context-topology>`'s bands. Everything from "refining it rebuilds" onward is
+        // BYTE-UNCHANGED, which is the point of keeping this pin exact rather than loosening it to
+        // a regex: Block 5 was licensed to replace one sentence opening and nothing else.
         const positionSentence =
-            "**Sequence by reprocessing cost.** When an item shows a position (`pos ~N%`), it marks how deep it sits from your context's foundation, not how full your context is — a re-processing cost: refining it rebuilds everything from that depth forward, so the earliest items anchor a stable foundation while recent ones are nearly free to touch."
+            "**Sequence by reprocessing cost.** An item's position — its band in `<context-topology>`, or `pos ~N%` on an `enumerate` row — marks how deep it sits from your context's foundation, a re-processing cost: refining it rebuilds everything from that depth forward, so the earliest items anchor a stable foundation while recent ones are nearly free to touch."
         const statusLine =
             "1. **Environmental status** — `[context: <used>/<limit> tokens (N%) | ~NK before model input limit]`: your usage as ICM last measured it — every management step when a figure is available; outside management, at the cadence your configuration sets. `icm-cmd context-status` returns a current figure on demand."
 
@@ -178,6 +183,8 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         assert.ok(rendered.includes(statusLine), "environmental-status passage is exact")
         assert.doesNotMatch(rendered, /the figure reflects the previous turn and may lag/)
         // CP-ctx-047 Block 10: retired phrasings, asserted negatively so a revert fails loudly
+        assert.doesNotMatch(rendered, /When an item shows a position/)
+        assert.doesNotMatch(rendered, /not how full your context is/)
         assert.doesNotMatch(rendered, /only at meaningful moments/)
         assert.doesNotMatch(rendered, /like a gauge reading/)
         assert.doesNotMatch(rendered, /The current state of your workspace/)
@@ -325,13 +332,39 @@ describe("CP-capacity-viability: reach/viability & per-output gate wording", () 
         )
     })
 
-    it("the manageable list is scoped to tool outputs and names the compress boundary (Change 1)", () => {
+    // CP-ctx-047 Block 1: this pinned the `<manageable-outputs>` paragraph, which taught two
+    // things — that the eligibility surface is scoped to tool outputs, and that compress reaches
+    // message ranges the surface cannot show. The paragraph is replaced by the `<context-topology>`
+    // legend, so both halves are re-pointed at where they now live rather than dropped: the legend
+    // + the ref grammar carry the scoping, and compress's own tool description carries the range
+    // boundary. The retired tag is kept as a NEGATIVE beside those positives — on its own it would
+    // be trivially true after a removal, which is the degenerate shape this sweep must avoid.
+    it("the address legend scopes the classes and compress keeps its range boundary (Block 1)", () => {
         const system = renderSystemPrompt(allTools)
-        assert.match(system, /<manageable-outputs>/, "list tag renamed to manageable-outputs")
+
+        assert.doesNotMatch(system, /manageable-outputs/, "the retired list tag must not return")
+
         assert.match(
             system,
-            /`compress` targets message \*ranges\*/,
-            "compress boundary stated in the list description",
+            /`<context-topology>` reports the estimated tokens in your conversation by class and position/,
+            "the legend states what it measures",
+        )
+        assert.match(
+            system,
+            /`icm-cmd enumerate` lists messages with their totals/,
+            "and names the detail surface that carries per-occurrence eligibility",
+        )
+        // The ref grammar is the scoping the old list description carried: which class each ref
+        // addresses. All three arms render because `allTools` enables every body tool.
+        assert.match(system, /A message ref is its `<icm-id>` tag, `msgNNNN`\./, "message scale")
+        assert.match(system, /A tool output's ref adds the first six characters of its CallID/, "output scale")
+        assert.match(system, /An asynchronous Task callback's region ref adds the tag it returned in/, "region scale")
+        assert.match(system, /A compressed block is its `bN`\./, "block scale")
+
+        assert.match(
+            system,
+            /`compress`: Collapse a conversation range into your synthesis using message IDs \(`<icm-id>` tags on each message\) as boundaries\./,
+            "compress's range boundary survives on its own tool description",
         )
     })
 })

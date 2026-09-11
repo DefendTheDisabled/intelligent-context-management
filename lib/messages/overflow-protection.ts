@@ -527,8 +527,8 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
     // false — a state that could not arise before CP-036, because a staged queue implied an
     // active phase and nothing closed one here. Both the closing line and the no-withheld
     // action line then became false in the same breath: management tools are NOT licensed
-    // (a call throws "Invalid ICM tool use; respect phase boundaries.") and the eligible items
-    // are NOT shown (`inject.ts` gates list emission on the same flag).
+    // (a call throws "Invalid ICM tool use; respect phase boundaries.") and the addressing
+    // surfaces are NOT offered (injection gates the management carrier on the same flag).
     //
     // Conditional on the live flag, matching the `queueAppliedLine` pattern above. The audit's
     // remedy named the closing line; the action line is corrected with it because the finding
@@ -553,7 +553,7 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
         : `${recoverAction}
 • Or keep working if ICM's preflight projection places the request under the model input limit.`
     const closingLine = toolsLicensed
-        ? "Management tools are licensed and the eligible items are shown."
+        ? "Management tools are licensed; `<context-topology>` reports what your context holds and `icm-cmd enumerate` names its occurrences."
         : "The reset completed and this management phase closed; ordinary management authority resumes from the transformed context."
     return `OVERFLOW-THRESHOLD. ICM's preflight projection initially crossed the safety-buffer threshold below — and indicated risk of exceeding — the model input limit, the hard ceiling past which a request cannot be sent. ${opening}
 

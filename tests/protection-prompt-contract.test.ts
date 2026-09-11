@@ -91,12 +91,29 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
         assert.ok(rendered.includes("A promoted one is reachable by compress alone."))
     })
 
-    it("ships the exact region/list address boundary and removes the constructability claim", () => {
+    // CP-ctx-047 Block 1: this pinned the `<manageable-outputs>` paragraph byte-exactly, which is
+    // where the region address boundary was taught. That paragraph is REPLACED, not deleted, by
+    // the `<context-topology>` legend plus a ref-grammar paragraph, so the pin moves with the
+    // teaching rather than being retired: the legend states what the surface measures and names
+    // `icm-cmd enumerate` as the per-occurrence detail surface, and the ref grammar states the
+    // address form for each scale — message, tool output, async callback REGION, and block.
+    //
+    // Both literals are still byte-exact and are still rendered under BASE_FLAGS (distill +
+    // compress + prune all on), which is what makes them exercise the three derived union tags
+    // Block 1 introduced — `<body-tools>`, `<compound-refs>`, `<block-refs>` — in their
+    // all-enabled variant. The constructability negatives below are unchanged and still load-
+    // bearing: they are what stops the legend from re-acquiring a "you can build a ref yourself"
+    // claim, and they are paired with the positives above rather than standing alone.
+    it("ships the exact address legend and ref grammar, and removes the constructability claim", () => {
         const rendered = renderSystemPrompt(BASE_FLAGS)
-        const expected =
-            "The environment provides a `<manageable-outputs>` list showing the **tool outputs and Task callback regions** currently eligible for output-level management. Each is identified by a compound ref — the message ref from `<icm-id>` tags, then what names the thing inside it: a tool output takes the first 6 unique characters of the tool's CallID, after stripping any provider prefix like `toolu_` (e.g., `msg0005-01NFqK`); a region of an asynchronous Task callback takes that region's tag in full (e.g., `msg0042-task_result`). Each line reads `compound-ref: tool, parameter (~tokens) [hint]`, optionally with a position `(pos ~N%)`. For a tool output, **extract-distill** and **prune** resolve only refs in this phase's eligibility map — what this list shows, plus anything it holds beyond a display cap, filters out while you have it staged, or admits when you promote it; **prune** also accepts eligible block IDs. A Task callback's region ref resolves by its tag. This list does not — and cannot — bound your management: **`compress` targets message *ranges* (`msgNNNN` to `msgNNNN`) across the whole conversation**, addressed by the `<icm-id>` tags already on every message, never enumerated here. An empty list means no unprotected tool outputs or Task callback regions are currently eligible; message ranges remain compressible regardless."
+        const legend =
+            "`<context-topology>` reports the estimated tokens in your conversation by class and position: `text` is prose and reasoning, `tools` is tool calls with their inputs and results, `regions` is asynchronous Task callbacks, `blocks` is compressed summaries; bands are fifths of the messages, oldest to newest. Of those totals, `managed` is the part already produced by management and `body-protected` the part protected from `extract-distill` or `prune`. During management, `icm-cmd enumerate` lists messages with their totals, or the occurrences of one class or one message, each with its ref, size, position and any protection; a row showing no `protected:` or `withheld` field is eligible for the operations its ref takes."
+        const refGrammar =
+            "A message ref is its `<icm-id>` tag, `msgNNNN`. A tool output's ref adds the first six characters of its CallID after the provider prefix — `msg0005-01NFqK` — or more where six would repeat within the message. An asynchronous Task callback's region ref adds the tag it returned in — `msg0042-task_result` or `msg0042-task_error`. A compressed block is its `bN`."
 
-        assert.ok(rendered.includes(expected))
+        assert.ok(rendered.includes(legend), "the `<context-topology>` legend ships byte-exactly")
+        assert.ok(rendered.includes(refGrammar), "the ref grammar ships byte-exactly")
+        assert.equal(rendered.includes("manageable-outputs"), false, "retired list tag is gone")
         assert.equal(rendered.includes("You can construct a compound ref"), false)
         assert.equal(rendered.includes("Only compound refs in this list are valid"), false)
     })
@@ -222,12 +239,12 @@ describe("CP-ctx-054 L7a model-visible parameter descriptions", () => {
 
         assert.ok(
             distill.includes(
-                'Compound ref from the <manageable-outputs> list (e.g., "msg0005-01NFqK"), or of a region of an asynchronous Task callback (e.g., "msg0042-task_result")',
+                'Compound ref of the tool output (e.g., "msg0005-01NFqK"), or of a region of an asynchronous Task callback (e.g., "msg0042-task_result")',
             ),
         )
         assert.ok(
             prune.includes(
-                'Targets to prune: compound refs — a tool output from the <manageable-outputs> list (e.g., "msg0005-01NFqK"), or an async Task callback\\\'s returned region (e.g., "msg0042-task_result") — which may be mixed in one call; or eligible compressed-block IDs (e.g., "b3"), which take a call of their own',
+                'Targets to prune: compound refs — a tool output (e.g., "msg0005-01NFqK"), or an async Task callback\\\'s returned region (e.g., "msg0042-task_result") — which may be mixed in one call; or eligible compressed-block IDs (e.g., "b3"), which take a call of their own',
             ),
         )
         assert.ok(
@@ -237,6 +254,13 @@ describe("CP-ctx-054 L7a model-visible parameter descriptions", () => {
         )
         assert.equal(distill.includes("promoted asynchronous Task callback"), false)
         assert.equal(prune.includes("promoted async Task callback"), false)
+        // CP-ctx-047 Block 7 (E-05, E-06): both descriptions also dropped the clause sending the
+        // agent to the retired list. The two `includes` above are byte-exact over the WHOLE new
+        // description, so they already fail if the clause returns — these negatives are the
+        // cheaper, more legible statement of the same fact, and are paired with those positives
+        // rather than standing in for them.
+        assert.equal(distill.includes("<manageable-outputs>"), false)
+        assert.equal(prune.includes("<manageable-outputs>"), false)
         assert.equal(compress.includes("promoted asynchronous Task callback"), false)
     })
 
@@ -248,6 +272,65 @@ describe("CP-ctx-054 L7a model-visible parameter descriptions", () => {
             "When you do manage, assess each operation — context management decisions warrant deliberation, and that deliberation belongs between calls.",
         ]) {
             assert.ok(source.includes(line))
+        }
+    })
+})
+
+/**
+ * CP-ctx-047 step 6 - the runtime directives and rejects the removal rewrote.
+ *
+ * WHY THIS EXISTS: the step-6 mutation calibration reverted each of these three strings toward
+ * the retired surface and killed NOTHING across 3,877 tests. They are model-visible on every
+ * management entry, every overflow completion and every scale-mismatch reject, so a type-1 zero
+ * here is exactly the class the suite could not observe. Each pin is a POSITIVE assertion on the
+ * live text plus a NEGATIVE on the retired phrasing, so a revert fails loudly rather than going
+ * unguarded (the shape Block 11 used).
+ */
+describe("CP-ctx-047 step 6 - runtime strings do not name the retired surface", () => {
+    it("the management-entry directive names the live addressing surfaces", () => {
+        const s = src("lib/messages/inject.ts")
+        assert.ok(
+            s.includes("reports what your context holds"),
+            "the management-entry directive must name what replaced the list",
+        )
+        assert.equal(s.includes("the eligible tool outputs are now shown"), false)
+        assert.equal(s.includes("message ranges the list cannot show"), false)
+    })
+
+    it("the overflow completion directive names the live addressing surfaces", () => {
+        const s = src("lib/messages/overflow-protection.ts")
+        assert.ok(s.includes("reports what your context holds"))
+        assert.equal(s.includes("Management tools are licensed and the eligible items are shown."), false)
+    })
+
+    it("the scale-mismatch rejects name the rejecting tool, not 'Body tools'", () => {
+        const s = src("lib/tools/manage-rejects.ts")
+        assert.ok(s.includes("takes a compound ref naming an output inside it."))
+        assert.ok(s.includes("for this callback's returned content."))
+        assert.equal(s.includes("Body tools take"), false)
+    })
+
+    it("no lib/ runtime string still spells the retired element", () => {
+        for (const f of [
+            "lib/messages/inject.ts",
+            "lib/messages/overflow-protection.ts",
+            "lib/tools/manage-rejects.ts",
+            "lib/tools/prune.ts",
+            "lib/tools/prune-shared.ts",
+            "lib/tools/distill.ts",
+            "lib/commands/promote.ts",
+        ]) {
+            const s = src(f)
+            // POSITIVE CONTROL: the probe must be able to see the token at all.
+            assert.ok(
+                src("lib/prompts/system.md").includes("<context-topology>"),
+                "probe is void - it cannot see a token that is present",
+            )
+            assert.equal(
+                s.includes("<manageable-outputs>"),
+                false,
+                `${f} still spells the retired element`,
+            )
         }
     })
 })

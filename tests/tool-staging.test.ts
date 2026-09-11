@@ -354,15 +354,21 @@ describe("prune tool staging", () => {
         const messages = [userMessage(), assistantMessage([toolPart("call-task", "task")])]
 
         // Each ref now rejects for ITS OWN cause. The former matcher was `/Invalid refs/` on
-        // both calls — the batch verdict §4.15.6 removes — so it could not tell an
+        // both calls - the batch verdict 4.15.6 removes - so it could not tell an
         // unresolvable ref from a protected one and would have passed unchanged had the tool
         // confused them. Asserting the two distinct causes is what makes this discriminating
         // rather than a bare "did it refuse".
+        //
+        // CP-ctx-047 step 6 (Block 7 / E-09): the identity cause dropped its "check the compound
+        // ref against <manageable-outputs>" destination clause with the list. The DISCRIMINATION
+        // this test exists for is untouched — it still asserts the full new sentence, and still
+        // contrasts it against the protected cause below, so confusing the two causes still fails
+        // here.
         await assert.rejects(
             () => runPrune(state, messages, config, "missing-ref"),
             (e: Error) =>
                 e.message.includes(
-                    "missing-ref: no matching tool output — check the compound ref against <manageable-outputs>.",
+                    "missing-ref: no matching tool output.",
                 ),
         )
         await assert.rejects(

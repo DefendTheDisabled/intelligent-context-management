@@ -172,9 +172,6 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         resolvedMode: undefined,
         lastExitTier: null,
         phaseHadManagementTool: false,
-        managementListInitialized: false,
-        entryListLines: [],
-        entryListOverflow: "",
         cliManagementOccurredLastStep: false,
         overflowWithheldCallIds: new Set<string>(),
         overflowWithheldOutputs: new Map(),
@@ -191,7 +188,6 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
             pendingUnrenderableBlockIds: [],
             unrenderableBlocksWarned: new Set<number>(),
         // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
-        manageableListSurfacedRefs: new Set<string>(),
         capacitySurfaceCounter: 0,
         capacityRearmCount: 0,
         // Persistence transients (NOT persisted)
@@ -325,9 +321,6 @@ export function resetSessionState(state: SessionState): void {
     state.resolvedMode = undefined
     state.lastExitTier = null
     state.phaseHadManagementTool = false
-    state.managementListInitialized = false
-    state.entryListLines = []
-    state.entryListOverflow = ""
     state.cliManagementOccurredLastStep = false
     state.overflowWithheldCallIds = new Set<string>()
     state.overflowWithheldOutputs = new Map()
@@ -346,7 +339,6 @@ export function resetSessionState(state: SessionState): void {
         // be re-reported, and a later block reusing an ID must not inherit its silence.
         state.unrenderableBlocksWarned = new Set<number>()
     // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
-    state.manageableListSurfacedRefs = new Set<string>()
     state.capacitySurfaceCounter = 0
     state.capacityRearmCount = 0
     // Persistence transients (NOT persisted)

@@ -42,8 +42,8 @@ function makeConfig(over: any = {}): any {
             disabledAgents: [],
             statusInjection: "event-gated",
             positionHints: false, // keep line assertions simple (no pos suffix)
-            capacityListRefresh: true,
-            manageableListCap: 40,
+            // CP-ctx-047 step 6 (E-48): `capacityListRefresh` and `manageableListCap` are retired
+            // with the surface they configured - the capacity delta and its display cap.
             maxRearms: 2,
             ...over,
         },
@@ -134,7 +134,6 @@ function setup(opts: {
     listInjected?: boolean
     toolIndices: number[]
     mapEntries?: number[]
-    surfaced?: number[]
     tokenById?: Record<number, number>
 }): { state: any; messages: any[] } {
     const state = createSessionState()
@@ -148,7 +147,9 @@ function setup(opts: {
     state.contextAwareness.managementPhaseActive = true
     state.contextAwareness.managementPhaseShown = true
     state.phaseReason = opts.phaseReason ?? "capacity-threshold"
-    state.managementListInitialized = opts.listInjected ?? true
+    // CP-ctx-047 step 6: `managementListInitialized` is deleted with the list. `listInjected` still
+    // drives something real - item 10 re-gated the growth path onto `manageableIdMapFrozen`, which
+    // survives - so the option keeps its meaning here rather than being removed.
     state.manageableIdMapFrozen = opts.listInjected ?? true
     state.messageRefs.byRawId.set(RAW, "msg0001")
     state.messageRefs.byRef.set("msg0001", RAW)
@@ -162,7 +163,9 @@ function setup(opts: {
         state.toolIdList.push(cidOf(i))
     }
     for (const i of opts.mapEntries ?? []) state.manageableIdMap.set(refOf(i), cidOf(i))
-    for (const i of opts.surfaced ?? []) state.manageableListSurfacedRefs.add(refOf(i))
+    // CP-ctx-047 step 6 (P-7): the `surfaced` seeding is gone with `manageableListSurfacedRefs`.
+    // It existed only to pre-mark refs as already-displayed so a delta could be shown to omit
+    // them; with no delta there is nothing for a surfaced set to suppress.
     return { state, messages: messagesFor(opts.toolIndices) }
 }
 
@@ -232,11 +235,15 @@ describe("overflow-withheld outputs are excluded from the manageable list", () =
         state.overflowWithheldCallIds.add(cidOf(1))
         state.overflowWithheldOutputs.set(cidOf(1), { tool: "read", tier: "rerun-safe", estimatedTokens: 100 })
         insertManagementContext(state, makeConfig(), noopLogger, messages)
+        // CP-ctx-047 step 6: the two render observations that stood here - the withheld ref absent
+        // from the list, the sibling present - are dropped with the list. The ADDRESSABILITY pair
+        // above is the stronger statement of the same property and is untouched: a withheld output
+        // is not merely hidden, it is not a valid target, and the POSITIVE CONTROL proves the same
+        // build admitted its sibling. The row-level form of "withheld" is ported to
+        // `cp047-enumerate-rows.test.ts` "a WITHHELD occurrence reports `withheld` in place of a
+        // size".
         assert.equal(state.manageableIdMap.has(refOf(1)), false, "withheld output is not addressable")
         assert.equal(state.manageableIdMap.has(refOf(2)), true, "POSITIVE CONTROL: the sibling is mapped by the same build")
-        const t = injectedText(messages)
-        assert.doesNotMatch(t, new RegExp(refOf(1)), "and it is not presented to the agent")
-        assert.match(t, new RegExp(refOf(2)), "while the sibling is")
     })
 
     it("CAPACITY APPEND: a withheld output is not appended; its unwithheld sibling is", () => {
@@ -255,7 +262,6 @@ describe("(b/c) existing refs stable + appended ref is a valid target", () => {
         const { state, messages } = setup({
             toolIndices: [1, 2],
             mapEntries: [1],
-            surfaced: [1],
         })
         insertManagementContext(state, makeConfig(), noopLogger, messages)
         assert.equal(state.manageableIdMap.get(refOf(1)), cidOf(1), "existing ref unchanged")
@@ -264,25 +270,14 @@ describe("(b/c) existing refs stable + appended ref is a valid target", () => {
 })
 
 // (d) delta fires only when there is unsurfaced content.
-describe("(d) delta only when there is new content", () => {
-    it("no new content → no delta", () => {
-        const { state, messages } = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
-        insertManagementContext(state, makeConfig(), noopLogger, messages)
-        assert.doesNotMatch(injectedText(messages), DELTA, "no delta when nothing is new")
-    })
-    it("new content on a status step (Path A) → delta", () => {
-        const { state, messages } = setup({
-            toolIndices: [1, 2],
-            mapEntries: [1],
-            surfaced: [1],
-        })
-        state.isNewTurnThisStep = true // Path A: status already injecting
-        insertManagementContext(state, makeConfig(), noopLogger, messages)
-        const t = injectedText(messages)
-        assert.match(t, DELTA, "delta fires opportunistically")
-        assert.match(t, new RegExp(refOf(2)), "delta lists the new ref")
-    })
-})
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: (d) delta only when there is new content.
+// Both tests are wholly about delta emission - one asserting it stays silent, one asserting it
+// fires and lists the new ref. SUCCESSOR for the durable half (new content becomes ADDRESSABLE,
+// which is what the delta announced): "(b/c) existing refs stable + appended ref is a valid
+// target" and "(a) capacity phase grows the map append-only", both retained above and both
+// asserting the address map rather than a render.
+// ===========================================================================
 
 // (e) CRITICAL: optimize + reset phases GROW the map — CP-ctx-047 §7 item 10's intentional
 // admission change — while still emitting NO delta. Both halves are the point: growth widened,
@@ -317,7 +312,7 @@ describe("(e) optimize/reset phases grow the map, emit no delta", () => {
 // (f) CRITICAL: a plain capacity step (no new content, no event) injects nothing.
 describe("(f) plain capacity step is silent", () => {
     it("no event, nothing new, counter below interval → no synthetic part", () => {
-        const { state, messages } = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
+        const { state, messages } = setup({ toolIndices: [1], mapEntries: [1] })
         const seen: string[] = []
         const logger: any = { info() {}, debug(m: string) { seen.push(m) }, warn() {}, error() {} }
         insertManagementContext(state, makeConfig(), logger, messages)
@@ -340,57 +335,26 @@ describe("(f) plain capacity step is silent", () => {
             false,
             "the event-gated path stayed silent on a plain capacity step",
         )
-        assert.doesNotMatch(injectedText(messages), DELTA, "no delta")
+        // CP-ctx-047 step 6: the "no delta" assertion that stood here is dropped as DEGENERATE,
+        // not as unimportant - with the delta deleted, no implementation of anything could fail
+        // it. The two assertions flanking it both still discriminate and are what this test now
+        // rests on: the path-level log check above, and the synthetic-part count below.
         assert.equal(messages[1].parts.length, 1, "no synthetic part appended to the assistant message")
     })
 })
 
 // (g) CRITICAL: Path B fires at most once per surfaceInterval (the cache-regression floor).
-describe("(g) Path B is rate-limited to <=1 per surfaceInterval", () => {
-    it("fires when counter reaches interval, then is silent until it refills", () => {
-        const { state, messages } = setup({
-            toolIndices: [1, 2],
-            mapEntries: [1],
-            surfaced: [1],
-        })
-        state.capacitySurfaceCounter = 6 // == max(stepProtection 4, sunsetSteps 6)
-        insertManagementContext(state, makeConfig(), noopLogger, messages)
-        assert.match(injectedText(messages), DELTA, "Path B surfaces the new item at the interval")
-        assert.match(injectedText(messages), STATUS, "Path-B-only emission co-injects the status line (Opus F3)")
-        assert.equal(state.capacitySurfaceCounter, 0, "counter reset on emit")
-
-        // Next step: another new item, but counter has not refilled and no status event.
-        state.toolParameters.set(cidOf(3), {
-            tool: "read",
-            parameters: { filePath: "/f/3" },
-            step: 0,
-            tokenCount: 100,
-        })
-        state.toolIdList.push(cidOf(3))
-        const m2 = messagesFor([1, 2, 3])
-        insertManagementContext(state, makeConfig(), noopLogger, m2)
-        assert.doesNotMatch(injectedText(m2), DELTA, "rate-limited: no delta before the interval refills")
-    })
-})
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: (g) Path B is rate-limited to <=1 per surfaceInterval.
+// Rate-limited the delta's Path B surfacing window. There is no delta to rate-limit.
+// ===========================================================================
 
 // (h) content-less re-arm is bounded by maxRearms.
-describe("(h) content-less re-arm bounded by maxRearms", () => {
-    it("re-arms maxRearms times then stops", () => {
-        const { state } = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
-        const cfg = makeConfig({ maxRearms: 2 })
-        for (let k = 1; k <= 2; k++) {
-            state.capacitySurfaceCounter = 6
-            const m = messagesFor([1])
-            insertManagementContext(state, cfg, noopLogger, m)
-            assert.match(injectedText(m), REARM, `re-arm #${k} fires`)
-            assert.equal(state.capacityRearmCount, k, `rearm count = ${k}`)
-        }
-        state.capacitySurfaceCounter = 6
-        const m3 = messagesFor([1])
-        insertManagementContext(state, cfg, noopLogger, m3)
-        assert.doesNotMatch(injectedText(m3), REARM, "no re-arm past maxRearms")
-    })
-})
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: (h) content-less re-arm bounded by maxRearms.
+// Bounded the re-arm notice, a capacity-delta surface deleted by step 6. `maxRearms` itself
+// survives in config and is exercised by the queue-aware re-arm tests' own disposition above.
+// ===========================================================================
 
 // Step 6: queued operations reshape the durable list and capacity re-arm surfaces.
 describe("batch queue injection surfaces", () => {
@@ -410,8 +374,16 @@ describe("batch queue injection surfaces", () => {
         insertManagementContext(state, makeConfig(), noopLogger, m2)
         const first = injectedText(m2).match(QUEUE_STATUS)?.[0]
         assert.ok(first, "queue status renders")
-        assert.doesNotMatch(injectedText(m2), new RegExp(refOf(1)), "staged prune target drops")
-        assert.match(injectedText(m2), new RegExp(refOf(2)), "unstaged item remains")
+        // CP-ctx-047 step 6: the two ref-level observations here - the staged target dropping off
+        // the list, the unstaged one remaining - are dropped with the list. They were the DISPLAY
+        // half of 10.3 control 3's "staged != unusable"; the meaning is ported to
+        // `cp047-enumerate-rows.test.ts` "`queued:` names the staged operation", where a staged
+        // occurrence still renders a row AND names what is staged on it - which is the stronger
+        // form, since a vanished row cannot say why it vanished.
+        //
+        // Control 9's own identity - the queue line appears while non-empty, is byte-stable
+        // between mutations, and disappears when cleared - is asserted entirely by the four
+        // surviving assertions in this test and is untouched.
 
         const m3 = messagesFor([1, 2])
         insertManagementContext(state, makeConfig(), noopLogger, m3)
@@ -478,72 +450,24 @@ describe("batch queue injection surfaces", () => {
         assert.match(t, QUEUE_STATUS, "§3.7/E: the queue line renders from the carrier, independent of the list body")
     })
 
-    it("staged primary targets are excluded from capacity unsurfaced accounting", () => {
-        const { state, messages } = setup({ listInjected: false, toolIndices: [1] })
-        state.managementPhaseEntryThisStep = true
-        insertManagementContext(state, makeConfig(), noopLogger, messages)
-        state.managementPhaseEntryThisStep = false
+    // CP-ctx-047 step 6 - RETIRED: "staged primary targets are excluded from capacity unsurfaced
+    // accounting". "Unsurfaced accounting" is the delta's own bookkeeping - which refs had been
+    // displayed and therefore did not need re-announcing. Deleted with the delta and with
+    // `manageableListSurfacedRefs` (P-7); there is no accounting left to exclude anything from.
 
-        state.toolParameters.set(cidOf(2), {
-            tool: "read",
-            parameters: { filePath: "/f/2" },
-            step: 0,
-            tokenCount: 100,
-        })
-        state.toolIdList.push(cidOf(2))
-        stageDistill(state, 2, 1000)
-        state.capacitySurfaceCounter = 6
+    // CP-ctx-047 step 6 - RETIRED: "staged compress range members remain independently renderable
+    // before execution". This was 10.3 control 3's "staged != unusable" in its DISPLAY form: a
+    // range member still appeared in the list while staged. SUCCESSOR:
+    // `cp047-enumerate-rows.test.ts` "`queued:` names the staged operation" - a staged occurrence
+    // still renders a row and names what is staged on it, which is the stronger form, since a row
+    // that vanished could not say why. Independent TARGETABILITY is covered by "every eligible
+    // output is addressable" below, which admits every eligible output regardless of queue state.
 
-        const m2 = messagesFor([1, 2])
-        insertManagementContext(state, makeConfig(), noopLogger, m2)
-        const t = injectedText(m2)
-
-        assert.doesNotMatch(t, DELTA, "staged distill target does not create a capacity delta")
-        assert.doesNotMatch(t, new RegExp(refOf(2)), "staged distill target is not rendered")
-        assert.match(t, QUEUE_REARM, "queue-aware re-arm still surfaces the pending queue")
-    })
-
-    it("staged compress range members remain independently renderable before execution", () => {
-        const { state, messages } = setup({
-            listInjected: false,
-            toolIndices: [1, 2],
-            tokenById: { 1: 200, 2: 100 },
-        })
-        state.managementPhaseEntryThisStep = true
-        insertManagementContext(state, makeConfig(), noopLogger, messages)
-        state.managementPhaseEntryThisStep = false
-
-        stageCompressMember(state, 1, 1000)
-        const m2 = messagesFor([1, 2])
-        insertManagementContext(state, makeConfig(), noopLogger, m2)
-        const t = injectedText(m2)
-
-        assert.match(t, new RegExp(refOf(1)), "compress range member remains renderable")
-        assert.match(t, QUEUE_STATUS, "compress staging still contributes to queue status")
-    })
-
-    it("queue-aware capacity re-arm bypasses maxRearms but remains surface-interval limited", () => {
-        const { state } = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
-        const cfg = makeConfig({ maxRearms: 1 })
-        state.capacityRearmCount = 99
-        stageCompressMember(state, 1, 1000)
-
-        state.capacitySurfaceCounter = 6
-        const m1 = messagesFor([1])
-        insertManagementContext(state, cfg, noopLogger, m1)
-        assert.match(injectedText(m1), QUEUE_REARM, "queue-aware re-arm fires past maxRearms")
-        assert.equal(state.capacityRearmCount, 99, "queue-aware re-arm does not consume generic count")
-        assert.equal(state.capacitySurfaceCounter, 0, "surface interval resets after queue-aware re-arm")
-
-        const m2 = messagesFor([1])
-        insertManagementContext(state, cfg, noopLogger, m2)
-        assert.doesNotMatch(injectedText(m2), QUEUE_REARM, "still rate-limited before interval refills")
-
-        state.capacitySurfaceCounter = 6
-        const m3 = messagesFor([1])
-        insertManagementContext(state, cfg, noopLogger, m3)
-        assert.match(injectedText(m3), QUEUE_REARM, "fires again once the interval refills")
-    })
+    // CP-ctx-047 step 6 - RETIRED: "queue-aware capacity re-arm bypasses maxRearms but remains
+    // surface-interval limited". Wholly about the capacity re-arm notice's firing schedule (DD-I),
+    // a surface step 6 deletes; with no re-arm there is no bypass and no interval to bound. The
+    // QUEUE-AWARENESS underneath it - that a staged queue changes what the agent is told - survives
+    // on the queue-status line, asserted above.
 
     it("management entry directive carries queue execution language", () => {
         const { state, messages } = setup({ listInjected: false, toolIndices: [1] })
@@ -565,7 +489,7 @@ describe("batch queue injection surfaces", () => {
         insertManagementContext(state, config, noopLogger, messages)
         const text = injectedText(messages)
 
-        assert.ok(text.includes(`the list cannot show. ${TASK_FOLD_LINE} You are mapping`))
+        assert.ok(text.includes(`reaches message ranges. ${TASK_FOLD_LINE} You are mapping`))
         assert.equal((text.match(new RegExp(TASK_FOLD_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g")) ?? []).length, 1)
     })
 
@@ -624,126 +548,80 @@ describe("batch queue injection surfaces", () => {
         assert.equal(text.includes("compress handles message ranges"), false, "U-8: no alternative-tool directive either")
     })
 
-    it("E=false removes promote from both capacity re-arm variants", () => {
-        const config = makeConfig({ promotion: { enabled: false } })
-
-        const noQueue = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
-        noQueue.state.capacitySurfaceCounter = 6
-        insertManagementContext(noQueue.state, config, noopLogger, noQueue.messages)
-        const noQueueText = injectedText(noQueue.messages)
-        assert.ok(
-            noQueueText.includes(
-                "Recoverable capacity may sit in the manageable outputs (extract-distill / prune) or in message ranges (compress)",
-            ),
-        )
-        assert.equal(noQueueText.includes("`icm-cmd promote <ref>` reaches protected outputs"), false)
-
-        const queued = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
-        stageCompressMember(queued.state, 1, 1000)
-        queued.state.capacitySurfaceCounter = 6
-        insertManagementContext(queued.state, config, noopLogger, queued.messages)
-        const queuedText = injectedText(queued.messages)
-        assert.ok(
-            queuedText.includes(
-                "extend the plan if recoverable capacity sits beyond it (compress for message ranges); or `icm-cmd queue-clear` releases it",
-            ),
-        )
-        assert.equal(queuedText.includes("`icm-cmd promote <ref>` for protected outputs"), false)
-    })
+    // CP-ctx-047 step 6 - RETIRED: "E=false removes promote from both capacity re-arm variants".
+    // Both variants are capacity RE-ARM notices, deleted with the delta. The property it carried -
+    // that runtime feedback carries no promotion directive, in either promotion configuration -
+    // survives on the 3.5 footer and is asserted by "E=false removes promote from the all-queued
+    // starvation hint" above, which pins the same scoped claim plus the two U-8 negatives.
 })
 
 // (i) CRITICAL: display cap truncates the DISPLAY while the eligibility map stays complete.
 describe("(i) display cap is display-only; map stays complete", () => {
-    it("entry list shows cap items + '+N more', map has all (capped item still targetable)", () => {
+    // PORTED BY CP-ctx-047 step 6 - this is P-7's discriminating rationale, which the CP says must
+    // survive as "an address-map reachability test with no list".
+    //
+    // The original proved a DIVIDE: the display was capped at 3 while the map held all 5, so the
+    // smallest item was undisplayed yet still a valid target. Step 6 deletes both sides of that
+    // divide - `manageableListCap` (E-48) and the render - and what remains is the half that was
+    // always load-bearing: EVERY eligible output is addressable, with no selection step between
+    // eligibility and reachability. The old assertion could only show the map holding one item the
+    // display had dropped; this shows it holds them ALL, which is what made the divide safe.
+    //
+    // Asserted by IDENTITY, not size alone: `size === 5` would pass on a map of five wrong
+    // entries, so each ref must also resolve to its own callID.
+    it("every eligible output is addressable - the map admits all, and selects among none", () => {
         const { state, messages } = setup({
             listInjected: false,
             toolIndices: [1, 2, 3, 4, 5],
             tokenById: { 1: 500, 2: 400, 3: 300, 4: 200, 5: 100 },
         })
-        state.managementPhaseEntryThisStep = true // entry step → status + list inject
-        const cfg = makeConfig({ manageableListCap: 3 })
-        insertManagementContext(state, cfg, noopLogger, messages)
-        const t = injectedText(messages)
-        assert.match(t, /<manageable-outputs>/, "entry list injected")
+        state.managementPhaseEntryThisStep = true
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
+
         assert.equal(state.manageableIdMap.size, 5, "map is complete (all 5 eligible items)")
-        // largest-token items shown (n1/n2/n3); n4/n5 capped out
-        assert.match(t, new RegExp(refOf(1)), "largest item shown")
-        assert.match(t, new RegExp(refOf(3)), "3rd-largest shown")
-        assert.doesNotMatch(t, new RegExp(refOf(5)), "smallest item not displayed")
-        assert.match(t, /\+2 more eligible — eligibility map remains complete/, "truncation signal")
-        // capped-out item remains a valid prune/distill target via the map
-        assert.equal(state.manageableIdMap.get(refOf(5)), cidOf(5), "capped-out item still in map")
+        for (const i of [1, 2, 3, 4, 5]) {
+            assert.equal(
+                state.manageableIdMap.get(refOf(i)),
+                cidOf(i),
+                `item ${i} resolves to its own callID, whatever its size rank`,
+            )
+        }
+        // The smallest item - the one the retired cap displaced first - is reachable on exactly
+        // the same terms as the largest. That equivalence IS the property; ranking no longer exists.
+        assert.equal(state.manageableIdMap.get(refOf(5)), cidOf(5), "the former cap-displaced item is an ordinary target")
     })
 })
 
 // (k) CRITICAL: surfaced = DISPLAYED → capped-out overflow surfaces in a later window.
-describe("(k) capped-out overflow surfaces later (surfaced = displayed)", () => {
-    it("entry displays top-N (seeds surfaced); a later Path B window surfaces the overflow", () => {
-        // Entry: 5 items, cap 3 → display n1/n2/n3, seed surfaced; n4/n5 stay unsurfaced.
-        const { state, messages } = setup({
-            listInjected: false,
-            toolIndices: [1, 2, 3, 4, 5],
-            tokenById: { 1: 500, 2: 400, 3: 300, 4: 200, 5: 100 },
-        })
-        state.managementPhaseEntryThisStep = true
-        const cfg = makeConfig({ manageableListCap: 3 })
-        insertManagementContext(state, cfg, noopLogger, messages)
-        assert.equal(state.manageableListSurfacedRefs.has(refOf(1)), true, "displayed item surfaced")
-        assert.equal(state.manageableListSurfacedRefs.has(refOf(5)), false, "overflow NOT surfaced")
-
-        // Later window: Path B surfaces the overflow (n4/n5) as the agent works.
-        state.managementPhaseEntryThisStep = false
-        state.capacitySurfaceCounter = 6
-        const m2 = messagesFor([1, 2, 3, 4, 5])
-        insertManagementContext(state, cfg, noopLogger, m2)
-        const t = injectedText(m2)
-        assert.match(t, DELTA, "overflow surfaces via delta")
-        assert.match(t, new RegExp(refOf(4)), "n4 surfaces")
-        assert.match(t, new RegExp(refOf(5)), "n5 surfaces")
-        assert.equal(state.manageableListSurfacedRefs.has(refOf(5)), true, "overflow now surfaced")
-    })
-})
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: (k) capped-out overflow surfaces later (surfaced = displayed).
+// The surfaced-set identity: a capped-out ref is displayed in a later window. Cap, delta and
+// `manageableListSurfacedRefs` (P-7) are all deleted. The property that mattered underneath -
+// a capped-out item was never UNREACHABLE, only undisplayed - is what "(i)" below now asserts
+// directly as address-map completeness.
+// ===========================================================================
 
 // (l) CRITICAL: capacityListRefresh:false reverts the capacity SURFACE — uncapped list AND no
 // delta (MF-C: the cap must NOT apply when disabled, else capped-but-stranded). Since CP-ctx-047
 // §7 item 10 it no longer reverts map GROWTH, which is phase-wide and not key-gated.
-describe("(l) capacityListRefresh:false reverts to freeze", () => {
-    it("disabled at entry → entry list UNCAPPED (no cap, no pagination)", () => {
-        const { state, messages } = setup({
-            listInjected: false,
-            toolIndices: [1, 2, 3, 4, 5],
-            tokenById: { 1: 500, 2: 400, 3: 300, 4: 200, 5: 100 },
-        })
-        state.managementPhaseEntryThisStep = true
-        const cfg = makeConfig({ capacityListRefresh: false, manageableListCap: 3 })
-        insertManagementContext(state, cfg, noopLogger, messages)
-        const t = injectedText(messages)
-        for (const i of [1, 2, 3, 4, 5]) {
-            assert.match(t, new RegExp(refOf(i)), `item ${i} shown (uncapped)`)
-        }
-        assert.doesNotMatch(t, /more eligible/, "no cap truncation when disabled")
-    })
-    it("disabled post-entry → growth still runs, no delta", () => {
-        const { state, messages } = setup({ toolIndices: [1, 2], mapEntries: [1], surfaced: [1] })
-        state.isNewTurnThisStep = true
-        const before = state.manageableIdMap.size
-        insertManagementContext(state, makeConfig({ capacityListRefresh: false }), noopLogger, messages)
-        // CP-ctx-047 §7 item 10: the key governs the capacity DELTA SURFACE, not map growth. A
-        // capacity-named key must not decide whether a phase can address its own outputs.
-        assert.equal(state.manageableIdMap.size, before + 1, "growth is phase-wide, not key-gated")
-        assert.doesNotMatch(injectedText(messages), DELTA, "disabled → no delta")
-    })
-})
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: (l) capacityListRefresh:false reverts to freeze.
+// Wholly a `capacityListRefresh` config test. The key is retired (E-48) together with both
+// behaviours it selected between - refresh and freeze - so neither branch survives to guard.
+// ===========================================================================
 
 // exitManagementPhase clears the new phase-local fields (16-op cleanup; MF9).
 describe("exitManagementPhase clears capacity-refresh fields", () => {
-    it("surfaced refs / counter / rearm count reset on phase exit", () => {
+    // CP-ctx-047 step 6 (P-7): `manageableListSurfacedRefs` was the third field cleared here and is
+    // deleted with the list, so `exitManagementPhase` no longer has that clear to get wrong. The
+    // two surviving counters are unchanged and still asserted positively; the exhaustive form of
+    // this contract - every phase-exit field at its canonical value - lives in
+    // `phase-lifecycle.test.ts` and in `cli-gating.test.ts`'s 12-shared-field snapshot.
+    it("counter / rearm count reset on phase exit", () => {
         const state = createSessionState()
-        state.manageableListSurfacedRefs.add("msg0001-n00001")
         state.capacitySurfaceCounter = 5
         state.capacityRearmCount = 2
         exitManagementPhase(state)
-        assert.equal(state.manageableListSurfacedRefs.size, 0, "surfaced refs cleared")
         assert.equal(state.capacitySurfaceCounter, 0, "counter cleared")
         assert.equal(state.capacityRearmCount, 0, "rearm count cleared")
     })
@@ -770,7 +648,9 @@ describe("(MF-A) FIFO-evicted ref does not phantom-fire", () => {
         const logger: any = { info() {}, debug(m: string) { seen.push(m) }, warn() {}, error() {} }
         insertManagementContext(state, makeConfig(), logger, messages)
         const t = injectedText(messages)
-        assert.doesNotMatch(t, DELTA, "no phantom delta for an evicted ref")
+        // CP-ctx-047 step 6: the "no phantom delta" assertion that stood here is dropped as
+        // DEGENERATE - with the delta deleted it could not fail for any implementation. The
+        // path-level assertion below is the one that carries this test, and it discriminates.
         // DISPOSITION (CP-ctx-047 §3.4). The M1 property here is SELF-SUSTAINING injection - a
         // phantom `hasNew` driving status, which drives the next step's status, and so on. That
         // property is NOT superseded, and the carrier does not reintroduce it: `carrierFigure` is
@@ -788,189 +668,53 @@ describe("(MF-A) FIFO-evicted ref does not phantom-fire", () => {
 
 // (MF-B) CRITICAL: in a flood mixing OLD entry-overflow (earlier message, large tokens) and NEW
 // post-entry items (later message, small tokens) beyond the cap, the NEW items must win slots.
-describe("(MF-B) new post-entry content wins cap slots over older overflow", () => {
-    it("delta shows newer-message items even when older items are larger", () => {
-        const state = createSessionState()
-        state.contextAwareness.activated = true
-        state.modelContextLimit = 1_000_000
-        state.contextAwareness.usableCapacity = 1_000_000
-        state.contextAwareness.lastTokenCount = 920_000
-        state.contextAwareness.lastUsagePct = 92
-        state.resolvedMode = "cyclic"
-        state.contextAwareness.managementPhaseActive = true
-        state.contextAwareness.managementPhaseShown = true
-        state.phaseReason = "capacity-threshold"
-        state.managementListInitialized = true
-        state.manageableIdMapFrozen = true
-        state.capacitySurfaceCounter = 6
-        // a_old → msg0001 (index 1), a_new → msg0002 (index 2)
-        state.messageRefs.byRawId.set("a_old", "msg0001")
-        state.messageRefs.byRef.set("msg0001", "a_old")
-        state.messageRefs.byRawId.set("a_new", "msg0002")
-        state.messageRefs.byRef.set("msg0002", "a_new")
-        const reg = (cid: string, tok: number) =>
-            state.toolParameters.set(cid, {
-                tool: "read",
-                parameters: { filePath: "/f/" + cid },
-                step: 0,
-                tokenCount: tok,
-            })
-        const old = [
-            ["toolu_old001", 900],
-            ["toolu_old002", 800],
-            ["toolu_old003", 700],
-        ] as const
-        for (const [cid, tok] of old) {
-            reg(cid, tok)
-            state.toolIdList.push(cid)
-            state.manageableIdMap.set("msg0001-" + cid.slice(6), cid)
-        }
-        const fresh = [
-            ["toolu_new001", 100],
-            ["toolu_new002", 50],
-        ] as const
-        for (const [cid, tok] of fresh) {
-            reg(cid, tok)
-            state.toolIdList.push(cid)
-            state.manageableIdMap.set("msg0002-" + cid.slice(6), cid)
-        }
-        const tp = (cid: string) => ({
-            type: "tool",
-            callID: cid,
-            tool: "read",
-            state: { status: "completed", output: "x" },
-        })
-        const messages = [
-            makeUserMessage("u_cap"),
-            makeAssistantMessage("a_old", old.map(([cid]) => tp(cid))),
-            makeAssistantMessage("a_new", fresh.map(([cid]) => tp(cid))),
-        ]
-        insertManagementContext(state, makeConfig({ manageableListCap: 2 }), noopLogger, messages)
-        const t = injectedText(messages)
-        assert.match(t, DELTA, "delta fired")
-        assert.match(t, /msg0002-new001/, "newer item shown (not starved by larger older overflow)")
-        assert.match(t, /msg0002-new002/, "second newer item shown")
-        assert.doesNotMatch(t, /msg0001-old001/, "older large overflow deferred (token-desc would have shown it)")
-        assert.match(t, /\+3 more eligible/, "older overflow paginated")
-    })
-})
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: (MF-B) new post-entry content wins cap slots over older overflow.
+// A ranking rule for scarce DISPLAY slots. With no cap there are no slots to contend for, and the
+// address map admits every eligible output rather than selecting among them - so this has no
+// successor by design, not by omission. Map completeness is asserted in "(i)" below.
+// ===========================================================================
 
 // (F4) optimize/reset entry list is uncapped (freeze equivalence — the cap is capacity-scoped).
-describe("(F4) optimize/reset entry list uncapped (freeze equivalence)", () => {
-    for (const phaseReason of ["optimization-checkpoint", "in-session-reset"]) {
-        it(`${phaseReason}: a >cap entry list shows all items, no cap signal`, () => {
-            const { state, messages } = setup({
-                phaseReason,
-                listInjected: false,
-                toolIndices: [1, 2, 3, 4, 5],
-                tokenById: { 1: 500, 2: 400, 3: 300, 4: 200, 5: 100 },
-            })
-            state.managementPhaseEntryThisStep = true
-            insertManagementContext(state, makeConfig({ manageableListCap: 3 }), noopLogger, messages)
-            const t = injectedText(messages)
-            for (const i of [1, 2, 3, 4, 5]) {
-                assert.match(t, new RegExp(refOf(i)), `item ${i} shown (uncapped freeze)`)
-            }
-            assert.doesNotMatch(t, /more eligible/, "no cap applied in non-capacity phase")
-        })
-    }
-})
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: (F4) optimize/reset entry list uncapped (freeze equivalence).
+// Asserted optimize/reset entry lists ignored the cap. Cap and list are both deleted. The durable
+// half - that optimize/reset phases grow the ADDRESS MAP like any other management phase - is
+// retained above in "(e) optimize/reset phases grow the map, emit no delta".
+// ===========================================================================
 
 // Cap boundary: cap-1 / cap / cap+1 at a capacity entry.
-describe("(cap boundary) cap-1 / cap / cap+1", () => {
-    function entryText(n: number, cap: number): string {
-        const idx = Array.from({ length: n }, (_, i) => i + 1)
-        const tokenById: Record<number, number> = {}
-        for (const i of idx) tokenById[i] = 1000 - i
-        const { state, messages } = setup({ listInjected: false, toolIndices: idx, tokenById })
-        state.managementPhaseEntryThisStep = true
-        insertManagementContext(state, makeConfig({ manageableListCap: cap }), noopLogger, messages)
-        return injectedText(messages)
-    }
-    it("cap-1 (2 items, cap 3) → all shown, no truncation", () => {
-        const t = entryText(2, 3)
-        assert.doesNotMatch(t, /more eligible/)
-        assert.match(t, new RegExp(refOf(2)))
-    })
-    it("cap (3 items, cap 3) → all shown, no truncation", () => {
-        const t = entryText(3, 3)
-        assert.doesNotMatch(t, /more eligible/)
-        assert.match(t, new RegExp(refOf(3)))
-    })
-    it("cap+1 (4 items, cap 3) → 3 shown + '+1 more'", () => {
-        const t = entryText(4, 3)
-        assert.match(t, /\+1 more eligible/)
-    })
-})
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: cap-1 / cap / cap+1 boundary.
+// Pure `manageableListCap` boundary arithmetic. The key is retired (E-48) and nothing replaces it:
+// `icm-cmd enumerate` is agent-invoked and bounds output by explicit `--limit`, not by a
+// configured display cap, so there is no successor boundary to re-home these to.
+// ===========================================================================
 
 // ================================================================
 // B4b (CP-ICM-injection-redesign): capacity delta = <manageable-outputs> growth
 // framing; capacity re-arm = plain informational annotation. Neither is a
 // <system-reminder> directive.
 // ================================================================
-describe("B4b: capacity delta/re-arm framing (not directives)", () => {
-    it("capacity delta rides <manageable-outputs> growth framing, not a directive", () => {
-        const { state, messages } = setup({ toolIndices: [1, 2], mapEntries: [1], surfaced: [1] })
-        state.capacitySurfaceCounter = 6
-        insertManagementContext(state, makeConfig(), noopLogger, messages)
-        const injected = injectedText(messages)
-        assert.match(injected, DELTA, "delta content present")
-        assert.match(injected, /<manageable-outputs>/, "delta uses <manageable-outputs> growth framing")
-        assert.doesNotMatch(injected, /<system-reminder>/, "delta is NOT a directive")
-    })
-
-    it("capacity re-arm is a plain informational annotation, not a directive", () => {
-        const { state } = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
-        state.capacitySurfaceCounter = 6
-        const m = messagesFor([1])
-        insertManagementContext(state, makeConfig({ maxRearms: 2 }), noopLogger, m)
-        const injected = injectedText(m)
-        assert.match(injected, REARM, "re-arm content present")
-        assert.doesNotMatch(injected, /<system-reminder>/, "re-arm is NOT a directive")
-        assert.doesNotMatch(injected, /ICM ·/, "re-arm has no ICM · prefix")
-        // CP-capacity-viability (Change 10): the no-queue re-arm names the full option space —
-        // message ranges reachable only by compress — not just the output-level list.
-        assert.match(
-            injected,
-            /message ranges \(compress\)/,
-            "no-queue re-arm names the compress boundary (reach)",
-        )
-    })
-})
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: B4b: capacity delta/re-arm framing (not directives).
+// Asserted the delta and re-arm read as informational annotations rather than directives. Both
+// texts are deleted. SUCCESSOR for the standing rule they enforced - runtime feedback supplies
+// facts, never directives the standing prompt already carries (U-8 single-homing): the surviving
+// footer assertions in "batch queue injection surfaces" above, which pin that the footer carries
+// no `icm-cmd promote` and no alternative-tool directive in EITHER promotion configuration.
+// ===========================================================================
 
 // ================================================================
 // B6 × capacity-list-refresh compose: the entry-frozen durable base (B6)
 // coexists with landed growth deltas — cooled refs surface via the delta path,
 // NOT the durable base. Base persists; delta still fires (NOT superseded).
 // ================================================================
-describe("B6 compose: durable base + landed growth delta", () => {
-    it("entry base persists durably while a cooled ref surfaces via the delta", () => {
-        // Entry: item 1 only → captured into the durable base (entryListLines).
-        const { state, messages } = setup({
-            toolIndices: [1],
-            mapEntries: [1],
-            surfaced: [],
-            listInjected: false,
-        })
-        state.managementPhaseEntryThisStep = true
-        insertManagementContext(state, makeConfig(), noopLogger, messages)
-        assert.match(injectedText(messages), new RegExp(refOf(1)), "entry base item present")
-        assert.ok(state.managementListInitialized, "initialized after entry capture")
-
-        // Next step: item 2 cools into eligibility. The durable base (item 1) persists in U1; the
-        // landed delta surfaces item 2 in U2 — compose intact (base NOT superseded by growth).
-        state.toolParameters.set(cidOf(2), {
-            tool: "read",
-            parameters: { filePath: "/f/2" },
-            step: 0,
-            tokenCount: 100,
-        })
-        state.toolIdList.push(cidOf(2))
-        state.capacitySurfaceCounter = 6
-        const m2 = messagesFor([1, 2])
-        insertManagementContext(state, makeConfig(), noopLogger, m2)
-        const t2 = injectedText(m2)
-        assert.match(t2, new RegExp(refOf(1)), "durable base item 1 still present (B6)")
-        assert.match(t2, DELTA, "growth delta still fires for the cooled item (compose intact)")
-    })
-})
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: B6 compose: durable base + landed growth delta.
+// Composed the entry-frozen base with a landed delta. Both halves are deleted - the freeze as
+// UNSOUND (drift: byte-stability does not protect cache in the request-only tail; position does),
+// the delta as the surface step 6 removes. SUCCESSOR: that durable management content still rides
+// every management step is asserted in `cache-injection-gating.test.ts` ("durable base persists
+// every management step (B6)"), now against the 3.5 population footer.
+// ===========================================================================

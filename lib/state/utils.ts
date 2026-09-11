@@ -276,15 +276,11 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     state.resetNoticeShown = false
     state.lastExitTier = null
     state.phaseHadManagementTool = false
-    state.managementListInitialized = false
-    state.entryListLines = []
-    state.entryListOverflow = ""
     state.cliManagementOccurredLastStep = false
     state.overflowEventThisStep = false
     state.overflowQueueAppliedThisStep = undefined
     state.lastOverflowProjection = undefined
     // CP-ICM-capacity-list-refresh: phase-local surfacing state (must-fix 9)
-    state.manageableListSurfacedRefs = new Set<string>()
     state.capacitySurfaceCounter = 0
     state.capacityRearmCount = 0
     // Persistence transients (CP-ICM-state-persistence): compaction zeroed

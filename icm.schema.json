@@ -95,7 +95,7 @@
         },
         "stepProtection": {
             "type": "object",
-            "description": "DCP-compatible step-based recency protection for tool outputs. Governs ONLY while contextAwareness.enabled is false; when it is true (the default), contextAwareness.stepProtection governs and this object is ignored — a config carrying both has no runtime tell, so /icm context names the governing key. The active hold excludes the most recent N steps (LLM API calls) from the manageable-outputs list, extract-distill, prune, promote, /icm sweep, and compress (a held output anchors its whole containing message). Lifted only by an in-session reset — never by promotion.",
+            "description": "DCP-compatible step-based recency protection for tool outputs. Governs ONLY while contextAwareness.enabled is false; when it is true (the default), contextAwareness.stepProtection governs and this object is ignored — a config carrying both has no runtime tell, so /icm context names the governing key. The active hold excludes the most recent N steps (LLM API calls) from extract-distill, prune, promote, /icm sweep, and compress (a held output anchors its whole containing message). Lifted only by an in-session reset — never by promotion.",
             "additionalProperties": false,
             "properties": {
                 "enabled": {
@@ -116,7 +116,7 @@
                 "type": "string"
             },
             "default": [],
-            "description": "Glob patterns (**, *, ?) matched against the file paths a tool call names: any tool's filePath parameter, multiedit's top-level and per-edit filePath, and the file lines of apply_patch's patchText. Other parameter shapes are not matched. A matching output is held from every deliberate management operation — the manageable-outputs list, extract-distill, prune, promote, /icm sweep, and compress (a matching output anchors its whole containing message). The hold is not liftable by promotion or reset. This is the one list that ACCUMULATES across config files (global, $OPENCODE_CONFIG_DIR, project); tool-name lists replace. Overflow protection is a separate axis and does not consult it. Example: '**/*.config.ts'."
+            "description": "Glob patterns (**, *, ?) matched against the file paths a tool call names: any tool's filePath parameter, multiedit's top-level and per-edit filePath, and the file lines of apply_patch's patchText. Other parameter shapes are not matched. A matching output is held from every deliberate management operation — extract-distill, prune, promote, /icm sweep, and compress (a matching output anchors its whole containing message). The hold is not liftable by promotion or reset. This is the one list that ACCUMULATES across config files (global, $OPENCODE_CONFIG_DIR, project); tool-name lists replace. Overflow protection is a separate axis and does not consult it. Example: '**/*.config.ts'."
         },
         "protectedUserMessages": {
             "type": "boolean",
@@ -139,7 +139,7 @@
                                 "type": "string"
                             },
                             "default": ["task", "write", "edit", "multiedit", "apply_patch", "skill", "question"],
-                            "description": "Tool names whose outputs are protected from extract-distill and prune and omitted from the manageable-outputs list until promoted (icm-cmd promote) or an in-session reset. Governs synchronous tool outputs and asynchronous Task callback regions alike. This array REPLACES the default (or lower-layer) list: an absent key inherits it, an explicit list is used exactly as written, and [] disables this protection. To extend the defaults, restate them alongside the additions. Compress anchoring is governed separately by tools.compress.protectedTools, and /icm sweep by commands.protectedTools. Overflow protection is a separate axis and does not consult this list."
+                            "description": "Tool names whose outputs are protected from extract-distill and prune until promoted (icm-cmd promote) or an in-session reset. Governs synchronous tool outputs and asynchronous Task callback regions alike. This array REPLACES the default (or lower-layer) list: an absent key inherits it, an explicit list is used exactly as written, and [] disables this protection. To extend the defaults, restate them alongside the additions. Compress anchoring is governed separately by tools.compress.protectedTools, and /icm sweep by commands.protectedTools. Overflow protection is a separate axis and does not consult this list."
                         }
                     }
                 },
@@ -393,7 +393,7 @@
                     "type": "number",
                     "default": 4,
                     "minimum": 0,
-                    "description": "Steps (LLM API calls) before a tool output or Task callback becomes eligible for management (0 = disabled). Authoritative while contextAwareness.enabled is true — the top-level stepProtection object is then ignored. The hold applies to the manageable-outputs list, extract-distill, prune, promote, /icm sweep, and compress; an in-session reset lifts it, promotion does not."
+                    "description": "Steps (LLM API calls) before a tool output or Task callback becomes eligible for management (0 = disabled). Authoritative while contextAwareness.enabled is true — the top-level stepProtection object is then ignored. The hold applies to extract-distill, prune, promote, /icm sweep, and compress; an in-session reset lifts it, promotion does not."
                 },
                 "modeAutoThreshold": {
                     "type": "number",
@@ -467,18 +467,7 @@
                 "positionHints": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Annotate manageable-items list lines (and promote confirmations) with a context-depth position hint (pos ~N%). Informs the agent's judgment about cache re-processing cost (low % = cache-anchor region); never prohibits early-region management."
-                },
-                "capacityListRefresh": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Capacity-scoped manageable-list growth (CP-ICM-capacity-list-refresh). When true, a capacity-threshold management phase grows the manageable map append-only as post-entry content cools and surfaces new items via a cache-safe delta notice. In optimization-checkpoint and in-session-reset phases the eligibility map stays frozen at entry (no append-only growth); the manageable-items base list is still displayed byte-stably every management step in all phases — the freeze is of the map, not of display availability."
-                },
-                "manageableListCap": {
-                    "type": "number",
-                    "default": 40,
-                    "minimum": 0,
-                    "description": "Max manageable-items lines DISPLAYED (entry list + delta); 0 = uncapped. The eligibility map is never capped — capped-out items remain valid prune/extract-distill targets (a '+N more eligible' line signals truncation)."
+                    "description": "Annotate icm-cmd enumerate rows (and promote confirmations) with a context-depth position hint (pos ~N%). Informs the agent's judgment about cache re-processing cost (low % = cache-anchor region); never prohibits early-region management."
                 },
                 "maxRearms": {
                     "type": "number",

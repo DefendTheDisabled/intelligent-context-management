@@ -643,16 +643,22 @@ describe("CP-040 B2b — extract-distill matches the region interior, never the 
 describe("CP-040 §3.2 — body-tool rejections teach two different things", () => {
     it("a bare message ref naming a callback is told the region ref that reaches it", async () => {
         // Cause 1: right message, WRONG SCALE. Before this, `prune msg0002` fell through to the
-        // tool-output path and returned "no matching tool output — check the compound ref
-        // against <manageable-outputs>", which is wrong advice twice over: the agent's ref was
-        // not a mistyped compound ref, and no bare message ref can ever appear in that list.
+        // tool-output path and returned the ordinary identity cause, which is wrong advice twice
+        // over: the agent's ref was not a mistyped compound ref, and a bare message ref could
+        // never be the thing that cause points at.
+        //
+        // CP-ctx-047 step 6 (E-13): the cause was reworded — it no longer says "Body tools take a
+        // region ref — <ref> reaches this callback's returned content" but "<ref>: names a
+        // message; <tool> takes <ref>-<region> for this callback's returned content". The
+        // teaching is identical and so is what this test discriminates: the ADDRESS the agent
+        // should have used, and that it is not confusable with the identity cause.
         const s = scenario()
         const message = await prune(s.state, s.messages, ["msg0002"])
 
         assert.match(message, /msg0002: names a message/, message)
         assert.match(
             message,
-            /msg0002-task_result reaches this callback's returned content/,
+            /msg0002-task_result for this callback's returned content/,
             message,
         )
         assert.ok(
@@ -700,16 +706,49 @@ describe("CP-040 §3.2 — body-tool rejections teach two different things", () 
     })
 
     it("extract-distill gives the same pair, so one tool cannot drift from the other", async () => {
-        const s = scenario()
-        const message = await distill(s.state, s.messages, [
+        // CP-ctx-047 step 6 (E-13): the scale-mismatch cause dropped "Body tools" — implementation
+        // vocabulary the standing prompt never defines — for the name of the tool that rejected
+        // the call. The two tools' messages therefore differ now, by design, in exactly one token.
+        // "The same pair" consequently means the same TEACHING, not the same bytes, so this guard
+        // is rebuilt to assert precisely that: each names its own tool, and once each message's own
+        // tool token is normalised away the remainder is byte-identical. A tool that drifted on the
+        // address, the scale verdict, or the sentence shape still fails here — which the two
+        // `match`es alone would not catch, since they pass on messages that differ elsewhere.
+        // Each arm uses its OWN scenario's state AND messages: `scenario()` mints a fresh callback
+        // id and binds `msg0002` to it, so crossing one scenario's state with another's messages
+        // silently resolves no region and drops both tools onto the generic branch — which would
+        // make the comparison below pass while proving nothing about the region address.
+        const sd = scenario()
+        const distillMessage = await distill(sd.state, sd.messages, [
             { id: "msg0002", distillation: "core" },
         ])
+        const sp = scenario()
+        const pruneMessage = await prune(sp.state, sp.messages, ["msg0002"])
 
-        assert.match(message, /msg0002: names a message/, message)
-        assert.match(
-            message,
-            /msg0002-task_result reaches this callback's returned content/,
-            message,
+        for (const message of [distillMessage, pruneMessage]) {
+            assert.match(message, /msg0002: names a message/, message)
+            assert.match(
+                message,
+                /msg0002-task_result for this callback's returned content/,
+                message,
+            )
+        }
+
+        // Each names ITSELF — the whole point of E-13's rewording. Case is deliberately NOT
+        // pinned on the prune arm: `prune.ts` passes the capitalised display name `"Prune"`, so
+        // this cause currently renders it mid-sentence while its sibling renders the lowercase
+        // `extract-distill`. That inconsistency is a source question, reported rather than frozen
+        // here; this assertion holds whichever way it is settled.
+        assert.match(distillMessage, /names a message; extract-distill takes/, distillMessage)
+        assert.match(pruneMessage, /names a message; prune takes/i, pruneMessage)
+
+        // The ONE licensed difference, and nothing else.
+        const normalised = (m: string): string =>
+            m.slice(m.indexOf("Failed: ")).replace(/(names a message; )\S+( takes )/, "$1<TOOL>$2")
+        assert.equal(
+            normalised(distillMessage),
+            normalised(pruneMessage),
+            `the two causes differ beyond the tool name:\n${distillMessage}\n---\n${pruneMessage}`,
         )
     })
 })

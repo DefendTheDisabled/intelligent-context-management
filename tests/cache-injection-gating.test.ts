@@ -259,9 +259,20 @@ describe("event-gated: plain in-loop step injects nothing (a)", () => {
         )
         // B6: the durable base IS re-emitted every management step — here the starvation guard,
         // since entryListLines is empty in this fixture.
+        //
+        // CP-ctx-047 step 6: the surface moves from the retired list wrapper to the 3.5
+        // population footer, which is what this fixture's wrapper was actually carrying — the
+        // comment above already says so ("here the starvation guard, since entryListLines is
+        // empty"). NOT `<context-topology>`: that block is pre-rendered by the TRANSFORM and
+        // passed into `insertManagementContext` as its last argument, so a fixture calling the
+        // four-argument form never renders one and asserting it would fail for the wrong reason.
+        //
+        // The property is the one that mattered and is unchanged: this step is a NON-OP for the
+        // VOLATILE bucket, yet the durable management content still rides. A regression that
+        // stopped emitting it, or that routed it into the volatile bucket, still fails here.
         assert.match(
             collectInjectedText(messages),
-            /<manageable-outputs>/,
+            /No tool outputs or Task callback regions currently eligible for extract-distill or prune\./,
             "durable base persists every management step (B6)",
         )
     })
@@ -1464,8 +1475,18 @@ describe("management entry: status accompanies the manageable-items list (g)", (
         ]
         insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
-        assert.match(injected, STATUS, "status accompanies the list at entry")
-        assert.match(injected, /<manageable-outputs>/, "list injected at entry")
+        // CP-ctx-047 step 6: the pairing is what this test is for — under an event-gated config the
+        // figure rides only on events, and entry is an event, so the figure and the management
+        // carrier must arrive TOGETHER. The list was simply how the carrier's presence was
+        // observed. It is now observed by the phase indicator, which is durable carrier content
+        // and, unlike the 3.5 footer, is present whether or not the population is empty — and this
+        // fixture's population is NOT empty, since it seeds an eligible `read` output.
+        //
+        // NOT `<context-topology>`: that block is pre-rendered by the TRANSFORM and passed to
+        // `insertManagementContext` as its last argument, so this four-argument call never
+        // renders one.
+        assert.match(injected, STATUS, "status accompanies the management carrier at entry")
+        assert.match(injected, /MANAGEMENT PHASE/, "the management carrier rode at entry")
     })
 })
 
@@ -2275,7 +2296,6 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
             "in-session reset retains count provenance",
         )
         assert.equal(state.managementStatusDueThisStep, true, "reset flagged status due")
-        assert.equal(state.managementListInitialized, false, "reset re-armed the list")
         assert.equal(
             state.managementPhaseActiveLastStep,
             true,
@@ -2286,8 +2306,13 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         await driver(state)({}, out)
         const injected = collectInjectedText(out.messages)
         assert.equal(state.managementPhaseEntryThisStep, false, "confirmed: not an entry step")
-        assert.match(injected, STATUS, "status accompanies the reset list (the M2 fix)")
-        assert.match(injected, /<manageable-outputs>/, "reset manageable-items list injected")
+        // CP-ctx-047 step 6: the M2 fix is that a RESET on a non-entry step still brings the figure
+        // alongside the management carrier. The list was how the carrier's presence was observed;
+        // the phase indicator is durable carrier content and observes it independently of whether
+        // the population is empty. The pairing this test exists to catch is unchanged, and still
+        // fails if either arrives alone.
+        assert.match(injected, STATUS, "status accompanies the reset carrier (the M2 fix)")
+        assert.match(injected, /MANAGEMENT PHASE/, "the management carrier rode after reset")
         assert.equal(state.managementStatusDueThisStep, false, "status flag consumed after inject")
     })
 })
@@ -2416,11 +2441,27 @@ describe("Option-2 vehicle: U1/U2 trailing user messages", () => {
         assert.equal(messages.length, 4, "U1 + U2 appended")
         const u1Text = collectInjectedText([messages[2]])
         assert.match(u1Text, /MANAGEMENT PHASE/, "U1 carries the phase indicator")
-        assert.match(u1Text, /<manageable-outputs>/, "U1 carries the manageable-items list surface")
+        // CP-ctx-047 step 6: the eligibility-derived content on U1 is now the 3.5 population
+        // footer. It is asserted here rather than the phase indicator because `:2418` already
+        // covers the indicator — this half has to be the ELIGIBILITY surface for the pair to mean
+        // what it says. NOT `<context-topology>`: that block is pre-rendered by the transform and
+        // passed to `insertManagementContext` as its last argument, which this call omits.
+        //
+        // The BUCKET SEPARATION is what this test is for, and the pair still asserts it in both
+        // directions — present on U1, absent from U2 — so neither half is degenerate.
+        assert.match(
+            u1Text,
+            /No tool outputs or Task callback regions currently eligible for extract-distill or prune\./,
+            "U1 carries the eligibility-derived management surface",
+        )
         assert.match(u1Text, STATUS, "P-6: the figure now rides the U1 carrier")
         const u2Text = collectInjectedText([messages[3]])
         assert.doesNotMatch(u2Text, STATUS, "§3.4: never two figures - U2 does not also carry one")
-        assert.doesNotMatch(u2Text, /<manageable-outputs>/, "the list is NOT in U2")
+        assert.doesNotMatch(
+            u2Text,
+            /No tool outputs or Task callback regions currently eligible for extract-distill or prune\./,
+            "the eligibility-derived surface is NOT in U2",
+        )
     })
 
     // CP-ctx-047 §9 row 5: "a missing reading yields no manufactured figure". Found UNCOVERED by
@@ -2515,18 +2556,48 @@ describe("directive framing: <system-reminder> + ICM · (A7/B3)", () => {
 // assessment checkpoint (§6.4 merit-blinded assessment preserved).
 // ================================================================
 describe("B6 boundary: no manageable-items at the assessment checkpoint", () => {
-    it("assessment checkpoint (within work phase) shows NO manageable-items list", () => {
-        const state = makeActivatedState(200_000)
-        state.assessmentCheckpointActive = true
-        state.assessmentStepCounter = 1
-        state.checkpointEpoch = 1
-        // NOT managementPhaseActive — an assessment checkpoint is a gate WITHIN work phase.
-        const messages = inLoopMessages()
-        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
+    // CP-ctx-047 step 6: the merit-blinded property is NOT retired — it is one of ICM's load-
+    // bearing design claims (grounding 1.2: pass-1 assessment is deliberately blinded to
+    // eligibility, and a "manageable-items preview at the checkpoint" is an explicitly rejected
+    // idea). What changes is that its old assertion became unfalsifiable the moment the list was
+    // deleted, so the guard is re-pointed at the surface that inherited the eligibility role.
+    //
+    // The surface asserted is the 3.5 population footer — the eligibility-derived content the
+    // management carrier renders. NOT `<context-topology>`: that block is pre-rendered by the
+    // TRANSFORM and passed to `insertManagementContext` as its last argument, so a four-argument
+    // call never renders one and both halves below would be measuring its absence from the
+    // fixture rather than from the checkpoint.
+    it("assessment checkpoint (within work phase) shows NO eligibility surface", () => {
+        const ELIGIBILITY_SURFACE =
+            /No tool outputs or Task callback regions currently eligible for extract-distill or prune\./
+
+        const checkpoint = makeActivatedState(200_000)
+        checkpoint.assessmentCheckpointActive = true
+        checkpoint.assessmentStepCounter = 1
+        checkpoint.checkpointEpoch = 1
+        // NOT managementPhaseActive - an assessment checkpoint is a gate WITHIN work phase.
+        const cMessages = inLoopMessages()
+        insertManagementContext(checkpoint, makeConfig("event-gated"), noopLogger, cMessages)
         assert.doesNotMatch(
-            collectInjectedText(messages),
-            /<manageable-outputs>/,
-            "no manageable-items list at the assessment checkpoint (merit-blinded, §6.4)",
+            collectInjectedText(cMessages),
+            ELIGIBILITY_SURFACE,
+            "no eligibility surface at the assessment checkpoint (merit-blinded, 6.4)",
+        )
+
+        // POSITIVE CONTROL. Without it the absence above is not attributable to the CHECKPOINT:
+        // it would pass identically on a fixture that renders no eligibility surface under any
+        // condition, which after a removal is the easy way for this guard to rot. Same helper,
+        // same message shape, management phase instead of a checkpoint.
+        const management = makeActivatedState(200_000)
+        management.contextAwareness.managementPhaseActive = true
+        management.managementPhaseEntryThisStep = true
+        management.phaseReason = "optimization-checkpoint"
+        const mMessages = inLoopMessages()
+        insertManagementContext(management, makeConfig("event-gated"), noopLogger, mMessages)
+        assert.match(
+            collectInjectedText(mMessages),
+            ELIGIBILITY_SURFACE,
+            "the same fixture DOES render one in management phase",
         )
     })
 })

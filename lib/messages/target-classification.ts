@@ -123,12 +123,12 @@ const EMPTY_CALL_IDS: ReadonlySet<string> = new Set<string>()
  * distinction between "I checked a persisted source" and "I asserted true" is the whole gate.
  *
  * WHERE THE GATE BECOMES LOAD-BEARING, named because the next lane to need it will meet it: a
- * consumer working from the TRANSFORM view rather than a storage read — the manageable-outputs
- * list built in `inject.ts`, and overflow's candidate scan. There the array genuinely does
- * contain request-only messages, ICM's own included, and passing that array here would produce
- * exactly the vacuous gate B1 warned about, because every visible message would satisfy it.
- * Such a consumer needs a separate storage read. The transform's region-list supplier now does
- * acquire it and keeps that raw index separate from request-only classification/presentation.
+ * consumer working from the TRANSFORM view rather than a storage read, such as overflow's
+ * candidate scan. There the array genuinely does contain request-only messages, ICM's own
+ * included, and passing that array here would produce exactly the vacuous gate B1 warned
+ * about, because every visible message would satisfy it. Such a consumer needs a separate
+ * storage read. The transform's region-list supplier now does acquire it and keeps that raw
+ * index separate from request-only classification/presentation.
  * Never pass its rendered request array to this factory as if it were host storage.
  */
 export function membershipFromPersistedMessages(

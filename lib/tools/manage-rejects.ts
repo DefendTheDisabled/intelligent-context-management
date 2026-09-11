@@ -60,10 +60,10 @@ const check = (_: never): never => _
 /**
  * CP-040 §3.5.2 — RETIRED: the `isExposedRegionRef` special case that used to live here.
  *
- * The wave-end audit (fix 3) added a region branch to `identityReject` because a region ref fell
- * through to the generic string below, which tells the agent to "check the compound ref against
- * <manageable-outputs>" — a list that could never contain a region. A cause that sends the
- * reader somewhere the answer cannot be is worse than a bare refusal.
+ * The wave-end audit (fix 3) added a region branch to `identityReject` because a region ref
+ * fell through to the generic string below, which used to send the agent to a display surface
+ * that could never contain a region. A cause that sends the reader somewhere the answer
+ * cannot be is worse than a bare refusal.
  *
  * THAT INTENT IS PRESERVED AND STRENGTHENED, not reversed. The misdirection is now prevented by
  * DISPATCH rather than by a special-cased string: both body tools split their refs on
@@ -83,7 +83,7 @@ const check = (_: never): never => _
  * `region-not-exposed` from evidence rather than from a hardcoded list.
  */
 export const identityReject = (ref: string): string =>
-    `${ref}: no matching tool output — check the compound ref against <manageable-outputs>.`
+    `${ref}: no matching tool output.`
 
 /* --- CP-040 §3.5.5 — async-callback region causes ------------------------------------------ *
  *
@@ -155,26 +155,27 @@ export function regionAbsenceReject(
 /**
  * §3.2's FIRST cause: the agent addressed the right message at the wrong SCALE.
  *
- * A bare `msgNNNN` at a body tool is not a missing tool output, and saying so sends the agent to
- * check `<manageable-outputs>` for a ref that could never appear there in that form — the same
- * misdirection shape the wave-end audit repaired at the promotion surface. What it did wrong is
- * structural and correctable in one step, so the cause names the step.
+ * A bare `msgNNNN` at a body tool is not a missing tool output, and saying so would name no
+ * reachable target for a form that can never carry one. That is the same misdirection shape
+ * the wave-end audit repaired at the promotion surface. What it did wrong is structural and
+ * correctable in one step, so the cause names the step.
  *
  * The two branches teach different corrections, which is why this is not one sentence:
  *
  *  - a CLASSIFIED CALLBACK gets §3.2's exact teaching, naming the region ref that reaches its
  *    returned content — the agent is one keystroke from success and the cause supplies it;
- *  - any other message gets the general form, because the compound ref it needs is built from a
- *    CallID it must read off the list, and inventing a specific address here would be guessing.
+ *  - any other message gets the general form, because the compound ref it needs is built from
+ *    a CallID it reads off its own transcript, and inventing a specific address here would be
+ *    guessing.
  *
  * This is the counterpart of `regionAuthorityReject`'s asymmetry, from the other direction:
  * promotion takes the message ref, body tools take the compound ref, and each rejection names
  * the form ITS surface accepts rather than the one the agent happened to type.
  */
-export const scaleMismatchReject = (ref: string, exposedRegion?: string): string =>
+export const scaleMismatchReject = (ref: string, toolName: string, exposedRegion?: string): string =>
     exposedRegion
-        ? `${ref}: names a message. Body tools take a region ref — ${ref}-${exposedRegion} reaches this callback's returned content.`
-        : `${ref}: names a message. Body tools take a compound ref naming an output inside it — see <manageable-outputs>. Compress is what takes a message ref.`
+        ? `${ref}: names a message; ${toolName.toLowerCase()} takes ${ref}-${exposedRegion} for this callback's returned content.`
+        : `${ref}: names a message; ${toolName.toLowerCase()} takes a compound ref naming an output inside it.`
 
 /**
  * Promotion is MESSAGE-scale while management is region-scale (§6.1 S40-2), so this names the

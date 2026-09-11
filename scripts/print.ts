@@ -1,10 +1,8 @@
 #!/usr/bin/env npx tsx
 
 import { renderSystemPrompt, type ToolFlags } from "../lib/prompts/index.js"
-import {
-    wrapManageableItems,
-    wrapCooldownMessage,
-} from "../lib/messages/inject.js"
+import { wrapCooldownMessage } from "../lib/messages/inject.js"
+import { renderTopology, type TopologyInput } from "../lib/messages/topology-surface.js"
 
 const args = process.argv.slice(2)
 
@@ -22,21 +20,24 @@ if (!flags.prune && !flags.distill && !flags.compress) {
 }
 
 const showSystem = args.includes("--system")
-const showManageableList = args.includes("--manageable-list")
+const showTopology = args.includes("--context-topology")
+// CP-ctx-047 step 6 retired `<manageable-outputs>`. The old flag is kept as a DEPRECATED ALIAS so
+// an existing invocation still prints something useful, but it never renders the retired list.
+const usedDeprecatedAlias = args.includes("--manageable-list")
 const showCooldown = args.includes("--cooldown")
 const showHelp = args.includes("--help") || args.includes("-h")
 
-if (
-    showHelp ||
-    (!showSystem && !showManageableList && !showCooldown)
-) {
+if (showHelp || (!showSystem && !showTopology && !usedDeprecatedAlias && !showCooldown)) {
     console.log(`
 Usage: bun run icm [TYPE] [-d] [-c] [-p]
 
 Types:
-  --system            System prompt
-  --manageable-list   Example manageable items list
-  --cooldown          Cooldown message after management
+  --system             System prompt
+  --context-topology   Example <context-topology> block (mock data)
+  --cooldown           Cooldown message after management
+
+Deprecated:
+  --manageable-list    Alias for --context-topology; the manageable-outputs list is retired
 
 Tool flags (for --system):
   -d, --distill       Enable distill tool
@@ -46,9 +47,9 @@ Tool flags (for --system):
 If no tool flags specified, all are enabled.
 
 Examples:
-   bun run icm --system -d -c -p   # System prompt with all tools
-  bun run icm --system -p         # System prompt with prune only
-  bun run icm --manageable-list   # Example manageable items list
+  bun run icm --system -d -c -p      # System prompt with all tools
+  bun run icm --system -p            # System prompt with prune only
+  bun run icm --context-topology     # Example topology block
 `)
     process.exit(0)
 }
@@ -72,13 +73,26 @@ if (showSystem) {
     console.log(renderSystemPrompt(flags))
 }
 
-if (showManageableList) {
-    header("MANAGEABLE ITEMS LIST (mock example)")
-    const mockList = `5: read, /path/to/file.ts
-8: bash, npm run build
-12: glob, src/**/*.ts
-15: read, /path/to/another-file.ts`
-    console.log(wrapManageableItems(mockList))
+if (showTopology || usedDeprecatedAlias) {
+    if (usedDeprecatedAlias) {
+        console.log("--manageable-list is deprecated; use --context-topology.")
+    }
+    // An explicit mock DTO. This utility is a FORMAT PREVIEW: it performs no host read, no sidecar
+    // read and no live observation, so nothing here is session data.
+    const cell = (tokens: number) => ({ kind: "count", tokens }) as const
+    const mock: TopologyInput = {
+        bands: [
+            { text: cell(4200), tools: cell(18400), regions: { kind: "zero" }, blocks: cell(1900), managed: cell(12300), bodyProtected: cell(3100) },
+            { text: cell(3100), tools: cell(9600), regions: cell(2400), blocks: { kind: "zero" }, managed: cell(4100), bodyProtected: cell(2400) },
+            { text: cell(5800), tools: cell(14200), regions: { kind: "zero" }, blocks: { kind: "zero" }, managed: { kind: "zero" }, bodyProtected: cell(900) },
+            { text: cell(2700), tools: cell(7300), regions: cell(5100), blocks: { kind: "zero" }, managed: { kind: "zero" }, bodyProtected: { kind: "zero" } },
+            { text: cell(6400), tools: cell(22100), regions: cell(8800), blocks: { kind: "zero" }, managed: { kind: "zero" }, bodyProtected: cell(11200) },
+        ],
+        fixed: { kind: "count", tokens: 31400 },
+        disclosures: { withheldOutputs: 2 },
+    }
+    header("CONTEXT TOPOLOGY — Mock topology — not live session data")
+    console.log(renderTopology(mock))
 }
 
 if (showCooldown) {

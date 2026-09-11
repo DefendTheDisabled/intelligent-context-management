@@ -2,7 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
-import { capturePresentationCoordinate } from "../lib/messages/utils.js"
+import { capturePresentationCoordinate, formatPositionHint } from "../lib/messages/utils.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
@@ -131,87 +131,26 @@ function collectInjectedText(messages: any[]): string {
 }
 
 // ================================================================
-// F3a — manageable-items list position annotation
+// F3a - position annotation (RETIRED HERE; re-homed, see below)
 // ================================================================
-describe("F3a: manageable-items list position hints", () => {
-    function mgmtState(): any {
-        const state = createSessionState()
-        state.contextAwareness.activated = true
-        state.contextAwareness.managementPhaseActive = true
-        state.managementPhaseEntryThisStep = true // entry step (status accompanies list, production-realistic)
-        state.phaseReason = "optimization-checkpoint"
-        state.managementListInitialized = false
-        state.modelContextLimit = 1_000_000
-        state.contextAwareness.usableCapacity = 1_000_000
-        state.contextAwareness.lastTokenCount = 200_000
-        state.contextAwareness.lastUsagePct = 20
-        return state
-    }
-    // 6-message context: tool at index 1 → ~20%, tool at index 5 → ~100%.
-    function buildSetup(state: any): any[] {
-        const early = "toolu_aaaaaa"
-        const late = "toolu_bbbbbb"
-        state.toolParameters.set(early, {
-            tool: "bash",
-            parameters: { command: "echo early" },
-            step: 0,
-            tokenCount: 100,
-        })
-        state.toolParameters.set(late, {
-            tool: "bash",
-            parameters: { command: "echo late" },
-            step: 0,
-            tokenCount: 100,
-        })
-        state.toolIdList = [early, late]
-        state.messageRefs.byRawId.set("a_early", "msg0001")
-        state.messageRefs.byRef.set("msg0001", "a_early")
-        state.messageRefs.byRawId.set("a_late", "msg0005")
-        state.messageRefs.byRef.set("msg0005", "a_late")
-        return [
-            makeUserMessage("u0"),
-            makeAssistantTool("a_early", early),
-            makeUserMessage("u1"),
-            makeAssistantText("a_mid"),
-            makeUserMessage("u2"),
-            makeAssistantTool("a_late", late),
-        ]
-    }
-
-    it("appends a continuous (pos ~N%) — early item low %, last item high %", () => {
-        const state = mgmtState()
-        const messages = buildSetup(state)
-        // CP-ctx-047 §3.6 — the ordinal now comes from the coordinate the transform captures, not
-        // from the array this renderer is handed, so the fixture must capture one the way
-        // production does. The PROPERTY under test is unchanged and both numbers below are
-        // untouched: an early row reads low and the newest reads 100%. What guards it now is the
-        // capture plus the pairing in `tests/cp047-one-coordinate.test.ts`, where this same array
-        // renders with NO coordinate and gets no hint at all — which is what makes these two
-        // numbers attributable to the coordinate rather than to the array.
-        state.transformGeneration++
-        capturePresentationCoordinate(state, messages)
-        insertManagementContext(state, makeConfig({ positionHints: true }), noopLogger, messages)
-        const injected = collectInjectedText(messages)
-        assert.match(injected, /msg0001-aaaaaa:.*\(pos ~20%\)/, "early item annotated ~20%")
-        assert.match(injected, /msg0005-bbbbbb:.*\(pos ~100%\)/, "last item annotated ~100%")
-    })
-
-    it("positionHints=false → no hint (current format preserved, D2)", () => {
-        const state = mgmtState()
-        const messages = buildSetup(state)
-        // CP-ctx-047 §3.6 — capturing here is LOAD-BEARING, not symmetry with the test above.
-        // Without a coordinate this assertion passes whether the toggle works or not, because an
-        // absent coordinate suppresses the hint by itself; the toggle would then be credited for a
-        // suppression it did not cause. Capturing one makes a hint genuinely available, so the
-        // absence below is attributable to `positionHints: false` and to nothing else.
-        state.transformGeneration++
-        capturePresentationCoordinate(state, messages)
-        insertManagementContext(state, makeConfig({ positionHints: false }), noopLogger, messages)
-        const injected = collectInjectedText(messages)
-        assert.match(injected, /<manageable-outputs>/, "list still injected")
-        assert.doesNotMatch(injected, /\(pos /, "no position hint in any spelling when toggled off")
-    })
-})
+// CP-ctx-047 step 6: both F3a tests observed the hint through the `<manageable-outputs>`
+// RENDER, which is the one part of F3a the removal takes away. The coordinate itself, the
+// hint helper and both properties survive, so each is re-homed rather than dropped — and they
+// split, because the two surviving carriers do NOT behave alike:
+//
+//   - CONTINUITY (an early row reads low, the newest reads 100%) is ported to
+//     `tests/cp047-enumerate-rows.test.ts`, which owns `renderOccurrenceRow` and mints its
+//     occurrences from the real producer. `enumerate` rows carry `pos ~N%`
+//     (`enumerate.ts:1187`, `:1232`) and NOTHING pinned that before this port.
+//   - THE TOGGLE (`positionHints: false` suppresses it) stays here, already guarded by the D6
+//     promote pair below — which is the correct home for it and not merely a convenient one:
+//     `positionPct` takes no config, so `enumerate` rows ignore the toggle entirely, while
+//     promote's confirmation reads it through `formatPositionHint` (`utils.ts:772`). Porting
+//     the toggle to enumerate would have produced a test that passes for the wrong reason.
+//
+// The D6 pair below carries the same load-bearing capture rationale these two had: it captures
+// a coordinate so a hint is genuinely AVAILABLE, making the absence attributable to the toggle
+// rather than to a missing coordinate.
 
 // ================================================================
 // D6 — promote confirmation carries the position hint
@@ -440,9 +379,19 @@ describe("post-excision: applyManagement() unconditional; duplicates/errors rout
             },
         ]
         insertManagementContext(state, makeConfig(), noopLogger, messages)
-        const injected = collectInjectedText(messages)
-        assert.match(injected, /msg0002-/, "duplicate read surfaces (not auto-deduped)")
-        assert.match(injected, /msg0003-/, "errored read surfaces (not auto-purged)")
+        // CP-ctx-047 step 6: this observed "surfaces" through the `<manageable-outputs>` render.
+        // The claim was never about the list's TEXT — it is that ICM no longer silently removes a
+        // duplicate or an errored read, so both stay addressable and the agent adjudicates them.
+        // The surviving surface for that is the ELIGIBILITY MAP, which item 9 re-homes to a
+        // phase-active site and does NOT retire, so the two positives below say the same thing the
+        // two `match`es did: each output is reachable by its own ref after a management step.
+        //
+        // They are also what keeps the two negatives underneath honest. On their own,
+        // `hasOwn(...) === false` passes for an output that was never tracked at all — including
+        // one this fixture failed to build — so a bare pair of absence checks could not tell
+        // "not auto-pruned" from "not there".
+        assert.equal(state.manageableIdMap.get("msg0002-rd2222"), read2, "duplicate read stays addressable (not auto-deduped)")
+        assert.equal(state.manageableIdMap.get("msg0003-er3333"), errRead, "errored read stays addressable (not auto-purged)")
         assert.equal(Object.hasOwn(state.outputAuthority.outputs.revisions, read1), false, "no auto-dedup revision")
         assert.equal(Object.hasOwn(state.outputAuthority.outputs.revisions, errRead), false, "no auto-purge revision")
     })
@@ -488,14 +437,25 @@ describe("LOW-2: production default config path (deepCloneConfig(defaultConfig))
         // through the REAL config shape, not a hand-built partial. The end-to-end capture-and-read
         // through the actual transform handler is guarded separately in
         // `tests/cp047-one-coordinate.test.ts`.
+        //
+        // CP-ctx-047 step 6: the hint was read back off the `<manageable-outputs>` render. It is
+        // now read off `formatPositionHint` — the SHARED §3.6 consumer that the retired list and
+        // the surviving promote confirmation both call, and the only one that reads the toggle.
+        // So this still proves what it is here to prove: under the untouched production config a
+        // hint genuinely renders, rather than being suppressed by a default nobody set.
         ls.transformGeneration++
         capturePresentationCoordinate(ls, lmsgs)
-        insertManagementContext(ls, cfg, noopLogger, lmsgs)
         assert.match(
-            collectInjectedText(lmsgs),
-            /\(pos ~/,
+            formatPositionHint("msg0001-aaaaaa", ls, cfg),
+            /^ \(pos ~\d+%\)$/,
             "F3a position hint present under production defaults",
         )
+        // NEGATIVE CONTROL, same state and same coordinate: the ONLY difference is the toggle, so
+        // the positive above cannot be credited to a fixture that would have rendered a hint
+        // regardless. Without this the assertion passes on an implementation that ignores config.
+        const off = deepCloneConfig(defaultConfig)
+        off.contextAwareness.positionHints = false
+        assert.equal(formatPositionHint("msg0001-aaaaaa", ls, off), "")
     })
 })
 

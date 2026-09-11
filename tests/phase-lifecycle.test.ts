@@ -23,11 +23,7 @@ function readPhaseFields(state: any) {
         manageableIdMapFrozen: state.manageableIdMapFrozen,
         lastExitTier: state.lastExitTier,
         phaseHadManagementTool: state.phaseHadManagementTool,
-        managementListInitialized: state.managementListInitialized,
-        entryListLinesLen: state.entryListLines.length,
-        entryListOverflow: state.entryListOverflow,
         cliManagementOccurredLastStep: state.cliManagementOccurredLastStep,
-        manageableListSurfacedRefsSize: state.manageableListSurfacedRefs.size,
         capacitySurfaceCounter: state.capacitySurfaceCounter,
         capacityRearmCount: state.capacityRearmCount,
         stagedOpsLen: state.stagedOps.length,
@@ -52,11 +48,7 @@ const CANONICAL = {
     manageableIdMapFrozen: false,
     lastExitTier: null,
     phaseHadManagementTool: false,
-    managementListInitialized: false,
-    entryListLinesLen: 0,
-    entryListOverflow: "",
     cliManagementOccurredLastStep: false,
-    manageableListSurfacedRefsSize: 0,
     capacitySurfaceCounter: 0,
     capacityRearmCount: 0,
     stagedOpsLen: 0,
@@ -82,11 +74,7 @@ function dirtyState(): any {
     state.manageableIdMapFrozen = true
     state.lastExitTier = 3
     state.phaseHadManagementTool = true
-    state.managementListInitialized = true
-    state.entryListLines = [{ ref: "msg0001-aaaaaa", line: "msg0001-aaaaaa: read, /x (~100 tokens)" }]
-    state.entryListOverflow = "+1 more eligible — eligibility map remains complete (target any by ref; compress handles ranges)."
     state.cliManagementOccurredLastStep = true
-    state.manageableListSurfacedRefs.add("msg0001-aaaaaa")
     state.capacitySurfaceCounter = 7
     state.capacityRearmCount = 2
     state.stagedOps = [
@@ -110,7 +98,15 @@ function dirtyState(): any {
 }
 
 describe("exitManagementPhase (D2 shared cleanup)", () => {
-    it("canonicalizes all phase-exit fields (incl. B6 entryListLines/entryListOverflow)", () => {
+    // CP-ctx-047 step 6: four phase-local fields left this snapshot with the `<manageable-outputs>`
+    // list that owned them — `managementListInitialized`, `entryListLines`, `entryListOverflow`
+    // (the B6 pair) and `manageableListSurfacedRefs` (P-7). They are not merely unasserted: they
+    // are deleted from `SessionState`, so the type checker — not this deepEqual — is what now
+    // refuses their reintroduction, and `exitManagementPhase` no longer has a clear to get wrong.
+    // The snapshot's own contract is unchanged and still exhaustive over the fields that exist:
+    // it asserts exact canonical VALUES for all twenty, so it fails on a missed clear, a wrong
+    // clear, or a field added to the helper without being added here.
+    it("canonicalizes all phase-exit fields", () => {
         const state = dirtyState()
         exitManagementPhase(state)
         assert.deepEqual(readPhaseFields(state), CANONICAL)

@@ -292,12 +292,12 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
         {
             cause: "identity — ref resolves to no callID",
             run: () => distill(makeState({ mapped: false }), conversation(toolPart({}))),
-            expect: `${REF}: no matching tool output — check the compound ref against <manageable-outputs>.`,
+            expect: `${REF}: no matching tool output.`,
         },
         {
             cause: "identity — stale map entry, callID has no tool part to sync from",
             run: () => distill(makeState({ mapTo: "call-ghost" }), conversation(toolPart({}))),
-            expect: `${REF}: no matching tool output — check the compound ref against <manageable-outputs>.`,
+            expect: `${REF}: no matching tool output.`,
         },
         {
             cause: "authority — protected tool, not promoted",
@@ -828,11 +828,15 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 PROMOTE_CALL,
                 "raw output is admitted even when S=0/C=0 declines to mint",
             )
-            assert.equal(
-                state.manageableListSurfacedRefs.has(PROMOTE_REF),
-                !granted,
-                "the S=0/C=0 result names its admitted ref, so no duplicate delta is due",
-            )
+            // CP-ctx-047 step 6 (P-7): the surfaced-set assertion that stood here checked that
+            // the S=0/C=0 result names its own admitted ref "so no duplicate delta is due" — a
+            // claim entirely about the capacity delta's once-per-ref bookkeeping, which is
+            // deleted with the list. What this matrix exists to prove is UNAFFECTED and still
+            // fully asserted above: the exact relation-local authority sentence per S/C cell,
+            // whether the grant was minted (`promotedCallIds`), and that the raw output is
+            // admitted to the address map even in the cell that declines to mint. That last
+            // assertion is the one the surfaced-set check leaned on, and `manageableIdMap` is
+            // NOT retired (§10.3 control 6), so it still discriminates.
         })
     }
 
@@ -862,7 +866,12 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 promote(promoteState({ mapped: false }), promoteMessages(promotePart()), [
                     "msg0001-zzzzzz",
                 ]),
-            expect: `msg0001-zzzzzz: no matching tool part in the conversation — check the <icm-id> tag and compound ref (protected targets are not listed in <manageable-outputs>).`,
+            // CP-ctx-047 Block 7 (E-12): the parenthetical explained why a PROTECTED target is
+            // absent from the list — a fact with no surface left to state it. The defect-1
+            // property this branch exists for is untouched: an unresolvable ref still gets a
+            // named cause rather than the bare `ref not found` it replaced, and that is what the
+            // byte-exact expectation below still pins.
+            expect: `msg0001-zzzzzz: no matching tool part in the conversation.`,
         },
         {
             branch: "invalid syntax (kept verbatim)",
@@ -978,7 +987,7 @@ describe("CP-038 §4.15.6 — prune per-ref reject causes", () => {
         {
             cause: "identity — ref resolves to no callID",
             run: () => prune(makeState({ mapped: false }), conversation(toolPart({}))),
-            expect: `${REF}: no matching tool output — check the compound ref against <manageable-outputs>.`,
+            expect: `${REF}: no matching tool output.`,
         },
         {
             cause: "authority — protected tool, not promoted",
@@ -1229,10 +1238,17 @@ describe("CP-ctx-054 L1 — sync external-bodyless causes are operation-specific
 //
 // A region ref is compound-SHAPED and reaches identity resolution, where it fails:
 // a region has no callID and so no `manageableIdMap` entry. The generic cause then
-// says "check the compound ref against <manageable-outputs>" — a list that can
-// never contain a region, because the list enumerates tool outputs. The agent is
-// told to look somewhere the answer is definitionally absent, in language that
-// reads as a typo.
+// described it as a missing TOOL OUTPUT and — until CP-ctx-047 step 6 — sent the
+// agent on to `<manageable-outputs>`, a list that could never contain a region
+// because the list enumerated tool outputs. The agent was told to look somewhere
+// the answer was definitionally absent, in language that reads as a typo.
+//
+// CP-ctx-047 step 6 removes the destination clause from the generic cause outright,
+// so the "sent somewhere the answer cannot be" half is now satisfied STRUCTURALLY —
+// there is no destination to send anyone to. The half that still has teeth, and the
+// half this describe still tests, is the CLASS half: a region must not be described
+// as a missing tool output. That is what the negatives below assert, and the
+// POSITIVE CONTROL is what keeps them from passing vacuously.
 // ===========================================================================
 
 describe("CP-040 — a region ref earns an accurate cause, not a misdirection", () => {
@@ -1270,13 +1286,17 @@ describe("CP-040 — a region ref earns an accurate cause, not a misdirection", 
             ),
             message,
         )
-        // THE ENDURING ASSERTION. `<manageable-outputs>` enumerates tool outputs and can never
-        // contain a region, so directing the agent there reads as a typo for a ref it typed
-        // correctly. Dispatch now prevents this structurally rather than by a special case.
-        assert.ok(
-            !message.includes("<manageable-outputs>"),
-            `must not send the agent to a list that cannot contain it: ${message}`,
-        )
+        // THE ENDURING ASSERTION, narrowed to the half that can still fail. The companion
+        // `!includes("<manageable-outputs>")` check is RETIRED rather than kept: step 6 deletes
+        // that string from every runtime cause, so no code path can produce it and the assertion
+        // would pass on any implementation whatsoever — the degenerate shape this sweep exists to
+        // avoid. Its property is now carried structurally (the generic cause has no destination
+        // clause at all) and by the byte-exact positive above.
+        //
+        // This one still discriminates: the generic cause DOES still say "no matching tool
+        // output", so a region that fell through to it would fail here. The POSITIVE CONTROL
+        // below is what proves that — it asserts the generic cause is reachable and unchanged,
+        // so this negative cannot be satisfied by the string having simply disappeared.
         assert.ok(
             !message.includes("no matching tool output"),
             `a region is not a tool output and must not be described as a missing one: ${message}`,
@@ -1289,7 +1309,7 @@ describe("CP-040 — a region ref earns an accurate cause, not a misdirection", 
         const message = await prune(makeState({ mapped: false }), conversation(toolPart({})))
         assert.ok(
             message.includes(
-                `${REF}: no matching tool output — check the compound ref against <manageable-outputs>.`,
+                `${REF}: no matching tool output.`,
             ),
             message,
         )
@@ -1305,7 +1325,9 @@ describe("CP-040 — a region ref earns an accurate cause, not a misdirection", 
             makeConfig(),
             "msg0001-foo_bar",
         )
+        // Same narrowing as above: the `<manageable-outputs>` negative is retired because step 6
+        // makes it unfalsifiable, while "no matching tool output" still names a live string and
+        // so still catches a region-shaped ref that landed in the tool domain.
         assert.ok(!message.includes("no matching tool output"), message)
-        assert.ok(!message.includes("<manageable-outputs>"), message)
     })
 })

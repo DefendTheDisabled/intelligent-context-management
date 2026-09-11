@@ -398,14 +398,19 @@ describe("CP-036 §6.6 — the final applied-reset tuple", () => {
 
 describe("CP-036 §6.2 — the settle/complete split protects the persisted candidate", () => {
     // `projectPostInstallState` builds the candidate over SHALLOW-cloned containers and does
-    // not clone `promotedCallIds`, `manageableIdMap` or `manageableListSurfacedRefs`. Running
-    // the full completion over that candidate would clear all three on the LIVE session,
-    // before the persist that is supposed to gate the whole mutation.
+    // not clone `promotedCallIds` or `manageableIdMap`. Running the full completion over that
+    // candidate would clear both on the LIVE session, before the persist that is supposed to
+    // gate the whole mutation.
+    //
+    // CP-ctx-047 step 6: this was a THREE-container fixture. `manageableListSurfacedRefs` was
+    // the third, and it is deleted with the `<manageable-outputs>` list. The split's contract is
+    // unweakened — `manageableIdMap` is NOT retired (§10.3 control 6), so both surviving
+    // containers are still asserted positively here and still discriminated by the CONTROL
+    // below, which is the assertion that makes this pair mean anything.
     const withContainers = (): any => {
         const state = dirtyResetState()
         state.promotedCallIds.add("call-promoted")
         state.manageableIdMap.set("msg0001-abcdef", "call-x")
-        state.manageableListSurfacedRefs.add("msg0001-abcdef")
         return state
     }
 
@@ -414,7 +419,6 @@ describe("CP-036 §6.2 — the settle/complete split protects the persisted cand
         settleAppliedReset(state, 1)
         assert.equal(state.promotedCallIds.size, 1, "promotion grants survive the settlement")
         assert.equal(state.manageableIdMap.size, 1)
-        assert.equal(state.manageableListSurfacedRefs.size, 1)
         // ...while still writing the persisted subset.
         assert.equal(state.resetCount, 1)
         assert.equal(state.capacityManagementOccurred, false)
@@ -425,7 +429,6 @@ describe("CP-036 §6.2 — the settle/complete split protects the persisted cand
         completeAppliedReset(state, 1)
         assert.equal(state.promotedCallIds.size, 0)
         assert.equal(state.manageableIdMap.size, 0)
-        assert.equal(state.manageableListSurfacedRefs.size, 0)
     })
 
     it("F-3 — the settlement's PERSISTED BYTES match full completion's, bar one documented field", () => {

@@ -708,10 +708,10 @@ export function projectPostInstallState(
     }
     if (completesReset) {
         // `settleAppliedReset`, NOT `completeAppliedReset`. The full completion ends in
-        // `exitManagementPhase`, which clears `promotedCallIds`, `manageableIdMap` and
-        // `manageableListSurfacedRefs` — none of which this projection clones, so it would
-        // clear them on the LIVE session before the persist that is supposed to gate the whole
-        // mutation. The settlement half writes exactly the persisted subset; the only field
+        // `exitManagementPhase`, which clears `promotedCallIds` and `manageableIdMap`, neither
+        // of which this projection clones, so it would clear them on the LIVE session before
+        // the persist that is supposed to gate the whole mutation. The settlement half writes
+        // exactly the persisted subset; the only field
         // the candidate therefore misses is the `managementPhaseActive` DIAGNOSTIC, which
         // `snapshotPersistedSessionState` documents as written-but-never-read-back and which
         // readers are told to take from live state. Stated rather than left implicit, because

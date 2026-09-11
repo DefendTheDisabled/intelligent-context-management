@@ -13,7 +13,7 @@ export function createPruneTool(ctx: ManageToolContext): ReturnType<typeof tool>
             ids: tool.schema
                 .array(tool.schema.string())
                 .describe(
-                    'Targets to prune: compound refs — a tool output from the <manageable-outputs> list (e.g., "msg0005-01NFqK"), or an async Task callback\'s returned region (e.g., "msg0042-task_result") — which may be mixed in one call; or eligible compressed-block IDs (e.g., "b3"), which take a call of their own',
+                    'Targets to prune: compound refs — a tool output (e.g., "msg0005-01NFqK"), or an async Task callback\'s returned region (e.g., "msg0042-task_result") — which may be mixed in one call; or eligible compressed-block IDs (e.g., "b3"), which take a call of their own',
                 ),
         },
         async execute(args, toolCtx) {
@@ -38,7 +38,7 @@ export function createPruneTool(ctx: ManageToolContext): ReturnType<typeof tool>
                 if (!args.ids.every((id) => typeof id === "string" && id.trim() !== "")) {
                     slog.debug("Prune tool called with invalid ids: " + JSON.stringify(args))
                     throw new Error(
-                        'Invalid ids. All IDs must be compound ref strings (e.g., "msg0005-01NFqK") from the <manageable-outputs> list, or compressed-block IDs (e.g., "b3").',
+                        'Invalid ids. All IDs must be compound ref strings (e.g., "msg0005-01NFqK") or compressed-block IDs (e.g., "b3").',
                     )
                 }
 

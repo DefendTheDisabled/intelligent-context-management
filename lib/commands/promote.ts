@@ -292,7 +292,7 @@ function formatToolDescription(entry: ToolParameterEntry): string {
 }
 
 const ABSENT_REJECT = (ref: string): string =>
-    `${ref}: no matching tool part in the conversation — check the <icm-id> tag and compound ref (protected targets are not listed in <manageable-outputs>).`
+    `${ref}: no matching tool part in the conversation.`
 
 const STEP_HELD_REJECT = (ref: string): string =>
     `${ref}: delivered too recently to manage — step protection clears on its own; no action needed.`
@@ -536,7 +536,6 @@ function promoteCompoundRef(
             // same collision-aware path as list construction, but mint no protection grant and
             // emit no capacity delta from this decline.
             const admittedRef = admitManageableCallID(state, callID, messages) ?? ref
-            state.manageableListSurfacedRefs.add(admittedRef)
             return branch.kind === "raw-ordinary"
                 ? {
                       success: false,
@@ -895,16 +894,16 @@ function promoteAsyncCallbackMessage(
     // typed, and NEVER on a synthesized `msgNNNN-<tag>`.
     //
     // An earlier revision keyed all four on that compound form. It is a handle no body tool can
-    // resolve: a region has no callID, so it is absent from `manageableIdMap`, and the reject it
-    // earns used to send the agent to <manageable-outputs> — a list that can never contain it.
+    // resolve: a region has no callID, so it is absent from `manageableIdMap`, and the reject
+    // it earns used to send the agent to a list that could never contain it.
     // Promotion therefore SUCCEEDED while handing back an address every consumer denies, with a
     // denial that read as a typo. `already eligible` was the worst of the four, because it
     // asserts the ref is good.
     //
-    // Lane 4c's intent is preserved, not reversed. It reported the region because the
-    // manageable-outputs region line is Tier-B-blocked and the agent must still learn the region
-    // exists — so the tag, the size, and the reach are all still named. What is withdrawn is
-    // only the part that was never usable: the address.
+    // Lane 4c's intent is preserved, not reversed. It reported the region so the agent learns
+    // what the grant just made reachable without a second lookup, and that justification is
+    // independent of any display surface: the tag, the size, and the reach are all still
+    // named. What is withdrawn is only the part that was never usable: the address.
     const region = `its ${classification.regionTag} region`
 
     // §4.4 STEP PROTECTION — and it is checked FIRST, mirroring `syncToolCache`, where the step
@@ -976,15 +975,16 @@ function promoteAsyncCallbackMessage(
     ])
     const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
 
-    // CP-040 §4.2 — APPEND THE ENUMERATION, so a capacity/overflow phase's delta can surface this
-    // region exactly where it surfaces a promoted callID. This is the one write that closes the
-    // asymmetry: `capacityUnsurfaced` walks `manageableIdMap`, a region has no callID and is
-    // absent from it, so a promoted region had no path to the delta at all.
+    // CP-040 4.2 - APPEND THE ENUMERATION. This is the one write that closes the asymmetry:
+    // a region has no callID and is absent from `manageableIdMap`, so without a sibling
+    // enumeration a promoted region would have no membership record at all.
     //
-    // ONLY the capacity delta consumes this. There is no promotion-triggered rebuild of the
-    // entry-frozen list base for EITHER class — see `buildManageableItemsList` — and building one
-    // for regions alone would give them a better discovery surface than promoted protected tool
-    // outputs, in a CP whose thesis is parity.
+    // WHAT CONSUMES IT, since step 6 retired the capacity delta: `eligibleBodyPopulation`
+    // walks this map to count the body targets the starvation footer reports, reaching each
+    // entry's `regionKey` through `regionListMembership`. The entry's `description` and
+    // `tokens` slots are minted but currently unread, the capacity delta having been their
+    // only renderer. They are retained for enumeration's region rows rather than removed
+    // here, because step 6 changes no persisted or structural shape. Do not read them as live.
     //
     // The description is read from the CORRELATED SOURCE TASK, not from the callback: it is the
     // same `description` parameter a synchronous `task` output's line shows, so the two classes

@@ -133,7 +133,7 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
 
     // §5.1 item 2 — rebuild the frozen manageable map under all-promote. Clearing the frozen
     // flag forces buildManageableIdMap to re-run on the next injection with allPromoted
-    // active, so formerly-protected items enter the list. The managed-content skip stays
+    // active, so formerly-protected outputs become addressable. The managed-content skip stays
     // intact — `isManageableEligible` still gates on `bodyFormEligible`'s active-representation
     // check (CP-ctx-054's successor to the retired `manage.toolIds` skip) — so managed/
     // auto-removed content is correctly excluded.
@@ -154,28 +154,20 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // cleared with them: it is grant-derived, and a retarget re-grants from scratch.
     state.asyncRegionListMap.clear()
     state.promotedCallIds.clear()
-    // F-6 (§13.5 design audit, INFO) — DISMISSED, source-verified, and RE-VERIFIED under
-    // CP-ctx-047 §7 item 10, which narrowed the REASON without changing the conclusion. Entry
-    // deliberately does NOT clear `manageableListSurfacedRefs`, `capacitySurfaceCounter` or
-    // `capacityRearmCount`, which `exitManagementPhase` does clear, so a reset that RETARGETS an
-    // active capacity phase carries them. They are inert while it does: every consumer of those
-    // three is gated on `capacityActive` (`inject.ts:1253-1257`), which requires `phaseReason` to
-    // be `capacity-threshold` or `overflow` — and entry sets it to `in-session-reset`. That gate
-    // still covers the `manageableListSurfacedRefs` "new" filter (`inject.ts:1312,:1321`) and the
-    // surface/re-arm counters.
+    // F-6 (13.5 design audit, INFO) - DISMISSED, and since CP-ctx-047 step 6 the question no
+    // longer arises. Entry deliberately does not clear `capacitySurfaceCounter` or
+    // `capacityRearmCount`, which `exitManagementPhase` does clear, so a reset that RETARGETS
+    // an active capacity phase carries them. They were inert while it did, and are now inert
+    // generally: step 6 removed the capacity delta and its re-arm, which were their only
+    // readers, so both are written and cleared but never consulted. They are RETAINED pending
+    // D-9 rather than removed here. `manageableListSurfacedRefs`, the third member of the
+    // original trio, went with the list.
     //
-    // WHAT CHANGED: map growth is NO LONGER one of those consumers. §7 item 10 moved
-    // `growManageableIdMap` out from under `capacityActive` onto a phase-wide gate, so the map
-    // DOES grow during an in-session reset. That is intended: this function clears the map above
-    // and unsets the frozen flag so the next injection rebuilds it under `allPromoted`, and growth
-    // then appends outputs arriving later in the phase. It does not disturb this dismissal -
-    // growth reads and writes only `manageableIdMap`, never the surfaced-refs set and neither
-    // counter, so all three stay inert here.
-    //
-    // They cannot leak past the phase either: both `completeAppliedReset` and
-    // `cancelUnappliedReset` end in `exitManagementPhase`, which clears all three. Left uncleared
-    // rather than cleared for symmetry, because clearing the surfaced-refs set would be a real
-    // behaviour change for a retarget that later returns to capacity work, and nothing requires it.
+    // Map growth is not one of those consumers either. 7 item 10 moved `growManageableIdMap`
+    // onto a phase-wide gate, so the map DOES grow during an in-session reset. That is
+    // intended: this function clears the map above and unsets the frozen flag so the next
+    // injection rebuilds it under `allPromoted`, and growth then appends outputs arriving
+    // later in the phase. Growth reads and writes only `manageableIdMap`, never either counter.
 
     // allPromoted lifts protected-TOOL-NAME checks for EXISTING content, and (CP-037) the
     // compress veto on user-authored messages. Step protection is NOT its lift: that is
@@ -202,9 +194,6 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     state.turnHasUnresolvedManagementRetry = false
     state.lastExitTier = null
     state.phaseHadManagementTool = false
-    state.managementListInitialized = false
-    state.entryListLines = []
-    state.entryListOverflow = ""
     state.cliManagementOccurredLastStep = false
 
     // §5.1 item 4 / DD-18 — PRESERVE the held sticky baseline, its validation flag, and the
@@ -240,8 +229,8 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
 
     // Reset typically starts INSIDE an already-active management phase, so
     // managementPhaseEntryThisStep is false next transform and the status line would not
-    // accompany the reset manageable-items list. Flag the status as due so the phase-transition
-    // + list-refresh event carries status.
+    // accompany the reset carrier. Flag the status as due so the phase-transition event
+    // carries status.
     state.managementStatusDueThisStep = true
 
     // §5.1 item 8 — touch nothing else: `activated`, evidence, latch, `resetCount`,

@@ -359,7 +359,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         id: tool.schema
                             .string()
                             .describe(
-                                'Compound ref from the <manageable-outputs> list (e.g., "msg0005-01NFqK"), or of a region of an asynchronous Task callback (e.g., "msg0042-task_result")',
+                                'Compound ref of the tool output (e.g., "msg0005-01NFqK"), or of a region of an asynchronous Task callback (e.g., "msg0042-task_result")',
                             ),
                         extractions: tool.schema
                             .array(
@@ -528,9 +528,9 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         continue
                     }
 
-                    // §3.2's SCALE-MISMATCH cause, the sibling of the region dispatch above. A bare
-                    // `msgNNNN` is not a missing tool output; the generic identity cause below would
-                    // send the agent to <manageable-outputs> for a form that can never appear there.
+                    // 3.2's SCALE-MISMATCH cause, the sibling of the region dispatch above. A
+                    // bare `msgNNNN` is not a missing tool output; the generic identity cause
+                    // below would name no reachable target for a form that cannot carry one.
                     if (parseMessageRef(ref) !== null) {
                         if (!regionContext) regionContext = buildAsyncRegionContext(state, messages, undefined, compression)
                         const rawId = state.messageRefs.byRef.get(ref)
@@ -538,6 +538,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                             ref,
                             message: scaleMismatchReject(
                                 ref,
+                                "extract-distill",
                                 exposedRegionForMessage(regionContext, rawId) ?? undefined,
                             ),
                         })

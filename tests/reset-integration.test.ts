@@ -21,7 +21,6 @@ let applyQueueOnOverflowPreflight: any
 let applyOverflowProtection: any
 let insertManagementContext: any
 let buildOverflowDirectiveText: any
-let wrapManageableItems: any
 let createExecuteTool: any
 let createSystemPromptHandler: any
 let computeUsableCapacity: any
@@ -36,7 +35,7 @@ before(async () => {
     ;({ applyOverflowProtection, buildOverflowDirectiveText } = await import(
         "../lib/messages/overflow-protection.js"
     ))
-    ;({ insertManagementContext, wrapManageableItems } = await import(
+    ;({ insertManagementContext } = await import(
         "../lib/messages/inject.js"
     ))
     ;({ createExecuteTool } = await import("../lib/tools/execute.js"))
@@ -292,7 +291,7 @@ function seededWithQueue(reset: boolean): any {
     return state
 }
 
-const LICENSED = "Management tools are licensed and the eligible items are shown."
+const LICENSED = "Management tools are licensed; `<context-topology>` reports what your context holds and `icm-cmd enumerate` names its occurrences."
 const CLOSED =
     "The reset completed and this management phase closed; ordinary management authority resumes from the transformed context."
 
@@ -1151,58 +1150,6 @@ describe("CP-036 §5.1 item 4 (C-09/10/11) — supersede the baseline, carry the
     })
 })
 
-// ================================================================
-// §7.2 / T-01 — `wrapManageableItems`, exercised DIRECTLY
-// ================================================================
-
-describe("CP-036 §7.2 — the E.12b manageable-list header", () => {
-    // The fidelity audit's changed-export sweep found this was the one changed callable export
-    // with zero direct test calls, and its new exact header had no literal assertion anywhere.
-    // `insertManagementContext` invokes it indirectly, so it EXECUTES — but execution is not
-    // assertion, and silence is not evidence.
-    // CP-037 §10.1(ii)/C-7 moved the trailing clause: `all other eligibility rules unchanged`
-    // was a universal non-lift claim, and `allPromoted` now also lifts the compress veto on
-    // user-authored messages. The claim is BOUNDED to this list rather than extended, because a
-    // reset-reached user message is compress-only and never appears here (C-5).
-    //
-    // The literal moves with the text; the assertion does not weaken. Byte-exactness is what
-    // this test exists for — the fidelity audit found this export executing with no literal
-    // assertion anywhere — so a loose regex here would reintroduce exactly that gap. This
-    // literal already moved once, in Wave 2, from "all context eligible, hard floor suspended".
-    const RESET_HEADER =
-        "Manageable outputs — in-session reset: tool-name and step protection lifted, retention floor suspended; all other rules governing this list are unchanged."
-    const ORDINARY_HEADER =
-        "Manageable outputs — extract-distill or prune by ref; compress targets message ranges (by icm-id), not listed here."
-
-    it("renders the §7.2 reset header BYTE-EXACT during an in-session reset", () => {
-        const out = wrapManageableItems("<items/>", true, "in-session-reset")
-        assert.ok(out.includes(RESET_HEADER), "the §7.2 header must render byte-exact")
-    })
-
-    it("CONTROL: an ordinary management phase gets the ordinary header, not the reset one", () => {
-        // Proves the reset header is selected BY `phaseReason` rather than emitted whenever a
-        // list is built — without this, the assertion above could pass on a header that always
-        // claims a reset.
-        const out = wrapManageableItems("<items/>", true, "capacity-threshold")
-        assert.ok(out.includes(ORDINARY_HEADER), "ordinary management keeps its own label")
-        assert.ok(!out.includes(RESET_HEADER), "and must not claim a reset")
-    })
-
-    it("CONTROL: outside a management cycle neither management header renders", () => {
-        const out = wrapManageableItems("<items/>", false, "in-session-reset")
-        assert.ok(!out.includes(RESET_HEADER))
-        assert.ok(!out.includes(ORDINARY_HEADER))
-    })
-
-    it("§7.6 — the reset header makes none of the forbidden claims", () => {
-        // The header this replaced said "all context eligible, hard floor suspended", which
-        // overclaimed reset's reach (R-7/R-8). Guarded here so it cannot return.
-        const out = wrapManageableItems("<items/>", true, "in-session-reset")
-        assert.ok(!out.includes("all context eligible"))
-        assert.ok(!out.includes("hard floor suspended"))
-        assert.ok(!out.includes("bypasses all protection"))
-    })
-})
 
 // ================================================================
 // T-05 — host order: no stale reset prompt on the completing request

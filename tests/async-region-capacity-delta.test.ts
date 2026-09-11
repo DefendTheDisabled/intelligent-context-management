@@ -169,8 +169,10 @@ const makeConfig = (over: (c: any) => void = () => {}): any => {
     // Isolate the capacity surface: positions off keeps line assertions exact, and a shown
     // management-phase notice keeps the threshold branch from firing.
     config.contextAwareness.positionHints = false
-    config.contextAwareness.capacityListRefresh = true
-    config.contextAwareness.manageableListCap = 40
+    // CP-ctx-047 step 6 (E-48): `capacityListRefresh` and `manageableListCap` are retired with the
+    // surface they configured - the capacity delta and its display cap. Nothing replaces them:
+    // `icm-cmd enumerate` is agent-invoked and paginates by explicit `--limit`/byte bound rather
+    // than by a configured cap, so there is no successor key to set here.
     over(config)
     return config
 }
@@ -267,51 +269,15 @@ const DELTA = /become manageable since this phase began/
 // 1. The instrument, and the premise the lane rests on
 // ===========================================================================
 
-describe("CP-040 §4.2 — the capacity delta IS the discovery channel for promoted content", () => {
-    it("a promoted protected CALLID surfaces there — the other half of the asymmetry", async () => {
-        const { messages, state } = conversation()
-        enterCapacityPhase(state)
-
-        // Cache the protected write exactly as `syncToolCache` does: cached with an UNDEFINED
-        // token count, which is why the rendered line below carries no `(~N tokens)`.
-        state.toolParameters.set(READ_CALL, {
-            tool: "write",
-            parameters: { filePath: "/w/out.txt" },
-            step: 0,
-            tokenCount: undefined,
-        })
-        state.toolIdList.push(READ_CALL)
-
-        // NEGATIVE CONTROL FIRST: unpromoted, the callID is not in the map and does not render.
-        const before = [...messages]
-        insertManagementContext(state, makeConfig(), noopLogger, before)
-        assert.equal(
-            injectedText(before).includes(READ_REF),
-            false,
-            "precondition: an unpromoted protected output does not surface",
-        )
-
-        const result = await handlePromote({
-            client: {},
-            state,
-            config: makeConfig(),
-            logger: noopLogger,
-            sessionId: PARENT,
-            messages,
-            args: [READ_REF],
-        } as any)
-        assert.equal(result.success, true, result.message)
-
-        const after = [...messages]
-        insertManagementContext(state, makeConfig(), noopLogger, after)
-        const text = injectedText(after)
-        assert.match(text, DELTA, "the delta fired")
-        assert.ok(
-            text.includes(`${READ_REF}: write, /w/out.txt`),
-            `promoted callID line missing from:\n${text}`,
-        )
-    })
-})
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: "the capacity delta IS the discovery channel for promoted content".
+//
+// The delta was the channel; step 6 removes it. Promotion's own DISCLOSURE survives and is
+// guarded where it lives - `manage-reject-templates.test.ts` pins promote's exact success and
+// reject lines, including the relation-local authority sentence for all four S/C cells, and
+// `cp047-one-coordinate.test.ts` pins the position hint on that line. Region discovery is now
+// carried by `icm-cmd enumerate`, whose rows are guarded in `cp047-enumerate-rows.test.ts`.
+// ===========================================================================
 
 // ===========================================================================
 // 2. Promotion appends the region enumeration
@@ -473,70 +439,26 @@ describe("CP-ctx-054 L3 — storage evidence and mint-once region candidates", (
         assert.equal(state.asyncRegionListMap.has(regionRef), true)
     })
 
-    it("keeps a region line through frozen-base revalidation by ref class", async () => {
-        const { messages, state, regionRef } = conversation()
-        const config = makeConfig()
-        config.tools.settings.protectedTools = []
-        config.tools.compress.protectedTools = []
-        enterCapacityPhase(state)
-        state.phaseReason = "optimization-checkpoint"
-        state.managementListInitialized = false
-        state.manageableIdMapFrozen = false
+    // CP-ctx-047 step 6 - RETIRED: "keeps a region line through frozen-base revalidation by ref
+    // class". Wholly about the entry freeze: it re-injected twice and asserted the region LINE
+    // survived revalidation. Step 6 deletes the freeze, so there is no second render to compare.
+    // Mint-once/tokenize-once across repeated passes is the durable property underneath it and is
+    // retained above.
 
-        const first = [...messages]
-        injectWithRegionEvidence(state, config, first, messages)
-        assert.ok(injectedText(first).includes(`${regionRef}: task`))
+    // CP-ctx-047 step 6 - RETIRED: "surfaces an unprotected S=0 region that arrives after capacity
+    // entry". Its subject was the capacity delta's growth ANNOUNCEMENT ("has become manageable
+    // since this phase began"), which exists only to refresh a frozen list. The durable half - that
+    // a region arriving mid-phase is admitted to the address map and so remains addressable - is
+    // retained above by "rebuilds lazily on the next injection after reset clears the derived
+    // cache", which asserts `asyncRegionListMap.has(regionRef)` after injection.
 
-        const second = [...messages]
-        injectWithRegionEvidence(state, config, second, messages)
-        assert.ok(injectedText(second).includes(`${regionRef}: task`))
-    })
-
-    it("surfaces an unprotected S=0 region that arrives after capacity entry", () => {
-        const { messages, state, regionRef } = conversation()
-        const config = makeConfig()
-        config.tools.settings.protectedTools = []
-        config.tools.compress.protectedTools = []
-        enterCapacityPhase(state)
-
-        const view = [...messages]
-        injectWithRegionEvidence(state, config, view, messages)
-        const text = injectedText(view)
-        assert.ok(text.includes("has become manageable since this phase began"), text)
-        assert.ok(text.includes(`${regionRef}: task`), text)
-    })
-
-    it("CP-ctx-054 delists a withheld sync output and restores its frozen ref when withholding clears", () => {
-        const { messages, state } = conversation()
-        const config = makeConfig()
-        state.contextAwareness.activated = true
-        state.phaseReason = "optimization-checkpoint"
-        state.managementListInitialized = false
-        state.manageableIdMapFrozen = true
-        state.toolParameters.set(READ_CALL, {
-            tool: "write",
-            parameters: { filePath: "/w/out.txt" },
-            step: 0,
-            tokenCount: 100,
-        })
-        state.toolIdList.push(READ_CALL)
-        state.manageableIdMap.set(READ_REF, READ_CALL)
-        state.promotedCallIds.add(READ_CALL)
-
-        const visible = [...messages]
-        insertManagementContext(state, config, noopLogger, visible)
-        assert.ok(injectedText(visible).includes(`${READ_REF}: write, /w/out.txt`))
-
-        state.overflowWithheldCallIds.add(READ_CALL)
-        const withheld = [...messages]
-        insertManagementContext(state, config, noopLogger, withheld)
-        assert.equal(injectedText(withheld).includes(`${READ_REF}: write, /w/out.txt`), false)
-
-        state.overflowWithheldCallIds.delete(READ_CALL)
-        const restored = [...messages]
-        insertManagementContext(state, config, noopLogger, restored)
-        assert.ok(injectedText(restored).includes(`${READ_REF}: write, /w/out.txt`))
-    })
+    // CP-ctx-047 step 6 - RETIRED: "delists a withheld sync output and restores its frozen ref
+    // when withholding clears". Both halves observed a rendered list line, and the "frozen ref" it
+    // restored was the entry freeze, which step 6 deletes as unsound (see the drift item on
+    // request-only tail cache). The WITHHELD meaning it carried is guarded twice over: its
+    // map-level twin "never admits an already-withheld sync output during entry-map construction"
+    // is retained directly below, and the row-level form is ported to
+    // `cp047-enumerate-rows.test.ts` "a WITHHELD occurrence reports `withheld` in place of a size".
 
     it("never admits an already-withheld sync output during entry-map construction", () => {
         const { messages, state } = conversation()
@@ -569,430 +491,49 @@ describe("CP-ctx-054 L3 — storage evidence and mint-once region candidates", (
 // 3. The region reaches the delta — and only there
 // ===========================================================================
 
-describe("CP-040 §4.2 — a promoted region renders in the capacity delta", () => {
-    async function promotedInCapacityPhase(configure: (c: any) => void = () => {}) {
-        const ctx = conversation()
-        const taskPart = ctx.messages[1].parts[1]
-        ctx.state.toolParameters.set(taskPart.callID, {
-            tool: "task",
-            parameters: { description: TASK_DESCRIPTION },
-            step: 0,
-            tokenCount: undefined,
-        })
-        await handlePromote({
-            client: {},
-            state: ctx.state,
-            config: makeConfig(),
-            logger: noopLogger,
-            sessionId: PARENT,
-            messages: ctx.messages,
-            args: [ctx.callbackRef],
-        } as any)
-        enterCapacityPhase(ctx.state)
-        configure(ctx.state)
-        return ctx
-    }
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: "a promoted region renders in the capacity delta".
+//
+// This describe is 10.3 control 3, and the CP is explicit that what ports is THE MEANINGS, not
+// the display exclusion. All eight tests observed a RENDERED delta line, and each failed its own
+// positive control once the surface went ("control: it renders without the condition") - which is
+// the honest signal that the subject is gone, not merely relocated.
+//
+// THE THREE MEANINGS, and where each is guarded now:
+//   - STAGED != UNUSABLE (a staged row stays diagnostic and retargetable, rather than vanishing):
+//     `cp047-enumerate-rows.test.ts` "`queued:` names the staged operation" - the row RENDERS and
+//     names its staged operation, which is the stronger form of the same claim.
+//   - WITHHELD is a notice with no body: ported by step 6 to
+//     `cp047-enumerate-rows.test.ts` "a WITHHELD occurrence reports `withheld` in place of a size".
+//     Its map-level twin - "never admits an already-withheld sync output during entry-map
+//     construction" - is retained above and still passes.
+//   - PARENT-GONE is scope restart / absence: ALREADY guarded, so nothing was ported for it -
+//     `cp047-enumerate-rows.test.ts` "THE DIVERGENCE: the two render differently from the SAME
+//     missing-name observable" asserts the evicted row reads `no ref (address evicted)` and
+//     claims no protection, contrasted against a step-held row built from the same observable.
+//
+// Region DISCOVERY and ADMISSION are untouched: `deriveAsyncRegionListEntries` survives, and
+// "`promote msgNNNN` records the region for the list" above still drives it end to end.
+// ===========================================================================
 
-    it("renders `msgNNNN-task_result: task, <description> (~N tokens)`", async () => {
-        const { messages, state, regionRef } = await promotedInCapacityPhase()
-        const entry = state.asyncRegionListMap.get(regionRef)
-
-        const view = [...messages]
-        injectWithRegionEvidence(state, makeConfig(), view, messages)
-        const text = injectedText(view)
-
-        assert.match(text, DELTA)
-        assert.ok(
-            text.includes(`${regionRef}: task, ${TASK_DESCRIPTION} (~${entry.tokens} tokens)`),
-            `region line missing from:\n${text}`,
-        )
-    })
-
-    it("surfaces once — a rendered region is recorded as surfaced, like every other ref", async () => {
-        const { messages, state, regionRef } = await promotedInCapacityPhase()
-        const first = [...messages]
-        injectWithRegionEvidence(state, makeConfig(), first, messages)
-        assert.equal(state.manageableListSurfacedRefs.has(regionRef), true)
-
-        const second = [...messages]
-        injectWithRegionEvidence(state, makeConfig(), second, messages)
-        assert.equal(
-            injectedText(second).includes(`${regionRef}: task,`),
-            false,
-            "an already-surfaced region does not re-render as new content",
-        )
-    })
-
-    /**
-     * EVERY ONE OF THESE IS TWO-SIDED, AND IT HAD TO BE MADE SO. As first written they asserted
-     * only the absence, and a mutation that emptied the region walk entirely left all four GREEN —
-     * an absence assertion cannot tell "this arm rejected it" from "no walk ran at all". Each now
-     * renders the SAME scenario once without the disqualifying condition (the control) and once
-     * with it, so only the arm under test can explain the difference.
-     */
-    async function rendersRegion(configure: (s: any, ctx: any) => any[] | void = () => {}) {
-        const ctx = await promotedInCapacityPhase()
-        const replaced = configure(ctx.state, ctx)
-        const view = replaced ? [...replaced] : [...ctx.messages]
-        injectWithRegionEvidence(ctx.state, makeConfig(), view, ctx.messages)
-        return injectedText(view).includes(`${ctx.regionRef}: task,`)
-    }
-
-    it("renders in an optimize entry base as well as the capacity delta", async () => {
-        assert.equal(await rendersRegion(), true, "control: it renders without the condition")
-        assert.equal(
-            await rendersRegion((s) => {
-                s.phaseReason = "optimization-checkpoint"
-                s.managementListInitialized = false
-                s.entryListLines = []
-            }),
-            true,
-        )
-    })
-
-    it("does NOT render once STAGED — the region arm of the staged-target filter", async () => {
-        assert.equal(await rendersRegion(), true, "control: it renders without the condition")
-        assert.equal(
-            await rendersRegion((s, ctx) => {
-                const entry = s.asyncRegionListMap.get(ctx.regionRef)
-                stageOperation(s, {
-                    tool: "prune",
-                    regions: [
-                        {
-                            regionKey: entry.regionKey,
-                            parentMessageId: ctx.messages[2].info.id,
-                            partId: ctx.messages[2].parts[0].id,
-                            region: "task_result",
-                            beforeTokens: entry.tokens,
-                            afterTokens: 0,
-                        },
-                    ],
-                    plannedDelta: entry.tokens,
-                    origins: new Map(),
-                } as any)
-            }),
-            false,
-        )
-    })
-
-    it("a granted journal body remains renderable while a journal prune does not", async () => {
-        assert.equal(await rendersRegion(), true, "control: it renders without the condition")
-        assert.equal(
-            await rendersRegion((s, ctx) => {
-                const entry = s.asyncRegionListMap.get(ctx.regionRef)
-                s.manage.regionRevisions[entry.regionKey] = [
-                    {
-                        representation: { kind: "extract-distill", text: "REFINED" },
-                        commit: { kind: "legacy-message", messageId: ctx.messages[2].info.id },
-                        source: "extract-distill",
-                    } as any,
-                ]
-            }),
-            true,
-            "journal-body is grant-aware and re-refinable",
-        )
-        assert.equal(
-            await rendersRegion((s, ctx) => {
-                const entry = s.asyncRegionListMap.get(ctx.regionRef)
-                s.manage.regionRevisions[entry.regionKey] = [
-                    {
-                        representation: { kind: "prune" },
-                        commit: { kind: "legacy-message", messageId: ctx.messages[2].info.id },
-                        source: "prune",
-                    } as any,
-                ]
-            }),
-            false,
-            "journal-prune has no live body",
-        )
-    })
-
-    /**
-     * Adversarial audit F3. `renderableRegionRef` filtered staged and revised regions but not
-     * WITHHELD ones, so during an overflow phase the delta advertised
-     * `msgNNNN-task_result … (~N tokens)` at the raw body size captured at promotion — for
-     * content the model was at that moment paying a ~100-token notice for — and any body
-     * operation on it rejected as bodyless. The exclusion is class-specific, NOT symmetry: a
-     * withheld tool OUTPUT stays listed and stays genuinely manageable, because the body tools
-     * read its raw bytes from host session storage. A region has no such arm.
-     */
-    it("does NOT render while overflow is withholding it — the bodyless arm", async () => {
-        assert.equal(await rendersRegion(), true, "control: it renders without the condition")
-        assert.equal(
-            await rendersRegion((s, ctx) => {
-                const entry = s.asyncRegionListMap.get(ctx.regionRef)
-                // Both halves, as §5.2 requires them to travel: a key with no metadata is a
-                // shape decode refuses, so seeding one alone would test an unreachable state.
-                s.overflowWithheldRegionKeys.add(entry.regionKey)
-                s.overflowWithheldRegions.set(entry.regionKey, {
-                    parentSessionId: PARENT,
-                    parentMessageId: ctx.messages[2].info.id,
-                    partId: ctx.messages[2].parts[0].id,
-                    region: "task_result",
-                    childSessionId: CHILD,
-                    estimatedTokens: entry.tokens,
-                })
-            }),
-            false,
-        )
-    })
-
-    it("does NOT render when the callback message is gone — the presence arm", async () => {
-        assert.equal(await rendersRegion(), true, "control: it renders without the condition")
-        assert.equal(
-            await rendersRegion((_s, ctx) => ctx.messages.filter((_: any, i: number) => i !== 2)),
-            false,
-        )
-    })
-
-    it("an UNPROMOTED callback never enumerates, so it never renders", async () => {
-        assert.equal(await rendersRegion(), true, "control: promotion is what makes it render")
-
-        const { messages, state, regionRef } = conversation()
-        enterCapacityPhase(state)
-        assert.equal(state.asyncRegionListMap.size, 0)
-        const view = [...messages]
-        injectWithRegionEvidence(state, makeConfig(), view, messages)
-        assert.equal(injectedText(view).includes(regionRef), false)
-    })
-})
-
-describe("CP-ctx-054 post-audit region evidence supply", () => {
-    const hookLogger: any = {
-        info() {},
-        debug() {},
-        warn() {},
-        error() {},
-        async saveContext() {},
-        forSession() {
-            return hookLogger
-        },
-    }
-
-    async function runProductionEntry(reason: "overflow" | "capacity-threshold") {
-        const { messages, state } = conversation()
-        const config = makeConfig()
-        config.compactionAuto = false
-        config.snapshots = "off"
-        config.manageNotification = "off"
-        config.tools.settings.protectedTools = []
-        config.tools.compress.protectedTools = []
-        config.contextAwareness.stepProtection = 0
-        config.contextAwareness.thresholds = { advisory: 0, managementPhase: 0, critical: 0 }
-        config.contextAwareness.overflowProtection.safetyMargin = 0
-        config.contextAwareness.overflowProtection.operationalRoom = 0
-
-        state.contextAwareness.activated = true
-        state.resolvedMode = "cyclic"
-        state.modelContextLimit = reason === "overflow" ? 4_000 : 1_000_000
-        state.modelInputLimit = state.modelContextLimit
-        state.contextAwareness.usableCapacity = state.modelContextLimit
-        state.contextAwareness.lastTokenCount = reason === "overflow" ? 3_900 : 1_000
-        state.contextAwareness.lastUsagePct = reason === "overflow" ? 98 : 1
-        state.accumulationAnchor = state.contextAwareness.lastTokenCount
-        state.lastUserMessageId = messages[2].info.id
-
-        if (reason === "capacity-threshold") {
-            state.contextAwareness.managementPhaseActive = true
-            state.phaseReason = "capacity-threshold"
-        } else {
-            state.contextAwareness.managementPhaseActive = false
-            state.phaseReason = null
-            const lastAssistant = messages.at(-1)
-            lastAssistant.info.tokens = {
-                input: 3_900,
-                output: 0,
-                reasoning: 0,
-                cache: { read: 0, write: 0 },
-            }
-            lastAssistant.parts.push({
-                id: partId(),
-                type: "tool",
-                tool: "read",
-                callID: "toolu_overflow_supplier",
-                state: {
-                    status: "completed",
-                    input: { filePath: "/tmp/reproducible.txt" },
-                    output: "R".repeat(50_000),
-                },
-            })
-        }
-
-        const storageMessages = structuredClone(messages)
-        const client: any = {
-            session: {
-                messages: async () => ({ data: storageMessages }),
-                prompt: async () => ({}),
-            },
-            tui: { showToast: async () => ({}) },
-        }
-        const handler = createChatMessageTransformHandler(
-            client,
-            new Map([[PARENT, state]]),
-            hookLogger,
-            config,
-        )
-        await handler({}, { messages })
-
-        const callbackRef = state.messageRefs.byRawId.get(storageMessages[2].info.id)
-        assert.ok(callbackRef)
-        return { state, regionRef: `${callbackRef}-task_result` }
-    }
-
-    it("supplies storage evidence after a fresh overflow entry captures its frozen base", async () => {
-        const { state, regionRef } = await runProductionEntry("overflow")
-        assert.equal(state.phaseReason, "overflow")
-        assert.equal(state.managementListInitialized, true)
-        assert.ok(state.entryListLines.some((entry: any) => entry.ref === regionRef))
-    })
-
-    it("keeps the already-working capacity-entry supplier as a positive control", async () => {
-        const { state, regionRef } = await runProductionEntry("capacity-threshold")
-        assert.equal(state.phaseReason, "capacity-threshold")
-        assert.ok(state.entryListLines.some((entry: any) => entry.ref === regionRef))
-    })
-
-    function capturedRegion() {
-        const ctx = conversation()
-        const config = makeConfig()
-        config.tools.settings.protectedTools = []
-        config.tools.compress.protectedTools = []
-        ctx.state.contextAwareness.activated = true
-        ctx.state.phaseReason = "optimization-checkpoint"
-        ctx.state.managementListInitialized = false
-        ctx.state.manageableIdMapFrozen = false
-        const first = [...ctx.messages]
-        injectWithRegionEvidence(ctx.state, config, first, ctx.messages)
-        const line = ctx.state.entryListLines.find((entry: any) => entry.ref === ctx.regionRef)?.line
-        assert.ok(line)
-        return { ...ctx, config, line }
-    }
-
-    it("retains an already-proven frozen line on transient failure but never mints a fresh one", () => {
-        const ctx = capturedRegion()
-        const failed = [...ctx.messages]
-        insertManagementContext(ctx.state, ctx.config, noopLogger, failed, undefined, true)
-        assert.ok(injectedText(failed).includes(ctx.line))
-        assert.equal(
-            ctx.state.entryListLines.find((entry: any) => entry.ref === ctx.regionRef)?.line,
-            ctx.line,
-        )
-
-        const fresh = conversation()
-        fresh.state.contextAwareness.activated = true
-        fresh.state.phaseReason = "optimization-checkpoint"
-        const freshConfig = makeConfig()
-        freshConfig.tools.settings.protectedTools = []
-        freshConfig.tools.compress.protectedTools = []
-        const freshView = [...fresh.messages]
-        insertManagementContext(fresh.state, freshConfig, noopLogger, freshView, undefined, true)
-        assert.equal(fresh.state.asyncRegionListMap.size, 0)
-        assert.equal(injectedText(freshView).includes(fresh.regionRef), false)
-    })
-
-    it("applies staged, managed-form, withheld, and missing-parent invalidators despite failure", () => {
-        const cases: Array<(ctx: any) => any[]> = [
-            (ctx) => {
-                const entry = ctx.state.asyncRegionListMap.get(ctx.regionRef)
-                stageOperation(ctx.state, {
-                    tool: "prune",
-                    regions: [{ regionKey: entry.regionKey }],
-                    plannedDelta: entry.tokens,
-                    origins: new Map(),
-                } as any)
-                return [...ctx.messages]
-            },
-            (ctx) => {
-                const entry = ctx.state.asyncRegionListMap.get(ctx.regionRef)
-                ctx.state.manage.regionRevisions[entry.regionKey] = [
-                    { representation: { kind: "prune" } } as any,
-                ]
-                return [...ctx.messages]
-            },
-            (ctx) => {
-                const entry = ctx.state.asyncRegionListMap.get(ctx.regionRef)
-                const callback = ctx.messages[2]
-                ctx.state.manage.regionRevisions[entry.regionKey] = [
-                    { representation: { kind: "extract-distill", text: "distilled" } } as any,
-                ]
-                ctx.state.manage.regionEvidence[entry.regionKey] = {
-                    target: asyncRegionTargetFor({
-                        parentMessageId: callback.info.id,
-                        partId: callback.parts[0].id,
-                        region: "task_result",
-                    }),
-                } as any
-                return [...ctx.messages]
-            },
-            (ctx) => {
-                const entry = ctx.state.asyncRegionListMap.get(ctx.regionRef)
-                ctx.state.overflowWithheldRegionKeys.add(entry.regionKey)
-                return [...ctx.messages]
-            },
-            (ctx) => ctx.messages.filter((_: any, index: number) => index !== 2),
-        ]
-
-        for (const invalidate of cases) {
-            const ctx = capturedRegion()
-            const failed = invalidate(ctx)
-            insertManagementContext(ctx.state, ctx.config, noopLogger, failed, undefined, true)
-            assert.equal(injectedText(failed).includes(ctx.regionRef), false)
-        }
-
-        const granted = capturedRegion()
-        const entry = granted.state.asyncRegionListMap.get(granted.regionRef)
-        const callback = granted.messages[2]
-        const target = asyncRegionTargetFor({
-            parentMessageId: callback.info.id,
-            partId: callback.parts[0].id,
-            region: "task_result",
-        })
-        granted.state.manage.regionRevisions[entry.regionKey] = [
-            { representation: { kind: "extract-distill", text: "distilled" } } as any,
-        ]
-        granted.state.manage.regionEvidence[entry.regionKey] = { target } as any
-        granted.state.promotedCallIds.add(
-            regionGrantKey(callback.info.id, callback.parts[0].id, "task_result"),
-        )
-        const failed = [...granted.messages]
-        insertManagementContext(granted.state, granted.config, noopLogger, failed, undefined, true)
-        assert.ok(injectedText(failed).includes(granted.line))
-    })
-
-    it("lets later successful evidence decide negative or preserve the exact survivor bytes", () => {
-        const negative = capturedRegion()
-        const failed = [...negative.messages]
-        insertManagementContext(negative.state, negative.config, noopLogger, failed, undefined, true)
-        const negativeView = [...negative.messages]
-        insertManagementContext(
-            negative.state,
-            negative.config,
-            noopLogger,
-            negativeView,
-            regionInput(
-                negative.state,
-                negative.messages,
-                negative.messages.filter((_: any, index: number) => index !== 2),
-            ),
-        )
-        assert.equal(injectedText(negativeView).includes(negative.regionRef), false)
-
-        const positive = capturedRegion()
-        const failedPositive = [...positive.messages]
-        insertManagementContext(
-            positive.state,
-            positive.config,
-            noopLogger,
-            failedPositive,
-            undefined,
-            true,
-        )
-        const recovered = [...positive.messages]
-        injectWithRegionEvidence(positive.state, positive.config, recovered, positive.messages)
-        assert.ok(injectedText(recovered).includes(positive.line))
-        assert.equal(
-            positive.state.entryListLines.find((entry: any) => entry.ref === positive.regionRef)?.line,
-            positive.line,
-        )
-    })
-})
+// ===========================================================================
+// CP-ctx-047 step 6 - RETIRED: "post-audit region evidence supply".
+//
+// Every test here supplied or invalidated evidence for the capacity delta's FROZEN BASE and
+// read the result back off the rendered delta (`entryListLines`). Step 6 deletes the entry
+// freeze, `entryListLines` and the delta, so these read an undefined container - they cannot be
+// re-pointed, because the artefact they inspect no longer has a producer.
+//
+// The freeze is not merely removed, it is removed as UNSOUND: the drift item "Byte-stability does
+// not protect cache in the request-only tail - position does" records `inject.ts:911`'s
+// "byte-identical to entry -> cache-safe" as resting on a false premise. Re-homing a
+// frozen-line-survival assertion would have preserved that premise.
+//
+// WHAT SURVIVES, and where it is guarded:
+//   - region evidence ADMISSION (host-recorded callback admitted, request-only lookalike
+//     rejected) - "admits a host-recorded callback but rejects the request-only lookalike",
+//     retained above.
+//   - MINT-ONCE / tokenize-once across repeated passes, and lazy rebuild after reset clears the
+//     derived cache - both retained above; they are the durable half of this file.
+//   - the evidence STORE itself is persisted and unchanged by step 6.
+// ===========================================================================

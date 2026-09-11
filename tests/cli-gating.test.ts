@@ -633,7 +633,6 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
         state.lastExitTier = 3
         state.phaseHadManagementTool = true
         state.lastObservedTerminalAssistantId = "a-observed"
-        state.managementListInitialized = true
         state.cliManagementOccurredLastStep = true
         await handleReset(cmdCtx(state, makeConfig()))
         assert.equal(state.stepsSinceManagement, 0)
@@ -645,7 +644,6 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
         assert.equal(state.lastExitTier, null)
         assert.equal(state.phaseHadManagementTool, false)
         assert.equal(state.lastObservedTerminalAssistantId, "a-observed")
-        assert.equal(state.managementListInitialized, false)
         assert.equal(state.cliManagementOccurredLastStep, false)
     })
 
@@ -1350,7 +1348,6 @@ describe("manageable-items base durable during management (B6)", () => {
         state.contextAwareness.activated = true
         state.contextAwareness.managementPhaseActive = true
         state.phaseReason = "optimization-checkpoint"
-        state.managementListInitialized = false
         state.modelContextLimit = 1_000_000
         state.contextAwareness.usableCapacity = 1_000_000
         state.contextAwareness.lastTokenCount = 500_000
@@ -1384,81 +1381,52 @@ describe("manageable-items base durable during management (B6)", () => {
         ]
     }
 
-    it("base injected at entry AND re-rendered byte-identically on subsequent steps (B6)", () => {
-        const { state, callID, rawId } = listState()
+    // CP-ctx-047 step 6 — TWO OF B6's THREE TESTS ARE RETIRED, AND THE REASON MATTERS.
+    //
+    // B6 was a claim about the LIST: injected once at entry, re-rendered byte-identically every
+    // management step, re-armed by clearing `managementListInitialized` at phase exit. Step 6
+    // deletes the entry freeze, the wrapper and that field, so:
+    //
+    //   - "base injected at entry AND re-rendered byte-identically" is retired. Its subject was
+    //     the entry freeze itself, which is not merely removed but removed as UNSOUND: the drift
+    //     item "Byte-stability does not protect cache in the request-only tail — position does"
+    //     records `inject.ts:911`'s "byte-identical to entry → cache-safe" as resting on a false
+    //     premise, since bookmarks sit on the last two DURABLE messages and request-only content
+    //     falls after them regardless of its bytes. Re-pointing a byte-stability assertion at some
+    //     other surface would have preserved the defect, not the guard.
+    //   - "flag cleared on phase exit re-arms the list" is retired with its field. Phase-exit
+    //     canonicalization is still asserted exhaustively by the D2 shared-field snapshot at the
+    //     bottom of this file, and by `tests/phase-lifecycle.test.ts`.
+    //
+    // The THIRD test's property is real and survives, so it is kept and strengthened below.
 
+    it("a managed item stops being advertised on the next step", () => {
+        const { state, callID, rawId } = listState()
+        const NONE_ELIGIBLE =
+            /No tool outputs or Task callback regions currently eligible for extract-distill or prune\./
+
+        // ENTRY: one eligible output, so the carrier must NOT claim the population is empty.
+        // This is the positive control the old `msg0001-` ref match used to provide. It is
+        // load-bearing, not symmetry: without it the assertion after management passes on a
+        // fixture that never had an eligible output at all — which is exactly the failure a
+        // removal makes easy, since the ref it used to look for no longer appears anywhere.
         const m1 = baseMessages(rawId, callID)
         insertManagementContext(state, makeConfig(), noopLogger, m1)
-        const base1 = collectInjectedText(m1)
-        assert.match(base1, /<manageable-outputs>/, "base injected at entry")
-        assert.match(base1, /msg0001-/, "entry ref present in the base")
-        // Pass 2b: the list header is a minimal byte-stable LABEL — no entry guidance (that lives
-        // in the management-entry directive now).
-        assert.match(base1, /Manageable outputs —/, "minimal list header label")
-        assert.doesNotMatch(
-            base1,
-            /Orient to your trajectory|Review remaining items/,
-            "no entry guidance duplicated in the header (moved to the directive)",
-        )
-        assert.equal(state.managementListInitialized, true, "initialized after first render")
+        assert.doesNotMatch(collectInjectedText(m1), NONE_ELIGIBLE, "FIXTURE GUARD: entry has an eligible output")
 
-        // B6: the subsequent management step RE-RENDERS the durable base (not once-at-entry), and
-        // the <manageable-items> block is BYTE-IDENTICAL to entry (entry-frozen lines).
-        const m2 = baseMessages(rawId, callID)
-        insertManagementContext(state, makeConfig(), noopLogger, m2)
-        const base2 = collectInjectedText(m2)
-        assert.match(base2, /<manageable-outputs>/, "base durably re-rendered on the next step")
-        const block1 = base1.match(/<manageable-outputs>[\s\S]*<\/manageable-outputs>/)?.[0]
-        const block2 = base2.match(/<manageable-outputs>[\s\S]*<\/manageable-outputs>/)?.[0]
-        assert.ok(block1 && block2, "both steps render a manageable-items block")
-        assert.equal(block2, block1, "durable base is byte-identical across steps (B6)")
-    })
-
-    it("a managed item drops off the durable base on the next step (B6)", () => {
-        const { state, callID, rawId } = listState()
-
-        const m1 = baseMessages(rawId, callID)
-        insertManagementContext(state, makeConfig(), noopLogger, m1)
-        assert.match(collectInjectedText(m1), /msg0001-/, "entry item present in the base")
-
-        // The agent manages (prunes) the only entry item → renderableCallID drops it next step.
+        // The agent manages (prunes) the only eligible item.
         seedCurrentOutputRepresentation(state, { callId: callID })
         const m2 = baseMessages(rawId, callID)
         insertManagementContext(state, makeConfig(), noopLogger, m2)
-        // DISPOSITION (CP-ctx-047 §3.5/C). The starvation text moved OUT of the wrapper and into
-        // the management carrier, where it is derived from the eligible POPULATION rather than
-        // from this render happening to be empty. The property under test is unchanged - a
-        // managed item drops off the durable base - and is now observed in three separable parts
-        // rather than inferred from one string, which is what the old assertion conflated.
-        //
-        // The wrapper itself STAYS: its presence is B6's durable base, which §7 item 8 retires in
-        // step 6, not here.
-        const t2 = collectInjectedText(m2)
-        assert.match(t2, /<manageable-outputs>/, "B6: the durable base still renders")
-        assert.doesNotMatch(t2, /msg0001-/, "the managed item has dropped off it")
+
+        // CP-ctx-047 §3.5/C: the starvation text is derived from the eligible POPULATION, not from
+        // a render happening to be empty — which is why this property outlived the render it was
+        // originally observed through.
         assert.match(
-            t2,
-            /No tool outputs or Task callback regions currently eligible for extract-distill or prune\./,
-            "§3.5: the carrier states the none-eligible claim from the population, not the render",
+            collectInjectedText(m2),
+            NONE_ELIGIBLE,
+            "§3.5: the carrier states the none-eligible claim from the population",
         )
-    })
-
-    it("flag cleared on phase exit re-arms the list for the next phase", () => {
-        const { state, callID, rawId } = listState()
-
-        // First phase — inject once.
-        const m1 = baseMessages(rawId, callID)
-        insertManagementContext(state, makeConfig(), noopLogger, m1)
-        assert.equal(state.managementListInitialized, true)
-
-        // Simulate phase exit cooldown (normal branch clears managementListInitialized).
-        state.cooldownPending = true
-        state.phaseHadManagementTool = true
-        state.lastExitTier = 2
-        const mExit = [makeUserMessage("raw_exit")]
-        insertManagementContext(state, makeConfig(), noopLogger, mExit)
-        assert.equal(state.managementListInitialized, false, "re-armed on phase exit")
-        assert.equal(state.contextAwareness.managementPhaseActive, false)
     })
 })
 
@@ -1477,7 +1445,6 @@ describe("D2: exitManagementPhase shared by both cooldown branches", () => {
         manageableIdMapFrozen: s.manageableIdMapFrozen,
         lastExitTier: s.lastExitTier,
         phaseHadManagementTool: s.phaseHadManagementTool,
-        managementListInitialized: s.managementListInitialized,
         cliManagementOccurredLastStep: s.cliManagementOccurredLastStep,
     })
     const CANONICAL = {
@@ -1491,7 +1458,6 @@ describe("D2: exitManagementPhase shared by both cooldown branches", () => {
         manageableIdMapFrozen: false,
         lastExitTier: null,
         phaseHadManagementTool: false,
-        managementListInitialized: false,
         cliManagementOccurredLastStep: false,
     }
 
@@ -1504,7 +1470,6 @@ describe("D2: exitManagementPhase shared by both cooldown branches", () => {
         s.cooldownPending = true
         s.phaseHadManagementTool = true
         s.lastExitTier = 2
-        s.managementListInitialized = true
         s.promotedCallIds.add("toolu_z")
         s.manageableIdMap.set("msg0001-aaaaaa", "toolu_z")
         s.manageableIdMapFrozen = true
@@ -1517,7 +1482,12 @@ describe("D2: exitManagementPhase shared by both cooldown branches", () => {
         return s
     }
 
-    it("reset-completion and normal-cooldown leave the 13 shared fields identical + canonical", () => {
+    // CP-ctx-047 step 6: 13 → 12. `managementListInitialized` left this snapshot with the
+    // `<manageable-outputs>` list that owned it — deleted from `SessionState`, so the type checker
+    // now refuses its reintroduction. The snapshot's contract is unchanged: it still asserts the
+    // two exit branches canonicalize IDENTICALLY and that both match the canonical values, so a
+    // missed clear on either branch still fails here.
+    it("reset-completion and normal-cooldown leave the 12 shared fields identical + canonical", () => {
         // Normal cooldown exit (this is also the capacity-path exit — P3 oracle).
         const normal = dirtyExitState()
         normal.resetActive = false

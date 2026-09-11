@@ -247,10 +247,10 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     // defect elsewhere. `buildAsyncRegionContext` builds the §3.1.2-rule-2 addressability gate
     // from the array it is given, so the gate is only real if that array came from storage. This
     // command's did: `hooks.ts` fetches it with `client.session.messages({ path: { id } })`, a
-    // database read. The factory's own docblock names the consumers that must NOT reuse it — the
-    // `inject.ts` manageable-outputs list and overflow's candidate scan, which work from the
-    // TRANSFORM view where request-only messages (ICM's own included) would satisfy the gate
-    // vacuously. `/icm context` is not one of them.
+    // database read. The factory's own docblock names the consumer that must NOT reuse it:
+    // overflow's candidate scan, which works from the TRANSFORM view where request-only
+    // messages (ICM's own included) would satisfy the gate vacuously. `/icm context` is not
+    // one of them.
     const compressionOmittedMessageIds = commandCompressionView.omittedMessageIds
 
     for (const msg of messages) {

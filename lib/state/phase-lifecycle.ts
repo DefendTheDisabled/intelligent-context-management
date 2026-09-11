@@ -60,9 +60,6 @@ export function exitManagementPhase(state: SessionState): void {
     state.asyncRegionListMap.clear()
     state.lastExitTier = null
     state.phaseHadManagementTool = false
-    state.managementListInitialized = false
-    state.entryListLines = []
-    state.entryListOverflow = ""
     state.stagedOps = []
     state.stagedPrimaryTargets.clear()
     // CQ-10 — the plan rests ATOMICALLY with the queue and the target gates it describes.
@@ -85,7 +82,6 @@ export function exitManagementPhase(state: SessionState): void {
     state.overflowQueueAppliedThisStep = undefined
     state.lastOverflowProjection = undefined
     // CP-ICM-capacity-list-refresh: phase-local surfacing state (must-fix 9)
-    state.manageableListSurfacedRefs.clear()
     state.capacitySurfaceCounter = 0
     state.capacityRearmCount = 0
     state.managementActivityGeneration = 0
@@ -139,10 +135,10 @@ export function cancelUnappliedReset(state: SessionState): void {
  * would leave the bytes claiming an applied queue with the reset still active until some later
  * flush (§6.1's persist-before-swap contract; §14.1 blocks a snapshot that precedes the live
  * completion). That candidate is built by `projectPostInstallState` over SHALLOW-cloned
- * containers, and it deliberately does NOT clone `promotedCallIds`, `manageableIdMap` or
- * `manageableListSurfacedRefs` — all three of which `exitManagementPhase` CLEARS. Running the
- * whole completion over the candidate would therefore clear them on the LIVE session, before
- * the persist that is supposed to gate it.
+ * containers, and it deliberately does NOT clone `promotedCallIds` or `manageableIdMap`, both
+ * of which `exitManagementPhase` CLEARS. Running the whole completion over the candidate
+ * would therefore clear them on the LIVE session, before the persist that is supposed to
+ * gate it.
  *
  * The split is drawn where the persistence boundary already is, not for convenience. Every
  * field written here is persisted (`resetCount`, `capacityManagementOccurred`,

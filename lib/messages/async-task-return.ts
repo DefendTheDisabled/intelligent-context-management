@@ -903,16 +903,19 @@ export type AsyncRegionJournal = Record<AsyncRegionKey, AsyncRegionRevision[]>
 export type AsyncRegionTargetEvidenceStore = Record<AsyncRegionKey, AsyncRegionTargetEvidence>
 
 /**
- * The value beside the durable key. Every field is a RENDER slot, computed once at the grant and
- * never re-derived: the entry exists only for the capacity delta's line, and a region drops out of
- * that line the moment it is staged or managed (`inject.ts` `renderableRegionRef`), so no consumer
- * can read a count the body has since moved past.
+ * The value beside the durable key, computed once at the grant and never re-derived.
  *
- * `description` fills the same slot a SYNCHRONOUS `task` output's line fills — the correlated
- * source Task's `description` parameter, read through `extractParameterKey` — because parity is
- * this CP's thesis and an async return should read like the sync one. `""` when the source Task
- * part has aged out of the tool cache; the renderer then shows the bare tool name, exactly as it
- * does for a synchronous `task` call with no description.
+ * `regionKey` and `messageRef` are LIVE: `eligibleBodyPopulation` walks this map to count the
+ * body targets the starvation footer reports, resolving membership through
+ * `regionListMembership` (which reads `messageRef`) and the staged check (which reads
+ * `regionKey`).
+ *
+ * `description` and `tokens` are MINTED BUT CURRENTLY UNREAD. They were render slots for the
+ * capacity delta's line, which CP-ctx-047 step 6 retired with the manageable-outputs list;
+ * they are retained for enumeration's region rows rather than removed, because step 6 changes
+ * no persisted or structural shape. Do not read them as live. `description` is the correlated
+ * source Task's `description` parameter, read through `extractParameterKey`, and is the empty
+ * string when that Task part has aged out of the tool cache.
  */
 export type AsyncRegionListEntry = {
     readonly regionKey: AsyncRegionKey
@@ -929,12 +932,11 @@ export type AsyncRegionListEntry = {
  * the durable key, so exactly one direction of the label/key split is cached and the label never
  * enters durable state (§3.3).
  *
- * IT IS ALSO THE ENUMERATION, which is why the value grew past the bare key. `manageableIdMap` is
- * what `capacityUnsurfaced` walks to find promoted callIDs (`inject.ts`); a region has no callID
- * and is absent from that map (§11 B2), so without a sibling enumeration a promoted region could
- * never reach the capacity delta at all. Appending here at the grant is what closes that gap —
- * and appending is all it does: the map is never rebuilt mid-phase, so an in-flight ref stays
- * valid for the whole phase exactly as a callID ref does.
+ * IT IS ALSO THE ENUMERATION, which is why the value grew past the bare key. A region has no
+ * callID and is absent from `manageableIdMap` (11 B2), so without a sibling enumeration a
+ * promoted region would have no membership record at all. Appending here at the grant is what
+ * closes that gap, and appending is all it does: the map is never rebuilt mid-phase, so an
+ * in-flight ref stays valid for the whole phase exactly as a callID ref does.
  */
 export type AsyncRegionListMap = Map<string, AsyncRegionListEntry>
 

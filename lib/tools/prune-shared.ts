@@ -90,7 +90,7 @@ export async function executePruneOperation(
     if (!ids || ids.length === 0) {
         logger.debug(`${toolName} tool called but ids is empty or undefined`)
         throw new Error(
-            `No IDs provided. Check the <manageable-outputs> list for available compound refs to ${toolName.toLowerCase()}.`,
+            `No IDs provided.`,
         )
     }
 
@@ -188,16 +188,17 @@ export async function executePruneOperation(
 
     // Validate and filter IDs — compound refs resolved via Map lookup
     for (const ref of toolRefs) {
-        // §3.2's SCALE-MISMATCH cause. A bare `msgNNNN` is not a missing tool output, and the
-        // generic identity cause below would send the agent to check <manageable-outputs> for a
-        // form that can never appear there — the misdirection shape the wave-end audit repaired.
-        // What it did wrong is structural and one keystroke from correct, so the cause says so.
+        // 3.2's SCALE-MISMATCH cause. A bare `msgNNNN` is not a missing tool output, and the
+        // generic identity cause below would name no reachable target for a form that cannot
+        // carry one. That is the misdirection shape the wave-end audit repaired. What it did
+        // wrong is structural and one keystroke from correct, so the cause says so.
         if (parseMessageRef(ref) !== null) {
             const rawId = state.messageRefs.byRef.get(ref)
             skipped.push({
                 ref,
                 message: scaleMismatchReject(
                     ref,
+                    toolName,
                     exposedRegionForMessage(regionContextFor(), rawId) ?? undefined,
                 ),
             })
