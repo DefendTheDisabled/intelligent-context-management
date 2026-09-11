@@ -354,35 +354,53 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
         }
     })
 
-    it("selects modern only for exact Anthropic Opus 5 and returns legacy for every confusable", async () => {
+    // SUPERSEDED DUTY: "selects modern only for exact Anthropic Opus 5 and returns legacy for
+    // every confusable" asserted the Anthropic-only admission gate that CP-ctx-058 A1 removes.
+    // Selection is now route-first with SCOPED corroboration, so the same confusables must still
+    // fall back — but for the correct reason, which this replacement asserts rather than assumes:
+    // `other`/`openrouter` fail because they corroborate nothing, not because they are not spelled
+    // "anthropic". Every identity from the retired case is carried forward.
+    it("admits Opus only through a corroborating route, and reports why each confusable falls back", async () => {
         const capture = captureLogger()
         const registry = await createOrdinaryCounterRegistry({
             legacyCounter: legacyCounter(),
             logger: capture.logger,
         })
-        const selected = registry.resolvePreferred({
+        const opus = {
             providerId: "anthropic",
+            modelId: "claude-opus-5",
             apiModelId: "claude-opus-5",
-        })
-        assert.equal(selected.profileId, "selectedCtokV5Opus")
+        }
+        const selection = registry.selectPreferred(opus)
+        assert.equal(selection.counter.profileId, "selectedCtokV5Opus")
+        assert.equal(selection.admission, "exact")
+        assert.equal(selection.basis, "corroborated-model")
+        assert.equal(selection.reason, null)
+        assert.match(selection.evidenceRef ?? "", /icm-claude-tokenizer-phase-b/)
+        assert.equal(registry.resolvePreferred(opus), selection.counter)
 
+        // An uncorroborated gateway that ECHOES a qualified API model name is the case the naive
+        // widening admits. It must reach the declared fallback with no evidence attached.
         const fallbacks = [
-            { providerId: "other", apiModelId: "claude-opus-5" },
-            { providerId: "openrouter", apiModelId: "claude-opus-5" },
-            { providerId: "anthropic", apiModelId: "opus-5-thinking" },
-            { providerId: "anthropic", apiModelId: "claude-sonnet-5" },
-            { providerId: "anthropic", apiModelId: "claude-fable-5-1" },
-            { providerId: "anthropic", apiModelId: "claude-opus-5.1" },
-            { providerId: "anthropic", apiModelId: null },
+            { providerId: "other", modelId: "claude-opus-5", apiModelId: "claude-opus-5" },
+            { providerId: "openrouter", modelId: "claude-opus-5", apiModelId: "claude-opus-5" },
+            { providerId: "opencode-go", modelId: "glm-5.3", apiModelId: "claude-opus-5" },
+            { providerId: "anthropic", modelId: "opus-5-thinking", apiModelId: "opus-5-thinking" },
+            { providerId: "anthropic", modelId: "claude-sonnet-5", apiModelId: "claude-sonnet-5" },
+            { providerId: "anthropic", modelId: "claude-fable-5-1", apiModelId: "claude-fable-5-1" },
+            { providerId: "anthropic", modelId: "claude-opus-5.1", apiModelId: "claude-opus-5.1" },
+            { providerId: "anthropic", modelId: "claude-opus-5", apiModelId: null },
         ]
         for (const identity of fallbacks) {
-            assert.equal(
-                registry.resolvePreferred(identity),
-                registry.legacy,
-                JSON.stringify(identity),
-            )
+            const label = JSON.stringify(identity)
+            const fallbackSelection = registry.selectPreferred(identity)
+            assert.equal(fallbackSelection.counter, registry.legacy, label)
+            assert.equal(fallbackSelection.basis, "declared-fallback", label)
+            assert.equal(fallbackSelection.admission, "unavailable", label)
+            assert.equal(fallbackSelection.evidenceRef, null, label)
+            assert.equal(registry.resolvePreferred(identity), registry.legacy, label)
         }
-        assert.equal(registry.resolveDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), selected)
+        assert.equal(registry.resolveDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), selection.counter)
         assert.equal(
             registry.resolveDescriptor({
                 ...SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
@@ -402,6 +420,7 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
         assert.equal(
             result.registry.resolvePreferred({
                 providerId: "anthropic",
+                modelId: "claude-opus-5",
                 apiModelId: "claude-opus-5",
             }),
             result.registry.legacy,
@@ -424,6 +443,7 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
         assert.equal(
             result.registry.resolvePreferred({
                 providerId: "anthropic",
+                modelId: "claude-opus-5",
                 apiModelId: "claude-opus-5",
             }),
             result.registry.legacy,
@@ -474,6 +494,7 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
             assert.equal(
                 result.registry.resolvePreferred({
                     providerId: "anthropic",
+                    modelId: "claude-opus-5",
                     apiModelId: "claude-opus-5",
                 }),
                 result.registry.legacy,
@@ -512,6 +533,7 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
         })
         const selected = registry.resolvePreferred({
             providerId: "anthropic",
+            modelId: "claude-opus-5",
             apiModelId: "claude-opus-5",
         })
 
@@ -537,6 +559,7 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
         for (let i = 0; i < 20; i++) {
             const resolved = registry.resolvePreferred({
                 providerId: "anthropic",
+                modelId: "claude-opus-5",
                 apiModelId: "claude-opus-5",
             })
             assert.equal(resolved.count("hello world\n"), 3)
@@ -585,7 +608,11 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
 
         assert.equal(registry.legacy, originalLegacy)
         assert.equal(
-            registry.resolvePreferred({ providerId: "other", apiModelId: "claude-opus-5" }),
+            registry.resolvePreferred({
+                providerId: "other",
+                modelId: "claude-opus-5",
+                apiModelId: "claude-opus-5",
+            }),
             originalLegacy,
         )
         assert.equal(registry.resolveDescriptor(originalLegacy), originalLegacy)
@@ -637,6 +664,7 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
         assert.equal(
             registry.resolvePreferred({
                 providerId: "anthropic",
+                modelId: "claude-opus-5",
                 apiModelId: "claude-opus-5",
             }),
             originalLegacy,

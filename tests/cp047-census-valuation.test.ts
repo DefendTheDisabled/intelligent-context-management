@@ -69,9 +69,22 @@ const sameDescriptor = (a: any, b: any) =>
     a.algorithmRevision === b.algorithmRevision &&
     a.assetId === b.assetId
 
-/** `legacy` is the registry's legacy descriptor; `preferred` is what `resolvePreferred` returns. */
-const registry = (legacy: any, known: any[], preferred: any): any => ({
+/**
+ * `legacy` is the registry's legacy descriptor; `preferred` is what selection returns.
+ *
+ * CP-ctx-058 A1: the fake must emit the SELECTION shape the real registry emits, not just a
+ * counter — `decideObservationCounter` now reads the admission to label a class proxy. `admission`
+ * defaults to `exact`, which reproduces the pre-CP-058 behaviour of every existing case here.
+ */
+const registry = (legacy: any, known: any[], preferred: any, admission: string = "exact"): any => ({
     legacy,
+    selectPreferred: () => ({
+        counter: preferred,
+        admission,
+        basis: admission === "unavailable" ? "declared-fallback" : "corroborated-model",
+        reason: null,
+        evidenceRef: admission === "unavailable" ? null : "test-only-evidence",
+    }),
     resolvePreferred: () => preferred,
     resolveDescriptor: (d: any) => known.find((c) => sameDescriptor(c, d)) ?? null,
 })

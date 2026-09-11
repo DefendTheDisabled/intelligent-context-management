@@ -1,3 +1,5 @@
+import type { ModelAdmission } from "./model-registrations.js"
+
 export interface OrdinaryBodyCounterDescriptor {
     readonly profileId: string
     readonly algorithmRevision: string
@@ -9,13 +11,46 @@ export interface OrdinaryBodyCounter extends OrdinaryBodyCounterDescriptor {
     countBatch(texts: readonly string[]): number
 }
 
+/**
+ * CP-ctx-058 A1: resolution is ROUTE-FIRST, so `modelId` is required rather than optional.
+ * `observeReadingCurrency` already computes all three terms and previously discarded `modelId` at
+ * this boundary. Making it optional would let a caller silently skip the route step and fall
+ * through to an API-identity match — the uncorroborated-proxy admission this order exists to
+ * prevent.
+ */
 export interface OrdinaryCounterLookupIdentity {
     readonly providerId: string
+    readonly modelId: string
     readonly apiModelId: string | null
+}
+
+/** Which of the four resolution steps produced a selection. */
+export type OrdinaryCounterSelectionBasis =
+    | "route-qualification"
+    | "corroborated-model"
+    | "class-proxy"
+    | "declared-fallback"
+
+/**
+ * A selection and its status. The registry REPORTS; it does not mint a notice — its input is
+ * provider/model/API identity only and it is process-shared, so it holds no session context.
+ * Creating and emitting a first-use notice belongs to the session-scoped callers (A4).
+ */
+export interface OrdinaryCounterSelection {
+    readonly counter: OrdinaryBodyCounter
+    readonly admission: ModelAdmission
+    readonly basis: OrdinaryCounterSelectionBasis
+    /** Why a qualified profile was not selected, when one was registered but unusable. */
+    readonly reason: string | null
+    /** The evidence backing a qualified admission; `null` for a declared fallback. */
+    readonly evidenceRef: string | null
 }
 
 export interface OrdinaryCounterRegistry {
     readonly legacy: OrdinaryBodyCounter
+    /** The full selection and its truthful status. */
+    selectPreferred(identity: OrdinaryCounterLookupIdentity): OrdinaryCounterSelection
+    /** The selected counter alone, for consumers that do not report status. */
     resolvePreferred(identity: OrdinaryCounterLookupIdentity): OrdinaryBodyCounter
     resolveDescriptor(descriptor: OrdinaryBodyCounterDescriptor): OrdinaryBodyCounter | null
 }

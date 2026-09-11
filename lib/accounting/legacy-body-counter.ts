@@ -25,6 +25,13 @@ export const LEGACY_BODY_COUNTER = createOrdinaryBodyCounter({
 /** Explicit default for standalone legacy consumers; production supplies its initialized registry. */
 export const LEGACY_ONLY_REGISTRY: OrdinaryCounterRegistry = Object.freeze({
     legacy: LEGACY_BODY_COUNTER,
+    selectPreferred: () => Object.freeze({
+        counter: LEGACY_BODY_COUNTER,
+        admission: "unavailable" as const,
+        basis: "declared-fallback" as const,
+        reason: "no counter registry is installed for this session",
+        evidenceRef: null,
+    }),
     resolvePreferred: () => LEGACY_BODY_COUNTER,
     resolveDescriptor: (descriptor: OrdinaryBodyCounterDescriptor) => ordinaryBodyCounterDescriptorsEqual(descriptor, LEGACY_BODY_COUNTER)
         ? LEGACY_BODY_COUNTER : null,

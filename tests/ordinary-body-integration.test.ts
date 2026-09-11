@@ -387,7 +387,11 @@ describe("CP-ctx-053 Phase C — qualification and active arithmetic", () => {
         assert.equal(available.resolvePreferred({ ...IDENTITY, providerId: "other" }), available.legacy)
 
         const rollback = new Map(CLAUDE_MODEL_REGISTRATIONS)
-        rollback.set("claude-opus-5", { apiModelId: "claude-opus-5", state: "provisional" })
+        // CP-ctx-058 A1 vocabulary: the retired `state: "provisional"` is now `admission:
+        // "unavailable"` — a registered id carrying no admitted profile. The rollback duty is
+        // unchanged: de-qualifying Opus must stop NEW selection while resolveDescriptor still
+        // serves an already-active HOLD.
+        rollback.set("claude-opus-5", { apiModelId: "claude-opus-5", admission: "unavailable" })
         const { registry: rolledBack } = await registry(undefined, rollback)
         assert.equal(rolledBack.resolvePreferred(IDENTITY), rolledBack.legacy)
         assert.ok(rolledBack.resolveDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR))
@@ -402,6 +406,20 @@ describe("CP-ctx-053 Phase C — qualification and active arithmetic", () => {
         })
         assert.equal(unavailable.resolvePreferred(IDENTITY), unavailable.legacy)
         assert.equal(warnings.length, 1)
+        // CP-ctx-058 EP-B row 5: engine-initialization failure is its own admission outcome. The
+        // fallback must CARRY the failure reason, not merely return a legacy counter that looks
+        // identical to "no qualified registration exists".
+        const failedSelection = unavailable.selectPreferred(IDENTITY)
+        assert.equal(failedSelection.basis, "declared-fallback")
+        assert.equal(failedSelection.admission, "unavailable")
+        assert.match(failedSelection.reason ?? "", /selectedCtokV5Opus failed to initialize/)
+        assert.match(failedSelection.reason ?? "", /test-only initialization failure/)
+        // NEGATIVE CONTROL: an unregistered model reaches the SAME counter on the SAME registry by
+        // a different route, so the reason discriminates rather than reporting a constant.
+        const unregisteredReason =
+            unavailable.selectPreferred({ ...IDENTITY, apiModelId: "claude-unregistered" }).reason ?? ""
+        assert.match(unregisteredReason, /no qualified profile/)
+        assert.doesNotMatch(unregisteredReason, /failed to initialize/)
     })
 
     it("retains active legacy arithmetic at the anchor and permits local handoff only after it", async () => {

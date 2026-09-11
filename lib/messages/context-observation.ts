@@ -64,7 +64,7 @@ import { matchCallbackEnvelope } from "./async-task-return"
 import { generateStableId } from "./utils"
 import type { CompressSummary } from "../state/types"
 import {
-    isProvisionalAnthropicModel,
+    isUnadmittedRegisteredModel,
     requestMatchesOrdinaryReading,
 } from "../state/ordinary-counter-epoch"
 
@@ -705,8 +705,8 @@ export const COUNTER_CAUSES = {
     noAcceptedReading: "no accepted reading for this session",
     noCurrentRequest: "no current request to screen against",
     requestMismatch: "current request does not match the accepted reading",
-    /** Step 5: a retained modern HOLD over a now-provisional registration is not validated. */
-    provisionalRegistration: "accepted identity is a provisional registration",
+    /** Step 5: a retained modern HOLD over a now-unadmitted registration is not validated. */
+    provisionalRegistration: "accepted identity is an unadmitted registration",
     registrySelectionDiffers: "registry does not prefer the retained descriptor",
     /** Step 6: an operation-time failure withholds the number, not the identity. */
     countFailed: "body count failed",
@@ -749,16 +749,23 @@ export function decideObservationCounter(state: SessionState): CounterDecision {
         return { kind: "declared-fallback", counter: resolved, counterId: resolvedId }
     }
 
-    // 5. A nonlegacy descriptor must be BOTH non-provisional AND the registry's actual preference.
-    if (isProvisionalAnthropicModel(identity)) {
+    // 5. A nonlegacy descriptor must be BOTH admitted AND the registry's actual preference. The
+    //    two causes stay distinct: a registration that carries no admitted profile is a different
+    //    diagnosis from a registry that now prefers some other profile.
+    if (isUnadmittedRegisteredModel(identity)) {
         return { kind: "unavailable", cause: COUNTER_CAUSES.provisionalRegistration }
     }
-    if (bodyCounterId(registry.resolvePreferred(identity)) !== resolvedId) {
+    const selection = registry.selectPreferred(identity)
+    if (bodyCounterId(selection.counter) !== resolvedId) {
         return { kind: "unavailable", cause: COUNTER_CAUSES.registrySelectionDiffers }
     }
 
-    // 6.
-    return { kind: "validated", counter: resolved, counterId: resolvedId }
+    // 6. CP-ctx-058 EP-G: admission decides the LABEL, and only among the three that already
+    //    exist. An unconfirmed class proxy produced this value, so it is a declared fallback —
+    //    `validated` would assert the exact-model qualification a class proxy has not earned.
+    return selection.admission === "class-proxy"
+        ? { kind: "declared-fallback", counter: resolved, counterId: resolvedId }
+        : { kind: "validated", counter: resolved, counterId: resolvedId }
 }
 
 export type ValuedCensus =
