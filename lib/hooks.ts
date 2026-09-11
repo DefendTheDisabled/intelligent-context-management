@@ -2066,9 +2066,11 @@ export function createChatMessageTransformHandler(
         // callback candidate it returns before building the correlation index at all
         // (`async-task-return.ts`, `classifyAsyncCallbacks`), and structural admission rejects an
         // assistant message on its first property read. A session that HAS callbacks pays one
-        // pass where the consumers could previously run up to three, against a transform that
-        // already tokenizes the whole conversation for the overflow projection every step. It
-        // cannot be gated: the reapply walk needs it whenever a region is withheld and candidacy
+        // pass where the consumers could previously run up to three. (An earlier version of this
+        // comment justified that against a transform which "already tokenizes the whole
+        // conversation for the overflow projection every step" - it does not: the projection
+        // takes the reconciled provider reading as its base and only the GROWTH term tokenizes,
+        // `overflow-protection.ts:190-203`.) It
         // whenever a projection crosses the trigger — the second is not predictable from cheap
         // state, and a heuristic that guessed wrong would silently restore the defect on the
         // survival path.

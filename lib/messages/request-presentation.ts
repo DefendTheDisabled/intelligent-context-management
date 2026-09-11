@@ -25,11 +25,13 @@ import type { RequestPresentationOperation, RequestPresentationPlan, WithParts }
  *
  * WHAT THIS MODULE DOES NOT CHANGE, and the reason it matters more than the refactor.
  * Rerouting moves WHO writes presentation bytes. It must not move WHEN or HOW OFTEN anything
- * is injected. Event-gating is currently ICM's ONLY cache protection on this build — CP-B
- * breakpoint relocation is NOT reachable in `opencode_main` (`icm-reference-drift.md`,
- * *Injection cache rationale*) — so the protective property is U2's ABSENCE on ordinary steps,
- * which leaves a conversation breakpoint on the rolling persistent tail. Every gating decision
- * therefore stays with its producer: this module applies a plan, it never decides to build one.
+ * is injected. The cache rationale this comment used to carry was wrong, and is corrected in
+ * grounding 6.6: OpenCode excludes ephemeral messages from breakpoint selection
+ * (`provider/transform.ts:372`) and marks the whole request-only tail ephemeral
+ * (`session/message-v2.ts:498`), so breakpoints land on DURABLE messages and U2's absence
+ * protects no breakpoint. Cadence still matters - every injected step costs its own tokens as
+ * ordinary uncached input - but that is a cost question, not a cache-safety one. Every gating
+ * decision therefore stays with its producer: this module applies a plan, it never builds one.
  *
  * WHY IT MUTATES IN PLACE. §2.13 sketches `applyRequestPresentation(readonly
  * DeepReadonly<WithParts>[], plan): WithParts[]`. Implemented literally that would either deep

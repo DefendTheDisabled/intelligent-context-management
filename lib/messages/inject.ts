@@ -1608,9 +1608,10 @@ export const insertManagementContext = (
     // `request-presentation.ts`, which is the only module that may add a message to the
     // request. Ordering is carried by the plan's operation order, so U1 still lands innermost
     // and U2 after it. Nothing above this point changed: which steps produce a U1, a U2, or
-    // neither is still decided entirely by the event predicate and the byte-stable bucket —
-    // and it must stay that way, because U2's absence on ordinary steps is what keeps a cache
-    // breakpoint on the rolling persistent tail.
+    // neither is still decided entirely by the event predicate and the byte-stable bucket -
+    // but NOT for the cache reason this comment used to give. Breakpoints land on durable
+    // messages because OpenCode excludes ephemeral ones from selection (grounding 6.6), so
+    // U2's absence protects no breakpoint; cadence is a fresh-input cost, not cache safety.
     const operations: RequestPresentationOperation[] = []
 
     if (u1Parts.length > 0) {
