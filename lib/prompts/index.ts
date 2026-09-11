@@ -27,12 +27,24 @@ export interface ToolFlags {
     taskCompressAnchored?: boolean
 }
 
-function processConditionals(template: string, flags: ToolFlags): string {
+/**
+ * Resolve `<tag>…</tag>` conditionals in a prompt template against a capability view.
+ *
+ * Exported for the conditional-rendering contract tests. This is not a seam invented for test
+ * convenience: the function is already parameterized over `template`, is pure, and is the unit
+ * whose behaviour CP-ctx-047 Block 1 depends on. Proving it against a PLACEHOLDER body is what
+ * lets Block 1's approved bytes land later into a slot already shown to gate, rather than
+ * landing text and its gating machinery in one unverifiable step.
+ */
+export function processConditionals(template: string, flags: ToolFlags): string {
     const conditionalTags = [
         "extract-distill",
         "compress",
         "prune",
         "execute-management",
+        "body-tools",
+        "compound-refs",
+        "block-refs",
         "context-awareness",
         "protected-user-messages",
         "promotion-enabled",
@@ -44,6 +56,37 @@ function processConditionals(template: string, flags: ToolFlags): string {
         prune: flags.prune,
         "execute-management":
             flags.executeManagement ?? (flags.distill || flags.compress || flags.prune),
+        // CP-ctx-047 §11.0 — derived union flags. No new config and no new authority: each is
+        // computed from the tool-availability flags already present, so a passage can be gated
+        // on the CLASS of ref it teaches rather than on a single tool. `compound-refs` includes
+        // compress because `preserve` takes compound refs; `block-refs` includes both prune and
+        // compress because prune takes block IDs and compress `replace` takes `bN`.
+        //
+        // ORDER IS NOT LOAD-BEARING, and that is MEASURED rather than assumed: reordering these
+        // ahead of the per-tool tags kills nothing across the whole suite. Under the non-greedy
+        // regex below a union whose nested tags are DIFFERENTLY named renders identically either
+        // way — outer-first drops the entire span including its nested tags, inner-first resolves
+        // them and the union then keeps or drops what remains. They sit after the per-tool tags
+        // because that is the order the rendered variants were proven in, not because the result
+        // depends on it.
+        //
+        // What IS load-bearing is the non-greedy match itself: making it greedy kills 7 tests in
+        // `tests/cp047-prompt-union-flags.test.ts` and 5 already in the incumbent suite. Same-
+        // NAMED nesting is unsupported (the inner close ends the outer pair) and no prompt uses
+        // it. That file pins the greedy and same-named facts; the ordering claim above is a
+        // survived-mutation result, so do not add a test for it — there is no property there.
+        //
+        // `compound-refs` IS INERT IN PRODUCTION — recorded here rather than removed. It is
+        // exactly `anyStageTool` (`reset-eligibility.ts:86`), and `hooks.ts:1680-1684` returns
+        // WITHOUT calling `renderSystemPrompt` when that term is false. Its false branch is
+        // therefore unreachable by any rendered prompt, and it carries the same value as
+        // `execute-management` above in every variant that renders. It is retained because
+        // §11.0 specifies it and Block 1's approved text uses it; the gate costs nothing and
+        // becomes live if prompt suppression is ever narrowed. Do not "simplify" it away
+        // without reopening that approved text.
+        "body-tools": flags.distill || flags.prune,
+        "compound-refs": flags.distill || flags.prune || flags.compress,
+        "block-refs": flags.prune || flags.compress,
         "context-awareness": flags.contextAwareness ?? true,
         // `?? true` because for a PROTECTIVE passage, rendering is the fail-closed direction.
         // Work the two failure modes for an omitted flag: rendering while config says `false`
