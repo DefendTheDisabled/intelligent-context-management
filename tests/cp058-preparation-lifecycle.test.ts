@@ -343,6 +343,127 @@ describe("CP-ctx-058 L1b: the synchronous bounded fallback", () => {
         assert.equal(registry.resolveDescriptor(OTHER_DEPENDENCY_DESCRIPTOR), null)
     })
 
+    it("F-A: a failed dependency admits NO facade, not the ones that loaded before the failure", async () => {
+        // Astra's reproduction: first facade on an assetId succeeds, a sibling on the SAME assetId
+        // throws. Publishing per facade left the first one installed and selectable as `exact`
+        // underneath a dependency whose recorded outcome was failure.
+        const registry = await createOrdinaryCounterRegistry({
+            legacyCounter: LEGACY_BODY_COUNTER,
+            logger: noopLogger,
+            synchronousFallback: false,
+            profiles: [
+                { descriptor: SELECTED_CTOK_V5_OPUS_DESCRIPTOR, load: async () => modernCounter() },
+                {
+                    descriptor: SIBLING_DESCRIPTOR,
+                    load: async () => {
+                        throw new Error("sibling facade unreadable")
+                    },
+                },
+                {
+                    descriptor: OTHER_DEPENDENCY_DESCRIPTOR,
+                    load: async () => counterFor(OTHER_DEPENDENCY_DESCRIPTOR),
+                },
+            ],
+        })
+
+        const result = await registry.prepareFor(OPUS)
+        assert.equal(result?.ready, false)
+        assert.match(String(result?.failure?.reason), /sibling facade unreadable/)
+        // THE FIX: the successfully-loaded first facade is not listed and not installed.
+        assert.deepEqual([...(result?.profileIds ?? [])], [])
+        assert.equal(registry.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), false)
+        assert.equal(registry.isPrepared(SIBLING_DESCRIPTOR), false)
+
+        // And it does not select as an exact profile with an executable behind it.
+        const selection = registry.selectPreferred(OPUS)
+        assert.equal(selection.fallbackCause, "engine-unavailable")
+        assert.equal(selection.counter.profileId, LEGACY_BODY_COUNTER.profileId)
+        assert.equal(registry.resolveDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), null)
+
+        // CONTROL: an unrelated dependency is untouched by a sibling's failure.
+        const healthy = await registry.prepareDescriptor(OTHER_DEPENDENCY_DESCRIPTOR)
+        assert.equal(healthy?.ready, true)
+        assert.equal(
+            registry.resolveDescriptor(OTHER_DEPENDENCY_DESCRIPTOR)?.profileId,
+            OTHER_DEPENDENCY_DESCRIPTOR.profileId,
+        )
+    })
+
+    it("F-A: the synchronous path publishes all-or-nothing too", async () => {
+        const registry = await createOrdinaryCounterRegistry({
+            legacyCounter: LEGACY_BODY_COUNTER,
+            logger: noopLogger,
+            profiles: [
+                {
+                    descriptor: SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
+                    load: async () => modernCounter(),
+                    loadSync: () => modernCounter(),
+                },
+                {
+                    descriptor: SIBLING_DESCRIPTOR,
+                    load: async () => counterFor(SIBLING_DESCRIPTOR),
+                    loadSync: () => {
+                        throw new Error("sibling sync facade unreadable")
+                    },
+                },
+            ],
+        })
+
+        // Selection reaches the sync fallback; the sibling throws part-way through.
+        const selection = registry.selectPreferred(OPUS)
+        assert.equal(selection.fallbackCause, "engine-unavailable")
+        assert.equal(selection.counter.profileId, LEGACY_BODY_COUNTER.profileId)
+        assert.equal(registry.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), false)
+        assert.deepEqual(registry.synchronousFallbacks(), [], "a failed attempt is not a fallback USE")
+    })
+
+    it("F-B: the sync path declines while an async attempt is in flight, and never duplicates it", async () => {
+        // Astra's reproduction: a sync consumer raced a pending async preparation, both loaders
+        // ran, and the dependency could report `ready` AND a recorded failure at once.
+        let asyncLoads = 0
+        let syncLoads = 0
+        const deferred: { fail: (error: Error) => void } = { fail: () => {} }
+        const gate = new Promise<never>((_resolve, reject) => {
+            deferred.fail = reject
+        })
+        const registry = await createOrdinaryCounterRegistry({
+            legacyCounter: LEGACY_BODY_COUNTER,
+            logger: noopLogger,
+            profiles: [
+                {
+                    descriptor: SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
+                    load: async () => {
+                        asyncLoads += 1
+                        await gate
+                        return modernCounter()
+                    },
+                    loadSync: () => {
+                        syncLoads += 1
+                        return modernCounter()
+                    },
+                },
+            ],
+        })
+
+        const pending = registry.prepareFor(OPUS)
+        // A synchronous consumer arrives mid-flight. It cannot wait — but it must not race.
+        const midflight = registry.selectPreferred(OPUS)
+        assert.equal(syncLoads, 0, "no duplicate initialization while an attempt is in flight")
+        assert.equal(midflight.fallbackCause, "engine-not-prepared")
+        assert.equal(midflight.counter.profileId, LEGACY_BODY_COUNTER.profileId)
+
+        deferred.fail(new Error("artifact unreadable"))
+        const settled = await pending
+
+        // ONE terminal outcome: never ready and failed at once, and exactly one loader ran.
+        assert.equal(settled?.ready, false)
+        assert.match(String(settled?.failure?.reason), /artifact unreadable/)
+        assert.equal(asyncLoads, 1)
+        assert.equal(syncLoads, 0)
+        assert.equal(registry.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), false)
+        assert.deepEqual(registry.synchronousFallbacks(), [])
+    })
+
     it("declines synchronously when no sync path exists, rather than blocking or inventing one", async () => {
         const registry = await createOrdinaryCounterRegistry({
             legacyCounter: LEGACY_BODY_COUNTER,

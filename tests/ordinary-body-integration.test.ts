@@ -26,6 +26,7 @@ import {
     createReadingProvenanceHandler,
     observeReadingCurrency,
 } from "../lib/state/reading-provenance.js"
+import { prepareOrdinaryDependencies } from "../lib/state/ordinary-accounting.js"
 import { selectProviderReading, computeReconciliation } from "../lib/messages/sync.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import {
@@ -1483,6 +1484,52 @@ describe("CP-ctx-058 L1b-ii - ingress preparation", () => {
         assert.equal(counts.sync, 0)
         assert.deepEqual(reg.synchronousFallbacks(), [])
         assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), true)
+    })
+
+    it("F-C: prepares the counter the ACCEPTED READING will select, not only the outgoing model", async () => {
+        // Astra's reproduction, reduced to its discriminating shape: a cold-restored session whose
+        // epoch is legacy (preserved correctly) but whose SAVED READING is Opus, under an outgoing
+        // GPT request. `observeReadingCurrency` re-runs `resolvePreferred` on the READING's
+        // identity, so Opus becomes the next epoch — and neither `modelLimitsFor` (GPT, qualifying
+        // nothing) nor the retained epoch (legacy) would have prepared it.
+        //
+        // The legacy epoch is what makes this discriminating: with an Opus epoch the descriptor
+        // branch would prepare Opus anyway and the fix would be invisible.
+        const { reg, counts } = await lazyRegistry()
+        const state = createSessionState(reg)
+        state.sessionId = `ses_fc_${Math.random().toString(36).slice(2)}`
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.ordinaryCounterEpoch = null
+        state.modelLimitsFor = {
+            providerId: "openai",
+            modelId: "gpt-5.6-sol",
+            apiModelId: "gpt-5.6-sol",
+        } as any
+        state.acceptedReadingBinding = {
+            sessionId: state.sessionId,
+            reading: { messageId: "a1", stepFinishPartId: "a1-finish", timeCreated: 100 },
+            identity: IDENTITY,
+        } as any
+
+        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), false)
+        await prepareOrdinaryDependencies(state)
+
+        // The reading-selected dependency is ready, prepared through the ASYNC path.
+        assert.equal(counts.async, 1, "the accepted reading's dependency must be prepared")
+        assert.equal(counts.sync, 0)
+        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), true)
+
+        // Now the real producer runs. Under the defect this is where the sync fallback fired.
+        const reading = assistant(state, "a1", 100)
+        const observed = observeReadingCurrency(state, [reading], selectProviderReading([reading])!)
+        assert.ok(observed)
+        assert.deepEqual(
+            reg.synchronousFallbacks(),
+            [],
+            "the reading's counter must already be prepared when the epoch is determined",
+        )
+        assert.equal(counts.sync, 0)
     })
 
     it("an ingress whose dependency FAILS degrades to the declared fallback and caches it", async () => {

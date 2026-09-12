@@ -101,7 +101,7 @@ import {
     activeOrdinaryCounter,
     countBody,
     currentLegacyPathCount,
-    epochBodyDescriptor,
+    prepareOrdinaryDependencies,
 } from "./state/ordinary-accounting"
 import { countTokens } from "./token-utils"
 import { evaluateExitCondition } from "./state/phase-transitions"
@@ -2026,15 +2026,7 @@ export function createChatMessageTransformHandler(
         // resolves the ACCEPTED EPOCH rather than today's model, so a session carrying a retained
         // historical profile needs that profile prepared even when the outgoing model is different.
         // Preparing only `modelLimitsFor` would leave exactly the mixed-model session unprepared.
-        if (state.ordinaryCounters) {
-            if (state.modelLimitsFor) {
-                await state.ordinaryCounters.prepareFor(state.modelLimitsFor)
-            }
-            const retainedEpochDescriptor = epochBodyDescriptor(state.ordinaryCounterEpoch)
-            if (retainedEpochDescriptor) {
-                await state.ordinaryCounters.prepareDescriptor(retainedEpochDescriptor)
-            }
-        }
+        await prepareOrdinaryDependencies(state)
         updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 

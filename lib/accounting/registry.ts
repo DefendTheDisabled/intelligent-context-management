@@ -14,7 +14,6 @@ import {
 import {
     loadSelectedCtokV5OpusCounter,
     loadSelectedCtokV5OpusCounterSync,
-    SELECTED_CTOK_V5_OPUS_ARTIFACT,
     SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
 } from "./selected-ctok-v5-opus.js"
 
@@ -189,26 +188,37 @@ export async function createOrdinaryCounterRegistry(
         // Cached, deliberately: a failed engine is not retried per count. Retrying inside a
         // synchronous counting region is exactly the unbounded work the invariant forbids.
         engineFailures.set(dependencyId, failure)
+        const profiles = profilesByDependency.get(dependencyId) ?? []
         logger.warn(
-            "Modern ordinary body counter unavailable; using the legacy counter for every model",
+            "Modern ordinary body counter unavailable; using the legacy counter for its dependants",
             {
+                // F-D: name the dependency that ACTUALLY failed. Hardcoding the Opus artifact here
+                // made every failure read as an Opus failure, which is precisely the misdirection
+                // a second registered dependency would turn into wasted diagnosis.
                 dependencyId,
-                profileIds: (profilesByDependency.get(dependencyId) ?? []).map(
-                    (profile) => profile.descriptor.profileId,
-                ),
-                asset: SELECTED_CTOK_V5_OPUS_ARTIFACT.file,
-                expectedSha256: SELECTED_CTOK_V5_OPUS_ARTIFACT.sha256,
+                profileIds: profiles.map((profile) => profile.descriptor.profileId),
+                algorithmRevisions: profiles.map((profile) => profile.descriptor.algorithmRevision),
                 reasonCode: failure.code,
                 reason: failure.reason,
-                action: "Verify the packaged CP-ctx-053 runtime assets and rebuild ICM",
+                action: "Verify the packaged runtime assets for this dependency and rebuild ICM",
             },
         )
     }
 
-    const admitPrepared = (
+    /**
+     * Validate a loaded counter against its pinned descriptor and RETURN it — deliberately without
+     * installing it.
+     *
+     * F-A: installation is a DEPENDENCY-level act. Writing each facade into `profileCounters` as it
+     * loaded meant a later sibling's failure left the earlier one admitted and selectable as
+     * `exact`, under a dependency whose recorded outcome was failure. CP A1 frames failure per
+     * dependency — "a shared engine's failure disables both Claude facades" — so staging here and
+     * publishing all-or-nothing is what makes that true rather than aspirational.
+     */
+    const validatePrepared = (
         profile: OrdinaryCounterProfileRegistration,
         counter: OrdinaryBodyCounter,
-    ): void => {
+    ): OrdinaryBodyCounter => {
         assertImmutableCounter(counter, "Selected")
         // The minting rule, enforced: a profileId is admitted only alongside its whole pinned
         // descriptor triple, so a changed rule or asset under a reused id cannot be admitted.
@@ -219,7 +229,12 @@ export async function createOrdinaryCounterRegistry(
                 "Ordinary body counter loader returned an unqualified descriptor",
             )
         }
-        profileCounters.set(profile.descriptor.profileId, counter)
+        return counter
+    }
+
+    /** Publish a whole dependency's staged facades at once. Never called on a failed attempt. */
+    const publishDependency = (staged: ReadonlyMap<string, OrdinaryBodyCounter>): void => {
+        for (const [profileId, counter] of staged) profileCounters.set(profileId, counter)
     }
 
     const prepareDependency = (dependencyId: string): Promise<OrdinaryCounterPreparationResult> => {
@@ -229,11 +244,20 @@ export async function createOrdinaryCounterRegistry(
         const existing = inflight.get(dependencyId)
         if (existing) return existing
         const run = (async () => {
+            const staged = new Map<string, OrdinaryBodyCounter>()
             try {
                 for (const profile of profilesByDependency.get(dependencyId) ?? []) {
-                    admitPrepared(profile, await profile.load())
+                    staged.set(
+                        profile.descriptor.profileId,
+                        validatePrepared(profile, await profile.load()),
+                    )
                 }
+                // Published only once EVERY facade of this dependency has loaded and validated.
+                publishDependency(staged)
             } catch (error) {
+                // Nothing is published. A partially loaded dependency admits no facade at all,
+                // so `ready:false` and a recorded failure can never coexist with a selectable
+                // counter on the same dependency.
                 recordFailure(dependencyId, reasonFor(error))
             } finally {
                 inflight.delete(dependencyId)
@@ -254,29 +278,49 @@ export async function createOrdinaryCounterRegistry(
     ): boolean => {
         if (dependencyReady(dependencyId)) return true
         if (engineFailures.has(dependencyId) || synchronousFallback === false) return false
+        // F-B — PRECEDENCE, STATED. An async attempt already owns this dependency's outcome. A
+        // synchronous consumer cannot wait for it, and must not race it: loading here would
+        // initialize the same engine a second time and let the pending completion overwrite an
+        // already-published result, so the dependency could report `ready` AND a recorded failure
+        // at once. Declining gives this one call the truthful `engine-not-prepared` state it was
+        // designed to receive, and the in-flight attempt settles the dependency for every later
+        // one. Nothing is lost by declining: the async attempt reads the same pinned bytes, so a
+        // failure there is a failure the sync path would reproduce.
+        if (inflight.has(dependencyId)) return false
         const profiles = profilesByDependency.get(dependencyId) ?? []
         if (profiles.length === 0) return false
         if (!profiles.every((profile) => typeof profile.loadSync === "function")) return false
+        const staged = new Map<string, OrdinaryBodyCounter>()
         try {
-            for (const profile of profiles) admitPrepared(profile, profile.loadSync!())
-            preparedSynchronously.add(dependencyId)
-            synchronousFallbackLog.push(Object.freeze({ dependencyId, surface }))
-            // Surfaced, not silent: after L1b-ii every ingress prepares, so reaching this line
-            // means a consumer was reached before its ingress ran. The count is correct either
-            // way — what is wrong is WHERE the work happened.
-            logger.warn(
-                "Ordinary body counter prepared through the synchronous bounded fallback; an ingress did not prepare it first",
-                {
-                    dependencyId,
-                    surface,
-                    profileIds: profiles.map((profile) => profile.descriptor.profileId),
-                },
-            )
-            return true
+            for (const profile of profiles) {
+                staged.set(
+                    profile.descriptor.profileId,
+                    validatePrepared(profile, profile.loadSync!()),
+                )
+            }
         } catch (error) {
+            // Staged, so a mid-dependency failure publishes nothing (F-A on the sync path too).
             recordFailure(dependencyId, reasonFor(error))
             return false
         }
+        // Past the loaders, nothing here can fail in a way that means "the engine is broken", so
+        // this is deliberately OUTSIDE a catch: recording an engine failure because a logger threw
+        // would cache a false terminal outcome for a dependency that is in fact ready.
+        publishDependency(staged)
+        preparedSynchronously.add(dependencyId)
+        synchronousFallbackLog.push(Object.freeze({ dependencyId, surface }))
+        // Surfaced, not silent: after L1b-ii every ingress prepares, so reaching this line
+        // means a consumer was reached before its ingress ran. The count is correct either
+        // way — what is wrong is WHERE the work happened.
+        logger.warn(
+            "Ordinary body counter prepared through the synchronous bounded fallback; an ingress did not prepare it first",
+            {
+                dependencyId,
+                surface,
+                profileIds: profiles.map((profile) => profile.descriptor.profileId),
+            },
+        )
+        return true
     }
 
     if (options.selectedCounterLoader) {
@@ -286,7 +330,15 @@ export async function createOrdinaryCounterRegistry(
         const dependencyId = SELECTED_CTOK_V5_OPUS_DESCRIPTOR.assetId
         try {
             const candidate = await options.selectedCounterLoader()
-            admitPrepared(injected ?? { descriptor: SELECTED_CTOK_V5_OPUS_DESCRIPTOR, load: options.selectedCounterLoader }, candidate)
+            const profile = injected ?? {
+                descriptor: SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
+                load: options.selectedCounterLoader,
+            }
+            publishDependency(
+                new Map([
+                    [profile.descriptor.profileId, validatePrepared(profile, candidate)],
+                ]),
+            )
         } catch (error) {
             recordFailure(dependencyId, reasonFor(error))
         }

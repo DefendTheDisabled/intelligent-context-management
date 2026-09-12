@@ -43,7 +43,7 @@ import {
 import { setContextCount } from "../state/context-count"
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
-import { currentLegacyPathCount, epochBodyDescriptor } from "../state/ordinary-accounting"
+import { currentLegacyPathCount, prepareOrdinaryDependencies } from "../state/ordinary-accounting"
 
 export interface SweepCommandContext {
     client: any
@@ -213,13 +213,7 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     // FIRST actual use — reaching counting through neither `updateContextUsage` nor
     // `preflightOverflowAccounting`. Prepare what the DETACHED clone names: it carries the epoch
     // copied above, and the registry is process-shared, so the work is not repeated per sweep.
-    const sweepEpochDescriptor = epochBodyDescriptor(state.ordinaryCounterEpoch)
-    if (sweepEpochDescriptor) {
-        await state.ordinaryCounters?.prepareDescriptor(sweepEpochDescriptor)
-    }
-    if (state.ordinaryCounters && state.modelLimitsFor) {
-        await state.ordinaryCounters.prepareFor(state.modelLimitsFor)
-    }
+    await prepareOrdinaryDependencies(state)
 
     const compression = deriveCurrentCompressionSnapshot(state, messages)
     const compressionOmittedMessageIds = compression.view.omittedMessageIds
