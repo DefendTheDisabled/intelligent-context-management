@@ -173,7 +173,10 @@ export function deriveFixedTier(input: {
  */
 export function firstReadingSharesBasis(
     state: SessionState,
-    firstReadingInfo: { readonly providerID?: string; readonly modelID?: string } | null | undefined,
+    firstReadingInfo:
+        | { readonly id?: string; readonly providerID?: string; readonly modelID?: string }
+        | null
+        | undefined,
     decision: CounterDecision,
 ): boolean {
     if (decision.kind === "unavailable") return false
@@ -181,8 +184,41 @@ export function firstReadingSharesBasis(
     const modelId = firstReadingInfo?.modelID
     if (!providerId || !modelId) return false
     const registry = state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY
-    const selected = registry.selectPreferred({ providerId, modelId, apiModelId: null })
-    return bodyCounterId(selected.counter) === decision.counterId
+
+    // CP-ctx-058 L4 fix (1 of 2) — USE THE ESTABLISHED IDENTITY, DON'T DISCARD IT.
+    //
+    // This previously passed `apiModelId: null` unconditionally. A message's `info` carries only
+    // the provider/model ALIAS, but Claude registrations qualify on a CORROBORATED API identity —
+    // so a genuine Opus first reading resolved to legacy, and the gate then compared legacy
+    // against the session's real basis. Observed consequences: Opus-first/Opus-current wrongly
+    // WITHHELD, and Opus-first/legacy-current wrongly ACCEPTED (the subtraction it exists to stop).
+    //
+    // The corroborated identity for a message is recorded by the real `chat.params` hook and keyed
+    // by assistant message id (`reading-provenance.ts:158-164`), so it is looked up here rather
+    // than synthesized. Absent a record the alias is used as-is, which is correct for an
+    // unregistered model (it qualifies nothing either way). LIMITATION, stated: a REGISTERED model
+    // whose reading predates provenance recording also resolves to no profile, and is therefore
+    // indistinguishable here from an unregistered one — `describeIdentity` returns `null` for both.
+    const observed = firstReadingInfo?.id
+        ? state.ordinaryRequestObservations?.get(firstReadingInfo.id)
+        : undefined
+    const identity =
+        observed && observed.providerId === providerId && observed.modelId === modelId
+            ? observed
+            : { providerId, modelId, apiModelId: null }
+
+    // CP-ctx-058 L4 fix (2 of 2) — COMPARE METADATA, NEVER RESOLVE AN EXECUTABLE.
+    //
+    // `selectPreferred` takes the synchronous bounded fallback when the selected profile's engine
+    // is unprepared (`registry.ts:535-537`, `surface: "selection"`), so comparing against a
+    // HISTORICAL model could force that model's engine to load during topology construction — a
+    // diagnostic causing a load. `describeIdentity` answers the same question from the association
+    // alone, leaving `synchronousFallbacks()` empty.
+    //
+    // `null` means "qualifies no profile", i.e. the declared legacy fallback — so it compares
+    // against the legacy profile rather than being treated as a mismatch.
+    const firstProfileId = registry.describeIdentity(identity) ?? registry.legacy.profileId
+    return firstProfileId === decision.counter.profileId
 }
 
 /* ============================================================================================== *

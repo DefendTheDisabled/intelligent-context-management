@@ -106,6 +106,31 @@ export function noticeStatusFor(selection: OrdinaryCounterSelection): BasisNotic
 const keyOf = (ownerSessionId: string, modelLabel: string, status: BasisNoticeStatus): string =>
     `${ownerSessionId}\u0000${modelLabel}\u0000${status}`
 
+/**
+ * CP-ctx-058 L4 fix — ACTUAL USE, recorded where counting actually happens.
+ *
+ * A4 says the notice discloses first **actual use**, and the first implementation triggered on
+ * SELECTION instead: a transform with accounting and overflow disabled, no tool outputs and zero
+ * calls through the selected counter still announced "ICM is counting…". Selecting a counter is
+ * not using one, and telling a user their counts are approximate when nothing was counted is a
+ * false statement about their session.
+ *
+ * Marked by profile id rather than by session: the claim being gated is "this counter did
+ * arithmetic", which is a property of the counter, and the session is already carried by the
+ * ledger key. Process-lifetime for the same reason the ledger is — a command-built temporary state
+ * is discarded, and a notice must not be re-armed by that.
+ */
+const usedProfileIds = new Set<string>()
+
+/** Called from the two counting funnels this notice describes. Cheap and idempotent. */
+export function markCounterUsed(profileId: string): void {
+    usedProfileIds.add(profileId)
+}
+
+export function hasCounterBeenUsed(profileId: string): boolean {
+    return usedProfileIds.has(profileId)
+}
+
 interface LedgerEntry {
     record: PendingBasisNotice
     /** Set once an emission has been ATTEMPTED. Never means "the user saw it". */
@@ -118,6 +143,7 @@ const ledger = new Map<string, LedgerEntry>()
 export function resetBasisNoticeLedger(): void {
     ledger.clear()
     ownerCache.clear()
+    usedProfileIds.clear()
 }
 
 /**
@@ -226,6 +252,26 @@ export function formatBasisNotice(record: PendingBasisNotice): string {
 
 const ownerCache = new Map<string, { ownerSessionId: string; resolved: boolean }>()
 
+/**
+ * CP-ctx-058 L4 fix — read a parent id from an SDK session-get result, or THROW.
+ *
+ * Extracted and exported so the rule is testable at its own level rather than only through a hook.
+ *
+ * THE SDK REPORTS A 404 BY RETURNING `{ error }`, NOT BY THROWING. The original call site did
+ * `(result?.data ?? result)?.parentID ?? null`, which turns that tuple into a clean `null` — and a
+ * `null` parent is the host positively saying "this session has no parent", i.e. a genuine root.
+ * So a failed lookup silently claimed root ownership and suppressed the unresolved warning: the
+ * same conflation `isSubAgentSession` makes, reintroduced one layer down.
+ *
+ * Throwing routes it to the caught-error path, where it belongs: unresolved.
+ */
+export function parentIdFromSessionGet(result: any, sessionId: string): string | null {
+    if (result?.error) throw new Error(`session lookup failed for ${sessionId}`)
+    const data = result?.data ?? result
+    if (!data) throw new Error(`session lookup returned no data for ${sessionId}`)
+    return data.parentID ?? null
+}
+
 /** Depth bound: ancestry is a chain, and a cycle or a pathological depth must not hang a hook. */
 const MAX_ANCESTRY_DEPTH = 16
 
@@ -249,28 +295,35 @@ export async function resolveOwnerSessionId(
     const cached = ownerCache.get(sessionId)
     if (cached) return cached
 
+    // CP-ctx-058 L4 fix — RESOLUTION IS EARNED BY SEEING A ROOT, NOT ASSUMED UNTIL DISPROVED.
+    //
+    // This previously started `resolved = true` and flipped it only on a caught error or a cycle.
+    // Exhausting the depth bound therefore exited the loop NORMALLY and reported the deepest
+    // ancestor reached as the owner — claiming a root had been found when the walk had simply run
+    // out of budget partway up a longer chain. That is the same shape as the other two failures
+    // this landing fixed (a caught error, and an SDK error tuple): an unestablished answer wearing
+    // the costume of an established one. Only `!parent` — the host positively reporting no parent
+    // — is evidence of a root, so only that sets the flag.
     let current = sessionId
-    let resolved = true
+    let reachedRoot = false
     const seen = new Set<string>([current])
     for (let depth = 0; depth < MAX_ANCESTRY_DEPTH; depth++) {
         let parent: string | null | undefined
         try {
             parent = await getParentId(current)
         } catch {
-            // Unresolved — NOT "current is the root".
-            resolved = false
+            break // unresolved - NOT "current is the root".
+        }
+        if (!parent) {
+            reachedRoot = true // the host positively reported no parent.
             break
         }
-        if (!parent) break // a genuine root: the host reported no parent.
-        if (seen.has(parent)) {
-            resolved = false // a cycle is a broken ancestry, not an answer.
-            break
-        }
+        if (seen.has(parent)) break // a cycle is a broken ancestry, not an answer.
         seen.add(parent)
         current = parent
     }
 
-    const outcome = resolved
+    const outcome = reachedRoot
         ? { ownerSessionId: current, resolved: true }
         : { ownerSessionId: sessionId, resolved: false }
     ownerCache.set(sessionId, outcome)

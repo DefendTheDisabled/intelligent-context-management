@@ -100,6 +100,8 @@ function registryWith(legacy: OrdinaryBodyCounter): OrdinaryCounterRegistry {
         resolvePreferred: () => legacy,
         resolveDescriptor: (d: OrdinaryBodyCounterDescriptor) => (same(d) ? legacy : null),
         describeDescriptor: (d: OrdinaryBodyCounterDescriptor) => (same(d) ? legacy : null),
+        // CP-ctx-058 L4: no route table here, so no identity qualifies a profile.
+        describeIdentity: () => null,
         isPrepared: () => true,
         prepareFor: async () => null,
         prepareDescriptor: async () => null,

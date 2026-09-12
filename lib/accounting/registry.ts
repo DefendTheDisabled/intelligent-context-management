@@ -762,6 +762,13 @@ export async function createOrdinaryCounterRegistry(
             if (ordinaryBodyCounterDescriptorsEqual(legacy, descriptor)) return legacy
             return registrationFor(descriptor)?.descriptor ?? null
         },
+        describeIdentity(identity: OrdinaryCounterLookupIdentity) {
+            // Engine-free by construction: `resolveAssociation` exists precisely so a caller can
+            // ask "what would this identity need?" without selection's synchronous fallback, and
+            // this returns only the association's profile id — never a counter.
+            const resolution = resolveAssociation(identity)
+            return resolution.kind === "association" ? resolution.value.bodyProfileId : null
+        },
         isPrepared(descriptor: OrdinaryBodyCounterDescriptor) {
             if (ordinaryBodyCounterDescriptorsEqual(legacy, descriptor)) return true
             return profileCounters.has(descriptor.profileId)

@@ -157,6 +157,21 @@ export interface OrdinaryCounterRegistry {
      * executable historical resolution distinct."
      */
     describeDescriptor(descriptor: OrdinaryBodyCounterDescriptor): OrdinaryBodyCounterDescriptor | null
+    /**
+     * CP-ctx-058 L4 fix — IDENTITY → METADATA. Which body profile this identity WOULD use, without
+     * resolving an executable. `null` when the identity qualifies no profile, i.e. it would take
+     * the declared legacy fallback.
+     *
+     * The third corner of A1's trichotomy, which previously had only two: `describeDescriptor`
+     * reads a known descriptor's metadata, and `selectPreferred` resolves an identity all the way
+     * to a COUNTER. A consumer that merely wants to COMPARE two identities' arithmetic had to use
+     * the latter — and `selectProfile` takes the synchronous bounded fallback when the profile's
+     * engine is unprepared (`registry.ts:535-537`, `surface: "selection"`). So a diagnostic
+     * comparison against a HISTORICAL model could force that model's engine to load mid-render.
+     * `resolveAssociation` already answers this question without touching an engine; this exposes
+     * it, keeping `synchronousFallbacks()` empty for comparison-only callers.
+     */
+    describeIdentity(identity: OrdinaryCounterLookupIdentity): string | null
     /** Whether the descriptor's dependency is already prepared. Synchronous; no side effect. */
     isPrepared(descriptor: OrdinaryBodyCounterDescriptor): boolean
     /**

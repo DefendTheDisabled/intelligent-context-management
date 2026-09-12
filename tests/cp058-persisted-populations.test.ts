@@ -111,6 +111,10 @@ function preL2Registry(): any {
             known.find((c) => same(c, d)) ?? null,
         describeDescriptor: (d: OrdinaryBodyCounterDescriptor) =>
             known.find((c) => same(c, d)) ?? null,
+        // CP-ctx-058 L4: this fake resolves DESCRIPTORS, not identities — it carries no route
+        // table, so no identity qualifies a profile and `null` (the declared legacy fallback) is
+        // the truthful answer.
+        describeIdentity: () => null,
         resolvePreferred: () => retained,
         isPrepared: () => true,
         prepareFor: async () => null,

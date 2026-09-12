@@ -119,6 +119,9 @@ const registry = (
     // explicitly rather than stubbed with `null`/`false`, because a fake that claims nothing is
     // ready would contradict the very counters it hands back.
     describeDescriptor: (d) => known.find((c) => sameDescriptor(c, d)) ?? null,
+    // CP-ctx-058 L4: this fake carries no route table, so no identity qualifies a profile — `null`
+    // is the truthful answer and means "would take the declared legacy fallback".
+    describeIdentity: () => null,
     isPrepared: (d) => known.some((c) => sameDescriptor(c, d)),
     prepareFor: async () => null,
     prepareDescriptor: async (d) => {

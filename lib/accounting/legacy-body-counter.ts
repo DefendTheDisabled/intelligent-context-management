@@ -44,6 +44,10 @@ export const LEGACY_ONLY_REGISTRY: OrdinaryCounterRegistry = Object.freeze({
         ? LEGACY_BODY_COUNTER : null,
     describeDescriptor: (descriptor: OrdinaryBodyCounterDescriptor) => ordinaryBodyCounterDescriptorsEqual(descriptor, LEGACY_BODY_COUNTER)
         ? LEGACY_BODY_COUNTER : null,
+    // No registry means no routes and no policies, so NO identity qualifies a profile — every
+    // identity would take the declared legacy fallback, which `null` is exactly how this method
+    // reports. Consistent with `selectPreferred` above returning `no-qualified-profile`.
+    describeIdentity: () => null,
     // The legacy counter is an in-process primitive with no artifact to load: it is always ready,
     // and there is never anything for an ingress to prepare.
     isPrepared: (descriptor: OrdinaryBodyCounterDescriptor) =>

@@ -29,6 +29,11 @@ import {
 import { buildTopologyView } from "../lib/messages/topology-adapter.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import {
+    INJECTED_OPUS_IDENTITY,
+    injectedModernRegistry,
+} from "./cp058-injected-modern-registry.js"
+import { establishTestOrdinaryEpoch } from "./ordinary-epoch-fixture.js"
+import {
     GPT_GENERATION_CLASS_POLICY_ID,
     O200K_REFERENCE_EVIDENCE_REF,
     routeSelfQualification,
@@ -56,33 +61,12 @@ function counterFor(profileId: string): OrdinaryBodyCounter {
 const idOf = (c: OrdinaryBodyCounter) =>
     JSON.stringify([c.profileId, c.algorithmRevision, c.assetId])
 
-/** A registry that maps chosen model ids to chosen counters, so ownership can be controlled. */
-function registryMapping(
-    byModelId: Record<string, OrdinaryBodyCounter>,
-    legacy: OrdinaryBodyCounter,
-): OrdinaryCounterRegistry {
-    const pick = (identity: any) => byModelId[identity?.modelId] ?? legacy
-    return Object.freeze({
-        legacy,
-        synchronousFallbacks: () => Object.freeze([]),
-        selectPreferred: (identity: any) =>
-            Object.freeze({
-                counter: pick(identity),
-                admission: "exact" as const,
-                basis: "qualified" as const,
-                reason: "test",
-                fallbackCause: null,
-                evidenceRef: null,
-                classProxyId: null,
-            }),
-        resolvePreferred: (identity: any) => pick(identity),
-        resolveDescriptor: (_d: OrdinaryBodyCounterDescriptor) => null,
-        describeDescriptor: (_d: OrdinaryBodyCounterDescriptor) => null,
-        isPrepared: () => true,
-        prepareFor: async () => null,
-        prepareDescriptor: async () => null,
-    }) as any
-}
+// `registryMapping` was DELETED at the L4 fixes (CP-ctx-058). It keyed counter selection on the
+// MODEL NAME, which cannot express production's actual rule — Claude registrations qualify on a
+// CORROBORATED API IDENTITY — so it could not represent "registered but uncorroborated", the exact
+// state in which the first-reading gate was failing. A fake that cannot express the failing state
+// cannot detect it, and this one reported the gate healthy while every real Opus reading resolved
+// to legacy. Replaced by the real registry via `injectedModernRegistry()`.
 
 const selection = (over: Partial<OrdinaryCounterSelection>): OrdinaryCounterSelection =>
     ({
@@ -169,6 +153,9 @@ function throwingRegistry(legacy: OrdinaryBodyCounter): OrdinaryCounterRegistry 
         resolvePreferred: () => legacy,
         resolveDescriptor: () => null,
         describeDescriptor: () => null,
+        // CP-ctx-058 L4: no route table, so no identity qualifies a profile — `null` means the
+        // declared legacy fallback, which is this fixture's own throwing counter.
+        describeIdentity: () => null,
         isPrepared: () => true,
         prepareFor: async () => null,
         prepareDescriptor: async () => null,
@@ -252,20 +239,52 @@ describe("CP-058 L4b — the gates hold THROUGH the adapter", () => {
         )
     })
 
-    it("a first reading under another counter withholds the tier through the adapter too", () => {
-        // The reading is Opus; the session's basis resolves to a GPT-ish counter, so the
-        // subtraction would mix bases. CP Rev 6 A4 forbids it.
-        const gpt = counterFor("o200kBaseLiteral")
-        const opus = counterFor("claude-opus")
-        const state: any = createSessionState(
-            registryMapping({ "claude-opus-5": opus }, gpt),
-        )
+    // ------------------------------------------------------------------------------------
+    // The discriminating PAIR, through the adapter, on the REAL registry. Astra observed the
+    // defect invert BOTH of these: an Opus reading under an Opus basis was wrongly WITHHELD,
+    // and an Opus reading under a legacy basis was wrongly ACCEPTED (fixed 52,993 / System
+    // 52,994). One test alone cannot separate "the gate works" from "the gate is stuck".
+    // ------------------------------------------------------------------------------------
+
+    /** The conversation plus the provenance record the real `chat.params` hook writes. */
+    async function opusReadingSession(): Promise<{ state: any; messages: any[] }> {
+        const { registry } = await injectedModernRegistry()
+        const state: any = createSessionState(registry)
         state.sessionId = "ses_t"
         const messages = conversationWithTwoPartOpening()
-        // Make the opening countable, so ONLY the ownership fault is in play.
+        // Countable opening, so ONLY the ownership question is in play.
+        messages[0].parts[0].text = "PLAIN-A"
         messages[0].parts[1].text = "PLAIN-B"
+        // `info` carries the ALIAS; the corroborated API identity lives here, which is exactly
+        // what the defect discarded.
+        state.ordinaryRequestObservations.set("a1", {
+            providerId: INJECTED_OPUS_IDENTITY.providerId,
+            modelId: INJECTED_OPUS_IDENTITY.modelId,
+            apiModelId: INJECTED_OPUS_IDENTITY.apiModelId,
+        })
+        return { state, messages }
+    }
+
+    it("Opus reading, LEGACY basis → the tier is WITHHELD through the adapter", async () => {
+        // No epoch, so the decision is a declared fallback on the registry's legacy counter.
+        // Under the defect this was ACCEPTED and published a cross-basis subtraction.
+        const { state, messages } = await opusReadingSession()
         const view = buildTopologyView(adapterInputWithProductionCounter(state, messages))
         assert.match(view.block, new RegExp(FIXED_TIER_CAUSES.endpointBasisMismatch))
+    })
+
+    it("Opus reading, OPUS basis → the tier is PUBLISHED through the adapter", async () => {
+        // Under the defect this was WITHHELD, because the resolution dropped `apiModelId` and
+        // landed on legacy, making a session disagree with its own first reading.
+        const { state, messages } = await opusReadingSession()
+        establishTestOrdinaryEpoch(state, INJECTED_OPUS_IDENTITY as any)
+        state.modelLimitsFor = { ...INJECTED_OPUS_IDENTITY }
+        const view = buildTopologyView(adapterInputWithProductionCounter(state, messages))
+        assert.equal(
+            new RegExp(FIXED_TIER_CAUSES.endpointBasisMismatch).test(view.block),
+            false,
+            "a session must be allowed to subtract text it measured under its own counter",
+        )
     })
 
     it("CONFUSABLE NEGATIVE: a countable, same-basis endpoint still publishes a tier", () => {
@@ -293,51 +312,100 @@ describe("CP-058 L4b — the gates hold THROUGH the adapter", () => {
 // ============================================================================
 
 describe("CP-058 L4b — first-reading ownership gates the subtraction", () => {
-    const opus = counterFor("claude-opus")
-    const gpt = counterFor("o200kBaseLiteral")
-    const state = () =>
-        createSessionState(registryMapping({ "claude-opus-5": opus, "gpt-6-astra": gpt }, opus))
+    // THE REAL REGISTRY, not a name-keyed fake.
+    //
+    // This group previously used a `registryMapping` fake that selected a counter by MODEL NAME.
+    // That is precisely why it concealed the defect: production Claude registrations qualify on a
+    // CORROBORATED API IDENTITY, and a name-keyed fake cannot express "registered but
+    // uncorroborated" — so the gate passed its tests while resolving every real Opus reading to
+    // legacy. A fake that cannot represent the failing state cannot detect it.
+    const READING_ID = "a1"
 
-    it("a first reading measured under ANOTHER counter does not share the basis", () => {
-        // CP Rev 6 A4: "a first reading from another model is not converted merely by subtracting
-        // text with today's counter."
-        const shares = firstReadingSharesBasis(
-            state(),
-            { providerID: "anthropic", modelID: "claude-opus-5" } as any,
-            { kind: "declared-fallback", counterId: idOf(gpt), classProxyId: null } as CounterDecision,
-        )
-        assert.equal(shares, false)
-    })
-
-    it("CONTROL: a first reading under the SAME counter does share it", () => {
-        const shares = firstReadingSharesBasis(
-            state(),
-            { providerID: "openai", modelID: "gpt-6-astra" } as any,
-            { kind: "declared-fallback", counterId: idOf(gpt), classProxyId: null } as CounterDecision,
-        )
-        assert.equal(shares, true, "same arithmetic must qualify, or no session could subtract")
-    })
-
-    it("an unavailable decision never shares a basis", () => {
-        assert.equal(
-            firstReadingSharesBasis(
-                state(),
-                { providerID: "openai", modelID: "gpt-6-astra" } as any,
-                { kind: "unavailable", cause: "no current request" } as CounterDecision,
-            ),
-            false,
-        )
-    })
-
-    it("an unreadable first reading is not a licence to subtract", () => {
-        assert.equal(
-            firstReadingSharesBasis(state(), null, {
+    async function opusSession() {
+        const { registry, selected } = await injectedModernRegistry()
+        const state: any = createSessionState(registry)
+        state.sessionId = "ses_t"
+        // The provenance record the real `chat.params` hook writes: alias PLUS the corroborated
+        // API identity. `info` alone carries only the alias.
+        state.ordinaryRequestObservations.set(READING_ID, {
+            providerId: INJECTED_OPUS_IDENTITY.providerId,
+            modelId: INJECTED_OPUS_IDENTITY.modelId,
+            apiModelId: INJECTED_OPUS_IDENTITY.apiModelId,
+        })
+        const info = {
+            id: READING_ID,
+            providerID: INJECTED_OPUS_IDENTITY.providerId,
+            modelID: INJECTED_OPUS_IDENTITY.modelId,
+        }
+        const decisionOn = (counter: OrdinaryBodyCounter): CounterDecision =>
+            ({
                 kind: "declared-fallback",
-                counterId: idOf(gpt),
+                counter,
+                counterId: idOf(counter),
                 classProxyId: null,
+            }) as CounterDecision
+        return { state, registry, selected, info, decisionOn }
+    }
+
+    it("THE CASE THE OLD FIXTURE INVERTED: Opus reading, Opus basis → shares", async () => {
+        // Astra observed this WITHHELD in production ("first reading was measured under a
+        // different counter") because the resolution discarded `apiModelId` and landed on legacy.
+        const { state, selected, info, decisionOn } = await opusSession()
+        assert.equal(
+            firstReadingSharesBasis(state, info as any, decisionOn(selected)),
+            true,
+            "a reading and a basis that are the same model must share — otherwise no session subtracts",
+        )
+    })
+
+    it("Opus reading, LEGACY basis → does not share", async () => {
+        // Astra observed this wrongly ACCEPTED (fixed 52,993 / System 52,994) — the cross-basis
+        // subtraction the gate exists to prevent.
+        const { state, registry, info, decisionOn } = await opusSession()
+        assert.equal(firstReadingSharesBasis(state, info as any, decisionOn(registry.legacy)), false)
+    })
+
+    it("the comparison costs NO executable resolution — `synchronousFallbacks()` stays empty", async () => {
+        // Astra's L5 note: an older-model-first case took a synchronous preparation fallback
+        // during topology construction. Comparing on descriptor METADATA is what keeps a
+        // diagnostic from forcing an engine load mid-render.
+        const { state, registry, selected, info, decisionOn } = await opusSession()
+        firstReadingSharesBasis(state, info as any, decisionOn(selected))
+        firstReadingSharesBasis(state, info as any, decisionOn(registry.legacy))
+        assert.deepEqual(
+            [...registry.synchronousFallbacks()],
+            [],
+            "a comparison must not prepare an engine",
+        )
+    })
+
+    it("an unavailable decision never shares a basis", async () => {
+        const { state, info } = await opusSession()
+        assert.equal(
+            firstReadingSharesBasis(state, info as any, {
+                kind: "unavailable",
+                cause: "no current request",
             } as CounterDecision),
             false,
         )
+    })
+
+    it("an unreadable first reading is not a licence to subtract", async () => {
+        const { state, selected, decisionOn } = await opusSession()
+        assert.equal(firstReadingSharesBasis(state, null, decisionOn(selected)), false)
+    })
+
+    it("an UNCORROBORATED reading of a registered model falls back to legacy — the recorded limit", async () => {
+        // No provenance observation for this id, so only the alias is available. A registered
+        // model whose reading predates provenance recording is therefore indistinguishable from an
+        // unregistered one. Narrower than the original defect, same shape; recorded in §7.16.
+        const { state, selected, decisionOn } = await opusSession()
+        const uncorroborated = {
+            id: "no-observation",
+            providerID: INJECTED_OPUS_IDENTITY.providerId,
+            modelID: INJECTED_OPUS_IDENTITY.modelId,
+        }
+        assert.equal(firstReadingSharesBasis(state, uncorroborated as any, decisionOn(selected)), false)
     })
 })
 
@@ -356,10 +424,35 @@ function fnv1a32(text: string): number {
 }
 
 describe("CP-058 L4b — form identity is collision-resistant", () => {
-    // Found by deterministic search through the SAME structural signature (2 spans, 39 chars), so
-    // `kind + spans + chars` is identical for both and only the digest can separate them.
+    // THE PRODUCTION-SHAPED PAIR, from the audit (CP-ctx-058 L4 fixes, record (i)). These are the
+    // two SPANS of a cached tool output — the tool input, then the output body — for cache call id
+    // `toolu_output123`, where the stale amount republished 17 for a body that now counts 16.
+    //
+    // I previously recorded these as "cache entry IDs, not span content" and claimed the pair was
+    // not reconstructible from the audit line. That was a misreading: they are output contents,
+    // and they collide exactly as reported. Corrected here and in plan §7.15.
+    const TOOL_INPUT = '{"filePath":"public.txt"}'
+    const prodA = [TOOL_INPUT, "05g7rq01le1vmz"]
+    const prodB = [TOOL_INPUT, "114ip941bqvfbv"]
+
+    // The second fixture, found by deterministic search through the SAME structural signature
+    // (2 spans, 39 chars), so `kind + spans + chars` is identical for both and only the digest can
+    // separate them. Retained because it was built to be minimal and is easy to reason about.
     const spanA = ["XXXXXXXXXXXXXXXXXXXXXXXXX", "00000000003uzx"]
     const spanB = ["XXXXXXXXXXXXXXXXXXXXXXXXX", "0000000000a2ad"]
+
+    it("PREMISE (production pair): the audit's spans really did collide under the 32-bit digest", () => {
+        const a = fnv1a32(prodA.join("\u0000"))
+        assert.equal(a, fnv1a32(prodB.join("\u0000")))
+        assert.equal(a.toString(16), "7d950d41", "the digest the audit reported")
+    })
+
+    it("the production pair is SEPARATED by the current identity", () => {
+        assert.notEqual(
+            presentedFormIdentity("raw-terminal", prodA),
+            presentedFormIdentity("raw-terminal", prodB),
+        )
+    })
 
     it("PREMISE: this pair really did collide under the 32-bit digest", () => {
         const a = fnv1a32(spanA.join("\u0000"))
