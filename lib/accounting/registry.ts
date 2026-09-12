@@ -12,6 +12,14 @@ import {
     type SynchronousFallbackRecord,
 } from "./ordinary-body-counter.js"
 import {
+    CLAUDE_UTOK_V5_OPUS_DESCRIPTOR,
+    CLAUDE_UTOK_V5_SONNET_DESCRIPTOR,
+    loadClaudeUtokV5OpusCounter,
+    loadClaudeUtokV5OpusCounterSync,
+    loadClaudeUtokV5SonnetCounter,
+    loadClaudeUtokV5SonnetCounterSync,
+} from "./claude-utok-all-family.js"
+import {
     loadSelectedCtokV5OpusCounter,
     loadSelectedCtokV5OpusCounterSync,
     SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
@@ -49,11 +57,35 @@ export interface ClassProxyPolicy {
 
 /**
  * The production profile set, registered as METADATA ONLY. Nothing here loads until an ingress
- * prepares it. `assetId` is the dependency key, so A2's second Claude facade — same artifact,
- * different family rule — will share this one engine rather than adding a second.
+ * prepares it. `assetId` is the dependency key, so the two all-family facades — same artifact,
+ * different family rule — share ONE engine rather than adding a second dependency.
+ *
+ * THREE profiles, TWO dependencies, and the asymmetry is the point:
+ *
+ *   - `claudeUtokV5Opus` and `claudeUtokV5Sonnet` are the SELECTABLE profiles. They share the
+ *     all-family artifact, so admitting Sonnet costs no second engine and no second load.
+ *   - `selectedCtokV5Opus` is RETAINED FOR HISTORICAL RESOLUTION ONLY, on its own dependency, and
+ *     nothing selects it for fresh counting. It stays registered because a persisted epoch names
+ *     the whole descriptor triple and `state.ts:512-521` restores an epoch only when
+ *     `buildOrdinaryCounterEpoch` over the RESTORED counter reproduces the persisted string
+ *     exactly — so a pre-L2 epoch cannot be carried onto a new profileId by any aliasing, and
+ *     dropping this registration would clear those epochs on the first resume after deployment.
+ *
+ * Its cost is package bytes only, not runtime work: preparation is keyed per dependency, so this
+ * artifact loads only when a restore ingress actually names its descriptor.
  */
 export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegistration[] =
     Object.freeze([
+        Object.freeze({
+            descriptor: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR,
+            load: loadClaudeUtokV5OpusCounter,
+            loadSync: loadClaudeUtokV5OpusCounterSync,
+        }),
+        Object.freeze({
+            descriptor: CLAUDE_UTOK_V5_SONNET_DESCRIPTOR,
+            load: loadClaudeUtokV5SonnetCounter,
+            loadSync: loadClaudeUtokV5SonnetCounterSync,
+        }),
         Object.freeze({
             descriptor: SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
             load: loadSelectedCtokV5OpusCounter,
@@ -73,6 +105,16 @@ export interface OrdinaryCounterRegistryOptions {
      * would couple it to a lifecycle it is not testing.
      */
     readonly selectedCounterLoader?: () => Promise<OrdinaryBodyCounter>
+    /**
+     * Which REGISTERED profile the injected counter stands in for.
+     *
+     * Optional, because on success the candidate's own descriptor names it. REQUIRED to attribute
+     * a FAILED injection: a loader that threw returned no descriptor to read, and with more than
+     * one registered dependency there is nothing left to infer from. Rather than guess — the old
+     * branch hardcoded one descriptor, which silently became the retired one — an unattributable
+     * failed injection is refused as a registration defect.
+     */
+    readonly selectedCounterProfileId?: string
     /** Profiles registered as metadata + loaders, prepared on demand per dependency. */
     readonly profiles?: readonly OrdinaryCounterProfileRegistration[]
     /**
@@ -132,11 +174,6 @@ export async function createOrdinaryCounterRegistry(
     for (const route of routes.values()) routeSelfQualification(route)
 
     assertImmutableCounter(legacy, "Legacy")
-    if (ordinaryBodyCounterDescriptorsEqual(legacy, SELECTED_CTOK_V5_OPUS_DESCRIPTOR)) {
-        throw new TypeError(
-            "Legacy ordinary body counter must not use the selected modern descriptor",
-        )
-    }
 
     // REGISTRATION, not loading. Metadata is available immediately; engines are not.
     const registered = options.profiles ?? DEFAULT_PROFILE_REGISTRATIONS
@@ -145,6 +182,16 @@ export async function createOrdinaryCounterRegistry(
     /** dependencyId (= descriptor.assetId) -> the profiles sharing that one engine. */
     const profilesByDependency = new Map<string, OrdinaryCounterProfileRegistration[]>()
     for (const profile of registered) {
+        // THE LEGACY/MODERN COLLISION GUARD, checked against EVERY registered descriptor rather
+        // than one hardcoded name. The former form compared only `SELECTED_CTOK_V5_OPUS_DESCRIPTOR`
+        // — which L2b makes the RETIRED profile, so both selectable profiles would have been left
+        // unguarded by a check that still looked correct. A guard naming one member of a set it
+        // means to cover is the shape that rots the moment the set grows.
+        if (ordinaryBodyCounterDescriptorsEqual(legacy, profile.descriptor)) {
+            throw new TypeError(
+                `Legacy ordinary body counter must not use a registered modern descriptor (${profile.descriptor.profileId})`,
+            )
+        }
         profileRegistrations.set(profile.descriptor.profileId, profile)
         const siblings = profilesByDependency.get(profile.descriptor.assetId)
         if (siblings) siblings.push(profile)
@@ -159,6 +206,23 @@ export async function createOrdinaryCounterRegistry(
     const inflight = new Map<string, Promise<OrdinaryCounterPreparationResult>>()
     /** Dependencies that reached readiness through the synchronous bounded fallback. */
     const preparedSynchronously = new Set<string>()
+    /**
+     * Dependencies whose engine was SUPPLIED BY THE CALLER through eager injection, and which are
+     * therefore CLOSED to loading.
+     *
+     * Without this, a dependency carrying two facades could be half-injected: the caller's object
+     * published for one facade, and the registered loader still free to run for the sibling — which
+     * would read the real artifact and overwrite the injected facade in the same publish. That is
+     * the "test's object handed to production later in the same process" hazard the engine cache
+     * already refuses in its own form (`shareable()`: an injected `instantiate` opts out of caching
+     * in both directions), and it would also revive the F-A defect through a new door, since the
+     * injected facade would stay admitted under a dependency whose recorded outcome was failure.
+     *
+     * So an injected dependency serves exactly what was injected. A sibling facade on it reports
+     * `engine-not-prepared`, which is the truthful answer: this process's engine for that
+     * dependency came from a caller and does not provide that facade.
+     */
+    const injectedDependencies = new Set<string>()
     /** Every fallback use, in order — the observable that lets a test assert the steady state. */
     const synchronousFallbackLog: SynchronousFallbackRecord[] = []
 
@@ -238,7 +302,13 @@ export async function createOrdinaryCounterRegistry(
     }
 
     const prepareDependency = (dependencyId: string): Promise<OrdinaryCounterPreparationResult> => {
-        if (dependencyReady(dependencyId) || engineFailures.has(dependencyId)) {
+        if (
+            dependencyReady(dependencyId) ||
+            engineFailures.has(dependencyId) ||
+            // A caller-supplied engine is not reloadable; see `injectedDependencies`. An ingress
+            // preparing it is a no-op rather than a second, different engine for the same key.
+            injectedDependencies.has(dependencyId)
+        ) {
             return Promise.resolve(resultFor(dependencyId))
         }
         const existing = inflight.get(dependencyId)
@@ -278,6 +348,8 @@ export async function createOrdinaryCounterRegistry(
     ): boolean => {
         if (dependencyReady(dependencyId)) return true
         if (engineFailures.has(dependencyId) || synchronousFallback === false) return false
+        // A caller-supplied engine is not reloadable; see `injectedDependencies`.
+        if (injectedDependencies.has(dependencyId)) return false
         // F-B — PRECEDENCE, STATED. An async attempt already owns this dependency's outcome. A
         // synchronous consumer cannot wait for it, and must not race it: loading here would
         // initialize the same engine a second time and let the pending completion overwrite an
@@ -324,23 +396,55 @@ export async function createOrdinaryCounterRegistry(
     }
 
     if (options.selectedCounterLoader) {
-        // Eager injection (see the option's docblock). Awaited here exactly as before, so a caller
-        // holding a ready counter keeps its existing construction semantics.
-        const injected = profileRegistrations.get(SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId)
-        const dependencyId = SELECTED_CTOK_V5_OPUS_DESCRIPTOR.assetId
+        // EAGER INJECTION, now DESCRIPTOR-DRIVEN (see the option's docblock). Still awaited here,
+        // so a caller holding a ready counter keeps its existing construction semantics.
+        //
+        // THE TRAP THIS AVOIDS. The obvious rewrite resolves the candidate's declared `profileId`
+        // against the registered map and SYNTHESIZES a registration when it misses — as the former
+        // hardcoded branch effectively did. That makes `validatePrepared` compare the candidate
+        // against a descriptor derived from the candidate itself, so the minting rule CAN NEVER
+        // FAIL: a mutated-descriptor test goes on passing while discriminating nothing. An injected
+        // counter must resolve to a REGISTERED profile or be refused.
+        const declaredProfileId = options.selectedCounterProfileId ?? null
+        let attributedDependencyId: string | null = null
+        if (declaredProfileId !== null) {
+            const declared = profileRegistrations.get(declaredProfileId)
+            if (declared === undefined) {
+                throw new TypeError(
+                    `Injected ordinary body counter declares profile ${declaredProfileId}, which this registry does not register`,
+                )
+            }
+            attributedDependencyId = declared.descriptor.assetId
+        }
         try {
             const candidate = await options.selectedCounterLoader()
-            const profile = injected ?? {
-                descriptor: SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
-                load: options.selectedCounterLoader,
+            const profileId = declaredProfileId ?? candidate.profileId
+            const profile = profileRegistrations.get(profileId)
+            if (profile === undefined) {
+                throw new TypeError(
+                    `Injected ordinary body counter names profile ${profileId}, which this registry does not register`,
+                )
             }
+            // Set BEFORE validation, so a candidate that resolves but fails the minting rule is
+            // still attributed to the dependency it claimed rather than escaping as a defect.
+            attributedDependencyId = profile.descriptor.assetId
             publishDependency(
                 new Map([
                     [profile.descriptor.profileId, validatePrepared(profile, candidate)],
                 ]),
             )
+            injectedDependencies.add(profile.descriptor.assetId)
         } catch (error) {
-            recordFailure(dependencyId, reasonFor(error))
+            if (attributedDependencyId === null) {
+                // Unattributable: the loader failed before any profile was named, and with more
+                // than one registered dependency there is nothing to infer from. Fail closed
+                // rather than record the failure against a guessed dependency.
+                throw new TypeError(
+                    "An injected ordinary body counter loader failed before naming a profile; supply `selectedCounterProfileId` so the failure can be attributed to a dependency" +
+                        ` (${reasonFor(error).reason})`,
+                )
+            }
+            recordFailure(attributedDependencyId, reasonFor(error))
         }
     }
 

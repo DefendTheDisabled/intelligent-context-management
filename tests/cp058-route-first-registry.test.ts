@@ -15,7 +15,12 @@ import {
     type ModelProfileRegistration,
     type RouteRegistration,
 } from "../lib/accounting/model-registrations.js"
+import {
+    CLAUDE_UTOK_V5_OPUS_DESCRIPTOR,
+    CLAUDE_UTOK_V5_SONNET_DESCRIPTOR,
+} from "../lib/accounting/claude-utok-all-family.js"
 import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { DEFAULT_PROFILE_REGISTRATIONS } from "../lib/accounting/registry.js"
 import { createSessionState } from "../lib/state/state.js"
 import { createReadingProvenanceHandler, observeReadingCurrency } from "../lib/state/reading-provenance.js"
 import { selectProviderReading } from "../lib/messages/sync.js"
@@ -36,11 +41,22 @@ import { parseOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.j
 
 const noopLogger = { warn() {} }
 
-/** A modern counter with the qualified descriptor, distinguishable from legacy by its arithmetic. */
+/**
+ * A modern counter with the qualified descriptor `claude-opus-5` now selects — the all-family
+ * artifact's Opus facade — distinguishable from legacy by its arithmetic.
+ */
 function modernCounter() {
     return createOrdinaryBodyCounter(
-        SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
+        CLAUDE_UTOK_V5_OPUS_DESCRIPTOR,
         (text) => LEGACY_BODY_COUNTER.count(text) + 1,
+    )
+}
+
+/** The Sonnet facade's stand-in: a different rule, the SAME dependency, distinct arithmetic. */
+function sonnetCounter() {
+    return createOrdinaryBodyCounter(
+        CLAUDE_UTOK_V5_SONNET_DESCRIPTOR,
+        (text) => LEGACY_BODY_COUNTER.count(text) + 2,
     )
 }
 
@@ -56,6 +72,9 @@ async function registryWith(
         legacyCounter: LEGACY_BODY_COUNTER,
         logger: noopLogger,
         selectedCounterLoader: options.loader ?? (async () => selected),
+        // Declared, so a loader that FAILS is still attributable to a dependency. Inference works
+        // only on the success path, and with two registered dependencies there is nothing to guess.
+        selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         registrations: CLAUDE_MODEL_REGISTRATIONS,
         routes: options.routes,
         classProxies: options.classProxies,
@@ -63,7 +82,39 @@ async function registryWith(
     return { registry, selected }
 }
 
+/**
+ * A registry carrying BOTH all-family facades through the registered-loader path.
+ *
+ * Injection publishes exactly the facade it names, and an injected dependency is closed to loading
+ * — deliberately, so a caller's object can never be replaced mid-process by real artifact bytes. So
+ * the two-admitted cases cannot be driven through `registryWith`; they need real registrations.
+ * `synchronousFallback: false` is the belt: nothing here can reach a real artifact even by mistake.
+ */
+async function bothFacadesRegistry(
+    options: { routes?: ReadonlyMap<string, RouteRegistration> } = {},
+) {
+    const opus = modernCounter()
+    const sonnet = sonnetCounter()
+    const registry = await createOrdinaryCounterRegistry({
+        legacyCounter: LEGACY_BODY_COUNTER,
+        logger: noopLogger,
+        registrations: CLAUDE_MODEL_REGISTRATIONS,
+        routes: options.routes,
+        synchronousFallback: false,
+        profiles: [
+            { descriptor: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR, load: async () => opus },
+            { descriptor: CLAUDE_UTOK_V5_SONNET_DESCRIPTOR, load: async () => sonnet },
+        ],
+    })
+    return { registry, opus, sonnet }
+}
+
 const DIRECT_OPUS = { providerId: "anthropic", modelId: "claude-opus-5", apiModelId: "claude-opus-5" }
+const DIRECT_SONNET = {
+    providerId: "anthropic",
+    modelId: "claude-sonnet-5",
+    apiModelId: "claude-sonnet-5",
+}
 
 describe("CP-ctx-058 L1 — route-first resolution and scoped corroboration", () => {
     it("admits a direct first-party route, and REFUSES a gateway echoing the same API model id", async () => {
@@ -125,7 +176,7 @@ describe("CP-ctx-058 L1 — route-first resolution and scoped corroboration", ()
             modelId: "kimi-k3",
             apiModelId: null,
             corroboration: null,
-            bodyProfileId: SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+            bodyProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
             admission: "qualified-proxy",
             evidenceRef: "testing/model-tokenizers/cp-ctx-058/test-only-route-evidence.md",
         }
@@ -160,7 +211,7 @@ describe("CP-ctx-058 L1 — route-first resolution and scoped corroboration", ()
         // label derived from the counter cannot tell them apart. Only admission can.
         const policy: ClassProxyPolicy = {
             id: "test-only-generation-class",
-            bodyProfileId: SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+            bodyProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
             evidenceRef: "testing/model-tokenizers/cp-ctx-058/test-only-class-evidence.md",
             matches: (identity) => identity.modelId.startsWith("claude-future-"),
         }
@@ -186,11 +237,14 @@ describe("CP-ctx-058 L1 — route-first resolution and scoped corroboration", ()
     })
 
     it("reports a registered-but-unadmitted model differently from an entirely unknown one", async () => {
+        // SUPERSEDED SUBJECT, SAME DUTY: this case used `claude-sonnet-5`, which L2b ADMITS. The
+        // duty — that "registered and declined" is discriminable from "never heard of it" — is
+        // unchanged, and Fable is now the registry's only registered-but-unadmitted id.
         const { registry } = await registryWith()
         const registered = registry.selectPreferred({
             providerId: "anthropic",
-            modelId: "claude-sonnet-5",
-            apiModelId: "claude-sonnet-5",
+            modelId: "claude-fable-5-1",
+            apiModelId: "claude-fable-5-1",
         })
         const unknown = registry.selectPreferred({
             providerId: "anthropic",
@@ -212,7 +266,7 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             modelId: "half-qualified",
             apiModelId: null,
             corroboration: null,
-            bodyProfileId: SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+            bodyProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
             // admission and evidenceRef deliberately absent
         } as RouteRegistration
         await assert.rejects(
@@ -234,7 +288,7 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // EP-D-ii — any changed rule/preprocessing/frame/asset mints a NEW profileId. Reusing the
         // id with different arithmetic identity must fail to load, not silently count.
         const mutated = createOrdinaryBodyCounter(
-            { ...SELECTED_CTOK_V5_OPUS_DESCRIPTOR, algorithmRevision: "utok-wasm-v5-only-v1-tweaked" },
+            { ...CLAUDE_UTOK_V5_OPUS_DESCRIPTOR, algorithmRevision: "utok-wasm-all-family-v1-tweaked" },
             (text) => LEGACY_BODY_COUNTER.count(text) + 1,
         )
         const warnings: unknown[] = []
@@ -250,18 +304,187 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         assert.match(failed.reason ?? "", /unqualified descriptor/)
     })
 
-    it("ships no fictitious production registration, and every admitted one carries its evidence", () => {
-        assert.equal(ROUTE_REGISTRATIONS.size, 0, "L1 earns no route entry; A3 and Phase B add them")
+    it("ships no fictitious production registration, and every admitted one carries its OWN evidence", () => {
+        assert.equal(ROUTE_REGISTRATIONS.size, 0, "no route entry is earned yet; A3 and Phase B add them")
         assert.deepEqual([...PROVIDER_CORROBORATION.keys()], ["anthropic"])
         const admitted: string[] = []
+        const evidence = new Map<string, string>()
         for (const [key, registration] of CLAUDE_MODEL_REGISTRATIONS) {
             assert.equal(key, registration.apiModelId, "registration key is its API model id")
             if (registration.admission === "unavailable") continue
             admitted.push(key)
             assert.ok(registration.bodyProfileId.length > 0)
             assert.ok(registration.evidenceRef.length > 0)
+            evidence.set(registration.bodyProfileId, registration.evidenceRef)
         }
-        assert.deepEqual(admitted, ["claude-opus-5"], "Sonnet and Fable are promoted by L2 and L7")
+        // SUPERSEDED: "the one admitted profile ... Sonnet and Fable are promoted by L2 and L7".
+        // L2b promotes Sonnet on its own conformance evidence; Fable remains L7's to earn.
+        assert.deepEqual(admitted, ["claude-opus-5", "claude-sonnet-5"])
+
+        // TWO RULES OVER ONE ASSET, so each cites ITS OWN conformance result. Sharing one reference
+        // would let either rule's qualification stand in for the other's — which is precisely what
+        // A2 qualifies the facades separately to prevent (3,095 body rows at family 2; 63
+        // full-message rows at family 3 are different populations, not one).
+        assert.deepEqual([...evidence.keys()].sort(), ["claudeUtokV5Opus", "claudeUtokV5Sonnet"])
+        assert.notEqual(
+            evidence.get("claudeUtokV5Opus"),
+            evidence.get("claudeUtokV5Sonnet"),
+            "two rules over one asset must not share one evidence reference",
+        )
+        assert.match(evidence.get("claudeUtokV5Opus") ?? "", /opus-profile2-conformance\.json$/)
+        assert.match(evidence.get("claudeUtokV5Sonnet") ?? "", /sonnet-profile3-conformance\.json$/)
+
+        // COHERENCE ACROSS THE TWO TABLES, which nothing else checks. The qualification table may
+        // admit only a profile the registry actually REGISTERS. Admitting a name no loader provides
+        // is not a construction error — it yields `engine-unavailable` at selection — so the
+        // mismatch would reach production as a silent legacy fallback for a model we believe is
+        // qualified. This is the assertion that would have caught a half-done L2b flip.
+        const registeredProfiles = DEFAULT_PROFILE_REGISTRATIONS.map((p) => p.descriptor.profileId)
+        for (const profileId of evidence.keys()) {
+            assert.ok(
+                registeredProfiles.includes(profileId),
+                `${profileId} is admitted but not registered`,
+            )
+        }
+
+        // THE CONVERSE CASE, and the reason the retained profile is not dead weight: registered so
+        // a persisted epoch can still resolve its descriptor, admitted by nothing so no fresh
+        // selection can reach it.
+        assert.ok(registeredProfiles.includes(SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId))
+        assert.equal(evidence.has(SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId), false)
+        // And it sits on its OWN dependency, so neither artifact's failure can disable the other,
+        // while the two facades share theirs — the asymmetry A2 and T8 both turn on.
+        assert.notEqual(
+            SELECTED_CTOK_V5_OPUS_DESCRIPTOR.assetId,
+            CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.assetId,
+        )
+        assert.equal(
+            CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.assetId,
+            CLAUDE_UTOK_V5_SONNET_DESCRIPTOR.assetId,
+        )
+    })
+
+    it("refuses an injected counter naming a profile it does not register, rather than synthesizing one", async () => {
+        // THE TRAP. The natural descriptor-driven rewrite resolves the injected counter's declared
+        // `profileId` and SYNTHESIZES a registration when it misses. That makes the minting check
+        // compare the candidate against a descriptor derived FROM the candidate — so it can never
+        // fail, and the mutated-descriptor test above silently stops discriminating anything.
+        //
+        // These two cases are the same shape as that test, differing only in what the injected
+        // counter names, and they must reach OPPOSITE outcomes.
+        const unregistered = createOrdinaryBodyCounter(
+            { profileId: "notARegisteredProfile", algorithmRevision: "rev-1", assetId: "asset-1" },
+            (text) => LEGACY_BODY_COUNTER.count(text) + 1,
+        )
+        await assert.rejects(
+            () =>
+                createOrdinaryCounterRegistry({
+                    legacyCounter: LEGACY_BODY_COUNTER,
+                    logger: noopLogger,
+                    selectedCounterLoader: async () => unregistered,
+                }),
+            /names profile notARegisteredProfile, which this registry does not register/,
+        )
+        // A DECLARED id that is not registered is refused on the same ground, before any load.
+        await assert.rejects(
+            () =>
+                createOrdinaryCounterRegistry({
+                    legacyCounter: LEGACY_BODY_COUNTER,
+                    logger: noopLogger,
+                    selectedCounterLoader: async () => modernCounter(),
+                    selectedCounterProfileId: "notARegisteredProfile",
+                }),
+            /declares profile notARegisteredProfile, which this registry does not register/,
+        )
+        // CONFUSABLE POSITIVE through the same path: the registered profile is accepted, so the
+        // refusals above discriminate registration rather than rejecting every injection.
+        const { registry, selected } = await registryWith()
+        assert.equal(registry.selectPreferred(DIRECT_OPUS).counter, selected)
+
+        // And an injection whose loader FAILS without declaring a profile is refused too: with two
+        // registered dependencies there is nothing to attribute the failure to, and recording it
+        // against a guessed dependency is how the old hardcoded branch would have decayed.
+        await assert.rejects(
+            () =>
+                createOrdinaryCounterRegistry({
+                    legacyCounter: LEGACY_BODY_COUNTER,
+                    logger: noopLogger,
+                    selectedCounterLoader: async () => {
+                        throw new Error("seeded injection failure")
+                    },
+                }),
+            /failed before naming a profile/,
+        )
+    })
+})
+
+describe("CP-ctx-058 L2b — two admitted facades on one dependency", () => {
+    it("selects each facade's OWN rule, and one preparation readies both", async () => {
+        const { registry, opus, sonnet } = await bothFacadesRegistry()
+        // Nothing is prepared yet, and the fallback is disabled, so this is a true cold start.
+        assert.equal(registry.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false)
+        assert.equal(registry.isPrepared(CLAUDE_UTOK_V5_SONNET_DESCRIPTOR), false)
+
+        // ONE preparation, keyed on the shared artifact, readies BOTH facades. This is A2's
+        // structural claim: admitting Sonnet costs no second dependency.
+        const prepared = await registry.prepareFor(DIRECT_OPUS)
+        assert.equal(prepared?.dependencyId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.assetId)
+        assert.equal(prepared?.ready, true)
+        assert.equal(registry.isPrepared(CLAUDE_UTOK_V5_SONNET_DESCRIPTOR), true)
+
+        const opusSelection = registry.selectPreferred(DIRECT_OPUS)
+        const sonnetSelection = registry.selectPreferred(DIRECT_SONNET)
+        assert.equal(opusSelection.counter, opus)
+        assert.equal(sonnetSelection.counter, sonnet)
+        assert.equal(opusSelection.admission, "exact")
+        assert.equal(sonnetSelection.admission, "exact")
+        assert.equal(sonnetSelection.basis, "corroborated-model")
+
+        // THE DISCRIMINATOR: two admitted profiles on one dependency must not collapse onto one
+        // counter. A selector that ignored `bodyProfileId` would satisfy every assertion above.
+        assert.notEqual(opusSelection.counter, sonnetSelection.counter)
+        assert.notEqual(opusSelection.counter.profileId, sonnetSelection.counter.profileId)
+        assert.notEqual(
+            opusSelection.evidenceRef,
+            sonnetSelection.evidenceRef,
+            "each facade reports its own conformance evidence",
+        )
+        assert.deepEqual(registry.synchronousFallbacks(), [])
+    })
+
+    it("admits Sonnet only through corroboration — a gateway echoing the name is still refused", async () => {
+        const { registry, sonnet } = await bothFacadesRegistry()
+        await registry.prepareFor(DIRECT_SONNET)
+        assert.equal(registry.selectPreferred(DIRECT_SONNET).counter, sonnet)
+
+        // Same reported `apiModelId`, same registrations — only the route differs. Sonnet's new
+        // admission must not become a new way for an uncorroborated proxy to inherit it.
+        for (const gateway of ["opencode-go", "openrouter", "some-proxy"]) {
+            const echoed = registry.selectPreferred({
+                providerId: gateway,
+                modelId: "glm-5.3",
+                apiModelId: "claude-sonnet-5",
+            })
+            assert.equal(echoed.counter, registry.legacy, gateway)
+            assert.equal(echoed.admission, "unavailable", gateway)
+            assert.equal(echoed.evidenceRef, null, gateway)
+        }
+    })
+
+    it("keeps the retained profile registered and resolvable, but selected by nothing", async () => {
+        const { registry } = await bothFacadesRegistry()
+        // It is not in this fixture's `profiles`, so it is not registered HERE — which is exactly
+        // what makes the production-table assertion above the load-bearing one. What this case
+        // establishes is the selection half: no identity reaches it.
+        for (const identity of [DIRECT_OPUS, DIRECT_SONNET]) {
+            const selection = registry.selectPreferred(identity)
+            assert.notEqual(
+                selection.counter.profileId,
+                SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+                `${identity.modelId} must not select the retired profile`,
+            )
+        }
+        assert.equal(registry.describeDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), null)
     })
 })
 
@@ -369,7 +592,7 @@ describe("CP-ctx-058 L1 — T2: real-registry selection through observeReadingCu
         // exact-model validation. Without the mapping this returns `validated` at step 6.
         const policy: ClassProxyPolicy = {
             id: "test-only-generation-class",
-            bodyProfileId: SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+            bodyProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
             evidenceRef: "testing/model-tokenizers/cp-ctx-058/test-only-class-evidence.md",
             matches: (identity) => identity.modelId.startsWith("claude-future-"),
         }
@@ -411,7 +634,7 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
         modelId: "house-alias-5",
         apiModelId: null,
         corroboration: null,
-        bodyProfileId: SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+        bodyProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         admission: "qualified-proxy",
         evidenceRef: "testing/model-tokenizers/cp-ctx-058/test-only-route-evidence.md",
     }
@@ -422,8 +645,10 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
         // table, so the same route, same executable and same admission answered differently
         // according to which `apiModelId` the provider happened to echo. The route qualified
         // itself; it relies on no API identity at all, so no API name may revoke it.
+        // SUPERSEDED SUBJECT: the echoed unadmitted name was `claude-sonnet-5`, which L2b admits.
+        // Fable is now the registry's only registered-but-unadmitted id, so it carries this case.
         const unadmittedEcho = await readThrough(
-            { providerId: "anthropic", modelId: "house-alias-5", apiModelId: "claude-sonnet-5" },
+            { providerId: "anthropic", modelId: "house-alias-5", apiModelId: "claude-fable-5-1" },
             { routes },
         )
         const admittedEcho = await readThrough(
@@ -458,8 +683,8 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
         // limb through `fallbackCause` and which now also pins the limb ORDER.
         const genuinelyUnadmitted = await readThrough({
             providerId: "anthropic",
-            modelId: "claude-sonnet-5",
-            apiModelId: "claude-sonnet-5",
+            modelId: "claude-fable-5-1",
+            apiModelId: "claude-fable-5-1",
         })
         assert.equal(genuinelyUnadmitted.decision.kind, "declared-fallback")
         assert.notEqual(
@@ -534,7 +759,7 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
         const unevidenced = {
             apiModelId: "claude-opus-5",
             admission: "exact",
-            bodyProfileId: SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+            bodyProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
             evidenceRef: "",
         } as unknown as ModelProfileRegistration
         assert.equal(isQualifiedRegistration(unevidenced), false, "empty evidence is not evidence")

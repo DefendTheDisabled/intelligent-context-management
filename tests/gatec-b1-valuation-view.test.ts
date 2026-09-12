@@ -1,10 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
-import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
-import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
-import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression.js"
@@ -27,29 +23,10 @@ const IDENTITY = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "
 const REMOVED = new Set(["R1", "P", "R2"])
 const BIG_BODY = "raw bodyBB payload that a live prior revision has already replaced ".repeat(400)
 
-const noopLogger: any = {
-    debug() {},
-    info() {},
-    warn() {},
-    error() {},
-    forSession() {
-        return this
-    },
-}
-
 async function counters() {
-    // One extra primitive token per batch keeps ordinary M and legacy L discriminating while the
-    // registered production descriptor and its selection path stay untouched.
-    const selected = createOrdinaryBodyCounter(
-        SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
-        (text) => LEGACY_BODY_COUNTER.count(text) + 1,
-    )
-    return createOrdinaryCounterRegistry({
-        legacyCounter: LEGACY_BODY_COUNTER,
-        logger: noopLogger,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
-        selectedCounterLoader: async () => selected,
-    })
+    // M != L, and the registered production descriptor, both come from the shared injected-registry
+    // helper — which also asserts that this suite injects the profile `claude-opus-5` selects.
+    return (await injectedModernRegistry()).registry
 }
 
 type Mode = "prior-revision" | "never-managed" | "dead-executor"

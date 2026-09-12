@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto"
-import { spawnSync } from "node:child_process"
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
@@ -15,70 +13,10 @@ import {
 } from "../lib/accounting/claude-utok-all-family.js"
 import { wasmAssetEngineTelemetry } from "../lib/accounting/wasm-asset-engine.js"
 import { getWebAssemblyHost } from "../lib/accounting/webassembly-runtime.js"
+import { packedAssetDirectory } from "./cp058-packed-assets.js"
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url))
-const SOURCE_ACCOUNTING = join(ROOT, "lib", "accounting")
 const SONNET_FIXTURE = join(ROOT, "tests", "fixtures", "cp058-sonnet5-live.json")
-
-const ASSET_FILES = [
-    "claude_utok_wasm_all_family.wasm",
-    "claude_utok_wasm_v5.wasm",
-    "claude-utok-all-family.json",
-    "selected-ctok-v5-opus.json",
-]
-const LICENSE_FILES = [
-    "NOTICES.md",
-    "oh-my-pi-MIT.txt",
-    "ctok-MIT.txt",
-    "xutf-MIT.txt",
-    "ruzstd-MIT.txt",
-    "Unicode-License.txt",
-]
-
-/**
- * Run the REAL packaging copier into a temp package root and return its `dist` asset directory.
- *
- * T1 requires conformance against the PACKED artifact rather than a source wrapper: the named
- * production risk is a wrapper selecting family 3 while the shipped binary traps, which only bytes
- * that went through packaging can retire.
- */
-function packedAssetDirectory(name: string): URL {
-    const root = mkdtempSync(join(tmpdir(), `cp058-packed-${name}-${process.pid}-`))
-    mkdirSync(join(root, "scripts"), { recursive: true })
-    mkdirSync(join(root, "lib", "accounting", "assets"), { recursive: true })
-    mkdirSync(join(root, "lib", "accounting", "licenses"), { recursive: true })
-    mkdirSync(join(root, "dist", "lib", "accounting"), { recursive: true })
-    writeFileSync(
-        join(root, "package.json"),
-        JSON.stringify({ name: "@defendthedisabled/intelligent-context-management" }),
-    )
-    copyFileSync(
-        join(ROOT, "scripts", "copy-runtime-assets.mjs"),
-        join(root, "scripts", "copy-runtime-assets.mjs"),
-    )
-    copyFileSync(
-        join(SOURCE_ACCOUNTING, "qualified-inventory.json"),
-        join(root, "lib", "accounting", "qualified-inventory.json"),
-    )
-    for (const file of ASSET_FILES) {
-        copyFileSync(
-            join(SOURCE_ACCOUNTING, "assets", file),
-            join(root, "lib", "accounting", "assets", file),
-        )
-    }
-    for (const file of LICENSE_FILES) {
-        copyFileSync(
-            join(SOURCE_ACCOUNTING, "licenses", file),
-            join(root, "lib", "accounting", "licenses", file),
-        )
-    }
-    const result = spawnSync(process.execPath, [join(root, "scripts", "copy-runtime-assets.mjs")], {
-        encoding: "utf8",
-    })
-    assert.equal(result.status, 0, `packaging failed: ${result.stderr}`)
-    // Trailing separator: the loader resolves its files with `new URL(file, assetDirectory)`.
-    return pathToFileURL(join(root, "dist", "lib", "accounting", "assets") + "\\")
-}
 
 /** Raw ABI over the packed bytes, for the family-range and full-message checks. */
 function packedExports(assetDirectory: URL): Record<string, any> {

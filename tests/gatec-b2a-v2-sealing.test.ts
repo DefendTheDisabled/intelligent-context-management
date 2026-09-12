@@ -1,10 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
-import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
-import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
-import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import type { StagedCompressOperation } from "../lib/state/types.js"
@@ -31,27 +27,8 @@ import { productionFixture } from "./cp054-production-fixture.js"
 const IDENTITY = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "claude-opus-5" }
 const BASE = 19_999
 
-const noopLogger: any = {
-    debug() {},
-    info() {},
-    warn() {},
-    error() {},
-    forSession() {
-        return this
-    },
-}
-
 async function counters() {
-    const selected = createOrdinaryBodyCounter(
-        SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
-        (text) => LEGACY_BODY_COUNTER.count(text) + 1,
-    )
-    return createOrdinaryCounterRegistry({
-        legacyCounter: LEGACY_BODY_COUNTER,
-        logger: noopLogger,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
-        selectedCounterLoader: async () => selected,
-    })
+    return (await injectedModernRegistry()).registry
 }
 
 /** Apply one queue through overflow preflight, perturbing only the carried L placeholder `p`. */

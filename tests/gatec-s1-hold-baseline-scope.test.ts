@@ -1,10 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
-import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
-import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
-import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { createSessionState } from "../lib/state/state.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { setContextCount } from "../lib/state/context-count.js"
@@ -45,8 +41,6 @@ const IDENTITY = {
     apiModelId: "claude-opus-5",
 }
 
-const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
-
 const testConfig = (): any => ({
     contextAwareness: {
         enabled: true,
@@ -68,18 +62,9 @@ const testPolicy = (): any => ({
     sunsetSteps: 6,
 })
 
-/** M != L: the selected ordinary counter is deliberately one token per string above legacy. */
+/** M != L: the shared helper's injected counter is one token per string above legacy. */
 async function modernRegistry() {
-    const selected = createOrdinaryBodyCounter(
-        SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
-        (text) => LEGACY_BODY_COUNTER.count(text) + 1,
-    )
-    return createOrdinaryCounterRegistry({
-        legacyCounter: LEGACY_BODY_COUNTER,
-        logger: noopLogger,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
-        selectedCounterLoader: async () => selected,
-    })
+    return (await injectedModernRegistry()).registry
 }
 
 function assistant(state: SessionState, id: string, created: number, total = 900_000): WithParts {

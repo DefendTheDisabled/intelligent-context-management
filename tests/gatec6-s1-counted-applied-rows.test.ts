@@ -1,11 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { productionFixture, observe, message, toolPart } from "./cp054-production-fixture.js"
-import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
-import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
-import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
-import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { formatTokenCount } from "../lib/ui/utils.js"
@@ -30,16 +26,7 @@ const IDENTITY = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "
 const BASE = 100_000
 
 async function fixture() {
-    const selected = createOrdinaryBodyCounter(
-        SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
-        (t) => LEGACY_BODY_COUNTER.count(t) + 1,
-    )
-    const registry = await createOrdinaryCounterRegistry({
-        legacyCounter: LEGACY_BODY_COUNTER,
-        logger: { info() {}, debug() {}, warn() {}, error() {} } as any,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
-        selectedCounterLoader: async () => selected,
-    })
+    const { registry } = await injectedModernRegistry()
     const f = productionFixture({ identity: IDENTITY, ordinaryCounters: registry })
     setContextCount(f.state, {
         count: BASE,

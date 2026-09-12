@@ -237,8 +237,14 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
  * Corroborated API-model registrations. Qualification is independent of runtime availability, and
  * there is no family/alias inheritance: each id is admitted on its own evidence.
  *
- * Sonnet and Fable are registered and NOT admitted — their qualification is pending (A2 and A5
- * respectively). Their presence records that the ids are known, not that they are supported.
+ * TWO ADMITTED, ONE NOT. Opus and Sonnet select the two all-family facades — one artifact, two
+ * counting rules — and EACH NAMES ITS OWN CONFORMANCE RESULT rather than sharing one. That is not
+ * bookkeeping: they are different rules over the same asset, qualified against different reference
+ * populations (3,095 body rows at family 2; 63 full-message rows at family 3), and a shared
+ * evidence reference would let one rule's qualification stand in for the other's.
+ *
+ * Fable remains registered and NOT admitted: its qualification is A5/L7's, pending its own
+ * campaign. Its presence records that the id is known, not that it is supported.
  */
 export const CLAUDE_MODEL_REGISTRATIONS: ReadonlyMap<string, ModelProfileRegistration> = immutableMap<
     string,
@@ -247,9 +253,14 @@ export const CLAUDE_MODEL_REGISTRATIONS: ReadonlyMap<string, ModelProfileRegistr
     ["claude-opus-5", Object.freeze({
         apiModelId: "claude-opus-5",
         admission: "exact" as const,
-        bodyProfileId: "selectedCtokV5Opus",
-        evidenceRef: "Artifacts_Agents/research/2026-09-03_icm-claude-tokenizer-phase-b.md",
+        bodyProfileId: "claudeUtokV5Opus",
+        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/opus-profile2-conformance.json",
     })],
-    ["claude-sonnet-5", Object.freeze({ apiModelId: "claude-sonnet-5", admission: "unavailable" as const })],
+    ["claude-sonnet-5", Object.freeze({
+        apiModelId: "claude-sonnet-5",
+        admission: "exact" as const,
+        bodyProfileId: "claudeUtokV5Sonnet",
+        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/sonnet-profile3-conformance.json",
+    })],
     ["claude-fable-5-1", Object.freeze({ apiModelId: "claude-fable-5-1", admission: "unavailable" as const })],
 ])

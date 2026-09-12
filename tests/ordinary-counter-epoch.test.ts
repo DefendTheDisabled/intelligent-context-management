@@ -138,15 +138,43 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
     // four-value admission, and the helper generalizes from "provisional AND Anthropic" to
     // "registered by a corroborating provider AND carrying no admitted profile". The separation
     // being tested is the same one; only its vocabulary and its reach changed.
-    it("separates the one admitted profile from the two registered-but-unadmitted IDs", () => {
-        assert.equal(isUnadmittedRegisteredModel(exact("alias", "claude-opus-5")), false)
-        assert.deepEqual(CLAUDE_MODEL_REGISTRATIONS.get("claude-opus-5"), {
-            apiModelId: "claude-opus-5",
-            admission: "exact",
-            bodyProfileId: "selectedCtokV5Opus",
-            evidenceRef: "Artifacts_Agents/research/2026-09-03_icm-claude-tokenizer-phase-b.md",
-        })
-        for (const apiModelId of ["claude-sonnet-5", "claude-fable-5-1"]) {
+    it("separates the two admitted profiles from the one registered-but-unadmitted ID", () => {
+        // SUPERSEDED COUNT, SAME SEPARATION. This read "the one admitted profile ... the two
+        // registered-but-unadmitted IDs"; L2b admits Sonnet on its own conformance evidence, so
+        // the split is two and one. The duty is unchanged — `isUnadmittedRegisteredModel` must
+        // track the registration table rather than a spelling — and the negative rows at the end
+        // are what stop it degenerating into "returns false for everything".
+        const admitted = {
+            "claude-opus-5": {
+                bodyProfileId: "claudeUtokV5Opus",
+                evidenceRef:
+                    "testing/model-tokenizers/cp-ctx-058/results/opus-profile2-conformance.json",
+            },
+            "claude-sonnet-5": {
+                bodyProfileId: "claudeUtokV5Sonnet",
+                evidenceRef:
+                    "testing/model-tokenizers/cp-ctx-058/results/sonnet-profile3-conformance.json",
+            },
+        } as const
+        for (const [apiModelId, expected] of Object.entries(admitted)) {
+            assert.equal(isUnadmittedRegisteredModel(exact("alias", apiModelId)), false, apiModelId)
+            assert.deepEqual(CLAUDE_MODEL_REGISTRATIONS.get(apiModelId), {
+                apiModelId,
+                admission: "exact",
+                ...expected,
+            })
+        }
+        // Two rules over ONE artifact: distinct profiles, and distinct evidence for each.
+        assert.notEqual(
+            admitted["claude-opus-5"].bodyProfileId,
+            admitted["claude-sonnet-5"].bodyProfileId,
+        )
+        assert.notEqual(
+            admitted["claude-opus-5"].evidenceRef,
+            admitted["claude-sonnet-5"].evidenceRef,
+        )
+
+        for (const apiModelId of ["claude-fable-5-1"]) {
             assert.equal(isUnadmittedRegisteredModel(exact("alias", apiModelId)), true)
             assert.deepEqual(CLAUDE_MODEL_REGISTRATIONS.get(apiModelId), {
                 apiModelId,
@@ -207,7 +235,10 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
         }
         const unresolved = { providerId: "anthropic", modelId: "opus-alias", apiModelId: null }
         const validated = exact()
-        const unadmitted = exact("sonnet-alias", "claude-sonnet-5")
+        // SUPERSEDED SUBJECT, SAME DUTY: this used `claude-sonnet-5`, which L2b admits, so it no
+        // longer produces an `unadmitted-model-profile` reason at all. Fable is now the registry's
+        // only registered-but-unadmitted id, and it carries the case unchanged.
+        const unadmitted = exact("fable-alias", "claude-fable-5-1")
 
         logOrdinaryEpochObservation(logger, {
             source: "ordinary-accounting",

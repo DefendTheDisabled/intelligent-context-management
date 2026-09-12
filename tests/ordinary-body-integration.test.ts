@@ -10,7 +10,7 @@ import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-count
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
 import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
-import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family.js"
 import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import {
     activeOrdinaryCounter,
@@ -91,7 +91,7 @@ function selectedCounter(
     primitive: (text: string) => number = (text) =>
         LEGACY_BODY_COUNTER.count(text) + (text.includes("PERTURB") ? 7 : 0),
 ) {
-    return createOrdinaryBodyCounter(SELECTED_CTOK_V5_OPUS_DESCRIPTOR, primitive)
+    return createOrdinaryBodyCounter(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR, primitive)
 }
 
 async function registry(
@@ -106,6 +106,7 @@ async function registry(
             logger: noopLogger,
             registrations,
             selectedCounterLoader: async () => selected,
+            selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         }),
     }
 }
@@ -395,7 +396,7 @@ describe("CP-ctx-053 Phase C — qualification and active arithmetic", () => {
         rollback.set("claude-opus-5", { apiModelId: "claude-opus-5", admission: "unavailable" })
         const { registry: rolledBack } = await registry(undefined, rollback)
         assert.equal(rolledBack.resolvePreferred(IDENTITY), rolledBack.legacy)
-        assert.ok(rolledBack.resolveDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR))
+        assert.ok(rolledBack.resolveDescriptor(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR))
 
         const warnings: unknown[] = []
         const unavailable = await createOrdinaryCounterRegistry({
@@ -404,6 +405,10 @@ describe("CP-ctx-053 Phase C — qualification and active arithmetic", () => {
             selectedCounterLoader: async () => {
                 throw new Error("test-only initialization failure")
             },
+            // DECLARED, and required here: the loader throws, so no candidate descriptor exists to
+            // infer from. With two registered dependencies an unattributable failure is refused
+            // outright rather than recorded against a guessed one.
+            selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         })
         assert.equal(unavailable.resolvePreferred(IDENTITY), unavailable.legacy)
         assert.equal(warnings.length, 1)
@@ -413,7 +418,7 @@ describe("CP-ctx-053 Phase C — qualification and active arithmetic", () => {
         const failedSelection = unavailable.selectPreferred(IDENTITY)
         assert.equal(failedSelection.basis, "declared-fallback")
         assert.equal(failedSelection.admission, "unavailable")
-        assert.match(failedSelection.reason ?? "", /selectedCtokV5Opus failed to initialize/)
+        assert.match(failedSelection.reason ?? "", /claudeUtokV5Opus failed to initialize/)
         assert.match(failedSelection.reason ?? "", /test-only initialization failure/)
         // NEGATIVE CONTROL: an unregistered model reaches the SAME counter on the SAME registry by
         // a different route, so the reason discriminates rather than reporting a constant.
@@ -462,7 +467,7 @@ describe("CP-ctx-053 Phase C — qualification and active arithmetic", () => {
         const afterAnchor = observeReadingCurrency(state, [a, b], selectProviderReading([a, b])!)!
         assert.equal(
             parseOrdinaryCounterEpoch(afterAnchor.epoch)?.bodyProfileId,
-            SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+            CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         )
         assert.equal(afterAnchor.relation, "transition")
 
@@ -664,7 +669,7 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
 
                 // The real reconciliation/applier must HOLD, not adopt raw usage or switch to legacy.
                 updateContextUsage(state, config, noopLogger, [anchor], new Set(), false)
-                assert.equal(activeOrdinaryCounter(state).profileId, SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId)
+                assert.equal(activeOrdinaryCounter(state).profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
                 assert.notEqual(activeOrdinaryCounter(state), counters.legacy)
                 assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
                 assert.equal(state.contextAwareness.lastTokenCount, ordinaryCount)
@@ -724,7 +729,7 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
             execution.messages,
         )
         const legacyCount = 80_000 - execution.bound.legacyPathEffects.finalSignedDelta
-        assert.equal(activeOrdinaryCounter(projected).profileId, SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId)
+        assert.equal(activeOrdinaryCounter(projected).profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
         assert.equal(projected.contextAwareness.lastTokenCountProvenance, "derived")
         assert.equal(projected.ordinaryCounterpart.current?.source, "explicit-v3")
         assert.equal(projected.ordinaryCounterpart.current?.legacyCount, legacyCount)
@@ -1377,7 +1382,7 @@ describe("CP-ctx-058 L1b-ii - ingress preparation", () => {
             registrations: CLAUDE_MODEL_REGISTRATIONS,
             profiles: [
                 {
-                    descriptor: SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
+                    descriptor: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR,
                     load: async () => {
                         counts.async += 1
                         if (opts.failing) throw new Error("engine unreadable")
@@ -1416,7 +1421,7 @@ describe("CP-ctx-058 L1b-ii - ingress preparation", () => {
         )
 
         const { reg, counts } = await lazyRegistry()
-        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), false)
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false)
         const restored = createSessionState(reg)
         restored.sessionId = saved.sessionId
         await restoreFromPersistence(restored, restored.sessionId!, noopLogger, [])
@@ -1424,7 +1429,7 @@ describe("CP-ctx-058 L1b-ii - ingress preparation", () => {
         assert.equal(counts.async, 1, "the restore ingress must prepare, asynchronously")
         assert.equal(counts.sync, 0, "and must do so before any synchronous consumer needs it")
         assert.deepEqual(reg.synchronousFallbacks(), [])
-        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), true)
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), true)
         // The epoch SURVIVED. Unprepared, `resolveEpochBodyCounter` would have returned null and
         // cleared it — and a cleared epoch is indistinguishable from ordinary fresh state.
         assert.equal(restored.ordinaryCounterEpoch, saved.ordinaryCounterEpoch)
@@ -1439,7 +1444,7 @@ describe("CP-ctx-058 L1b-ii - ingress preparation", () => {
         // Asserted BEFORE the ingress runs, and it is what makes this test discriminating: an
         // implementation that prepared everything at construction would satisfy every assertion
         // below while defeating the lifecycle entirely.
-        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), false)
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false)
         onRegistry(state, reg)
 
         const user = {
@@ -1483,7 +1488,7 @@ describe("CP-ctx-058 L1b-ii - ingress preparation", () => {
         assert.equal(counts.async, 1, "the sweep ingress must prepare, asynchronously")
         assert.equal(counts.sync, 0)
         assert.deepEqual(reg.synchronousFallbacks(), [])
-        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), true)
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), true)
     })
 
     it("F-C: prepares the counter the ACCEPTED READING will select, not only the outgoing model", async () => {
@@ -1512,13 +1517,13 @@ describe("CP-ctx-058 L1b-ii - ingress preparation", () => {
             identity: IDENTITY,
         } as any
 
-        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), false)
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false)
         await prepareOrdinaryDependencies(state)
 
         // The reading-selected dependency is ready, prepared through the ASYNC path.
         assert.equal(counts.async, 1, "the accepted reading's dependency must be prepared")
         assert.equal(counts.sync, 0)
-        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), true)
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), true)
 
         // Now the real producer runs. Under the defect this is where the sync fallback fired.
         const reading = assistant(state, "a1", 100)
@@ -1550,7 +1555,7 @@ describe("CP-ctx-058 L1b-ii - ingress preparation", () => {
         await restoreFromPersistence(restored, restored.sessionId!, noopLogger, [])
 
         assert.equal(counts.async, 1)
-        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), false)
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false)
         const selection = reg.selectPreferred(IDENTITY)
         assert.equal(selection.fallbackCause, "engine-unavailable")
         assert.equal(selection.counter.profileId, LEGACY_BODY_COUNTER.profileId)

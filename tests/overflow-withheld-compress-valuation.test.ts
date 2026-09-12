@@ -1,10 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
-import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
-import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
-import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import type {
@@ -31,30 +27,10 @@ const RAW_BODY = "large overflow-withheld result body ".repeat(4_000)
 const TOOL_INPUT = { filePath: "large-fixture.txt", offset: 17, limit: 20_000 }
 const BASE = 19_999
 
-const noopLogger: any = {
-    debug() {},
-    info() {},
-    warn() {},
-    error() {},
-    forSession() {
-        return this
-    },
-}
-
 async function counters() {
-    // Test-selected M is deliberately distinct from legacy L while retaining the registered
-    // production descriptor and selection path. One extra primitive token keeps every non-empty
-    // batch discriminating without coupling this regression to WASM internals.
-    const selected = createOrdinaryBodyCounter(
-        SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
-        (text) => LEGACY_BODY_COUNTER.count(text) + 1,
-    )
-    return createOrdinaryCounterRegistry({
-        legacyCounter: LEGACY_BODY_COUNTER,
-        logger: noopLogger,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
-        selectedCounterLoader: async () => selected,
-    })
+    // M != L without coupling this regression to WASM internals, and the registered production
+    // descriptor, both come from the shared injected-registry helper.
+    return (await injectedModernRegistry()).registry
 }
 
 function toolPart(raw: WithParts[]) {
