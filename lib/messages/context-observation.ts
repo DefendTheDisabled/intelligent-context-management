@@ -714,6 +714,25 @@ export type CounterDecision =
           readonly kind: "validated" | "declared-fallback"
           readonly counter: OrdinaryBodyCounter
           readonly counterId: string
+          /**
+           * CP-ctx-058 A4/EP-G — the class POLICY behind a class-proxy selection, else `null`.
+           *
+           * REQUIRED rather than optional, so every construction site answers it. The alternative
+           * — an optional field — lets a new decision path omit it and read as "no policy", which
+           * is the one wrong answer that looks exactly like the common right one.
+           *
+           * WHY THE DECISION CARRIES IT AT ALL. `counterId` is the descriptor triple of the engine
+           * that counted, and for a GPT class proxy that engine is o200k — the same engine an
+           * exact `gpt-6-astra` registration would select. So `counterId` alone cannot tell a
+           * reader whether this count rests on exact-model evidence or on a generation-class
+           * guess, which is precisely the distinction `declared-fallback` exists to report.
+           *
+           * NOT YET RENDERED. `topology-surface.ts` still prints `basis: declared fallback
+           * (<counterId>)`; that string is model-visible and CP §9 requires prompt-craft review
+           * before it changes, so this landing supplies the seam and the change lands with L4's
+           * fixes. The consumer today is A4's first-use notice, which names the proxy.
+           */
+          readonly classProxyId: string | null
       }
     | { readonly kind: "unavailable"; readonly cause: string }
 
@@ -723,7 +742,13 @@ export function decideObservationCounter(state: SessionState): CounterDecision {
 
     // 1. No epoch: the known registry legacy counter, exactly as `activeOrdinaryCounter` does.
     if (state.ordinaryCounterEpoch === null) {
-        return { kind: "declared-fallback", counter: registry.legacy, counterId: legacyId }
+        // The legacy counter, reached without consulting any policy.
+        return {
+            kind: "declared-fallback",
+            counter: registry.legacy,
+            counterId: legacyId,
+            classProxyId: null,
+        }
     }
 
     // 2. Resolve the epoch. Absent/malformed/unsupported IN THIS PROCESS is unavailable - never a
@@ -743,7 +768,14 @@ export function decideObservationCounter(state: SessionState): CounterDecision {
     //    the matched-GPT route: everything above passed, and the answer is still legacy.
     const resolvedId = bodyCounterId(resolved)
     if (resolvedId === legacyId) {
-        return { kind: "declared-fallback", counter: resolved, counterId: resolvedId }
+        // A retained epoch whose descriptor IS the legacy one. Reached without a policy, and
+        // deliberately without asking the registry what it would prefer today.
+        return {
+            kind: "declared-fallback",
+            counter: resolved,
+            counterId: resolvedId,
+            classProxyId: null,
+        }
     }
 
     // 5. A nonlegacy descriptor must be BOTH admitted AND the registry's actual preference.
@@ -769,9 +801,23 @@ export function decideObservationCounter(state: SessionState): CounterDecision {
     // 6. CP-ctx-058 EP-G: admission decides the LABEL, and only among the three that already
     //    exist. An unconfirmed class proxy produced this value, so it is a declared fallback —
     //    `validated` would assert the exact-model qualification a class proxy has not earned.
+    //
+    //    A4/EP-G ADDS THE POLICY IDENTITY, and only this branch can supply it. Step 5 has already
+    //    established that `selection.counter` IS `resolved`, so the selection genuinely describes
+    //    the engine this decision hands back — which is what makes its `classProxyId` a fact about
+    //    this count rather than about some other selection the registry might make.
+    //
+    //    The two branches state their invariants rather than sharing one expression: a `validated`
+    //    decision carrying a proxy policy would be a contradiction, so it is written as `null`
+    //    instead of passing `selection.classProxyId` through and trusting it to be null there.
     return selection.admission === "class-proxy"
-        ? { kind: "declared-fallback", counter: resolved, counterId: resolvedId }
-        : { kind: "validated", counter: resolved, counterId: resolvedId }
+        ? {
+              kind: "declared-fallback",
+              counter: resolved,
+              counterId: resolvedId,
+              classProxyId: selection.classProxyId,
+          }
+        : { kind: "validated", counter: resolved, counterId: resolvedId, classProxyId: null }
 }
 
 export type ValuedCensus =

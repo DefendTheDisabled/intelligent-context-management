@@ -514,6 +514,11 @@ export async function createOrdinaryCounterRegistry(
             reason,
             fallbackCause,
             evidenceRef: null,
+            // A declared fallback selected the LEGACY counter, so no class policy qualified it —
+            // including the case where a class proxy matched and its engine then failed, which is
+            // reported by `fallbackCause`/`reason`, not by naming a policy that did not supply
+            // this count.
+            classProxyId: null,
         })
 
     /**
@@ -521,12 +526,8 @@ export async function createOrdinaryCounterRegistry(
      * An engine that failed to initialize disables the models depending on THAT engine and no
      * others; the failure reason travels with the fallback.
      */
-    const selectProfile = (
-        bodyProfileId: string,
-        admission: QualifiedAdmission,
-        evidenceRef: string,
-        basis: Exclude<OrdinaryCounterSelection["basis"], "declared-fallback">,
-    ): OrdinaryCounterSelection => {
+    const selectProfile = (association: QualifiedAssociation): OrdinaryCounterSelection => {
+        const { bodyProfileId, admission, evidenceRef, basis, classProxyId } = association
         const dependencyId = dependencyOf(bodyProfileId)
         // A synchronous consumer that reached an unprepared dependency may take the measured
         // bounded fallback rather than silently degrade to legacy arithmetic.
@@ -542,6 +543,7 @@ export async function createOrdinaryCounterRegistry(
                 reason: null,
                 fallbackCause: null,
                 evidenceRef,
+                classProxyId,
             })
         }
         const failure = dependencyId === null ? undefined : engineFailures.get(dependencyId)
@@ -577,6 +579,16 @@ export async function createOrdinaryCounterRegistry(
         readonly admission: QualifiedAdmission
         readonly evidenceRef: string
         readonly basis: Exclude<OrdinaryCounterSelection["basis"], "declared-fallback">
+        /**
+         * CP-ctx-058 A4/EP-G — the class POLICY that qualified this association, or `null`.
+         *
+         * Carried on the association rather than recovered later, because by the time
+         * `selectProfile` holds a counter the policy is gone: `bodyProfileId` names the o200k
+         * engine a class proxy and an exact registration would BOTH select, so the executable
+         * cannot distinguish which step chose it. `basis` records the STEP; this records WHICH
+         * policy within it, which is what EP-G's "naming the proxy" requires.
+         */
+        readonly classProxyId: string | null
     }
     type Resolution =
         | { readonly kind: "association"; readonly value: QualifiedAssociation }
@@ -597,6 +609,9 @@ export async function createOrdinaryCounterRegistry(
                         admission: own.admission,
                         evidenceRef: own.evidenceRef,
                         basis: "route-qualification",
+                        // A self-qualifying route is keyed at the route itself, which the lookup
+                        // identity already names. No class policy participated.
+                        classProxyId: null,
                     },
                 }
             }
@@ -622,6 +637,8 @@ export async function createOrdinaryCounterRegistry(
                         admission: registration.admission,
                         evidenceRef: registration.evidenceRef,
                         basis: "corroborated-model",
+                        // Keyed at the corroborated API identity, which the lookup identity names.
+                        classProxyId: null,
                     },
                 }
             }
@@ -650,6 +667,10 @@ export async function createOrdinaryCounterRegistry(
                     admission: "class-proxy",
                     evidenceRef: policy.evidenceRef,
                     basis: "class-proxy",
+                    // THE ONE BRANCH THAT CARRIES A POLICY. `bodyProfileId` names the engine, which
+                    // an exact registration could select too; only this says the GENERATION CLASS
+                    // chose it, and it is what EP-G's basis text must name instead of the counter.
+                    classProxyId: policy.id,
                 },
             }
         }
@@ -686,8 +707,11 @@ export async function createOrdinaryCounterRegistry(
     const selectPreferred = (identity: OrdinaryCounterLookupIdentity): OrdinaryCounterSelection => {
         const resolution = resolveAssociation(identity)
         if (resolution.kind === "fallback") return resolution.value
-        const { bodyProfileId, admission, evidenceRef, basis } = resolution.value
-        return selectProfile(bodyProfileId, admission, evidenceRef, basis)
+        // ONE OBJECT, not five positional arguments. Two of the five were bare strings and a
+        // third `string | null`, so a transposition would have typechecked — the association is
+        // already the exact shape selection needs, and passing it whole makes the wrong call
+        // unwritable rather than merely unlikely.
+        return selectProfile(resolution.value)
     }
 
     /** Legacy plus whatever is prepared right now — never a registration without its engine. */

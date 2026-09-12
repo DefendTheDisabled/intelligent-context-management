@@ -36,6 +36,8 @@ export const LEGACY_ONLY_REGISTRY: OrdinaryCounterRegistry = Object.freeze({
         // An observation must read this as "no association", never as a model refused on evidence.
         fallbackCause: "no-qualified-profile" as const,
         evidenceRef: null,
+        // No registry means no class policies either, so nothing could have qualified this.
+        classProxyId: null,
     }),
     resolvePreferred: () => LEGACY_BODY_COUNTER,
     resolveDescriptor: (descriptor: OrdinaryBodyCounterDescriptor) => ordinaryBodyCounterDescriptorsEqual(descriptor, LEGACY_BODY_COUNTER)

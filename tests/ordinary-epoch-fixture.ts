@@ -73,10 +73,38 @@ export function establishTestOrdinaryEpoch<T extends SessionState>(
     return state
 }
 
+/**
+ * A session state in the ORDINARY STEADY STATE: an established epoch, an accepted reading, and a
+ * CURRENT REQUEST that matches it.
+ *
+ * CP-ctx-058 L4 — why the current request lives here and NOT in `establishTestOrdinaryEpoch`.
+ *
+ * An established epoch plus an accepted reading but NO `modelLimitsFor` is not a state a session
+ * sits in; it is the cold-resume instant between `restoreFromPersistence` and the first transform's
+ * `hydrateCurrentModelLimits`. Two populations use this fixture and they mean opposite things by
+ * that instant, so the primitive and the convenience wrapper answer separately:
+ *
+ *   - `establishTestOrdinaryEpoch` (the PRIMITIVE) sets the epoch and reading identity only.
+ *     `state-persistence.test.ts` composes it onto a legacy state precisely to model cold resume,
+ *     and asserts `modelLimitsFor === null` after restoring to prove restore does not resurrect
+ *     per-request state. Setting the field there would make that assertion pass whether or not
+ *     restore populated it — destroying its discrimination rather than satisfying it.
+ *   - `createTestSessionState` (THIS) is the steady-state entry point. Tests whose subject is
+ *     promotion lines, region entries or context categories mean a live session, and A4's shared
+ *     basis decision reports `unavailable (noCurrentRequest)` without this — withholding every
+ *     informational amount for a reason that is an artifact of the fixture, not of the subject.
+ *
+ * The request is the SAME identity the epoch was built from, so the reading/request relation is
+ * resolved AND matching (`requestMatchesOrdinaryReading` passes) and the decision reports the
+ * counter this identity actually selects. It manufactures no agreement a production state lacks: a
+ * test whose subject IS a mismatch sets its own.
+ */
 export function createTestSessionState(
     ...args: Parameters<typeof createRawSessionState>
 ): ReturnType<typeof createRawSessionState> {
-    return establishTestOrdinaryEpoch(createRawSessionState(...args))
+    const state = establishTestOrdinaryEpoch(createRawSessionState(...args))
+    state.modelLimitsFor = { ...TEST_ORDINARY_READING }
+    return state
 }
 
 // ============================================================================

@@ -75,6 +75,22 @@ export interface OrdinaryCounterSelection {
     readonly fallbackCause: OrdinaryCounterFallbackCause | null
     /** The evidence backing a qualified admission; `null` for a declared fallback. */
     readonly evidenceRef: string | null
+    /**
+     * CP-ctx-058 A4/EP-G — the class-proxy POLICY that qualified this selection, or `null`.
+     *
+     * NOT the executable's identity. A class proxy's counter is an ordinary qualified engine
+     * (o200k today) whose descriptor says nothing about WHY it was selected for this route, so a
+     * consumer holding only `counter` can name the thing that counted and not the policy that
+     * chose it. EP-G promises basis text "naming the proxy and its pending confirmation", and this
+     * is the only field that can supply the proxy.
+     *
+     * Non-null EXACTLY when `admission === "class-proxy"`: the other three admissions are keyed at
+     * a route or a corroborated model, which the identity already names. Deliberately narrow
+     * rather than a general "what qualified this" handle — a field that sometimes holds a policy,
+     * sometimes a route and sometimes a model id would push the discrimination back onto every
+     * consumer, which is the shape `fallbackCause` exists to avoid.
+     */
+    readonly classProxyId: string | null
 }
 
 /**

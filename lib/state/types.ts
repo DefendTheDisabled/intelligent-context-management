@@ -76,6 +76,24 @@ export interface ToolParameterEntry {
     /** Step number (LLM API call count) when this tool was cached. */
     step: number
     tokenCount?: number
+    /**
+     * CP-ctx-058 A4 — the two identities that make `tokenCount` valid.
+     *
+     * `tokenBasisId` is the counter descriptor that produced the amount; `tokenFormId` is the
+     * presented form it was counted over. Either changing invalidates and recounts, because each
+     * alone leaves the other's staleness undetected: a basis change without a form change is
+     * EP-10's relabelled Claude-2 amount, and a form change without a basis change is an amount
+     * describing bytes the request no longer carries.
+     *
+     * PROCESS-ONLY, like `tokenCount` itself. These are cache validity, not persisted semantics —
+     * the tool cache is rebuilt from host messages on every restore, so nothing here is written to
+     * a sidecar and §5.5's "no sidecar-version increment is forced" is undisturbed.
+     *
+     * Present exactly when `tokenCount` is. A withheld amount clears all three together, so a
+     * later matching basis can never "reuse" a hole as though it were a count.
+     */
+    tokenBasisId?: string
+    tokenFormId?: string
 }
 
 export interface SessionStats {

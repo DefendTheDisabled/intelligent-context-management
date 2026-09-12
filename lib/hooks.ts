@@ -103,7 +103,6 @@ import {
     currentLegacyPathCount,
     prepareOrdinaryDependencies,
 } from "./state/ordinary-accounting"
-import { countTokens } from "./token-utils"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { clearTurnBoundary, completeAppliedReset } from "./state/phase-lifecycle"
 import {
@@ -2325,7 +2324,10 @@ export function createChatMessageTransformHandler(
                 regionActive,
                 enabled: { prune: capabilities.prune, distill: capabilities.distill },
                 protectedTools: config.tools.settings.protectedTools,
-                countText: countTokens,
+                // CP-ctx-058 A4 — `countText: countTokens` REMOVED, not replaced. The fixed tier
+                // is now counted on the same basis as the census columns it is rendered beside,
+                // derived inside the adapter from one `decideObservationCounter` call. Passing a
+                // counter from here is what produced a Claude-2 `fixed` line under an o200k block.
                 // The ONE shared walk's per-tool allocation (`:1928`), not a second chronology.
                 toolStepAtPart: preManagementChronology.toolStepAtPart,
                 omitBodyProtected: checkpointRender,

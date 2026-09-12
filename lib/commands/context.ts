@@ -75,13 +75,13 @@ import {
 } from "../messages/target-classification"
 import type { AsyncRegionContext } from "../messages/target-classification"
 import {
-    countTokens,
     getCurrentParams,
     hasTokenizedAssistantUsage,
     findFirstProviderReading,
     inputSideTotal,
 } from "../token-utils"
-import { deriveFixedTier } from "../messages/context-observation"
+import { COUNTER_CAUSES, deriveFixedTier } from "../messages/context-observation"
+import { countInformational, resolveInformationalBasis } from "../messages/informational-basis"
 import type { AssistantMessage, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
 
 export interface ContextCommandContext {
@@ -106,6 +106,25 @@ interface TokenBreakdown {
      * `user` and `tools` are measured independently and stay valid.
      */
     splitUnavailable: string | null
+    /**
+     * CP-ctx-058 A4. Non-null when the session's informational BASIS could not be resolved, or a
+     * category count failed, carrying the decision's cause.
+     *
+     * DISTINCT FROM `splitUnavailable`, and the two are deliberately not merged. That one names a
+     * missing fixed-tier ENDPOINT and disqualifies exactly `system` and `assistant`; this one
+     * names a missing COUNTER and disqualifies all four locally-counted categories, because each
+     * of them is text this process tokenized. Conflating them would report a counter failure as
+     * an endpoint failure — the same class of mislabelling EP-11 forbids one layer down.
+     *
+     * `total`, `toolCount`, the managed statistics and the omission count survive it: they come
+     * from provider usage and stored counters, not from local tokenization. §6 row 14 requires
+     * exactly that — "provider total/provenance preserved".
+     *
+     * WHY NOT ZERO. `analyzeTokens` cannot return "no answer", and a `0` category is
+     * indistinguishable from a genuinely empty one — the fabricated-quantity defect D-8 removed
+     * from the fixed tier, which would otherwise walk straight back in one column over.
+     */
+    categoriesUnavailable: string | null
     toolCount: number
     managedTokens: number
     managedToolCount: number
@@ -179,6 +198,7 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
         assistant: 0,
         tools: 0,
         splitUnavailable: null,
+        categoriesUnavailable: null,
         toolCount: 0,
         managedTokens: state.stats.totalManageTokens,
         managedToolCount: managed.size,
@@ -389,10 +409,37 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
         }
     }
 
-    const firstUserTokens = countTokens(firstUserText)
-    breakdown.user = countTokens(userTextParts.join("\n"))
-    const toolInputTokens = countTokens(toolInputParts.join("\n"))
-    const toolOutputTokens = countTokens(toolOutputParts.join("\n"))
+    // CP-ctx-058 A4 — ONE decision for this whole report and every component estimate in it.
+    //
+    // Resolved once, here, rather than per category: A4 requires that "one report and its
+    // component estimates use that same decision", and these four counts plus the fixed tier's
+    // endpoint ARE one report. A per-category resolution would also make the System/User/Tools
+    // split internally incommensurable the moment the decision could differ between them.
+    //
+    // WITHHOLDING IS ALL-OR-NOTHING ACROSS THE LOCALLY-COUNTED CATEGORIES, and that is not
+    // over-broad: they are summed against one another and against `total`, so a report mixing
+    // three counted categories with one withheld would present a residual (`assistant`) computed
+    // by subtracting an unknown — the exact fabrication D-8 removed from the fixed tier.
+    const basis = resolveInformationalBasis(state)
+    const firstUserTokens = countInformational(basis, firstUserText)
+    const userTokens = countInformational(basis, userTextParts.join("\n"))
+    const toolInputTokens = countInformational(basis, toolInputParts.join("\n"))
+    const toolOutputTokens = countInformational(basis, toolOutputParts.join("\n"))
+    if (
+        basis.kind === "unavailable" ||
+        firstUserTokens === undefined ||
+        userTokens === undefined ||
+        toolInputTokens === undefined ||
+        toolOutputTokens === undefined
+    ) {
+        // §5.4's diagnostic row: withhold the amounts and every total depending on them, preserve
+        // what was measured independently, and do NOT abort. `total`, `toolCount`, the managed
+        // statistics and the omission count are already set and stay exactly as they are.
+        breakdown.categoriesUnavailable =
+            basis.kind === "unavailable" ? basis.cause : COUNTER_CAUSES.countFailed
+        return breakdown
+    }
+    breakdown.user = userTokens
 
     // CP-ctx-047 D-8 - the fixed tier, derived through the SHARED path. Two corrections, both
     // required by 2.6:
@@ -410,8 +457,10 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     // the truth - those bytes were always system-tier, merely misattributed to the residual.
     const fixedTier = deriveFixedTier({
         firstReadingInputSide: firstAssistant ? inputSideTotal(firstAssistant.tokens) : null,
-        // `countTokens("")` is 0, which is a real count of an empty opening prompt. Only the
+        // A count of `""` is 0, which is a real count of an empty opening prompt. Only the
         // absence of a first user message is a missing endpoint, so ask the flag, not the count.
+        // (CP-ctx-058 A4: a count that could not be PRODUCED is a third case, and it never
+        // reaches here — the guard above returned before the tier was derived.)
         firstUserTokens: foundFirstUser ? firstUserTokens : null,
     })
     breakdown.system = fixedTier.kind === "available" ? fixedTier.tokens : 0
@@ -474,6 +523,17 @@ function formatContextMessage(breakdown: TokenBreakdown, config: PluginConfig): 
         // CP-ctx-047 D-8 - the fixed tier could not be derived, so neither the System row nor the
         // Assistant residual is knowledge. Disclose the cause rather than draw a bar for a number
         // nothing measured. User, Tools and the total are measured independently and still render.
+        // CP-ctx-058 A4 — the informational BASIS was unavailable, or a category count failed, so
+        // NONE of the four locally-counted rows is knowledge. Checked first and covering every
+        // category, because this is the wider disqualification: a missing counter invalidates the
+        // measured rows too, which the fixed-tier cause below deliberately leaves standing.
+        // `total` and the summary lines still render — they are provider- and counter-derived,
+        // never locally tokenized. SAME TEMPLATE as D-8's row, not a second vocabulary.
+        if (breakdown.categoriesUnavailable !== null) {
+            const label = `${cat.label.padEnd(maxLabelLen)} ${"n/a".padStart(5)}  `
+            lines.push(`${label}unavailable (${breakdown.categoriesUnavailable})`)
+            continue
+        }
         if (
             breakdown.splitUnavailable !== null &&
             (cat.label === "System" || cat.label === "Assistant")

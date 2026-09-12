@@ -106,6 +106,11 @@ const registry = (
         fallbackCause:
             fallbackCause ?? (admission === "unavailable" ? "no-qualified-profile" : null),
         evidenceRef: admission === "unavailable" ? null : "test-only-evidence",
+        // CP-ctx-058 A4 — DERIVED from `admission`, never a free parameter. The real registry's
+        // invariant is that a policy id is present exactly when a class policy selected, so a fake
+        // that let a caller set the two independently could express a state production cannot
+        // reach and would silently certify a consumer that reads them inconsistently.
+        classProxyId: admission === "class-proxy" ? "test-class-proxy-policy" : null,
     }),
     resolvePreferred: () => preferred,
     resolveDescriptor: (d) => known.find((c) => sameDescriptor(c, d)) ?? null,

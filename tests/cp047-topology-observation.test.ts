@@ -38,11 +38,17 @@ const VALIDATED: CounterDecision = {
     kind: "validated",
     counter: lengthCounter as any,
     counterId: "test-length",
+    // CP-ctx-058 A4 — a validated decision never carries a class policy; see the invariant on
+    // `CounterDecision`. The class-proxy contrast is exercised in the CP-058 suites, which drive
+    // the real `decideObservationCounter`; these fixtures are about rendering, not selection.
+    classProxyId: null,
 }
 const FALLBACK: CounterDecision = {
     kind: "declared-fallback",
     counter: lengthCounter as any,
     counterId: "legacy-v1",
+    // A declared fallback reached WITHOUT a policy — the legacy case, not the class-proxy one.
+    classProxyId: null,
 }
 
 const unit = (messageId: string, channel: UnitChannel, text: string, managed = false): Unit =>
@@ -306,7 +312,12 @@ describe("CP-047 §3.1 — banded topology observation", () => {
                 base({
                     messageIds: ids(1),
                     census: census([unit("m0", "prose", "x")]),
-                    decision: { kind: "validated", counter: throwing as any, counterId: "t" },
+                    decision: {
+                        kind: "validated",
+                        counter: throwing as any,
+                        counterId: "t",
+                        classProxyId: null,
+                    },
                 }),
             )
             assert.equal(r.kind, "unavailable")
