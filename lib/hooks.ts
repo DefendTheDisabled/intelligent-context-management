@@ -101,6 +101,7 @@ import {
     activeOrdinaryCounter,
     countBody,
     currentLegacyPathCount,
+    epochBodyDescriptor,
 } from "./state/ordinary-accounting"
 import { countTokens } from "./token-utils"
 import { evaluateExitCondition } from "./state/phase-transitions"
@@ -2017,6 +2018,23 @@ export function createChatMessageTransformHandler(
             output.messages,
             modelLimitCatalogTimeoutMs,
         )
+        // CP-ctx-058 L1b-ii — TRANSFORM-HOOK INGRESS, the hot path. This is the last `await`
+        // before the synchronous accounting region immediately below, and that region may not
+        // yield.
+        //
+        // TWO dependencies, not one, and the second is the easy one to miss: `activeOrdinaryCounter`
+        // resolves the ACCEPTED EPOCH rather than today's model, so a session carrying a retained
+        // historical profile needs that profile prepared even when the outgoing model is different.
+        // Preparing only `modelLimitsFor` would leave exactly the mixed-model session unprepared.
+        if (state.ordinaryCounters) {
+            if (state.modelLimitsFor) {
+                await state.ordinaryCounters.prepareFor(state.modelLimitsFor)
+            }
+            const retainedEpochDescriptor = epochBodyDescriptor(state.ordinaryCounterEpoch)
+            if (retainedEpochDescriptor) {
+                await state.ordinaryCounters.prepareDescriptor(retainedEpochDescriptor)
+            }
+        }
         updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 

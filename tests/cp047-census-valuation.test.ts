@@ -96,6 +96,8 @@ const registry = (
     fallbackCause: OrdinaryCounterFallbackCause | null = null,
 ): OrdinaryCounterRegistry => ({
     legacy,
+    // Injected counters are already prepared, so no fallback is ever reachable through this fake.
+    synchronousFallbacks: () => [],
     selectPreferred: () => ({
         counter: preferred,
         admission,

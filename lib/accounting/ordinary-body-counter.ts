@@ -110,8 +110,24 @@ export interface OrdinaryCounterProfileRegistration {
     readonly loadSync?: () => OrdinaryBodyCounter
 }
 
+/**
+ * A record that the synchronous bounded fallback was taken — i.e. a consumer needed an engine no
+ * ingress had prepared.
+ *
+ * `surface` names the CONSUMER that missed it, not the ingress: the registry is process-shared and
+ * receives no session or call-site context, so claiming to name the ingress would be a claim it
+ * cannot support. In steady state after L1b-ii this list stays empty, which is what makes it a
+ * usable assertion rather than a log line nobody reads.
+ */
+export interface SynchronousFallbackRecord {
+    readonly dependencyId: string
+    readonly surface: "selection" | "descriptor-resolution"
+}
+
 export interface OrdinaryCounterRegistry {
     readonly legacy: OrdinaryBodyCounter
+    /** Every synchronous-fallback use so far, oldest first. Empty when every ingress prepared. */
+    synchronousFallbacks(): readonly SynchronousFallbackRecord[]
     /** The full selection and its truthful status. */
     selectPreferred(identity: OrdinaryCounterLookupIdentity): OrdinaryCounterSelection
     /** The selected counter alone, for consumers that do not report status. */

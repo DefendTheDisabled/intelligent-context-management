@@ -371,6 +371,16 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
             modelId: "claude-opus-5",
             apiModelId: "claude-opus-5",
         }
+        // CP-ctx-058 L1b-ii. This registry takes the production path — no injected counter — so
+        // nothing is prepared at construction. Prepare first, exactly as an ingress now does.
+        //
+        // DUTY UNCHANGED; a hidden precondition made explicit. Before the fallback was observable
+        // this test passed because `selectPreferred` silently loaded the real artifact through the
+        // synchronous bounded fallback — correct counts, wrong place. The `warnings.length === 0`
+        // assertion at the end is what caught it, and it is worth more stated this way: it now
+        // asserts the STEADY STATE (an ingress prepared, so no consumer needed the fallback)
+        // rather than merely that nothing went wrong.
+        await registry.prepareFor(opus)
         const selection = registry.selectPreferred(opus)
         assert.equal(selection.counter.profileId, "selectedCtokV5Opus")
         assert.equal(selection.admission, "exact")

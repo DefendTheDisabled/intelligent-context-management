@@ -25,6 +25,8 @@ export const LEGACY_BODY_COUNTER = createOrdinaryBodyCounter({
 /** Explicit default for standalone legacy consumers; production supplies its initialized registry. */
 export const LEGACY_ONLY_REGISTRY: OrdinaryCounterRegistry = Object.freeze({
     legacy: LEGACY_BODY_COUNTER,
+    // No profiles, so no engine, so no fallback is reachable — permanently empty, not "unknown".
+    synchronousFallbacks: () => Object.freeze([]),
     selectPreferred: () => Object.freeze({
         counter: LEGACY_BODY_COUNTER,
         admission: "unavailable" as const,

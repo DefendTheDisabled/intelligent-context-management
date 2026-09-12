@@ -1356,3 +1356,159 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         assert.equal(withIdle.unavailableSessionCount ?? 0, aggregated.unavailableSessionCount ?? 0)
     })
 })
+
+/**
+ * CP-ctx-058 L1b-ii — each ingress prepares its dependencies before its synchronous region.
+ *
+ * These drive the REAL producers (`restoreFromPersistence`, `handleSweepCommand`) against a
+ * registry whose engine is registered but NOT loaded, which is the only state in which an ingress
+ * has anything to do. The load-bearing assertion in each is `synchronousFallbacks()` being empty:
+ * the counts are correct either way, so a wrong implementation still returns usable numbers — what
+ * distinguishes it is WHERE the work happened.
+ */
+describe("CP-ctx-058 L1b-ii - ingress preparation", () => {
+    async function lazyRegistry(opts: { failing?: boolean } = {}) {
+        const selected = selectedCounter()
+        const counts = { async: 0, sync: 0 }
+        const reg = await createOrdinaryCounterRegistry({
+            legacyCounter: LEGACY_BODY_COUNTER,
+            logger: noopLogger,
+            registrations: CLAUDE_MODEL_REGISTRATIONS,
+            profiles: [
+                {
+                    descriptor: SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
+                    load: async () => {
+                        counts.async += 1
+                        if (opts.failing) throw new Error("engine unreadable")
+                        return selected
+                    },
+                    loadSync: () => {
+                        counts.sync += 1
+                        return selected
+                    },
+                },
+            ],
+        })
+        return { reg, selected, counts }
+    }
+
+    /** Put a built state onto a registry whose engine is not loaded, as a cold process would. */
+    function onRegistry(state: SessionState, reg: unknown): void {
+        Object.defineProperty(state, "ordinaryCounters", {
+            value: reg,
+            writable: true,
+            configurable: true,
+            enumerable: false,
+        })
+    }
+
+    it("state restore prepares the persisted epoch's dependency before the epoch gate", async () => {
+        // Persist using an EAGER registry, so the observable below is about the restore and not
+        // about building the fixture.
+        const { registry: eager } = await registry()
+        const saved = acceptedState(eager)
+        await savePersistedSessionState(
+            saved.sessionId!,
+            snapshotPersistedSessionState(saved),
+            noopLogger,
+            { raw: [] },
+        )
+
+        const { reg, counts } = await lazyRegistry()
+        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), false)
+        const restored = createSessionState(reg)
+        restored.sessionId = saved.sessionId
+        await restoreFromPersistence(restored, restored.sessionId!, noopLogger, [])
+
+        assert.equal(counts.async, 1, "the restore ingress must prepare, asynchronously")
+        assert.equal(counts.sync, 0, "and must do so before any synchronous consumer needs it")
+        assert.deepEqual(reg.synchronousFallbacks(), [])
+        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), true)
+        // The epoch SURVIVED. Unprepared, `resolveEpochBodyCounter` would have returned null and
+        // cleared it — and a cleared epoch is indistinguishable from ordinary fresh state.
+        assert.equal(restored.ordinaryCounterEpoch, saved.ordinaryCounterEpoch)
+    })
+
+    it("sweep prepares the detached state's dependency before its synchronous region", async () => {
+        const { registry: eager } = await registry()
+        const state = acceptedState(eager)
+        state.agentName = "test-agent"
+        state.resolvedMode = "optimize"
+        const { reg, counts } = await lazyRegistry()
+        // Asserted BEFORE the ingress runs, and it is what makes this test discriminating: an
+        // implementation that prepared everything at construction would satisfy every assertion
+        // below while defeating the lifecycle entirely.
+        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), false)
+        onRegistry(state, reg)
+
+        const user = {
+            info: {
+                id: "u1",
+                sessionID: state.sessionId,
+                role: "user",
+                time: { created: 50 },
+                agent: "test-agent",
+                model: { providerID: "anthropic", modelID: "opus-alias" },
+            },
+            parts: [{ type: "text", text: "sweep" }],
+        } as unknown as WithParts
+        const reading = assistant(state, "a1", 100)
+        reading.parts.unshift({
+            type: "tool",
+            id: "sweep-part",
+            callID: "sweep-call",
+            tool: "read",
+            state: {
+                status: "completed",
+                input: {},
+                output: "PERTURB swept body",
+                time: { start: 1, end: 2 },
+            },
+        } as any)
+
+        // Sweep can be a session's FIRST actual use, reaching counting through neither
+        // `updateContextUsage` nor `preflightOverflowAccounting`.
+        await handleSweepCommand({
+            client: hostSessionClient([user, reading]),
+            state,
+            config: testConfig(),
+            logger: noopLogger,
+            sessionId: state.sessionId!,
+            messages: [user, reading],
+            args: ["1"],
+            workingDirectory: "",
+        } as any)
+
+        assert.equal(counts.async, 1, "the sweep ingress must prepare, asynchronously")
+        assert.equal(counts.sync, 0)
+        assert.deepEqual(reg.synchronousFallbacks(), [])
+        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), true)
+    })
+
+    it("an ingress whose dependency FAILS degrades to the declared fallback and caches it", async () => {
+        const { registry: eager } = await registry()
+        const saved = acceptedState(eager)
+        await savePersistedSessionState(
+            saved.sessionId!,
+            snapshotPersistedSessionState(saved),
+            noopLogger,
+            { raw: [] },
+        )
+
+        const { reg, counts } = await lazyRegistry({ failing: true })
+        const restored = createSessionState(reg)
+        restored.sessionId = saved.sessionId
+        // The ingress must ABSORB the failure: a broken engine is a per-dependency admission
+        // outcome, never an exception escaping a hook.
+        await restoreFromPersistence(restored, restored.sessionId!, noopLogger, [])
+
+        assert.equal(counts.async, 1)
+        assert.equal(reg.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), false)
+        const selection = reg.selectPreferred(IDENTITY)
+        assert.equal(selection.fallbackCause, "engine-unavailable")
+        assert.equal(selection.counter.profileId, LEGACY_BODY_COUNTER.profileId)
+        // Cached, not retried — including by the selection just made.
+        assert.equal(counts.async, 1, "a recorded failure must not be retried per count")
+        assert.equal(counts.sync, 0, "a failed dependency must not fall through to the sync path")
+    })
+})

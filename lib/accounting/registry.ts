@@ -9,6 +9,7 @@ import {
     type OrdinaryCounterProfileRegistration,
     type OrdinaryCounterRegistry,
     type OrdinaryCounterSelection,
+    type SynchronousFallbackRecord,
 } from "./ordinary-body-counter.js"
 import {
     loadSelectedCtokV5OpusCounter,
@@ -159,6 +160,8 @@ export async function createOrdinaryCounterRegistry(
     const inflight = new Map<string, Promise<OrdinaryCounterPreparationResult>>()
     /** Dependencies that reached readiness through the synchronous bounded fallback. */
     const preparedSynchronously = new Set<string>()
+    /** Every fallback use, in order — the observable that lets a test assert the steady state. */
+    const synchronousFallbackLog: SynchronousFallbackRecord[] = []
 
     const dependencyOf = (bodyProfileId: string): string | null =>
         profileRegistrations.get(bodyProfileId)?.descriptor.assetId ?? null
@@ -245,7 +248,10 @@ export async function createOrdinaryCounterRegistry(
      * CP EP-5's synchronous bounded fallback, reached only from a synchronous consumer that found
      * its dependency unprepared. Returns whether the dependency is now usable.
      */
-    const prepareDependencySync = (dependencyId: string): boolean => {
+    const prepareDependencySync = (
+        dependencyId: string,
+        surface: SynchronousFallbackRecord["surface"],
+    ): boolean => {
         if (dependencyReady(dependencyId)) return true
         if (engineFailures.has(dependencyId) || synchronousFallback === false) return false
         const profiles = profilesByDependency.get(dependencyId) ?? []
@@ -254,6 +260,18 @@ export async function createOrdinaryCounterRegistry(
         try {
             for (const profile of profiles) admitPrepared(profile, profile.loadSync!())
             preparedSynchronously.add(dependencyId)
+            synchronousFallbackLog.push(Object.freeze({ dependencyId, surface }))
+            // Surfaced, not silent: after L1b-ii every ingress prepares, so reaching this line
+            // means a consumer was reached before its ingress ran. The count is correct either
+            // way — what is wrong is WHERE the work happened.
+            logger.warn(
+                "Ordinary body counter prepared through the synchronous bounded fallback; an ingress did not prepare it first",
+                {
+                    dependencyId,
+                    surface,
+                    profileIds: profiles.map((profile) => profile.descriptor.profileId),
+                },
+            )
             return true
         } catch (error) {
             recordFailure(dependencyId, reasonFor(error))
@@ -303,7 +321,7 @@ export async function createOrdinaryCounterRegistry(
         // A synchronous consumer that reached an unprepared dependency may take the measured
         // bounded fallback rather than silently degrade to legacy arithmetic.
         if (!profileCounters.has(bodyProfileId) && dependencyId !== null) {
-            prepareDependencySync(dependencyId)
+            prepareDependencySync(dependencyId, "selection")
         }
         const counter = profileCounters.get(bodyProfileId)
         if (counter) {
@@ -469,6 +487,7 @@ export async function createOrdinaryCounterRegistry(
 
     return Object.freeze({
         legacy,
+        synchronousFallbacks: () => Object.freeze([...synchronousFallbackLog]),
         selectPreferred,
         resolvePreferred(identity: OrdinaryCounterLookupIdentity) {
             return selectPreferred(identity).counter
@@ -485,7 +504,9 @@ export async function createOrdinaryCounterRegistry(
             // rather than lose the epoch; return null only when it genuinely cannot be served.
             const registration = registrationFor(descriptor)
             if (registration === null) return null
-            if (!prepareDependencySync(registration.descriptor.assetId)) return null
+            if (!prepareDependencySync(registration.descriptor.assetId, "descriptor-resolution")) {
+                return null
+            }
             return profileCounters.get(descriptor.profileId) ?? null
         },
         describeDescriptor(descriptor: OrdinaryBodyCounterDescriptor) {

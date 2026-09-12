@@ -43,7 +43,7 @@ import {
 import { setContextCount } from "../state/context-count"
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
-import { currentLegacyPathCount } from "../state/ordinary-accounting"
+import { currentLegacyPathCount, epochBodyDescriptor } from "../state/ordinary-accounting"
 
 export interface SweepCommandContext {
     client: any
@@ -207,6 +207,19 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         configurable: true,
         enumerable: false,
     })
+
+    // CP-ctx-058 L1b-ii — SWEEP INGRESS. `handleSweepCommand` is async, but everything from
+    // `syncToolCache` below is synchronous, and sweep is the one ingress that can be a session's
+    // FIRST actual use — reaching counting through neither `updateContextUsage` nor
+    // `preflightOverflowAccounting`. Prepare what the DETACHED clone names: it carries the epoch
+    // copied above, and the registry is process-shared, so the work is not repeated per sweep.
+    const sweepEpochDescriptor = epochBodyDescriptor(state.ordinaryCounterEpoch)
+    if (sweepEpochDescriptor) {
+        await state.ordinaryCounters?.prepareDescriptor(sweepEpochDescriptor)
+    }
+    if (state.ordinaryCounters && state.modelLimitsFor) {
+        await state.ordinaryCounters.prepareFor(state.modelLimitsFor)
+    }
 
     const compression = deriveCurrentCompressionSnapshot(state, messages)
     const compressionOmittedMessageIds = compression.view.omittedMessageIds

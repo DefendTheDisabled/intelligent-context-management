@@ -32,7 +32,7 @@ import {
 import { validateAcceptedReadingBinding } from "./reading-provenance"
 import type { OrdinaryCounterRegistry } from "../accounting/ordinary-body-counter"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
-import { resolveEpochBodyCounter } from "./ordinary-accounting"
+import { epochBodyDescriptor, resolveEpochBodyCounter } from "./ordinary-accounting"
 
 /**
  * Check session state for compaction events and update turn count.
@@ -493,6 +493,19 @@ export async function restoreFromPersistence(
         persisted.ordinaryCounterEpoch,
         sessionId,
     )
+    // CP-ctx-058 L1b-ii — STATE-RESTORE INGRESS. This is the last async point before the epoch
+    // gate below, and the gate is unforgiving: `resolveEpochBodyCounter` returning null CLEARS the
+    // epoch, and a cleared epoch is indistinguishable from ordinary fresh state. Preparation must
+    // therefore complete HERE rather than be discovered by a synchronous consumer afterwards.
+    //
+    // ONE placement covers every restore caller — system recovery, transform restore and command
+    // restore all funnel through this function, so wiring them separately would be three chances
+    // to miss one. Failure is absorbed by `prepareDescriptor` and reported as a per-dependency
+    // admission outcome; it must never throw out of a hook.
+    const persistedEpochDescriptor = epochBodyDescriptor(persisted.ordinaryCounterEpoch)
+    if (persistedEpochDescriptor) {
+        await state.ordinaryCounters?.prepareDescriptor(persistedEpochDescriptor)
+    }
     const restoredCounter = validatedBinding
         ? resolveEpochBodyCounter(state, persisted.ordinaryCounterEpoch)
         : null
