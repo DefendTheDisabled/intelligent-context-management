@@ -9,7 +9,7 @@ import { build } from "esbuild"
 import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
+import { CLAUDE_MODEL_REGISTRATIONS, routeKey } from "../lib/accounting/model-registrations.js"
 import { CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family.js"
 import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import {
@@ -1373,13 +1373,14 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
  * distinguishes it is WHERE the work happened.
  */
 describe("CP-ctx-058 L1b-ii - ingress preparation", () => {
-    async function lazyRegistry(opts: { failing?: boolean } = {}) {
-        const selected = selectedCounter()
-        const counts = { async: 0, sync: 0 }
-        const reg = await createOrdinaryCounterRegistry({
-            legacyCounter: LEGACY_BODY_COUNTER,
-            logger: noopLogger,
-            registrations: CLAUDE_MODEL_REGISTRATIONS,
+async function lazyRegistry(opts: { failing?: boolean; routes?: Map<string, any> } = {}) {
+    const selected = selectedCounter()
+    const counts = { async: 0, sync: 0 }
+    const reg = await createOrdinaryCounterRegistry({
+        legacyCounter: LEGACY_BODY_COUNTER,
+        logger: noopLogger,
+        registrations: CLAUDE_MODEL_REGISTRATIONS,
+        ...(opts.routes ? { routes: opts.routes } : {}),
             profiles: [
                 {
                     descriptor: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR,
@@ -1535,6 +1536,87 @@ describe("CP-ctx-058 L1b-ii - ingress preparation", () => {
             "the reading's counter must already be prepared when the epoch is determined",
         )
         assert.equal(counts.sync, 0)
+    })
+
+    /** A route that qualifies ITSELF — selection keys on (providerId, modelId) with no API identity. */
+    const SELF_QUALIFIED_READING = {
+        providerId: "anthropic",
+        modelId: "opus-selfqual",
+        apiModelId: null,
+    }
+    const SELF_QUALIFYING_ROUTES = new Map([
+        [
+            routeKey(SELF_QUALIFIED_READING.providerId, SELF_QUALIFIED_READING.modelId),
+            {
+                ...SELF_QUALIFIED_READING,
+                corroboration: null,
+                bodyProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
+                admission: "exact" as const,
+                evidenceRef: "testing/model-tokenizers/cp-ctx-058/test-only-self-qualified.md",
+            },
+        ],
+    ])
+
+    function coldReadingState(reg: Parameters<typeof createSessionState>[0], tag: string): SessionState {
+        const state = createSessionState(reg)
+        state.sessionId = `ses_${tag}_${Math.random().toString(36).slice(2)}`
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        // The three STORED sources are all empty, which is the whole point: only the raw reading
+        // can name a modern profile here.
+        state.ordinaryCounterEpoch = null
+        state.acceptedReadingBinding = null
+        state.ordinaryReadingIdentity = null
+        state.modelLimitsFor = {
+            providerId: "openai",
+            modelId: "gpt-5.6-sol",
+            apiModelId: "gpt-5.6-sol",
+        } as any
+        return state
+    }
+
+    it("F-E: prepares the profile the RAW READING selects, when no stored identity names it", async () => {
+        // Astra's reproduction, reduced to its discriminating shape. F-C covered the accepted
+        // reading's identity — a RECORDED fact. This is the case where nothing is recorded at
+        // all: a cold session, an outgoing GPT request, and a historical Opus reading on a
+        // self-qualifying route. `modelLimitsFor` is GPT and the other two sources are empty, so
+        // preparation that examines only stored identities readies nothing, and selection then
+        // builds the engine synchronously inside the accounting region.
+        const { reg, counts } = await lazyRegistry({ routes: SELF_QUALIFYING_ROUTES })
+        const state = coldReadingState(reg, "fe")
+        const messages = [assistant(state, "a1", 100, 80_000, SELF_QUALIFIED_READING as any)]
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false)
+
+        // EXACTLY the ingress call, including the selection both ingresses now pass.
+        await prepareOrdinaryDependencies(state, selectProviderReading(messages))
+
+        assert.equal(counts.async, 1, "the reading-selected dependency must be prepared")
+        assert.equal(counts.sync, 0)
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), true)
+
+        // The real producer then runs with nothing left to load.
+        const observed = observeReadingCurrency(state, messages, selectProviderReading(messages)!)
+        assert.ok(observed)
+        assert.deepEqual(reg.synchronousFallbacks(), [])
+        assert.equal(counts.sync, 0)
+    })
+
+    it("CONTROL: with the route unqualified, the same shape loads NO engine and selects legacy", async () => {
+        // The identical state with the route removed. Without this, the positive above would be
+        // satisfied by a preparation that simply loaded everything it could reach — which is the
+        // one thing A1 forbids.
+        const { reg, counts } = await lazyRegistry()
+        const state = coldReadingState(reg, "fe_ctl")
+        const messages = [assistant(state, "a1", 100, 80_000, SELF_QUALIFIED_READING as any)]
+
+        await prepareOrdinaryDependencies(state, selectProviderReading(messages))
+
+        assert.equal(counts.async, 0, "nothing qualifies this reading, so no engine may load")
+        assert.equal(counts.sync, 0)
+        assert.equal(
+            reg.selectPreferred(SELF_QUALIFIED_READING as any).counter.profileId,
+            LEGACY_BODY_COUNTER.profileId,
+        )
     })
 
     it("an ingress whose dependency FAILS degrades to the declared fallback and caches it", async () => {

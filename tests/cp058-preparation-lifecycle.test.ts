@@ -33,6 +33,10 @@ import {
     SELECTED_CTOK_V5_OPUS_ARTIFACT,
     SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
 } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { wasmAssetEngineTelemetry } from "../lib/accounting/wasm-asset-engine.js"
+import { resolveEpochBodyCounter } from "../lib/state/ordinary-accounting.js"
+import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
+import type { SessionState } from "../lib/state/types.js"
 import type {
     OrdinaryBodyCounter,
     OrdinaryBodyCounterDescriptor,
@@ -690,5 +694,122 @@ describe("CP-ctx-058 L2b T8 — per-dependency isolation across two real artifac
         assert.equal(sonnet.count(LADDER), 3)
         assert.equal(warnings.length, 1)
         assert.equal(warnings[0].dependencyId, SELECTED_CTOK_V5_OPUS_DESCRIPTOR.assetId)
+    })
+
+    /** Like `registryOn`, but with the synchronous bounded fallback ENABLED. */
+    async function syncCapableRegistryOn(assetDirectory: URL) {
+        const warnings: any[] = []
+        const registry = await createOrdinaryCounterRegistry({
+            legacyCounter: LEGACY_BODY_COUNTER,
+            logger: { warn: (_message: string, details: unknown) => warnings.push(details) },
+            synchronousFallback: true,
+            routes: RETAINED_ROUTES,
+            profiles: productionProfiles(assetDirectory),
+        })
+        return { registry, warnings }
+    }
+
+    it("F-F: a sync load declines while ANOTHER registry builds the same engine, and that is not a failure", async () => {
+        const directory = packedAssetDirectory("l2fix-cross-registry")
+        const before = wasmAssetEngineTelemetry()
+
+        const { registry: a } = await registryOn(directory)
+        const { registry: b, warnings: bWarnings } = await syncCapableRegistryOn(directory)
+
+        // A starts building and is deliberately NOT awaited, so the shared engine cache holds an
+        // in-flight construction for this exact (asset, directory) at the moment B asks.
+        const inflight = a.prepareFor(OPUS)
+
+        // B is a DIFFERENT registry, so its own `inflight` map is empty and F-B's registry-local
+        // guard cannot see A's attempt. Only the shared-engine boundary can — and the host does
+        // not guarantee one registry per process.
+        const declined = b.selectPreferred(SONNET)
+        assert.equal(declined.counter, b.legacy)
+        assert.equal(b.isPrepared(CLAUDE_UTOK_V5_SONNET_DESCRIPTOR), false)
+
+        await inflight
+
+        // ONE engine for one artifact, across two registries and both code paths.
+        const after = wasmAssetEngineTelemetry()
+        assert.equal(after.modules - before.modules, 1)
+        assert.equal(after.instances - before.instances, 1)
+
+        // THE DISCRIMINATING HALF: the decline was not recorded. A `recordFailure` here would
+        // cache a terminal outcome and permanently disable this dependency for B over nothing
+        // but a schedule — so B must still be able to prepare and count afterwards.
+        assert.deepEqual(bWarnings, [])
+        const late = await b.prepareFor(SONNET)
+        assert.equal(late?.ready, true)
+        assert.equal(b.selectPreferred(SONNET).counter.count(LADDER), 3)
+    })
+
+    it("CONTROL: the same-registry schedule was already coherent, so the engine delta discriminates", async () => {
+        const directory = packedAssetDirectory("l2fix-same-registry-control")
+        const before = wasmAssetEngineTelemetry()
+        const { registry } = await syncCapableRegistryOn(directory)
+
+        // The identical schedule inside ONE registry. It is here so the cross-registry "1" above
+        // means something: an instrument that reported 1 unconditionally would report it here too.
+        //
+        // MEASURED, AND IT CORRECTS WHAT I FIRST WROTE HERE. I described this as "the case that
+        // was never broken". Mutation mH — removing the engine-level `pending` check — kills THIS
+        // test as well as the cross-registry one. So F-B's registry-local `inflight` decline is
+        // not by itself what holds one engine per artifact even within a single registry; the
+        // shared-boundary check participates in both schedules. The control still discriminates
+        // (it fails when the fix is absent and passes when present) — it just is not the
+        // untouched baseline I assumed.
+        const inflight = registry.prepareFor(OPUS)
+        registry.selectPreferred(SONNET)
+        await inflight
+
+        const after = wasmAssetEngineTelemetry()
+        assert.equal(after.modules - before.modules, 1)
+        assert.equal(after.instances - before.instances, 1)
+    })
+
+    it("DISCRIMINATOR: a failure on ONE dependency leaves another's cold resolveDescriptor path open", async () => {
+        const directory = packedAssetDirectory("l2fix-disc-resolve-descriptor")
+        writeFileSync(new URL(CLAUDE_UTOK_ALL_FAMILY_ARTIFACT.file, directory), "not the artifact")
+        const { registry } = await syncCapableRegistryOn(directory)
+
+        const broken = await registry.prepareFor(OPUS)
+        assert.equal(broken?.ready, false)
+        assert.equal(broken?.failure?.code, "asset-integrity")
+
+        // THE SHAPE THAT DISCRIMINATES: a profile that is registered, HEALTHY and NOT PREPARED,
+        // while a DIFFERENT dependency carries the recorded failure. Every assertion that
+        // prepares the healthy dependency first is blind here, because `selectProfile` returns a
+        // prepared counter before it ever consults `engineFailures`.
+        assert.equal(registry.isPrepared(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), false)
+        const counter = registry.resolveDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR)
+        assert.notEqual(counter, null)
+        assert.equal(counter!.count("hello world\n"), 3)
+    })
+
+    it("DISCRIMINATOR: and through the epoch resolver, the path whose null silently clears an epoch", async () => {
+        // Mint a real epoch string for the retained profile from a clean root. The string embeds
+        // the descriptor triple, not the directory, so it is the same string the corrupt-root
+        // registry would have to reproduce.
+        const clean = packedAssetDirectory("l2fix-disc-epoch-mint")
+        const { registry: minting } = await registryOn(clean)
+        await minting.prepareDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR)
+        const retainedCounter = minting.resolveDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR)
+        assert.notEqual(retainedCounter, null)
+        const epoch = buildOrdinaryCounterEpoch(OPUS_RETAINED_ROUTE, retainedCounter!)
+        assert.notEqual(epoch, null)
+
+        const directory = packedAssetDirectory("l2fix-disc-epoch")
+        writeFileSync(new URL(CLAUDE_UTOK_ALL_FAMILY_ARTIFACT.file, directory), "not the artifact")
+        const { registry } = await syncCapableRegistryOn(directory)
+        assert.equal((await registry.prepareFor(OPUS))?.ready, false)
+
+        // `resolveEpochBodyCounter` returning null is exactly what CLEARS a restored epoch at
+        // `state.ts`, and a cleared epoch is indistinguishable from ordinary fresh state — the
+        // failure mode §4.1 calls the likeliest to pass unnoticed. An unrelated dependency's
+        // failure must not reach it.
+        const state = { ordinaryCounters: registry } as unknown as SessionState
+        const resolved = resolveEpochBodyCounter(state, epoch)
+        assert.notEqual(resolved, null)
+        assert.equal(resolved!.count("hello world\n"), 3)
     })
 })

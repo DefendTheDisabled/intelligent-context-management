@@ -1,4 +1,12 @@
-import type { OrdinaryBodyCounter, OrdinaryBodyCounterDescriptor } from "../accounting/ordinary-body-counter"
+import type {
+    OrdinaryBodyCounter,
+    OrdinaryBodyCounterDescriptor,
+    OrdinaryCounterLookupIdentity,
+} from "../accounting/ordinary-body-counter"
+// TYPE-ONLY, and deliberately so: `messages/sync` already imports `resolveEpochBodyCounter` from
+// this module, so a value import back would close a runtime cycle. The type is erased, and the
+// selection itself arrives as a parameter from each ingress.
+import type { ProviderReadingSelection } from "../messages/sync"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
 import type { SessionState } from "./types"
 import { parseOrdinaryCounterEpoch, LEGACY_STRUCTURE_REVISION, NO_BRIDGE_REVISION } from "./ordinary-counter-epoch"
@@ -62,23 +70,71 @@ export function epochBodyDescriptor(epoch: unknown): OrdinaryBodyCounterDescript
  * Preparation failure is absorbed per dependency by the registry, so this never throws out of a
  * hook: a broken engine is an admission outcome, not an exception.
  */
-export async function prepareOrdinaryDependencies(state: SessionState): Promise<void> {
+export async function prepareOrdinaryDependencies(
+    state: SessionState,
+    selectedReading?: ProviderReadingSelection | null,
+): Promise<void> {
     const registry = state.ordinaryCounters
     if (!registry) return
     const seen = new Set<string>()
+    const prepare = async (identity: OrdinaryCounterLookupIdentity | null | undefined) => {
+        if (!identity) return
+        const key = `${identity.providerId}\u0000${identity.modelId}\u0000${identity.apiModelId ?? ""}`
+        if (seen.has(key)) return
+        seen.add(key)
+        await registry.prepareFor(identity)
+    }
     for (const identity of [
         state.modelLimitsFor,
         state.acceptedReadingBinding?.identity,
         state.ordinaryReadingIdentity,
     ]) {
-        if (!identity) continue
-        const key = `${identity.providerId}\u0000${identity.modelId}\u0000${identity.apiModelId ?? ""}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        await registry.prepareFor(identity)
+        await prepare(identity)
+    }
+    for (const identity of prospectiveReadingIdentities(state, selectedReading)) {
+        await prepare(identity)
     }
     const epochDescriptor = epochBodyDescriptor(state.ordinaryCounterEpoch)
     if (epochDescriptor) await registry.prepareDescriptor(epochDescriptor)
+}
+
+/**
+ * F-E — THE SELECTED RAW READING, which none of the stored identities can stand in for.
+ *
+ * The three stored identities above are all *recorded* facts: today's model, a saved binding, a
+ * settled reading identity. A cold session has none of them, yet `observeReadingCurrency` still
+ * resolves a counter from the raw provider reading — and a **self-qualified route** or a
+ * **generation-class proxy** selects on `(providerId, modelId)` alone, so it can select a modern
+ * profile that nothing stored has named. That is the gap: preparation examined what was
+ * remembered, while selection reads what just arrived.
+ *
+ * TWO candidate identities, because the reading's `apiModelId` is not settled here. The real
+ * resolution nulls it when the forward observation conflicts with a saved binding; we cannot
+ * evaluate that without duplicating `observeReadingCurrency`'s conflict logic, and duplicating it
+ * is precisely how two ingresses drift apart. So we prepare what the reading could select under
+ * either outcome. This is BOUNDED, not eager: each identity resolves to at most one dependency,
+ * the two usually resolve to the same one, and `prepareFor` short-circuits on an already-ready
+ * dependency — so the second call costs nothing except in the case that would otherwise have
+ * taken a synchronous fallback.
+ */
+function prospectiveReadingIdentities(
+    state: SessionState,
+    selectedReading?: ProviderReadingSelection | null,
+): OrdinaryCounterLookupIdentity[] {
+    if (!selectedReading) return []
+    const providerId = selectedReading.info.providerID || "unknown-provider"
+    const modelId = selectedReading.info.modelID || "unknown-model"
+    const identities: OrdinaryCounterLookupIdentity[] = [{ providerId, modelId, apiModelId: null }]
+    const forward = state.ordinaryRequestObservations.get(selectedReading.info.id)
+    if (
+        forward &&
+        forward.providerId === selectedReading.info.providerID &&
+        forward.modelId === selectedReading.info.modelID &&
+        forward.apiModelId
+    ) {
+        identities.push({ providerId, modelId, apiModelId: forward.apiModelId })
+    }
+    return identities
 }
 
 export function resolveEpochBodyCounter(state: SessionState, epoch: unknown): OrdinaryBodyCounter | null {

@@ -213,7 +213,10 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     // FIRST actual use — reaching counting through neither `updateContextUsage` nor
     // `preflightOverflowAccounting`. Prepare what the DETACHED clone names: it carries the epoch
     // copied above, and the registry is process-shared, so the work is not repeated per sweep.
-    await prepareOrdinaryDependencies(state)
+    // F-E — the detached clone's reading is prepared too: sweep can be a session's FIRST actual
+    // use, so a self-qualified or class-proxy selection from the raw reading has had no earlier
+    // ingress to prepare it.
+    await prepareOrdinaryDependencies(state, selectProviderReading(messages))
 
     const compression = deriveCurrentCompressionSnapshot(state, messages)
     const compressionOmittedMessageIds = compression.view.omittedMessageIds

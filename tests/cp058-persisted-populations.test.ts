@@ -128,7 +128,17 @@ function preL2Registry(): any {
 }
 
 /** Bundle `lib/state/state.ts` at an exact commit, reading Git-object bytes directly. */
+/** The reader at `commit`. F-H also needs the WRITER, so the bundler below takes an entry point. */
 async function loadReaderAt(commit: string): Promise<any> {
+    return loadModuleAt(commit, "lib/state/state.ts")
+}
+
+/** The writer at `commit` — `snapshotPersistedSessionState` / `savePersistedSessionState`. */
+async function loadWriterAt(commit: string): Promise<any> {
+    return loadModuleAt(commit, "lib/state/persistence.ts")
+}
+
+async function loadModuleAt(commit: string, entry: string): Promise<any> {
     // INSIDE the tree, deliberately. The bundle leaves its third-party imports external, so Node
     // must be able to resolve them by ordinary package lookup — which only works if the emitted
     // module can walk up to the worktree's `node_modules`. A Temp location cannot. `.cache` inside
@@ -151,7 +161,7 @@ async function loadReaderAt(commit: string): Promise<any> {
         }
     }
     await build({
-        entryPoints: ["old:lib/state/state.ts"],
+        entryPoints: [`old:${entry}`],
         outfile,
         bundle: true,
         platform: "node",
@@ -202,7 +212,7 @@ async function loadReaderAt(commit: string): Promise<any> {
             },
         }],
     })
-    return import(`${pathToFileURL(outfile).href}?commit=${commit}`)
+    return import(`${pathToFileURL(outfile).href}?commit=${commit}&entry=${entry}`)
 }
 
 /** Write a sidecar whose accepted epoch is built over `descriptor`, with tagged stats. */
@@ -331,9 +341,11 @@ describe("CP-ctx-058 L2b — persisted populations (CP 5.6 / 12.1)", () => {
         // by the epoch string. So a rollback resets the live counter rather than resuming it under
         // arithmetic that did not produce it.
         //
-        // The consequence for 12.1 is the useful part: rollback costs live numeric CONTINUITY and
-        // costs NO DATA. The tagged pair survives verbatim under the new profile's key, so rolling
-        // forward again resumes it exactly.
+        // WHAT THIS DOES AND DOES NOT ESTABLISH — corrected after Astra's post-L2 audit. It shows
+        // the old reader ADMITS the sidecar and PRESERVES the tagged pair. It says nothing about
+        // what happens once the old build SAVES, and I previously read "costs no data" off it,
+        // which was wrong: this is a read, and the loss is a write. The F-H test below drives the
+        // full read -> write -> read cycle and measures it.
         assert.equal(restored.stats.manageTokenCounter, 0)
         assert.equal(restored.stats.totalManageTokens, 0)
 
@@ -346,5 +358,86 @@ describe("CP-ctx-058 L2b — persisted populations (CP 5.6 / 12.1)", () => {
         await oldReader.restoreFromPersistence(control, retained.sessionId, noopLogger, [])
         assert.equal(control.ordinaryCounterEpoch, retained.epoch)
         assert.notEqual(control.ordinaryCounterEpoch, restored.ordinaryCounterEpoch)
+    })
+
+    it("F-H: read -> write -> read — the old build's next SAVE is what costs the epoch statistics", async () => {
+        // Astra's post-L2 finding, and it corrects how I read population (iii). (iii) shows the
+        // old reader ADMITS the sidecar and preserves the tagged totals — but that is a READ, and
+        // the loss is a WRITE. The restored state carries LIVE ZEROS under a RETAINED
+        // `stats.counterEpoch`, and the writer keys `epochTotals` off exactly that field, so the
+        // next ordinary save writes 0/0 over the preserved 11/222 and persists a null epoch;
+        // afterwards the reading binding no longer validates against it.
+        //
+        // Mechanism, source-verified at `39822c5`: `state.ts` retains `stats.counterEpoch` while
+        // returning zero live counters when the descriptor is unavailable, and `persistence.ts`
+        // then flushes those zeros under that same key — its modern-epoch guard passes because a
+        // CP-058 epoch string IS modern. The writer is unchanged from `54a33bc`, so this is the
+        // old build behaving exactly as it always did.
+        const registry = await currentRegistry()
+        const oldReader = await loadReaderAt(PRE_L2_COMMIT)
+        const oldWriter = await loadWriterAt(PRE_L2_COMMIT)
+        const written = await writeSession(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR, registry)
+
+        // 1. READ with the old build — population (iii), restated as this test's premise.
+        const rolledBack = oldReader.createSessionState(preL2Registry())
+        rolledBack.sessionId = written.sessionId
+        await oldReader.restoreFromPersistence(rolledBack, written.sessionId, noopLogger, [])
+        assert.equal(rolledBack.ordinaryCounterEpoch, null)
+        assert.deepEqual(rolledBack.stats.epochTotals?.[written.epoch], {
+            manageTokenCounter: 11,
+            totalManageTokens: 222,
+        })
+
+        // 2. WRITE with the old build. An ordinary save, nothing exotic — which is the point.
+        await oldWriter.savePersistedSessionState(
+            written.sessionId,
+            oldWriter.snapshotPersistedSessionState(rolledBack),
+            noopLogger,
+            { raw: [] },
+        )
+
+        // 3. READ AGAIN with the current build. THE LOSS IS HERE.
+        const rolledForward = createSessionState(registry)
+        rolledForward.sessionId = written.sessionId
+        await restoreFromPersistence(rolledForward, written.sessionId, noopLogger, [])
+        assert.deepEqual(rolledForward.stats.epochTotals?.[written.epoch], {
+            manageTokenCounter: 0,
+            totalManageTokens: 0,
+        })
+        assert.equal(rolledForward.ordinaryCounterEpoch, null)
+        assert.equal(rolledForward.acceptedReadingBinding, null)
+    })
+
+    it("CONTROL: the identical cycle over the RETAINED profile keeps its statistics", async () => {
+        // The same three steps through the same two builds, with one difference: an epoch the old
+        // build CAN resolve. It restores, so the live counters are real rather than zero and the
+        // save writes them back intact. Without this, the loss above could be blamed on
+        // round-tripping between builds; with it, the cause is specifically a descriptor the old
+        // build cannot resolve.
+        const registry = await currentRegistry()
+        const oldReader = await loadReaderAt(PRE_L2_COMMIT)
+        const oldWriter = await loadWriterAt(PRE_L2_COMMIT)
+        const written = await writeSession(SELECTED_CTOK_V5_OPUS_DESCRIPTOR, registry)
+
+        const rolledBack = oldReader.createSessionState(preL2Registry())
+        rolledBack.sessionId = written.sessionId
+        await oldReader.restoreFromPersistence(rolledBack, written.sessionId, noopLogger, [])
+        assert.equal(rolledBack.ordinaryCounterEpoch, written.epoch)
+
+        await oldWriter.savePersistedSessionState(
+            written.sessionId,
+            oldWriter.snapshotPersistedSessionState(rolledBack),
+            noopLogger,
+            { raw: [] },
+        )
+
+        const rolledForward = createSessionState(registry)
+        rolledForward.sessionId = written.sessionId
+        await restoreFromPersistence(rolledForward, written.sessionId, noopLogger, [])
+        assert.deepEqual(rolledForward.stats.epochTotals?.[written.epoch], {
+            manageTokenCounter: 11,
+            totalManageTokens: 222,
+        })
+        assert.equal(rolledForward.ordinaryCounterEpoch, written.epoch)
     })
 })

@@ -236,6 +236,13 @@ async function readAndValidateInventory(path) {
         known.add(asset.assetId)
     }
 
+    // F-G — the SAME uniqueness invariant the compiled reader enforces
+    // (`qualified-inventory.ts`, `profiles repeat …`). Without it this build-time gate accepted
+    // an inventory the runtime then refused: a duplicated profile id with a consistent manifest
+    // passed the copier, verified every packed file, and only failed when the compiled loader
+    // parsed the same file at import. A gate that admits what its consumer rejects is worse than
+    // no gate — it moves the failure from the build to the first session.
+    const seenProfileIds = new Set()
     const profiles = inventory.profiles.map((profile, index) => {
         const label = `profiles[${index}]`
         if (profile === null || typeof profile !== "object" || Array.isArray(profile)) {
@@ -248,8 +255,13 @@ async function readAndValidateInventory(path) {
         if (!Number.isSafeInteger(profile.family) || profile.family < 0) {
             inventoryInvalid(`${label}.family must be a non-negative safe integer`)
         }
+        const profileId = inventoryText(profile.profileId, `${label}.profileId`)
+        if (seenProfileIds.has(profileId)) {
+            inventoryInvalid(`profiles repeat ${JSON.stringify(profileId)}`)
+        }
+        seenProfileIds.add(profileId)
         return {
-            profileId: inventoryText(profile.profileId, `${label}.profileId`),
+            profileId,
             algorithmRevision: inventoryText(
                 profile.algorithmRevision,
                 `${label}.algorithmRevision`,

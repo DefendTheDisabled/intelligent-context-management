@@ -64,6 +64,41 @@ const engines = new Map<string, WasmAssetEngine>()
 /** In-flight async construction, so two concurrent facade loads coalesce onto one compile. */
 const pending = new Map<string, Promise<WasmAssetEngine>>()
 
+/**
+ * F-F — A DECLINE, NOT A FAILURE. Raised when a synchronous load finds an async construction for
+ * this exact `(assetId, assetDirectory)` already in flight.
+ *
+ * Why it needs its own type. A registry declines its OWN in-flight attempt via `inflight`
+ * (F-B), but `engines`/`pending` are MODULE state shared by every registry in the process, and
+ * the host does not guarantee one registry per process — it initializes through directory-keyed
+ * instance state. So registry B's synchronous path can reach an artifact registry A is already
+ * building, pass all of B's local guards, compile a second module and overwrite the cache entry:
+ * two modules, two instances, and the later completion silently replacing the earlier engine.
+ *
+ * The precedence is F-B's, lifted to the shared boundary: the in-flight attempt owns the outcome
+ * and the synchronous caller declines. What matters is that declining is NOT an engine failure —
+ * recording it would cache a terminal outcome for a dependency that is merely busy, permanently
+ * disabling a profile because of a transient schedule. The caller returns the truthful
+ * `engine-not-prepared` state for that one call and the in-flight attempt settles it for the rest.
+ */
+export class WasmAssetEnginePendingElsewhereError extends Error {
+    readonly enginePendingElsewhere = true as const
+    constructor(assetId: string, assetDirectory: URL) {
+        super(
+            `WASM asset engine construction is already in flight for ${assetId} at ${assetDirectory.href}; the synchronous caller declines rather than building a second engine`,
+        )
+        this.name = "WasmAssetEnginePendingElsewhereError"
+    }
+}
+
+/** True for the F-F decline above. Callers must treat it as "not prepared", never as a failure. */
+export function isEnginePendingElsewhere(error: unknown): boolean {
+    return (
+        error instanceof Error &&
+        (error as { enginePendingElsewhere?: unknown }).enginePendingElsewhere === true
+    )
+}
+
 export function wasmAssetEngineTelemetry(): {
     readonly modules: number
     readonly instances: number
@@ -403,6 +438,12 @@ export function loadQualifiedCounterSync(
         const ready = engines.get(key)
         if (ready) {
             engine = ready
+        } else if (pending.has(key)) {
+            // F-F — see `WasmAssetEnginePendingElsewhereError`. Building here would produce a
+            // second module and instance for one artifact and let the pending completion
+            // overwrite this entry. Declining costs this one call its modern count; it does not
+            // cost the dependency its admission.
+            throw new WasmAssetEnginePendingElsewhereError(asset.assetId, assetDirectory)
         } else {
             engine = buildEngineSync(asset, profileId, assetDirectory)
             engines.set(key, engine)

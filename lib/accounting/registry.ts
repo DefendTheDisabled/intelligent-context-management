@@ -24,6 +24,7 @@ import {
     loadSelectedCtokV5OpusCounterSync,
     SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
 } from "./selected-ctok-v5-opus.js"
+import { isEnginePendingElsewhere } from "./wasm-asset-engine.js"
 
 import {
     CLAUDE_MODEL_REGISTRATIONS,
@@ -371,6 +372,13 @@ export async function createOrdinaryCounterRegistry(
                 )
             }
         } catch (error) {
+            // F-F — A DECLINE IS NOT A FAILURE, and conflating them is the whole hazard here.
+            // `inflight` above guards this registry's own attempt, but the engine cache is
+            // MODULE state shared across every registry in the process, so another registry can
+            // be mid-construction on this exact artifact. Recording that would cache a terminal
+            // engine failure and permanently disable a profile because of a transient schedule.
+            // Stay unprepared for this one call; the in-flight attempt settles the dependency.
+            if (isEnginePendingElsewhere(error)) return false
             // Staged, so a mid-dependency failure publishes nothing (F-A on the sync path too).
             recordFailure(dependencyId, reasonFor(error))
             return false

@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { parseQualifiedInventory } from "../lib/accounting/qualified-inventory.js"
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const SCRIPT = join(ROOT, "scripts", "copy-runtime-assets.mjs")
@@ -423,6 +424,43 @@ describe("CP-ctx-053 C1 — bounded build copier", () => {
         const malformedResult = runFixture(malformed)
         assert.notEqual(malformedResult.status, 0)
         assert.match(malformedResult.stderr, /Qualified inventory .* is invalid/)
+    })
+
+    it("F-G: the copier and the compiled reader agree on inventory validity, duplicates included", () => {
+        // THE DEFECT WAS A DIVERGENCE, not a missing check in the abstract. The copier lacked the
+        // duplicate-profile-id invariant the compiled reader enforces, so a duplicated profile
+        // with a consistent manifest passed the build gate — all eleven files verified — and was
+        // then refused by the loader at import. A build gate that admits what its consumer
+        // rejects moves the failure from the build to the first session.
+        //
+        // The assertion is therefore AGREEMENT between the two gates, on BOTH verdicts.
+        const inventoryText = (root: string) =>
+            readFileSync(join(root, "lib", "accounting", INVENTORY_FILE), "utf8")
+
+        // POSITIVE: a healthy package passes both.
+        const healthy = freshRetainedPackageFixture("fg-healthy")
+        const healthyResult = runFixture(healthy)
+        assert.equal(healthyResult.status, 0, healthyResult.stderr)
+        assert.doesNotThrow(() => parseQualifiedInventory(inventoryText(healthy)))
+
+        // NEGATIVE: a duplicated profile id. The duplicate is a copy of an existing entry, so the
+        // inventory stays internally consistent and the duplicate itself is what fires rather
+        // than some downstream mismatch.
+        const duplicate = freshRetainedPackageFixture("fg-duplicate-profile")
+        const duplicatePath = join(duplicate, "lib", "accounting", INVENTORY_FILE)
+        const inventory = JSON.parse(readFileSync(duplicatePath, "utf8"))
+        inventory.profiles.push({ ...inventory.profiles[0] })
+        writeFileSync(duplicatePath, JSON.stringify(inventory, null, 4))
+
+        const duplicateResult = runFixture(duplicate)
+        assert.notEqual(duplicateResult.status, 0, "the copier must refuse a duplicated profile id")
+        assert.match(duplicateResult.stderr, /profiles repeat/)
+        assert.throws(() => parseQualifiedInventory(inventoryText(duplicate)), /profiles repeat/)
+        assert.equal(
+            existsSync(join(duplicate, "dist", "lib", "accounting", "assets")),
+            false,
+            "a refused inventory must not have created any destination",
+        )
     })
 
     it("contains no cleanup, recursive delete, part-file, fsync, or cwd-relative machinery", () => {

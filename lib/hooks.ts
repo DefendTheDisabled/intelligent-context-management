@@ -2026,7 +2026,13 @@ export function createChatMessageTransformHandler(
         // resolves the ACCEPTED EPOCH rather than today's model, so a session carrying a retained
         // historical profile needs that profile prepared even when the outgoing model is different.
         // Preparing only `modelLimitsFor` would leave exactly the mixed-model session unprepared.
-        await prepareOrdinaryDependencies(state)
+        //
+        // F-E — and a THIRD source, which no stored identity can stand in for: the raw provider
+        // reading this step selected. A cold session has no binding and no settled reading
+        // identity, yet a self-qualified route or a class proxy still selects a modern profile
+        // from that reading alone. The selection is passed in rather than taken inside the helper
+        // because `messages/sync` already imports from `state/ordinary-accounting`.
+        await prepareOrdinaryDependencies(state, selectProviderReading(output.messages))
         updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 
