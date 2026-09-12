@@ -939,14 +939,36 @@ export async function emitBasisNotices(
                 storedVariant: delivery.storedVariant,
                 delivery: "attempted",
             })
-            await client?.tui?.showToast?.({
-                body: {
-                    title: "ICM: token counts are approximate",
-                    message: `${formatBasisNotice(record)}\n\nAffects session: ${record.ownerSessionId}`,
-                    variant: "info",
-                    duration: 8000,
-                },
-            })
+            // CONTAINED, because a diagnostic must never take down the request.
+            //
+            // `sendIgnoredMessage` catches its own transport error and resolves — which is exactly
+            // why delivery here is recorded as ATTEMPTED and never CONFIRMED. This channel was
+            // added without that property: optional chaining guards a MISSING method, not a
+            // REJECTING promise, so a failed fetch propagated out of `emitBasisNotices` and
+            // rejected the transform hook *after* accounting had already produced its figure. The
+            // notice is the least important thing in the step; it must not be able to fail it.
+            //
+            // The attempt is logged ABOVE, before the send, so the record stands either way; a
+            // failure adds its own line carrying the same ledger key.
+            try {
+                await client?.tui?.showToast?.({
+                    body: {
+                        title: "ICM: token counts are approximate",
+                        message: `${formatBasisNotice(record)}\n\nAffects session: ${record.ownerSessionId}`,
+                        variant: "info",
+                        duration: 8000,
+                    },
+                })
+            } catch (error: any) {
+                logger.warn("Counter-basis notice toast failed", {
+                    ownerSessionId: record.ownerSessionId,
+                    modelLabel: record.modelLabel,
+                    status: record.status,
+                    channel: "toast-fallback",
+                    delivery: "attempted",
+                    error: error?.message ?? String(error),
+                })
+            }
             continue
         }
 

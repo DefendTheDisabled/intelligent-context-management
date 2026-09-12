@@ -1,0 +1,32 @@
+{
+    "landing": "CP-ctx-058 L4 fixes 3 — contained toast delivery; ordinary-use disclosure",
+    "notes": [
+        "(l) restores the escape: an unawaited-containment toast rejection propagated out of emitBasisNotices and rejected the TRANSFORM HOOK, after accounting had already produced its figure. A diagnostic must never be able to fail the request.",
+        "(m) restores the disclosure gap: with only countInformational marking, a cold command-first sweep counted, installed an output revision, and disclosed nothing — informational valuation is unavailable at that ingress.",
+        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe and must be reliably detected."
+    ],
+    "mutations": [
+        {
+            "id": "m",
+            "description": "the ordinary-use mark is removed, so ordinary-only counting discloses nothing again",
+            "type": "type-1",
+            "file": "lib/state/ordinary-accounting.ts",
+            "find": "            markOrdinaryUse(state, ordinary)",
+            "replace": "            void state",
+            "expectKills": [
+                "a cold command-first sweep discloses exactly once",
+                "ORDINARY-only counting marks this session",
+                "ORDINARY-only use produces exactly ONE notice at the ingress"
+            ]
+        },
+        {
+            "id": "l",
+            "description": "toast containment removed, so a rejecting transport escapes into the hook again",
+            "type": "type-1",
+            "file": "lib/hooks.ts",
+            "find": "            } catch (error: any) {\n                logger.warn(\"Counter-basis notice toast failed\", {",
+            "replace": "            } catch (error: any) {\n                if (error) throw error\n                logger.warn(\"Counter-basis notice toast failed\", {",
+            "expectKills": ["a REJECTING toast transport does not escape the emission"]
+        }
+    ]
+}

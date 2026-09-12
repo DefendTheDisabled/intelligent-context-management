@@ -30,6 +30,8 @@ import {
     countInformational,
     resolveInformationalBasis,
 } from "../lib/messages/informational-basis.js"
+import { pairedBodyCounter } from "../lib/state/ordinary-accounting.js"
+import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
 import { createSessionState } from "../lib/state/state.js"
 import { analyzeTokens } from "../lib/commands/context.js"
@@ -297,7 +299,7 @@ describe("CP-058 L4 fix — the emitted prompt carries the ROOT's parameters", (
         }
     }
 
-    async function emitOne(client: any) {
+    async function emitOne(client: any, logger: any = noopLogger) {
         recordBasisUse({
             ownerSessionId: "ses_root",
             ownerResolved: true,
@@ -309,7 +311,7 @@ describe("CP-058 L4 fix — the emitted prompt carries the ROOT's parameters", (
         })
         const childState: any = createSessionState()
         childState.sessionId = "ses_child"
-        await emitBasisNotices(client, childState, [], noopLogger)
+        await emitBasisNotices(client, childState, [], logger)
     }
 
     it("is ADDRESSED to the root", async () => {
@@ -386,6 +388,81 @@ describe("CP-058 L4 fix — the emitted prompt carries the ROOT's parameters", (
         await emitBasisNotices(second as any, createSessionState() as any, [], noopLogger)
         assert.equal(second.prompts.length, 0)
         assert.equal(second.toasts.length, 0)
+    })
+
+    it("⚠ a REJECTING toast transport does not escape the emission", async () => {
+        // The blocker: `showToast` was awaited without containment, so a rejected fetch propagated
+        // out of `emitBasisNotices` and rejected the TRANSFORM HOOK — after accounting had already
+        // produced its figure. `sendIgnoredMessage` contains its own transport error, which is why
+        // delivery is recorded as ATTEMPTED and never CONFIRMED; this channel was added without
+        // that property. A diagnostic must never be able to fail the request.
+        const warnings: any[] = []
+        const logger: any = {
+            ...noopLogger,
+            warn: (message: string, details: any) => warnings.push({ message, details }),
+            forSession() {
+                return logger
+            },
+        }
+        const client = {
+            session: {
+                get: async () => ({ data: ROOT_PAIR }),
+                prompt: async () => ({ data: {} }),
+            },
+            app: {
+                agents: async () => ({
+                    data: [{ name: ROOT_PAIR.agent, model: { providerID: "anthropic", modelID: "claude-opus-5" } }],
+                }),
+            },
+            tui: {
+                showToast: async () => {
+                    throw new Error("controlled transport rejection")
+                },
+            },
+        }
+        recordBasisUse({
+            ownerSessionId: "ses_root",
+            ownerResolved: true,
+            sessionId: "ses_child",
+            modelLabel: "openai/gpt-6-astra",
+            status: "unqualified",
+            basisLabel: "a general-purpose estimator (legacy)",
+            job: "context accounting",
+        })
+        const state: any = createSessionState()
+        state.sessionId = "ses_child"
+
+        // MUST NOT REJECT.
+        await emitBasisNotices(client as any, state, [], logger)
+
+        const failures = warnings.filter((w) => w.message.includes("toast failed"))
+        assert.equal(failures.length, 1, "the failure is recorded exactly once")
+        assert.equal(failures[0].details.channel, "toast-fallback")
+        assert.equal(
+            failures[0].details.delivery,
+            "attempted",
+            "attempted, never confirmed — the channel cannot report arrival either way",
+        )
+        assert.equal(failures[0].details.ownerSessionId, "ses_root", "carries the ledger key")
+    })
+
+    it("CONTROL: a RESOLVING toast transport records the attempt and no failure", async () => {
+        const warnings: any[] = []
+        const logger: any = {
+            ...noopLogger,
+            warn: (message: string, details: any) => warnings.push({ message, details }),
+            forSession() {
+                return logger
+            },
+        }
+        const client = capturingClient({ providerID: "anthropic", modelID: "claude-opus-5" })
+        await emitOne(client, logger)
+        assert.equal(client.toasts.length, 1)
+        assert.equal(
+            warnings.filter((w) => w.message.includes("toast failed")).length,
+            0,
+            "a successful transport records no failure",
+        )
     })
 
     it("sends NOTHING when the destination's pair cannot be established", async () => {
@@ -761,6 +838,147 @@ describe("CP-058 L4 fix — the disclosure waits for THIS session's counting (R3
         countInSession(state)
         await noteBasisUseAtIngress(clientFor("ses_solo"), state, "ses_solo", noopLogger, "probe")
         assert.equal(takeUnattemptedBasisNotices().length, 1)
+    })
+
+    it("⚠ ORDINARY-only counting marks this session (L4 fixes 3)", async () => {
+        // The should-fix: R3 left ONLY `countInformational` marking, and ordinary producers do not
+        // go through it. A cold command-first sweep counted twice, installed an output revision,
+        // and disclosed nothing — its log deferring "basis selected but not yet used" while
+        // informational valuation was unavailable at that ingress.
+        const state = sessionWithRequest("ses_ord")
+        pairedBodyCounter(state).count("some body text")
+        assert.equal(
+            hasCounterBeenUsed(state.countedProfileIds, legacyProfile(state)),
+            true,
+            "ordinary arithmetic shaped this session's numbers, so it is disclosable use",
+        )
+    })
+
+    it("CONTROL: obtaining the paired counter without counting marks nothing", async () => {
+        // Selection is not use — the distinction R3's predecessor got wrong. Building the counter
+        // must not mark; only `.count()` does.
+        const state = sessionWithRequest("ses_ord_ctl")
+        pairedBodyCounter(state)
+        assert.equal(hasCounterBeenUsed(state.countedProfileIds, legacyProfile(state)), false)
+    })
+
+    it("⚠ ORDINARY-only use produces exactly ONE notice at the ingress", async () => {
+        // The user-visible consequence, which is what the should-fix is actually about.
+        const state = sessionWithRequest("ses_ord_notice")
+        pairedBodyCounter(state).count("some body text")
+        await noteBasisUseAtIngress(
+            clientFor("ses_ord_notice"),
+            state,
+            "ses_ord_notice",
+            noopLogger,
+            "sweep valuation",
+        )
+        assert.equal(takeUnattemptedBasisNotices().length, 1)
+    })
+
+    it("CONTROL: a session with ordinary counting elsewhere still discloses only for itself", async () => {
+        const counted = sessionWithRequest("ses_ord_a")
+        const silent = sessionWithRequest("ses_ord_b")
+        pairedBodyCounter(counted).count("body")
+        await noteBasisUseAtIngress(clientFor("ses_ord_b"), silent, "ses_ord_b", noopLogger, "probe")
+        assert.equal(
+            takeUnattemptedBasisNotices().length,
+            0,
+            "ordinary use is per-session evidence, exactly as informational use is",
+        )
+    })
+
+    it("⚠ PRODUCER ACCEPTANCE: a cold command-first sweep discloses exactly once", async () => {
+        // Astra's reproduction, at the level she ran it. Sweep is the one ingress that can be a
+        // session's FIRST actual use, "reaching counting through neither `updateContextUsage` nor
+        // `preflightOverflowAccounting`" — and on a cold command-first state informational
+        // valuation is unavailable, so before this fix sweep counted, installed an output
+        // revision, and disclosed NOTHING.
+        //
+        // This drives the real `handleSweepCommand` and then the real ingress, composed the way
+        // hooks composes them (the command branch calls `discloseBasisAtCommandIngress` in its
+        // `finally`, after the handler has counted).
+        const { handleSweepCommand } = await import("../lib/commands/sweep.js")
+        const state = sessionWithRequest("ses_sweep")
+        // ⚠ THE FIXTURE MUST MAKE INFORMATIONAL VALUATION UNAVAILABLE, or this test passes for the
+        // wrong reason. With no epoch, `decideObservationCounter` step 1 returns a declared
+        // fallback on legacy — informational valuation is AVAILABLE, `syncToolCache` marks through
+        // `countInformational`, and the notice appears whether or not the ordinary mark exists.
+        // (Mutation `m` proved exactly that: it removed the ordinary mark and this test still
+        // passed.) A cold-restored session is the opposite shape: the epoch survives while
+        // `state.ts:522-523` clears the reading identity, so the decision is
+        // `unavailable (noAcceptedReading)` and ONLY ordinary counting can disclose.
+        state.ordinaryCounterEpoch = "epoch-restored-without-reading"
+        state.ordinaryReadingIdentity = null
+        const messages: any[] = [
+            {
+                info: { id: "u1", sessionID: "ses_sweep", role: "user", time: { created: 50 } },
+                parts: [{ id: "u1t", type: "text", messageID: "u1", text: "sweep me" }],
+            },
+            {
+                info: {
+                    id: "a1",
+                    sessionID: "ses_sweep",
+                    role: "assistant",
+                    time: { created: 100 },
+                    providerID: "openai",
+                    modelID: "gpt-6-astra",
+                    tokens: { input: 500, output: 10, cache: { read: 0, write: 0 } },
+                },
+                parts: [
+                    {
+                        type: "tool",
+                        id: "sweep-part",
+                        callID: "sweep-call",
+                        messageID: "a1",
+                        tool: "read",
+                        state: {
+                            status: "completed",
+                            input: {},
+                            output: "SWEPT BODY ".repeat(40),
+                            time: { start: 1, end: 2 },
+                        },
+                    },
+                ],
+            },
+        ]
+
+        // The gate is closed before the producer runs — otherwise this proves nothing.
+        assert.equal(hasCounterBeenUsed(state.countedProfileIds, legacyProfile(state)), false)
+
+        const cfg: any = deepCloneConfig(defaultConfig)
+        cfg.contextAwareness.stepProtection = 0
+        const sweepClient: any = {
+            session: {
+                get: async () => ({ data: { id: "ses_sweep" } }),
+                messages: async () => ({ data: messages }),
+            },
+            app: { agents: async () => ({ data: [] }) },
+            tui: { showToast: async () => ({ data: {} }) },
+        }
+        await handleSweepCommand({
+            client: sweepClient,
+            state,
+            config: cfg,
+            logger: noopLogger,
+            sessionId: "ses_sweep",
+            messages,
+            args: ["1"],
+            workingDirectory: "",
+        } as any)
+
+        await noteBasisUseAtIngress(
+            clientFor("ses_sweep"),
+            state,
+            "ses_sweep",
+            noopLogger,
+            "sweep valuation",
+        )
+        assert.equal(
+            takeUnattemptedBasisNotices().length,
+            1,
+            "sweep's own arithmetic is disclosable use, even with informational valuation unavailable",
+        )
     })
 
     it("⚠ R3 ACCEPTANCE: two sessions, one counts — only that one discloses", async () => {

@@ -8,6 +8,9 @@ import type {
 // selection itself arrives as a parameter from each ingress.
 import type { ProviderReadingSelection } from "../messages/sync"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
+// Value import, safe against the cycle rule above: `basis-notice` has a single import of its own
+// and it is type-only, so this edge is a leaf and closes nothing.
+import { markCounterUsed } from "../accounting/basis-notice"
 import type { SessionState } from "./types"
 import { parseOrdinaryCounterEpoch, LEGACY_STRUCTURE_REVISION, NO_BRIDGE_REVISION } from "./ordinary-counter-epoch"
 
@@ -22,6 +25,19 @@ export class OrdinaryAccountingError extends Error {
         this.name = "OrdinaryAccountingError"
     }
 }
+/**
+ * Record that THIS session's ordinary basis actually did arithmetic.
+ *
+ * CP-ctx-058 L4 fixes 3. The mark deliberately takes the SESSION STATE rather than living in
+ * `countBody`: `countBody` has no session, and marking there is what made one session's arithmetic
+ * vouch for another's (R3). Every session-scoped ordinary producer calls this, so use is attributed
+ * wherever ICM's arithmetic actually shaped the user's numbers — not only where an informational
+ * report happened to be available.
+ */
+export function markOrdinaryUse(state: SessionState, counter: OrdinaryBodyCounter): void {
+    markCounterUsed(state.countedProfileIds, counter.profileId)
+}
+
 export function countBody(counter: OrdinaryBodyCounter, text: string | readonly string[]): number {
     // CP-ctx-058 L4 fixes 2 (R3) — the use mark that stood here is GONE. `countBody` has no
     // session, so marking here recorded use PROCESS-GLOBALLY: once any session counted with a
@@ -43,6 +59,19 @@ export function pairedBodyCounter(state: SessionState) {
         ordinary, legacy,
         legacyBasis: Object.freeze({ bodyCounterId: bodyCounterId(legacy), representation: "staged-placeholder" as const }),
         count(text: string | readonly string[]): BodyCountPair {
+            // CP-ctx-058 L4 fixes 3 — ORDINARY use is disclosable use.
+            //
+            // R3 correctly removed the mark from `countBody`, which has no session and so produced
+            // cross-session evidence. But it left ONLY `countInformational` marking, and ordinary
+            // producers do not go through it: a cold command-first sweep counted twice, installed
+            // an output revision, and disclosed nothing — its log deferring with "basis selected
+            // but not yet used" while informational valuation was unavailable at that ingress.
+            //
+            // This is the session-scoped ordinary producer, so the session is in closure and the
+            // mark is attributable. Marked on the ATTEMPT, consistently with the informational
+            // path: a basis that shaped the user's numbers has been used whether or not the
+            // individual count returned.
+            markOrdinaryUse(state, ordinary)
             const first = countBody(ordinary, text)
             return Object.freeze({ ordinary: first, legacy: ordinary === legacy ? first : countBody(legacy, text) })
         },
