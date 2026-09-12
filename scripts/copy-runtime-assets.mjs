@@ -447,18 +447,23 @@ async function verifyFile(path, expected) {
  * CP-ctx-058 A3 — verify a PACKAGE dependency in place. It packs nothing, so this is the only gate
  * that stands between a drifted dependency and a session counting with a different vocabulary.
  *
- * TWO INDEPENDENT CLAIMS, both about the tree being built:
+ * THREE INDEPENDENT CLAIMS, all about the tree being built:
  *   1. The SHIPPED `package.json` declares the exact pinned version. This is the claim that actually
- *      travels to a consumer: their `npm install` resolves the vocabulary from this pin, and npm's own
- *      integrity check over the tarball is what covers its bytes. A range here would let a consumer
- *      install a different counting rule.
- *   2. The INSTALLED files match their pins — drift detection over the small files that determine
- *      counting (entry module, encoding params, encoder, manifest, licence).
+ *      travels to a consumer: their `npm install` resolves the vocabulary from this pin. A range here
+ *      would let a consumer install a different counting rule.
+ *   2. The INSTALLED files match their pins — INCLUDING the vocabulary module. This is what
+ *      establishes the counting identity; see the correction below.
+ *   3. The inventory's npm `integrity` matches the installed tree's own attestation
+ *      (`node_modules/.package-lock.json`). See `verifyInstalledAttestation` for what that does and
+ *      does not establish.
  *
- * WHY THE 2.2 MB VOCABULARY IS NOT RE-HASHED HERE. Its digest is the identity `assetId` is minted
- * from, and it is verified once against the installed tree by the inventory test — then proved
- * FUNCTIONALLY by the 57 reference plans, which a drifted vocabulary cannot pass. Re-hashing it per
- * build fixture would buy nothing those establish more strongly.
+ * ⚠ THE CLAIM THAT WAS HERE IS EXPERIMENTALLY FALSE, and it is corrected rather than deleted because
+ * it is exactly the reasoning a successor would re-derive. It said the 2.2 MB vocabulary need not be
+ * hashed here because the 57 reference plans prove it FUNCTIONALLY. The audit changed ONE rank byte
+ * (`180020`, `" hardcover"` → `" hardcovez"`): the original text's count went 1 → 2 while all 57
+ * plans still passed, this build succeeded, and runtime preparation accepted the dependency. A
+ * vocabulary holds ~200,000 ranks; a plan corpus touches a few hundred tokens. The plans SAMPLE the
+ * rule; they do not PIN it. Measured cost of pinning it: 1.49 ms median for read + SHA-256.
  */
 async function verifyPackageDependency(packageRoot, packageJson, asset) {
     const declared = packageJson?.dependencies?.[asset.packageName]
@@ -469,7 +474,10 @@ async function verifyPackageDependency(packageRoot, packageJson, asset) {
     }
     const directory = join(packageRoot, "node_modules", asset.packageName)
     const files = []
-    for (const pin of asset.pinnedFiles) {
+    // The VOCABULARY MODULE is verified alongside the small pins, not instead of them: it is the file
+    // whose bytes determine the counting rule and the digest `assetId` is minted from.
+    const verified = [...asset.pinnedFiles, { file: asset.file, bytes: asset.bytes, sha256: asset.sha256 }]
+    for (const pin of verified) {
         const path = join(directory, pin.file)
         try {
             files.push({ file: pin.file, ...(await verifyFile(path, pin)) })
@@ -483,14 +491,61 @@ async function verifyPackageDependency(packageRoot, packageJson, asset) {
             throw error
         }
     }
+    const attestation = await verifyInstalledAttestation(packageRoot, asset)
     return Object.freeze({
         assetId: asset.assetId,
         packageName: asset.packageName,
         packageVersion: asset.packageVersion,
         entry: asset.entry,
         license: asset.license.spdxId,
+        attestation,
         files: Object.freeze(files),
     })
+}
+
+/**
+ * Compare the inventory's recorded npm `integrity` against the INSTALLED TREE's own attestation.
+ *
+ * WHAT THIS ESTABLISHES: that the tree npm wrote is the tree the inventory qualified — the same
+ * registry tarball, by npm's own record. It closes the case where a dependency is swapped wholesale
+ * under an unchanged declared version.
+ *
+ * WHAT IT DOES NOT: `.package-lock.json` is a record npm writes, not a signature over the current
+ * bytes. It is not re-derived from the files on disk, so it cannot detect a post-install edit — which
+ * is precisely why the file digests above exist and why the vocabulary is among them. Nor is its
+ * absence proof of anything: a tree installed by another tool may simply not have one. Absence is
+ * therefore REPORTED as unattested rather than silently passed, so a build that cannot make this
+ * claim does not look like one that made it.
+ */
+async function verifyInstalledAttestation(packageRoot, asset) {
+    const lockPath = join(packageRoot, "node_modules", ".package-lock.json")
+    let lock
+    try {
+        lock = JSON.parse(await readFile(lockPath, "utf8"))
+    } catch (error) {
+        if (error && typeof error === "object" && error.code === "ENOENT") {
+            return Object.freeze({ state: "unattested", reason: "no node_modules/.package-lock.json" })
+        }
+        throw new Error(`Installed attestation is not readable JSON: ${lockPath}`, { cause: error })
+    }
+    const entry = lock?.packages?.[`node_modules/${asset.packageName}`]
+    if (entry === undefined) {
+        return Object.freeze({
+            state: "unattested",
+            reason: `no entry for node_modules/${asset.packageName}`,
+        })
+    }
+    if (entry.version !== asset.packageVersion) {
+        throw new Error(
+            `Installed attestation records ${asset.packageName}@${entry.version}, but the inventory qualifies ${asset.packageVersion}`,
+        )
+    }
+    if (entry.integrity !== asset.provenance.integrity) {
+        throw new Error(
+            `Installed attestation integrity for ${asset.packageName} does not match the qualified inventory: expected ${asset.provenance.integrity}, found ${entry.integrity === undefined ? "none" : entry.integrity}`,
+        )
+    }
+    return Object.freeze({ state: "attested", integrity: entry.integrity })
 }
 
 function parsePackageRoot(argv) {

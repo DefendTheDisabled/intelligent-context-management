@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { spawnSync, type SpawnSyncReturns } from "node:child_process"
 import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, sep } from "node:path"
@@ -71,17 +71,72 @@ export function fixturePackageJson(): string {
     })
 }
 
-/** Install the dependency's pinned files into a fixture root's `node_modules`. */
+/**
+ * Every file a fixture root's `node_modules` must carry for the copier's package gate.
+ *
+ * INCLUDES THE VOCABULARY as of the L3 fixes. L3 pinned it but verified it nowhere, on the argument
+ * that the 57 reference plans establish it functionally; the audit falsified that with a one-byte
+ * rank change that passed all 57. Both gates now hash it, so a fixture standing in for a package root
+ * must carry it — about 2.2 MB per fixture, which is the price of the gate rather than an oversight.
+ */
+export const DEPENDENCY_STUB_FILES: readonly string[] = Object.freeze([
+    ...PACKAGE_DEPENDENCY.pinnedFiles.map((pin) => pin.file),
+    PACKAGE_DEPENDENCY.file,
+])
+
+/** Install the dependency's verified files into a fixture root's `node_modules`. */
 export function installDependencyStub(root: string): void {
     const source = join(ROOT, "node_modules", PACKAGE_DEPENDENCY.packageName)
-    for (const pin of PACKAGE_DEPENDENCY.pinnedFiles) {
-        const destination = join(root, "node_modules", PACKAGE_DEPENDENCY.packageName, pin.file)
+    for (const file of DEPENDENCY_STUB_FILES) {
+        const destination = join(root, "node_modules", PACKAGE_DEPENDENCY.packageName, file)
         mkdirSync(dirname(destination), { recursive: true })
-        copyFileSync(join(source, pin.file), destination)
+        copyFileSync(join(source, file), destination)
     }
+    // The installed tree's own attestation, which the copier compares against the inventory's npm
+    // integrity. Written from the inventory so a fixture is attested by default; the acceptance
+    // suite mutates it to drive the refusal.
+    const lockPath = join(root, "node_modules", ".package-lock.json")
+    mkdirSync(dirname(lockPath), { recursive: true })
+    writeFileSync(
+        lockPath,
+        JSON.stringify({
+            packages: {
+                [`node_modules/${PACKAGE_DEPENDENCY.packageName}`]: {
+                    version: PACKAGE_DEPENDENCY.packageVersion,
+                    resolved: PACKAGE_DEPENDENCY.provenance.resolved,
+                    integrity: PACKAGE_DEPENDENCY.provenance.integrity,
+                },
+            },
+        }),
+    )
+}
+
+/**
+ * Build a package-root fixture WITHOUT running the copier.
+ *
+ * Split out so the acceptance suite can corrupt a root and drive the real copier at it, rather than
+ * rebuilding this scaffolding beside a second copy that would drift from it.
+ */
+export function createPackageFixtureRoot(name: string): string {
+    return buildFixtureRoot(name)
+}
+
+/** Run the real copier against a fixture root and return its raw result. */
+export function runCopier(root: string): SpawnSyncReturns<string> {
+    return spawnSync(process.execPath, [join(root, "scripts", "copy-runtime-assets.mjs")], {
+        encoding: "utf8",
+    })
 }
 
 export function packedAssetDirectory(name: string): URL {
+    const root = buildFixtureRoot(name)
+    const result = runCopier(root)
+    assert.equal(result.status, 0, `packaging failed: ${result.stderr}`)
+    // Trailing separator: the loader resolves its files with `new URL(file, assetDirectory)`.
+    return pathToFileURL(join(root, "dist", "lib", "accounting", "assets") + sep)
+}
+
+function buildFixtureRoot(name: string): string {
     const root = mkdtempSync(join(tmpdir(), `cp058-packed-${name}-${process.pid}-`))
     mkdirSync(join(root, "scripts"), { recursive: true })
     mkdirSync(join(root, "lib", "accounting", "assets"), { recursive: true })
@@ -109,10 +164,5 @@ export function packedAssetDirectory(name: string): URL {
             join(root, "lib", "accounting", "licenses", file),
         )
     }
-    const result = spawnSync(process.execPath, [join(root, "scripts", "copy-runtime-assets.mjs")], {
-        encoding: "utf8",
-    })
-    assert.equal(result.status, 0, `packaging failed: ${result.stderr}`)
-    // Trailing separator: the loader resolves its files with `new URL(file, assetDirectory)`.
-    return pathToFileURL(join(root, "dist", "lib", "accounting", "assets") + sep)
+    return root
 }

@@ -608,8 +608,11 @@ export async function createOrdinaryCounterRegistry(
         //    not, and must never inherit that model's qualification.
         const corroboration = route ? route.corroboration : corroborators.get(identity.providerId) ?? null
         const claimedApiModelId = route?.apiModelId ?? identity.apiModelId
-        // The gate is whether the corroboration COVERS this claim, not whether a record exists.
-        if (corroboratesReportedApiModelId(corroboration) && claimedApiModelId !== null) {
+        // The gate is whether the corroboration COVERS this claim, not whether a record exists — and
+        // "covers" now includes the IDENTITY NAMESPACE. A first-party provider vouches only for the
+        // identities it serves, so an `openai` route reporting `claude-opus-5` no longer reaches the
+        // Claude registration here; it falls through to the class policy or the declared fallback.
+        if (corroboratesReportedApiModelId(corroboration, claimedApiModelId) && claimedApiModelId !== null) {
             const registration = qualified.get(claimedApiModelId)
             if (isQualifiedRegistration(registration)) {
                 return {
@@ -658,14 +661,19 @@ export async function createOrdinaryCounterRegistry(
                 value: fallback("no corroborated API model identity for this route"),
             }
         }
-        if (corroboration && !corroboratesReportedApiModelId(corroboration)) {
-            // A corroboration record exists but does not cover model identity. Naming this
-            // separately matters: it is the difference between "we have no evidence" and "the
-            // evidence we hold is about something else".
+        if (corroboration && !corroboratesReportedApiModelId(corroboration, claimedApiModelId)) {
+            // A corroboration record exists but does not cover this claim. Naming the two causes
+            // separately matters: "the evidence we hold is about something else" (scope) and "this
+            // provider does not serve that model" (namespace) are different diagnoses, and the second
+            // is the one that distinguishes a mis-keyed route from a gateway with no attestation.
+            const outsideNamespace =
+                corroboration.scope === "reported-api-model-id" && claimedApiModelId !== null
             return {
                 kind: "fallback",
                 value: fallback(
-                    `corroboration for ${identity.providerId}/${identity.modelId} is scoped to ${corroboration.scope}, which does not cover the reported API model identity`,
+                    outsideNamespace
+                        ? `${identity.providerId} corroborates ${corroboration.namespace} identities; the reported ${claimedApiModelId} is outside that namespace`
+                        : `corroboration for ${identity.providerId}/${identity.modelId} is scoped to ${corroboration.scope}, which does not cover the reported API model identity`,
                 ),
             }
         }

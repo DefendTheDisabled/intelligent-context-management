@@ -87,6 +87,47 @@ function parsePlans(text: string, encodingName: string): ReferencePlan[] {
 
 const PLANS = parsePlans(TEST_PLANS_TEXT, "o200k_base")
 
+/**
+ * THE PREMISE GATE — every comparison in this file runs through it first.
+ *
+ * ⚠ WHY IT IS A GATE RATHER THAN A SIBLING TEST. It was a sibling: an independent `it(...)` pinning
+ * the corpus digest, with the conformance tests beside it. The audit replaced one reference sample
+ * and its expected IDs *consistently*: the digest test failed, and both conformance tests still RAN
+ * AND PASSED — they compared the primitive against the tampered expectations and agreed. The suite
+ * exited non-zero, so the run was not silent, but the conformance CLAIM was false while reading as
+ * established. A premise asserted beside a comparison does not gate it; only a premise asserted
+ * before it does.
+ *
+ * Two premises, because the conformance claim rests on both: the corpus supplies the expectations,
+ * and the vocabulary supplies the rule being compared against them.
+ */
+function requireCorpusPremise(): void {
+    const bytes = readFileSync(TEST_PLANS_PATH)
+    assert.equal(bytes.byteLength, 84_520, "corpus premise: reference plan byte count")
+    assert.equal(
+        createHash("sha256").update(bytes).digest("hex"),
+        "d0a7902a3b2ef9ad950044663c21426323a2c860df72c9c0e73c0c03a68e7169",
+        "corpus premise: reference plan digest — expectations below are derived from these bytes",
+    )
+    assert.equal(PLANS.length, 57, "corpus premise: the o200k_base plan population")
+}
+
+function requireVocabularyPremise(): void {
+    const vocabulary = readFileSync(
+        join(DEPENDENCY_ROOT, O200K_BODY_COUNTER_DEPENDENCY.vocabularyFile),
+    )
+    assert.equal(
+        vocabulary.byteLength,
+        O200K_BODY_COUNTER_DEPENDENCY.vocabularyBytes,
+        "vocabulary premise: byte count",
+    )
+    assert.equal(
+        createHash("sha256").update(vocabulary).digest("hex"),
+        O200K_BODY_COUNTER_DEPENDENCY.vocabularySha256,
+        "vocabulary premise: digest — the counting rule these comparisons are about",
+    )
+}
+
 describe("CP-ctx-058 T3 — the reference corpus's own premises", () => {
     it("pins the corpus bytes this suite's expectations are derived from", () => {
         // The corpus is the FIXTURE. Asserting its digest here rather than in the build copier puts
@@ -145,6 +186,8 @@ describe("CP-ctx-058 T3 — the reference corpus's own premises", () => {
 
 describe("CP-ctx-058 T3 — o200k conformance", () => {
     it("reproduces every reference token sequence in literal mode", () => {
+        requireCorpusPremise()
+        requireVocabularyPremise()
         for (const plan of PLANS) {
             assert.deepEqual(
                 encodeO200k(plan.sample, { disallowedSpecial: new Set() }),
@@ -155,6 +198,8 @@ describe("CP-ctx-058 T3 — o200k conformance", () => {
     })
 
     it("counts every reference plan exactly, through the shipped primitive", () => {
+        requireCorpusPremise()
+        requireVocabularyPremise()
         for (const plan of PLANS) {
             assert.equal(
                 countO200kBodyLiteral(plan.sample),
@@ -170,6 +215,7 @@ describe("CP-ctx-058 T3 — o200k conformance", () => {
     })
 
     it("WRONG-ENCODING CONTROL: cl100k_base disagrees with the o200k reference", () => {
+        requireCorpusPremise()
         // Proves the conformance assertions above discriminate an ENCODING, not merely that some
         // tokenizer ran. Positive control first: cl100k is a working encoder, not a broken import.
         assert.equal(encodeCl100k("hello world", { disallowedSpecial: new Set() }).length, 2)
@@ -187,6 +233,8 @@ describe("CP-ctx-058 T3 — o200k conformance", () => {
 
 describe("CP-ctx-058 A3 — the literal-text policy", () => {
     it("counts every special-token marker as ORDINARY TEXT, not as one structural token", () => {
+        // Gated too: the exact pins below are counts under the QUALIFIED vocabulary.
+        requireVocabularyPremise()
         for (const marker of SPECIAL_MARKERS) {
             const literal = countO200kBodyLiteral(marker)
             assert.ok(
@@ -212,6 +260,7 @@ describe("CP-ctx-058 A3 — the literal-text policy", () => {
         // primitive does, and it is exactly wrong: it treats body text as frame structure. If literal
         // and structural modes ever agreed, every assertion above would pass while the policy was
         // inverted.
+        requireVocabularyPremise()
         for (const marker of SPECIAL_MARKERS) {
             const structural = encodeO200k(marker, { allowedSpecial: new Set(["all"]) })
             assert.equal(structural.length, 1, `${marker} must be ONE id in structural mode`)
@@ -311,12 +360,24 @@ describe("CP-ctx-058 §5.4 — a count error propagates", () => {
             code.includes("function countO200kLiteral") && code.includes("encodeO200k(text"),
             "guard premise: comment stripping must retain the counting code it inspects",
         )
+        // SCOPED TO THE COUNTING PATH, and narrowed a SECOND time. The first form scanned the whole
+        // file and matched this module's own docblock; this form additionally had to stop matching
+        // `verifyVocabularyIntegrity`, which legitimately reads `bytes.byteLength` to compare the
+        // vocabulary's size. Both times the SELECTOR was the defect, not the claim — a guard that
+        // fires on a legitimate use teaches the next author to delete it.
         assert.ok(
-            !/byteLength/.test(code),
+            !/byteLength/.test(primitive[0]),
+            "the counting primitive must not fall back to a byte count (CP §5.4)",
+        )
+        // And the precise substitute form, file-wide: `Buffer.byteLength(text, …)` is what a
+        // catch-and-byte mutation inserts, and what `token-utils.ts` returns under an `o200k` label.
+        // Narrow enough to permit reading a file's size, exact enough to catch the mislabelling.
+        assert.ok(
+            !/Buffer\.byteLength/.test(code),
             "a byte count must never be returned under an o200k label (CP §5.4)",
         )
-        // And the prose the stripper removed is genuinely where the phrase lives — which is what
-        // makes the whole-file form a false positive rather than a missed defect.
-        assert.ok(/byteLength/.test(source))
+        // The prose the stripper removed is genuinely where the phrase lives — which is what makes
+        // the whole-file form a false positive rather than a missed defect.
+        assert.ok(/Buffer\.byteLength/.test(source))
     })
 })

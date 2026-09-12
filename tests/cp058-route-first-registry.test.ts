@@ -147,7 +147,11 @@ describe("CP-ctx-058 L1 — route-first resolution and scoped corroboration", ()
             providerId: "trusted-gw",
             modelId: "passthrough-opus",
             apiModelId: null,
-            corroboration: { source: "registered-gateway-attestation", scope: "reported-api-model-id" },
+            corroboration: {
+                source: "registered-gateway-attestation",
+                scope: "reported-api-model-id",
+                namespace: "claude",
+            },
         }
         const routes = new Map([
             [routeKey(corroboratingGateway.providerId, corroboratingGateway.modelId), corroboratingGateway],
@@ -752,7 +756,11 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
 
         // COVERING scope -> the echoed identity reaches the model registration.
         const covering = await registryWith({
-            routes: gatewayWith({ source: "registered-gateway-attestation", scope: "reported-api-model-id" }),
+            routes: gatewayWith({
+                source: "registered-gateway-attestation",
+                scope: "reported-api-model-id",
+                namespace: "claude",
+            }),
         })
         const admitted = covering.registry.selectPreferred(echoes)
         assert.equal(admitted.counter, covering.selected)
@@ -761,7 +769,11 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
         // NON-COVERING scope, everything else identical. Before the fix this was admitted too,
         // because the gate only asked whether a corroboration object existed.
         const narrow = await registryWith({
-            routes: gatewayWith({ source: "registered-gateway-attestation", scope: "route-identity-only" }),
+            routes: gatewayWith({
+                source: "registered-gateway-attestation",
+                scope: "route-identity-only",
+                namespace: "claude",
+            }),
         })
         const refused = narrow.registry.selectPreferred(echoes)
         assert.equal(refused.counter, narrow.registry.legacy)
@@ -772,18 +784,40 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
         // An unrecognised source is refused even when the scope string looks right — the union is
         // checked at runtime, not merely declared.
         assert.equal(
-            corroboratesReportedApiModelId({
-                source: "not-a-registered-source",
-                scope: "reported-api-model-id",
-            } as unknown as IdentityCorroboration),
+            corroboratesReportedApiModelId(
+                {
+                    source: "not-a-registered-source",
+                    scope: "reported-api-model-id",
+                    namespace: "claude",
+                } as unknown as IdentityCorroboration,
+                "claude-opus-5",
+            ),
             false,
         )
         assert.equal(
-            corroboratesReportedApiModelId({
-                source: "configured-provider-id",
-                scope: "reported-api-model-id",
-            }),
+            corroboratesReportedApiModelId(
+                {
+                    source: "configured-provider-id",
+                    scope: "reported-api-model-id",
+                    namespace: "claude",
+                },
+                "claude-opus-5",
+            ),
             true,
+        )
+        // AND THE NAMESPACE LIMB, through the same call: everything else identical, an identity the
+        // provider does not serve. Without this the two assertions above pass under a gate that
+        // ignores the reported identity entirely.
+        assert.equal(
+            corroboratesReportedApiModelId(
+                {
+                    source: "configured-provider-id",
+                    scope: "reported-api-model-id",
+                    namespace: "gpt",
+                },
+                "claude-opus-5",
+            ),
+            false,
         )
     })
 
@@ -949,6 +983,53 @@ describe("CP-ctx-058 L3 — T2: the GPT roster, the class policy, and their conf
         assert.equal(selection.counter, registry.legacy)
         assert.notEqual(selection.admission, "class-proxy")
         assert.equal(decision.kind, "declared-fallback")
+    })
+
+    it("NAMESPACE: an `openai` route reporting a Claude identity does NOT reach exact Claude", async () => {
+        // ⚠ THE AUDIT'S PROBE. Under provider-level corroboration alone, an `openai/…` route reporting
+        // `claude-opus-5` reached the Claude registration at step 2 and was admitted as EXACT — a
+        // first-party provider vouching for a model it does not serve. Corroboration now carries the
+        // identity namespace it can speak for, so the report is uncorroborated and step 2 is skipped.
+        const identity = { providerId: "openai", modelId: "mystery-1", apiModelId: "claude-opus-5" }
+        const { registry, decision } = await readThrough(identity)
+        const selection = registry.selectPreferred(identity)
+        assert.notEqual(selection.admission, "exact")
+        assert.equal(selection.counter, registry.legacy)
+        assert.match(selection.reason ?? "", /outside that namespace/)
+        assert.equal(decision.kind, "declared-fallback")
+
+        // CONFUSABLE POSITIVE through the same gate: the same reported identity on the provider that
+        // DOES serve it is still exact. The assertion discriminates the namespace, not the identity.
+        const claude = await readThrough(DIRECT_OPUS)
+        assert.equal(claude.registry.selectPreferred(DIRECT_OPUS).admission, "exact")
+    })
+
+    it("NAMESPACE: an `anthropic` route reporting a GPT identity does NOT reach o200k", async () => {
+        const identity = {
+            providerId: "anthropic",
+            modelId: "mystery-2",
+            apiModelId: "gpt-6-astra",
+        }
+        const { registry } = await readThrough(identity)
+        const selection = registry.selectPreferred(identity)
+        assert.notEqual(selection.counter.profileId, "o200kBaseLiteral")
+        assert.equal(selection.counter, registry.legacy)
+        assert.match(selection.reason ?? "", /outside that namespace/)
+    })
+
+    it("SCOPE, NOT DEFECT: the class policy keys on ROUTE SPELLING, not the reported model", async () => {
+        // Recorded because it looks like a hole and is not one. The generation-class policy is a
+        // proxy keyed on the CONFIGURED ROUTE: `openai/gpt-9-future` selects o200k even while
+        // reporting a cl100k-era `gpt-4`, because what it claims is "this configured route is in the
+        // GPT generation class", never "the reported model is". Widening it to the reported identity
+        // would let an echoed name drive counter selection — the uncorroborated-proxy admission
+        // EP-B's ordering exists to refuse. The namespace gate above is what keeps the two apart.
+        const identity = { providerId: "openai", modelId: "gpt-9-future", apiModelId: "gpt-4" }
+        const { registry } = await readThrough(identity)
+        const selection = registry.selectPreferred(identity)
+        assert.equal(selection.basis, "class-proxy")
+        assert.equal(selection.counter.profileId, "o200kBaseLiteral")
+        assert.equal(selection.admission, "class-proxy", "still a proxy, never promoted to exact")
     })
 
     it("REGRESSION: adding the GPT policy leaves Claude selection exactly where L2b put it", async () => {

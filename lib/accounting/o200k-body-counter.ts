@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
+import { dirname, join } from "node:path"
 import { encode as encodeO200k } from "gpt-tokenizer/encoding/o200k_base"
 import {
     createOrdinaryBodyCounter,
@@ -36,24 +39,23 @@ import { qualifiedPackageAsset, qualifiedPackageProfile, qualifiedProfileDescrip
  * the process: `hooks.ts` still reaches that helper when it resolves the overflow counter.
  *
  * WHY A STATIC IMPORT, against the lazy-initialization grain (CP A1: "never eagerly initialize all
- * profiles"). Three measured reasons, in order of weight:
+ * profiles"). It stands on ONE reason, and the audit removed the other two:
  *
- *   1. A SYNCHRONOUS PATH MUST EXIST. `resolveDescriptor` and `selectPreferred` are synchronous, and
- *      a consumer reaching an unprepared dependency with no `loadSync` degrades to LEGACY arithmetic
- *      under a modern descriptor — the silent failure the registry's bounded fallback exists to
- *      prevent. ESM offers no synchronous access to a dynamically imported namespace, so a dynamic
- *      import would make `loadSync` unimplementable.
- *   2. THE COST IS PRE-EXISTING, NOT ADDED. `token-utils.ts` already imports this exact module
- *      statically, and the transform path already imports `token-utils`. Measured on Node v24.12.0:
- *      cold import 77.78 ms / 31.38 MiB heap; a second import of the already-resident module 1.09 ms.
- *      ES modules are singletons, so this import shares that instance rather than adding one.
- *   3. A `createRequire` CJS fallback would load a SECOND 31 MiB copy of the vocabulary.
+ *   THE COST IS PRE-EXISTING, NOT ADDED. `54a33bc:token-utils.ts:15` already imports this exact
+ *   module statically and the transform path already imports `token-utils`, so only ONE
+ *   encoding-module load is observed either way (~31.35 MiB). ES modules are singletons; this import
+ *   shares that instance rather than adding one. If L5/L6 ever removes `token-utils.ts`'s static
+ *   import, that cost becomes attributable to THIS module.
  *
- * The honest consequence, recorded rather than glossed: o200k "preparation" is nominal — the
- * vocabulary is resident from module import, not from the preparation call. The lifecycle still runs
- * (so admission, failure isolation and the readiness observable behave uniformly across dependencies),
- * but nothing about this profile is deferred. If L5/L6 ever removes `token-utils.ts`'s static import,
- * the 77.78 ms / 31.38 MiB becomes attributable to THIS module.
+ * ⚠ THE NECESSITY ARGUMENT THAT WAS HERE IS FALSE, and it is corrected rather than deleted because
+ * it is the kind of claim that gets re-derived. It said a missing `loadSync` would "degrade to LEGACY
+ * arithmetic under a modern descriptor". It would not. Without a synchronous path, fresh selection
+ * returns `engine-not-prepared` and serves a TRUTHFUL declared fallback, and retained resolution
+ * REFUSES — `resolveDescriptor` returns null, the epoch is cleared, and the observation surface
+ * reports `epochUnresolvable` → `unavailable`, explicitly not a silent legacy number. So `loadSync`
+ * is a convenience that keeps a missed ingress counting correctly; it is not what prevents
+ * mislabelling. A `createRequire` CJS fallback loading a second copy was the third reason and is
+ * moot once the first is withdrawn.
  */
 
 const PROFILE_ID = "o200kBaseLiteral"
@@ -98,20 +100,38 @@ export function countO200kBodyLiteral(text: string): number {
  * The resolved dependency's own declared version.
  *
  * WHAT THIS CHECK IS FOR, and what it is not. npm verifies the tarball against the recorded
- * `integrity` at INSTALL time — a stronger guarantee over the package's bytes than this plugin can
- * re-derive, and what the exact `packageVersion` pin actually buys. This covers the case npm's check
- * cannot: a consumer's tree holding a DIFFERENT version than the inventory qualified. A different
- * version is a different counting rule, so it is an initialization failure rather than a silently
- * different number — the registry records it per dependency and serves a truthful declared fallback.
+ * `integrity` AT INSTALL TIME, which is what the exact `packageVersion` pin buys. Note the precise
+ * scope, because overreading it is what left the vocabulary unverified in L3: that check covers the
+ * bytes npm WROTE, at the moment it wrote them. It says nothing about the tree afterwards, and a
+ * post-install edit to a file in `node_modules` is exactly the case the audit demonstrated. Hence
+ * `verifyVocabularyIntegrity` below — install-time attestation and runtime identity are different
+ * claims, and the counting rule needs the second.
+ *
+ * This check covers its own case: a consumer's tree holding a DIFFERENT version than the inventory
+ * qualified. A different version is a different counting rule, so it is an initialization failure
+ * rather than a silently different number — the registry records it per dependency and serves a
+ * truthful declared fallback.
  *
  * Unresolvable is a failure too, not a pass. An earlier draft returned `null` here and skipped the
  * comparison, which made the check unfalsifiable on any runtime where resolution failed.
  */
-function resolvedPackageVersion(): string {
+export interface O200kBodyCounterLoadOptions {
+    /**
+     * The installed dependency's root directory. Defaults to the resolved `gpt-tokenizer` package.
+     *
+     * The same seam `WasmAssetLoadOptions.assetDirectory` provides, and for the same reason: the
+     * gates below are only meaningful if a test can drive them against a tree it may legitimately
+     * corrupt. Without it the acceptance cases would have to mutate this process's real
+     * `node_modules`, which would corrupt the run rather than test it.
+     */
+    readonly dependencyRoot?: string
+}
+
+function resolveDependencyRoot(options: O200kBodyCounterLoadOptions): string {
+    if (options.dependencyRoot !== undefined) return options.dependencyRoot
     const manifestSpecifier = `${ASSET.packageName}/package.json`
-    let manifest: { version?: unknown }
     try {
-        manifest = createRequire(import.meta.url)(manifestSpecifier) as { version?: unknown }
+        return dirname(createRequire(import.meta.url).resolve(manifestSpecifier))
     } catch (cause) {
         throw new OrdinaryBodyCounterInitializationError(
             "manifest-read",
@@ -120,18 +140,90 @@ function resolvedPackageVersion(): string {
             cause,
         )
     }
+}
+
+function resolvedPackageVersion(dependencyRoot: string): string {
+    const manifestPath = join(dependencyRoot, "package.json")
+    let manifest: { version?: unknown }
+    try {
+        manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { version?: unknown }
+    } catch (cause) {
+        throw new OrdinaryBodyCounterInitializationError(
+            "manifest-read",
+            PROFILE_ID,
+            `Cannot read ${manifestPath}; reinstall ICM's dependencies`,
+            cause,
+        )
+    }
     if (typeof manifest.version !== "string" || manifest.version.length === 0) {
         throw new OrdinaryBodyCounterInitializationError(
             "manifest-invalid",
             PROFILE_ID,
-            `${manifestSpecifier} declares no version`,
+            `${manifestPath} declares no version`,
         )
     }
     return manifest.version
 }
 
-function buildCounter(): OrdinaryBodyCounter {
-    const resolved = resolvedPackageVersion()
+/**
+ * Verify the VOCABULARY MODULE's actual bytes before this dependency is admitted.
+ *
+ * ⚠ WHY THIS EXISTS, stated as the correction it is. L3 shipped without it on my argument that the
+ * 57 reference plans establish the vocabulary FUNCTIONALLY, so a digest check "would buy nothing".
+ * The audit falsified that experimentally: changing ONE rank byte (`180020`, `" hardcover"` →
+ * `" hardcovez"`) changed the original text's count from 1 to 2 while **all 57 plans still passed**,
+ * the build succeeded, preparation succeeded with no synchronous fallback, and the epoch kept the
+ * original `assetId`. A vocabulary has ~200,000 ranks and a plan corpus touches a few hundred
+ * tokens; the plans sample the rule, they do not pin it. Version equality does not pin it either —
+ * the bytes under a correct version number are exactly what changed.
+ *
+ * So identity is established by DIGEST, at both gates: here before admission, and in
+ * `scripts/copy-runtime-assets.mjs` at build. A mismatch is a DEPENDENCY failure — the registry
+ * records it per dependency and serves a truthful declared fallback, leaving the Claude facades
+ * untouched — never a silently different count under a descriptor that claims this rule.
+ *
+ * Cost: one read + SHA-256 of 2,223,080 bytes, measured at a 1.49 ms median over seven warm samples,
+ * paid once per process at preparation. This is also what makes o200k preparation REAL work rather
+ * than the nominal step L3 described.
+ */
+function verifyDependencyIntegrity(dependencyRoot: string): void {
+    // EVERY PINNED FILE, not the vocabulary alone. The vocabulary holds the ranks, but the entry
+    // module names WHICH ranks module is loaded and the encoding params carry the split regex and the
+    // special-token map — each determines the counting rule, and a changed entry could point at a
+    // different vocabulary entirely while the pinned one still matched. The small pins total ~29 KB;
+    // the vocabulary dominates the measured 1.49 ms.
+    for (const pin of [
+        ...ASSET.pinnedFiles,
+        { file: ASSET.file, bytes: ASSET.bytes, sha256: ASSET.sha256 },
+    ]) {
+        const path = join(dependencyRoot, pin.file)
+        let bytes: Buffer
+        try {
+            bytes = readFileSync(path)
+        } catch (cause) {
+            throw new OrdinaryBodyCounterInitializationError(
+                "asset-read",
+                PROFILE_ID,
+                `Cannot read ${ASSET.packageName} file ${pin.file} at ${path}`,
+                cause,
+            )
+        }
+        const digest = createHash("sha256").update(bytes).digest("hex")
+        if (bytes.byteLength !== pin.bytes || digest !== pin.sha256) {
+            throw new OrdinaryBodyCounterInitializationError(
+                "asset-integrity",
+                PROFILE_ID,
+                `${ASSET.packageName} file ${pin.file} does not match its qualified digest: expected ${pin.bytes} bytes/${pin.sha256}, got ${bytes.byteLength} bytes/${digest}`,
+            )
+        }
+    }
+}
+
+function buildCounter(options: O200kBodyCounterLoadOptions): OrdinaryBodyCounter {
+    const dependencyRoot = resolveDependencyRoot(options)
+    // Version first: it is the cheaper check AND the more informative diagnosis, so a plain version
+    // drift reports as one rather than as an opaque digest mismatch.
+    const resolved = resolvedPackageVersion(dependencyRoot)
     if (resolved !== ASSET.packageVersion) {
         throw new OrdinaryBodyCounterInitializationError(
             "manifest-invalid",
@@ -139,19 +231,24 @@ function buildCounter(): OrdinaryBodyCounter {
             `Qualified ${ASSET.packageName} version ${ASSET.packageVersion} does not match the resolved ${resolved}`,
         )
     }
+    verifyDependencyIntegrity(dependencyRoot)
     return createOrdinaryBodyCounter(O200K_BODY_COUNTER_DESCRIPTOR, countO200kLiteral)
 }
 
 /**
- * A3's async preparation path. Nothing loads here — the vocabulary is resident from this module's
- * own static import — so this resolves immediately and exists so the dependency participates in the
- * same registration/preparation/admission lifecycle every other profile does.
+ * A3's preparation path. The encoding MODULE is resident from this file's static import, so nothing
+ * is loaded here — but preparation is no longer nominal: it establishes the dependency's counting
+ * IDENTITY (version + vocabulary digest) before the registry admits it, at a measured 1.49 ms.
  */
-export function loadO200kBodyCounter(): Promise<OrdinaryBodyCounter> {
-    return Promise.resolve(buildCounter())
+export function loadO200kBodyCounter(
+    options: O200kBodyCounterLoadOptions = {},
+): Promise<OrdinaryBodyCounter> {
+    return Promise.resolve(buildCounter(options))
 }
 
-/** The synchronous path, which is the SAME import path — see reason 1 above. */
-export function loadO200kBodyCounterSync(): OrdinaryBodyCounter {
-    return buildCounter()
+/** The synchronous path, running the SAME gates. */
+export function loadO200kBodyCounterSync(
+    options: O200kBodyCounterLoadOptions = {},
+): OrdinaryBodyCounter {
+    return buildCounter(options)
 }

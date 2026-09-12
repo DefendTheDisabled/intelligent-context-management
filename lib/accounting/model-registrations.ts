@@ -43,9 +43,40 @@ export type CorroborationScope =
     /** The route itself is known; it asserts nothing about which model answers on it. */
     | "route-identity-only"
 
+/**
+ * The family of reported model identities a corroborating provider can actually speak for.
+ *
+ * ⚠ WHY THIS EXISTS. Without it, corroboration was keyed on the PROVIDER ALONE, so an `openai/…`
+ * route reporting `claude-opus-5` reached the Claude model registration at step 2 and was admitted
+ * as EXACT — a first-party provider vouching for a model it does not serve. Corroboration answers
+ * "does this provider's report identify the backing model?", and a provider can only answer that for
+ * identities within its own namespace. Outside it, the report is uncorroborated: step 2 is skipped
+ * and resolution continues to the class policy or the declared fallback.
+ */
+export type IdentityNamespace = "claude" | "gpt"
+
+/**
+ * Namespace membership, tested against the REPORTED api identity.
+ *
+ * Deliberately BROADER than `GPT_GENERATION_CLASS_PATTERN`: that pattern answers "is this in the
+ * o200k generation class" and excludes `gpt-4`/`gpt-3.5` as cl100k-era. This answers the different
+ * question "does OpenAI serve this identity", and it does serve those — so a namespace built from
+ * the generation-class pattern would wrongly treat a corroborated `gpt-4` report as foreign.
+ */
+const IDENTITY_NAMESPACE_PATTERNS: Readonly<Record<IdentityNamespace, RegExp>> = Object.freeze({
+    claude: /^claude[-.]/i,
+    gpt: /^(?:gpt[-.]|o\d|codex|chatgpt[-.])/i,
+})
+
+export function identityInNamespace(namespace: IdentityNamespace, apiModelId: string): boolean {
+    return IDENTITY_NAMESPACE_PATTERNS[namespace].test(apiModelId.trim())
+}
+
 export interface IdentityCorroboration {
     readonly source: CorroborationSource
     readonly scope: CorroborationScope
+    /** The identity family this corroboration can speak for. */
+    readonly namespace: IdentityNamespace
 }
 
 const CORROBORATION_SOURCES: ReadonlySet<string> = new Set<CorroborationSource>([
@@ -59,10 +90,15 @@ const CORROBORATION_SOURCES: ReadonlySet<string> = new Set<CorroborationSource>(
  */
 export function corroboratesReportedApiModelId(
     corroboration: IdentityCorroboration | null | undefined,
+    apiModelId: string | null | undefined,
 ): boolean {
     if (!corroboration) return false
     if (!CORROBORATION_SOURCES.has(corroboration.source)) return false
-    return corroboration.scope === "reported-api-model-id"
+    if (corroboration.scope !== "reported-api-model-id") return false
+    // THE NAMESPACE GATE. A provider corroborates only identities it serves; a report outside its
+    // namespace is uncorroborated, however first-party the route is.
+    if (typeof apiModelId !== "string" || apiModelId.length === 0) return false
+    return identityInNamespace(corroboration.namespace, apiModelId)
 }
 
 /**
@@ -214,7 +250,11 @@ export const PROVIDER_CORROBORATION: ReadonlyMap<string, IdentityCorroboration> 
 >([
     [
         "anthropic",
-        Object.freeze({ source: "configured-provider-id", scope: "reported-api-model-id" } as const),
+        Object.freeze({
+            source: "configured-provider-id",
+            scope: "reported-api-model-id",
+            namespace: "claude",
+        } as const),
     ],
     // CP-ctx-058 A3. Added for the same reason and with the same narrow meaning as `anthropic`: the
     // configured first-party provider ID. It changes nothing for GPT today — no `openai` API-model
@@ -223,7 +263,11 @@ export const PROVIDER_CORROBORATION: ReadonlyMap<string, IdentityCorroboration> 
     // rather than a route entry, once that evidence exists.
     [
         "openai",
-        Object.freeze({ source: "configured-provider-id", scope: "reported-api-model-id" } as const),
+        Object.freeze({
+            source: "configured-provider-id",
+            scope: "reported-api-model-id",
+            namespace: "gpt",
+        } as const),
     ],
 ])
 
@@ -301,6 +345,7 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
             corroboration: Object.freeze({
                 source: "configured-provider-id",
                 scope: "reported-api-model-id",
+                namespace: "gpt",
             } as const),
             bodyProfileId: O200K_BODY_PROFILE_ID,
             admission: "class-proxy" as const,

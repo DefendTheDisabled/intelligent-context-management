@@ -94,11 +94,12 @@ export interface QualifiedWasmAsset {
  * reads as verified while pinning nothing. What a package genuinely has is a name, an exact version,
  * an integrity over the tarball, an import specifier, and files with digests.
  *
- * WHERE ITS TRUST ACTUALLY COMES FROM, stated so the pins are not overread. `npm` verifies the
- * tarball against `integrity` at install time; that is a stronger guarantee over the whole package
- * than anything this plugin can re-derive, and it is what the exact `packageVersion` pin buys. The
- * digests below are therefore DRIFT DETECTION over the specific files that determine counting, not a
- * substitute for that install-time check.
+ * WHERE ITS TRUST COMES FROM, in two separable claims — conflating them is what left the counting
+ * identity unestablished in L3. `npm` verifies the tarball against `integrity` AT INSTALL TIME: that
+ * covers the bytes npm wrote, when it wrote them, and the copier compares it against the installed
+ * tree's own attestation. It says nothing about the tree afterwards. RUNTIME IDENTITY is a different
+ * claim and is established by the file digests below — including the vocabulary — verified at the
+ * build gate and again before the dependency is admitted at preparation.
  */
 export interface QualifiedPackageAsset {
     readonly assetId: string
@@ -110,10 +111,14 @@ export interface QualifiedPackageAsset {
     readonly entry: string
     /**
      * The VOCABULARY MODULE — the file whose bytes determine the counting rule, and the digest
-     * `assetId` is minted from. It is deliberately NOT in `pinnedFiles`: at 2.2 MB it is verified
-     * once, by the inventory test against the installed tree, and proved FUNCTIONALLY by T3's 57
-     * reference plans. A build gate re-hashing it per temp fixture would buy nothing T3 does not
-     * already establish more strongly.
+     * `assetId` is minted from.
+     *
+     * It is held apart from `pinnedFiles` because it is the IDENTITY, not one pin among several —
+     * but it is verified exactly as they are, at both gates. ⚠ L3 shipped it unverified on the
+     * argument that T3's 57 reference plans prove it functionally; the audit falsified that by
+     * changing one rank byte, which changed a count while all 57 plans passed. A vocabulary holds
+     * ~200,000 ranks and the plans touch a few hundred tokens: they SAMPLE the rule, they do not PIN
+     * it. Measured cost of pinning it: 1.49 ms for read + SHA-256.
      */
     readonly file: string
     readonly bytes: number
