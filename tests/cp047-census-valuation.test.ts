@@ -107,6 +107,25 @@ const registry = (
     }),
     resolvePreferred: () => preferred,
     resolveDescriptor: (d) => known.find((c) => sameDescriptor(c, d)) ?? null,
+    // CP-ctx-058 L1b. These tests inject counters that are ALREADY prepared, so metadata
+    // resolution mirrors executable resolution and preparation is a completed no-op. Stated
+    // explicitly rather than stubbed with `null`/`false`, because a fake that claims nothing is
+    // ready would contradict the very counters it hands back.
+    describeDescriptor: (d) => known.find((c) => sameDescriptor(c, d)) ?? null,
+    isPrepared: (d) => known.some((c) => sameDescriptor(c, d)),
+    prepareFor: async () => null,
+    prepareDescriptor: async (d) => {
+        const found = known.find((c) => sameDescriptor(c, d))
+        return found
+            ? {
+                  dependencyId: found.assetId,
+                  ready: true,
+                  profileIds: [found.profileId],
+                  failure: null,
+                  synchronous: false,
+              }
+            : null
+    },
 })
 
 /** A state whose whole counter world is the injected registry. */

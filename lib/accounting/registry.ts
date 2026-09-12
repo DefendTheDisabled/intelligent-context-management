@@ -5,11 +5,14 @@ import {
     type OrdinaryBodyCounterDescriptor,
     type OrdinaryCounterFallbackCause,
     type OrdinaryCounterLookupIdentity,
+    type OrdinaryCounterPreparationResult,
+    type OrdinaryCounterProfileRegistration,
     type OrdinaryCounterRegistry,
     type OrdinaryCounterSelection,
 } from "./ordinary-body-counter.js"
 import {
     loadSelectedCtokV5OpusCounter,
+    loadSelectedCtokV5OpusCounterSync,
     SELECTED_CTOK_V5_OPUS_ARTIFACT,
     SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
 } from "./selected-ctok-v5-opus.js"
@@ -44,10 +47,41 @@ export interface ClassProxyPolicy {
     matches(identity: OrdinaryCounterLookupIdentity): boolean
 }
 
+/**
+ * The production profile set, registered as METADATA ONLY. Nothing here loads until an ingress
+ * prepares it. `assetId` is the dependency key, so A2's second Claude facade — same artifact,
+ * different family rule — will share this one engine rather than adding a second.
+ */
+export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegistration[] =
+    Object.freeze([
+        Object.freeze({
+            descriptor: SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
+            load: loadSelectedCtokV5OpusCounter,
+            loadSync: loadSelectedCtokV5OpusCounterSync,
+        }),
+    ])
+
 export interface OrdinaryCounterRegistryOptions {
     readonly legacyCounter: OrdinaryBodyCounter
     readonly logger: OrdinaryCounterRegistryLogger
+    /**
+     * EAGER INJECTION of an already-built counter, awaited at construction.
+     *
+     * This is not the production path and does not exercise the preparation lifecycle: production
+     * registers `profiles` and prepares at an ingress. It remains because a caller that already
+     * HOLDS a counter has nothing to load, and making such a caller perform preparation ceremony
+     * would couple it to a lifecycle it is not testing.
+     */
     readonly selectedCounterLoader?: () => Promise<OrdinaryBodyCounter>
+    /** Profiles registered as metadata + loaders, prepared on demand per dependency. */
+    readonly profiles?: readonly OrdinaryCounterProfileRegistration[]
+    /**
+     * Whether a synchronous consumer reaching an unprepared dependency may take the measured
+     * bounded fallback (CP EP-5). Default `true`: a missed ingress should degrade to a slower
+     * CORRECT count, not silently to legacy arithmetic. Set `false` to observe the unprepared
+     * state itself — §4.1 requires both outcomes be assertable.
+     */
+    readonly synchronousFallback?: boolean
     readonly registrations?: ReadonlyMap<string, ModelProfileRegistration>
     readonly routes?: ReadonlyMap<string, RouteRegistration>
     readonly providerCorroboration?: ReadonlyMap<string, IdentityCorroboration>
@@ -84,8 +118,7 @@ export async function createOrdinaryCounterRegistry(
 ): Promise<OrdinaryCounterRegistry> {
     const legacy = options.legacyCounter
     const logger = options.logger
-    const selectedCounterLoader =
-        options.selectedCounterLoader ?? loadSelectedCtokV5OpusCounter
+    const synchronousFallback = options.synchronousFallback ?? true
     // Snapshot qualification before await as well as runtime dependencies. A rollback can
     // prohibit NEW selection while resolveDescriptor still serves an already-active HOLD.
     const qualified = new Map(Array.from(options.registrations ?? CLAUDE_MODEL_REGISTRATIONS,
@@ -105,29 +138,61 @@ export async function createOrdinaryCounterRegistry(
         )
     }
 
-    let selected: OrdinaryBodyCounter | null = null
-    /** Per-dependency failure: recorded against the profile so unrelated engines stay usable. */
+    // REGISTRATION, not loading. Metadata is available immediately; engines are not.
+    const registered = options.profiles ?? DEFAULT_PROFILE_REGISTRATIONS
+    /** profileId -> registration, so a descriptor stays READABLE without an engine. */
+    const profileRegistrations = new Map<string, OrdinaryCounterProfileRegistration>()
+    /** dependencyId (= descriptor.assetId) -> the profiles sharing that one engine. */
+    const profilesByDependency = new Map<string, OrdinaryCounterProfileRegistration[]>()
+    for (const profile of registered) {
+        profileRegistrations.set(profile.descriptor.profileId, profile)
+        const siblings = profilesByDependency.get(profile.descriptor.assetId)
+        if (siblings) siblings.push(profile)
+        else profilesByDependency.set(profile.descriptor.assetId, [profile])
+    }
+
+    /** Per-dependency failure, keyed by ENGINE: a broken artifact disables only its dependants. */
     const engineFailures = new Map<string, { code: string; reason: string }>()
-    try {
-        const candidate = await selectedCounterLoader()
-        assertImmutableCounter(candidate, "Selected")
-        // The minting rule, enforced: a profileId is admitted only alongside its whole pinned
-        // descriptor triple, so a changed rule or asset under a reused id cannot be admitted.
-        if (!ordinaryBodyCounterDescriptorsEqual(candidate, SELECTED_CTOK_V5_OPUS_DESCRIPTOR)) {
-            throw new OrdinaryBodyCounterInitializationError(
-                "manifest-invalid",
-                SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
-                "Selected ordinary body counter loader returned an unqualified descriptor",
-            )
-        }
-        selected = candidate
-    } catch (error) {
-        const failure = reasonFor(error)
-        engineFailures.set(SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId, failure)
+    /** profileId -> prepared counter. Populated by preparation, never by construction. */
+    const profileCounters = new Map<string, OrdinaryBodyCounter>()
+    /** dependencyId -> in-flight preparation, so concurrent ingresses coalesce to ONE load. */
+    const inflight = new Map<string, Promise<OrdinaryCounterPreparationResult>>()
+    /** Dependencies that reached readiness through the synchronous bounded fallback. */
+    const preparedSynchronously = new Set<string>()
+
+    const dependencyOf = (bodyProfileId: string): string | null =>
+        profileRegistrations.get(bodyProfileId)?.descriptor.assetId ?? null
+
+    const dependencyReady = (dependencyId: string): boolean => {
+        const profiles = profilesByDependency.get(dependencyId)
+        if (profiles === undefined || profiles.length === 0) return false
+        return profiles.every((profile) => profileCounters.has(profile.descriptor.profileId))
+    }
+
+    const resultFor = (dependencyId: string): OrdinaryCounterPreparationResult =>
+        Object.freeze({
+            dependencyId,
+            ready: dependencyReady(dependencyId),
+            profileIds: Object.freeze(
+                (profilesByDependency.get(dependencyId) ?? [])
+                    .map((profile) => profile.descriptor.profileId)
+                    .filter((profileId) => profileCounters.has(profileId)),
+            ),
+            failure: engineFailures.get(dependencyId) ?? null,
+            synchronous: preparedSynchronously.has(dependencyId),
+        })
+
+    const recordFailure = (dependencyId: string, failure: { code: string; reason: string }): void => {
+        // Cached, deliberately: a failed engine is not retried per count. Retrying inside a
+        // synchronous counting region is exactly the unbounded work the invariant forbids.
+        engineFailures.set(dependencyId, failure)
         logger.warn(
             "Modern ordinary body counter unavailable; using the legacy counter for every model",
             {
-                profileId: SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+                dependencyId,
+                profileIds: (profilesByDependency.get(dependencyId) ?? []).map(
+                    (profile) => profile.descriptor.profileId,
+                ),
                 asset: SELECTED_CTOK_V5_OPUS_ARTIFACT.file,
                 expectedSha256: SELECTED_CTOK_V5_OPUS_ARTIFACT.sha256,
                 reasonCode: failure.code,
@@ -137,14 +202,76 @@ export async function createOrdinaryCounterRegistry(
         )
     }
 
-    const selectedAtInitialization = selected
-    const counters = selectedAtInitialization
-        ? Object.freeze([legacy, selectedAtInitialization] as const)
-        : Object.freeze([legacy] as const)
-    /** profileId -> prepared counter. One modern entry today; A2/A3 add their facades here. */
-    const profileCounters = new Map<string, OrdinaryBodyCounter>()
-    if (selectedAtInitialization) {
-        profileCounters.set(selectedAtInitialization.profileId, selectedAtInitialization)
+    const admitPrepared = (
+        profile: OrdinaryCounterProfileRegistration,
+        counter: OrdinaryBodyCounter,
+    ): void => {
+        assertImmutableCounter(counter, "Selected")
+        // The minting rule, enforced: a profileId is admitted only alongside its whole pinned
+        // descriptor triple, so a changed rule or asset under a reused id cannot be admitted.
+        if (!ordinaryBodyCounterDescriptorsEqual(counter, profile.descriptor)) {
+            throw new OrdinaryBodyCounterInitializationError(
+                "manifest-invalid",
+                profile.descriptor.profileId,
+                "Ordinary body counter loader returned an unqualified descriptor",
+            )
+        }
+        profileCounters.set(profile.descriptor.profileId, counter)
+    }
+
+    const prepareDependency = (dependencyId: string): Promise<OrdinaryCounterPreparationResult> => {
+        if (dependencyReady(dependencyId) || engineFailures.has(dependencyId)) {
+            return Promise.resolve(resultFor(dependencyId))
+        }
+        const existing = inflight.get(dependencyId)
+        if (existing) return existing
+        const run = (async () => {
+            try {
+                for (const profile of profilesByDependency.get(dependencyId) ?? []) {
+                    admitPrepared(profile, await profile.load())
+                }
+            } catch (error) {
+                recordFailure(dependencyId, reasonFor(error))
+            } finally {
+                inflight.delete(dependencyId)
+            }
+            return resultFor(dependencyId)
+        })()
+        inflight.set(dependencyId, run)
+        return run
+    }
+
+    /**
+     * CP EP-5's synchronous bounded fallback, reached only from a synchronous consumer that found
+     * its dependency unprepared. Returns whether the dependency is now usable.
+     */
+    const prepareDependencySync = (dependencyId: string): boolean => {
+        if (dependencyReady(dependencyId)) return true
+        if (engineFailures.has(dependencyId) || synchronousFallback === false) return false
+        const profiles = profilesByDependency.get(dependencyId) ?? []
+        if (profiles.length === 0) return false
+        if (!profiles.every((profile) => typeof profile.loadSync === "function")) return false
+        try {
+            for (const profile of profiles) admitPrepared(profile, profile.loadSync!())
+            preparedSynchronously.add(dependencyId)
+            return true
+        } catch (error) {
+            recordFailure(dependencyId, reasonFor(error))
+            return false
+        }
+    }
+
+    if (options.selectedCounterLoader) {
+        // Eager injection (see the option's docblock). Awaited here exactly as before, so a caller
+        // holding a ready counter keeps its existing construction semantics.
+        const injected = profileRegistrations.get(SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId)
+        const dependencyId = SELECTED_CTOK_V5_OPUS_DESCRIPTOR.assetId
+        try {
+            const candidate = await options.selectedCounterLoader()
+            admitPrepared(injected ?? { descriptor: SELECTED_CTOK_V5_OPUS_DESCRIPTOR, load: options.selectedCounterLoader }, candidate)
+        } catch (error) {
+            recordFailure(dependencyId, reasonFor(error))
+        }
     }
 
     const fallback = (
@@ -172,6 +299,12 @@ export async function createOrdinaryCounterRegistry(
         evidenceRef: string,
         basis: Exclude<OrdinaryCounterSelection["basis"], "declared-fallback">,
     ): OrdinaryCounterSelection => {
+        const dependencyId = dependencyOf(bodyProfileId)
+        // A synchronous consumer that reached an unprepared dependency may take the measured
+        // bounded fallback rather than silently degrade to legacy arithmetic.
+        if (!profileCounters.has(bodyProfileId) && dependencyId !== null) {
+            prepareDependencySync(dependencyId)
+        }
         const counter = profileCounters.get(bodyProfileId)
         if (counter) {
             return Object.freeze({
@@ -183,16 +316,45 @@ export async function createOrdinaryCounterRegistry(
                 evidenceRef,
             })
         }
-        const failure = engineFailures.get(bodyProfileId)
+        const failure = dependencyId === null ? undefined : engineFailures.get(dependencyId)
+        if (failure) {
+            return fallback(
+                `profile ${bodyProfileId} failed to initialize (${failure.code}): ${failure.reason}`,
+                "engine-unavailable",
+            )
+        }
+        if (dependencyId === null) {
+            return fallback(
+                `profile ${bodyProfileId} is not registered in this process`,
+                "engine-unavailable",
+            )
+        }
+        // Registered, sound, and simply not prepared yet: a lifecycle state, not a defect.
         return fallback(
-            failure
-                ? `profile ${bodyProfileId} failed to initialize (${failure.code}): ${failure.reason}`
-                : `profile ${bodyProfileId} is not available in this process`,
-            "engine-unavailable",
+            `profile ${bodyProfileId} is registered but its engine is not prepared in this process`,
+            "engine-not-prepared",
         )
     }
 
-    const selectPreferred = (identity: OrdinaryCounterLookupIdentity): OrdinaryCounterSelection => {
+    /**
+     * A qualified association, resolved WITHOUT touching an engine.
+     *
+     * Separated from selection so `prepareFor` can ask "what would this identity need?" without
+     * the side effect selection now carries (the synchronous bounded fallback). An ingress must be
+     * able to prepare asynchronously; if asking cost a synchronous load, the async path would be
+     * unreachable by construction.
+     */
+    type QualifiedAssociation = {
+        readonly bodyProfileId: string
+        readonly admission: QualifiedAdmission
+        readonly evidenceRef: string
+        readonly basis: Exclude<OrdinaryCounterSelection["basis"], "declared-fallback">
+    }
+    type Resolution =
+        | { readonly kind: "association"; readonly value: QualifiedAssociation }
+        | { readonly kind: "fallback"; readonly value: OrdinaryCounterSelection }
+
+    const resolveAssociation = (identity: OrdinaryCounterLookupIdentity): Resolution => {
         const route = routes.get(routeKey(identity.providerId, identity.modelId))
 
         // 1. ROUTE MAPPING. A route that qualifies itself resolves here, without consulting any
@@ -200,12 +362,15 @@ export async function createOrdinaryCounterRegistry(
         if (route) {
             const own = routeSelfQualification(route)
             if (own) {
-                return selectProfile(
-                    own.bodyProfileId,
-                    own.admission,
-                    own.evidenceRef,
-                    "route-qualification",
-                )
+                return {
+                    kind: "association",
+                    value: {
+                        bodyProfileId: own.bodyProfileId,
+                        admission: own.admission,
+                        evidenceRef: own.evidenceRef,
+                        basis: "route-qualification",
+                    },
+                }
             }
         }
 
@@ -219,21 +384,27 @@ export async function createOrdinaryCounterRegistry(
         if (corroboratesReportedApiModelId(corroboration) && claimedApiModelId !== null) {
             const registration = qualified.get(claimedApiModelId)
             if (isQualifiedRegistration(registration)) {
-                return selectProfile(
-                    registration.bodyProfileId,
-                    registration.admission,
-                    registration.evidenceRef,
-                    "corroborated-model",
-                )
+                return {
+                    kind: "association",
+                    value: {
+                        bodyProfileId: registration.bodyProfileId,
+                        admission: registration.admission,
+                        evidenceRef: registration.evidenceRef,
+                        basis: "corroborated-model",
+                    },
+                }
             }
             if (registration) {
                 // KNOWN AND DECLINED. Discriminable from "no association at all", because an
                 // observation holding a retained modern descriptor must refuse this case
                 // specifically rather than read it as a mere preference difference.
-                return fallback(
-                    `model ${claimedApiModelId} is registered but not admitted`,
-                    "registered-not-admitted",
-                )
+                return {
+                    kind: "fallback",
+                    value: fallback(
+                        `model ${claimedApiModelId} is registered but not admitted`,
+                        "registered-not-admitted",
+                    ),
+                }
             }
         }
 
@@ -241,27 +412,59 @@ export async function createOrdinaryCounterRegistry(
         //    validation and never closing that model's qualification cell.
         for (const policy of classProxies) {
             if (!policy.matches(identity)) continue
-            return selectProfile(
-                policy.bodyProfileId,
-                "class-proxy",
-                policy.evidenceRef,
-                "class-proxy",
-            )
+            return {
+                kind: "association",
+                value: {
+                    bodyProfileId: policy.bodyProfileId,
+                    admission: "class-proxy",
+                    evidenceRef: policy.evidenceRef,
+                    basis: "class-proxy",
+                },
+            }
         }
 
         // 4. DECLARED FALLBACK.
         if (claimedApiModelId === null) {
-            return fallback("no corroborated API model identity for this route")
+            return {
+                kind: "fallback",
+                value: fallback("no corroborated API model identity for this route"),
+            }
         }
         if (corroboration && !corroboratesReportedApiModelId(corroboration)) {
             // A corroboration record exists but does not cover model identity. Naming this
             // separately matters: it is the difference between "we have no evidence" and "the
             // evidence we hold is about something else".
-            return fallback(
-                `corroboration for ${identity.providerId}/${identity.modelId} is scoped to ${corroboration.scope}, which does not cover the reported API model identity`,
-            )
+            return {
+                kind: "fallback",
+                value: fallback(
+                    `corroboration for ${identity.providerId}/${identity.modelId} is scoped to ${corroboration.scope}, which does not cover the reported API model identity`,
+                ),
+            }
         }
-        return fallback(`no qualified profile for ${identity.providerId}/${identity.modelId}`)
+        return {
+            kind: "fallback",
+            value: fallback(`no qualified profile for ${identity.providerId}/${identity.modelId}`),
+        }
+    }
+
+    const selectPreferred = (identity: OrdinaryCounterLookupIdentity): OrdinaryCounterSelection => {
+        const resolution = resolveAssociation(identity)
+        if (resolution.kind === "fallback") return resolution.value
+        const { bodyProfileId, admission, evidenceRef, basis } = resolution.value
+        return selectProfile(bodyProfileId, admission, evidenceRef, basis)
+    }
+
+    /** Legacy plus whatever is prepared right now — never a registration without its engine. */
+    const executableCounters = (): OrdinaryBodyCounter[] => [legacy, ...profileCounters.values()]
+
+    const registrationFor = (
+        descriptor: OrdinaryBodyCounterDescriptor,
+    ): OrdinaryCounterProfileRegistration | null => {
+        const registration = profileRegistrations.get(descriptor.profileId)
+        return registration &&
+            ordinaryBodyCounterDescriptorsEqual(registration.descriptor, descriptor)
+            ? registration
+            : null
     }
 
     return Object.freeze({
@@ -271,11 +474,39 @@ export async function createOrdinaryCounterRegistry(
             return selectPreferred(identity).counter
         },
         resolveDescriptor(descriptor: OrdinaryBodyCounterDescriptor) {
-            return (
-                counters.find((counter) =>
-                    ordinaryBodyCounterDescriptorsEqual(counter, descriptor),
-                ) ?? null
+            const found = executableCounters().find((counter) =>
+                ordinaryBodyCounterDescriptorsEqual(counter, descriptor),
             )
+            if (found) return found
+            // The restore gate (`state.ts:493–508`) CLEARS an epoch whose descriptor does not
+            // resolve. An unprepared dependency here would therefore drop a retained modern epoch
+            // to legacy arithmetic while looking exactly like ordinary fresh state — §4.1's
+            // "failure mode most likely to pass unnoticed". Take the bounded synchronous path
+            // rather than lose the epoch; return null only when it genuinely cannot be served.
+            const registration = registrationFor(descriptor)
+            if (registration === null) return null
+            if (!prepareDependencySync(registration.descriptor.assetId)) return null
+            return profileCounters.get(descriptor.profileId) ?? null
+        },
+        describeDescriptor(descriptor: OrdinaryBodyCounterDescriptor) {
+            if (ordinaryBodyCounterDescriptorsEqual(legacy, descriptor)) return legacy
+            return registrationFor(descriptor)?.descriptor ?? null
+        },
+        isPrepared(descriptor: OrdinaryBodyCounterDescriptor) {
+            if (ordinaryBodyCounterDescriptorsEqual(legacy, descriptor)) return true
+            return profileCounters.has(descriptor.profileId)
+        },
+        async prepareFor(identity: OrdinaryCounterLookupIdentity) {
+            const resolution = resolveAssociation(identity)
+            if (resolution.kind === "fallback") return null
+            const dependencyId = dependencyOf(resolution.value.bodyProfileId)
+            return dependencyId === null ? null : await prepareDependency(dependencyId)
+        },
+        async prepareDescriptor(descriptor: OrdinaryBodyCounterDescriptor) {
+            const registration = registrationFor(descriptor)
+            return registration === null
+                ? null
+                : await prepareDependency(registration.descriptor.assetId)
         },
     })
 }

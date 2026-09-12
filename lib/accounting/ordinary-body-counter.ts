@@ -42,8 +42,17 @@ export type OrdinaryCounterSelectionBasis =
 export type OrdinaryCounterFallbackCause =
     /** The route-resolved association names a registered model that carries no admitted profile. */
     | "registered-not-admitted"
-    /** A qualified association exists but its engine is unavailable in this process. */
+    /** A qualified association exists but its engine FAILED to initialize in this process. */
     | "engine-unavailable"
+    /**
+     * A qualified association exists and its engine has simply not been prepared yet.
+     *
+     * Distinct from `engine-unavailable` on purpose: this one is a LIFECYCLE state that a
+     * completed preparation resolves, not a defect. Collapsing the two would make a missed
+     * ingress indistinguishable from a corrupt asset, and would teach an operator to ignore
+     * the message that actually means the artifact is broken.
+     */
+    | "engine-not-prepared"
     /** No qualified association applies to this identity at all. */
     | "no-qualified-profile"
 
@@ -68,13 +77,68 @@ export interface OrdinaryCounterSelection {
     readonly evidenceRef: string | null
 }
 
+/**
+ * How a dependency's engines reached — or failed to reach — readiness.
+ *
+ * `dependencyId` is the descriptor's `assetId`: the ARTIFACT is what gets loaded, so profiles
+ * sharing one artifact share one initialization. That is not a convention to remember; it falls
+ * out of keying on the asset, which is why A2's two Claude facades cost one engine, not two.
+ */
+export interface OrdinaryCounterPreparationResult {
+    readonly dependencyId: string
+    readonly ready: boolean
+    /** Profiles this preparation made usable (empty when it failed). */
+    readonly profileIds: readonly string[]
+    /** The recorded failure, cached so a failed dependency is not retried per count. */
+    readonly failure: { readonly code: string; readonly reason: string } | null
+    /** True when readiness came from the measured synchronous bounded fallback, not the async path. */
+    readonly synchronous: boolean
+}
+
+/**
+ * A profile registered as METADATA plus the means to obtain its engine — never the engine itself.
+ * Registration is what makes a descriptor readable; preparation is what makes it executable.
+ */
+export interface OrdinaryCounterProfileRegistration {
+    readonly descriptor: OrdinaryBodyCounterDescriptor
+    /** The async preparation path. */
+    readonly load: () => Promise<OrdinaryBodyCounter>
+    /**
+     * The measured synchronous bounded fallback (CP EP-5), used only when a synchronous consumer
+     * reaches an unprepared dependency. Absent means no sync path exists for this profile.
+     */
+    readonly loadSync?: () => OrdinaryBodyCounter
+}
+
 export interface OrdinaryCounterRegistry {
     readonly legacy: OrdinaryBodyCounter
     /** The full selection and its truthful status. */
     selectPreferred(identity: OrdinaryCounterLookupIdentity): OrdinaryCounterSelection
     /** The selected counter alone, for consumers that do not report status. */
     resolvePreferred(identity: OrdinaryCounterLookupIdentity): OrdinaryBodyCounter
+    /** EXECUTABLE resolution. `null` when no prepared engine serves the descriptor. */
     resolveDescriptor(descriptor: OrdinaryBodyCounterDescriptor): OrdinaryBodyCounter | null
+    /**
+     * METADATA resolution, deliberately separate from `resolveDescriptor`. A historical identity
+     * stays readable without initializing its engine, so diagnostics and display never force a
+     * load — CP A1: "Keep preferred current selection, immutable descriptor metadata, and
+     * executable historical resolution distinct."
+     */
+    describeDescriptor(descriptor: OrdinaryBodyCounterDescriptor): OrdinaryBodyCounterDescriptor | null
+    /** Whether the descriptor's dependency is already prepared. Synchronous; no side effect. */
+    isPrepared(descriptor: OrdinaryBodyCounterDescriptor): boolean
+    /**
+     * Prepare the engine the identity's qualified profile depends on, at an ingress's last async
+     * point. `null` when the identity resolves to no qualified profile — there is nothing to load.
+     */
+    prepareFor(identity: OrdinaryCounterLookupIdentity): Promise<OrdinaryCounterPreparationResult | null>
+    /**
+     * Prepare a specific descriptor's dependency — the RETAINED-EPOCH ingress. `activeOrdinaryCounter`
+     * resolves the accepted epoch, not today's model, so restore must prepare what the epoch names.
+     */
+    prepareDescriptor(
+        descriptor: OrdinaryBodyCounterDescriptor,
+    ): Promise<OrdinaryCounterPreparationResult | null>
 }
 
 export type OrdinaryBodyCounterInitializationErrorCode =

@@ -38,4 +38,21 @@ export const LEGACY_ONLY_REGISTRY: OrdinaryCounterRegistry = Object.freeze({
     resolvePreferred: () => LEGACY_BODY_COUNTER,
     resolveDescriptor: (descriptor: OrdinaryBodyCounterDescriptor) => ordinaryBodyCounterDescriptorsEqual(descriptor, LEGACY_BODY_COUNTER)
         ? LEGACY_BODY_COUNTER : null,
+    describeDescriptor: (descriptor: OrdinaryBodyCounterDescriptor) => ordinaryBodyCounterDescriptorsEqual(descriptor, LEGACY_BODY_COUNTER)
+        ? LEGACY_BODY_COUNTER : null,
+    // The legacy counter is an in-process primitive with no artifact to load: it is always ready,
+    // and there is never anything for an ingress to prepare.
+    isPrepared: (descriptor: OrdinaryBodyCounterDescriptor) =>
+        ordinaryBodyCounterDescriptorsEqual(descriptor, LEGACY_BODY_COUNTER),
+    prepareFor: async () => null,
+    prepareDescriptor: async (descriptor: OrdinaryBodyCounterDescriptor) =>
+        ordinaryBodyCounterDescriptorsEqual(descriptor, LEGACY_BODY_COUNTER)
+            ? Object.freeze({
+                  dependencyId: LEGACY_ASSET_ID,
+                  ready: true,
+                  profileIds: Object.freeze([LEGACY_BODY_PROFILE_ID]),
+                  failure: null,
+                  synchronous: false,
+              })
+            : null,
 })
