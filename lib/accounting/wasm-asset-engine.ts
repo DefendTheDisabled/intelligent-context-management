@@ -9,9 +9,10 @@ import {
 import {
     canonicalJson,
     expectedRuntimeManifest,
-    qualifiedAsset,
-    qualifiedProfile,
-    type QualifiedAsset,
+    qualifiedProfileDescriptor,
+    qualifiedWasmAsset,
+    qualifiedWasmProfile,
+    type QualifiedWasmAsset,
 } from "./qualified-inventory.js"
 import { createWasmBodyCounter } from "./wasm-body-counter.js"
 import {
@@ -121,7 +122,7 @@ function initializationError(
 }
 
 function parseAndValidateManifest(
-    asset: QualifiedAsset,
+    asset: QualifiedWasmAsset,
     profileId: string,
     bytes: Uint8Array,
 ): void {
@@ -146,7 +147,7 @@ function parseAndValidateManifest(
 }
 
 function validateCompiledModule(
-    asset: QualifiedAsset,
+    asset: QualifiedWasmAsset,
     profileId: string,
     module: WasmModule,
     wasm: WebAssemblyHost,
@@ -190,7 +191,7 @@ function assertAssetDirectory(profileId: string, assetDirectory: URL): void {
  * never a different trust boundary.
  */
 function verifyAssetIntegrity(
-    asset: QualifiedAsset,
+    asset: QualifiedWasmAsset,
     profileId: string,
     wasmBytes: Uint8Array,
 ): void {
@@ -206,7 +207,7 @@ function verifyAssetIntegrity(
 
 /** Host resolution + compile + ABI validation, shared by both paths. */
 function compileVerifiedModule(
-    asset: QualifiedAsset,
+    asset: QualifiedWasmAsset,
     profileId: string,
     wasmBytes: Uint8Array,
 ): { wasm: WebAssemblyHost; module: WasmModule } {
@@ -251,7 +252,7 @@ function cacheKey(assetId: string, assetDirectory: URL): string {
 }
 
 async function buildEngineAsync(
-    asset: QualifiedAsset,
+    asset: QualifiedWasmAsset,
     profileId: string,
     assetDirectory: URL,
     options: WasmAssetLoadOptions,
@@ -301,7 +302,7 @@ async function buildEngineAsync(
 }
 
 function buildEngineSync(
-    asset: QualifiedAsset,
+    asset: QualifiedWasmAsset,
     profileId: string,
     assetDirectory: URL,
 ): WasmAssetEngine {
@@ -355,12 +356,10 @@ function buildEngineSync(
 }
 
 function descriptorFor(profileId: string): OrdinaryBodyCounterDescriptor {
-    const profile = qualifiedProfile(profileId)
-    return Object.freeze({
-        profileId: profile.profileId,
-        algorithmRevision: profile.algorithmRevision,
-        assetId: profile.assetId,
-    })
+    // Delegated rather than rebuilt: profile identity is the inventory's to derive, and a package
+    // profile needs the identical triple. Two derivations would be two agreeing sources for the one
+    // thing the descriptor must be unambiguous about.
+    return qualifiedProfileDescriptor(profileId)
 }
 
 /** The immutable descriptor triple a profile is registered and admitted under. */
@@ -376,8 +375,8 @@ export async function loadQualifiedCounter(
     profileId: string,
     options: WasmAssetLoadOptions = {},
 ): Promise<OrdinaryBodyCounter> {
-    const profile = qualifiedProfile(profileId)
-    const asset = qualifiedAsset(profile.assetId)
+    const profile = qualifiedWasmProfile(profileId)
+    const asset = qualifiedWasmAsset(profile.assetId)
     const assetDirectory = options.assetDirectory ?? DEFAULT_ASSET_DIRECTORY
     assertAssetDirectory(profileId, assetDirectory)
 
@@ -425,8 +424,8 @@ export function loadQualifiedCounterSync(
     profileId: string,
     options: WasmAssetLoadOptions = {},
 ): OrdinaryBodyCounter {
-    const profile = qualifiedProfile(profileId)
-    const asset = qualifiedAsset(profile.assetId)
+    const profile = qualifiedWasmProfile(profileId)
+    const asset = qualifiedWasmAsset(profile.assetId)
     const assetDirectory = options.assetDirectory ?? DEFAULT_ASSET_DIRECTORY
     assertAssetDirectory(profileId, assetDirectory)
 

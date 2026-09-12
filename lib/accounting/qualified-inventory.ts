@@ -38,11 +38,15 @@ export interface QualifiedExportPin {
     readonly kind: string
 }
 
-export interface QualifiedLicensePin {
+/** A pinned file: its path relative to its own root, plus the bytes/digest it must have. */
+export interface QualifiedFilePin {
     readonly file: string
     readonly bytes: number
     readonly sha256: string
 }
+
+/** Retained name for the license subset of `QualifiedFilePin`; the shape is identical. */
+export type QualifiedLicensePin = QualifiedFilePin
 
 export interface QualifiedProvenance {
     readonly candidateId: string
@@ -52,9 +56,22 @@ export interface QualifiedProvenance {
     readonly evidenceRef: string
 }
 
-export interface QualifiedAsset {
+/** Where a package dependency came from, in the terms npm itself records. */
+export interface QualifiedPackageProvenance {
+    readonly registry: string
+    readonly resolved: string
+    /** The npm integrity of the resolved tarball — the trust mechanism that covers its bytes. */
+    readonly integrity: string
+    readonly evidenceRef: string
+}
+
+/**
+ * A VENDORED BINARY ARTIFACT: bytes this package ships, verifies against a checked-in digest, and
+ * only then executes. Its manifest ships beside it as data to be checked, never as authority.
+ */
+export interface QualifiedWasmAsset {
     readonly assetId: string
-    readonly kind: string
+    readonly kind: "wasm"
     readonly file: string
     readonly bytes: number
     readonly sha256: string
@@ -67,13 +84,74 @@ export interface QualifiedAsset {
     readonly licenses: readonly QualifiedLicensePin[]
 }
 
-export interface QualifiedProfile {
+/**
+ * A PACKAGE-MODULE DEPENDENCY: code resolved from `node_modules` at runtime, which this package
+ * declares and pins but does not ship.
+ *
+ * WHY THE SHAPE DIFFERS RATHER THAN BORROWING THE WASM FIELDS. A package has no artifact in
+ * `lib/accounting/assets`, no manifest shipped beside it and no WebAssembly ABI, so `manifestFile`,
+ * `requiredExports` and `imports` would be fields with nothing to describe — invented structure that
+ * reads as verified while pinning nothing. What a package genuinely has is a name, an exact version,
+ * an integrity over the tarball, an import specifier, and files with digests.
+ *
+ * WHERE ITS TRUST ACTUALLY COMES FROM, stated so the pins are not overread. `npm` verifies the
+ * tarball against `integrity` at install time; that is a stronger guarantee over the whole package
+ * than anything this plugin can re-derive, and it is what the exact `packageVersion` pin buys. The
+ * digests below are therefore DRIFT DETECTION over the specific files that determine counting, not a
+ * substitute for that install-time check.
+ */
+export interface QualifiedPackageAsset {
+    readonly assetId: string
+    readonly kind: "package"
+    readonly packageName: string
+    /** An EXACT version, never a range: a range would let a consumer install a different rule. */
+    readonly packageVersion: string
+    /** The import specifier the loader uses, pinned here so the inventory stays its single home. */
+    readonly entry: string
+    /**
+     * The VOCABULARY MODULE — the file whose bytes determine the counting rule, and the digest
+     * `assetId` is minted from. It is deliberately NOT in `pinnedFiles`: at 2.2 MB it is verified
+     * once, by the inventory test against the installed tree, and proved FUNCTIONALLY by T3's 57
+     * reference plans. A build gate re-hashing it per temp fixture would buy nothing T3 does not
+     * already establish more strongly.
+     */
+    readonly file: string
+    readonly bytes: number
+    readonly sha256: string
+    /** The small files the build gate verifies in place: entry, rule, encoder, manifest, license. */
+    readonly pinnedFiles: readonly QualifiedFilePin[]
+    /** Names which pinned file carries the licence; its digest is single-homed in `pinnedFiles`. */
+    readonly license: { readonly spdxId: string; readonly file: string }
+    readonly provenance: QualifiedPackageProvenance
+}
+
+export type QualifiedAsset = QualifiedWasmAsset | QualifiedPackageAsset
+
+interface QualifiedProfileBase {
     readonly profileId: string
     readonly algorithmRevision: string
     readonly assetId: string
-    readonly family: number
     readonly evidenceRef: string
 }
+
+export interface QualifiedWasmProfile extends QualifiedProfileBase {
+    readonly kind: "wasm"
+    /** The `count(ptr, len, family)` rule selector. Meaningless for a package. */
+    readonly family: number
+}
+
+export interface QualifiedPackageProfile extends QualifiedProfileBase {
+    readonly kind: "package"
+}
+
+/**
+ * A counting rule over an asset.
+ *
+ * `kind` IS DERIVED FROM THE REFERENCED ASSET, not restated in the JSON. A profile that declared
+ * its own kind could disagree with the asset it names; deriving it makes that disagreement
+ * unrepresentable, and gives consumers a discriminant that cannot drift from the thing it discriminates.
+ */
+export type QualifiedProfile = QualifiedWasmProfile | QualifiedPackageProfile
 
 export interface QualifiedInventory {
     readonly schemaVersion: string
@@ -139,7 +217,7 @@ function readExportPins(value: unknown, label: string, allowEmpty: boolean): Qua
     })
 }
 
-function readLicensePins(value: unknown, label: string): QualifiedLicensePin[] {
+function readFilePins(value: unknown, label: string): QualifiedFilePin[] {
     const entries = requireArray(value, label)
     if (entries.length === 0) invalid(`${label} must not be empty`)
     const files = new Set<string>()
@@ -173,21 +251,70 @@ function readProvenance(value: unknown, label: string): QualifiedProvenance {
     })
 }
 
-function readAsset(value: unknown, index: number): QualifiedAsset {
-    const label = `assets[${index}]`
+/**
+ * A package dependency's provenance, in the terms npm records: where it came from and the integrity
+ * that covers the tarball's bytes. `integrity` is a subresource-integrity string (`sha512-<base64>`),
+ * not a bare hex digest, so it is validated by shape rather than by `requireDigest`.
+ */
+function readPackageProvenance(value: unknown, label: string): QualifiedPackageProvenance {
     const record = requireRecord(value, label)
-    const kind = requireText(record.kind, `${label}.kind`)
-    const sha256 = requireDigest(record.sha256, `${label}.sha256`)
-    const assetId = requireText(record.assetId, `${label}.assetId`)
-    // THE MINTING RULE, MADE MECHANICAL (EP-D-ii). A dependency id that encodes its own artifact
-    // digest cannot name one artifact while pinning another: changing the bytes necessarily changes
-    // the id, so a mutated asset under a reused dependency key is unwritable rather than discouraged.
-    if (assetId !== `${kind}-sha256:${sha256}`) {
-        invalid(`${label}.assetId must be ${JSON.stringify(`${kind}-sha256:${sha256}`)}`)
+    const integrity = requireText(record.integrity, `${label}.integrity`)
+    if (!/^sha(?:256|384|512)-[A-Za-z0-9+/]+={0,2}$/.test(integrity)) {
+        invalid(`${label}.integrity must be a subresource-integrity string, got ${JSON.stringify(integrity)}`)
     }
     return Object.freeze({
+        registry: requireText(record.registry, `${label}.registry`),
+        resolved: requireText(record.resolved, `${label}.resolved`),
+        integrity,
+        evidenceRef: requireText(record.evidenceRef, `${label}.evidenceRef`),
+    })
+}
+
+/** Exactly one version, never a range: a range lets a consumer install a different counting rule. */
+const EXACT_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/
+
+/** Fields that belong to exactly one asset kind, so borrowing one is caught rather than ignored. */
+const WASM_ONLY_FIELDS = [
+    "manifestFile",
+    "manifestSchemaVersion",
+    "imports",
+    "requiredExports",
+    "conformanceOnlyExports",
+    "licenses",
+] as const
+const PACKAGE_ONLY_FIELDS = [
+    "packageName",
+    "packageVersion",
+    "entry",
+    "pinnedFiles",
+    "license",
+] as const
+
+function rejectForeignFields(
+    record: Record<string, unknown>,
+    label: string,
+    kind: string,
+    foreign: readonly string[],
+): void {
+    for (const field of foreign) {
+        // A field with nothing to describe is worse than a missing one: it reads as a verified pin
+        // while pinning nothing. `manifestFile` on a package would name a file that never ships.
+        if (record[field] !== undefined) {
+            invalid(`${label} is kind ${JSON.stringify(kind)} and must not carry ${field}`)
+        }
+    }
+}
+
+function readWasmAsset(
+    record: Record<string, unknown>,
+    label: string,
+    assetId: string,
+    sha256: string,
+): QualifiedWasmAsset {
+    rejectForeignFields(record, label, "wasm", PACKAGE_ONLY_FIELDS)
+    return Object.freeze({
         assetId,
-        kind,
+        kind: "wasm" as const,
         file: requireText(record.file, `${label}.file`),
         bytes: requireByteCount(record.bytes, `${label}.bytes`),
         sha256,
@@ -204,30 +331,107 @@ function readAsset(value: unknown, index: number): QualifiedAsset {
             readExportPins(record.conformanceOnlyExports, `${label}.conformanceOnlyExports`, true),
         ),
         provenance: readProvenance(record.provenance, `${label}.provenance`),
-        licenses: Object.freeze(readLicensePins(record.licenses, `${label}.licenses`)),
+        licenses: Object.freeze(readFilePins(record.licenses, `${label}.licenses`)),
     })
+}
+
+function readPackageAsset(
+    record: Record<string, unknown>,
+    label: string,
+    assetId: string,
+    sha256: string,
+): QualifiedPackageAsset {
+    rejectForeignFields(record, label, "package", WASM_ONLY_FIELDS)
+    const packageVersion = requireText(record.packageVersion, `${label}.packageVersion`)
+    if (!EXACT_VERSION_PATTERN.test(packageVersion)) {
+        invalid(`${label}.packageVersion must be an exact version, got ${JSON.stringify(packageVersion)}`)
+    }
+    const pinnedFiles = readFilePins(record.pinnedFiles, `${label}.pinnedFiles`)
+    const license = requireRecord(record.license, `${label}.license`)
+    const licenseFile = requireText(license.file, `${label}.license.file`)
+    // The licence names a pinned file rather than repeating its digest, so the two cannot disagree.
+    if (!pinnedFiles.some((pin) => pin.file === licenseFile)) {
+        invalid(`${label}.license.file ${JSON.stringify(licenseFile)} names no pinned file`)
+    }
+    const vocabularyFile = requireText(record.file, `${label}.file`)
+    if (pinnedFiles.some((pin) => pin.file === vocabularyFile)) {
+        // Kept apart deliberately: the vocabulary is verified once against the installed tree and
+        // proved functionally by the reference plans, so a second home for its digest is the exact
+        // duplication this inventory exists to remove.
+        invalid(`${label}.file ${JSON.stringify(vocabularyFile)} must not repeat in pinnedFiles`)
+    }
+    return Object.freeze({
+        assetId,
+        kind: "package" as const,
+        packageName: requireText(record.packageName, `${label}.packageName`),
+        packageVersion,
+        entry: requireText(record.entry, `${label}.entry`),
+        file: vocabularyFile,
+        bytes: requireByteCount(record.bytes, `${label}.bytes`),
+        sha256,
+        pinnedFiles: Object.freeze(pinnedFiles),
+        license: Object.freeze({
+            spdxId: requireText(license.spdxId, `${label}.license.spdxId`),
+            file: licenseFile,
+        }),
+        provenance: readPackageProvenance(record.provenance, `${label}.provenance`),
+    })
+}
+
+function readAsset(value: unknown, index: number): QualifiedAsset {
+    const label = `assets[${index}]`
+    const record = requireRecord(value, label)
+    const kind = requireText(record.kind, `${label}.kind`)
+    const sha256 = requireDigest(record.sha256, `${label}.sha256`)
+    const assetId = requireText(record.assetId, `${label}.assetId`)
+    // THE MINTING RULE, MADE MECHANICAL (EP-D-ii). A dependency id that encodes its own artifact
+    // digest cannot name one artifact while pinning another: changing the bytes necessarily changes
+    // the id, so a mutated asset under a reused dependency key is unwritable rather than discouraged.
+    //
+    // It holds UNCHANGED for a package, because the digest it mints from is the VOCABULARY module —
+    // the bytes that determine the rule. A changed vocabulary mints a new dependency id for a
+    // package exactly as changed artifact bytes do for WebAssembly.
+    if (assetId !== `${kind}-sha256:${sha256}`) {
+        invalid(`${label}.assetId must be ${JSON.stringify(`${kind}-sha256:${sha256}`)}`)
+    }
+    // CLOSED, not open. An unrecognized kind previously produced an asset with every WASM field
+    // missing-but-required, so it failed with a misleading message about `manifestFile` instead of
+    // naming the real defect.
+    if (kind === "wasm") return readWasmAsset(record, label, assetId, sha256)
+    if (kind === "package") return readPackageAsset(record, label, assetId, sha256)
+    return invalid(`${label}.kind must be "wasm" or "package", got ${JSON.stringify(kind)}`)
 }
 
 function readProfile(
     value: unknown,
     index: number,
-    assetIds: ReadonlySet<string>,
+    assetKinds: ReadonlyMap<string, QualifiedAsset["kind"]>,
 ): QualifiedProfile {
     const label = `profiles[${index}]`
     const record = requireRecord(value, label)
     const assetId = requireText(record.assetId, `${label}.assetId`)
-    if (!assetIds.has(assetId)) invalid(`${label}.assetId names no registered asset`)
+    const kind = assetKinds.get(assetId)
+    if (kind === undefined) invalid(`${label}.assetId names no registered asset`)
+    const base = {
+        profileId: requireText(record.profileId, `${label}.profileId`),
+        algorithmRevision: requireText(record.algorithmRevision, `${label}.algorithmRevision`),
+        assetId,
+        evidenceRef: requireText(record.evidenceRef, `${label}.evidenceRef`),
+    }
+    if (kind === "package") {
+        // A package profile carrying `family` is the invented-WASM-field defect in its other
+        // direction: `family` selects a rule inside a WebAssembly `count` export, so on a package it
+        // would be a number nothing reads — and a later reader could mistake it for a live selector.
+        if (record.family !== undefined) {
+            invalid(`${label} counts through a package asset and must not carry family`)
+        }
+        return Object.freeze({ ...base, kind: "package" as const })
+    }
     const family = record.family
     if (!Number.isSafeInteger(family) || (family as number) < 0) {
         invalid(`${label}.family must be a non-negative safe integer`)
     }
-    return Object.freeze({
-        profileId: requireText(record.profileId, `${label}.profileId`),
-        algorithmRevision: requireText(record.algorithmRevision, `${label}.algorithmRevision`),
-        assetId,
-        family: family as number,
-        evidenceRef: requireText(record.evidenceRef, `${label}.evidenceRef`),
-    })
+    return Object.freeze({ ...base, kind: "wasm" as const, family: family as number })
 }
 
 export function parseQualifiedInventory(text: string): QualifiedInventory {
@@ -249,16 +453,17 @@ export function parseQualifiedInventory(text: string): QualifiedInventory {
     const assetEntries = requireArray(record.assets, "assets")
     if (assetEntries.length === 0) invalid("assets must not be empty")
     const assets = assetEntries.map(readAsset)
-    const assetIds = new Set<string>()
+    /** assetId -> kind, so a profile's discriminant is DERIVED from the asset it names. */
+    const assetKinds = new Map<string, QualifiedAsset["kind"]>()
     for (const asset of assets) {
-        if (assetIds.has(asset.assetId)) invalid(`assets repeat ${JSON.stringify(asset.assetId)}`)
-        assetIds.add(asset.assetId)
+        if (assetKinds.has(asset.assetId)) invalid(`assets repeat ${JSON.stringify(asset.assetId)}`)
+        assetKinds.set(asset.assetId, asset.kind)
     }
     const profileEntries = requireArray(record.profiles, "profiles")
     if (profileEntries.length === 0) invalid("profiles must not be empty")
     const profileIds = new Set<string>()
     const profiles = profileEntries.map((entry, index) => {
-        const profile = readProfile(entry, index, assetIds)
+        const profile = readProfile(entry, index, assetKinds)
         if (profileIds.has(profile.profileId)) {
             invalid(`profiles repeat ${JSON.stringify(profile.profileId)}`)
         }
@@ -313,14 +518,90 @@ export function qualifiedProfilesForAsset(assetId: string): readonly QualifiedPr
 }
 
 /**
+ * NARROWING ACCESSORS — the invariant lives in the type signature, not in a comment.
+ *
+ * `wasm-asset-engine.ts` must never be handed a package asset, and the WASM `count(ptr, len, family)`
+ * binding must never be handed a profile with no family. Stating that as a rule to remember is how
+ * this portfolio's recurring defect is written; taking a NARROWED type instead makes the wrong call
+ * fail at compile time, because the fields the wrong implementation would need are absent from the
+ * parameter (SAMS `context-management:1048` technique 1).
+ */
+export function qualifiedWasmAsset(assetId: string): QualifiedWasmAsset {
+    const asset = qualifiedAsset(assetId)
+    if (asset.kind !== "wasm") {
+        throw new QualifiedInventoryError(
+            `Qualified inventory asset ${JSON.stringify(assetId)} is kind ${JSON.stringify(asset.kind)}, not a WebAssembly artifact`,
+        )
+    }
+    return asset
+}
+
+export function qualifiedPackageAsset(assetId: string): QualifiedPackageAsset {
+    const asset = qualifiedAsset(assetId)
+    if (asset.kind !== "package") {
+        throw new QualifiedInventoryError(
+            `Qualified inventory asset ${JSON.stringify(assetId)} is kind ${JSON.stringify(asset.kind)}, not a package dependency`,
+        )
+    }
+    return asset
+}
+
+export function qualifiedWasmProfile(profileId: string): QualifiedWasmProfile {
+    const profile = qualifiedProfile(profileId)
+    if (profile.kind !== "wasm") {
+        throw new QualifiedInventoryError(
+            `Qualified inventory profile ${JSON.stringify(profileId)} counts through a ${profile.kind} asset and has no WebAssembly family`,
+        )
+    }
+    return profile
+}
+
+export function qualifiedPackageProfile(profileId: string): QualifiedPackageProfile {
+    const profile = qualifiedProfile(profileId)
+    if (profile.kind !== "package") {
+        throw new QualifiedInventoryError(
+            `Qualified inventory profile ${JSON.stringify(profileId)} counts through a ${profile.kind} asset, not a package dependency`,
+        )
+    }
+    return profile
+}
+
+/**
+ * The immutable descriptor triple a profile is registered and admitted under.
+ *
+ * Single-homed here rather than in a loader, because it is profile IDENTITY and both the WebAssembly
+ * engine and the package profile need exactly the same derivation. A second copy would be two
+ * agreeing sources for the one thing this inventory exists to make unambiguous.
+ */
+export function qualifiedProfileDescriptor(profileId: string): {
+    readonly profileId: string
+    readonly algorithmRevision: string
+    readonly assetId: string
+} {
+    const profile = qualifiedProfile(profileId)
+    return Object.freeze({
+        profileId: profile.profileId,
+        algorithmRevision: profile.algorithmRevision,
+        assetId: profile.assetId,
+    })
+}
+
+/**
  * The runtime manifest an asset's shipped `<manifestFile>` must equal.
  *
  * Derived here so the shipped manifest is CHECKED against the inventory rather than trusted, and so
  * the loader and the copier cannot drift about what "matching" means.
  */
 export function expectedRuntimeManifest(assetId: string): unknown {
-    const asset = qualifiedAsset(assetId)
-    const profiles = qualifiedProfilesForAsset(assetId)
+    // WASM-ONLY, and the narrowing is the point. A package dependency ships no manifest beside
+    // itself — its own `package.json` is its manifest and is verified by digest — so deriving an
+    // "expected manifest" for one would produce a shape describing a file that never exists.
+    const asset = qualifiedWasmAsset(assetId)
+    const profiles = qualifiedProfilesForAsset(assetId).filter(
+        // Total by derivation: `kind` comes FROM this asset, so every profile on a wasm asset is a
+        // wasm profile. The filter is what narrows the type; it is not a guard against a real case.
+        (entry): entry is QualifiedWasmProfile => entry.kind === "wasm",
+    )
     if (profiles.length === 0) {
         throw new QualifiedInventoryError(
             `Qualified inventory asset ${assetId} carries no profile; an artifact nothing counts through must not ship`,

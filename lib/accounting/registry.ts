@@ -24,12 +24,20 @@ import {
     loadSelectedCtokV5OpusCounterSync,
     SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
 } from "./selected-ctok-v5-opus.js"
+import {
+    loadO200kBodyCounter,
+    loadO200kBodyCounterSync,
+    O200K_BODY_COUNTER_DESCRIPTOR,
+} from "./o200k-body-counter.js"
 import { isEnginePendingElsewhere } from "./wasm-asset-engine.js"
 
 import {
     CLAUDE_MODEL_REGISTRATIONS,
     corroboratesReportedApiModelId,
+    GPT_GENERATION_CLASS_PATTERN,
     isQualifiedRegistration,
+    O200K_BODY_PROFILE_ID,
+    O200K_REFERENCE_EVIDENCE_REF,
     PROVIDER_CORROBORATION,
     ROUTE_REGISTRATIONS,
     routeKey,
@@ -47,7 +55,6 @@ export interface OrdinaryCounterRegistryLogger {
 /**
  * A generation-class policy: a labelled proxy that selects a counter WITHOUT claiming exact-model
  * validation. Registered as data so the registry never imports state-bearing `token-utils.ts`.
- * Empty in production until A3 registers the GPT generation class.
  */
 export interface ClassProxyPolicy {
     readonly id: string
@@ -55,6 +62,37 @@ export interface ClassProxyPolicy {
     readonly evidenceRef: string
     matches(identity: OrdinaryCounterLookupIdentity): boolean
 }
+
+/**
+ * CP-ctx-058 A3 — the production class-proxy set. One policy: the GPT generation class over o200k.
+ *
+ * PROVIDER-SCOPED, and that is a deliberate TIGHTENING against the overflow path's rule. The overflow
+ * resolver matches on model name alone, which is safe there because every arm of that resolver
+ * over-projects by construction. Ordinary counting has no such cushion, so matching a name alone would
+ * let any gateway serving a model it calls "gpt-6" inherit the o200k qualification from the NAME — the
+ * uncorroborated-proxy admission EP-B's ordering exists to refuse, and what EP-4 means by "identities
+ * merge only on corroboration". A non-`openai` provider therefore keeps the incumbent declared
+ * fallback, however GPT-like its model id looks.
+ *
+ * ⚠ AN L4 OBLIGATION THIS DOES NOT DISCHARGE. `id` is the proxy POLICY's identity, and EP-G promises
+ * basis text "naming the proxy and its pending confirmation". The class-proxy branch of
+ * `decideObservationCounter` currently carries only the executable's `counterId`, so a class proxy
+ * still renders naming the counter that counted rather than this policy. L4 owns threading the policy
+ * identity through the decision; naming it here is the half that landing needs, not the whole promise.
+ */
+export const DEFAULT_CLASS_PROXIES: readonly ClassProxyPolicy[] = Object.freeze([
+    Object.freeze({
+        id: "gpt-generation-class-o200k",
+        bodyProfileId: O200K_BODY_PROFILE_ID,
+        evidenceRef: O200K_REFERENCE_EVIDENCE_REF,
+        matches(identity: OrdinaryCounterLookupIdentity): boolean {
+            return (
+                identity.providerId.toLowerCase().trim() === "openai" &&
+                GPT_GENERATION_CLASS_PATTERN.test(identity.modelId.toLowerCase().trim())
+            )
+        },
+    }),
+])
 
 /**
  * The production profile set, registered as METADATA ONLY. Nothing here loads until an ingress
@@ -91,6 +129,14 @@ export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegis
             descriptor: SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
             load: loadSelectedCtokV5OpusCounter,
             loadSync: loadSelectedCtokV5OpusCounterSync,
+        }),
+        // CP-ctx-058 A3 — the o200k profile, on its own PACKAGE dependency. Its engine kind differs
+        // from both Claude facades, which is what makes failure isolation testable for real: a corrupt
+        // WebAssembly artifact cannot disable this one, and this one's failure cannot disable them.
+        Object.freeze({
+            descriptor: O200K_BODY_COUNTER_DESCRIPTOR,
+            load: loadO200kBodyCounter,
+            loadSync: loadO200kBodyCounterSync,
         }),
     ])
 
@@ -169,7 +215,7 @@ export async function createOrdinaryCounterRegistry(
     const routes = new Map(Array.from(options.routes ?? ROUTE_REGISTRATIONS,
         ([key, route]) => [key, Object.freeze({ ...route })] as const))
     const corroborators = new Map(options.providerCorroboration ?? PROVIDER_CORROBORATION)
-    const classProxies = Object.freeze([...(options.classProxies ?? [])])
+    const classProxies = Object.freeze([...(options.classProxies ?? DEFAULT_CLASS_PROXIES)])
     // Validate every route's optional trio as a complete group BEFORE any lookup can consult a
     // half-qualified route. A registration defect fails construction, not a live count.
     for (const route of routes.values()) routeSelfQualification(route)

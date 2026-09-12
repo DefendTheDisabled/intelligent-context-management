@@ -160,6 +160,48 @@ function inventoryProvenance(value, label) {
     }
 }
 
+/** Exactly one version, never a range: a range lets a consumer install a different counting rule. */
+const EXACT_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/
+
+const WASM_ONLY_FIELDS = [
+    "manifestFile",
+    "manifestSchemaVersion",
+    "imports",
+    "requiredExports",
+    "conformanceOnlyExports",
+    "licenses",
+]
+const PACKAGE_ONLY_FIELDS = ["packageName", "packageVersion", "entry", "pinnedFiles", "license"]
+
+/** Mirrors `qualified-inventory.ts`: a field belonging to the other kind is a registration defect. */
+function rejectForeignFields(entry, label, kind) {
+    const foreign = kind === "package" ? WASM_ONLY_FIELDS : PACKAGE_ONLY_FIELDS
+    for (const field of foreign) {
+        if (entry[field] !== undefined) {
+            inventoryInvalid(`${label} is kind ${JSON.stringify(kind)} and must not carry ${field}`)
+        }
+    }
+}
+
+function inventoryPackageProvenance(value, label) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        inventoryInvalid(`${label} must be an object`)
+    }
+    const integrity = inventoryText(value.integrity, `${label}.integrity`)
+    // A subresource-integrity string (`sha512-<base64>`), not a bare hex digest.
+    if (!/^sha(?:256|384|512)-[A-Za-z0-9+/]+={0,2}$/.test(integrity)) {
+        inventoryInvalid(
+            `${label}.integrity must be a subresource-integrity string, got ${JSON.stringify(integrity)}`,
+        )
+    }
+    return {
+        registry: inventoryText(value.registry, `${label}.registry`),
+        resolved: inventoryText(value.resolved, `${label}.resolved`),
+        integrity,
+        evidenceRef: inventoryText(value.evidenceRef, `${label}.evidenceRef`),
+    }
+}
+
 /**
  * Read the checked-in inventory and return the one asset this package ships, its profiles, and the
  * runtime manifest those together REQUIRE the shipped `<manifestFile>` to equal.
@@ -195,11 +237,64 @@ async function readAndValidateInventory(path) {
         const sha256 = inventoryDigest(entry.sha256, `${label}.sha256`)
         const assetId = inventoryText(entry.assetId, `${label}.assetId`)
         // The minting rule: a dependency id encodes its own artifact digest, so it cannot name one
-        // artifact while pinning another.
+        // artifact while pinning another. It holds unchanged for a package, where the digest is over
+        // the VOCABULARY MODULE — the bytes that determine the counting rule.
         if (assetId !== `${kind}-sha256:${sha256}`) {
             inventoryInvalid(
                 `${label}.assetId must be ${JSON.stringify(`${kind}-sha256:${sha256}`)}`,
             )
+        }
+        // CP-ctx-058 A3 — the SAME kind discrimination the compiled reader applies
+        // (`qualified-inventory.ts`). F-G's lesson generalized: when this gate and its consumer
+        // disagree about what a valid inventory is, the failure moves from the build to the first
+        // session. A package asset has no shipped artifact, no manifest beside it and no WebAssembly
+        // ABI, so borrowing those fields would pin nothing while reading as verified.
+        rejectForeignFields(entry, label, kind)
+        if (kind === "package") {
+            const packageVersion = inventoryText(entry.packageVersion, `${label}.packageVersion`)
+            if (!EXACT_VERSION_PATTERN.test(packageVersion)) {
+                inventoryInvalid(
+                    `${label}.packageVersion must be an exact version, got ${JSON.stringify(packageVersion)}`,
+                )
+            }
+            const pinnedFiles = inventoryLicenses(entry.pinnedFiles, `${label}.pinnedFiles`)
+            const license =
+                entry.license === null ||
+                typeof entry.license !== "object" ||
+                Array.isArray(entry.license)
+                    ? inventoryInvalid(`${label}.license must be an object`)
+                    : entry.license
+            const licenseFile = inventoryText(license.file, `${label}.license.file`)
+            if (!pinnedFiles.some((pin) => pin.file === licenseFile)) {
+                inventoryInvalid(
+                    `${label}.license.file ${JSON.stringify(licenseFile)} names no pinned file`,
+                )
+            }
+            const vocabularyFile = inventoryText(entry.file, `${label}.file`)
+            if (pinnedFiles.some((pin) => pin.file === vocabularyFile)) {
+                inventoryInvalid(
+                    `${label}.file ${JSON.stringify(vocabularyFile)} must not repeat in pinnedFiles`,
+                )
+            }
+            return {
+                assetId,
+                kind,
+                packageName: inventoryText(entry.packageName, `${label}.packageName`),
+                packageVersion,
+                entry: inventoryText(entry.entry, `${label}.entry`),
+                file: vocabularyFile,
+                bytes: inventoryByteCount(entry.bytes, `${label}.bytes`),
+                sha256,
+                pinnedFiles,
+                license: {
+                    spdxId: inventoryText(license.spdxId, `${label}.license.spdxId`),
+                    file: licenseFile,
+                },
+                provenance: inventoryPackageProvenance(entry.provenance, `${label}.provenance`),
+            }
+        }
+        if (kind !== "wasm") {
+            inventoryInvalid(`${label}.kind must be "wasm" or "package", got ${JSON.stringify(kind)}`)
         }
         return {
             assetId,
@@ -228,12 +323,13 @@ async function readAndValidateInventory(path) {
         }
     })
 
-    const known = new Set()
+    /** assetId -> kind, so a profile's discriminant is DERIVED from the asset it names. */
+    const known = new Map()
     for (const asset of assets) {
         if (known.has(asset.assetId)) {
             inventoryInvalid(`assets repeat ${JSON.stringify(asset.assetId)}`)
         }
-        known.add(asset.assetId)
+        known.set(asset.assetId, asset.kind)
     }
 
     // F-G — the SAME uniqueness invariant the compiled reader enforces
@@ -249,10 +345,18 @@ async function readAndValidateInventory(path) {
             inventoryInvalid(`${label} must be an object`)
         }
         const assetId = inventoryText(profile.assetId, `${label}.assetId`)
-        if (!known.has(assetId)) {
+        const kind = known.get(assetId)
+        if (kind === undefined) {
             inventoryInvalid(`${label}.assetId names no registered asset`)
         }
-        if (!Number.isSafeInteger(profile.family) || profile.family < 0) {
+        // `family` selects a rule inside a WebAssembly `count` export, so it is required for a wasm
+        // profile and must be ABSENT on a package one — where it would be a number nothing reads that
+        // a later reader could mistake for a live selector.
+        if (kind === "package") {
+            if (profile.family !== undefined) {
+                inventoryInvalid(`${label} counts through a package asset and must not carry family`)
+            }
+        } else if (!Number.isSafeInteger(profile.family) || profile.family < 0) {
             inventoryInvalid(`${label}.family must be a non-negative safe integer`)
         }
         const profileId = inventoryText(profile.profileId, `${label}.profileId`)
@@ -267,7 +371,8 @@ async function readAndValidateInventory(path) {
                 `${label}.algorithmRevision`,
             ),
             assetId,
-            family: profile.family,
+            kind,
+            ...(kind === "package" ? {} : { family: profile.family }),
             evidenceRef: inventoryText(profile.evidenceRef, `${label}.evidenceRef`),
         }
     })
@@ -280,6 +385,10 @@ async function readAndValidateInventory(path) {
         if (own.length === 0) {
             inventoryInvalid(`asset ${asset.assetId} carries no profile`)
         }
+        // A package dependency ships no manifest beside itself — its own `package.json` IS its
+        // manifest and is verified by digest among `pinnedFiles` — so there is no expectation to
+        // derive. Emitting an empty one would be a shape describing a file that never exists.
+        if (asset.kind === "package") return { ...asset, profiles: own }
         return {
             ...asset,
             profiles: own,
@@ -334,6 +443,56 @@ async function verifyFile(path, expected) {
     return Object.freeze({ bytes: bytes.byteLength, sha256: digest })
 }
 
+/**
+ * CP-ctx-058 A3 — verify a PACKAGE dependency in place. It packs nothing, so this is the only gate
+ * that stands between a drifted dependency and a session counting with a different vocabulary.
+ *
+ * TWO INDEPENDENT CLAIMS, both about the tree being built:
+ *   1. The SHIPPED `package.json` declares the exact pinned version. This is the claim that actually
+ *      travels to a consumer: their `npm install` resolves the vocabulary from this pin, and npm's own
+ *      integrity check over the tarball is what covers its bytes. A range here would let a consumer
+ *      install a different counting rule.
+ *   2. The INSTALLED files match their pins — drift detection over the small files that determine
+ *      counting (entry module, encoding params, encoder, manifest, licence).
+ *
+ * WHY THE 2.2 MB VOCABULARY IS NOT RE-HASHED HERE. Its digest is the identity `assetId` is minted
+ * from, and it is verified once against the installed tree by the inventory test — then proved
+ * FUNCTIONALLY by the 57 reference plans, which a drifted vocabulary cannot pass. Re-hashing it per
+ * build fixture would buy nothing those establish more strongly.
+ */
+async function verifyPackageDependency(packageRoot, packageJson, asset) {
+    const declared = packageJson?.dependencies?.[asset.packageName]
+    if (declared !== asset.packageVersion) {
+        throw new Error(
+            `Package dependency ${asset.packageName} must be declared as exactly ${asset.packageVersion} in package.json dependencies; found ${declared === undefined ? "no entry" : JSON.stringify(declared)}`,
+        )
+    }
+    const directory = join(packageRoot, "node_modules", asset.packageName)
+    const files = []
+    for (const pin of asset.pinnedFiles) {
+        const path = join(directory, pin.file)
+        try {
+            files.push({ file: pin.file, ...(await verifyFile(path, pin)) })
+        } catch (error) {
+            if (error && typeof error === "object" && error.code === "ENOENT") {
+                throw new Error(
+                    `Package dependency ${asset.packageName}@${asset.packageVersion} is not installed at ${directory} (missing ${pin.file}); install dependencies before building`,
+                    { cause: error },
+                )
+            }
+            throw error
+        }
+    }
+    return Object.freeze({
+        assetId: asset.assetId,
+        packageName: asset.packageName,
+        packageVersion: asset.packageVersion,
+        entry: asset.entry,
+        license: asset.license.spdxId,
+        files: Object.freeze(files),
+    })
+}
+
 function parsePackageRoot(argv) {
     if (argv.length === 0) return dirname(dirname(fileURLToPath(import.meta.url)))
     if (argv.length !== 2 || argv[0] !== "--package-root") {
@@ -359,7 +518,13 @@ export async function copyRuntimeAssets(packageRootInput) {
 
     const sourceAccounting = join(packageRoot, "lib", "accounting")
     const inventoryPath = join(sourceAccounting, INVENTORY_FILE)
-    const assets = await readAndValidateInventory(inventoryPath)
+    const inventoryAssets = await readAndValidateInventory(inventoryPath)
+    // PARTITIONED BY KIND, because "ships bytes" and "is resolved from node_modules" are different
+    // obligations. Only a WebAssembly artifact enters the packed closure below; a package dependency
+    // is verified IN PLACE and packs nothing, so it must not reach the exact-file, license-union or
+    // copy-specification logic — where it would demand an artifact and a manifest that never ship.
+    const assets = inventoryAssets.filter((asset) => asset.kind === "wasm")
+    const packageAssets = inventoryAssets.filter((asset) => asset.kind === "package")
     // Every asset ships its artifact and its own manifest. The LICENSE closure is the union across
     // assets, because two artifacts built from one vendored crate set share those files rather than
     // each owning a private copy — and two assets disagreeing about a shared file's pins is a
@@ -412,6 +577,12 @@ export async function copyRuntimeAssets(packageRootInput) {
             join(sourceAssets, asset.manifestFile),
             asset.expectedManifest,
         )
+    }
+    // Verified BEFORE anything is copied: a drifted dependency should fail the build, not produce a
+    // published tree whose counting rule differs from the one the inventory qualified.
+    const dependencies = []
+    for (const asset of packageAssets) {
+        dependencies.push(await verifyPackageDependency(packageRoot, packageJson, asset))
     }
 
     const specifications = [
@@ -488,6 +659,10 @@ export async function copyRuntimeAssets(packageRootInput) {
                 }),
             ),
         ),
+        // Reported SEPARATELY from `files`, and the separation is the honest part: these are verified
+        // in place, not packed. Folding a dependency into the packed-file list would claim the build
+        // published bytes it never copied.
+        dependencies: Object.freeze(dependencies),
     })
 }
 

@@ -13,6 +13,7 @@ import { pairedBodyCounter, type BodyCountPair } from "./state/ordinary-accounti
 // import; an import-time failure of this subpath is covered by a build + runtime smoke test (§8.4),
 // NOT the encode-time try/catch below.
 import { encode as encodeO200k } from "gpt-tokenizer/encoding/o200k_base"
+import { GPT_GENERATION_CLASS_PATTERN } from "./accounting/model-registrations"
 import { getLastUserMessage, isMessageOutsideModelView } from "./shared-utils"
 import {
     REMOVED_TOOL_OUTPUT_REPLACEMENT,
@@ -328,23 +329,23 @@ const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "ut
  */
 
 /**
- * GPT-5+ / codex / o-series routing pattern. `o[0-9]` anchored to a non-letter boundary so it
- * matches "o1"/"o3-mini" but never an 'o' inside "opus"/"sonnet" (verified: no current Claude id
- * collides). Exported so calibration probes (`tests/reasoning-token-overflow.test.ts`) import
- * this exact pattern rather than hand-copying a snapshot that can silently drift from it.
+ * GPT-5+ / codex / o-series routing pattern.
  *
- * CP-055 26308a6. The GPT arm matches a generation CLASS (`gpt-[5-9]`, plus `gpt-\d\d` for
- * two-digit successors), never a single-generation literal. The former `gpt-5` literal silently
- * demoted the next model in an already-routed family to the bytelen fallback: `gpt-6-astra`
- * matched nothing here and so over-projected, measured at ~4x o200k over incremental-tail
- * session text — NOT over the whole provider-anchored projection — which tripped overflow
- * protection below the true input ceiling: 38 withholding events and 8 autonomous queue
- * applications in one session. Failing SAFE is not failing WELL: the fallback is for genuinely
- * unknown families, not for the successor of a family we route. Routing here retains the
- * available o200k basis; it does not establish GPT-6's exact server encoding.
- * `gpt-3.5` / `gpt-4` stay excluded deliberately — cl100k-era, not o200k.
+ * MOVED AT CP-ctx-058 L3 to `lib/accounting/model-registrations.ts`, which single-homes it — the full
+ * rationale, the CP-055 `26308a6` history and the cl100k-era exclusions live there now. It is
+ * RE-EXPORTED here unchanged so this module's importers and the calibration probes in
+ * `tests/reasoning-token-overflow.test.ts` keep importing the one shared binding.
+ *
+ * WHY IT MOVED: L3's ordinary class-proxy policy needs the same rule, and the registry must not import
+ * this state-bearing module. A copy in the registry would be the "hand-copied snapshot that can
+ * silently drift" this export's former docblock warned against — and the ordinary and overflow paths
+ * disagreeing about which models are GPT is a mixed-basis defect, not a cosmetic one.
+ *
+ * NOTE the deliberate difference in USE, which is not a drift: the ordinary policy additionally
+ * requires the `openai` provider, because ordinary counting has no over-projection cushion to make a
+ * name-only match safe. Same rule, stricter gate.
  */
-export const GPT_GENERATION_CLASS_PATTERN = /gpt-[5-9]|gpt-\d\d|codex|(?:^|[^a-z])o[0-9]/
+export { GPT_GENERATION_CLASS_PATTERN }
 
 export function resolveOverflowTokenCounter(params: {
     providerId?: string

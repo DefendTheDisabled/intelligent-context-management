@@ -1,5 +1,5 @@
 import type { OrdinaryBodyCounter } from "./ordinary-body-counter.js"
-import { qualifiedAsset, qualifiedProfile } from "./qualified-inventory.js"
+import { qualifiedWasmAsset, qualifiedWasmProfile } from "./qualified-inventory.js"
 import {
     loadQualifiedCounter,
     loadQualifiedCounterSync,
@@ -29,8 +29,8 @@ import {
  * (CP §12 fences improvising one) makes deletion safe; until then this file stays.
  */
 const PROFILE_ID = "selectedCtokV5Opus"
-const PROFILE = qualifiedProfile(PROFILE_ID)
-const ASSET = qualifiedAsset(PROFILE.assetId)
+const PROFILE = qualifiedWasmProfile(PROFILE_ID)
+const ASSET = qualifiedWasmAsset(PROFILE.assetId)
 
 export type { WasmInstantiator }
 export type SelectedCtokV5OpusLoadOptions = WasmAssetLoadOptions

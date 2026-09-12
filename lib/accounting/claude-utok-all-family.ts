@@ -1,5 +1,5 @@
 import type { OrdinaryBodyCounter } from "./ordinary-body-counter.js"
-import { qualifiedAsset, qualifiedProfile } from "./qualified-inventory.js"
+import { qualifiedWasmAsset, qualifiedWasmProfile } from "./qualified-inventory.js"
 import {
     loadQualifiedCounter,
     loadQualifiedCounterSync,
@@ -29,9 +29,9 @@ import {
 const OPUS_PROFILE_ID = "claudeUtokV5Opus"
 const SONNET_PROFILE_ID = "claudeUtokV5Sonnet"
 
-const OPUS_PROFILE = qualifiedProfile(OPUS_PROFILE_ID)
-const SONNET_PROFILE = qualifiedProfile(SONNET_PROFILE_ID)
-const ASSET = qualifiedAsset(OPUS_PROFILE.assetId)
+const OPUS_PROFILE = qualifiedWasmProfile(OPUS_PROFILE_ID)
+const SONNET_PROFILE = qualifiedWasmProfile(SONNET_PROFILE_ID)
+const ASSET = qualifiedWasmAsset(OPUS_PROFILE.assetId)
 
 export type ClaudeUtokAllFamilyLoadOptions = WasmAssetLoadOptions
 

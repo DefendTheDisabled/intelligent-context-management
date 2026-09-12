@@ -112,6 +112,50 @@
                     "sha256": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
                 }
             ]
+        },
+        {
+            "assetId": "package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e",
+            "kind": "package",
+            "packageName": "gpt-tokenizer",
+            "packageVersion": "3.4.0",
+            "entry": "gpt-tokenizer/encoding/o200k_base",
+            "file": "esm/bpeRanks/o200k_base.js",
+            "bytes": 2223080,
+            "sha256": "27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e",
+            "pinnedFiles": [
+                {
+                    "file": "package.json",
+                    "bytes": 5688,
+                    "sha256": "f5a6ca8e43a4e5092098b88f913ee0844b9b4a0230e2f496e88b461daa2f4760"
+                },
+                {
+                    "file": "esm/encoding/o200k_base.js",
+                    "bytes": 826,
+                    "sha256": "d8d2abfa6f5e444a880b89b640bdbe94be702718868b4dd61b3a0bdf9aee2bdd"
+                },
+                {
+                    "file": "esm/encodingParams/o200k_base.js",
+                    "bytes": 762,
+                    "sha256": "7a40acf6358ecc45b01806c48a58af07059c2ce8ec9c6c5735b6a926f9c29a1c"
+                },
+                {
+                    "file": "esm/GptEncoding.js",
+                    "bytes": 21124,
+                    "sha256": "76b8d26197cc513d48154f3aef07e7715774fb772d8d73ab73808274992f6ac3"
+                },
+                {
+                    "file": "LICENSE",
+                    "bytes": 1076,
+                    "sha256": "55c0b09ede96ed11bd312d90b200d74807cad56415cb491a76364e6a537d3b92"
+                }
+            ],
+            "license": { "spdxId": "MIT", "file": "LICENSE" },
+            "provenance": {
+                "registry": "https://registry.npmjs.org",
+                "resolved": "https://registry.npmjs.org/gpt-tokenizer/-/gpt-tokenizer-3.4.0.tgz",
+                "integrity": "sha512-wxFLnhIXTDjYebd9A9pGl3e31ZpSypbpIJSOswbgop5jLte/AsZVDvjlbEuVFlsqZixVKqbcoNmRlFDf6pz/UQ==",
+                "evidenceRef": "tests/cp058-o200k-reference-plans.test.ts"
+            }
         }
     ],
     "profiles": [
@@ -135,6 +179,12 @@
             "assetId": "wasm-sha256:72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a",
             "family": 2,
             "evidenceRef": "Artifacts_Agents/research/2026-09-03_icm-claude-tokenizer-phase-b.md"
+        },
+        {
+            "profileId": "o200kBaseLiteral",
+            "algorithmRevision": "o200k-base-literal-v1",
+            "assetId": "package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e",
+            "evidenceRef": "tests/cp058-o200k-reference-plans.test.ts"
         }
     ]
 }

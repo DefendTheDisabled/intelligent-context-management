@@ -216,22 +216,98 @@ export const PROVIDER_CORROBORATION: ReadonlyMap<string, IdentityCorroboration> 
         "anthropic",
         Object.freeze({ source: "configured-provider-id", scope: "reported-api-model-id" } as const),
     ],
+    // CP-ctx-058 A3. Added for the same reason and with the same narrow meaning as `anthropic`: the
+    // configured first-party provider ID. It changes nothing for GPT today — no `openai` API-model
+    // registration exists, so step 2 finds none and resolution continues to the class proxy — and it
+    // is what lets L7's exact-route confirmation become reachable by adding a MODEL registration
+    // rather than a route entry, once that evidence exists.
+    [
+        "openai",
+        Object.freeze({ source: "configured-provider-id", scope: "reported-api-model-id" } as const),
+    ],
 ])
+
+/**
+ * GPT-5+ / codex / o-series routing pattern — the CLASS-PROXY POLICY's match rule.
+ *
+ * `o[0-9]` is anchored to a non-letter boundary so it matches "o1"/"o3-mini" but never an 'o' inside
+ * "opus"/"sonnet" (verified: no current Claude id collides). `gpt-3.5` / `gpt-4` stay excluded
+ * deliberately — cl100k-era, not o200k.
+ *
+ * CP-055 `26308a6`. The GPT arm matches a generation CLASS (`gpt-[5-9]`, plus `gpt-\d\d` for
+ * two-digit successors), never a single-generation literal. The former `gpt-5` literal silently
+ * demoted the next model in an already-routed family to the bytelen fallback: `gpt-6-astra` matched
+ * nothing and so over-projected, measured at ~4x o200k over incremental-tail session text — which
+ * tripped overflow protection below the true input ceiling: 38 withholding events and 8 autonomous
+ * queue applications in one session. Failing SAFE is not failing WELL: the fallback is for genuinely
+ * unknown families, not for the successor of a family we route.
+ *
+ * SINGLE-HOMED HERE AT L3, and the reason is the drift its own former docblock warned about. Two
+ * consumers now need it — the OVERFLOW counter resolver (`token-utils.ts`, which re-exports this
+ * binding so its existing importers and calibration probes are unchanged) and the ORDINARY class-proxy
+ * policy the registry consults. This module is a leaf with no imports, so the registry can read the
+ * rule as data without importing state-bearing `token-utils.ts` and closing a cycle. A second copy in
+ * the registry would be exactly the "hand-copied snapshot that can silently drift" the export existed
+ * to prevent — and the two paths disagreeing about which models are GPT is a mixed-basis defect.
+ *
+ * WHAT IT DOES NOT ESTABLISH: routing here retains the available o200k basis; it does not establish
+ * any GPT model's exact server encoding. That is why a match admits as `class-proxy` and never as
+ * `exact` (CP A3, EP-4).
+ */
+export const GPT_GENERATION_CLASS_PATTERN = /gpt-[5-9]|gpt-\d\d|codex|(?:^|[^a-z])o[0-9]/
+
+/** The one profile a generation-class match selects, and the evidence that qualifies the rule. */
+export const O200K_BODY_PROFILE_ID = "o200kBaseLiteral"
+export const O200K_REFERENCE_EVIDENCE_REF = "tests/cp058-o200k-reference-plans.test.ts"
 
 /**
  * Configured routes/aliases.
  *
- * Deliberately EMPTY at CP-ctx-058 L1: every model qualified today is reached through its
- * first-party provider's corroboration above, so no route entry is earned yet. A3 adds the GPT
- * roster's route-keyed entries and Phase B adds the hosted routes that qualify themselves
- * (`opencode/kimi-k3`, `opencode-go/glm-5.3`, `opencode-go/deepseek-v4-pro`,
- * `google/antigravity-gemini-3.8-flash-high`). The shape ships now because those routes cannot be
- * expressed by a model-level table at all.
+ * CP-ctx-058 A3 — the GPT roster's three route-keyed entries. Each SELF-QUALIFIES as a
+ * `class-proxy`: the o200k rule is qualified by reference evidence, but **which** encoding these
+ * specific routes serve is an open cell until L7's walkthrough confirms it, so they must select the
+ * counter without claiming exact-model validation (CP A3: "a class match is not promoted to
+ * exact-model validation"). They are keyed at the ROUTE rather than the model level because no
+ * trustworthy API model identity is reported for them — exactly the case CP A1 reserves route
+ * qualification for.
+ *
+ * WHY REGISTER THEM WHEN THE CLASS PATTERN ALREADY MATCHES. The pattern is a catch-all for
+ * unregistered successors; these are NAMED roster routes carrying their own evidence reference, which
+ * is what makes the per-model completion record checkable. Both paths select the same profile with
+ * the same admission — they differ only in `basis` (`route-qualification` vs `class-proxy`), which is
+ * the diagnostic distinction between "we registered this route" and "a generation rule caught it".
+ *
+ * ⚠ FOR L7, WHICH PROMOTES THESE: resolution is route-FIRST, so a self-qualifying route SHORT-CIRCUITS
+ * step 2 and wins over any model-level registration for the same identity. Adding an `openai` entry to
+ * `CLAUDE_MODEL_REGISTRATIONS` beside these would therefore change nothing. Promote by editing these
+ * entries — or by deleting each trio, which is safe precisely because `corroboration` below is the
+ * provider-level value rather than `null`: step 2 then reaches the new model registration instead of
+ * falling through to the class proxy.
+ *
+ * Phase B adds the hosted routes that qualify themselves (`opencode/kimi-k3`, `opencode-go/glm-5.3`,
+ * `opencode-go/deepseek-v4-pro`, `google/antigravity-gemini-3.8-flash-high`).
  */
 export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immutableMap<
     string,
     RouteRegistration
->([])
+>(
+    (["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"] as const).map((modelId) => [
+        routeKey("openai", modelId),
+        Object.freeze({
+            providerId: "openai",
+            modelId,
+            // No trustworthy API identity is reported for these routes; that is the open cell.
+            apiModelId: null,
+            corroboration: Object.freeze({
+                source: "configured-provider-id",
+                scope: "reported-api-model-id",
+            } as const),
+            bodyProfileId: O200K_BODY_PROFILE_ID,
+            admission: "class-proxy" as const,
+            evidenceRef: O200K_REFERENCE_EVIDENCE_REF,
+        }),
+    ]),
+)
 
 /**
  * Corroborated API-model registrations. Qualification is independent of runtime availability, and

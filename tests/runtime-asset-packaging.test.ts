@@ -16,6 +16,11 @@ import { spawnSync } from "node:child_process"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { parseQualifiedInventory } from "../lib/accounting/qualified-inventory.js"
+import {
+    fixturePackageJson,
+    installDependencyStub,
+    PACKAGE_DEPENDENCY,
+} from "./cp058-packed-assets.js"
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const SCRIPT = join(ROOT, "scripts", "copy-runtime-assets.mjs")
@@ -44,6 +49,8 @@ function sha256(path: string): string {
     return createHash("sha256").update(readFileSync(path)).digest("hex")
 }
 
+
+
 function freshRetainedPackageFixture(name: string, accountingDirectory = true): string {
     const root = join(
         tmpdir(),
@@ -55,10 +62,11 @@ function freshRetainedPackageFixture(name: string, accountingDirectory = true): 
     mkdirSync(join(root, "lib", "accounting", "licenses"), { recursive: true })
     mkdirSync(join(root, "dist", "lib"), { recursive: true })
     if (accountingDirectory) mkdirSync(join(root, "dist", "lib", "accounting"))
-    writeFileSync(
-        join(root, "package.json"),
-        JSON.stringify({ name: "@defendthedisabled/intelligent-context-management" }),
-    )
+    // CP-ctx-058 A3 — the copier verifies that the SHIPPED manifest declares the pinned dependency
+    // exactly, and that its pinned files are installed. Both come from the shared packed-root helper
+    // so this fixture and `packedAssetDirectory` cannot drift apart about what a package root needs.
+    writeFileSync(join(root, "package.json"), fixturePackageJson())
+    installDependencyStub(root)
     copyFileSync(SCRIPT, join(root, "scripts", "copy-runtime-assets.mjs"))
     // CP-ctx-058 INV: the copier's root of trust. A fixture without it cannot reach any of the
     // closure checks below, because the inventory is read before anything is verified against it.

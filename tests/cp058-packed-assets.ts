@@ -2,8 +2,12 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, sep } from "node:path"
+import { dirname, join, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import {
+    qualifiedPackageAsset,
+    QUALIFIED_INVENTORY,
+} from "../lib/accounting/qualified-inventory.js"
 
 /**
  * CP-ctx-058 — run the REAL packaging copier into a temp package root and return its `dist` asset
@@ -38,16 +42,53 @@ export const PACKED_LICENSE_FILES = [
     "Unicode-License.txt",
 ]
 
+/**
+ * CP-ctx-058 A3 — the PACKAGE dependency, and the fixture scaffolding the copier now requires of any
+ * package root it is pointed at.
+ *
+ * SINGLE-HOMED HERE, and the reason is a defect this landing committed once already. The packaging
+ * suite's own fixture was taught the dependency first; the THREE suites that build a packed root
+ * through `packedAssetDirectory` were not, and twelve of them failed. Teaching each fixture separately
+ * is the shape that rots as the set grows — so the scaffolding lives beside the helper every packed-root
+ * consumer already calls, and a fourth consumer inherits it rather than rediscovering the failure.
+ *
+ * Derived from the inventory rather than hardcoded, so the stub cannot drift from the pins the copier
+ * checks. Deliberately NOT the 2.2 MB vocabulary module: the copier does not re-hash it, because its
+ * digest is verified against the real installed tree by the inventory test and proved functionally by
+ * the 57 reference plans.
+ */
+export const PACKAGE_DEPENDENCY = (() => {
+    const entry = QUALIFIED_INVENTORY.assets.find((asset) => asset.kind === "package")
+    assert.ok(entry, "fixture premise: the inventory must carry a package asset")
+    return qualifiedPackageAsset(entry.assetId)
+})()
+
+/** The shipped manifest a fixture must present: the copier verifies the EXACT declared pin. */
+export function fixturePackageJson(): string {
+    return JSON.stringify({
+        name: "@defendthedisabled/intelligent-context-management",
+        dependencies: { [PACKAGE_DEPENDENCY.packageName]: PACKAGE_DEPENDENCY.packageVersion },
+    })
+}
+
+/** Install the dependency's pinned files into a fixture root's `node_modules`. */
+export function installDependencyStub(root: string): void {
+    const source = join(ROOT, "node_modules", PACKAGE_DEPENDENCY.packageName)
+    for (const pin of PACKAGE_DEPENDENCY.pinnedFiles) {
+        const destination = join(root, "node_modules", PACKAGE_DEPENDENCY.packageName, pin.file)
+        mkdirSync(dirname(destination), { recursive: true })
+        copyFileSync(join(source, pin.file), destination)
+    }
+}
+
 export function packedAssetDirectory(name: string): URL {
     const root = mkdtempSync(join(tmpdir(), `cp058-packed-${name}-${process.pid}-`))
     mkdirSync(join(root, "scripts"), { recursive: true })
     mkdirSync(join(root, "lib", "accounting", "assets"), { recursive: true })
     mkdirSync(join(root, "lib", "accounting", "licenses"), { recursive: true })
     mkdirSync(join(root, "dist", "lib", "accounting"), { recursive: true })
-    writeFileSync(
-        join(root, "package.json"),
-        JSON.stringify({ name: "@defendthedisabled/intelligent-context-management" }),
-    )
+    writeFileSync(join(root, "package.json"), fixturePackageJson())
+    installDependencyStub(root)
     copyFileSync(
         join(ROOT, "scripts", "copy-runtime-assets.mjs"),
         join(root, "scripts", "copy-runtime-assets.mjs"),

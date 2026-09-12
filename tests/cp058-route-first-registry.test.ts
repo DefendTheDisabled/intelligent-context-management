@@ -305,8 +305,30 @@ describe("CP-ctx-058 L1 — representation guards", () => {
     })
 
     it("ships no fictitious production registration, and every admitted one carries its OWN evidence", () => {
-        assert.equal(ROUTE_REGISTRATIONS.size, 0, "no route entry is earned yet; A3 and Phase B add them")
-        assert.deepEqual([...PROVIDER_CORROBORATION.keys()], ["anthropic"])
+        // SUPERSEDED by L3: "no route entry is earned yet; A3 and Phase B add them" — A3 is what
+        // earns them. The duty is unchanged (no fictitious production registration ships); its
+        // subject is now three named GPT roster routes, each SELF-QUALIFYING as a class proxy because
+        // which encoding they serve is an open cell until L7's walkthrough confirms it.
+        assert.deepEqual(
+            [...ROUTE_REGISTRATIONS.keys()].sort(),
+            ["openai/gpt-5.6-sol", "openai/gpt-5.6-terra", "openai/gpt-6-astra"],
+        )
+        for (const [key, route] of ROUTE_REGISTRATIONS) {
+            assert.equal(key, routeKey(route.providerId, route.modelId), "route key is its identity")
+            const own = routeSelfQualification(route)
+            assert.ok(own, `${key} must qualify itself; it reports no trustworthy API identity`)
+            assert.equal(own.admission, "class-proxy", `${key} must not claim exact validation`)
+            assert.equal(own.bodyProfileId, "o200kBaseLiteral")
+            assert.ok(own.evidenceRef.length > 0)
+            // The open cell, asserted rather than assumed: an exact API identity would let step 2
+            // qualify the model, and claiming one here is what L7 must EARN, not inherit.
+            assert.equal(route.apiModelId, null)
+        }
+        // SUPERSEDED by L3: the corroborated-provider set was `["anthropic"]`. Same duty — only
+        // first-party configured provider IDs corroborate a reported API identity — now including
+        // `openai`, which changes nothing for GPT today (no `openai` model registration exists, so
+        // step 2 finds none) and is what lets L7 promote by adding one.
+        assert.deepEqual([...PROVIDER_CORROBORATION.keys()].sort(), ["anthropic", "openai"])
         const admitted: string[] = []
         const evidence = new Map<string, string>()
         for (const [key, registration] of CLAUDE_MODEL_REGISTRATIONS) {
@@ -344,6 +366,19 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             assert.ok(
                 registeredProfiles.includes(profileId),
                 `${profileId} is admitted but not registered`,
+            )
+        }
+        // THE SAME COHERENCE, EXTENDED TO ROUTES at L3. A self-qualifying route names a profile
+        // directly, bypassing the model table entirely, so the model-level loop above cannot see it.
+        // Without this, a route naming an unregistered profile would reach production as a silent
+        // legacy fallback for a route we believe is qualified — the identical failure the model-level
+        // check exists to catch, through the door route-first resolution opened.
+        for (const route of ROUTE_REGISTRATIONS.values()) {
+            const own = routeSelfQualification(route)
+            if (!own) continue
+            assert.ok(
+                registeredProfiles.includes(own.bodyProfileId),
+                `route ${routeKey(route.providerId, route.modelId)} names unregistered profile ${own.bodyProfileId}`,
             )
         }
 
@@ -830,5 +865,100 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
                 }),
             /empty evidenceRef/,
         )
+    })
+})
+
+describe("CP-ctx-058 L3 — T2: the GPT roster, the class policy, and their confusables", () => {
+    const O200K = "o200kBaseLiteral"
+
+    it("selects o200k for each registered roster route, at step 1 and as a CLASS PROXY", async () => {
+        for (const modelId of ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"]) {
+            const identity = { providerId: "openai", modelId, apiModelId: null }
+            const { registry, observed, decision } = await readThrough(identity)
+            const selection = registry.selectPreferred(identity)
+
+            assert.equal(selection.basis, "route-qualification", modelId)
+            assert.equal(selection.admission, "class-proxy", modelId)
+            assert.equal(selection.counter.profileId, O200K, modelId)
+            assert.equal(selection.fallbackCause, null, modelId)
+            assert.ok((selection.evidenceRef ?? "").length > 0, modelId)
+            // It really counted with o200k, not merely reported it.
+            assert.equal(parseOrdinaryCounterEpoch(observed.epoch)?.bodyProfileId, O200K, modelId)
+            // EP-G: modern-counted, and still NOT validated — the exact cell is L7's to close.
+            assert.equal(decision.kind, "declared-fallback", modelId)
+        }
+    })
+
+    it("catches an UNREGISTERED generation-class successor, by a different basis", async () => {
+        // The catch-all arm. Same profile and admission as a named route, reached at step 3 — which is
+        // what stops the next GPT successor silently dropping to Claude-2, the CP-055 `26308a6`
+        // regression in its ordinary-counting form.
+        const identity = { providerId: "openai", modelId: "gpt-7-preview", apiModelId: null }
+        const { registry, decision } = await readThrough(identity)
+        const selection = registry.selectPreferred(identity)
+        assert.equal(selection.basis, "class-proxy")
+        assert.equal(selection.admission, "class-proxy")
+        assert.equal(selection.counter.profileId, O200K)
+        assert.equal(decision.kind, "declared-fallback")
+    })
+
+    it("CONFUSABLE: the same model name on a NON-OpenAI provider stays on the declared fallback", async () => {
+        // THE DISCRIMINATING CONTROL for provider scoping, and the reason the ordinary policy is
+        // stricter than the overflow resolver's name-only match. Every arm of the overflow resolver
+        // over-projects by construction, so a name match there is safe; ordinary counting has no such
+        // cushion, and admitting on a NAME would let any gateway inherit o200k's qualification —
+        // exactly the uncorroborated-proxy admission EP-B's ordering exists to refuse.
+        for (const providerId of ["opencode", "opencode-go", "mystery"]) {
+            const identity = { providerId, modelId: "gpt-6-astra", apiModelId: null }
+            const { registry, observed, decision } = await readThrough(identity)
+            const selection = registry.selectPreferred(identity)
+            assert.equal(selection.basis, "declared-fallback", providerId)
+            assert.equal(selection.counter, registry.legacy, providerId)
+            assert.equal(
+                parseOrdinaryCounterEpoch(observed.epoch)?.bodyProfileId,
+                registry.legacy.profileId,
+                providerId,
+            )
+            assert.equal(decision.kind, "declared-fallback", providerId)
+        }
+    })
+
+    it("CONFUSABLE: a cl100k-era OpenAI model is deliberately NOT in the generation class", async () => {
+        // `gpt-3.5` / `gpt-4` are excluded on purpose: they are cl100k-era, so selecting o200k for them
+        // would be a wrong rule rather than a missing one.
+        for (const modelId of ["gpt-4", "gpt-3.5-turbo"]) {
+            const identity = { providerId: "openai", modelId, apiModelId: null }
+            const { registry } = await readThrough(identity)
+            const selection = registry.selectPreferred(identity)
+            assert.equal(selection.counter, registry.legacy, modelId)
+            assert.equal(selection.basis, "declared-fallback", modelId)
+        }
+    })
+
+    it("CONFUSABLE: a gateway ECHOING a roster model name earns nothing from that name", async () => {
+        // The route key is provider-scoped, so `opencode-go/gpt-6-astra` is a different route from
+        // `openai/gpt-6-astra` — and an echoed `apiModelId` cannot reach a model registration that
+        // does not exist. Both doors closed, one assertion.
+        const identity = {
+            providerId: "opencode-go",
+            modelId: "glm-5.3",
+            apiModelId: "gpt-6-astra",
+        }
+        const { registry, decision } = await readThrough(identity)
+        const selection = registry.selectPreferred(identity)
+        assert.equal(selection.counter, registry.legacy)
+        assert.notEqual(selection.admission, "class-proxy")
+        assert.equal(decision.kind, "declared-fallback")
+    })
+
+    it("REGRESSION: adding the GPT policy leaves Claude selection exactly where L2b put it", async () => {
+        // The production class-proxy default is no longer empty, and it is consulted at step 3 — after
+        // route and corroborated-model resolution. This asserts it cannot reorder those.
+        const { registry, decision } = await readThrough(DIRECT_OPUS)
+        const selection = registry.selectPreferred(DIRECT_OPUS)
+        assert.equal(selection.basis, "corroborated-model")
+        assert.equal(selection.admission, "exact")
+        assert.equal(selection.counter.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
+        assert.equal(decision.kind, "validated")
     })
 })
