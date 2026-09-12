@@ -267,10 +267,19 @@ export function prepareStatsForPositiveCredit(state: SessionState, credit: numbe
 }
 
 /**
- * CP-ctx-058 A1: an identity whose model IS registered but carries no admitted profile.
+ * CP-ctx-058 A1: an identity whose model IS registered in the GLOBAL table but carries no admitted
+ * profile. Generalized from the retired Anthropic-only `provisional` state — admission decides, not
+ * provider.
  *
- * Generalized from the retired Anthropic-only `provisional` state — admission decides, not
- * provider. It stays scoped to corroborating providers because only they establish that a reported
+ * DIAGNOSTIC ONLY. Do NOT gate a counter decision on this. It reads the global registration tables,
+ * so it knows nothing about which association a given registry instance actually resolved, and it
+ * will contradict a route that qualified itself: same route, same executable, same admission, but a
+ * different answer according to which API name the provider happened to echo. That defect was live
+ * in `decideObservationCounter` and was corrected by deriving the gate from
+ * `selectPreferred(...).fallbackCause === "registered-not-admitted"` instead. An admission decision
+ * belongs to the registry that made the selection; this predicate only colours a log line.
+ *
+ * It stays scoped to corroborating providers because only they establish that a reported
  * `apiModelId` names the backing model at all; an echoed name on a gateway is not a registration
  * claim to contradict.
  */

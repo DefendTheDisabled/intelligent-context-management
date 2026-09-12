@@ -30,6 +30,9 @@ export const LEGACY_ONLY_REGISTRY: OrdinaryCounterRegistry = Object.freeze({
         admission: "unavailable" as const,
         basis: "declared-fallback" as const,
         reason: "no counter registry is installed for this session",
+        // Not `registered-not-admitted`: with no registry there is no registration to decline.
+        // An observation must read this as "no association", never as a model refused on evidence.
+        fallbackCause: "no-qualified-profile" as const,
         evidenceRef: null,
     }),
     resolvePreferred: () => LEGACY_BODY_COUNTER,

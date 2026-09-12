@@ -32,6 +32,22 @@ export type OrdinaryCounterSelectionBasis =
     | "declared-fallback"
 
 /**
+ * Why a declared fallback was selected, as a closed union rather than prose.
+ *
+ * Consumers must be able to DISCRIMINATE these without parsing `reason`. In particular
+ * `registered-not-admitted` is the one an observation gate needs: a model this registry knows and
+ * declines to admit is a different diagnosis from one it has no association for at all, and from a
+ * registry that simply prefers some other profile than a retained descriptor.
+ */
+export type OrdinaryCounterFallbackCause =
+    /** The route-resolved association names a registered model that carries no admitted profile. */
+    | "registered-not-admitted"
+    /** A qualified association exists but its engine is unavailable in this process. */
+    | "engine-unavailable"
+    /** No qualified association applies to this identity at all. */
+    | "no-qualified-profile"
+
+/**
  * A selection and its status. The registry REPORTS; it does not mint a notice — its input is
  * provider/model/API identity only and it is process-shared, so it holds no session context.
  * Creating and emitting a first-use notice belongs to the session-scoped callers (A4).
@@ -42,6 +58,12 @@ export interface OrdinaryCounterSelection {
     readonly basis: OrdinaryCounterSelectionBasis
     /** Why a qualified profile was not selected, when one was registered but unusable. */
     readonly reason: string | null
+    /**
+     * The discriminable fallback cause; `null` exactly when a qualified profile WAS selected.
+     * Derived from this registry instance's own route-first resolution, so a consumer never has to
+     * re-derive admission from global tables and cannot contradict the route that qualified.
+     */
+    readonly fallbackCause: OrdinaryCounterFallbackCause | null
     /** The evidence backing a qualified admission; `null` for a declared fallback. */
     readonly evidenceRef: string | null
 }

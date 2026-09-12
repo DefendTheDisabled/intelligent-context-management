@@ -23,10 +23,46 @@ export type ModelAdmission = "exact" | "qualified-proxy" | "class-proxy" | "unav
 /** The admissions that actually select a registered profile. `unavailable` selects no profile. */
 export type QualifiedAdmission = Exclude<ModelAdmission, "unavailable">
 
-/** How a reported API identity was established, and over which claim it is trusted. */
+/**
+ * How a reported API identity was established, and over which claim it is trusted.
+ *
+ * BOTH MEMBERS ARE CLOSED UNIONS, and that is the point. While `scope` was an open `string` the
+ * step-2 gate could only test that *some* corroboration object existed, so a record scoped to
+ * something that says nothing about model identity admitted an echoed `apiModelId` exactly as a
+ * genuine one did. A check that cannot fail establishes nothing.
+ */
+export type CorroborationSource =
+    /** The provider ID the host was configured with. See `PROVIDER_CORROBORATION` for its limits. */
+    | "configured-provider-id"
+    /** A gateway that carries its own registered attestation of the backing model. */
+    | "registered-gateway-attestation"
+
+export type CorroborationScope =
+    /** Covers the reported `apiModelId` naming the backing model. The ONLY admitting scope. */
+    | "reported-api-model-id"
+    /** The route itself is known; it asserts nothing about which model answers on it. */
+    | "route-identity-only"
+
 export interface IdentityCorroboration {
-    readonly source: string
-    readonly scope: string
+    readonly source: CorroborationSource
+    readonly scope: CorroborationScope
+}
+
+const CORROBORATION_SOURCES: ReadonlySet<string> = new Set<CorroborationSource>([
+    "configured-provider-id",
+    "registered-gateway-attestation",
+])
+
+/**
+ * Does this corroboration actually cover the claim step 2 needs — that the reported `apiModelId`
+ * names the backing model? Presence of a corroboration record is not that claim.
+ */
+export function corroboratesReportedApiModelId(
+    corroboration: IdentityCorroboration | null | undefined,
+): boolean {
+    if (!corroboration) return false
+    if (!CORROBORATION_SOURCES.has(corroboration.source)) return false
+    return corroboration.scope === "reported-api-model-id"
 }
 
 /**
@@ -66,10 +102,27 @@ export type ModelProfileRegistration =
           readonly evidenceRef: string
       }
 
+/**
+ * A registration is qualified only when it is admitted AND actually names both a profile and its
+ * committed evidence.
+ *
+ * The union makes "qualified but unevidenced" unwritable as a *literal*; it does not make it
+ * unrepresentable at runtime, because `""` inhabits `string`. CP A1 requires a non-empty
+ * `evidenceRef` that "resolves to committed fixtures", so the emptiness check is a real admission
+ * condition and not a defensive nicety — it is the same guard the retired
+ * `registry.ts` gate carried as `registration.evidenceRef.length > 0`, restored at the level that
+ * now owns admission.
+ */
 export function isQualifiedRegistration(
     registration: ModelProfileRegistration | undefined,
 ): registration is Extract<ModelProfileRegistration, { bodyProfileId: string }> {
-    return registration !== undefined && registration.admission !== "unavailable"
+    if (registration === undefined || registration.admission === "unavailable") return false
+    return (
+        typeof registration.bodyProfileId === "string" &&
+        registration.bodyProfileId.length > 0 &&
+        typeof registration.evidenceRef === "string" &&
+        registration.evidenceRef.length > 0
+    )
 }
 
 /**
@@ -80,17 +133,31 @@ export function isQualifiedRegistration(
 export function routeSelfQualification(
     route: RouteRegistration,
 ): { readonly bodyProfileId: string; readonly admission: QualifiedAdmission; readonly evidenceRef: string } | null {
-    const present = [
-        typeof route.bodyProfileId === "string" && route.bodyProfileId.length > 0,
+    // ABSENT and INVALID are different findings. A member that was never supplied means the route
+    // defers to a corroborated model; a member supplied as `""` is a malformed registration and
+    // must never be read as deference — that silent reading is how an unevidenced route would
+    // acquire a profile by omission.
+    const supplied = [
+        route.bodyProfileId !== undefined,
         route.admission !== undefined,
-        typeof route.evidenceRef === "string" && route.evidenceRef.length > 0,
+        route.evidenceRef !== undefined,
     ]
-    const count = present.filter(Boolean).length
-    if (count === 0) return null
-    if (count !== present.length) {
+    const suppliedCount = supplied.filter(Boolean).length
+    if (suppliedCount === 0) return null
+    if (suppliedCount !== supplied.length) {
         throw new TypeError(
             `Route ${route.providerId}/${route.modelId} is half-qualified: bodyProfileId, admission and evidenceRef must be present together or absent together`,
         )
+    }
+    for (const [name, value] of [
+        ["bodyProfileId", route.bodyProfileId],
+        ["evidenceRef", route.evidenceRef],
+    ] as const) {
+        if (typeof value !== "string" || value.length === 0) {
+            throw new TypeError(
+                `Route ${route.providerId}/${route.modelId} supplies an empty ${name}; a self-qualifying route must name a profile and its committed evidence`,
+            )
+        }
     }
     return {
         bodyProfileId: route.bodyProfileId!,
@@ -123,13 +190,23 @@ export function routeKey(providerId: string, modelId: string): string {
 }
 
 /**
- * Providers that corroborate the API model identity they report, and the scope of that trust.
+ * Providers whose reported API model identity is corroborated by default, and the scope of that
+ * trust. This is the mechanism behind EP-B step 2: `anthropic/claude-opus-5` reaches its model
+ * registration without needing an explicit route entry, while a gateway echoing a familiar model
+ * name does not — an echoed name is not evidence of the backing model, and admitting it would let
+ * any proxy inherit another model's qualification.
  *
- * This is the mechanism behind EP-B step 2: a FIRST-PARTY DIRECT route corroborates its reported
- * `apiModelId`, so `anthropic/claude-opus-5` reaches its model registration without an explicit
- * route entry. A gateway or aggregator does NOT — an echoed familiar model name is not evidence of
- * the backing model, and admitting it would let any proxy inherit another model's qualification.
- * A gateway earns corroboration only by its own route registration.
+ * WHAT THIS DOES AND DOES NOT ESTABLISH — do not overstate it. The key is the **configured provider
+ * ID**, and that is all this table sees. OpenCode permits configured endpoint/SDK/`baseURL`
+ * overrides under an unchanged provider ID (`provider.ts:1394–1429,1664–1685` at `ad0cbb2`), and
+ * ICM's lookup identity carries none of those facts. So an entry here corroborates *the provider ID
+ * the host was configured with*, NOT transport provenance, and it is not proof that the request
+ * reached that vendor. It is the weakest claim that still discriminates: a default-configured
+ * first-party route from an arbitrary aggregator route.
+ *
+ * The override works in BOTH directions and an explicit `RouteRegistration` always wins: a route
+ * may carry `corroboration: null` to withdraw trust from a redirected first-party ID, or a
+ * `registered-gateway-attestation` to grant it to a gateway that has earned one.
  */
 export const PROVIDER_CORROBORATION: ReadonlyMap<string, IdentityCorroboration> = immutableMap<
     string,
@@ -137,7 +214,7 @@ export const PROVIDER_CORROBORATION: ReadonlyMap<string, IdentityCorroboration> 
 >([
     [
         "anthropic",
-        Object.freeze({ source: "first-party-direct-route", scope: "reported-api-model-id" }),
+        Object.freeze({ source: "configured-provider-id", scope: "reported-api-model-id" } as const),
     ],
 ])
 

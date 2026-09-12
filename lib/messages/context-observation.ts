@@ -63,10 +63,7 @@ import { bodyCounterId, countBody, resolveEpochBodyCounter } from "../state/ordi
 import { matchCallbackEnvelope } from "./async-task-return"
 import { generateStableId } from "./utils"
 import type { CompressSummary } from "../state/types"
-import {
-    isUnadmittedRegisteredModel,
-    requestMatchesOrdinaryReading,
-} from "../state/ordinary-counter-epoch"
+import { requestMatchesOrdinaryReading } from "../state/ordinary-counter-epoch"
 
 /** §2.6's value grammar for this tier. A quantity, or a named absence - never a substituted zero. */
 export type FixedTierValue =
@@ -749,13 +746,22 @@ export function decideObservationCounter(state: SessionState): CounterDecision {
         return { kind: "declared-fallback", counter: resolved, counterId: resolvedId }
     }
 
-    // 5. A nonlegacy descriptor must be BOTH admitted AND the registry's actual preference. The
-    //    two causes stay distinct: a registration that carries no admitted profile is a different
-    //    diagnosis from a registry that now prefers some other profile.
-    if (isUnadmittedRegisteredModel(identity)) {
+    // 5. A nonlegacy descriptor must be BOTH admitted AND the registry's actual preference.
+    //
+    //    BOTH determinations come from THIS registry's route-first resolution — never from the
+    //    global registration tables. Asking a global table whether the reported `apiModelId` is
+    //    admitted overrules the route that already qualified itself: the same route, executable and
+    //    admission then returned `validated` or `unavailable` purely according to which API name
+    //    the provider happened to echo. The registry is the only thing that knows which
+    //    association was actually used, so it is the only thing that may refuse it.
+    //
+    //    The two causes stay distinct, and the discriminant is closed rather than prose: a model
+    //    this registry knows and declines to admit is a different diagnosis from a registry that
+    //    simply prefers some other profile than the retained descriptor.
+    const selection = registry.selectPreferred(identity)
+    if (selection.fallbackCause === "registered-not-admitted") {
         return { kind: "unavailable", cause: COUNTER_CAUSES.provisionalRegistration }
     }
-    const selection = registry.selectPreferred(identity)
     if (bodyCounterId(selection.counter) !== resolvedId) {
         return { kind: "unavailable", cause: COUNTER_CAUSES.registrySelectionDiffers }
     }

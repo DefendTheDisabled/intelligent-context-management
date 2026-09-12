@@ -5,17 +5,21 @@ import { createOrdinaryCounterRegistry, type ClassProxyPolicy } from "../lib/acc
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
 import {
     CLAUDE_MODEL_REGISTRATIONS,
+    corroboratesReportedApiModelId,
+    isQualifiedRegistration,
     PROVIDER_CORROBORATION,
     ROUTE_REGISTRATIONS,
     routeKey,
     routeSelfQualification,
+    type IdentityCorroboration,
+    type ModelProfileRegistration,
     type RouteRegistration,
 } from "../lib/accounting/model-registrations.js"
 import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
 import { createSessionState } from "../lib/state/state.js"
 import { createReadingProvenanceHandler, observeReadingCurrency } from "../lib/state/reading-provenance.js"
 import { selectProviderReading } from "../lib/messages/sync.js"
-import { decideObservationCounter } from "../lib/messages/context-observation.js"
+import { COUNTER_CAUSES, decideObservationCounter } from "../lib/messages/context-observation.js"
 import { parseOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 
 /**
@@ -92,7 +96,7 @@ describe("CP-ctx-058 L1 — route-first resolution and scoped corroboration", ()
             providerId: "trusted-gw",
             modelId: "passthrough-opus",
             apiModelId: null,
-            corroboration: { source: "test-only-attested-passthrough", scope: "reported-api-model-id" },
+            corroboration: { source: "registered-gateway-attestation", scope: "reported-api-model-id" },
         }
         const routes = new Map([
             [routeKey(corroboratingGateway.providerId, corroboratingGateway.modelId), corroboratingGateway],
@@ -387,6 +391,219 @@ describe("CP-ctx-058 L1 — T2: real-registry selection through observeReadingCu
         assert.equal(
             parseOrdinaryCounterEpoch(exact.observed.epoch)?.bodyProfileId,
             selected.profileId,
+        )
+    })
+})
+
+/**
+ * CP-ctx-058 L1a FIXES — the three defects the post-L1a audit reproduced through real producers.
+ *
+ * Each was invisible to the L1a suite, and each was invisible for the same reason: a guard that
+ * could not fail. A non-null check on a corroboration record, a type that constrains literals but
+ * not runtime strings, and an admission question answered by a global table instead of the registry
+ * that made the selection. So each case below is a PAIR whose two halves differ only in the thing
+ * the guard is supposed to discriminate.
+ */
+describe("CP-ctx-058 L1a fixes — admission is decided by the registry that selected", () => {
+    /** A route that qualifies itself and defers to nothing — the normal Phase-B hosted-route case. */
+    const selfQualifyingRoute: RouteRegistration = {
+        providerId: "anthropic",
+        modelId: "house-alias-5",
+        apiModelId: null,
+        corroboration: null,
+        bodyProfileId: SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+        admission: "qualified-proxy",
+        evidenceRef: "testing/model-tokenizers/cp-ctx-058/test-only-route-evidence.md",
+    }
+    const routes = new Map([[routeKey("anthropic", "house-alias-5"), selfQualifyingRoute]])
+
+    it("FIX 1: a self-qualified route is not overruled by the admission state of an echoed API name", async () => {
+        // THE DEFECT, EXACTLY. `isUnadmittedRegisteredModel` consulted the GLOBAL registration
+        // table, so the same route, same executable and same admission answered differently
+        // according to which `apiModelId` the provider happened to echo. The route qualified
+        // itself; it relies on no API identity at all, so no API name may revoke it.
+        const unadmittedEcho = await readThrough(
+            { providerId: "anthropic", modelId: "house-alias-5", apiModelId: "claude-sonnet-5" },
+            { routes },
+        )
+        const admittedEcho = await readThrough(
+            { providerId: "anthropic", modelId: "house-alias-5", apiModelId: "claude-opus-5" },
+            { routes },
+        )
+
+        // Both really did resolve through the ROUTE, with the modern counter.
+        for (const r of [unadmittedEcho, admittedEcho]) {
+            assert.equal(r.registry.selectPreferred(r.observed.identity).basis, "route-qualification")
+            assert.equal(
+                parseOrdinaryCounterEpoch(r.observed.epoch)?.bodyProfileId,
+                r.selected.profileId,
+            )
+        }
+        // THE INVARIANCE IS THE ASSERTION. Before the fix these two disagreed.
+        assert.equal(unadmittedEcho.decision.kind, "validated")
+        assert.equal(admittedEcho.decision.kind, "validated")
+        assert.equal(unadmittedEcho.decision.kind, admittedEcho.decision.kind)
+
+        // CONFUSABLE NEGATIVE, SAME PATH: no self-qualifying route, so the genuinely unadmitted
+        // registration is NOT validated. The fix must not be a blanket removal of the refusal.
+        //
+        // WHY `declared-fallback` AND NOT `unavailable` — this is the honest outcome, and asserting
+        // otherwise would have been a fixture fighting the design. Through the REAL registry an
+        // unadmitted model counts with the LEGACY counter, so the accepted epoch IS legacy and
+        // step 4 answers `declared-fallback` before step 5 is ever reached. `unavailable` with
+        // `provisionalRegistration` is the RETAINED-descriptor case: a session still holding a
+        // MODERN epoch while the registry declines the model. The real registry cannot be talked
+        // into that disagreement on demand — it needs an injected pair — so it is staged in
+        // `cp047-census-valuation.test.ts`'s PAIR test, which this landing updated to reach the
+        // limb through `fallbackCause` and which now also pins the limb ORDER.
+        const genuinelyUnadmitted = await readThrough({
+            providerId: "anthropic",
+            modelId: "claude-sonnet-5",
+            apiModelId: "claude-sonnet-5",
+        })
+        assert.equal(genuinelyUnadmitted.decision.kind, "declared-fallback")
+        assert.notEqual(
+            genuinelyUnadmitted.decision.kind,
+            unadmittedEcho.decision.kind,
+            "route-qualified and genuinely-unadmitted must not collapse onto one outcome",
+        )
+        // And the registry itself names WHY, discriminably — not as prose.
+        assert.equal(
+            genuinelyUnadmitted.registry.selectPreferred(genuinelyUnadmitted.observed.identity)
+                .fallbackCause,
+            "registered-not-admitted",
+        )
+    })
+
+    it("FIX 2: corroboration must COVER reported model identity; a record that exists is not enough", async () => {
+        const gatewayWith = (corroboration: IdentityCorroboration) =>
+            new Map([
+                [
+                    routeKey("trusted-gw", "passthrough"),
+                    {
+                        providerId: "trusted-gw",
+                        modelId: "passthrough",
+                        apiModelId: null,
+                        corroboration,
+                    } satisfies RouteRegistration,
+                ],
+            ])
+        const echoes = { providerId: "trusted-gw", modelId: "passthrough", apiModelId: "claude-opus-5" }
+
+        // COVERING scope -> the echoed identity reaches the model registration.
+        const covering = await registryWith({
+            routes: gatewayWith({ source: "registered-gateway-attestation", scope: "reported-api-model-id" }),
+        })
+        const admitted = covering.registry.selectPreferred(echoes)
+        assert.equal(admitted.counter, covering.selected)
+        assert.equal(admitted.admission, "exact")
+
+        // NON-COVERING scope, everything else identical. Before the fix this was admitted too,
+        // because the gate only asked whether a corroboration object existed.
+        const narrow = await registryWith({
+            routes: gatewayWith({ source: "registered-gateway-attestation", scope: "route-identity-only" }),
+        })
+        const refused = narrow.registry.selectPreferred(echoes)
+        assert.equal(refused.counter, narrow.registry.legacy)
+        assert.equal(refused.admission, "unavailable")
+        assert.match(refused.reason ?? "", /route-identity-only/)
+        assert.match(refused.reason ?? "", /does not cover/)
+
+        // An unrecognised source is refused even when the scope string looks right — the union is
+        // checked at runtime, not merely declared.
+        assert.equal(
+            corroboratesReportedApiModelId({
+                source: "not-a-registered-source",
+                scope: "reported-api-model-id",
+            } as unknown as IdentityCorroboration),
+            false,
+        )
+        assert.equal(
+            corroboratesReportedApiModelId({
+                source: "configured-provider-id",
+                scope: "reported-api-model-id",
+            }),
+            true,
+        )
+    })
+
+    it("FIX 3: an admitted record must actually NAME its profile and evidence", async () => {
+        // The union makes this unwritable as a literal; it does not make `""` uninhabitable. CP A1
+        // requires a non-empty `evidenceRef` that resolves to committed fixtures, so emptiness is
+        // an admission condition — the guard the retired `registry.ts` gate carried as `.length > 0`.
+        const unevidenced = {
+            apiModelId: "claude-opus-5",
+            admission: "exact",
+            bodyProfileId: SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+            evidenceRef: "",
+        } as unknown as ModelProfileRegistration
+        assert.equal(isQualifiedRegistration(unevidenced), false, "empty evidence is not evidence")
+        assert.equal(
+            isQualifiedRegistration({ ...unevidenced, bodyProfileId: "" } as ModelProfileRegistration),
+            false,
+        )
+        // POSITIVE COUNTERPART through the same predicate.
+        assert.equal(
+            isQualifiedRegistration(
+                CLAUDE_MODEL_REGISTRATIONS.get("claude-opus-5") as ModelProfileRegistration,
+            ),
+            true,
+        )
+
+        // And it must hold through the REAL registry, not only the predicate.
+        const selected = modernCounter()
+        const registry = await createOrdinaryCounterRegistry({
+            legacyCounter: LEGACY_BODY_COUNTER,
+            logger: noopLogger,
+            selectedCounterLoader: async () => selected,
+            registrations: new Map([["claude-opus-5", unevidenced]]),
+        })
+        const chosen = registry.selectPreferred(DIRECT_OPUS)
+        assert.equal(chosen.counter, registry.legacy, "an unevidenced record must not be admitted")
+        assert.equal(chosen.fallbackCause, "registered-not-admitted")
+
+        // ABSENT vs SUPPLIED-BUT-EMPTY are different findings. A member never supplied means the
+        // route defers; a member supplied as "" is malformed and must never be read as deference.
+        assert.equal(
+            routeSelfQualification({
+                providerId: "p",
+                modelId: "m",
+                apiModelId: null,
+                corroboration: null,
+            }),
+            null,
+            "wholly absent trio defers to the corroborated model",
+        )
+        // THE REGRESSION GUARD. The old predicate tested `length > 0` when deciding PRESENCE, so
+        // this exact shape — one member supplied as "" and the rest absent — counted as a wholly
+        // absent trio and returned `null` SILENTLY: an unevidenced route acquiring deference by
+        // omission. It must now refuse. (It refuses as half-qualified, which is the primary defect
+        // here; the empty-member message belongs to the all-three-supplied case below.)
+        assert.throws(
+            () =>
+                routeSelfQualification({
+                    providerId: "p",
+                    modelId: "m",
+                    apiModelId: null,
+                    corroboration: null,
+                    bodyProfileId: "",
+                } as RouteRegistration),
+            /half-qualified/,
+            "a supplied-but-empty member is malformed, not absent - it must never return null",
+        )
+        // ALL THREE SUPPLIED, one of them empty: this is the case the emptiness check owns, and it
+        // is distinct from the half-qualified shape above.
+        assert.throws(
+            () => routeSelfQualification({ ...selfQualifyingRoute, bodyProfileId: "" }),
+            /empty bodyProfileId/,
+        )
+        assert.throws(
+            () =>
+                routeSelfQualification({
+                    ...selfQualifyingRoute,
+                    evidenceRef: "",
+                }),
+            /empty evidenceRef/,
         )
     })
 })

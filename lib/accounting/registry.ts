@@ -3,6 +3,7 @@ import {
     ordinaryBodyCounterDescriptorsEqual,
     type OrdinaryBodyCounter,
     type OrdinaryBodyCounterDescriptor,
+    type OrdinaryCounterFallbackCause,
     type OrdinaryCounterLookupIdentity,
     type OrdinaryCounterRegistry,
     type OrdinaryCounterSelection,
@@ -15,6 +16,7 @@ import {
 
 import {
     CLAUDE_MODEL_REGISTRATIONS,
+    corroboratesReportedApiModelId,
     isQualifiedRegistration,
     PROVIDER_CORROBORATION,
     ROUTE_REGISTRATIONS,
@@ -147,6 +149,7 @@ export async function createOrdinaryCounterRegistry(
 
     const fallback = (
         reason: string | null,
+        fallbackCause: OrdinaryCounterFallbackCause = "no-qualified-profile",
         admission: OrdinaryCounterSelection["admission"] = "unavailable",
     ): OrdinaryCounterSelection =>
         Object.freeze({
@@ -154,6 +157,7 @@ export async function createOrdinaryCounterRegistry(
             admission,
             basis: "declared-fallback" as const,
             reason,
+            fallbackCause,
             evidenceRef: null,
         })
 
@@ -170,13 +174,21 @@ export async function createOrdinaryCounterRegistry(
     ): OrdinaryCounterSelection => {
         const counter = profileCounters.get(bodyProfileId)
         if (counter) {
-            return Object.freeze({ counter, admission, basis, reason: null, evidenceRef })
+            return Object.freeze({
+                counter,
+                admission,
+                basis,
+                reason: null,
+                fallbackCause: null,
+                evidenceRef,
+            })
         }
         const failure = engineFailures.get(bodyProfileId)
         return fallback(
             failure
                 ? `profile ${bodyProfileId} failed to initialize (${failure.code}): ${failure.reason}`
                 : `profile ${bodyProfileId} is not available in this process`,
+            "engine-unavailable",
         )
     }
 
@@ -203,7 +215,8 @@ export async function createOrdinaryCounterRegistry(
         //    not, and must never inherit that model's qualification.
         const corroboration = route ? route.corroboration : corroborators.get(identity.providerId) ?? null
         const claimedApiModelId = route?.apiModelId ?? identity.apiModelId
-        if (corroboration && claimedApiModelId !== null) {
+        // The gate is whether the corroboration COVERS this claim, not whether a record exists.
+        if (corroboratesReportedApiModelId(corroboration) && claimedApiModelId !== null) {
             const registration = qualified.get(claimedApiModelId)
             if (isQualifiedRegistration(registration)) {
                 return selectProfile(
@@ -214,7 +227,13 @@ export async function createOrdinaryCounterRegistry(
                 )
             }
             if (registration) {
-                return fallback(`model ${claimedApiModelId} is registered but not admitted`)
+                // KNOWN AND DECLINED. Discriminable from "no association at all", because an
+                // observation holding a retained modern descriptor must refuse this case
+                // specifically rather than read it as a mere preference difference.
+                return fallback(
+                    `model ${claimedApiModelId} is registered but not admitted`,
+                    "registered-not-admitted",
+                )
             }
         }
 
@@ -231,11 +250,18 @@ export async function createOrdinaryCounterRegistry(
         }
 
         // 4. DECLARED FALLBACK.
-        return fallback(
-            claimedApiModelId === null
-                ? "no corroborated API model identity for this route"
-                : `no qualified profile for ${identity.providerId}/${identity.modelId}`,
-        )
+        if (claimedApiModelId === null) {
+            return fallback("no corroborated API model identity for this route")
+        }
+        if (corroboration && !corroboratesReportedApiModelId(corroboration)) {
+            // A corroboration record exists but does not cover model identity. Naming this
+            // separately matters: it is the difference between "we have no evidence" and "the
+            // evidence we hold is about something else".
+            return fallback(
+                `corroboration for ${identity.providerId}/${identity.modelId} is scoped to ${corroboration.scope}, which does not cover the reported API model identity`,
+            )
+        }
+        return fallback(`no qualified profile for ${identity.providerId}/${identity.modelId}`)
     }
 
     return Object.freeze({
