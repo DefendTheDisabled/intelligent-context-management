@@ -469,8 +469,20 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     //
     // Independently valid current categories above are PRESERVED — only the tier that depends on
     // the subtraction is withheld, and `splitUnavailable` carries the reason.
-    const endpointBasisMismatch =
-        firstAssistant !== undefined && !firstReadingSharesBasis(state, firstAssistant, basis)
+    // CP-ctx-058 L4 fixes 2 (R2) — consume the ownership VALUE, never coerce it. This read
+    // `!firstReadingSharesBasis(...)`, which became `!<non-empty string>` — always `false` — the
+    // moment the return type gained a third state, hanging this gate permanently open. Legal
+    // TypeScript, invisible to typecheck; found by reading the call sites.
+    const ownership =
+        firstAssistant === undefined
+            ? "shares"
+            : firstReadingSharesBasis(state, firstAssistant, basis)
+    const endpointOwnershipCause =
+        ownership === "mismatch"
+            ? FIXED_TIER_CAUSES.endpointBasisMismatch
+            : ownership === "unknown"
+              ? FIXED_TIER_CAUSES.endpointIdentityUnknown
+              : null
     const fixedTier = deriveFixedTier({
         firstReadingInputSide: firstAssistant ? inputSideTotal(firstAssistant.tokens) : null,
         // A count of `""` is 0, which is a real count of an empty opening prompt. Only the
@@ -481,7 +493,7 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
         // because they are summed against one another and against `total`. Topology can lose its
         // endpoint alone because its census is independently valid. The two consumers differ in
         // what their aggregates depend on, not in the rule they apply.
-        endpointUnusable: endpointBasisMismatch ? FIXED_TIER_CAUSES.endpointBasisMismatch : null,
+        endpointUnusable: endpointOwnershipCause,
     })
     breakdown.system = fixedTier.kind === "available" ? fixedTier.tokens : 0
     breakdown.splitUnavailable = fixedTier.kind === "unavailable" ? fixedTier.cause : null

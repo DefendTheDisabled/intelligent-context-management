@@ -267,15 +267,29 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
     // subtraction in principle (so counting would be work whose result must be discarded), and
     // when both faults are present the mismatch is the deeper diagnosis — a successful count
     // would not rescue it.
-    const endpointBasisMismatch =
-        firstReading !== null && !firstReadingSharesBasis(state, firstReading.info as any, decision)
+    // CP-ctx-058 L4 fixes 2 (R2) — the ownership VALUE is consumed, never coerced.
+    //
+    // This read `!firstReadingSharesBasis(...)` while that function returned a boolean. When it
+    // became a three-valued union the expression silently became `!<non-empty string>` — always
+    // `false` — so the gate hung permanently OPEN and withheld nothing. TypeScript cannot object,
+    // because negating a string is legal; only reading the call sites found it.
+    const ownership =
+        firstReading === null
+            ? "shares"
+            : firstReadingSharesBasis(state, firstReading.info as any, decision)
+    const endpointOwnershipCause =
+        ownership === "mismatch"
+            ? FIXED_TIER_CAUSES.endpointBasisMismatch
+            : ownership === "unknown"
+              ? FIXED_TIER_CAUSES.endpointIdentityUnknown
+              : null
     const firstUserTokens =
-        endpointBasisMismatch || firstUserText === null ? null : countEndpoint(firstUserText)
-    const endpointUnusable = endpointBasisMismatch
-        ? FIXED_TIER_CAUSES.endpointBasisMismatch
-        : firstUserText !== null && firstUserTokens === undefined
-          ? FIXED_TIER_CAUSES.endpointUncountable
-          : null
+        endpointOwnershipCause !== null || firstUserText === null ? null : countEndpoint(firstUserText)
+    const endpointUnusable =
+        endpointOwnershipCause ??
+        (firstUserText !== null && firstUserTokens === undefined
+            ? FIXED_TIER_CAUSES.endpointUncountable
+            : null)
 
     const fixed = deriveFixedTier({
         firstReadingInputSide: firstReading ? inputSideTotal((firstReading.info as any).tokens) : null,

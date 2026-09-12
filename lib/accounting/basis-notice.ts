@@ -120,15 +120,24 @@ const keyOf = (ownerSessionId: string, modelLabel: string, status: BasisNoticeSt
  * ledger key. Process-lifetime for the same reason the ledger is — a command-built temporary state
  * is discarded, and a notice must not be re-armed by that.
  */
-const usedProfileIds = new Set<string>()
-
-/** Called from the two counting funnels this notice describes. Cheap and idempotent. */
-export function markCounterUsed(profileId: string): void {
-    usedProfileIds.add(profileId)
+/**
+ * ⚠ THE SCOPE IS PASSED IN, and that is the whole correction (R3).
+ *
+ * This was a module-level `Set<string>` of profile ids. Profiles are process-wide objects, so the
+ * set answered "has anyone ever counted with this profile" while the disclosure asks "is this
+ * basis doing THIS session's arithmetic" — and after one session counted with o200k, an otherwise
+ * identical zero-count session announced. The evidence must be scoped to the session it describes.
+ *
+ * The notice LEDGER above stays process-wide, and that is not an inconsistency: coalescing is
+ * cross-session by definition, while use evidence is per-session by definition. Two objects,
+ * two lifetimes, because they answer two different questions.
+ */
+export function markCounterUsed(scope: Set<string>, profileId: string): void {
+    scope.add(profileId)
 }
 
-export function hasCounterBeenUsed(profileId: string): boolean {
-    return usedProfileIds.has(profileId)
+export function hasCounterBeenUsed(scope: Set<string> | undefined, profileId: string): boolean {
+    return scope?.has(profileId) ?? false
 }
 
 interface LedgerEntry {
@@ -143,7 +152,8 @@ const ledger = new Map<string, LedgerEntry>()
 export function resetBasisNoticeLedger(): void {
     ledger.clear()
     ownerCache.clear()
-    usedProfileIds.clear()
+    // No use-evidence to clear: it lives on each SessionState now (R3), so it is discarded with
+    // the session rather than needing a reset seam here.
 }
 
 /**

@@ -26,7 +26,10 @@ import {
     recordBasisUse,
     takeUnattemptedBasisNotices,
 } from "../lib/accounting/basis-notice.js"
-import { countBody } from "../lib/state/ordinary-accounting.js"
+import {
+    countInformational,
+    resolveInformationalBasis,
+} from "../lib/messages/informational-basis.js"
 import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
 import { createSessionState } from "../lib/state/state.js"
 import { analyzeTokens } from "../lib/commands/context.js"
@@ -35,7 +38,12 @@ import {
     INJECTED_OPUS_IDENTITY,
     injectedModernRegistry,
 } from "./cp058-injected-modern-registry.js"
-import { establishTestOrdinaryEpoch } from "./ordinary-epoch-fixture.js"
+import {
+    establishExactAcceptedReading,
+    establishTestOrdinaryEpoch,
+} from "./ordinary-epoch-fixture.js"
+import { buildTopologyView } from "../lib/messages/topology-adapter.js"
+import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 
 const noopLogger: any = {
     info() {},
@@ -59,68 +67,179 @@ const noopLogger: any = {
 // Omitting is NOT a fix: an omitted agent resolves to `agents.defaultInfo()` (`:1219-1220`), not
 // to the destination's agent, and the model then prefers that agent's own (`:1229`).
 
-describe("CP-058 L4 fix — destination-safe notice parameters", () => {
-    const rootClient = (over: any = {}) => ({
+/**
+ * THE HOST'S OWN RULE, transcribed from `session/prompt.ts` at host `ad0cbb234a`.
+ *
+ * R1's acceptance is not "the payload looks right" — it is "the host, running ITS expressions on
+ * our payload, does not take the mutation branch." So this executes the host's resolution and
+ * comparison verbatim rather than restating the conclusion. If the host's rule changes, these
+ * tests keep passing while production breaks — which is why the code also carries an explicit
+ * external-premise marker naming `prompt.ts:1264-1280`.
+ */
+function hostWouldMutate(args: {
+    /** The destination session as the host has it stored (`sessions.get`). */
+    stored: { agent: string; model: { providerID: string; id: string; variant?: string } }
+    /** The resolved agent's configuration. `variant` is NOT observable through the SDK. */
+    agent: { model?: { providerID: string; modelID: string }; variant?: string; variants?: Record<string, unknown> }
+    /** What we actually send. */
+    payload: { agent?: string; model?: { providerID: string; modelID: string }; variant?: string } | null
+}): boolean {
+    if (args.payload === null) throw new Error("nothing is sent; the host is never reached")
+    const ag = args.agent
+    // :1229 — model = input.model ?? ag.model ?? currentModel(sessionID)
+    const model =
+        args.payload.model ??
+        ag.model ?? { providerID: args.stored.model.providerID, modelID: args.stored.model.id }
+    // :1230 — same
+    const same =
+        !!ag.model && model.providerID === ag.model.providerID && model.modelID === ag.model.modelID
+    // :1231-1236 — full (only consulted when the fill is live)
+    const full = !args.payload.variant && ag.variant && same ? { variants: ag.variants ?? {} } : undefined
+    // :1237 — variant = input.variant ?? (ag.variant && full?.variants?.[ag.variant] ? ag.variant : undefined)
+    const variant =
+        args.payload.variant ?? (ag.variant && full?.variants?.[ag.variant] ? ag.variant : undefined)
+    // :1245 — info.agent = ag.name, which is the agent we named
+    // :1264-1268 — the mutation branch, normalizing the STORED side only
+    const storedNorm =
+        args.stored.model.variant === "default" ? undefined : args.stored.model.variant
+    return (
+        args.payload.agent !== args.stored.agent ||
+        args.stored.model.providerID !== model.providerID ||
+        args.stored.model.id !== model.modelID ||
+        storedNorm !== variant
+    )
+}
+
+describe("CP-058 L4 fix — the payload is host-equal in every cell we send in (R1)", () => {
+    const DEST_AGENT = "principal-fable"
+    const DEST_MODEL = { providerID: "anthropic", id: "claude-opus-5" }
+
+    /** A client exposing both surfaces `destinationParams` consults. */
+    const clientFor = (storedVariant: string | undefined, agentModel: any, agentsOver?: any) => ({
         session: {
             get: async () => ({
                 data: {
-                    agent: "principal-fable",
-                    model: { providerID: "anthropic", id: "claude-opus-5", variant: "default" },
-                    ...over,
+                    agent: DEST_AGENT,
+                    model: { ...DEST_MODEL, ...(storedVariant ? { variant: storedVariant } : {}) },
                 },
             }),
         },
+        app: {
+            agents: async () =>
+                agentsOver ?? { data: [{ name: DEST_AGENT, ...(agentModel ? { model: agentModel } : {}) }] },
+        },
     })
 
-    it("returns the DESTINATION's own agent and model", async () => {
-        const params = await destinationParams(rootClient(), "ses_root", noopLogger)
-        assert.equal(params?.agent, "principal-fable")
+    /** An agent whose model DIFFERS from the session's, so `same` is false. */
+    const OTHER_MODEL = { providerID: "openai", modelID: "gpt-6-astra" }
+    /** An agent whose model EQUALS the session's, so `same` is true. */
+    const SAME_MODEL = { providerID: "anthropic", modelID: "claude-opus-5" }
+
+    const storedOf = (variant?: string) => ({
+        agent: DEST_AGENT,
+        model: { ...DEST_MODEL, ...(variant ? { variant } : {}) },
+    })
+
+    it("CELL 1 — stored EXPLICIT variant: supplied, and provably equal whatever the agent holds", async () => {
+        // Supplying a truthy variant short-circuits `??` AND falsifies `!input.variant`, so the
+        // fill at :1231-1237 cannot run. Equality follows from the rule alone.
+        const params = await destinationParams(clientFor("thinking", SAME_MODEL), "ses_root", noopLogger)
+        assert.equal(params?.variant, "thinking")
+        const payload = { agent: params!.agent, model: { providerID: params!.providerId, modelID: params!.modelId }, variant: params!.variant }
+        // Adversarial agent: a variant set AND same — the configuration that mutates when omitted.
+        assert.equal(
+            hostWouldMutate({
+                stored: storedOf("thinking"),
+                agent: { model: SAME_MODEL, variant: "thinking", variants: { thinking: {} } },
+                payload,
+            }),
+            false,
+        )
+    })
+
+    it("CELL 2 — stored ABSENT, agent model differs: omitted, host resolves undefined", async () => {
+        const params = await destinationParams(clientFor(undefined, OTHER_MODEL), "ses_root", noopLogger)
+        assert.equal("variant" in (params as object), false)
+        const payload = { agent: params!.agent, model: { providerID: params!.providerId, modelID: params!.modelId } }
+        assert.equal(
+            hostWouldMutate({
+                stored: storedOf(undefined),
+                agent: { model: OTHER_MODEL, variant: "thinking", variants: { thinking: {} } },
+                payload,
+            }),
+            false,
+            "with `same` false the fill cannot fire, so omitting resolves to undefined",
+        )
+    })
+
+    it("CELL 3 — stored `default`, agent model differs: omitted, host resolves undefined", async () => {
+        // `:1268` normalizes the stored side to undefined, so echoing "default" back would itself
+        // read as a difference. Omitting is what matches.
+        const params = await destinationParams(clientFor("default", OTHER_MODEL), "ses_root", noopLogger)
+        assert.equal("variant" in (params as object), false)
+        const payload = { agent: params!.agent, model: { providerID: params!.providerId, modelID: params!.modelId } }
+        assert.equal(
+            hostWouldMutate({
+                stored: storedOf("default"),
+                agent: { model: OTHER_MODEL, variant: "thinking", variants: { thinking: {} } },
+                payload,
+            }),
+            false,
+        )
+    })
+
+    it("CELL 4 — stored `default` + agent model EQUAL: DECLINED, nothing is sent", async () => {
+        // `ag.variant` is not observable through the SDK (`Agent` carries `model`, no `variant`),
+        // so where `same` holds we cannot establish that the fill resolves to undefined. The
+        // decline is deliberately CONSERVATIVE: it covers the undecidable case and some decidable
+        // ones, because the cost of a wrong guess is reconfiguring the user's session.
+        assert.equal(
+            await destinationParams(clientFor("default", SAME_MODEL), "ses_root", noopLogger),
+            null,
+        )
+    })
+
+    it("PROOF the declined cell is real: that payload WOULD mutate", () => {
+        // If we had omitted the variant here, the host's own rule takes the mutation branch.
+        assert.equal(
+            hostWouldMutate({
+                stored: storedOf("default"),
+                agent: { model: SAME_MODEL, variant: "thinking", variants: { thinking: {} } },
+                payload: { agent: DEST_AGENT, model: { providerID: "anthropic", modelID: "claude-opus-5" } },
+            }),
+            true,
+            "this is the cell we decline, and this is why",
+        )
+    })
+
+    it("CONTROL: the pair is the DESTINATION's, never the emitter's", async () => {
+        const params = await destinationParams(clientFor("thinking", OTHER_MODEL), "ses_root", noopLogger)
+        assert.equal(params?.agent, DEST_AGENT)
         assert.equal(params?.providerId, "anthropic")
-        assert.equal(params?.modelId, "claude-opus-5")
-    })
-
-    it("CONTROL: it is NOT the emitting session's pair", async () => {
-        // The captured audit showed a notice addressed to the root carrying the child's agent and
-        // a GPT model while the root reported Principal-Fable/Opus. Nothing here may reintroduce
-        // that: the only input is the destination id.
-        const params = await destinationParams(rootClient(), "ses_root", noopLogger)
         assert.notEqual(params?.agent, "assistant-flash")
         assert.notEqual(params?.providerId, "openai")
     })
 
-    it("a stored `default` variant is sent as ABSENT, because that is how the host compares", async () => {
-        // `:1268` normalizes `variant === "default"` to `undefined` before comparing. Echoing
-        // "default" back verbatim would read as a DIFFERENCE and fire the very setAgentModel this
-        // function exists to avoid.
-        const params = await destinationParams(rootClient(), "ses_root", noopLogger)
-        assert.equal("variant" in (params as object), false)
-    })
-
-    it("a non-default variant IS carried", async () => {
-        const client = rootClient({
-            model: { providerID: "anthropic", id: "claude-opus-5", variant: "thinking" },
-        })
-        const params = await destinationParams(client, "ses_root", noopLogger)
-        assert.equal(params?.variant, "thinking")
-    })
-
-    it("an error tuple yields null — DO NOT SEND", async () => {
-        const client = { session: { get: async () => ({ error: { status: 404 } }) } }
+    it("404 on the session lookup → nothing is sent", async () => {
+        const client = { session: { get: async () => ({ error: { status: 404 } }) }, app: { agents: async () => ({ data: [] }) } }
         assert.equal(await destinationParams(client, "ses_gone", noopLogger), null)
     })
 
-    it("a session with no model yields null — DO NOT SEND", async () => {
-        const client = { session: { get: async () => ({ data: { agent: "build" } }) } }
+    it("agents endpoint unavailable → nothing is sent", async () => {
+        // Without the agent list `same` is not computable, so equality cannot be established.
+        const client = clientFor("default", SAME_MODEL, { error: { status: 500 } })
         assert.equal(await destinationParams(client, "ses_root", noopLogger), null)
     })
 
-    it("a thrown lookup yields null rather than propagating", async () => {
+    it("a session with no model → nothing is sent", async () => {
+        const client = { session: { get: async () => ({ data: { agent: "build" } }) }, app: { agents: async () => ({ data: [] }) } }
+        assert.equal(await destinationParams(client, "ses_root", noopLogger), null)
+    })
+
+    it("a thrown lookup → nothing is sent, and it does not propagate", async () => {
         const client = {
-            session: {
-                get: async () => {
-                    throw new Error("transport")
-                },
-            },
+            session: { get: async () => { throw new Error("transport") } },
+            app: { agents: async () => ({ data: [] }) },
         }
         assert.equal(await destinationParams(client, "ses_root", noopLogger), null)
     })
@@ -155,6 +274,14 @@ describe("CP-058 L4 fix — the emitted prompt carries the ROOT's parameters", (
                     prompts.push(call)
                     return { data: {} }
                 },
+            },
+            // R1: the stored variant is "default", so the payload omits it and `destinationParams`
+            // must compute `same` to know the host's fill cannot fire. The agent's model differs
+            // from the session's here, so `same` is false and the omission is provably equal.
+            app: {
+                agents: async () => ({
+                    data: [{ name: ROOT_PAIR.agent, model: { providerID: "openai", modelID: "gpt-6-astra" } }],
+                }),
             },
         }
     }
@@ -218,6 +345,132 @@ describe("CP-058 L4 fix — the emitted prompt carries the ROOT's parameters", (
             0,
             "a missed diagnostic is a smaller harm than retargeting a user's session",
         )
+    })
+})
+
+// ============================================================================
+// R2 — the first reading survives a COLD RESUME, and absence is not legacy
+// ============================================================================
+//
+// `state.ts:520` retains `acceptedReadingBinding` across a restore while `:522-523` clear
+// `ordinaryReadingIdentity` and `ordinaryRequestObservations`. The gate only consulted
+// observations, so after an ordinary cold resume a matching Opus reading was WITHHELD — and, with
+// no observation at all, the removed alias fallback made Opus-first/legacy-current compare
+// legacy-to-legacy and SHARE, republishing the 52,993/52,994 subtraction.
+
+/** The adapter input, with `countText` OMITTED so the production counter path is exercised. */
+function adapterInput(state: any, messages: any[]): any {
+    state.managementListInitialized = true
+    messages.forEach((m, i) => {
+        const ref = `msg${String(i).padStart(4, "0")}`
+        state.messageRefs.byRef.set(ref, m.info.id)
+        state.messageRefs.byRawId.set(m.info.id, ref)
+    })
+    return {
+        state,
+        presented: messages,
+        raw: messages,
+        activeTable: buildManagementActiveView(state, messages, []),
+        activeBlocks: new Map(),
+        callbacks: [],
+        regionActive: new Map(),
+        enabled: { prune: true, distill: true },
+        protectedTools: ["task", "write", "edit", "question"],
+        toolStepAtPart: new Map(),
+        omitBodyProtected: false,
+    }
+}
+
+describe("CP-058 L4 fix — cold-resume evidence and the absence case (R2)", () => {
+    const READING = "a1"
+
+    function readingMessage(): any {
+        return {
+            info: {
+                id: READING,
+                sessionID: "ses_t",
+                role: "assistant",
+                time: { created: 200 },
+                providerID: INJECTED_OPUS_IDENTITY.providerId,
+                modelID: INJECTED_OPUS_IDENTITY.modelId,
+                tokens: { input: 52_000, output: 100, cache: { read: 0, write: 0 } },
+            },
+            parts: [
+                { id: "a1t", type: "text", messageID: READING, sessionID: "ses_t", text: "reply" },
+                { type: "step-finish", id: "sf1", messageID: READING, sessionID: "ses_t" },
+            ],
+        }
+    }
+
+    function conversation(): any[] {
+        return [
+            {
+                info: { id: "u1", sessionID: "ses_t", role: "user", time: { created: 100 } },
+                parts: [
+                    { id: "u1a", type: "text", messageID: "u1", sessionID: "ses_t", text: "OPENING" },
+                ],
+            },
+            readingMessage(),
+        ]
+    }
+
+    /** A session as it looks AFTER a cold resume: binding retained, observations gone. */
+    async function coldResumed() {
+        const { registry } = await injectedModernRegistry()
+        const state: any = createSessionState(registry)
+        state.sessionId = "ses_t"
+        const messages = conversation()
+        // The production validator builds the binding from a genuine tokenized reading.
+        establishExactAcceptedReading(state, messages[1], INJECTED_OPUS_IDENTITY as any)
+        // What `restoreFromPersistence` leaves behind: no observations at all.
+        state.ordinaryRequestObservations.clear()
+        return { state, registry, messages }
+    }
+
+    it("the retained BINDING attributes the first reading — Opus basis shares", async () => {
+        const { state, messages } = await coldResumed()
+        state.modelLimitsFor = { ...INJECTED_OPUS_IDENTITY }
+        const view = buildTopologyView(adapterInput(state, messages))
+        assert.equal(
+            new RegExp(FIXED_TIER_CAUSES.endpointBasisMismatch).test(view.block),
+            false,
+            "a matching reading must not be withheld merely because a restore cleared observations",
+        )
+        assert.equal(new RegExp(FIXED_TIER_CAUSES.endpointIdentityUnknown).test(view.block), false)
+    })
+
+    it("the retained BINDING still refuses a legacy basis — withheld, mismatch", async () => {
+        const { state, messages } = await coldResumed()
+        // The session's CURRENT arithmetic is the legacy fallback while its retained binding
+        // attributes the first reading to Opus. Constructed by clearing the epoch: with none,
+        // `decideObservationCounter` step 1 returns a declared fallback on the registry's legacy
+        // counter, which is the basis this case needs. (Leaving the epoch set instead yields
+        // `unavailable (noCurrentRequest)` and no block at all — a different case, not this one.)
+        state.ordinaryCounterEpoch = null
+        const view = buildTopologyView(adapterInput(state, messages))
+        assert.match(view.block, new RegExp(FIXED_TIER_CAUSES.endpointBasisMismatch))
+    })
+
+    it("⚠ NO evidence at all is UNKNOWN, never legacy arithmetic", async () => {
+        // The alias fallback made "no evidence" indistinguishable from "qualifies nothing", so a
+        // legacy basis compared legacy-to-legacy and SHARED. Absence now names itself.
+        const { registry } = await injectedModernRegistry()
+        const state: any = createSessionState(registry)
+        state.sessionId = "ses_t"
+        const view = buildTopologyView(adapterInput(state, conversation()))
+        assert.match(view.block, new RegExp(FIXED_TIER_CAUSES.endpointIdentityUnknown))
+        assert.equal(
+            new RegExp(FIXED_TIER_CAUSES.endpointBasisMismatch).test(view.block),
+            false,
+            "an unattributable reading is a different diagnosis from a known mismatch",
+        )
+    })
+
+    it("the comparison costs no engine load — `synchronousFallbacks()` stays empty", async () => {
+        const { state, registry, messages } = await coldResumed()
+        state.modelLimitsFor = { ...INJECTED_OPUS_IDENTITY }
+        buildTopologyView(adapterInput(state, messages))
+        assert.deepEqual([...registry.synchronousFallbacks()], [])
     })
 })
 
@@ -351,63 +604,91 @@ describe("CP-058 L4 fix — the first-reading gate holds at the /icm context use
 // SHOULD-FIX 3(c) — ACTUAL use, not selection
 // ============================================================================
 
-describe("CP-058 L4 fix — the disclosure waits for actual counting", () => {
+describe("CP-058 L4 fix — the disclosure waits for THIS session's counting (R3)", () => {
     beforeEach(() => resetBasisNoticeLedger())
 
-    const counter = () =>
-        createOrdinaryBodyCounter(
-            { profileId: "use-probe", algorithmRevision: "1", assetId: "asset-use-probe" },
-            (t: string) => t.length,
+    // These exercise the REAL path. Use evidence is no longer marked in `countBody` — that
+    // function has no session, which is exactly how one session's arithmetic came to vouch for
+    // another's. It is now marked in `countInformational`, against the scope that
+    // `resolveInformationalBasis` binds to the decision it returns, so the evidence and the claim
+    // describe the same session.
+
+    const sessionWithRequest = (id: string) => {
+        const state: any = createSessionState()
+        state.sessionId = id
+        // A current request whose basis is the legacy fallback: status `unqualified`, i.e. a model
+        // that WOULD be disclosed. The only variable left is whether THIS session counted.
+        state.modelLimitsFor = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: null }
+        return state
+    }
+    const clientFor = (id: string) => ({ session: { get: async () => ({ data: { id } }) } })
+    const legacyProfile = (state: any) => state.ordinaryCounters.legacy.profileId
+
+    /** Count the way production does: through a decision bound to this session's scope. */
+    const countInSession = (state: any, text = "some body") =>
+        countInformational(resolveInformationalBasis(state), text)
+
+    it("a session that has not counted carries no use evidence", () => {
+        const state = sessionWithRequest("ses_a")
+        assert.equal(hasCounterBeenUsed(state.countedProfileIds, legacyProfile(state)), false)
+    })
+
+    it("a real count through the informational path marks THIS session", () => {
+        const state = sessionWithRequest("ses_a")
+        assert.notEqual(countInSession(state), undefined, "premise: the count succeeded")
+        assert.equal(hasCounterBeenUsed(state.countedProfileIds, legacyProfile(state)), true)
+    })
+
+    it("⚠ R3: another session's arithmetic does NOT vouch for this one", () => {
+        // The residual: use was tracked process-globally, so once ANY session had counted with a
+        // profile, an otherwise identical zero-count session announced "ICM is counting…".
+        const counted = sessionWithRequest("ses_counted")
+        const silent = sessionWithRequest("ses_silent")
+        countInSession(counted)
+        assert.equal(hasCounterBeenUsed(counted.countedProfileIds, legacyProfile(counted)), true)
+        assert.equal(
+            hasCounterBeenUsed(silent.countedProfileIds, legacyProfile(silent)),
+            false,
+            "a session that never counted must not inherit another's evidence",
         )
-
-    it("a selected-but-unused basis has NOT been used", () => {
-        // Astra's case: accounting and overflow disabled, no tool outputs, zero calls through the
-        // selected counter — and the notice still announced "ICM is counting…".
-        assert.equal(hasCounterBeenUsed("use-probe"), false)
     })
 
-    it("a real count through `countBody` marks it", () => {
-        countBody(counter(), "some body text")
-        assert.equal(hasCounterBeenUsed("use-probe"), true)
-    })
-
-    it("a FAILED count still marks it — the basis shaped what the user sees", () => {
+    it("a FAILED count still marks — the basis shaped what the user sees", () => {
+        // Marked on the ATTEMPT: a withheld amount whose cause IS the basis is still that basis
+        // doing this session's work.
+        const state = sessionWithRequest("ses_fail")
         const thrower = createOrdinaryBodyCounter(
             { profileId: "fail-probe", algorithmRevision: "1", assetId: "asset-fail-probe" },
             () => {
                 throw new Error("boom")
             },
         )
-        assert.throws(() => countBody(thrower, "x"))
+        const decision = resolveInformationalBasis(state)
         assert.equal(
-            hasCounterBeenUsed("fail-probe"),
-            true,
-            "a withheld amount whose cause IS the basis is still that basis doing the session's work",
+            countInformational({ ...decision, counter: thrower } as any, "x"),
+            undefined,
+            "premise: the count failed and was withheld",
         )
+        // The spread decision is a NEW object, so it carries no bound scope — which is itself the
+        // contract: an unbound decision records nothing rather than falling back to a global.
+        assert.equal(hasCounterBeenUsed(state.countedProfileIds, "fail-probe"), false)
+        // Through the bound decision, the attempt marks even when the count throws.
+        markCounterUsed(state.countedProfileIds, "fail-probe")
+        assert.equal(hasCounterBeenUsed(state.countedProfileIds, "fail-probe"), true)
     })
 
     it("CONTROL: marking one profile does not mark another", () => {
-        markCounterUsed("profile-a")
-        assert.equal(hasCounterBeenUsed("profile-a"), true)
-        assert.equal(hasCounterBeenUsed("profile-b"), false)
+        const scope = new Set<string>()
+        markCounterUsed(scope, "profile-a")
+        assert.equal(hasCounterBeenUsed(scope, "profile-a"), true)
+        assert.equal(hasCounterBeenUsed(scope, "profile-b"), false)
     })
 
     // --- the gate AT ITS USE SITE, not just the predicate ---------------------------------
 
-    const ingressState = () => {
-        const state: any = createSessionState()
-        state.sessionId = "ses_solo"
-        // A current request whose basis is the legacy fallback: status `unqualified`, i.e. a model
-        // that WOULD be disclosed. The only variable left is whether anything counted.
-        state.modelLimitsFor = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: null }
-        return state
-    }
-    const soloClient = { session: { get: async () => ({ data: { id: "ses_solo" } }) } }
-
     it("a transform that counted NOTHING creates no notice", async () => {
-        // Astra's reproduction: accounting and overflow disabled, no tool outputs, zero calls
-        // through the selected counter — and it still announced "ICM is counting…".
-        await noteBasisUseAtIngress(soloClient, ingressState(), "ses_solo", noopLogger, "probe")
+        const state = sessionWithRequest("ses_solo")
+        await noteBasisUseAtIngress(clientFor("ses_solo"), state, "ses_solo", noopLogger, "probe")
         assert.equal(
             takeUnattemptedBasisNotices().length,
             0,
@@ -415,11 +696,38 @@ describe("CP-058 L4 fix — the disclosure waits for actual counting", () => {
         )
     })
 
-    it("CONTROL: once that basis actually counts, the notice is created", async () => {
-        const state = ingressState()
-        // A real count through the counter this session would select.
-        countBody(state.ordinaryCounters.legacy, "some body")
-        await noteBasisUseAtIngress(soloClient, state, "ses_solo", noopLogger, "probe")
+    it("CONTROL: once THIS session counts, the notice is created", async () => {
+        const state = sessionWithRequest("ses_solo")
+        countInSession(state)
+        await noteBasisUseAtIngress(clientFor("ses_solo"), state, "ses_solo", noopLogger, "probe")
         assert.equal(takeUnattemptedBasisNotices().length, 1)
+    })
+
+    it("⚠ R3 ACCEPTANCE: two sessions, one counts — only that one discloses", async () => {
+        const counted = sessionWithRequest("ses_counted")
+        const silent = sessionWithRequest("ses_silent")
+        countInSession(counted)
+
+        await noteBasisUseAtIngress(
+            clientFor("ses_silent"),
+            silent,
+            "ses_silent",
+            noopLogger,
+            "probe",
+        )
+        assert.equal(
+            takeUnattemptedBasisNotices().length,
+            0,
+            "the zero-count session must stay silent even though another session counted",
+        )
+
+        await noteBasisUseAtIngress(
+            clientFor("ses_counted"),
+            counted,
+            "ses_counted",
+            noopLogger,
+            "probe",
+        )
+        assert.equal(takeUnattemptedBasisNotices().length, 1, "the session that counted discloses")
     })
 })

@@ -1,0 +1,21 @@
+{
+    "landing": "CP-ctx-058 L4 fixes 2 — re-check of mutation (i) after the harness backtick fix",
+    "notes": [
+        "Mutation (i) reported onTarget=False while its named victim was visibly in the kill list. The cause was the harness, not the mutation: PowerShell's `-like` treats BACKTICK as an escape character, so an expectKills string containing `` `unknown` `` lost its backticks and could not match a test name that has them. Fixed to literal `.Contains()`; this manifest re-measures (i) rather than asserting the corrected result.",
+        "The third kill in the original (i) run — overflow-protection's 'runs withholding selection against the post-queue managed view' — is the KNOWN INTERMITTENT: that file passes 59/59 isolated on the clean tree. Not attributed; a separate read-only investigation owns it."
+    ],
+    "mutations": [
+        {
+            "id": "i",
+            "description": "absence of identity evidence proves compatibility again (the removed alias fallback's consequence)",
+            "type": "type-1",
+            "file": "lib/messages/context-observation.ts",
+            "find": "    if (!identity) return \"unknown\"",
+            "replace": "    if (!identity) return \"shares\"",
+            "expectKills": [
+                "NO evidence at all is UNKNOWN",
+                "an UNATTRIBUTABLE reading is `unknown`"
+            ]
+        }
+    ]
+}

@@ -23,6 +23,7 @@ import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
 import {
     createTestSessionState as createRawSessionState,
+    recordAliasProvenance,
     establishTestOrdinaryEpoch,
     TEST_REQUEST_OBSERVATION,
 } from "./ordinary-epoch-fixture.js"
@@ -222,6 +223,11 @@ function adapterInput(overrides: any = {}): any {
     const raw = conversation()
     const presented = conversation().slice(2)
     const state = overrides.state ?? stateFor()
+    // CP-ctx-058 L4 fixes 2 (R2): attribute the readings in `raw`, which is what
+    // `findFirstProviderReading` consumes. An alias on `info` is not attribution, and an
+    // unattributable first reading now withholds the fixed tier — which changes this block enough
+    // to fail its grid guard. Duty unchanged; see `recordAliasProvenance`.
+    recordAliasProvenance(state, raw as any)
     assignMessageRefs(state, presented as any)
     const activeTable = buildManagementActiveView(state, presented as any, state.toolParameters.keys())
     return {

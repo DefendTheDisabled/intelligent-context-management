@@ -91,8 +91,22 @@ export type { CounterDecision }
  * single render.
  */
 export function resolveInformationalBasis(state: SessionState): CounterDecision {
-    return decideObservationCounter(state)
+    const decision = decideObservationCounter(state)
+    // CP-ctx-058 L4 fixes 2 (R3) — bind this report's decision to the SESSION whose arithmetic it
+    // will do, so `countInformational` can record use per-session without a session parameter
+    // threaded through ten call sites (or an ambient "current session", which CP A1 forbids).
+    //
+    // Keyed on object identity in a WeakMap: a decision is already a per-report, per-session
+    // object, so the mapping is exact and needs no new field on `CounterDecision` — which would
+    // otherwise ripple to every construction site for the fourth time in this CP.
+    if (decision.kind !== "unavailable" && state.countedProfileIds) {
+        decisionScopes.set(decision, state.countedProfileIds)
+    }
+    return decision
 }
+
+/** Decision object -> the session use-set to record into. Weak, so decisions stay collectable. */
+const decisionScopes = new WeakMap<object, Set<string>>()
 
 /**
  * The cached-amount validity key for a basis: the counter's descriptor identity, or `null` when
@@ -128,6 +142,11 @@ export function countInformational(
     text: string | readonly string[],
 ): number | undefined {
     if (decision.kind === "unavailable") return undefined
+    // CP-ctx-058 L4 fixes 2 (R3) — record the use against THIS session, not globally. Marked on
+    // the attempt, because a withheld amount whose cause IS the basis still shaped what the user
+    // sees. A decision with no bound scope (hand-constructed in a test, or built outside
+    // `resolveInformationalBasis`) simply records nothing rather than falling back to a global.
+    decisionScopes.get(decision)?.add(decision.counter.profileId)
     try {
         return countBody(decision.counter, text)
     } catch {

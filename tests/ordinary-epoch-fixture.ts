@@ -99,6 +99,38 @@ export function establishTestOrdinaryEpoch<T extends SessionState>(
  * counter this identity actually selects. It manufactures no agreement a production state lacks: a
  * test whose subject IS a mismatch sets its own.
  */
+/**
+ * Record the provenance production writes for each assistant reading in `messages`.
+ *
+ * CP-ctx-058 L4 fixes 2 (R2). A message's `info` carries only the provider/model ALIAS. Production
+ * additionally records a corroborated identity at `chat.params`
+ * (`createReadingProvenanceHandler`, keyed by assistant message id), and the first-reading gate
+ * now requires that evidence: with neither an observation nor a retained binding, a reading is
+ * `unknown` and the fixed tier is withheld — because "absence of qualification evidence must not
+ * prove legacy arithmetic".
+ *
+ * Fixtures that predate the gate supply only the alias, which is a state production does not
+ * produce: any request whose model exposes an API id gets an observation. This helper supplies it,
+ * so those fixtures assert their original duty over an attributable reading.
+ *
+ * The `apiModelId` is derived from the alias rather than invented: for an unregistered test model
+ * it qualifies nothing either way, which is exactly the point — the reading becomes ESTABLISHED as
+ * legacy arithmetic instead of assumed to be.
+ */
+export function recordAliasProvenance<T extends SessionState>(state: T, messages: readonly any[]): T {
+    for (const message of messages) {
+        const info = message?.info
+        if (info?.role !== "assistant") continue
+        if (!info.providerID || !info.modelID) continue
+        state.ordinaryRequestObservations.set(info.id, {
+            providerId: info.providerID,
+            modelId: info.modelID,
+            apiModelId: info.apiModelId ?? info.modelID,
+        })
+    }
+    return state
+}
+
 export function createTestSessionState(
     ...args: Parameters<typeof createRawSessionState>
 ): ReturnType<typeof createRawSessionState> {

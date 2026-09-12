@@ -661,7 +661,9 @@ export async function noteBasisUseAtIngress(
     // `countBody` marks the profile on every ordinary count, and `countInformational` delegates to
     // it, so the two funnels this notice describes are both covered by one observation point. The
     // callers below are placed AFTER the counting work for the same reason.
-    if (!hasCounterBeenUsed(selection.counter.profileId)) {
+    // R3: asked of THIS session's evidence, not a process-global set. The `state` here is the
+    // session the disclosure is about, so the scope and the claim finally describe the same thing.
+    if (!hasCounterBeenUsed(state.countedProfileIds, selection.counter.profileId)) {
         logger.debug("Counter-basis notice deferred - basis selected but not yet used", {
             profileId: selection.counter.profileId,
             status,
@@ -764,13 +766,68 @@ export async function destinationParams(
         const providerId = session?.model?.providerID
         const modelId = session?.model?.id
         if (!agent || !providerId || !modelId) return null
-        const variant = session?.model?.variant
-        return {
-            agent,
-            providerId,
-            modelId,
-            ...(variant && variant !== "default" ? { variant } : {}),
+        const stored = session?.model?.variant
+
+        // ===========================================================================
+        // THE VARIANT CELL. Sending the destination's own pair is NOT by itself enough.
+        // ===========================================================================
+        //
+        // EXTERNAL PREMISE — host `ad0cbb234a`, `session/prompt.ts:1229-1237` and `:1264-1280`.
+        // This safety rests on the host's resolution rule; if that changes, re-derive here.
+        //
+        //   model   = input.model ?? ag.model ?? currentModel(sessionID)          (:1229)
+        //   same    = ag.model && model.providerID === ag.model.providerID
+        //                      && model.modelID === ag.model.modelID              (:1230)
+        //   full    = (!input.variant && ag.variant && same) ? getModel(model) : undefined  (:1231-1236)
+        //   variant = input.variant ?? (ag.variant && full?.variants?.[ag.variant] ? ag.variant : undefined)  (:1237)
+        //
+        // and the comparison normalizes the STORED side only (`:1268`):
+        //   (current.model?.variant === "default" ? undefined : current.model?.variant) !== info.model.variant
+        //
+        // Two consequences:
+        //
+        //  1. SUPPLYING a truthy variant short-circuits `??` AND falsifies `!input.variant`, so the
+        //     fill cannot run. The resolved variant is exactly what we sent. Equality is then
+        //     PROVABLE from the rule alone, whatever the agent is configured with.
+        //  2. OMITTING leaves the fill live. It fires only when `ag.variant` is set AND `same` AND
+        //     the provider model exposes that variant. `ag.variant` is NOT observable through the
+        //     SDK (`Agent` carries `model` but no `variant`), so where `same` holds we cannot
+        //     establish that the resolved variant will be `undefined`.
+        //
+        // `same` IS computable, because `Agent.model` is exposed. So the undecidable cell is
+        // narrow: a stored `default`/absent variant on a session whose model equals its agent's.
+        // There we DO NOT SEND, rather than send a payload that might reconfigure the session.
+        if (stored && stored !== "default") {
+            // Case 1: provably equal — the fill cannot run.
+            return { agent, providerId, modelId, variant: stored }
         }
+
+        // Stored side normalizes to `undefined`; we must omit, so the fill decides.
+        const agents = await client?.app?.agents?.()
+        if (agents?.error) return null
+        const list = agents?.data ?? agents
+        if (!Array.isArray(list)) return null
+        const destinationAgent = list.find((a: any) => a?.name === agent)
+        if (!destinationAgent) return null
+
+        const agentModel = destinationAgent.model
+        const same =
+            !!agentModel &&
+            agentModel.providerID === providerId &&
+            agentModel.modelID === modelId
+        if (same) {
+            // UNDECIDABLE CELL, declined deliberately. Recorded in plan §7.17.
+            logger.debug("Destination parameters declined - variant fill is unobservable", {
+                ownerSessionId,
+                agent,
+                storedVariant: stored ?? null,
+                cell: "stored default/absent + agent model equals session model",
+            })
+            return null
+        }
+        // `same` is false, so `full` is undefined and the resolved variant is `undefined`,
+        // matching the normalized stored side. Provably equal.
+        return { agent, providerId, modelId }
     } catch {
         return null
     }
@@ -807,8 +864,12 @@ export async function emitBasisNotices(
         // session's (`:1229` — `input.model ?? ag.model ?? currentModel(sessionID)`). A root
         // running a non-default agent would therefore still be reconfigured.
         //
-        // So the destination's pair is fetched and sent verbatim, making the host's comparison
-        // equal and the `setAgentModel` branch unreachable. If it cannot be established, WE DO NOT
+        // So the destination's pair is fetched and sent so that the host's comparison is EQUAL IN
+        // EVERY CELL WE SEND IN — which is not the same as universally unreachable, and the
+        // earlier wording here claiming otherwise was wrong. The host fills an omitted variant
+        // from the agent (`prompt.ts:1231-1237`), and `ag.variant` is not observable through the
+        // SDK, so one cell is undecidable and is DECLINED rather than sent. See
+        // `destinationParams` for the derivation. If it cannot be established, WE DO NOT
         // SEND: a missed diagnostic is a smaller harm than silently retargeting a user's session.
         const params = await destinationParams(client, record.ownerSessionId, logger)
         if (!params) {

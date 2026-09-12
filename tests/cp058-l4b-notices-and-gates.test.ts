@@ -32,7 +32,10 @@ import {
     INJECTED_OPUS_IDENTITY,
     injectedModernRegistry,
 } from "./cp058-injected-modern-registry.js"
-import { establishTestOrdinaryEpoch } from "./ordinary-epoch-fixture.js"
+import {
+    establishTestOrdinaryEpoch,
+    recordAliasProvenance,
+} from "./ordinary-epoch-fixture.js"
 import {
     GPT_GENERATION_CLASS_POLICY_ID,
     O200K_REFERENCE_EVIDENCE_REF,
@@ -206,6 +209,11 @@ function conversationWithTwoPartOpening(): any[] {
 
 function adapterInputWithProductionCounter(state: any, messages: any[]): any {
     state.managementListInitialized = true
+    // CP-ctx-058 L4 fixes 2 (R2): attribute the readings. Ownership is checked BEFORE
+    // countability, so an unattributed reading reports `endpointIdentityUnknown` and preempts the
+    // `endpointUncountable` these cases are about. Attribution lets the intended fault surface.
+    // (Cases that set their own observation are unaffected: this writes the same identity.)
+    recordAliasProvenance(state, messages)
     messages.forEach((m, i) => {
         const ref = `msg${String(i).padStart(4, "0")}`
         state.messageRefs.byRef.set(ref, m.info.id)
@@ -351,9 +359,11 @@ describe("CP-058 L4b — first-reading ownership gates the subtraction", () => {
         // Astra observed this WITHHELD in production ("first reading was measured under a
         // different counter") because the resolution discarded `apiModelId` and landed on legacy.
         const { state, selected, info, decisionOn } = await opusSession()
+        // R2 made this THREE-valued: `"shares" | "mismatch" | "unknown"`, because "we cannot
+        // attribute this reading" is not the same claim as "it was measured elsewhere".
         assert.equal(
             firstReadingSharesBasis(state, info as any, decisionOn(selected)),
-            true,
+            "shares",
             "a reading and a basis that are the same model must share — otherwise no session subtracts",
         )
     })
@@ -362,7 +372,10 @@ describe("CP-058 L4b — first-reading ownership gates the subtraction", () => {
         // Astra observed this wrongly ACCEPTED (fixed 52,993 / System 52,994) — the cross-basis
         // subtraction the gate exists to prevent.
         const { state, registry, info, decisionOn } = await opusSession()
-        assert.equal(firstReadingSharesBasis(state, info as any, decisionOn(registry.legacy)), false)
+        assert.equal(
+            firstReadingSharesBasis(state, info as any, decisionOn(registry.legacy)),
+            "mismatch",
+        )
     })
 
     it("the comparison costs NO executable resolution — `synchronousFallbacks()` stays empty", async () => {
@@ -386,26 +399,36 @@ describe("CP-058 L4b — first-reading ownership gates the subtraction", () => {
                 kind: "unavailable",
                 cause: "no current request",
             } as CounterDecision),
-            false,
+            "unknown",
         )
     })
 
     it("an unreadable first reading is not a licence to subtract", async () => {
         const { state, selected, decisionOn } = await opusSession()
-        assert.equal(firstReadingSharesBasis(state, null, decisionOn(selected)), false)
+        assert.equal(firstReadingSharesBasis(state, null, decisionOn(selected)), "unknown")
     })
 
-    it("an UNCORROBORATED reading of a registered model falls back to legacy — the recorded limit", async () => {
-        // No provenance observation for this id, so only the alias is available. A registered
-        // model whose reading predates provenance recording is therefore indistinguishable from an
-        // unregistered one. Narrower than the original defect, same shape; recorded in §7.16.
+    it("an UNATTRIBUTABLE reading is `unknown` — it does NOT fall back to legacy (R2)", async () => {
+        // SUPERSEDED SUBJECT, renamed deliberately. This case previously asserted that a reading
+        // with no provenance "falls back to legacy", which is precisely the behaviour R2 removed:
+        // treating absence of qualification evidence as proof of legacy arithmetic is what let
+        // Opus-first/legacy-current share and republish the 52,993/52,994 subtraction.
+        //
+        // With no observation and no retained binding there is no evidence either way, so the
+        // answer is `unknown` and the consumer withholds under its own cause. The limitation is
+        // unchanged in shape — a registered model whose reading predates provenance recording is
+        // still indistinguishable from an unregistered one — but it is now REPORTED rather than
+        // silently resolved to legacy.
         const { state, selected, decisionOn } = await opusSession()
         const uncorroborated = {
             id: "no-observation",
             providerID: INJECTED_OPUS_IDENTITY.providerId,
             modelID: INJECTED_OPUS_IDENTITY.modelId,
         }
-        assert.equal(firstReadingSharesBasis(state, uncorroborated as any, decisionOn(selected)), false)
+        assert.equal(
+            firstReadingSharesBasis(state, uncorroborated as any, decisionOn(selected)),
+            "unknown",
+        )
     })
 })
 

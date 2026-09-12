@@ -851,6 +851,18 @@ export interface SessionState {
     ordinaryReadingIdentity: OrdinaryReadingIdentity | null
     /** Forward chat.params evidence for explicit processor-owned message IDs. null = conflict. */
     ordinaryRequestObservations: Map<string, RequestModelObservation | null>
+    /**
+     * CP-ctx-058 L4 fixes 2 (R3) — profiles THIS session has actually counted with.
+     *
+     * The first-use disclosure asserts that a basis is doing *this session's* arithmetic, so the
+     * evidence for it must be per-session. It was previously a process-global set, which meant one
+     * session counting with o200k made an otherwise identical zero-count session announce.
+     *
+     * PROCESS-ONLY, and deliberately not persisted: it is evidence about a live session's work,
+     * and a restored session has not yet counted anything. Distinct from the notice LEDGER, which
+     * stays process-wide because coalescing is cross-session by definition.
+     */
+    countedProfileIds: Set<string>
     /** The one accepted reading; persisted atomically with ordinaryCounterEpoch. */
     acceptedReadingBinding: AcceptedReadingBinding | null
     /** Durable ordinary-accounting currency; null until a usable reading establishes it. */

@@ -137,14 +137,19 @@ foreach ($mu in $mutations) {
 
     # Did it kill what it was AIMED at? "N killed" is not the same claim as "the right N".
     $expected = @($mu.expectKills)
-    $matched = @($expected | Where-Object { $e = $_; $r.Leaves | Where-Object { $_ -like "*$e*" } })
+    # LITERAL containment, deliberately NOT `-like`. In a `-like` pattern the BACKTICK is an escape
+    # character, so an expected-kill string containing `` `unknown` `` (test names here routinely
+    # quote identifiers that way) silently loses its backticks and then fails to match a test name
+    # that has them. That produced a false "off target" on a mutation whose named victim is visibly
+    # in the kill list — an instrument reporting a miss it did not have.
+    $matched = @($expected | Where-Object { $e = $_; $r.Leaves | Where-Object { $_.Contains($e) } })
     $onTarget = ($expected.Count -eq 0) -or ($matched.Count -eq $expected.Count)
 
     Write-Host ("  killed={0} onTarget={1} exit={2}" -f $r.Leaves.Count, $onTarget, $r.Exit)
     foreach ($n in $r.Leaves) { Write-Host "    - $n" }
     if (-not $onTarget) {
         foreach ($e in $expected) {
-            if (-not ($r.Leaves | Where-Object { $_ -like "*$e*" })) { Write-Host "    MISSING EXPECTED KILL: $e" }
+            if (-not ($r.Leaves | Where-Object { $_.Contains($e) })) { Write-Host "    MISSING EXPECTED KILL: $e" }
         }
     }
     $results += [pscustomobject]@{ Id = $mu.id; Killed = $r.Leaves.Count; OnTarget = $onTarget; Type = $mu.type }

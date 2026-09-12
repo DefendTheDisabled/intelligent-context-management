@@ -109,6 +109,10 @@ export const FIXED_TIER_CAUSES = {
      * converted merely by subtracting text with today's counter."
      */
     endpointBasisMismatch: "first reading was measured under a different counter",
+    // CP-ctx-058 L4 fixes 2 (R2) — distinct from a mismatch ON PURPOSE. A mismatch is a finding
+    // about two known counters; this is the absence of the evidence needed to make any finding,
+    // and reporting it as a mismatch would assert something unestablished.
+    endpointIdentityUnknown: "first reading could not be attributed to a counter",
 } as const
 
 /**
@@ -171,6 +175,16 @@ export function deriveFixedTier(input: {
  * A reading whose identity cannot be read at all answers `false`: an unestablished premise is not
  * a licence to subtract.
  */
+/**
+ * CP-ctx-058 L4 fixes 2 (R2) — three outcomes, because there are three states.
+ *
+ * `shares` and `mismatch` are claims about arithmetic; `unknown` is the absence of the evidence
+ * those claims require. Collapsing `unknown` into either is what produced both observed defects:
+ * folded into `shares` it published a cross-basis subtraction, folded into `mismatch` it withheld
+ * from sessions whose reading was perfectly attributable.
+ */
+export type FirstReadingOwnership = "shares" | "mismatch" | "unknown"
+
 export function firstReadingSharesBasis(
     state: SessionState,
     firstReadingInfo:
@@ -178,11 +192,11 @@ export function firstReadingSharesBasis(
         | null
         | undefined,
     decision: CounterDecision,
-): boolean {
-    if (decision.kind === "unavailable") return false
+): FirstReadingOwnership {
+    if (decision.kind === "unavailable") return "unknown"
     const providerId = firstReadingInfo?.providerID
     const modelId = firstReadingInfo?.modelID
-    if (!providerId || !modelId) return false
+    if (!providerId || !modelId) return "unknown"
     const registry = state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY
 
     // CP-ctx-058 L4 fix (1 of 2) — USE THE ESTABLISHED IDENTITY, DON'T DISCARD IT.
@@ -202,10 +216,28 @@ export function firstReadingSharesBasis(
     const observed = firstReadingInfo?.id
         ? state.ordinaryRequestObservations?.get(firstReadingInfo.id)
         : undefined
+    // CP-ctx-058 L4 fixes 2 (R2) — EVIDENCE, OR NOTHING. Never the bare alias.
+    //
+    // Two sources carry a first reading's established identity, and a cold resume keeps only the
+    // second: `state.ts:520` retains the validated binding while `:522-523` clear the reading
+    // identity and every observation. Reading the observations alone therefore lost the evidence
+    // across a restart, and the alias fallback then resolved a genuine Opus reading to legacy.
+    //
+    // THE ALIAS FALLBACK IS GONE. It made "we have no evidence" indistinguishable from "this model
+    // qualifies nothing", so an Opus reading under a legacy basis compared legacy-to-legacy and
+    // SHARED — republishing the 52,993/52,994 subtraction this gate exists to stop. Absence of
+    // qualification evidence must not prove legacy, so it now yields `unknown` and the tier is
+    // withheld under its own cause.
+    const binding = state.acceptedReadingBinding
+    const fromBinding =
+        binding && firstReadingInfo?.id && binding.reading?.messageId === firstReadingInfo.id
+            ? binding.identity
+            : undefined
     const identity =
         observed && observed.providerId === providerId && observed.modelId === modelId
             ? observed
-            : { providerId, modelId, apiModelId: null }
+            : fromBinding
+    if (!identity) return "unknown"
 
     // CP-ctx-058 L4 fix (2 of 2) — COMPARE METADATA, NEVER RESOLVE AN EXECUTABLE.
     //
@@ -217,8 +249,11 @@ export function firstReadingSharesBasis(
     //
     // `null` means "qualifies no profile", i.e. the declared legacy fallback — so it compares
     // against the legacy profile rather than being treated as a mismatch.
+    // `null` here means an ESTABLISHED identity that qualifies no profile — i.e. genuine legacy
+    // arithmetic. That is a different claim from the removed alias fallback, which guessed at the
+    // identity itself and then read its own guess as legacy.
     const firstProfileId = registry.describeIdentity(identity) ?? registry.legacy.profileId
-    return firstProfileId === decision.counter.profileId
+    return firstProfileId === decision.counter.profileId ? "shares" : "mismatch"
 }
 
 /* ============================================================================================== *

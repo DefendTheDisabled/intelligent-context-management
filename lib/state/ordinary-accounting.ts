@@ -8,9 +8,6 @@ import type {
 // selection itself arrives as a parameter from each ingress.
 import type { ProviderReadingSelection } from "../messages/sync"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
-// Value import, and safe against the cycle rule above: `basis-notice` has a single import of its
-// own and it is type-only, so this edge is a leaf and closes nothing.
-import { markCounterUsed } from "../accounting/basis-notice"
 import type { SessionState } from "./types"
 import { parseOrdinaryCounterEpoch, LEGACY_STRUCTURE_REVISION, NO_BRIDGE_REVISION } from "./ordinary-counter-epoch"
 
@@ -26,11 +23,11 @@ export class OrdinaryAccountingError extends Error {
     }
 }
 export function countBody(counter: OrdinaryBodyCounter, text: string | readonly string[]): number {
-    // CP-ctx-058 L4 fix — the ordinary half of "actual use" (see `basis-notice.ts`). Marked on the
-    // ATTEMPT rather than on success: the disclosure's claim is that this basis is doing the
-    // session's arithmetic, which is true the moment ICM engages it, and a failed count still
-    // shapes what the user sees (a withheld amount whose cause IS the basis).
-    markCounterUsed(counter.profileId)
+    // CP-ctx-058 L4 fixes 2 (R3) — the use mark that stood here is GONE. `countBody` has no
+    // session, so marking here recorded use PROCESS-GLOBALLY: once any session counted with a
+    // profile, an otherwise identical zero-count session announced "ICM is counting…". Use is now
+    // recorded per-session in `countInformational`, against the scope bound by
+    // `resolveInformationalBasis`.
     try {
         const count = typeof text === "string" ? counter.count(text) : counter.countBatch(text)
         if (!Number.isSafeInteger(count) || count < 0) throw new Error("Invalid body count")
