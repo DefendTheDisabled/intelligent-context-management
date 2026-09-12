@@ -321,29 +321,32 @@ export function qualifiedProfilesForAsset(assetId: string): readonly QualifiedPr
 export function expectedRuntimeManifest(assetId: string): unknown {
     const asset = qualifiedAsset(assetId)
     const profiles = qualifiedProfilesForAsset(assetId)
-    if (profiles.length !== 1) {
+    if (profiles.length === 0) {
         throw new QualifiedInventoryError(
-            `Runtime manifest ${asset.manifestFile} describes exactly one profile; asset ${assetId} has ${profiles.length}`,
+            `Qualified inventory asset ${assetId} carries no profile; an artifact nothing counts through must not ship`,
         )
     }
-    const profile = profiles[0]!
+    // CP-ctx-058 A2 — the manifest describes ONE ASSET and the N PROFILES that count through it.
+    // The v1 shape put a single profile and its family inside `runtime`, which could not express
+    // two facades over one artifact; v2 separates the two levels exactly as the inventory does, so
+    // adding the Sonnet facade is a data change rather than another schema.
     return {
         schemaVersion: asset.manifestSchemaVersion,
-        profile: {
-            profileId: profile.profileId,
-            algorithmRevision: profile.algorithmRevision,
-            assetId: profile.assetId,
-        },
-        runtime: {
+        asset: {
+            assetId: asset.assetId,
             kind: asset.kind,
             artifact: asset.file,
             bytes: asset.bytes,
             sha256: asset.sha256,
-            family: profile.family,
             imports: asset.imports,
             requiredExports: asset.requiredExports,
             conformanceOnlyExports: asset.conformanceOnlyExports,
         },
+        profiles: profiles.map((profile) => ({
+            profileId: profile.profileId,
+            algorithmRevision: profile.algorithmRevision,
+            family: profile.family,
+        })),
         provenance: asset.provenance,
         licenses: asset.licenses,
     }

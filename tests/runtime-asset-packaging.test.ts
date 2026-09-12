@@ -20,9 +20,16 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const SCRIPT = join(ROOT, "scripts", "copy-runtime-assets.mjs")
 const SOURCE_ACCOUNTING = join(ROOT, "lib", "accounting")
 const INVENTORY_FILE = "qualified-inventory.json"
-const ASSET_FILES = ["claude_utok_wasm_v5.wasm", "selected-ctok-v5-opus.json"]
-/** artifact + manifest + six licenses + the inventory the compiled loader reads at runtime. */
-const PACKED_FILE_COUNT = 9
+const ASSET_FILES = [
+    "claude_utok_wasm_all_family.wasm",
+    "claude-utok-all-family.json",
+    "claude_utok_wasm_v5.wasm",
+    "selected-ctok-v5-opus.json",
+]
+/** two artifacts + two manifests + six licenses + the inventory the compiled loader reads. */
+const PACKED_FILE_COUNT = 11
+/** `assets[0]` in the inventory — the artifact current counting uses. */
+const ALL_FAMILY_MANIFEST = "claude-utok-all-family.json"
 const LICENSE_FILES = [
     "NOTICES.md",
     "Unicode-License.txt",
@@ -98,40 +105,61 @@ describe("CP-ctx-053 C1 — source runtime asset closure", () => {
             [...LICENSE_FILES].sort(),
         )
 
-        const manifest = JSON.parse(
-            readFileSync(join(SOURCE_ACCOUNTING, "assets", "selected-ctok-v5-opus.json"), "utf8"),
+        // CP-ctx-058 A2 — TWO assets now ship: the all-family artifact that current counting uses,
+        // and the retired `v5-only` artifact retained so a pre-L2 persisted epoch still resolves
+        // (§5.6/EP-9). Both manifests use the v2 shape, which separates the ASSET from the N
+        // PROFILES that count through it; the v1 shape could not express two facades over one file.
+        const manifestFor = (file: string) =>
+            JSON.parse(readFileSync(join(SOURCE_ACCOUNTING, "assets", file), "utf8"))
+
+        const allFamily = manifestFor("claude-utok-all-family.json")
+        assert.equal(allFamily.schemaVersion, "cp-ctx-058:ordinary-body-runtime-v2")
+        assert.equal(allFamily.asset.artifact, "claude_utok_wasm_all_family.wasm")
+        assert.equal(allFamily.asset.bytes, 628_342)
+        assert.deepEqual(
+            allFamily.profiles.map((profile: any) => [profile.profileId, profile.family]),
+            [
+                ["claudeUtokV5Opus", 2],
+                ["claudeUtokV5Sonnet", 3],
+            ],
         )
-        assert.equal(manifest.profile.profileId, "selectedCtokV5Opus")
-        assert.equal(manifest.profile.algorithmRevision, "utok-wasm-v5-only-v1")
-        assert.equal(manifest.runtime.family, 2)
-        assert.deepEqual(manifest.runtime.imports, [])
-        assert.deepEqual(manifest.runtime.requiredExports, [
-            { name: "memory", kind: "memory" },
-            { name: "alloc", kind: "function" },
-            { name: "dealloc", kind: "function" },
-            { name: "count", kind: "function" },
-        ])
         assert.equal(
-            manifest.provenance.candidateRepositoryCommit,
+            allFamily.provenance.candidateManifestSha256,
+            "dbaf961970e72fe208c5ed8f032470b175a16c5b388c0d991f89c34ed375af51",
+        )
+
+        const retained = manifestFor("selected-ctok-v5-opus.json")
+        assert.equal(retained.schemaVersion, "cp-ctx-058:ordinary-body-runtime-v2")
+        assert.deepEqual(
+            retained.profiles.map((profile: any) => [profile.profileId, profile.family]),
+            [["selectedCtokV5Opus", 2]],
+        )
+        assert.equal(
+            retained.provenance.candidateRepositoryCommit,
             "ec7db2bcb936b17ee6beb37643ce6d8e6ecdb73f",
         )
         assert.equal(
-            manifest.provenance.candidateManifestSha256,
+            retained.provenance.candidateManifestSha256,
             "cebeb60cd358540cbf1faf9baa58e3db517d7fc80662b24689754dcef1e21049",
         )
-        for (const license of manifest.licenses) {
-            const licensePath = join(SOURCE_ACCOUNTING, "licenses", license.file)
-            assert.equal(readFileSync(licensePath).byteLength, license.bytes)
-            assert.equal(sha256(licensePath), license.sha256)
+
+        for (const manifest of [allFamily, retained]) {
+            assert.deepEqual(manifest.asset.imports, [])
+            assert.deepEqual(manifest.asset.requiredExports, [
+                { name: "memory", kind: "memory" },
+                { name: "alloc", kind: "function" },
+                { name: "dealloc", kind: "function" },
+                { name: "count", kind: "function" },
+            ])
+            for (const license of manifest.licenses) {
+                const licensePath = join(SOURCE_ACCOUNTING, "licenses", license.file)
+                assert.equal(readFileSync(licensePath).byteLength, license.bytes)
+                assert.equal(sha256(licensePath), license.sha256)
+            }
+            const artifactPath = join(SOURCE_ACCOUNTING, "assets", manifest.asset.artifact)
+            assert.equal(sha256(artifactPath), manifest.asset.sha256)
+            assert.equal(readFileSync(artifactPath).byteLength, manifest.asset.bytes)
         }
-        assert.equal(
-            sha256(join(SOURCE_ACCOUNTING, "assets", "claude_utok_wasm_v5.wasm")),
-            manifest.runtime.sha256,
-        )
-        assert.equal(
-            readFileSync(join(SOURCE_ACCOUNTING, "assets", "claude_utok_wasm_v5.wasm")).byteLength,
-            543_926,
-        )
     })
 
     it("keeps the product driver leaf-only and never imports the Phase-B CLI wrapper", () => {
@@ -310,13 +338,10 @@ describe("CP-ctx-053 C1 — bounded build copier", () => {
             mutateManifest: (manifest: any) => void = () => {},
         ) => {
             const inventoryPath = join(root, "lib", "accounting", INVENTORY_FILE)
-            const manifestPath = join(
-                root,
-                "lib",
-                "accounting",
-                "assets",
-                "selected-ctok-v5-opus.json",
-            )
+            // `assets[0]` is the all-family artifact, so its manifest is the one that must stay
+            // consistent with the mutated inventory for the byte checks below to be the thing
+            // under test rather than a manifest mismatch firing first.
+            const manifestPath = join(root, "lib", "accounting", "assets", ALL_FAMILY_MANIFEST)
             const inventory = JSON.parse(readFileSync(inventoryPath, "utf8"))
             const manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
             mutateInventory(inventory)
@@ -354,11 +379,14 @@ describe("CP-ctx-053 C1 — bounded build copier", () => {
             (inventory) => {
                 inventory.assets[0].sha256 = digest
                 inventory.assets[0].assetId = `wasm-sha256:${digest}`
+                // BOTH facades reference this asset; leaving either behind would fail the
+                // "names no registered asset" guard instead of the byte check under test.
                 inventory.profiles[0].assetId = `wasm-sha256:${digest}`
+                inventory.profiles[1].assetId = `wasm-sha256:${digest}`
             },
             (manifest) => {
-                manifest.runtime.sha256 = digest
-                manifest.profile.assetId = `wasm-sha256:${digest}`
+                manifest.asset.sha256 = digest
+                manifest.asset.assetId = `wasm-sha256:${digest}`
             },
         )
         const digestResult = runFixture(wrongDigest)
@@ -374,8 +402,8 @@ describe("CP-ctx-053 C1 — bounded build copier", () => {
         const wrongBytes = freshRetainedPackageFixture("inventory-bytes")
         rewrite(
             wrongBytes,
-            (inventory) => (inventory.assets[0].bytes = 543_925),
-            (manifest) => (manifest.runtime.bytes = 543_925),
+            (inventory) => (inventory.assets[0].bytes = 628_341),
+            (manifest) => (manifest.asset.bytes = 628_341),
         )
         const bytesResult = runFixture(wrongBytes)
         assert.notEqual(bytesResult.status, 0)

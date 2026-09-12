@@ -38,21 +38,38 @@ function mutated(apply: (inventory: any) => void): string {
 describe("CP-ctx-058 INV — the checked-in qualified inventory", () => {
     it("parses and names exactly the asset and profile this package ships", () => {
         assert.equal(QUALIFIED_INVENTORY.schemaVersion, QUALIFIED_INVENTORY_SCHEMA_VERSION)
-        assert.equal(QUALIFIED_INVENTORY.assets.length, 1)
-        assert.equal(QUALIFIED_INVENTORY.profiles.length, 1)
+        // CP-ctx-058 A2 — two assets ship: the all-family artifact current counting uses, and the
+        // retired `v5-only` artifact retained purely so a pre-L2 persisted epoch still resolves.
+        assert.equal(QUALIFIED_INVENTORY.assets.length, 2)
+        assert.equal(QUALIFIED_INVENTORY.profiles.length, 3)
 
-        const profile = qualifiedProfile("selectedCtokV5Opus")
-        const asset = qualifiedAsset(profile.assetId)
-        assert.equal(profile.algorithmRevision, "utok-wasm-v5-only-v1")
-        assert.equal(profile.family, 2)
-        assert.equal(asset.file, "claude_utok_wasm_v5.wasm")
-        assert.equal(asset.bytes, 543_926)
-        assert.equal(asset.manifestFile, "selected-ctok-v5-opus.json")
-        assert.equal(asset.requiredExports.length, 4)
-        assert.equal(asset.licenses.length, 6)
-        // The facade set one preparation makes usable — one today, two after A2.
+        const opus = qualifiedProfile("claudeUtokV5Opus")
+        const sonnet = qualifiedProfile("claudeUtokV5Sonnet")
+        const allFamily = qualifiedAsset(opus.assetId)
+        assert.equal(opus.family, 2)
+        assert.equal(sonnet.family, 3)
+        assert.equal(allFamily.file, "claude_utok_wasm_all_family.wasm")
+        assert.equal(allFamily.bytes, 628_342)
+        assert.equal(allFamily.manifestFile, "claude-utok-all-family.json")
+        assert.equal(allFamily.requiredExports.length, 4)
+        assert.equal(allFamily.licenses.length, 6)
+
+        // THE FACADE SET ONE PREPARATION MAKES USABLE. Two profiles keyed to one `assetId` is what
+        // makes A2's second facade cost no second dependency — structurally, not by convention.
         assert.deepEqual(
-            qualifiedProfilesForAsset(asset.assetId).map((entry) => entry.profileId),
+            qualifiedProfilesForAsset(allFamily.assetId).map((entry) => entry.profileId),
+            ["claudeUtokV5Opus", "claudeUtokV5Sonnet"],
+        )
+
+        const retained = qualifiedProfile("selectedCtokV5Opus")
+        const retainedAsset = qualifiedAsset(retained.assetId)
+        assert.equal(retained.algorithmRevision, "utok-wasm-v5-only-v1")
+        assert.equal(retainedAsset.file, "claude_utok_wasm_v5.wasm")
+        assert.equal(retainedAsset.bytes, 543_926)
+        assert.notEqual(retainedAsset.assetId, allFamily.assetId)
+        // Its own dependency, so its failure cannot disable the artifact current counting uses.
+        assert.deepEqual(
+            qualifiedProfilesForAsset(retainedAsset.assetId).map((entry) => entry.profileId),
             ["selectedCtokV5Opus"],
         )
     })
@@ -89,8 +106,13 @@ describe("CP-ctx-058 INV — the checked-in qualified inventory", () => {
 
     it("re-parses its own bytes, so the rejections below are not a parser that refuses everything", () => {
         const reparsed = parseQualifiedInventory(INVENTORY_TEXT)
-        assert.equal(reparsed.profiles[0]!.profileId, "selectedCtokV5Opus")
-        assert.equal(reparsed.assets[0]!.sha256, SELECTED_CTOK_V5_OPUS_ARTIFACT.sha256)
+        assert.equal(reparsed.profiles[0]!.profileId, "claudeUtokV5Opus")
+        // An INDEPENDENT pin, not the parsed value compared against itself — a self-referential
+        // control would pass against any bytes the parser happened to accept.
+        assert.equal(
+            reparsed.assets[0]!.sha256,
+            "7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33",
+        )
     })
 
     it("refuses a foreign schema version", () => {

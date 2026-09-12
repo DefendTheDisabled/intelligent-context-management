@@ -1,16 +1,11 @@
 {
-    "schemaVersion": "cp-ctx-053:ordinary-body-runtime-v1",
-    "profile": {
-        "profileId": "selectedCtokV5Opus",
-        "algorithmRevision": "utok-wasm-v5-only-v1",
-        "assetId": "wasm-sha256:72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a"
-    },
-    "runtime": {
+    "schemaVersion": "cp-ctx-058:ordinary-body-runtime-v2",
+    "asset": {
+        "assetId": "wasm-sha256:72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a",
         "kind": "wasm",
         "artifact": "claude_utok_wasm_v5.wasm",
         "bytes": 543926,
         "sha256": "72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a",
-        "family": 2,
         "imports": [],
         "requiredExports": [
             { "name": "memory", "kind": "memory" },
@@ -20,6 +15,13 @@
         ],
         "conformanceOnlyExports": [{ "name": "message_count", "kind": "function" }]
     },
+    "profiles": [
+        {
+            "profileId": "selectedCtokV5Opus",
+            "algorithmRevision": "utok-wasm-v5-only-v1",
+            "family": 2
+        }
+    ],
     "provenance": {
         "candidateId": "utok-wasm-v5-only",
         "candidateRepositoryCommit": "ec7db2bcb936b17ee6beb37643ce6d8e6ecdb73f",

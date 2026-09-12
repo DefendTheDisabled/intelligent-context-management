@@ -179,56 +179,70 @@ async function readAndValidateInventory(path) {
             `schemaVersion must be ${JSON.stringify(INVENTORY_SCHEMA_VERSION)}, got ${JSON.stringify(inventory.schemaVersion)}`,
         )
     }
-    if (!Array.isArray(inventory.assets) || inventory.assets.length !== 1) {
-        inventoryInvalid("this package ships exactly one runtime asset")
+    if (!Array.isArray(inventory.assets) || inventory.assets.length === 0) {
+        inventoryInvalid("assets must be a non-empty array")
     }
-    const entry = inventory.assets[0]
-    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
-        inventoryInvalid("assets[0] must be an object")
-    }
-    const kind = inventoryText(entry.kind, "assets[0].kind")
-    const sha256 = inventoryDigest(entry.sha256, "assets[0].sha256")
-    const assetId = inventoryText(entry.assetId, "assets[0].assetId")
-    // The minting rule: a dependency id encodes its own artifact digest, so it cannot name one
-    // artifact while pinning another.
-    if (assetId !== `${kind}-sha256:${sha256}`) {
-        inventoryInvalid(`assets[0].assetId must be ${JSON.stringify(`${kind}-sha256:${sha256}`)}`)
-    }
-    const asset = {
-        assetId,
-        kind,
-        file: inventoryText(entry.file, "assets[0].file"),
-        bytes: inventoryByteCount(entry.bytes, "assets[0].bytes"),
-        sha256,
-        manifestFile: inventoryText(entry.manifestFile, "assets[0].manifestFile"),
-        manifestSchemaVersion: inventoryText(
-            entry.manifestSchemaVersion,
-            "assets[0].manifestSchemaVersion",
-        ),
-        imports: inventoryExports(entry.imports, "assets[0].imports", true),
-        requiredExports: inventoryExports(
-            entry.requiredExports,
-            "assets[0].requiredExports",
-            false,
-        ),
-        conformanceOnlyExports: inventoryExports(
-            entry.conformanceOnlyExports,
-            "assets[0].conformanceOnlyExports",
-            true,
-        ),
-        provenance: inventoryProvenance(entry.provenance, "assets[0].provenance"),
-        licenses: inventoryLicenses(entry.licenses, "assets[0].licenses"),
-    }
-
     if (!Array.isArray(inventory.profiles) || inventory.profiles.length === 0) {
         inventoryInvalid("profiles must be a non-empty array")
     }
+
+    const assets = inventory.assets.map((entry, index) => {
+        const label = `assets[${index}]`
+        if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+            inventoryInvalid(`${label} must be an object`)
+        }
+        const kind = inventoryText(entry.kind, `${label}.kind`)
+        const sha256 = inventoryDigest(entry.sha256, `${label}.sha256`)
+        const assetId = inventoryText(entry.assetId, `${label}.assetId`)
+        // The minting rule: a dependency id encodes its own artifact digest, so it cannot name one
+        // artifact while pinning another.
+        if (assetId !== `${kind}-sha256:${sha256}`) {
+            inventoryInvalid(
+                `${label}.assetId must be ${JSON.stringify(`${kind}-sha256:${sha256}`)}`,
+            )
+        }
+        return {
+            assetId,
+            kind,
+            file: inventoryText(entry.file, `${label}.file`),
+            bytes: inventoryByteCount(entry.bytes, `${label}.bytes`),
+            sha256,
+            manifestFile: inventoryText(entry.manifestFile, `${label}.manifestFile`),
+            manifestSchemaVersion: inventoryText(
+                entry.manifestSchemaVersion,
+                `${label}.manifestSchemaVersion`,
+            ),
+            imports: inventoryExports(entry.imports, `${label}.imports`, true),
+            requiredExports: inventoryExports(
+                entry.requiredExports,
+                `${label}.requiredExports`,
+                false,
+            ),
+            conformanceOnlyExports: inventoryExports(
+                entry.conformanceOnlyExports,
+                `${label}.conformanceOnlyExports`,
+                true,
+            ),
+            provenance: inventoryProvenance(entry.provenance, `${label}.provenance`),
+            licenses: inventoryLicenses(entry.licenses, `${label}.licenses`),
+        }
+    })
+
+    const known = new Set()
+    for (const asset of assets) {
+        if (known.has(asset.assetId)) {
+            inventoryInvalid(`assets repeat ${JSON.stringify(asset.assetId)}`)
+        }
+        known.add(asset.assetId)
+    }
+
     const profiles = inventory.profiles.map((profile, index) => {
         const label = `profiles[${index}]`
         if (profile === null || typeof profile !== "object" || Array.isArray(profile)) {
             inventoryInvalid(`${label} must be an object`)
         }
-        if (profile.assetId !== asset.assetId) {
+        const assetId = inventoryText(profile.assetId, `${label}.assetId`)
+        if (!known.has(assetId)) {
             inventoryInvalid(`${label}.assetId names no registered asset`)
         }
         if (!Number.isSafeInteger(profile.family) || profile.family < 0) {
@@ -240,42 +254,45 @@ async function readAndValidateInventory(path) {
                 profile.algorithmRevision,
                 `${label}.algorithmRevision`,
             ),
-            assetId: asset.assetId,
+            assetId,
             family: profile.family,
             evidenceRef: inventoryText(profile.evidenceRef, `${label}.evidenceRef`),
         }
     })
-    if (profiles.length !== 1) {
-        inventoryInvalid(
-            `runtime manifest ${asset.manifestFile} describes exactly one profile; found ${profiles.length}`,
-        )
-    }
-    const profile = profiles[0]
 
-    return {
-        asset,
-        profiles,
-        expectedManifest: {
-            schemaVersion: asset.manifestSchemaVersion,
-            profile: {
-                profileId: profile.profileId,
-                algorithmRevision: profile.algorithmRevision,
-                assetId: profile.assetId,
+    // CP-ctx-058 A2 — ONE manifest per asset, describing the N profiles that count through it.
+    // An artifact nothing counts through must not ship: it would be unverifiable weight whose
+    // failure no admission outcome could report.
+    return assets.map((asset) => {
+        const own = profiles.filter((profile) => profile.assetId === asset.assetId)
+        if (own.length === 0) {
+            inventoryInvalid(`asset ${asset.assetId} carries no profile`)
+        }
+        return {
+            ...asset,
+            profiles: own,
+            expectedManifest: {
+                schemaVersion: asset.manifestSchemaVersion,
+                asset: {
+                    assetId: asset.assetId,
+                    kind: asset.kind,
+                    artifact: asset.file,
+                    bytes: asset.bytes,
+                    sha256: asset.sha256,
+                    imports: asset.imports,
+                    requiredExports: asset.requiredExports,
+                    conformanceOnlyExports: asset.conformanceOnlyExports,
+                },
+                profiles: own.map((profile) => ({
+                    profileId: profile.profileId,
+                    algorithmRevision: profile.algorithmRevision,
+                    family: profile.family,
+                })),
+                provenance: asset.provenance,
+                licenses: asset.licenses,
             },
-            runtime: {
-                kind: asset.kind,
-                artifact: asset.file,
-                bytes: asset.bytes,
-                sha256: asset.sha256,
-                family: profile.family,
-                imports: asset.imports,
-                requiredExports: asset.requiredExports,
-                conformanceOnlyExports: asset.conformanceOnlyExports,
-            },
-            provenance: asset.provenance,
-            licenses: asset.licenses,
-        },
-    }
+        }
+    })
 }
 
 async function readAndValidateManifest(path, expectedManifest) {
@@ -330,7 +347,22 @@ export async function copyRuntimeAssets(packageRootInput) {
 
     const sourceAccounting = join(packageRoot, "lib", "accounting")
     const inventoryPath = join(sourceAccounting, INVENTORY_FILE)
-    const { asset, expectedManifest } = await readAndValidateInventory(inventoryPath)
+    const assets = await readAndValidateInventory(inventoryPath)
+    // Every asset ships its artifact and its own manifest. The LICENSE closure is the union across
+    // assets, because two artifacts built from one vendored crate set share those files rather than
+    // each owning a private copy — and two assets disagreeing about a shared file's pins is a
+    // registration defect, not something to resolve by last-write-wins.
+    const assetFiles = assets.flatMap((asset) => [asset.manifestFile, asset.file])
+    const licensePins = new Map()
+    for (const asset of assets) {
+        for (const entry of asset.licenses) {
+            const existing = licensePins.get(entry.file)
+            if (existing && (existing.bytes !== entry.bytes || existing.sha256 !== entry.sha256)) {
+                inventoryInvalid(`assets disagree about license ${JSON.stringify(entry.file)}`)
+            }
+            licensePins.set(entry.file, entry)
+        }
+    }
 
     const sourceAssets = join(sourceAccounting, "assets")
     const sourceLicenses = join(sourceAccounting, "licenses")
@@ -361,39 +393,38 @@ export async function copyRuntimeAssets(packageRootInput) {
         throw new Error("Compiled accounting output escapes the package-root dist directory")
     }
 
-    await requireExactPlainFiles(
-        sourceAssets,
-        [asset.manifestFile, asset.file],
-        "Runtime source assets",
-    )
-    await requireExactPlainFiles(
-        sourceLicenses,
-        asset.licenses.map((entry) => entry.file),
-        "Runtime source licenses",
-    )
-    await readAndValidateManifest(join(sourceAssets, asset.manifestFile), expectedManifest)
+    await requireExactPlainFiles(sourceAssets, assetFiles, "Runtime source assets")
+    await requireExactPlainFiles(sourceLicenses, [...licensePins.keys()], "Runtime source licenses")
+    for (const asset of assets) {
+        await readAndValidateManifest(
+            join(sourceAssets, asset.manifestFile),
+            asset.expectedManifest,
+        )
+    }
 
     const specifications = [
-        {
+        ...assets.map((asset) => ({
             source: join(sourceAssets, asset.file),
             destination: join(destinationAssets, asset.file),
             bytes: asset.bytes,
             sha256: asset.sha256,
-        },
-        ...asset.licenses.map((entry) => ({
+        })),
+        ...[...licensePins.values()].map((entry) => ({
             source: join(sourceLicenses, entry.file),
             destination: join(destinationLicenses, entry.file),
             bytes: entry.bytes,
             sha256: entry.sha256,
         })),
     ]
-    const manifestBytes = await readFile(join(sourceAssets, asset.manifestFile))
-    specifications.push({
-        source: join(sourceAssets, asset.manifestFile),
-        destination: join(destinationAssets, asset.manifestFile),
-        bytes: manifestBytes.byteLength,
-        sha256: sha256(manifestBytes),
-    })
+    for (const asset of assets) {
+        const manifestBytes = await readFile(join(sourceAssets, asset.manifestFile))
+        specifications.push({
+            source: join(sourceAssets, asset.manifestFile),
+            destination: join(destinationAssets, asset.manifestFile),
+            bytes: manifestBytes.byteLength,
+            sha256: sha256(manifestBytes),
+        })
+    }
     // The inventory ships too: the compiled loader reads it from its own directory, so the packed
     // tree must carry the same root of trust the build verified against.
     const inventoryBytes = await readFile(inventoryPath)
@@ -427,14 +458,10 @@ export async function copyRuntimeAssets(packageRootInput) {
         await copyFile(specification.source, specification.destination, constants.COPYFILE_EXCL)
         await verifyFile(specification.destination, specification)
     }
-    await requireExactPlainFiles(
-        destinationAssets,
-        [asset.manifestFile, asset.file],
-        "Runtime destination assets",
-    )
+    await requireExactPlainFiles(destinationAssets, assetFiles, "Runtime destination assets")
     await requireExactPlainFiles(
         destinationLicenses,
-        asset.licenses.map((entry) => entry.file),
+        [...licensePins.keys()],
         "Runtime destination licenses",
     )
 

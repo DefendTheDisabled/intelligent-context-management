@@ -2,13 +2,69 @@
     "schemaVersion": "cp-ctx-058:qualified-inventory-v1",
     "assets": [
         {
+            "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33",
+            "kind": "wasm",
+            "file": "claude_utok_wasm_all_family.wasm",
+            "bytes": 628342,
+            "sha256": "7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33",
+            "manifestFile": "claude-utok-all-family.json",
+            "manifestSchemaVersion": "cp-ctx-058:ordinary-body-runtime-v2",
+            "imports": [],
+            "requiredExports": [
+                { "name": "memory", "kind": "memory" },
+                { "name": "alloc", "kind": "function" },
+                { "name": "dealloc", "kind": "function" },
+                { "name": "count", "kind": "function" }
+            ],
+            "conformanceOnlyExports": [{ "name": "message_count", "kind": "function" }],
+            "provenance": {
+                "candidateId": "claude-utok-wasm-all-family",
+                "candidateRepositoryCommit": "bb134ef1a7de02f6c7baddecfb75f24041220ed4",
+                "candidateManifestSha256": "dbaf961970e72fe208c5ed8f032470b175a16c5b388c0d991f89c34ed375af51",
+                "sourcePath": "testing/model-tokenizers/cp-ctx-058/candidate",
+                "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/all-family-rebuild-pass.json"
+            },
+            "licenses": [
+                {
+                    "file": "NOTICES.md",
+                    "bytes": 1423,
+                    "sha256": "ad811df2dce4aefcbfe85ef1d4a413b03decca73894bf1467900b2a790adf5a8"
+                },
+                {
+                    "file": "oh-my-pi-MIT.txt",
+                    "bytes": 1144,
+                    "sha256": "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63"
+                },
+                {
+                    "file": "ctok-MIT.txt",
+                    "bytes": 1089,
+                    "sha256": "e395769cad39e407a0c3a688ddf9c1a2f38fa064b3712ae91109ce3cad765cc5"
+                },
+                {
+                    "file": "xutf-MIT.txt",
+                    "bytes": 1068,
+                    "sha256": "fdc54b6d1a7154cfad94e6ea0969670e3cb329fc74f1a2821352af6176c3be90"
+                },
+                {
+                    "file": "ruzstd-MIT.txt",
+                    "bytes": 1075,
+                    "sha256": "d715eb0d9cfe1cc0cc22577e387436aa568b31ca272a7c837004dc0cdde925b5"
+                },
+                {
+                    "file": "Unicode-License.txt",
+                    "bytes": 1995,
+                    "sha256": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
+                }
+            ]
+        },
+        {
             "assetId": "wasm-sha256:72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a",
             "kind": "wasm",
             "file": "claude_utok_wasm_v5.wasm",
             "bytes": 543926,
             "sha256": "72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a",
             "manifestFile": "selected-ctok-v5-opus.json",
-            "manifestSchemaVersion": "cp-ctx-053:ordinary-body-runtime-v1",
+            "manifestSchemaVersion": "cp-ctx-058:ordinary-body-runtime-v2",
             "imports": [],
             "requiredExports": [
                 { "name": "memory", "kind": "memory" },
@@ -59,6 +115,20 @@
         }
     ],
     "profiles": [
+        {
+            "profileId": "claudeUtokV5Opus",
+            "algorithmRevision": "utok-wasm-v5-opus-v1",
+            "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33",
+            "family": 2,
+            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/opus-profile2-conformance.json"
+        },
+        {
+            "profileId": "claudeUtokV5Sonnet",
+            "algorithmRevision": "utok-wasm-v5-sonnet-v1",
+            "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33",
+            "family": 3,
+            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/sonnet-profile3-conformance.json"
+        },
         {
             "profileId": "selectedCtokV5Opus",
             "algorithmRevision": "utok-wasm-v5-only-v1",
