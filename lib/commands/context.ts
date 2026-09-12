@@ -80,7 +80,12 @@ import {
     findFirstProviderReading,
     inputSideTotal,
 } from "../token-utils"
-import { COUNTER_CAUSES, deriveFixedTier } from "../messages/context-observation"
+import {
+    COUNTER_CAUSES,
+    deriveFixedTier,
+    firstReadingSharesBasis,
+    FIXED_TIER_CAUSES,
+} from "../messages/context-observation"
 import { countInformational, resolveInformationalBasis } from "../messages/informational-basis"
 import type { AssistantMessage, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
 
@@ -455,13 +460,28 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     // that grows by the recovered `cache.write` shrinks `assistant` by exactly that much. The
     // corpus and `total` are untouched; only the System/Assistant split moves, and it moves toward
     // the truth - those bytes were always system-tier, merely misattributed to the residual.
+    // CP-ctx-058 L4 fix 2 — OWNERSHIP OF THE FIRST READING. `firstAssistant.tokens` is the
+    // PROVIDER's measurement for whatever model served that request. Subtracting locally counted
+    // opening text from it is meaningful only when today's basis is that model's counter; a
+    // session that began on Opus and now runs a GPT route has a valid basis, a valid reading, and
+    // a meaningless difference between them. CP Rev 6 A4: "a first reading from another model is
+    // not converted merely by subtracting text with today's counter."
+    //
+    // Independently valid current categories above are PRESERVED — only the tier that depends on
+    // the subtraction is withheld, and `splitUnavailable` carries the reason.
+    const endpointBasisMismatch =
+        firstAssistant !== undefined && !firstReadingSharesBasis(state, firstAssistant, basis)
     const fixedTier = deriveFixedTier({
         firstReadingInputSide: firstAssistant ? inputSideTotal(firstAssistant.tokens) : null,
         // A count of `""` is 0, which is a real count of an empty opening prompt. Only the
         // absence of a first user message is a missing endpoint, so ask the flag, not the count.
-        // (CP-ctx-058 A4: a count that could not be PRODUCED is a third case, and it never
-        // reaches here — the guard above returned before the tier was derived.)
         firstUserTokens: foundFirstUser ? firstUserTokens : null,
+        // `endpointUncountable` is deliberately NOT passed here, and it is unreachable in this
+        // consumer: a count failure withholds EVERY locally counted category at the guard above,
+        // because they are summed against one another and against `total`. Topology can lose its
+        // endpoint alone because its census is independently valid. The two consumers differ in
+        // what their aggregates depend on, not in the rule they apply.
+        endpointUnusable: endpointBasisMismatch ? FIXED_TIER_CAUSES.endpointBasisMismatch : null,
     })
     breakdown.system = fixedTier.kind === "available" ? fixedTier.tokens : 0
     breakdown.splitUnavailable = fixedTier.kind === "unavailable" ? fixedTier.cause : null

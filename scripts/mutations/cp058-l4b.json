@@ -1,0 +1,92 @@
+{
+    "landing": "CP-ctx-058 L4b — first-use notices, endpoint/first-reading gates, SHA-256 form identity, class-proxy basis text",
+    "notes": [
+        "Each mutation RESTORES a defect the audit found (or removes a gate this landing added), so a surviving mutation names missing evidence rather than a harmless change.",
+        "type-1 = the class was invisible to the suite before this landing; type-2 = the path was already observed.",
+        "(a) and (b) target the ADAPTER's wiring of the two gates, not the helpers. Both initially SURVIVED, because group A pins `deriveFixedTier`'s contract and group B pins `firstReadingSharesBasis`, and neither touches the adapter's use of them — which is where both defects actually lived. The harness found that by restoring each defect and watching the suite stay green. Group A2 was then added, driving `buildTopologyView` with `countText` OMITTED so the production `countEndpoint` default (the branch that carried `?? 0`) is exercised for the first time.",
+        "ORDERING CONSTRAINT: the harness uses mutations[0] as its POSITIVE CALIBRATION PROBE, so the first entry must be one that is reliably detected. (a) is deliberately last for exactly that reason — a known-surviving probe would abort the run as a parser failure, which is the opposite of what the calibration is for."
+    ],
+    "mutations": [
+        {
+            "id": "b2",
+            "description": "ownership gate inverted — a MATCHING reading is refused (the stuck-shut direction)",
+            "type": "type-1",
+            "file": "lib/messages/context-observation.ts",
+            "find": "    return bodyCounterId(selected.counter) === decision.counterId",
+            "replace": "    return bodyCounterId(selected.counter) !== decision.counterId",
+            "expectKills": ["a first reading under the SAME counter does share it"]
+        },
+        {
+            "id": "c",
+            "description": "form identity reverted to the 32-bit digest (the audit's finding 3)",
+            "type": "type-1",
+            "file": "lib/messages/informational-basis.ts",
+            "find": "    return createHash(\"sha256\").update(text, \"utf8\").digest(\"hex\").slice(0, 32)",
+            "replace": "    let h = 0x811c9dc5\n    for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) }\n    return (h >>> 0).toString(16)",
+            "expectKills": ["the pair is SEPARATED by the current identity"]
+        },
+        {
+            "id": "d",
+            "description": "notice emitted per step — dedupe removed",
+            "type": "type-1",
+            "file": "lib/accounting/basis-notice.ts",
+            "find": "    const existing = ledger.get(key)",
+            "replace": "    const existing = undefined as LedgerEntry | undefined",
+            "expectKills": ["the first use creates a record and a repeat does not"]
+        },
+        {
+            "id": "e",
+            "description": "a qualified model continuing a legacy HOLD now notifies (the quiet case broken)",
+            "file": "lib/accounting/basis-notice.ts",
+            "type": "type-1",
+            "find": "    if (selection.admission === \"exact\" || selection.admission === \"qualified-proxy\") return null",
+            "replace": "    if (selection.admission === \"exact\" || selection.admission === \"qualified-proxy\") return \"unqualified\"",
+            "expectKills": ["a qualified model stays quiet"]
+        },
+        {
+            "id": "f",
+            "description": "coalescing disabled — keyed at the raising session, so a burst notifies per child",
+            "type": "type-1",
+            "file": "lib/accounting/basis-notice.ts",
+            "find": "    const key = keyOf(args.ownerSessionId, args.modelLabel, args.status)",
+            "replace": "    const key = keyOf(args.sessionId, args.modelLabel, args.status)",
+            "expectKills": ["delegated children COALESCE onto one notice"]
+        },
+        {
+            "id": "g",
+            "description": "classProxyId nulled for route-registered proxies, so they render the executable",
+            "type": "type-1",
+            "file": "lib/accounting/model-registrations.ts",
+            "find": "            admission: \"class-proxy\",\n            evidenceRef: route.evidenceRef!,\n            classProxyId: route.classProxyId,",
+            "replace": "            admission: \"class-proxy\",\n            evidenceRef: route.evidenceRef!,\n            classProxyId: null as any,",
+            "expectKills": ["a class-proxy route yields a NON-NULL policy id"]
+        },
+        {
+            "id": "h",
+            "description": "a failed ancestry lookup claims root ownership (the isSubAgentSession conflation)",
+            "type": "type-1",
+            "file": "lib/accounting/basis-notice.ts",
+            "find": "            resolved = false\n            break",
+            "replace": "            break",
+            "expectKills": ["A FAILED LOOKUP IS NOT PROOF OF ROOT OWNERSHIP"]
+        },
+        {
+            "id": "a",
+            "description": "endpoint failure fabricates 0 again (the audit's finding 1)",
+            "type": "type-1",
+            "file": "lib/messages/topology-adapter.ts",
+            "find": "        input.countText ? input.countText(text) : countInformational(decision, text)",
+            "replace": "        input.countText ? input.countText(text) : (countInformational(decision, text) ?? 0)",
+            "expectKills": ["an endpoint the counter cannot measure withholds the tier"]
+        },
+        {
+            "id": "b",
+            "description": "first-reading mismatch subtraction restored (the audit's finding 2)",
+            "type": "type-1",
+            "file": "lib/messages/topology-adapter.ts",
+            "find": "        firstReading !== null && !firstReadingSharesBasis(state, firstReading.info as any, decision)",
+            "replace": "        false && firstReading !== null && !firstReadingSharesBasis(state, firstReading.info as any, decision)",
+            "expectKills": ["withholds the tier through the adapter too"]
+        }
+    ]
+}

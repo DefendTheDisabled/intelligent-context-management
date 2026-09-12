@@ -35,6 +35,7 @@ import {
     CLAUDE_MODEL_REGISTRATIONS,
     corroboratesReportedApiModelId,
     GPT_GENERATION_CLASS_PATTERN,
+    GPT_GENERATION_CLASS_POLICY_ID,
     isQualifiedRegistration,
     O200K_BODY_PROFILE_ID,
     O200K_REFERENCE_EVIDENCE_REF,
@@ -82,7 +83,7 @@ export interface ClassProxyPolicy {
  */
 export const DEFAULT_CLASS_PROXIES: readonly ClassProxyPolicy[] = Object.freeze([
     Object.freeze({
-        id: "gpt-generation-class-o200k",
+        id: GPT_GENERATION_CLASS_POLICY_ID,
         bodyProfileId: O200K_BODY_PROFILE_ID,
         evidenceRef: O200K_REFERENCE_EVIDENCE_REF,
         matches(identity: OrdinaryCounterLookupIdentity): boolean {
@@ -609,9 +610,15 @@ export async function createOrdinaryCounterRegistry(
                         admission: own.admission,
                         evidenceRef: own.evidenceRef,
                         basis: "route-qualification",
-                        // A self-qualifying route is keyed at the route itself, which the lookup
-                        // identity already names. No class policy participated.
-                        classProxyId: null,
+                        // ⚠ WAS HARDCODED `null`, on the reasoning "a self-qualifying route is
+                        // keyed at the route itself, so no class policy participated". That is
+                        // true of an EXACT or qualified-proxy route and false of a class-proxy
+                        // one, and generalizing from the first case shipped three roster GPT
+                        // proxies whose basis text named the o200k EXECUTABLE — the same engine an
+                        // exact `gpt-6-astra` registration selects, so the label could not tell
+                        // exact-model evidence from a generation-class guess. `routeSelfQualification`
+                        // now types this non-null for `class-proxy` and null otherwise.
+                        classProxyId: own.classProxyId,
                     },
                 }
             }

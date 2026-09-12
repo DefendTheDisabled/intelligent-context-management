@@ -117,6 +117,13 @@ import { MESSAGE_REF_PATTERN_SOURCE } from "./ref-grammar"
 import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
 import {
+    formatBasisNotice,
+    noticeStatusFor,
+    recordBasisUse,
+    resolveOwnerSessionId,
+    takeUnattemptedBasisNotices,
+} from "./accounting/basis-notice"
+import {
     getCurrentParams,
     getAssistantReasoningTokens,
     hasTokenizedAssistantUsage,
@@ -612,6 +619,129 @@ async function emitUserFacingWarnings(
     for (const warning of warnings) {
         await sendIgnoredMessage(client, sessionID, warning.message, params, logger)
     }
+}
+
+/**
+ * CP-ctx-058 A4 / EP-12 — CREATION, at an ingress, from the registry's returned status.
+ *
+ * The registry reports and mints nothing (it is process-shared and holds no session), so this is
+ * where a status becomes a disclosable event. The session arrives as an explicit argument rather
+ * than being read from any ambient "current session".
+ *
+ * Keyed on the CURRENT REQUEST's identity, not the accepted epoch's: the user needs to know about
+ * the model they are running now. A session with no hydrated request yet has nothing to disclose.
+ */
+async function noteBasisUseAtIngress(
+    client: any,
+    state: SessionState,
+    sessionID: string,
+    logger: Logger,
+    job: string,
+): Promise<void> {
+    const registry = state.ordinaryCounters
+    const identity = state.modelLimitsFor
+    if (!registry || !identity) return
+    const selection = registry.selectPreferred({
+        providerId: identity.providerId,
+        modelId: identity.modelId,
+        apiModelId: identity.apiModelId ?? null,
+    })
+    const status = noticeStatusFor(selection)
+    if (status === null) return
+
+    const owner = await resolveOwnerSessionId(sessionID, async (id) => {
+        const result = await client?.session?.get?.({ path: { id } })
+        return (result?.data ?? result)?.parentID ?? null
+    })
+
+    const created = recordBasisUse({
+        ownerSessionId: owner.ownerSessionId,
+        ownerResolved: owner.resolved,
+        sessionId: sessionID,
+        modelLabel: `${identity.providerId}/${identity.modelId}`,
+        status,
+        basisLabel:
+            selection.admission === "class-proxy"
+                ? `a tokenizer matched to its model generation (${selection.counter.profileId})`
+                : `a general-purpose estimator (${selection.counter.profileId})`,
+        job,
+    })
+    if (created) {
+        logger.debug("Counter-basis notice created", {
+            ownerSessionId: created.ownerSessionId,
+            ownerResolved: created.ownerResolved,
+            modelLabel: created.modelLabel,
+            status: created.status,
+            job,
+        })
+    }
+}
+
+/**
+ * CP-ctx-058 A4 / EP-12 — EMISSION, through the channel that actually reaches the user.
+ *
+ * `sendIgnoredMessage` is addressed with an explicit session id, so a notice raised in a delegated
+ * child is delivered to the OWNER's thread rather than to the child's, where nobody would see it.
+ *
+ * ONE ATTEMPT, AND IT IS RECORDED AS AN ATTEMPT. The sink catches its own transport error and
+ * resolves regardless, so awaiting it proves only that a send was made — never that it arrived.
+ * The key is logged with the attempt so an operator can tell a silent success from a silent
+ * failure; retrying on an unobservable outcome would duplicate a delivered notice or loop on a
+ * broken channel.
+ */
+async function emitBasisNotices(
+    client: any,
+    state: SessionState,
+    messages: WithParts[],
+    logger: Logger,
+): Promise<void> {
+    const due = takeUnattemptedBasisNotices()
+    if (due.length === 0) return
+    if (typeof client?.session?.prompt !== "function") {
+        logger.debug("ICM basis-notice emission skipped — client.session.prompt unavailable", {
+            count: due.length,
+        })
+        return
+    }
+    const params = getCurrentParams(state, messages, logger)
+    for (const record of due) {
+        logger.info("Counter-basis notice attempted", {
+            ownerSessionId: record.ownerSessionId,
+            ownerResolved: record.ownerResolved,
+            modelLabel: record.modelLabel,
+            status: record.status,
+            jobs: record.jobs,
+            contributingSessionIds: record.contributingSessionIds,
+            delivery: "attempted",
+        })
+        await sendIgnoredMessage(
+            client,
+            record.ownerSessionId,
+            formatBasisNotice(record),
+            params,
+            logger,
+        )
+    }
+}
+
+/**
+ * CP-ctx-058 A4/EP-12 — the command ingress, where creation and emission are ONE step.
+ *
+ * A command has no later drain to ride: every branch throws its sentinel immediately, so anything
+ * merely recorded here would sit in the ledger until some unrelated transform happened to flush
+ * it. Kept as one helper rather than two inlined calls at each site, because a two-step protocol
+ * copied to several call sites is how one copy later loses a step.
+ */
+async function discloseBasisAtCommandIngress(
+    client: any,
+    state: SessionState,
+    sessionID: string,
+    messages: WithParts[],
+    logger: Logger,
+    job: string,
+): Promise<void> {
+    await noteBasisUseAtIngress(client, state, sessionID, logger, job)
+    await emitBasisNotices(client, state, messages, logger)
 }
 
 /**
@@ -2032,6 +2162,13 @@ export function createChatMessageTransformHandler(
         // from that reading alone. The selection is passed in rather than taken inside the helper
         // because `messages/sync` already imports from `state/ordinary-accounting`.
         await prepareOrdinaryDependencies(state, selectProviderReading(output.messages))
+        // CP-ctx-058 A4/EP-12 — FIRST-USE DISCLOSURE, created here because this is the ingress
+        // where the outgoing model's basis is settled for the step. Placed AFTER preparation so a
+        // dependency that an ingress successfully readies is not reported as unavailable; a
+        // genuinely unprepared one still reports `engine-not-prepared`, which stays quiet.
+        // This one site covers both binders below — ordinary accounting and the overflow
+        // preflight run in this same hook, off this same settled identity.
+        await noteBasisUseAtIngress(client, state, sessionID, slog, "context accounting")
         updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 
@@ -2389,6 +2526,14 @@ export function createChatMessageTransformHandler(
             pendingUserWarnings,
         )
 
+        // CP-ctx-058 A4/EP-12 — EMISSION, beside the existing drain rather than inside it.
+        //
+        // Not folded into `pendingUserWarnings`: that list is delivered to THIS session, while a
+        // basis notice is addressed to the OWNER's thread, which for a delegated child is a
+        // different session entirely. Sharing the list would silently retarget every notice to
+        // whichever session happened to raise it.
+        await emitBasisNotices(client, state, output.messages, slog)
+
         if (state.sessionId && saveSnapshotThisStep) {
             await slog.saveContext(state.sessionId, output.messages)
         }
@@ -2502,6 +2647,21 @@ export function createCommandExecuteHandler(
             const _subArgs = args.slice(1)
             const isCliOnlyCommand = CLI_COMMAND_SET.has(subcommand)
 
+            // CP-ctx-058 A4/EP-12 — command ingress for every branch BUT sweep, which hydrates
+            // its own request below and discloses there. On a live session `modelLimitsFor`
+            // survives from earlier transforms, so a `/icm context` that reports sizes under an
+            // unqualified basis says so. On a command-built temporary state it is still null and
+            // this returns silently — correct, because a session with no current request has no
+            // model to disclose, and inventing one is what A4 forbids.
+            await discloseBasisAtCommandIngress(
+                client,
+                state,
+                input.sessionID,
+                messages,
+                slog,
+                "/icm command reporting",
+            )
+
             if (isCliOnlyCommand) {
                 const message = `${subcommand} is a CLI command for agents. Instruct the agent if you want management initiated.`
                 await sendIgnoredMessage(
@@ -2546,6 +2706,21 @@ export function createCommandExecuteHandler(
                     slog,
                     messages,
                     MODEL_LIMIT_CATALOG_TIMEOUT_MS,
+                )
+                // CP-ctx-058 A4/EP-12 — THE command-first first-use ingress, and the only one.
+                //
+                // Sweep is the sole command branch that hydrates the current request before its
+                // handler, so it is the only one where a session ICM has never transformed still
+                // acquires a model identity — a genuine first use with no binder in sight. Placed
+                // after the hydrate for exactly that reason, and before the handler so the notice
+                // precedes the numbers it qualifies.
+                await discloseBasisAtCommandIngress(
+                    client,
+                    state,
+                    input.sessionID,
+                    messages,
+                    slog,
+                    "sweep valuation",
                 )
                 await handleSweepCommand({
                     client,

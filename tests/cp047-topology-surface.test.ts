@@ -263,9 +263,47 @@ describe("CP-047 D-12 — a disclosure line renders only when it carries a non-d
     it("a declared fallback names its counter; a validated counter stays unmarked", () => {
         const r = renderTopology({
             ...EXAMPLE,
-            disclosures: { basis: { kind: "declared-fallback", counterId: "legacy-v1" } },
+            // `classProxyId: null` keeps this case's duty EXACTLY as it was — a legacy declared
+            // fallback still renders its counterId — which makes it the control for CP-ctx-058
+            // L4's "non-proxy fallbacks are byte-identical" guarantee.
+            disclosures: {
+                basis: { kind: "declared-fallback", counterId: "legacy-v1", classProxyId: null },
+            },
         })
         assert.match(r, /^basis: declared fallback \(legacy-v1\)$/m)
+    })
+
+    it("CP-058 L4b: a class proxy names the POLICY, not the executable that counted", () => {
+        // The executable for a GPT class proxy is o200k — the SAME engine an exact `gpt-6-astra`
+        // registration selects — so rendering `counterId` cannot tell a reader whether the count
+        // rests on exact-model evidence or a generation-class guess. That distinction is the whole
+        // reason `declared-fallback` exists, so the policy is what must appear.
+        const r = renderTopology({
+            ...EXAMPLE,
+            disclosures: {
+                basis: {
+                    kind: "declared-fallback",
+                    counterId: "o200kBaseLiteral",
+                    classProxyId: "gpt-generation-class-o200k",
+                },
+            },
+        })
+        assert.match(r, /^basis: declared fallback \(gpt-generation-class-o200k\)$/m)
+        assert.equal(
+            /o200kBaseLiteral/.test(r),
+            false,
+            "the executable must not appear once a policy is known — that is the confusion being fixed",
+        )
+    })
+
+    it("CP-058 L4b NEGATIVE CONTROL: a fallback with no policy is byte-identical to before", () => {
+        // Guards the ruling's promise that non-proxy fallbacks do not change. If this drifts, the
+        // edit stopped being additive and started rewriting a line every legacy session renders.
+        const before = renderTopology({
+            ...EXAMPLE,
+            disclosures: { basis: { kind: "declared-fallback", counterId: "legacy-v1", classProxyId: null } },
+        })
+        assert.match(before, /^basis: declared fallback \(legacy-v1\)$/m)
     })
 
     it("an unavailable basis says so and states there is no numeric topology", () => {

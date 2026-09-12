@@ -52,6 +52,8 @@ import {
     censusComposition,
     decideObservationCounter,
     deriveFixedTier,
+    firstReadingSharesBasis,
+    FIXED_TIER_CAUSES,
     type CallbackVerdict,
     type CensusInput,
 } from "./context-observation"
@@ -242,27 +244,45 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
     // Resolving the decision after the tier was derived is precisely what allowed the caller to
     // supply a different counter for the tier without anything noticing.
     const decision = decideObservationCounter(state)
-    const countText =
-        input.countText ?? ((text: string) => countInformational(decision, text) ?? 0)
+    // The endpoint counter PRESERVES WITHHOLDING. `input.countText` stays the test seam it always
+    // was (and keeps its `number` contract); the production default returns `number | undefined`.
+    const countEndpoint = (text: string): number | undefined =>
+        input.countText ? input.countText(text) : countInformational(decision, text)
 
     // --- the fixed tier, from the STORED array's two endpoints (§2.6, D-8) -------------------
+    //
+    // ⚠ THE `?? 0` THAT USED TO BE HERE WAS A FABRICATION, and the argument defending it was
+    // wrong in a way worth recording rather than deleting. It claimed a count failure "would
+    // likewise be discarded with the census, which fails the same way one line later". It does
+    // not: the census counts each unit's text SEPARATELY, while this endpoint counts the opening
+    // message's parts JOINED. A counter that throws on the joined string can succeed on every
+    // part of it — which the audit demonstrated, injecting failure for exactly one joined
+    // endpoint and watching the census succeed, the request complete, and topology publish a
+    // fabricated fixed tier beside healthy columns. CENSUS SUCCESS DOES NOT ESTABLISH ENDPOINT
+    // SUCCESS, so the endpoint's own failure is now preserved and reported.
     const firstReading = findFirstProviderReading(raw)
     const firstUserText = firstAuthoredUserText(raw)
+
+    // OWNERSHIP IS CHECKED BEFORE THE COUNT, for two reasons: a mismatch disqualifies the
+    // subtraction in principle (so counting would be work whose result must be discarded), and
+    // when both faults are present the mismatch is the deeper diagnosis — a successful count
+    // would not rescue it.
+    const endpointBasisMismatch =
+        firstReading !== null && !firstReadingSharesBasis(state, firstReading.info as any, decision)
+    const firstUserTokens =
+        endpointBasisMismatch || firstUserText === null ? null : countEndpoint(firstUserText)
+    const endpointUnusable = endpointBasisMismatch
+        ? FIXED_TIER_CAUSES.endpointBasisMismatch
+        : firstUserText !== null && firstUserTokens === undefined
+          ? FIXED_TIER_CAUSES.endpointUncountable
+          : null
+
     const fixed = deriveFixedTier({
         firstReadingInputSide: firstReading ? inputSideTotal((firstReading.info as any).tokens) : null,
         // A count of `""` is 0 — a real count of an empty opening prompt. Only ABSENCE is a
         // missing endpoint, so ask whether the message was found, not whether it counted to zero.
-        //
-        // THE `?? 0` ABOVE IS NOT A SUBSTITUTED QUANTITY, and it is worth saying why it is safe
-        // here when A4 forbids exactly that elsewhere. `countInformational` returns `undefined`
-        // only when the decision is unavailable or the count failed — and
-        // `buildTopologyObservation` REFUSES THE WHOLE OBSERVATION on an unavailable decision
-        // (`topology-observation.ts:141-143`) before it ever reads `fixed`. So the zero is
-        // unreachable as a rendered figure; it exists to keep `deriveFixedTier`'s two-case
-        // signature (quantity, or named absence) rather than widening it for a third case no
-        // consumer can observe. A count failure under an AVAILABLE decision would likewise be
-        // discarded with the census, which fails the same way one line later.
-        firstUserTokens: firstUserText === null ? null : countText(firstUserText),
+        firstUserTokens: firstUserTokens ?? null,
+        endpointUnusable,
     })
 
     // --- the census over the PRESENTED array --------------------------------------------------

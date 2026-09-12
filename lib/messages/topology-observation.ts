@@ -250,7 +250,13 @@ function buildDisclosures(
 
     // A validated counter is UNMARKED (§3.1). Only a declared fallback names itself.
     if (decision.kind === "declared-fallback") {
-        disclosures.basis = { kind: "declared-fallback", counterId: decision.counterId }
+        disclosures.basis = {
+            kind: "declared-fallback",
+            counterId: decision.counterId,
+            // CP-ctx-058 L4 — the seam L4a built and deliberately left unrendered pending the
+            // prompt-craft review. Reviewed and ruled: the POLICY is what a reader needs.
+            classProxyId: decision.classProxyId,
+        }
     }
 
     // ONE line carrying TWO populations (§2.6; the approved render is `unattributed text: <value>;

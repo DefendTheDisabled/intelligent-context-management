@@ -117,6 +117,16 @@ export interface RouteRegistration {
     readonly bodyProfileId?: string
     readonly admission?: QualifiedAdmission
     readonly evidenceRef?: string
+    /**
+     * CP-ctx-058 L4 — the class-proxy POLICY this route's qualification belongs to.
+     *
+     * REQUIRED whenever `admission` is `class-proxy`, enforced by `routeSelfQualification` and by
+     * that function's discriminated return type. A route-registered class proxy is still a class
+     * proxy: it is admitted on a generation-class policy's evidence, not on exact-model evidence,
+     * and a reader told only the executable cannot tell the two apart — the o200k engine backs an
+     * exact `gpt-6-astra` registration and the generation-class policy alike.
+     */
+    readonly classProxyId?: string
 }
 
 /**
@@ -166,9 +176,28 @@ export function isQualifiedRegistration(
  * Returns the qualification when present and complete, `null` when wholly absent, and throws when
  * partial — a half-qualified route is a registration defect, not a runtime fallback.
  */
-export function routeSelfQualification(
-    route: RouteRegistration,
-): { readonly bodyProfileId: string; readonly admission: QualifiedAdmission; readonly evidenceRef: string } | null {
+export type RouteQualification =
+    | {
+          readonly bodyProfileId: string
+          readonly admission: Exclude<QualifiedAdmission, "class-proxy">
+          readonly evidenceRef: string
+          /** No class policy participated: this route is keyed at itself. */
+          readonly classProxyId: null
+      }
+    | {
+          readonly bodyProfileId: string
+          readonly admission: "class-proxy"
+          readonly evidenceRef: string
+          /**
+           * NON-NULL BY TYPE. This is the guard: a class-proxy admission that cannot name its
+           * policy is unrepresentable rather than merely discouraged, so the defect that shipped
+           * at L4a — three route-registered GPT proxies resolving with `classProxyId: null` and
+           * therefore rendering the o200k EXECUTABLE as their basis — cannot be rewritten.
+           */
+          readonly classProxyId: string
+      }
+
+export function routeSelfQualification(route: RouteRegistration): RouteQualification | null {
     // ABSENT and INVALID are different findings. A member that was never supplied means the route
     // defers to a corroborated model; a member supplied as `""` is a malformed registration and
     // must never be read as deference — that silent reading is how an unevidenced route would
@@ -195,10 +224,32 @@ export function routeSelfQualification(
             )
         }
     }
+    // CP-ctx-058 L4 — a class-proxy route MUST name its policy, checked at the same boundary that
+    // already enforces group completeness. Validated here rather than only typed, because the
+    // registration tables are data: the type stops a hand-written call, this stops a table row.
+    if (route.admission === "class-proxy") {
+        if (typeof route.classProxyId !== "string" || route.classProxyId.length === 0) {
+            throw new TypeError(
+                `Route ${route.providerId}/${route.modelId} admits as class-proxy without naming its class policy; a class proxy is admitted on a generation-class policy's evidence and must say which`,
+            )
+        }
+        return {
+            bodyProfileId: route.bodyProfileId!,
+            admission: "class-proxy",
+            evidenceRef: route.evidenceRef!,
+            classProxyId: route.classProxyId,
+        }
+    }
+    if (route.classProxyId !== undefined) {
+        throw new TypeError(
+            `Route ${route.providerId}/${route.modelId} names a class policy but does not admit as class-proxy; an exact or qualified-proxy route is keyed at itself`,
+        )
+    }
     return {
         bodyProfileId: route.bodyProfileId!,
-        admission: route.admission!,
+        admission: route.admission as Exclude<QualifiedAdmission, "class-proxy">,
         evidenceRef: route.evidenceRef!,
+        classProxyId: null,
     }
 }
 
@@ -300,9 +351,40 @@ export const PROVIDER_CORROBORATION: ReadonlyMap<string, IdentityCorroboration> 
  */
 export const GPT_GENERATION_CLASS_PATTERN = /gpt-[5-9]|gpt-\d\d|codex|(?:^|[^a-z])o[0-9]/
 
+/**
+ * The GPT generation-class policy's identity — CP-ctx-058 L4, single-homed HERE rather than in the
+ * registry's `DEFAULT_CLASS_PROXIES`.
+ *
+ * Two places name this policy: the pattern-matched policy object, and the three roster routes that
+ * qualify themselves on the SAME evidence class. Before L4b they carried the string independently
+ * — which is the drift shape this file already single-homes `GPT_GENERATION_CLASS_PATTERN` to
+ * avoid, and the registry cannot own it because the registry imports from here.
+ */
+export const GPT_GENERATION_CLASS_POLICY_ID = "gpt-generation-class-o200k"
+
 /** The one profile a generation-class match selects, and the evidence that qualifies the rule. */
 export const O200K_BODY_PROFILE_ID = "o200kBaseLiteral"
-export const O200K_REFERENCE_EVIDENCE_REF = "tests/cp058-o200k-reference-plans.test.ts"
+
+/**
+ * The committed o200k conformance record — CP-ctx-058 L4b.
+ *
+ * REPOINTED FROM THE IN-SUITE TEST, which L3 adopted as a deliberate deviation because no
+ * committed record existed yet (§1.4 forbade writing to the evidence home from this worktree).
+ * The evidence stream has since published one (57/57 reference plans + 8/8 literal-marker
+ * controls; the comparator refuses a wrong profile kind and a mutated corpus BEFORE comparing),
+ * so the deviation is closed by evidence rather than argued away. The in-suite test remains the
+ * RECIPE — it re-derives the same result on every `npm test`, which an external snapshot cannot.
+ *
+ * ONE constant for both consumers, deliberately: the three roster routes and the pattern-matched
+ * policy are the SAME evidence class, so splitting them would reintroduce exactly the two-place
+ * literal `GPT_GENERATION_CLASS_POLICY_ID` above exists to prevent.
+ *
+ * This stays an INFORMATIONAL string. Product code must not dereference it — the CP records it as
+ * informational, and a filesystem read here would make a registration table depend on a path that
+ * does not ship with the package.
+ */
+export const O200K_REFERENCE_EVIDENCE_REF =
+    "testing/model-tokenizers/cp-ctx-058/results/o200k-reference-conformance.json"
 
 /**
  * Configured routes/aliases.
@@ -350,6 +432,11 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
             bodyProfileId: O200K_BODY_PROFILE_ID,
             admission: "class-proxy" as const,
             evidenceRef: O200K_REFERENCE_EVIDENCE_REF,
+            // CP-ctx-058 L4 — these routes are REGISTERED, but they are admitted on the
+            // generation-class policy's evidence, not on exact-model evidence. Naming the policy
+            // is what lets a reader tell this apart from an exact registration that would select
+            // the very same o200k executable.
+            classProxyId: GPT_GENERATION_CLASS_POLICY_ID,
         }),
     ]),
 )

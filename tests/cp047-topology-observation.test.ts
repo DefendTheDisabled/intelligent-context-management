@@ -354,9 +354,15 @@ describe("CP-047 §3.1 — banded topology observation", () => {
             const fallback = ok(
                 buildTopologyObservation(base({ messageIds: ids(1), decision: FALLBACK })),
             )
+            // CP-ctx-058 L4b: the disclosure now also records WHETHER A POLICY qualified the
+            // fallback, because for a class proxy the executable alone cannot distinguish
+            // exact-model evidence from a generation-class guess. Asserted by deep equality, so
+            // the new field must appear here. DUTY UNCHANGED — this case is a legacy fallback with
+            // no policy, so `null` is the correct value and the rendered line is byte-identical.
             assert.deepEqual(fallback.disclosures?.basis, {
                 kind: "declared-fallback",
                 counterId: "legacy-v1",
+                classProxyId: null,
             })
         })
 

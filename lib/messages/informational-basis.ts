@@ -48,17 +48,33 @@
  * a silently stale amount — the exact class this rule exists to prevent. A structural proxy that
  * fails silently in the case it is meant to catch is not a safeguard.
  *
- * So the identity includes a 32-bit FNV-1a digest over the span text with a separator, which
- * makes span BOUNDARIES part of the identity (`["ab","c"]` and `["a","bc"]` differ). The cost is
- * one linear pass over text that has already been materialized — strictly cheaper than the
- * tokenization it avoids, and for a WASM counter dramatically so, because it never crosses the
- * module boundary.
+ * So the identity includes a digest over the span text with a separator, which makes span
+ * BOUNDARIES part of the identity (`["ab","c"]` and `["a","bc"]` differ). The cost is one linear
+ * pass over text that has already been materialized — strictly cheaper than the tokenization it
+ * avoids, and for a WASM counter dramatically so, because it never crosses the module boundary.
+ *
+ * ⚠ THE DIGEST WAS 32-BIT FNV-1a AND THAT WAS WRONG. Corrected rather than quietly swapped,
+ * because the reasoning is what a successor would otherwise re-derive. FNV-1a was chosen as "a
+ * change detector, not a cryptographic hash" — true of its PURPOSE and irrelevant to its WIDTH.
+ * 32 bits gives a ~50% collision chance across roughly 77,000 distinct forms, and a long session's
+ * tool cache holds up to 1,000 live entries revalued every transform. The audit found a real one
+ * by deterministic search through the production cache producers: two equal-length, equal-span
+ * bodies sharing `raw-terminal:2:39:7d950d41`, where the cache republished 17 for a body whose
+ * true count was 16.
+ *
+ * THE POINT IS NOT THAT 32 BITS IS SMALL. It is that this digest carries a REUSE DECISION whose
+ * failure mode is a silently wrong number — the precise defect the structural proxy was rejected
+ * for above. Having refused a proxy that fails silently, accepting a digest that fails silently
+ * at a computable rate was the same error one level down. The identity is now SHA-256 over the
+ * same joined spans, truncated to 128 bits, which is not a performance concern: it is one pass
+ * over already-materialized text, in native code, against a tokenization it still avoids.
  *
  * `kind`, `spans` and `chars` are retained ALONGSIDE the digest rather than replaced by it. They
  * cost nothing, they make a mismatch legible in a log line, and they mean a digest collision must
  * also coincide in three structural facts to go undetected.
  */
 
+import { createHash } from "node:crypto"
 import type { SessionState } from "../state/types"
 import { countBody } from "../state/ordinary-accounting"
 import { decideObservationCounter, type CounterDecision } from "./context-observation"
@@ -119,15 +135,16 @@ export function countInformational(
     }
 }
 
-/** 32-bit FNV-1a. Not cryptographic — a change detector, and named as one. */
-function fnv1a32(text: string): number {
-    let hash = 0x811c9dc5
-    for (let i = 0; i < text.length; i++) {
-        hash ^= text.charCodeAt(i)
-        // `Math.imul` keeps the multiply in 32-bit space; `*` would lose precision past 2^53.
-        hash = Math.imul(hash, 0x01000193)
-    }
-    return hash >>> 0
+/**
+ * The form digest: SHA-256 over the joined spans, truncated to 128 bits.
+ *
+ * 128 bits is not chosen for cryptographic strength — nothing here is adversarial. It is chosen so
+ * the collision probability over any realistic corpus of presented forms is far below every other
+ * failure mode in this system, which is the property a reuse decision actually needs. The
+ * truncation keeps the identity short enough to sit in a log line and be compared by eye.
+ */
+function formDigest(text: string): string {
+    return createHash("sha256").update(text, "utf8").digest("hex").slice(0, 32)
 }
 
 /**
@@ -142,7 +159,7 @@ export function presentedFormIdentity(kind: string, texts: readonly string[]): s
     for (const text of texts) chars += text.length
     // U+0000 as separator: it cannot occur in host-delivered text, so a span boundary can never be
     // forged by content that merely contains the separator.
-    return `${kind}:${texts.length}:${chars}:${fnv1a32(texts.join("\u0000")).toString(16)}`
+    return `${kind}:${texts.length}:${chars}:${formDigest(texts.join("\u0000"))}`
 }
 
 /** A cached amount and the two identities that make it valid. */

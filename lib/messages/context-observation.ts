@@ -87,6 +87,28 @@ export const FIXED_TIER_CAUSES = {
      * zero is not a thing a session has, so this is reported as unavailable, not as `0`.
      */
     notPositive: "first reading does not exceed the first user message",
+    /**
+     * CP-ctx-058 L4 fix 1 — the endpoint message EXISTS but could not be counted.
+     *
+     * A third case, and it must not be folded into either neighbour. Folding it into
+     * `noFirstUserMessage` would report a message that is present as absent; substituting `0`
+     * would fabricate a tier out of a failure, which is what this cause exists to prevent.
+     *
+     * WHY IT IS REACHABLE AT ALL, against the argument that first shipped here: the census counts
+     * each unit's text SEPARATELY while the endpoint counts the opening message's parts JOINED.
+     * A counter that fails on the joined string can succeed on every part of it, so census success
+     * does NOT establish endpoint success, and the two cannot be assumed to fail together.
+     */
+    endpointUncountable: "first user message could not be counted",
+    /**
+     * CP-ctx-058 L4 fix 2 — the endpoint is countable, but the SUBTRACTION is not meaningful.
+     *
+     * The first reading is a PROVIDER measurement produced by whatever model served that request.
+     * Subtracting locally-counted text from it is only valid when today's basis is the counter
+     * that corresponds to that model. CP Rev 6 A4: "a first reading from another model is not
+     * converted merely by subtracting text with today's counter."
+     */
+    endpointBasisMismatch: "first reading was measured under a different counter",
 } as const
 
 /**
@@ -101,10 +123,25 @@ export const FIXED_TIER_CAUSES = {
 export function deriveFixedTier(input: {
     readonly firstReadingInputSide: number | null
     readonly firstUserTokens: number | null
+    /**
+     * CP-ctx-058 L4 fixes 1 & 2 — the endpoint exists but is NOT USABLE, with the cause that says
+     * why (`endpointUncountable` or `endpointBasisMismatch`).
+     *
+     * Carried as a cause rather than a boolean because the two reasons are different diagnoses
+     * that a reader must be able to tell apart: one says the counter failed, the other says the
+     * subtraction would mix two models' arithmetic.
+     */
+    readonly endpointUnusable?: string | null
 }): FixedTierValue {
-    const { firstReadingInputSide, firstUserTokens } = input
+    const { firstReadingInputSide, firstUserTokens, endpointUnusable } = input
     if (firstReadingInputSide === null) {
         return { kind: "unavailable", cause: FIXED_TIER_CAUSES.noReading }
+    }
+    // BEFORE the null check, and the order is the whole point: an endpoint that could not be
+    // counted also has no token value, so testing `firstUserTokens === null` first would report a
+    // message that is present as absent — the wrong diagnosis, and a silent one.
+    if (endpointUnusable) {
+        return { kind: "unavailable", cause: endpointUnusable }
     }
     if (firstUserTokens === null) {
         return { kind: "unavailable", cause: FIXED_TIER_CAUSES.noFirstUserMessage }
@@ -114,6 +151,38 @@ export function deriveFixedTier(input: {
         return { kind: "unavailable", cause: FIXED_TIER_CAUSES.notPositive }
     }
     return { kind: "available", tokens }
+}
+
+/**
+ * CP-ctx-058 L4 fix 2 — may today's basis be subtracted from the session's FIRST provider reading?
+ *
+ * THE QUESTION IS OWNERSHIP, NOT EQUALITY OF NAMES. The first reading is a number the PROVIDER
+ * produced with its own tokenizer for whatever model served that request. Subtracting a locally
+ * counted opening prompt from it yields a meaningful remainder only when today's basis is the
+ * counter that corresponds to THAT model. A session that began on Opus and is now on a GPT route
+ * has a perfectly valid current basis and a perfectly valid first reading, and the subtraction
+ * between them is still meaningless — which is why this cannot be inferred from either one alone.
+ *
+ * Asked through the REGISTRY rather than by comparing model ids, because that is the same
+ * resolution selection uses: two aliases of one model must answer "yes", and two models that
+ * happen to share an executable (an exact GPT registration and the o200k class proxy) must also
+ * answer "yes", since the arithmetic is what has to match, not the label.
+ *
+ * A reading whose identity cannot be read at all answers `false`: an unestablished premise is not
+ * a licence to subtract.
+ */
+export function firstReadingSharesBasis(
+    state: SessionState,
+    firstReadingInfo: { readonly providerID?: string; readonly modelID?: string } | null | undefined,
+    decision: CounterDecision,
+): boolean {
+    if (decision.kind === "unavailable") return false
+    const providerId = firstReadingInfo?.providerID
+    const modelId = firstReadingInfo?.modelID
+    if (!providerId || !modelId) return false
+    const registry = state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY
+    const selected = registry.selectPreferred({ providerId, modelId, apiModelId: null })
+    return bodyCounterId(selected.counter) === decision.counterId
 }
 
 /* ============================================================================================== *

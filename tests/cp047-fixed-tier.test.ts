@@ -51,7 +51,18 @@ function message(id: string, role: "user" | "assistant", created: number, parts:
             time: { created },
             ...(role === "user"
                 ? { agent: "build", model: { providerID: "test", modelID: "test" } }
-                : { agent: "build", tokens }),
+                : // CP-ctx-058 L4b — assistant messages now carry their MODEL IDENTITY, which
+                  // production always supplies (`createReadingProvenanceHandler` records it at
+                  // `chat.params`, and `owningRequestMatchesReading` compares against exactly
+                  // these two fields). This builder omitted them, so every reading it produced was
+                  // unidentifiable — and L4b's first-reading ownership gate correctly refuses to
+                  // subtract text from a measurement whose counter it cannot establish.
+                  //
+                  // NO DUTY CHANGES. Each of these cases still asserts the fixed tier it always
+                  // asserted; they simply now model a reading that can be attributed, which is the
+                  // only kind production has. The gate's own behaviour is pinned separately, in
+                  // `cp058-l4b-notices-and-gates.test.ts`, including the mismatch case.
+                  { agent: "build", providerID: "test", modelID: "test", tokens }),
         },
         parts,
     }

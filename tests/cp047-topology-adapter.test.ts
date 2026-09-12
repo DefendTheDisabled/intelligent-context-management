@@ -105,6 +105,11 @@ function conversation(): any[] {
                 sessionID: SES,
                 role: "assistant",
                 time: { created: 200 },
+                // CP-ctx-058 L4b: this is THE first reading — it carries the input-side total the
+                // fixed tier subtracts from — so it must be attributable. Duty unchanged; see the
+                // rationale in `cp047-fixed-tier.test.ts`.
+                providerID: "anthropic",
+                modelID: "claude-opus-5",
                 tokens: { input: 40_000, output: 500, cache: { read: 0, write: 12_000 } },
             },
             parts: [
