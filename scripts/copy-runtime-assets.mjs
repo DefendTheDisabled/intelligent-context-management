@@ -7,60 +7,21 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 const PACKAGE_NAME = "@defendthedisabled/intelligent-context-management"
-const MANIFEST_FILE = "selected-ctok-v5-opus.json"
-const WASM_FILE = "claude_utok_wasm_v5.wasm"
-const WASM_BYTES = 543_926
-const WASM_SHA256 = "72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a"
-const PROFILE = Object.freeze({
-    profileId: "selectedCtokV5Opus",
-    algorithmRevision: "utok-wasm-v5-only-v1",
-    assetId: `wasm-sha256:${WASM_SHA256}`,
-})
-const PROVENANCE = Object.freeze({
-    candidateId: "utok-wasm-v5-only",
-    candidateRepositoryCommit: "ec7db2bcb936b17ee6beb37643ce6d8e6ecdb73f",
-    candidateManifestSha256: "cebeb60cd358540cbf1faf9baa58e3db517d7fc80662b24689754dcef1e21049",
-    sourcePath: "testing/estimator-accounting/cp-ctx-053/candidates/utok-wasm-v5",
-    evidenceRef: "Artifacts_Agents/research/2026-09-03_icm-claude-tokenizer-phase-b.md",
-})
-const REQUIRED_EXPORTS = Object.freeze([
-    Object.freeze({ name: "memory", kind: "memory" }),
-    Object.freeze({ name: "alloc", kind: "function" }),
-    Object.freeze({ name: "dealloc", kind: "function" }),
-    Object.freeze({ name: "count", kind: "function" }),
-])
-const LICENSES = Object.freeze([
-    Object.freeze({
-        file: "NOTICES.md",
-        bytes: 1_423,
-        sha256: "ad811df2dce4aefcbfe85ef1d4a413b03decca73894bf1467900b2a790adf5a8",
-    }),
-    Object.freeze({
-        file: "oh-my-pi-MIT.txt",
-        bytes: 1_144,
-        sha256: "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63",
-    }),
-    Object.freeze({
-        file: "ctok-MIT.txt",
-        bytes: 1_089,
-        sha256: "e395769cad39e407a0c3a688ddf9c1a2f38fa064b3712ae91109ce3cad765cc5",
-    }),
-    Object.freeze({
-        file: "xutf-MIT.txt",
-        bytes: 1_068,
-        sha256: "fdc54b6d1a7154cfad94e6ea0969670e3cb329fc74f1a2821352af6176c3be90",
-    }),
-    Object.freeze({
-        file: "ruzstd-MIT.txt",
-        bytes: 1_075,
-        sha256: "d715eb0d9cfe1cc0cc22577e387436aa568b31ca272a7c837004dc0cdde925b5",
-    }),
-    Object.freeze({
-        file: "Unicode-License.txt",
-        bytes: 1_995,
-        sha256: "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1",
-    }),
-])
+
+/**
+ * CP-ctx-058 INV — the packed-asset check's ROOT OF TRUST is the checked-in inventory at
+ * `lib/accounting/qualified-inventory.json`, not the manifest that ships beside the artifact.
+ *
+ * This script reads and validates that file itself rather than importing
+ * `lib/accounting/qualified-inventory.ts`, and the independence is deliberate: a build-time gate
+ * that verifies compiled output must not depend on compiled output, and two independent readers of
+ * one file disagree loudly instead of drifting quietly. What INV removed is the duplicated DATA —
+ * the artifact digest, profile identity, provenance, required ABI and six license hashes that this
+ * file and the loader each used to hard-code.
+ */
+const INVENTORY_FILE = "qualified-inventory.json"
+const INVENTORY_SCHEMA_VERSION = "cp-ctx-058:qualified-inventory-v1"
+const SHA256_PATTERN = /^[0-9a-f]{64}$/
 
 function sha256(bytes) {
     return createHash("sha256").update(bytes).digest("hex")
@@ -121,29 +82,208 @@ async function requireExactPlainFiles(path, expected, label) {
     }
 }
 
-async function readAndValidateManifest(path) {
+function inventoryInvalid(detail) {
+    throw new Error(`Qualified inventory ${INVENTORY_FILE} is invalid: ${detail}`)
+}
+
+function inventoryText(value, label) {
+    if (typeof value !== "string" || value.length === 0) {
+        inventoryInvalid(`${label} must be a non-empty string`)
+    }
+    return value
+}
+
+function inventoryDigest(value, label) {
+    const text = inventoryText(value, label)
+    if (!SHA256_PATTERN.test(text)) inventoryInvalid(`${label} must be a lowercase hex sha256`)
+    return text
+}
+
+function inventoryByteCount(value, label) {
+    if (!Number.isSafeInteger(value) || value <= 0) {
+        inventoryInvalid(`${label} must be a positive safe integer`)
+    }
+    return value
+}
+
+function inventoryExports(value, label, allowEmpty) {
+    if (!Array.isArray(value)) inventoryInvalid(`${label} must be an array`)
+    if (!allowEmpty && value.length === 0) inventoryInvalid(`${label} must not be empty`)
+    const names = new Set()
+    return value.map((entry, index) => {
+        if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+            inventoryInvalid(`${label}[${index}] must be an object`)
+        }
+        const name = inventoryText(entry.name, `${label}[${index}].name`)
+        if (names.has(name)) inventoryInvalid(`${label} repeats ${JSON.stringify(name)}`)
+        names.add(name)
+        return { name, kind: inventoryText(entry.kind, `${label}[${index}].kind`) }
+    })
+}
+
+function inventoryLicenses(value, label) {
+    if (!Array.isArray(value) || value.length === 0) {
+        inventoryInvalid(`${label} must be a non-empty array`)
+    }
+    const files = new Set()
+    return value.map((entry, index) => {
+        if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+            inventoryInvalid(`${label}[${index}] must be an object`)
+        }
+        const file = inventoryText(entry.file, `${label}[${index}].file`)
+        if (files.has(file)) inventoryInvalid(`${label} repeats ${JSON.stringify(file)}`)
+        files.add(file)
+        return {
+            file,
+            bytes: inventoryByteCount(entry.bytes, `${label}[${index}].bytes`),
+            sha256: inventoryDigest(entry.sha256, `${label}[${index}].sha256`),
+        }
+    })
+}
+
+function inventoryProvenance(value, label) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        inventoryInvalid(`${label} must be an object`)
+    }
+    return {
+        candidateId: inventoryText(value.candidateId, `${label}.candidateId`),
+        candidateRepositoryCommit: inventoryText(
+            value.candidateRepositoryCommit,
+            `${label}.candidateRepositoryCommit`,
+        ),
+        candidateManifestSha256: inventoryDigest(
+            value.candidateManifestSha256,
+            `${label}.candidateManifestSha256`,
+        ),
+        sourcePath: inventoryText(value.sourcePath, `${label}.sourcePath`),
+        evidenceRef: inventoryText(value.evidenceRef, `${label}.evidenceRef`),
+    }
+}
+
+/**
+ * Read the checked-in inventory and return the one asset this package ships, its profiles, and the
+ * runtime manifest those together REQUIRE the shipped `<manifestFile>` to equal.
+ */
+async function readAndValidateInventory(path) {
+    let inventory
+    try {
+        inventory = JSON.parse(await readFile(path, "utf8"))
+    } catch (error) {
+        throw new Error(`Qualified inventory is not readable JSON: ${path}`, { cause: error })
+    }
+    if (inventory === null || typeof inventory !== "object" || Array.isArray(inventory)) {
+        inventoryInvalid("inventory must be an object")
+    }
+    if (inventory.schemaVersion !== INVENTORY_SCHEMA_VERSION) {
+        inventoryInvalid(
+            `schemaVersion must be ${JSON.stringify(INVENTORY_SCHEMA_VERSION)}, got ${JSON.stringify(inventory.schemaVersion)}`,
+        )
+    }
+    if (!Array.isArray(inventory.assets) || inventory.assets.length !== 1) {
+        inventoryInvalid("this package ships exactly one runtime asset")
+    }
+    const entry = inventory.assets[0]
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+        inventoryInvalid("assets[0] must be an object")
+    }
+    const kind = inventoryText(entry.kind, "assets[0].kind")
+    const sha256 = inventoryDigest(entry.sha256, "assets[0].sha256")
+    const assetId = inventoryText(entry.assetId, "assets[0].assetId")
+    // The minting rule: a dependency id encodes its own artifact digest, so it cannot name one
+    // artifact while pinning another.
+    if (assetId !== `${kind}-sha256:${sha256}`) {
+        inventoryInvalid(`assets[0].assetId must be ${JSON.stringify(`${kind}-sha256:${sha256}`)}`)
+    }
+    const asset = {
+        assetId,
+        kind,
+        file: inventoryText(entry.file, "assets[0].file"),
+        bytes: inventoryByteCount(entry.bytes, "assets[0].bytes"),
+        sha256,
+        manifestFile: inventoryText(entry.manifestFile, "assets[0].manifestFile"),
+        manifestSchemaVersion: inventoryText(
+            entry.manifestSchemaVersion,
+            "assets[0].manifestSchemaVersion",
+        ),
+        imports: inventoryExports(entry.imports, "assets[0].imports", true),
+        requiredExports: inventoryExports(
+            entry.requiredExports,
+            "assets[0].requiredExports",
+            false,
+        ),
+        conformanceOnlyExports: inventoryExports(
+            entry.conformanceOnlyExports,
+            "assets[0].conformanceOnlyExports",
+            true,
+        ),
+        provenance: inventoryProvenance(entry.provenance, "assets[0].provenance"),
+        licenses: inventoryLicenses(entry.licenses, "assets[0].licenses"),
+    }
+
+    if (!Array.isArray(inventory.profiles) || inventory.profiles.length === 0) {
+        inventoryInvalid("profiles must be a non-empty array")
+    }
+    const profiles = inventory.profiles.map((profile, index) => {
+        const label = `profiles[${index}]`
+        if (profile === null || typeof profile !== "object" || Array.isArray(profile)) {
+            inventoryInvalid(`${label} must be an object`)
+        }
+        if (profile.assetId !== asset.assetId) {
+            inventoryInvalid(`${label}.assetId names no registered asset`)
+        }
+        if (!Number.isSafeInteger(profile.family) || profile.family < 0) {
+            inventoryInvalid(`${label}.family must be a non-negative safe integer`)
+        }
+        return {
+            profileId: inventoryText(profile.profileId, `${label}.profileId`),
+            algorithmRevision: inventoryText(
+                profile.algorithmRevision,
+                `${label}.algorithmRevision`,
+            ),
+            assetId: asset.assetId,
+            family: profile.family,
+            evidenceRef: inventoryText(profile.evidenceRef, `${label}.evidenceRef`),
+        }
+    })
+    if (profiles.length !== 1) {
+        inventoryInvalid(
+            `runtime manifest ${asset.manifestFile} describes exactly one profile; found ${profiles.length}`,
+        )
+    }
+    const profile = profiles[0]
+
+    return {
+        asset,
+        profiles,
+        expectedManifest: {
+            schemaVersion: asset.manifestSchemaVersion,
+            profile: {
+                profileId: profile.profileId,
+                algorithmRevision: profile.algorithmRevision,
+                assetId: profile.assetId,
+            },
+            runtime: {
+                kind: asset.kind,
+                artifact: asset.file,
+                bytes: asset.bytes,
+                sha256: asset.sha256,
+                family: profile.family,
+                imports: asset.imports,
+                requiredExports: asset.requiredExports,
+                conformanceOnlyExports: asset.conformanceOnlyExports,
+            },
+            provenance: asset.provenance,
+            licenses: asset.licenses,
+        },
+    }
+}
+
+async function readAndValidateManifest(path, expectedManifest) {
     let manifest
     try {
         manifest = JSON.parse(await readFile(path, "utf8"))
     } catch (error) {
         throw new Error(`Runtime asset manifest is not readable JSON: ${path}`, { cause: error })
-    }
-    const expectedRuntime = {
-        kind: "wasm",
-        artifact: WASM_FILE,
-        bytes: WASM_BYTES,
-        sha256: WASM_SHA256,
-        family: 2,
-        imports: [],
-        requiredExports: REQUIRED_EXPORTS,
-        conformanceOnlyExports: [{ name: "message_count", kind: "function" }],
-    }
-    const expectedManifest = {
-        schemaVersion: "cp-ctx-053:ordinary-body-runtime-v1",
-        profile: PROFILE,
-        runtime: expectedRuntime,
-        provenance: PROVENANCE,
-        licenses: LICENSES,
     }
     if (canonicalJson(manifest) !== canonicalJson(expectedManifest)) {
         throw new Error("Runtime asset manifest does not match the qualified CP-ctx-053 identity")
@@ -188,8 +328,12 @@ export async function copyRuntimeAssets(packageRootInput) {
         throw new Error(`Refusing non-ICM package root: ${packageRoot}`)
     }
 
-    const sourceAssets = join(packageRoot, "lib", "accounting", "assets")
-    const sourceLicenses = join(packageRoot, "lib", "accounting", "licenses")
+    const sourceAccounting = join(packageRoot, "lib", "accounting")
+    const inventoryPath = join(sourceAccounting, INVENTORY_FILE)
+    const { asset, expectedManifest } = await readAndValidateInventory(inventoryPath)
+
+    const sourceAssets = join(sourceAccounting, "assets")
+    const sourceLicenses = join(sourceAccounting, "licenses")
     const distRoot = join(packageRoot, "dist")
     const distAccounting = join(distRoot, "lib", "accounting")
     const destinationAssets = join(distAccounting, "assets")
@@ -217,34 +361,47 @@ export async function copyRuntimeAssets(packageRootInput) {
         throw new Error("Compiled accounting output escapes the package-root dist directory")
     }
 
-    await requireExactPlainFiles(sourceAssets, [MANIFEST_FILE, WASM_FILE], "Runtime source assets")
+    await requireExactPlainFiles(
+        sourceAssets,
+        [asset.manifestFile, asset.file],
+        "Runtime source assets",
+    )
     await requireExactPlainFiles(
         sourceLicenses,
-        LICENSES.map((entry) => entry.file),
+        asset.licenses.map((entry) => entry.file),
         "Runtime source licenses",
     )
-    await readAndValidateManifest(join(sourceAssets, MANIFEST_FILE))
+    await readAndValidateManifest(join(sourceAssets, asset.manifestFile), expectedManifest)
 
     const specifications = [
         {
-            source: join(sourceAssets, WASM_FILE),
-            destination: join(destinationAssets, WASM_FILE),
-            bytes: WASM_BYTES,
-            sha256: WASM_SHA256,
+            source: join(sourceAssets, asset.file),
+            destination: join(destinationAssets, asset.file),
+            bytes: asset.bytes,
+            sha256: asset.sha256,
         },
-        ...LICENSES.map((entry) => ({
+        ...asset.licenses.map((entry) => ({
             source: join(sourceLicenses, entry.file),
             destination: join(destinationLicenses, entry.file),
             bytes: entry.bytes,
             sha256: entry.sha256,
         })),
     ]
-    const manifestBytes = await readFile(join(sourceAssets, MANIFEST_FILE))
+    const manifestBytes = await readFile(join(sourceAssets, asset.manifestFile))
     specifications.push({
-        source: join(sourceAssets, MANIFEST_FILE),
-        destination: join(destinationAssets, MANIFEST_FILE),
+        source: join(sourceAssets, asset.manifestFile),
+        destination: join(destinationAssets, asset.manifestFile),
         bytes: manifestBytes.byteLength,
         sha256: sha256(manifestBytes),
+    })
+    // The inventory ships too: the compiled loader reads it from its own directory, so the packed
+    // tree must carry the same root of trust the build verified against.
+    const inventoryBytes = await readFile(inventoryPath)
+    specifications.push({
+        source: inventoryPath,
+        destination: join(distAccounting, INVENTORY_FILE),
+        bytes: inventoryBytes.byteLength,
+        sha256: sha256(inventoryBytes),
     })
 
     for (const specification of specifications) {
@@ -272,12 +429,12 @@ export async function copyRuntimeAssets(packageRootInput) {
     }
     await requireExactPlainFiles(
         destinationAssets,
-        [MANIFEST_FILE, WASM_FILE],
+        [asset.manifestFile, asset.file],
         "Runtime destination assets",
     )
     await requireExactPlainFiles(
         destinationLicenses,
-        LICENSES.map((entry) => entry.file),
+        asset.licenses.map((entry) => entry.file),
         "Runtime destination licenses",
     )
 

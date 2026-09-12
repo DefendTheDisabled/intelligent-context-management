@@ -6,6 +6,12 @@ import {
     type OrdinaryBodyCounter,
     type OrdinaryBodyCounterDescriptor,
 } from "./ordinary-body-counter.js"
+import {
+    canonicalJson,
+    expectedRuntimeManifest,
+    qualifiedAsset,
+    qualifiedProfile,
+} from "./qualified-inventory.js"
 import { createWasmBodyCounter } from "./wasm-body-counter.js"
 import {
     getWebAssemblyHost,
@@ -15,86 +21,36 @@ import {
     type WebAssemblyHost,
 } from "./webassembly-runtime.js"
 
+/**
+ * The one literal this module still owns: WHICH profile it loads. Everything else about that
+ * profile — its revision, its artifact and digest, its required ABI, its provenance and its license
+ * closure — is read from the checked-in qualified inventory (CP-ctx-058 INV), so this file and
+ * `scripts/copy-runtime-assets.mjs` can no longer hold two copies of the same pins that drift apart.
+ */
+const PROFILE_ID = "selectedCtokV5Opus"
+const PROFILE = qualifiedProfile(PROFILE_ID)
+const ASSET = qualifiedAsset(PROFILE.assetId)
+
 export const SELECTED_CTOK_V5_OPUS_DESCRIPTOR: Readonly<OrdinaryBodyCounterDescriptor> =
     Object.freeze({
-        profileId: "selectedCtokV5Opus",
-        algorithmRevision: "utok-wasm-v5-only-v1",
-        assetId: "wasm-sha256:72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a",
+        profileId: PROFILE.profileId,
+        algorithmRevision: PROFILE.algorithmRevision,
+        assetId: PROFILE.assetId,
     })
 
 export const SELECTED_CTOK_V5_OPUS_ARTIFACT = Object.freeze({
-    file: "claude_utok_wasm_v5.wasm",
-    bytes: 543_926,
-    sha256: "72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a",
-    family: 2,
+    file: ASSET.file,
+    bytes: ASSET.bytes,
+    sha256: ASSET.sha256,
+    family: PROFILE.family,
 })
 
-const RUNTIME_MANIFEST_FILE = "selected-ctok-v5-opus.json"
+const RUNTIME_MANIFEST_FILE = ASSET.manifestFile
 const DEFAULT_ASSET_DIRECTORY = new URL("./assets/", import.meta.url)
-const REQUIRED_EXPORTS = Object.freeze([
-    Object.freeze({ name: "memory", kind: "memory" }),
-    Object.freeze({ name: "alloc", kind: "function" }),
-    Object.freeze({ name: "dealloc", kind: "function" }),
-    Object.freeze({ name: "count", kind: "function" }),
-])
-const CONFORMANCE_ONLY_EXPORTS = Object.freeze([
-    Object.freeze({ name: "message_count", kind: "function" }),
-])
-const LICENSES = Object.freeze([
-    Object.freeze({
-        file: "NOTICES.md",
-        bytes: 1_423,
-        sha256: "ad811df2dce4aefcbfe85ef1d4a413b03decca73894bf1467900b2a790adf5a8",
-    }),
-    Object.freeze({
-        file: "oh-my-pi-MIT.txt",
-        bytes: 1_144,
-        sha256: "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63",
-    }),
-    Object.freeze({
-        file: "ctok-MIT.txt",
-        bytes: 1_089,
-        sha256: "e395769cad39e407a0c3a688ddf9c1a2f38fa064b3712ae91109ce3cad765cc5",
-    }),
-    Object.freeze({
-        file: "xutf-MIT.txt",
-        bytes: 1_068,
-        sha256: "fdc54b6d1a7154cfad94e6ea0969670e3cb329fc74f1a2821352af6176c3be90",
-    }),
-    Object.freeze({
-        file: "ruzstd-MIT.txt",
-        bytes: 1_075,
-        sha256: "d715eb0d9cfe1cc0cc22577e387436aa568b31ca272a7c837004dc0cdde925b5",
-    }),
-    Object.freeze({
-        file: "Unicode-License.txt",
-        bytes: 1_995,
-        sha256: "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1",
-    }),
-])
+const REQUIRED_EXPORTS = ASSET.requiredExports
+const LICENSES = ASSET.licenses
 
-const EXPECTED_MANIFEST = {
-    schemaVersion: "cp-ctx-053:ordinary-body-runtime-v1",
-    profile: SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
-    runtime: {
-        kind: "wasm",
-        artifact: SELECTED_CTOK_V5_OPUS_ARTIFACT.file,
-        bytes: SELECTED_CTOK_V5_OPUS_ARTIFACT.bytes,
-        sha256: SELECTED_CTOK_V5_OPUS_ARTIFACT.sha256,
-        family: SELECTED_CTOK_V5_OPUS_ARTIFACT.family,
-        imports: [],
-        requiredExports: REQUIRED_EXPORTS,
-        conformanceOnlyExports: CONFORMANCE_ONLY_EXPORTS,
-    },
-    provenance: {
-        candidateId: "utok-wasm-v5-only",
-        candidateRepositoryCommit: "ec7db2bcb936b17ee6beb37643ce6d8e6ecdb73f",
-        candidateManifestSha256: "cebeb60cd358540cbf1faf9baa58e3db517d7fc80662b24689754dcef1e21049",
-        sourcePath: "testing/estimator-accounting/cp-ctx-053/candidates/utok-wasm-v5",
-        evidenceRef: "Artifacts_Agents/research/2026-09-03_icm-claude-tokenizer-phase-b.md",
-    },
-    licenses: LICENSES,
-}
+const EXPECTED_MANIFEST = expectedRuntimeManifest(ASSET.assetId)
 
 export type WasmInstantiator = (module: WasmModule) => WasmInstance | Promise<WasmInstance>
 
@@ -114,18 +70,6 @@ function initializationError(
         message,
         cause,
     )
-}
-
-function canonicalJson(value: unknown): string {
-    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`
-    if (value !== null && typeof value === "object") {
-        const record = value as Record<string, unknown>
-        return `{${Object.keys(record)
-            .sort()
-            .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
-            .join(",")}}`
-    }
-    return JSON.stringify(value)
 }
 
 function parseAndValidateManifest(bytes: Uint8Array): void {
