@@ -1304,11 +1304,70 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         assert.equal(restored.stats.totalManageTokens, 0)
     })
 
-    it("aggregates the selected modern epoch from tagged totals and rejects malformed maps", async () => {
+    it("residue from an earlier run cannot alias into this run's aggregate", async () => {
+        // THE DISCRIMINATOR for the epoch randomization. `loadAllSessionStats` sums the whole
+        // store for an epoch, so while the epoch was a fixed literal a sidecar left by a previous
+        // run carried the same epoch under a different session id and summed in: 123 -> 246 ->
+        // 369 across runs whenever `XDG_DATA_HOME` was shared.
+        const STABLE = buildOrdinaryCounterEpoch(IDENTITY, {
+            profileId: "test-modern-aggregate", // the OLD fixed literal
+            algorithmRevision: "test-v1",
+            assetId: "test-asset-v1",
+        })!
+        const residue = createSessionState()
+        residue.sessionId = `ses_c_residue_${Math.random().toString(36).slice(2)}`
+        residue.ordinaryCounterEpoch = STABLE
+        residue.stats = { manageTokenCounter: 7, totalManageTokens: 123, counterEpoch: STABLE }
+        await savePersistedSessionState(
+            residue.sessionId,
+            snapshotPersistedSessionState(residue) as any,
+            noopLogger,
+            { raw: [] },
+        )
+
+        const run = Math.random().toString(36).slice(2)
         const state = createSessionState()
-        state.sessionId = `ses_c_stats_${Math.random().toString(36).slice(2)}`
+        state.sessionId = `ses_c_stats_${run}`
+        const mine = buildOrdinaryCounterEpoch(IDENTITY, {
+            profileId: `test-modern-aggregate-${run}`,
+            algorithmRevision: "test-v1",
+            assetId: "test-asset-v1",
+        })!
+        state.ordinaryCounterEpoch = mine
+        state.stats = { manageTokenCounter: 7, totalManageTokens: 123, counterEpoch: mine }
+        await savePersistedSessionState(
+            state.sessionId,
+            snapshotPersistedSessionState(state) as any,
+            noopLogger,
+            { raw: [] },
+        )
+
+        const aggregated = await loadAllSessionStats(noopLogger, async () => [], mine)
+        assert.equal(aggregated.totalTokens, 123, "residue under the stable epoch must not alias in")
+
+        // CONTROL: the residue IS in the store. Without this, a passing `123` above could simply
+        // mean nothing was seeded — the assertion would hold for the wrong reason.
+        const residueAggregate = await loadAllSessionStats(noopLogger, async () => [], STABLE)
+        assert.ok(
+            residueAggregate.totalTokens >= 123,
+            "premise: the seeded residue sidecar really is aggregatable under its own epoch",
+        )
+    })
+
+    it("aggregates the selected modern epoch from tagged totals and rejects malformed maps", async () => {
+        // CP-ctx-058 L4 close — THE EPOCH IS RANDOMIZED WITH THE SESSION.
+        //
+        // The session id was already per-run, but the epoch was a fixed literal — and
+        // `loadAllSessionStats` sums the whole store FOR THAT EPOCH, not for that session. So
+        // residue sidecars from earlier runs aliased in whenever `XDG_DATA_HOME` was shared, and
+        // `totalTokens` climbed 123 -> 246 -> 369 across runs. Randomizing the epoch too makes the
+        // aggregation scope unique per run, which is what the subject ("aggregates the selected
+        // epoch") actually requires.
+        const run = Math.random().toString(36).slice(2)
+        const state = createSessionState()
+        state.sessionId = `ses_c_stats_${run}`
         const selectedEpoch = buildOrdinaryCounterEpoch(IDENTITY, {
-            profileId: "test-modern-aggregate",
+            profileId: `test-modern-aggregate-${run}`,
             algorithmRevision: "test-v1",
             assetId: "test-asset-v1",
         })!

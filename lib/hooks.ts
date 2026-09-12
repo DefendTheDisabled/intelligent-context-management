@@ -745,11 +745,48 @@ export async function noteBasisUseAtIngress(
  * (`session/prompt.ts:1268`), so echoing a stored `"default"` back verbatim would read as a
  * DIFFERENCE and fire the very `setAgentModel` this function exists to avoid.
  */
+export interface DestinationSendParams {
+    readonly agent: string
+    readonly providerId: string
+    readonly modelId: string
+    readonly variant?: string
+}
+
+/**
+ * How — or whether — a notice can reach this destination.
+ *
+ * Three outcomes, because they warrant different channels. `sendable` goes to the destination's
+ * own thread. `undecidable-variant` is the declined cell (see the derivation below): we know the
+ * destination but cannot prove the payload is inert, so the ROOT-THREAD channel is unavailable and
+ * the notice falls back to an untargeted toast. `unresolvable` means we could not identify the
+ * destination at all, which no channel repairs.
+ */
+export type DestinationDelivery =
+    | { readonly kind: "sendable"; readonly params: DestinationSendParams }
+    | { readonly kind: "undecidable-variant"; readonly agent: string; readonly storedVariant: string | null }
+    | { readonly kind: "unresolvable"; readonly reason: string }
+
+/**
+ * The params a notice may carry, or `null` when it may carry none.
+ *
+ * A thin accessor over `resolveDestinationDelivery`, which owns the decision. Kept because callers
+ * that only need "can I send, and with what" should not have to discriminate three cases — and
+ * because the decision must live in exactly one place.
+ */
 export async function destinationParams(
     client: any,
     ownerSessionId: string,
     logger: Logger,
-): Promise<{ agent: string; providerId: string; modelId: string; variant?: string } | null> {
+): Promise<DestinationSendParams | null> {
+    const delivery = await resolveDestinationDelivery(client, ownerSessionId, logger)
+    return delivery.kind === "sendable" ? delivery.params : null
+}
+
+export async function resolveDestinationDelivery(
+    client: any,
+    ownerSessionId: string,
+    logger: Logger,
+): Promise<DestinationDelivery> {
     try {
         const result = await client?.session?.get?.({ path: { id: ownerSessionId } })
         // An SDK error arrives as a tuple with `error` set, not as a throw. Reading `.data` off it
@@ -759,13 +796,15 @@ export async function destinationParams(
             logger.debug("Destination parameters unavailable - session lookup returned an error", {
                 ownerSessionId,
             })
-            return null
+            return { kind: "unresolvable", reason: "session lookup returned an error" }
         }
         const session = result?.data ?? result
         const agent = session?.agent
         const providerId = session?.model?.providerID
         const modelId = session?.model?.id
-        if (!agent || !providerId || !modelId) return null
+        if (!agent || !providerId || !modelId) {
+            return { kind: "unresolvable", reason: "destination has no agent or model" }
+        }
         const stored = session?.model?.variant
 
         // ===========================================================================
@@ -799,16 +838,16 @@ export async function destinationParams(
         // There we DO NOT SEND, rather than send a payload that might reconfigure the session.
         if (stored && stored !== "default") {
             // Case 1: provably equal — the fill cannot run.
-            return { agent, providerId, modelId, variant: stored }
+            return { kind: "sendable", params: { agent, providerId, modelId, variant: stored } }
         }
 
         // Stored side normalizes to `undefined`; we must omit, so the fill decides.
         const agents = await client?.app?.agents?.()
-        if (agents?.error) return null
+        if (agents?.error) return { kind: "unresolvable", reason: "agent list unavailable" }
         const list = agents?.data ?? agents
-        if (!Array.isArray(list)) return null
+        if (!Array.isArray(list)) return { kind: "unresolvable", reason: "agent list not an array" }
         const destinationAgent = list.find((a: any) => a?.name === agent)
-        if (!destinationAgent) return null
+        if (!destinationAgent) return { kind: "unresolvable", reason: "destination agent not listed" }
 
         const agentModel = destinationAgent.model
         const same =
@@ -816,20 +855,22 @@ export async function destinationParams(
             agentModel.providerID === providerId &&
             agentModel.modelID === modelId
         if (same) {
-            // UNDECIDABLE CELL, declined deliberately. Recorded in plan §7.17.
-            logger.debug("Destination parameters declined - variant fill is unobservable", {
+            // THE UNDECIDABLE CELL. The root-thread channel is unavailable here because we cannot
+            // prove the payload is inert — but the notice is NOT dropped: the caller falls back to
+            // an untargeted toast, which cannot mutate any session. Recorded in plan §7.17/§7.18.
+            logger.debug("Destination thread unavailable - variant fill is unobservable", {
                 ownerSessionId,
                 agent,
                 storedVariant: stored ?? null,
                 cell: "stored default/absent + agent model equals session model",
             })
-            return null
+            return { kind: "undecidable-variant", agent, storedVariant: stored ?? null }
         }
         // `same` is false, so `full` is undefined and the resolved variant is `undefined`,
         // matching the normalized stored side. Provably equal.
-        return { agent, providerId, modelId }
+        return { kind: "sendable", params: { agent, providerId, modelId } }
     } catch {
-        return null
+        return { kind: "unresolvable", reason: "destination lookup threw" }
     }
 }
 
@@ -871,17 +912,58 @@ export async function emitBasisNotices(
         // SDK, so one cell is undecidable and is DECLINED rather than sent. See
         // `destinationParams` for the derivation. If it cannot be established, WE DO NOT
         // SEND: a missed diagnostic is a smaller harm than silently retargeting a user's session.
-        const params = await destinationParams(client, record.ownerSessionId, logger)
-        if (!params) {
-            logger.warn("Counter-basis notice NOT sent - destination parameters unavailable", {
+        const delivery = await resolveDestinationDelivery(client, record.ownerSessionId, logger)
+
+        // THE DECLINED CELL IS NOT SILENCE.
+        //
+        // The undecidable variant cell is the COMMON configuration — most sessions run their
+        // agent's default model — so declining the root-thread channel there would have made the
+        // EP-12 disclosure silent for most root sessions, which A4 forbids: the notice must reach
+        // the user through an existing channel, and a debug line is not one.
+        //
+        // A toast is UNTARGETED, which is exactly why it is safe here: it carries no agent/model
+        // and so cannot reach `sessions.setAgentModel` at all. It is also placement-WEAKER — it
+        // cannot promise the notice lands in the owner's thread — so the message names the
+        // affected session explicitly. This is a fallback pending the host boundary fix (an
+        // `ignored: true` prompt should not mutate session state), not a preferred channel.
+        if (delivery.kind === "undecidable-variant") {
+            logger.info("Counter-basis notice attempted", {
                 ownerSessionId: record.ownerSessionId,
                 modelLabel: record.modelLabel,
                 status: record.status,
+                jobs: record.jobs,
+                contributingSessionIds: record.contributingSessionIds,
+                channel: "toast-fallback",
+                cell: "stored default/absent + agent model equals session model",
+                agent: delivery.agent,
+                storedVariant: delivery.storedVariant,
+                delivery: "attempted",
+            })
+            await client?.tui?.showToast?.({
+                body: {
+                    title: "ICM: token counts are approximate",
+                    message: `${formatBasisNotice(record)}\n\nAffects session: ${record.ownerSessionId}`,
+                    variant: "info",
+                    duration: 8000,
+                },
+            })
+            continue
+        }
+
+        if (delivery.kind === "unresolvable") {
+            logger.warn("Counter-basis notice NOT sent - destination unresolvable", {
+                ownerSessionId: record.ownerSessionId,
+                modelLabel: record.modelLabel,
+                status: record.status,
+                reason: delivery.reason,
                 delivery: "skipped",
             })
             continue
         }
+
+        const params = delivery.params
         logger.info("Counter-basis notice attempted", {
+            channel: "root-thread",
             ownerSessionId: record.ownerSessionId,
             ownerResolved: record.ownerResolved,
             modelLabel: record.modelLabel,

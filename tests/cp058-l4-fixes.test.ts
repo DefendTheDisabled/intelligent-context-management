@@ -264,10 +264,23 @@ describe("CP-058 L4 fix — the emitted prompt carries the ROOT's parameters", (
     const CHILD_AGENT = "assistant-flash"
     const CHILD_PROVIDER = "openai"
 
-    function capturingClient() {
+    /**
+     * @param agentModel the DESTINATION AGENT's model. When it equals the session's model the
+     *   host's variant fill becomes unobservable — the declined cell — and the notice must fall
+     *   back to a toast instead of falling silent.
+     */
+    function capturingClient(agentModel: any = { providerID: "openai", modelID: "gpt-6-astra" }) {
         const prompts: any[] = []
+        const toasts: any[] = []
         return {
             prompts,
+            toasts,
+            tui: {
+                showToast: async (call: any) => {
+                    toasts.push(call)
+                    return { data: {} }
+                },
+            },
             session: {
                 get: async () => ({ data: ROOT_PAIR }),
                 prompt: async (call: any) => {
@@ -279,9 +292,7 @@ describe("CP-058 L4 fix — the emitted prompt carries the ROOT's parameters", (
             // must compute `same` to know the host's fill cannot fire. The agent's model differs
             // from the session's here, so `same` is false and the omission is provably equal.
             app: {
-                agents: async () => ({
-                    data: [{ name: ROOT_PAIR.agent, model: { providerID: "openai", modelID: "gpt-6-astra" } }],
-                }),
+                agents: async () => ({ data: [{ name: ROOT_PAIR.agent, model: agentModel }] }),
             },
         }
     }
@@ -326,6 +337,55 @@ describe("CP-058 L4 fix — the emitted prompt carries the ROOT's parameters", (
         const body = client.prompts[0].body
         assert.notEqual(body.agent, CHILD_AGENT, "the emitter's agent must never reach the root")
         assert.notEqual(body.model?.providerID, CHILD_PROVIDER)
+    })
+
+    it("SENDABLE cell: exactly one prompt, and no toast", async () => {
+        const client = capturingClient()
+        await emitOne(client)
+        assert.equal(client.prompts.length, 1, "the root thread is the channel when we can send")
+        assert.equal(client.toasts.length, 0, "no fallback when the real channel is available")
+    })
+
+    it("DECLINED cell: exactly one toast, and no prompt", async () => {
+        // The agent's model EQUALS the session's, so the host's variant fill is unobservable and
+        // the root-thread channel is unavailable. This is the COMMON configuration — most sessions
+        // run their agent's default model — so silence here would have made the disclosure silent
+        // for most root sessions, which A4 forbids.
+        const client = capturingClient({ providerID: "anthropic", modelID: "claude-opus-5" })
+        await emitOne(client)
+        assert.equal(client.prompts.length, 0, "we must not send a payload we cannot prove inert")
+        assert.equal(client.toasts.length, 1, "but the user must still be told")
+    })
+
+    it("the toast carries the notice text and NAMES the affected session", async () => {
+        // A toast is untargeted, so the user cannot tell which conversation it concerns unless the
+        // message says so.
+        const client = capturingClient({ providerID: "anthropic", modelID: "claude-opus-5" })
+        await emitOne(client)
+        const body = client.toasts[0].body
+        assert.match(body.message, /Token counts for/)
+        assert.match(body.message, /Affects session: ses_root/)
+    })
+
+    it("the toast carries NO agent or model — it cannot reach setAgentModel at all", async () => {
+        // This is why a toast is the safe fallback rather than a lesser evil: the channel has no
+        // field the host's mutation branch reads.
+        const client = capturingClient({ providerID: "anthropic", modelID: "claude-opus-5" })
+        await emitOne(client)
+        const call = client.toasts[0]
+        assert.equal("agent" in call.body, false)
+        assert.equal("model" in call.body, false)
+    })
+
+    it("DEDUPE is per (root, model, status) regardless of channel", async () => {
+        const first = capturingClient({ providerID: "anthropic", modelID: "claude-opus-5" })
+        await emitOne(first)
+        assert.equal(first.toasts.length, 1)
+        // A second emission for the same key produces nothing on either channel.
+        const second = capturingClient()
+        await emitBasisNotices(second as any, createSessionState() as any, [], noopLogger)
+        assert.equal(second.prompts.length, 0)
+        assert.equal(second.toasts.length, 0)
     })
 
     it("sends NOTHING when the destination's pair cannot be established", async () => {

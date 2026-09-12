@@ -196,13 +196,33 @@ function imageFilePart(base64: string, filename = "image.png"): any {
     }
 }
 
+/**
+ * CP-ctx-058 L4 close — parts carry an `id`, because production selects the request tail by
+ * `(time.created, id)` and returns `null` for an id-less part (`bind.ts:456-458`, `:466`), after
+ * which `hooks.ts:383-396` retains the queue and withholds (fail-closed, documented `:367-382`).
+ *
+ * These fixtures stamp `Date.now()` per message, so a millisecond TIE let `"u1"` win the tail and
+ * the suite went green, while crossing a millisecond let an assistant win, yield `null`, and fail.
+ * That is the intermittent: a real product behaviour sampled by wall-clock luck. Minting an id
+ * makes the tail selectable either way, so these cases test their subject rather than the clock.
+ *
+ * Use `idlessToolPart` where the ABSENCE of an id is the subject.
+ */
 function toolPart(callID: string, tool: string, output: string, extraState: any = {}): any {
     return {
         type: "tool",
+        id: `prt_${callID}`,
         callID,
         tool,
         state: { status: "completed", input: { path: "/tmp/file" }, output, ...extraState },
     }
+}
+
+/** A part with NO `id`, for the cases whose subject is exactly that absence. */
+function idlessToolPart(callID: string, tool: string, output: string, extraState: any = {}): any {
+    const part = toolPart(callID, tool, output, extraState)
+    delete part.id
+    return part
 }
 
 function assistantWithTools(parts: any[]): any {
@@ -226,7 +246,18 @@ function assistantMessage(id: string, parts: any[], tokens?: any): any {
     }
 }
 
-function assistantWithTokenReading(id: string, total: number, parts: any[] = []): any {
+/**
+ * CP-ctx-058 L4 close — defaults to ONE IDENTIFIED PART, not `[]`.
+ *
+ * Production returns `null` for a zero-part tail (`bind.ts:469`), so a reading message with no
+ * parts could only ever be selected as the tail by losing the clock race — the same intermittent
+ * as the id-less part above. A single identified part makes it a legitimate tail candidate.
+ */
+function assistantWithTokenReading(
+    id: string,
+    total: number,
+    parts: any[] = [{ type: "text", id: `prt_${id}_reading`, text: "reading" }],
+): any {
     return assistantMessage(id, parts, {
         input: total - 1_000,
         output: 1_000,
@@ -1557,7 +1588,11 @@ describe("queue-first overflow preflight", () => {
         for (const tied of [false, true]) {
             const state = makeState(49_000, 50_000)
             state.contextAwareness.managementPhaseActive = true
-            const msgs = [userMessage(), assistantMessage("a-old", [toolPart("old", "read", bigOutput(500))]), assistantWithTokenReading("a-anchor", 49_000), assistantMessage("a-new", [toolPart("new", "read", bigOutput(500))])]
+            // `a-new` is the ACTUAL TAIL and its part stays ID-LESS deliberately: this case's
+            // subject is that an unselectable tail retains the queue. Giving `toolPart` an id
+            // (L4 close) would otherwise have made the tail selectable and dissolved the
+            // discriminator into a tautology.
+            const msgs = [userMessage(), assistantMessage("a-old", [toolPart("old", "read", bigOutput(500))]), assistantWithTokenReading("a-anchor", 49_000), assistantMessage("a-new", [idlessToolPart("new", "read", bigOutput(500))])]
             msgs.forEach((message, index) => { message.info.time.created = tied ? 1 : index + 1 })
             stagePrune(state, "old", 1_000)
             stagePrune(state, "new", 2_000)
