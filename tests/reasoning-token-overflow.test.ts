@@ -1113,15 +1113,29 @@ describe("§8 provider-differential reach floor + encode-throw fallback", () => 
      * `tests/cp058-l5a-projection-transaction.test.ts`. A unit test of the primitive cannot
      * establish it, and must not be read as if it had.
      */
-    it("encode-throw PROPAGATES: a disallowed special token is no longer swallowed as bytes", () => {
+    /**
+     * CP-ctx-058 L5a fixes B4 — SUPERSEDED DUTY, and this case is why the audit was owed.
+     *
+     * L5a removed `countO200k`'s blanket CATCH and this test was written to pin the result: a
+     * literal `<|endoftext|>` THREW. That was an improvement on returning bytes under an `o200k`
+     * label, and it was still wrong — it pinned a *prohibited* behaviour. The encoder was never
+     * the right one. CP A3 requires ordinary and overflow to reuse the corrected primitive, and
+     * the ordinary adapter counts that string as the 7 text tokens it is, because conversation
+     * bodies legitimately quote marker-shaped strings.
+     *
+     * So the fix was the ENCODER, not the catch: `countO200k` now delegates to
+     * `countO200kBodyLiteral`. Removing a catch around the wrong encoder only made it fail louder.
+     */
+    it("literal special-token strings count as TEXT on the overflow path (same primitive as ordinary)", () => {
         const gpt = resolveOverflowTokenCounter({ modelId: "gpt-5.6" })
         const special = "<|endoftext|>"
-        assert.throws(() => gpt.count(special), /Disallowed special token/)
-        // countBatch joins then encodes, so it propagates through the same path.
-        assert.throws(() => gpt.countBatch([special, "<|fim_prefix|>"]), /Disallowed special token/)
-        // ⚠ CONFUSABLE NEGATIVE, through the SAME counter: ordinary text still counts normally, so
-        // the assertions above are about the special token and not about a counter that now throws
-        // on everything — which a removal that broke the encoder outright would also satisfy.
+        assert.equal(gpt.count(special), 7, "body text, not a frame marker")
+        assert.equal(gpt.countBatch([special]), 7)
+        // ⚠ STRUCTURAL-MODE NEGATIVE: `allowedSpecial` would collapse this to ONE id (199999). A
+        // test asserting only "does not throw" would pass in that prohibited mode too, so the
+        // count itself is what discriminates literal from structural.
+        assert.notEqual(gpt.count(special), 1)
+        // CONFUSABLE NEGATIVE through the SAME counter: ordinary prose is unaffected.
         assert.ok(gpt.count("ordinary prose counts normally") > 0)
         assert.ok(gpt.countBatch(["ordinary", "prose"]) > 0)
     })

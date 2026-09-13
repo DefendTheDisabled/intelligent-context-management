@@ -158,8 +158,30 @@ export function classifyCounterArgument(
     lineIndex = 0,
 ): Classification {
     const arg = argument.trim()
-    if (SESSION_BOUND.some((form) => arg.startsWith(form.replace(/,$/, "")))) return "session-bound"
-    if (DELIBERATELY_UNBOUND.some(([form]) => arg.startsWith(form.replace(/,$/, "")))) {
+    // CP-ctx-058 L5a fixes — THE RECORDED FORM MUST END AT AN IDENTIFIER BOUNDARY.
+    //
+    // `startsWith` alone classified by PREFIX, so a new binding named `ordinaryOverride` or
+    // `legacyTwinForDiagnostics` inherited the exemption recorded for `ordinary` / `legacy`: the
+    // census reported a form it had never recorded as a known, deliberate one.
+    //
+    // ⚠ NOT an exact-identifier comparison, which is the fix that looks right and is not. The
+    // recorded forms are deliberately heterogeneous — call prefixes (`activeOrdinaryCounter(`),
+    // member expressions (`counters.ordinary`), and comma-suffixed locals (`ordinary,`) — so
+    // extracting a leading identifier and comparing it whole would match almost NOTHING and turn
+    // every legitimately classified site UNCLASSIFIED.
+    //
+    // So the boundary is required only where the form ENDS in an identifier character. A form
+    // ending in `(` or `.` already delimits itself, and `arg` never contains a comma or `)`
+    // because the census regex excludes both.
+    const matchesForm = (form: string) => {
+        const name = form.replace(/,$/, "")
+        if (!arg.startsWith(name)) return false
+        if (!/[\w$]$/.test(name)) return true
+        const next = arg.charAt(name.length)
+        return next === "" || !/[\w$]/.test(next)
+    }
+    if (SESSION_BOUND.some(matchesForm)) return "session-bound"
+    if (DELIBERATELY_UNBOUND.some(([form]) => matchesForm(form))) {
         return "deliberately-unbound"
     }
     // A bare parameter named `counter` is a delegation ONLY where a RECORDED site's anchor still

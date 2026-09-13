@@ -1,5 +1,10 @@
 import type { ContextUsageProvenance, SessionState } from "./types"
-import { activeOrdinaryCounter, bodyCounterId, unwrapCounter } from "./ordinary-accounting"
+import {
+    activeOrdinaryCounter,
+    bodyCounterId,
+    resolveEpochBodyCounter,
+    unwrapCounter,
+} from "./ordinary-accounting"
 
 type CounterpartDisposition =
     | { kind: "omit" }
@@ -39,6 +44,37 @@ export function setContextCount(state: SessionState, update: ContextCountUpdateW
             state.ordinaryCounterpart = { current: null, baseline: null }
         }
     } else if (update.counterpart?.kind !== "omit") {
+        // CP-ctx-058 L5a fixes B3 — AN UNAVAILABLE ENGINE MUST NOT TAKE DOWN THE WRITEBACK.
+        //
+        // `activeOrdinaryCounter` THROWS when the retained epoch names a profile whose engine did
+        // not initialize in this process. It is called here only to build the legacy COUNTERPART
+        // WITNESS below (`bodyCounterId(ordinary)`, and the modern/legacy classification) — the
+        // twin bookkeeping L6 retires. So an unresolvable engine aborted a writeback whose COUNT
+        // was perfectly well-formed, and it did so at the end of a projection that had already
+        // completed: measured as a `full-success` projection followed by a throw.
+        //
+        // §5.4 governs, and the ruling is explicit — record the degradation, do not throw. The
+        // degradation is already on the transaction by this point: `resolveTransactionCounter`
+        // records `profile-unavailable` when it first fails to resolve P, which is strictly
+        // earlier than any writeback it could reach. So the only thing owed here is to stop
+        // throwing and to decline to invent a witness that cannot be built.
+        //
+        // Resolvability is tested DIRECTLY rather than by catching, so this discriminates the one
+        // condition it means and leaves every other error propagating: matching on an exception
+        // message would silently widen the moment that message changed.
+        const epochResolvable =
+            state.ordinaryCounterEpoch === null ||
+            resolveEpochBodyCounter(state, state.ordinaryCounterEpoch) !== null
+        if (!epochResolvable) {
+            // The same "no witness" shape the `count === null` branch above writes. Honest: there
+            // is no counterpart because the engine that would produce it is gone — not a paired
+            // value, and not a fabricated one.
+            state.ordinaryCounterpart = { current: null, baseline: null }
+            state.contextAwareness.lastTokenCount = update.count
+            state.contextAwareness.lastUsagePct = update.usagePct
+            state.contextAwareness.lastTokenCountProvenance = update.provenance
+            return
+        }
         const ordinary = activeOrdinaryCounter(state)
         const legacy = state.ordinaryCounters.legacy
         const explicit = update.counterpart

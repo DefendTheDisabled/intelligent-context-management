@@ -43,6 +43,9 @@ import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { collectMessageContents } from "../token-utils"
 import { isNativelyCompacted } from "../shared-utils"
 import { isIgnoredUserMessage } from "./utils"
+// CP-ctx-058 L5a fixes B2 — §5.4's guarded surface. Journal restoration counts text on the way to
+// a projection, so an unguarded throw here aborts the request before the transport floor runs.
+import { degradedBatchTokens, degradedTokens, tryCount, tryCountBatch } from "./overflow-currency"
 
 /**
  * CP-038 §2.8 PA-1 — the JOURNAL half of the pre-accounting reconciliation.
@@ -368,13 +371,33 @@ export function computeJournalReconciliation(input: {
             if (isNativelyCompacted(state, msg)) continue
             if (msg.info.role === "user" && isIgnoredUserMessage(msg)) continue
             restoredOmittedMessageIds.add(messageId)
-            compressionUndoGrowth += counter.countBatch(collectMessageContents(msg))
+            // CP-ctx-058 L5a fixes B2 — a POSITIVE RESTORATION term, guarded. This is additive
+            // growth, so §5.4's growth row governs: byte length for the failed term only, labelled,
+            // and the request completes. Unguarded, a counter throw here escaped `updateContextUsage`
+            // entirely and took the transform down BEFORE the transport floor could run — the one
+            // failure mode the floor exists to prevent.
+            const restored = tryCountBatch(counter, collectMessageContents(msg))
+            compressionUndoGrowth += restored.ok
+                ? restored.value
+                : degradedBatchTokens(
+                      state.overflowBoundEffects?.transaction,
+                      "compression-undo-growth",
+                      collectMessageContents(msg),
+                  )
         }
 
         // A predecessor block the skipped record had consumed renders again.
         for (const [blockId, summary] of actual.activeBlocks) {
             if (counterfactual.activeBlocks.has(blockId)) continue
-            compressionUndoGrowth += counter.count(summary.summary)
+            // Same §5.4 growth row: a predecessor block rendering again is additive.
+            const block = tryCount(counter, summary.summary)
+            compressionUndoGrowth += block.ok
+                ? block.value
+                : degradedTokens(
+                      state.overflowBoundEffects?.transaction,
+                      "restored-block-growth",
+                      summary.summary,
+                  )
         }
 
         // No credit for the skipped record's own summary ceasing to render. §9.5's

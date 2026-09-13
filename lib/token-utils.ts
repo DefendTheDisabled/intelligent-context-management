@@ -12,7 +12,11 @@ import { pairedBodyCounter, type BodyCountPair } from "./state/ordinary-accounti
 // ONLY on the overflow path (never in the shared countTokens/estimateTokensBatch). Static subpath
 // import; an import-time failure of this subpath is covered by a build + runtime smoke test (§8.4),
 // NOT the encode-time try/catch below.
-import { encode as encodeO200k } from "gpt-tokenizer/encoding/o200k_base"
+// CP-ctx-058 L5a fixes B4 — the ORDINARY adapter's literal primitive, not a second raw `encode`
+// binding. The direct `gpt-tokenizer` import that stood here let this module encode with the
+// library default while `o200k-body-counter` encoded with `disallowedSpecial: new Set()`; one
+// import means one rule, and the divergence cannot reappear by editing only one site.
+import { countO200kBodyLiteral } from "./accounting/o200k-body-counter"
 import { GPT_GENERATION_CLASS_PATTERN } from "./accounting/model-registrations"
 import { getLastUserMessage, isMessageOutsideModelView } from "./shared-utils"
 import {
@@ -309,7 +313,14 @@ export const DEFAULT_ANTHROPIC_TOKEN_FACTOR = 1.35
  */
 function countO200k(text: string): number {
     if (!text) return 0
-    return encodeO200k(text).length
+    // CP-ctx-058 L5a fixes B4 — THE SAME PRIMITIVE THE ORDINARY ADAPTER USES, not a second
+    // encoding rule. This called `encodeO200k(text)` with the library default, which THROWS on any
+    // literal `<|endoftext|>`-shaped string in a body; the ordinary adapter counts the same string
+    // as the 7 text tokens it is. CP A3 requires both paths to reuse the corrected primitive, and
+    // two rules disagreeing about what a body contains is a mixed-basis defect wearing an
+    // error's clothes. L5a removed this function's blanket CATCH; it left the wrong ENCODER, so a
+    // literal marker still could not be counted — it merely failed louder.
+    return countO200kBodyLiteral(text)
 }
 
 const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "utf8") : 0)

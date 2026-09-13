@@ -286,7 +286,13 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         // The numeric base is the provider's own total — never retokenized, never multiplied.
         assert.equal(tx.base, 90_000)
         assert.equal(tx.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
-        assert.equal(tx.origin, "ordinary-epoch")
+        // CP-ctx-058 L5a fixes B1 — SUPERSEDED DUTY. This asserted `ordinary-epoch`, which was the
+        // only origin L5a could produce: the binder took the observed epoch unconditionally, so a
+        // provider-measured base was indistinguishable from an ordinary-derived one. §5.2 row 1 is
+        // its own row and the origin now says so. The profile assertion above is unchanged ONLY
+        // because this fixture's reading and outgoing model agree; the cross-model pair in
+        // `cp058-l5a-fixes.test.ts` is what discriminates P = Q from P = E.
+        assert.equal(tx.origin, "provider-measured")
         // P == Q: the reading's profile IS the outgoing request's here, which is what makes this
         // row's "P = Q" true rather than an assumption about agreement.
         assert.equal(

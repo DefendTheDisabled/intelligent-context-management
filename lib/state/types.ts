@@ -2059,7 +2059,13 @@ export interface OverflowProjectionProfile {
  * selection keeps that factor as its declared incumbent fallback (§5.3 fallback selection). Both
  * states carry the legacy descriptor, so the origin is the only thing that separates them.
  */
-export type OverflowProjectionOrigin = "ordinary-epoch" | "legacy-hold" | "overflow-projection"
+export type OverflowProjectionOrigin =
+    /** §5.2 row 1 — an admitted provider-measured base. P is **Q**, the outgoing model's profile. */
+    | "provider-measured"
+    /** §5.2 rows 2-3 — an ordinary-derived estimate. P is **E**, the accepted reading's profile. */
+    | "ordinary-epoch"
+    | "legacy-hold"
+    | "overflow-projection"
 
 /**
  * §5.4's degradation record: what degraded, from which P, and what was dropped.
@@ -2120,6 +2126,29 @@ export interface OverflowProjectionTransaction {
      */
     base: number | null
     degradation: OverflowCountDegradation | null
+    /**
+     * CP-ctx-058 L5a fixes B1 — **P differs from E**, so the queue's staged effects (which are
+     * valued in E) are *unvalued in P*.
+     *
+     * This is §5.3 step 4's own failure clause reached early rather than a new rule: valuing the
+     * queue's certified affected topology in P is L5b's work, and until it exists preflight must
+     * NOT auto-apply such a queue — it retains it and continues withholding recovery. Auto-applying
+     * would subtract an E-denominated saving from a P-denominated projection, which is the mixed
+     * basis §5 exists to close, arriving by a different door.
+     *
+     * `false` whenever P and E agree, which is the ordinary case; the flag must never disable
+     * queue-first recovery for a session whose currencies match.
+     */
+    requiresPValuation: boolean
+    /**
+     * The transform bound nothing this step, and this record is the PREVIOUS step's.
+     *
+     * Kept rather than deleted so a consumer can tell "no transaction" from "a transaction that no
+     * longer describes this step" — but never read as current. `updateContextUsage` returns on
+     * three guards above the binding, and a stale record presented as bound is exactly the
+     * misdenomination C-4 and §5.3 step 3 exist to prevent.
+     */
+    stale?: boolean
 }
 
 /**

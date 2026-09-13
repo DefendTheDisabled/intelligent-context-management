@@ -17,6 +17,8 @@ import { buildRawMessageIndex, commitSurvives } from "./active-representation"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import { isNativelyCompacted, getLastUserMessage } from "../shared-utils"
+// CP-ctx-058 L5a fixes B2 — §5.4's guarded surface for the suppression charge's positive terms.
+import { degradedBatchTokens, degradedTokens, tryCount, tryCountBatch } from "./overflow-currency"
 import { collectMessageContents } from "../token-utils"
 import { resolveStepOverflowCounter, settleObsoleteWithholding } from "./overflow-protection"
 // Fix 3: COMPRESS_SUMMARY_PREFIX no longer needed here — prefix stored at creation time in compress.ts
@@ -561,7 +563,19 @@ function computeSuppressionCharge(
     // so consumption is undone along with the record.
     for (const [blockId, summary] of rendered.activeBlocks) {
         if (counterfactual.activeBlocks.has(blockId)) continue
-        charge += counter.count(summary.summary)
+        // CP-ctx-058 L5a fixes B2 — render suppression is a POSITIVE restoration charge, guarded
+        // under §5.4's growth row. ⚠ This corrects plan §7.21's "apply-management.ts needs no
+        // edit": that finding was about the counter RESOLUTION (`computeSuppressionCharge` already
+        // called `resolveStepOverflowCounter`, and it still does) and it held. It said nothing
+        // about the FAILURE POLICY, and an unguarded throw here escapes the request hook.
+        const blockCharge = tryCount(counter, summary.summary)
+        charge += blockCharge.ok
+            ? blockCharge.value
+            : degradedTokens(
+                  state.overflowBoundEffects?.transaction,
+                  "suppression-block-charge",
+                  summary.summary,
+              )
     }
 
     // Source messages restored by certification contribute growth as well as predecessor
@@ -573,7 +587,14 @@ function computeSuppressionCharge(
         if (!msg) continue // absent from raw contributes nothing to the next request
         if (isNativelyCompacted(state, msg)) continue
         if (msg.info.role === "user" && isIgnoredUserMessage(msg)) continue
-        charge += counter.countBatch(collectMessageContents(msg))
+        const restoredCharge = tryCountBatch(counter, collectMessageContents(msg))
+        charge += restoredCharge.ok
+            ? restoredCharge.value
+            : degradedBatchTokens(
+                  state.overflowBoundEffects?.transaction,
+                  "suppression-restored-charge",
+                  collectMessageContents(msg),
+              )
     }
 
     return charge

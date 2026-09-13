@@ -38,6 +38,7 @@ import {
     degradationLogFields,
     degradedBatchTokens,
     recordDroppedCandidate,
+    recordProjectionWriteback,
     resolveTransactionCounter,
     tryCount,
     tryCountBatch,
@@ -217,6 +218,29 @@ const getOverflowConfig = (config: PluginConfig) =>
  * Provider readings and dedicated-overflow O rebases are common origins; legacy arithmetic keeps
  * its own count. With neither journal carrying a change, both additional charges are zero.
  */
+/**
+ * CP-ctx-058 L5a fixes — ONE degradation record per transaction, emitted where the facts exist.
+ *
+ * The `Overflow projection` log already carries any degradation known AT PROJECTION TIME, but the
+ * two most operationally important details are not known then: dropped candidates and the reach
+ * fallback both arise during candidacy, which runs AFTER the projection has crossed the trigger.
+ * So the projection record could report a clean transaction while capacity was being lost to
+ * uncountable candidates — the diagnostic was structurally unable to say so.
+ *
+ * Emitted at the two exits where overflow ACTED, which are mutually exclusive, so "one record per
+ * transaction" holds by construction rather than by a de-duplication flag.
+ */
+function logTransactionDegradation(state: SessionState, logger: Logger): void {
+    const transaction = state.overflowBoundEffects?.transaction
+    const fields = degradationLogFields(transaction?.degradation)
+    if (!fields) return
+    logger.debug("Overflow transaction degradation", {
+        ...fields,
+        boundProjectionProfile: transaction?.profile?.profileId ?? null,
+        boundProjectionOrigin: transaction?.origin ?? null,
+    })
+}
+
 function getProjectionBase(state: SessionState): number | null {
     // CP-ctx-058 §5.2 — THE LEGACY TWIN IS GONE FROM THIS CALCULATION, and that retirement is the
     // whole point of the landing. This read used to be:
@@ -873,6 +897,9 @@ export function applyOverflowProtection(
                 baseline: { kind: "retain" },
             },
         })
+        // §5.2 row 5 — this value came from overflow, not from the ordinary epoch.
+        recordProjectionWriteback(state.overflowBoundEffects?.transaction)
+        logTransactionDegradation(state, logger)
         // CP-ICM-reasoning-token-overflow-accounting (§2.4): the written count already contains
         // reasoning (projected = D + reasoningCarry + ...), so zero the carry to stop a re-projection
         // double-adding it. The next genuine API reading reconstructs D and R normally.
@@ -998,6 +1025,9 @@ export function applyOverflowProtection(
             baseline: { kind: "retain" },
         },
     })
+    // §5.2 row 5 — this value came from overflow, not from the ordinary epoch.
+    recordProjectionWriteback(state.overflowBoundEffects?.transaction)
+    logTransactionDegradation(state, logger)
     // CP-ICM-reasoning-token-overflow-accounting (§2.4): projectedAfter already contains reasoning
     // (it derives from the inclusive projectedBefore), so zero the carry — a re-projection this step
     // must not add it twice. Next genuine API reading reconstructs D and R.

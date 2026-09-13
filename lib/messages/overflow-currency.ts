@@ -55,8 +55,32 @@ import type {
     SessionState,
 } from "../state"
 import { epochBodyDescriptor } from "../state/ordinary-accounting"
+// Leaf edge, safe against the cycle rule: `basis-notice`'s only import is type-only.
+import { markCounterUsed } from "../accounting/basis-notice"
 import { LEGACY_BODY_PROFILE_ID } from "../accounting/legacy-body-counter"
 import { resolveOverflowTokenCounter, type OverflowTokenCounter } from "../token-utils"
+
+/**
+ * CP-ctx-058 L5a fixes — RECORD THAT THE PROJECTION COUNTER ACTUALLY COUNTED.
+ *
+ * L4 marks ordinary use so a session discloses an unsupported or unconfirmed basis once. Overflow
+ * arithmetic was unmarked, and the gap is not cosmetic: an OVERFLOW-ONLY session has no ordinary
+ * accounting at all, so an unqualified route could shape every withholding decision the user
+ * experiences and disclose nothing. Astra measured exactly that — growth 255, zero notices.
+ *
+ * The mark is keyed the same way L4 keys it (`hasCounterBeenUsed(state.countedProfileIds, id)`),
+ * so the ordinary gate is untouched. Incumbent fallbacks are marked by their COUNTER KIND
+ * (`bytelen`, `claude2x1.35`) because that is their whole identity — there is no profile id to
+ * name, and "the declared fallback's status" is precisely what L4 discloses for ordinary.
+ *
+ * DIAGNOSTIC DUTY, never able to fail the arithmetic it observes — the same containment rule
+ * `markOrdinaryUse` established. A state with no scope records nothing and counts normally.
+ */
+function markProjectionUse(state: SessionState, counterId: string): void {
+    const scope = state?.countedProfileIds
+    if (!scope) return
+    markCounterUsed(scope, counterId)
+}
 
 /** §5.4's label. One home, so a degraded status can never be spelled two ways. */
 export function degradedStatusFor(profileId: string | null): string {
@@ -96,13 +120,25 @@ export function buildOverflowProjectionTransaction(input: {
     base?: number | null
     outgoing: OverflowProjectionTransaction["outgoing"]
     origin?: OverflowProjectionOrigin
+    /**
+     * CP-ctx-058 L5a fixes B1 — this step's base is an ADMITTED PROVIDER MEASUREMENT.
+     *
+     * The distinction §5.2 turns on, and it is not readable from the epoch: row 1 (measured) takes
+     * **P = Q**, the OUTGOING model's profile, because a provider total is not a local estimate and
+     * the local terms adjusting it belong to the model about to receive them. Rows 2-3 (ordinary
+     * derived, HOLD) take **P = E**, because the base itself was produced by E's arithmetic and
+     * relabelling it Q would claim a reconstruction that never happened.
+     */
+    measuredBase?: boolean
+    /** Q — the outgoing model's profile, when one qualifies. */
+    outgoingProfile?: OverflowProjectionProfile | null
 }): OverflowProjectionTransaction {
     const descriptor = epochBodyDescriptor(input.epoch)
     const isLegacy = descriptor?.profileId === LEGACY_BODY_PROFILE_ID
-    // A legacy descriptor is P only for a HELD legacy estimate (§5.2 row 4). On a fresh selection
-    // the same descriptor means "no qualified profile applies", whose answer is the declared
-    // incumbent fallback — `profile: null`.
-    const profile: OverflowProjectionProfile | null =
+    // E — the accepted reading's profile. A legacy descriptor is E only for a HELD legacy estimate
+    // (§5.2 row 4); on a fresh selection the same descriptor means "no qualified profile applies",
+    // whose answer is the declared incumbent fallback — `profile: null`.
+    const epochProfile: OverflowProjectionProfile | null =
         descriptor && (!isLegacy || input.heldLegacy)
             ? {
                   profileId: descriptor.profileId,
@@ -110,15 +146,28 @@ export function buildOverflowProjectionTransaction(input: {
                   assetId: descriptor.assetId,
               }
             : null
+    // Row 1 takes Q; everything else takes E. Q FALLS BACK to E when the outgoing route qualifies
+    // nothing — a measured base under an unqualified outgoing model has no Q to bind, and the
+    // accepted reading's profile is the only real lineage left.
+    const measured = input.measuredBase === true && input.outgoingProfile != null
+    const profile = measured ? input.outgoingProfile! : epochProfile
+    const origin: OverflowProjectionOrigin =
+        input.origin ??
+        (measured ? "provider-measured" : profile && isLegacy ? "legacy-hold" : "ordinary-epoch")
     return {
         profile,
         identity: input.identity,
-        origin: input.origin ?? (profile && isLegacy ? "legacy-hold" : "ordinary-epoch"),
+        origin,
         outgoing: input.outgoing,
         reading: input.reading ?? null,
         countedScope: input.epoch,
         base: input.base ?? null,
         degradation: null,
+        // P != E: the staged queue is valued in E and therefore unvalued in P. Both must exist for
+        // the comparison to mean anything — with no E there are no E-valued staged effects to
+        // mis-credit, and flagging that case would retain queues for no reason.
+        requiresPValuation:
+            profile != null && epochProfile != null && profile.profileId !== epochProfile.profileId,
     }
 }
 
@@ -141,12 +190,39 @@ export function resolveTransactionCounter(
     state: SessionState,
     transaction: OverflowProjectionTransaction,
 ): OverflowTokenCounter {
-    if (!transaction.profile) return resolveOverflowTokenCounter(transaction.identity)
+    if (!transaction.profile) {
+        // (a) DECLARED INCUMBENT FALLBACK — no P was ever selected, because this route qualifies
+        // no profile. Bytes for an unknown non-Claude model and `claude2×factor` for an unqualified
+        // Claude one are the CP's explicit status quo until Phase B: a declared support status, not
+        // a failure and not a degradation. Recording a degradation here would label every
+        // unqualified session as broken and make the real failures below unfindable.
+        const incumbent = resolveOverflowTokenCounter(transaction.identity)
+        markProjectionUse(state, incumbent.kind)
+        return incumbent
+    }
     const resolved = state.ordinaryCounters?.resolveDescriptor(transaction.profile) ?? null
     if (!resolved) {
+        // (b) FAILURE — a P WAS selected and its engine is unavailable (EP-E: metadata validity is
+        // not executable availability). §5.4 governs, and the fix is which SHAPE this returns.
+        //
+        // It used to return a byte counter, and that silently valued everything: a candidate was
+        // credited 30,000 bytes against 4,501 P tokens, the projection recorded `full-success`,
+        // and the writeback then threw on a number nothing could reconcile. Byte length is a valid
+        // DEGRADED SUBSTITUTE for an additive term, and never a valid REMOVAL CREDIT — subtracting
+        // bytes from a P-denominated projection is the mixed basis §5 exists to close.
+        //
+        // So the counter THROWS, and §5.4's guarded surface then applies the correct rule per
+        // path, which is exactly what it was built to do: candidates drop with zero credit and are
+        // recorded, growth takes labelled bytes for the failed term, reach takes the labelled
+        // non-credit fallback. One shape, four correct outcomes, no site-by-site special-casing.
         recordDegradation(transaction, "profile-unavailable")
-        return degradedCounter(transaction.profile.profileId)
+        const profileId = transaction.profile.profileId
+        const unavailable = () => {
+            throw new Error(`Ordinary body profile unavailable for projection (${profileId})`)
+        }
+        return { count: unavailable, countBatch: unavailable, kind: degradedStatusFor(profileId) }
     }
+    markProjectionUse(state, resolved.profileId)
     return {
         // Batch semantics are IDENTICAL on both sides — `createOrdinaryBodyCounter` and
         // `estimateTokensBatch` both `join(" ")` — so this adapter changes the profile, never the
@@ -212,6 +288,24 @@ export function degradedTokens(
 ): number {
     recordDegradation(transaction, term)
     return byteLength(text)
+}
+
+/**
+ * CP-ctx-058 L5a fixes — §5.2 ROW 5: the value now on the state came from OVERFLOW, so say so.
+ *
+ * After an O writeback the transaction still read `ordinary-epoch`, which describes where the step
+ * STARTED rather than what produced the number that is now current. Row 5 requires the projection
+ * origin and descriptor to be carried explicitly, precisely because "`derived` plus the ordinary
+ * epoch is insufficient" evidence for a successor — the ordinary epoch did not produce this value.
+ *
+ * P, scope and base are deliberately untouched: the currency did not change when overflow wrote
+ * its projection — it IS the currency the projection was denominated in.
+ */
+export function recordProjectionWriteback(
+    transaction: OverflowProjectionTransaction | null | undefined,
+): void {
+    if (!transaction) return
+    transaction.origin = "overflow-projection"
 }
 
 export function recordDegradation(

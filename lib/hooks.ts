@@ -7,6 +7,7 @@ import type {
     ModelLimitIdentity,
     OrdinaryReadingIdentity,
     OverflowWarning,
+    OverflowProjectionProfile,
     SessionState,
     WithParts,
 } from "./state"
@@ -36,6 +37,9 @@ import {
     buildOverflowProjectionTransaction,
     resolveTransactionCounter,
 } from "./messages/overflow-currency"
+// CP-ctx-058 L5a fixes B1 — needed to tell "this route qualifies nothing" from "this route
+// qualifies the legacy profile", which `resolvePreferred` deliberately does not distinguish.
+import { LEGACY_BODY_PROFILE_ID } from "./accounting/legacy-body-counter"
 import { computeJournalReconciliation } from "./messages/journal-reconciliation"
 import {
     buildToolIdList,
@@ -359,6 +363,33 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
 
+    // CP-ctx-058 L5a fixes B1 — P != E: THE QUEUE IS UNVALUED IN THIS TRANSACTION'S CURRENCY.
+    //
+    // Staged effects are valued in E, the ordinary epoch's arithmetic. When an admitted
+    // provider-measured base binds P = Q and Q differs from E, auto-applying would subtract an
+    // E-denominated saving from a P-denominated projection — the mixed basis §5 exists to close,
+    // arriving through a different door than the one the projection base shut.
+    //
+    // Valuing the queue's certified affected topology in P is §5.3 step 4, and that is L5b's work.
+    // Until it lands this takes step 4's OWN failure clause — "retain the queue and continue the
+    // existing withholding recovery path; do not install an unvalued queue" — so it is the
+    // specified behaviour reached early, not a new rule invented here.
+    //
+    // Deliberately the SAME SHAPE as the two gates around it: decline, keep the queue, let
+    // withholding recover the capacity. The request still gets sendable by ICM's native means.
+    if (state.overflowBoundEffects?.transaction?.requiresPValuation) {
+        logger.warn(
+            "Overflow queue auto-apply skipped — staged effects are unvalued in this step's projection currency; withholding instead",
+            {
+                opCount: state.stagedOps.length,
+                projectionProfile:
+                    state.overflowBoundEffects.transaction.profile?.profileId ?? null,
+                projectionOrigin: state.overflowBoundEffects.transaction.origin,
+            },
+        )
+        return null
+    }
+
     if (hasStaleOrdinaryEpochOperation(state)) {
         logger.warn("Overflow queue auto-apply skipped — stale ordinary counter epoch; withholding instead", {
             disposition: "retained-and-withheld",
@@ -437,14 +468,25 @@ export function applyQueueOnOverflowPreflight(
         evidencePolicy?.thresholds.managementPhase ?? 0,
         "overflow",
     )
-    // Capture both pre-apply values before installation changes the representation. Keep the
-    // same-lineage legacy lookup outside the queue-failure fallback: an invalid modern pair
-    // must propagate as a transform failure, not become a retained-queue retry case.
+    // Capture both pre-apply values before installation changes the representation.
+    //
+    // ⚠ CP-ctx-058 L5a fixes — THE LEGACY LOOKUP IS NOW INSIDE THE CONTAINMENT, reversing the
+    // rule the previous comment stated ("keep it outside … an invalid modern pair must propagate
+    // as a transform failure"). That rule was written when the projection itself consumed the
+    // legacy counterpart; §5.2 removed that consumer, so the predicate no longer guards the
+    // arithmetic this function performs — it only throws.
+    //
+    // And where it throws matters: OUTSIDE the try it took down the whole preflight, so a defect
+    // in a counterpart L6 is about to delete could disable queue-first recovery and withholding
+    // on the transport floor. Inside, it degrades to the case the catch already handles well —
+    // the queue is retained and recovery continues. A predicate scheduled for retirement must not
+    // be able to stop the floor from running.
     const baseTokensBeforeApply = state.contextAwareness.lastTokenCount
-    const legacyBaseBeforeApply = currentLegacyPathCount(state)
+    let legacyBaseBeforeApply: number | null = null
 
     let applied: ApplyStagedQueueResult
     try {
+        legacyBaseBeforeApply = currentLegacyPathCount(state)
         // CP-037 B-1F — same apply-time valuation as the explicit path, from the one shared
         // definition. Overflow is the path where inherited accounting does its damage: it
         // reports a post-apply count from `preAnchorDelta`, so crediting a message that was
@@ -1076,6 +1118,44 @@ function outgoingRequestIdentity(state: SessionState) {
 }
 
 /**
+ * CP-ctx-058 L5a fixes B1 — **Q**, the profile justified for the OUTGOING request.
+ *
+ * Separate from `outgoingRequestIdentity` because they answer different questions and §5.2 needs
+ * both: the identity is what the request IS (and supplies row 3's "keep the outgoing request's
+ * real limits"), while this is the arithmetic that request's own model would use. `null` when the
+ * outgoing route qualifies nothing — a real answer, not a missing one, and the builder falls back
+ * to E rather than inventing a profile.
+ *
+ * `resolvePreferred`, not `resolveDescriptor`: the question is "what would this identity select",
+ * which is route-first resolution. The ingress prepared it (`prepareOrdinaryDependencies` covers
+ * `state.modelLimitsFor` first), so this does not reach for a synchronous fallback in steady
+ * state — and `warnOnSynchronousFallbacks` below reports it if some ingress ever missed.
+ */
+function outgoingRequestProfile(state: SessionState): OverflowProjectionProfile | null {
+    const lookup = state.modelLimitsFor
+    if (!lookup || !state.ordinaryCounters) return null
+    const counter = state.ordinaryCounters.resolvePreferred({
+        providerId: lookup.providerId,
+        modelId: lookup.modelId,
+        apiModelId: lookup.apiModelId ?? null,
+    })
+    if (!counter) return null
+    // ⚠ A LEGACY RESOLUTION IS "NO QUALIFIED PROFILE", NOT A PROFILE — the same rule the epoch side
+    // applies, and omitting it here was a real regression that the unqualified-route confusable
+    // negative caught. `resolvePreferred` ALWAYS returns a counter: for a route that qualifies
+    // nothing it returns the declared legacy fallback. Treating that as Q bound P = legacy for
+    // every unqualified route and silently replaced its declared incumbent (`bytelen` for an
+    // unknown model, `claude2×factor` for an unqualified Claude one) with unscaled legacy
+    // arithmetic — exactly the status quo §5.3's fallback selection protects until Phase B.
+    if (counter.profileId === LEGACY_BODY_PROFILE_ID) return null
+    return {
+        profileId: counter.profileId,
+        algorithmRevision: counter.algorithmRevision,
+        assetId: counter.assetId,
+    }
+}
+
+/**
  * §4.1's invariant, made observable at the two binding sites: no ingress should have left an
  * engine unprepared for the synchronous accounting region below.
  *
@@ -1110,6 +1190,20 @@ export function updateContextUsage(
     // THIS step's identity or nothing — and a stale identity from a step whose accounting
     // never ran is exactly the value that would silently misdenominate the projection.
     state.overflowBoundEffects.counter = null
+    // CP-ctx-058 L5a fixes — THE TRANSACTION OBEYS THE SAME RULE, and it was omitted.
+    //
+    // Clearing only `counter` left the previous step's transaction in place, so a transform that
+    // returned on one of those three guards presented yesterday's P, base and scope to every
+    // consumer as if bound today — the stale-identity defect the paragraph above describes,
+    // reintroduced one field over.
+    //
+    // MARKED rather than deleted: `null` and "bound by a step that never ran" are different
+    // facts, and a consumer that can tell them apart can report the second instead of silently
+    // falling through to a fresh scan. `buildOverflowProjectionTransaction` leaves `stale` unset,
+    // so a genuine binding below clears the mark by construction.
+    if (state.overflowBoundEffects.transaction) {
+        state.overflowBoundEffects.transaction.stale = true
+    }
 
     // Currency observation is shared with overflow-only operation. It establishes no ordinary
     // phase decision by itself; the enabled path below hands the same selected reading to the
@@ -1176,10 +1270,27 @@ export function updateContextUsage(
         ordinary.currency?.preserveLegacyBaseline === true ||
         (state.contextAwareness.postManagementBaseline?.active === true &&
             state.contextAwareness.lastTokenCountProvenance === "derived")
+    // CP-ctx-058 L5a fixes B1 — §5.2 ROW 1 IS A DIFFERENT ROW, and the binder must say which one.
+    //
+    // L5a took the observed epoch unconditionally, so an admitted PROVIDER-MEASURED base bound E.
+    // Row 1 requires **P = Q**: a provider total is not a local estimate, and the local terms
+    // added to it belong to the model about to receive the request. Rows 2-3 keep P = E, because
+    // there the base itself came out of E's arithmetic and relabelling it Q would claim a
+    // reconstruction that never happened.
+    //
+    // "Measured" is read from the observer, not guessed: a reading was selected AND currency was
+    // established AND no post-management baseline is holding an estimate over it. A HOLD is what
+    // makes rows 2-4 derived, so its presence is exactly what disqualifies row 1.
+    const measuredBase =
+        Boolean(ordinary.selected) &&
+        ordinary.currency != null &&
+        state.contextAwareness.postManagementBaseline?.active !== true
     const projectionTransaction = buildOverflowProjectionTransaction({
         identity: overflowCounterIdentity,
         epoch: ordinary.currency?.epoch ?? state.ordinaryCounterEpoch,
         heldLegacy,
+        measuredBase,
+        outgoingProfile: outgoingRequestProfile(state),
         base: state.contextAwareness.lastTokenCount,
         outgoing: outgoingRequestIdentity(state),
     })
