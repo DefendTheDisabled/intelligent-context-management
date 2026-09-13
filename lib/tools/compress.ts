@@ -43,6 +43,7 @@ import {
     activeOrdinaryCounter,
     countBody,
     pairedBodyCounter,
+    unwrapCounter,
     type BodyCountPair,
 } from "../state/ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
@@ -1224,7 +1225,10 @@ export function computeLiveRemoved(
     }
     const removedIds = new Set(manageableMessageIds)
     const consumedSummaryTokens = countBody(counters.ordinary, consumedSummaries)
-    const legacyConsumedSummaryTokens = counters.ordinary === counters.legacy
+    // UNWRAPPED identity (CP-ctx-058 L4 fixes 4): `counters.ordinary` is session-bound, so a bare
+    // `===` against the raw legacy counter is permanently false and the legacy twin would be
+    // counted separately even when one count genuinely serves both.
+    const legacyConsumedSummaryTokens = unwrapCounter(counters.ordinary) === counters.legacy
         ? consumedSummaryTokens : countBody(counters.legacy, consumedSummaries)
     // Gate C re-audit 3 — NO same-batch region subtraction. The compress is valued at the
     // COMMITTED representation of everything it removes; a same-batch region operation on a

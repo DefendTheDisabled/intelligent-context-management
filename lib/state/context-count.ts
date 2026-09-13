@@ -1,5 +1,5 @@
 import type { ContextUsageProvenance, SessionState } from "./types"
-import { activeOrdinaryCounter, bodyCounterId } from "./ordinary-accounting"
+import { activeOrdinaryCounter, bodyCounterId, unwrapCounter } from "./ordinary-accounting"
 
 type CounterpartDisposition =
     | { kind: "omit" }
@@ -48,7 +48,10 @@ export function setContextCount(state: SessionState, update: ContextCountUpdateW
         ) {
             throw new Error("Paired legacy context count must be a nonnegative safe integer")
         }
-        if (!explicit && update.provenance === "derived" && ordinary !== legacy) {
+        // UNWRAPPED identity (CP-ctx-058 L4 fixes 4): `ordinary` is session-bound, so a bare `!==`
+        // against the raw registry counter is ALWAYS true and every legacy session would be
+        // misclassified as modern, demanding a witness it never had to supply.
+        if (!explicit && update.provenance === "derived" && unwrapCounter(ordinary) !== legacy) {
             throw new Error("Modern derived context count requires a paired legacy witness")
         }
         const value = {

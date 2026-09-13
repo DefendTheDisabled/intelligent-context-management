@@ -35,7 +35,14 @@ export class OrdinaryAccountingError extends Error {
  * report happened to be available.
  */
 export function markOrdinaryUse(state: SessionState, counter: OrdinaryBodyCounter): void {
-    markCounterUsed(state.countedProfileIds, counter.profileId)
+    // DEFENSIVE, and the reason matters. Now that the mark rides on the counter object itself, it
+    // fires from every ordinary count — including paths reached with partial states that predate
+    // `countedProfileIds` and never carried it. Recording use is a DIAGNOSTIC duty; it must never
+    // be able to fail the arithmetic it observes, which is the same rule the toast containment
+    // established one landing earlier. A state with no scope simply records nothing.
+    const scope = state?.countedProfileIds
+    if (!scope) return
+    markCounterUsed(scope, counter.profileId)
 }
 
 export function countBody(counter: OrdinaryBodyCounter, text: string | readonly string[]): number {
@@ -59,21 +66,19 @@ export function pairedBodyCounter(state: SessionState) {
         ordinary, legacy,
         legacyBasis: Object.freeze({ bodyCounterId: bodyCounterId(legacy), representation: "staged-placeholder" as const }),
         count(text: string | readonly string[]): BodyCountPair {
-            // CP-ctx-058 L4 fixes 3 — ORDINARY use is disclosable use.
+            // CP-ctx-058 L4 fixes 4 — NO EXPLICIT MARK HERE. `ordinary` is session-bound by
+            // `activeOrdinaryCounter`, so `countBody(ordinary, …)` marks by construction. Marking
+            // again here would mask the binding: this path would keep disclosing even if the
+            // wrapper's mark were removed, which is exactly what mutation `n` must be able to see.
             //
-            // R3 correctly removed the mark from `countBody`, which has no session and so produced
-            // cross-session evidence. But it left ONLY `countInformational` marking, and ordinary
-            // producers do not go through it: a cold command-first sweep counted twice, installed
-            // an output revision, and disclosed nothing — its log deferring with "basis selected
-            // but not yet used" while informational valuation was unavailable at that ingress.
-            //
-            // This is the session-scoped ordinary producer, so the session is in closure and the
-            // mark is attributable. Marked on the ATTEMPT, consistently with the informational
-            // path: a basis that shaped the user's numbers has been used whether or not the
-            // individual count returned.
-            markOrdinaryUse(state, ordinary)
+            // THE LEGACY TWIN IS DELIBERATELY UNBOUND. It is a discarded counterpart, not the
+            // operative basis — it still exists until L6 — so its arithmetic must not be disclosed
+            // as the basis that shaped the user's numbers. Only the SELECTED counter marks.
             const first = countBody(ordinary, text)
-            return Object.freeze({ ordinary: first, legacy: ordinary === legacy ? first : countBody(legacy, text) })
+            return Object.freeze({
+                ordinary: first,
+                legacy: unwrapCounter(ordinary) === legacy ? first : countBody(legacy, text),
+            })
         },
     })
 }
@@ -171,14 +176,86 @@ function prospectiveReadingIdentities(
     return identities
 }
 
+/**
+ * CP-ctx-058 L4 fixes 4 — THE MARK IS UNBYPASSABLE, because it lives on the object.
+ *
+ * Three times the use mark was placed at a call site and three times a producer reached around it:
+ * `countBody` (session-less, R3), then `pairedBodyCounter().count()` (L4 fixes 3) — which
+ * `post-management-baseline.ts` and `execute.ts` bypass by resolving a counter and calling
+ * `countBody(counter, text)` themselves. Marking per site cannot be completed by inspection: every
+ * new producer is a new chance to miss one, and two were missed.
+ *
+ * So the mark moves to the OBJECT A SESSION OBTAINS. Whatever a session resolves is bound to that
+ * session, and `count`/`countBatch` mark before delegating — so `countBody(counter, text)` marks at
+ * ANY site, by construction, with no per-site edit and no way to opt out short of resolving a
+ * counter some other way (which the source census test then flags).
+ *
+ * IDENTITY IS MEMOIZED PER (session, underlying counter). Returning a fresh wrapper per call would
+ * silently break `===` comparisons that already exist against the resolved counter; a stable
+ * wrapper keeps them meaningful. Descriptor comparisons additionally use `sameCounterArithmetic`,
+ * which is truer than object identity anyway: two objects with one descriptor are one arithmetic.
+ */
+const boundCounters = new WeakMap<object, Map<OrdinaryBodyCounter, OrdinaryBodyCounter>>()
+
+export function sessionBoundCounter(
+    state: SessionState,
+    counter: OrdinaryBodyCounter,
+): OrdinaryBodyCounter {
+    let perState = boundCounters.get(state as unknown as object)
+    if (!perState) {
+        perState = new Map()
+        boundCounters.set(state as unknown as object, perState)
+    }
+    const existing = perState.get(counter)
+    if (existing) return existing
+    const bound: OrdinaryBodyCounter = Object.freeze({
+        profileId: counter.profileId,
+        algorithmRevision: counter.algorithmRevision,
+        assetId: counter.assetId,
+        count(text: string): number {
+            markOrdinaryUse(state, counter)
+            return counter.count(text)
+        },
+        countBatch(texts: readonly string[]): number {
+            markOrdinaryUse(state, counter)
+            return counter.countBatch(texts)
+        },
+    })
+    perState.set(counter, bound)
+    underlyingCounters.set(bound, counter)
+    return bound
+}
+
+/**
+ * The counter a binding wraps, or the counter itself.
+ *
+ * ⚠ EXISTING `===` COMPARISONS ENCODE AN INVARIANT, NOT AN IDENTITY SHORTCUT. `pairedBodyCounter`
+ * skips the second count when ordinary and legacy are THE SAME OBJECT, because then one count
+ * genuinely serves both. Relaxing that to descriptor equality is not equivalent: a retained epoch
+ * whose descriptor IS legacy's resolves to a DISTINCT object, and skipping its count destroys the
+ * independence the legacy witness exists to provide — which is precisely what
+ * "requires an independent legacy-path count" reports. So the wrapper is unwrapped for comparison
+ * and the original object-identity semantics are preserved exactly.
+ */
+const underlyingCounters = new WeakMap<OrdinaryBodyCounter, OrdinaryBodyCounter>()
+
+export function unwrapCounter(counter: OrdinaryBodyCounter): OrdinaryBodyCounter {
+    return underlyingCounters.get(counter) ?? counter
+}
+
 export function resolveEpochBodyCounter(state: SessionState, epoch: unknown): OrdinaryBodyCounter | null {
     const descriptor = epochBodyDescriptor(epoch)
-    return descriptor ? (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).resolveDescriptor(descriptor) : null
+    const resolved = descriptor
+        ? (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).resolveDescriptor(descriptor)
+        : null
+    return resolved ? sessionBoundCounter(state, resolved) : null
 }
 
 /** A past accepted epoch selects this effect; today's request never selects its arithmetic. */
 export function activeOrdinaryCounter(state: SessionState): OrdinaryBodyCounter {
-    if (state.ordinaryCounterEpoch === null) return (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).legacy
+    if (state.ordinaryCounterEpoch === null) {
+        return sessionBoundCounter(state, (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).legacy)
+    }
     const counter = resolveEpochBodyCounter(state, state.ordinaryCounterEpoch)
     if (!counter) throw new Error("ICM ordinary body counter for the accepted epoch is unavailable")
     return counter
@@ -197,7 +274,11 @@ export function currentLegacyPathCount(state: SessionState): number | null {
     ) {
         return current.legacyCount
     }
-    if (activeOrdinaryCounter(state) === state.ordinaryCounters.legacy) return count
+    // UNWRAPPED object identity, preserving the original semantics exactly: `activeOrdinaryCounter`
+    // now returns a SESSION-BOUND wrapper, so a bare `===` against the raw legacy counter would be
+    // permanently false and this common path (no epoch ⇒ legacy is the selection) would throw
+    // instead of returning its count.
+    if (unwrapCounter(activeOrdinaryCounter(state)) === state.ordinaryCounters.legacy) return count
     throw new OrdinaryAccountingError(
         "Modern derived context count has no matching legacy-path counterpart",
     )

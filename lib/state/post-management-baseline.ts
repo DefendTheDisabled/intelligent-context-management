@@ -4,7 +4,7 @@ import { isMessageOutsideModelView } from "../shared-utils"
 import { isVisibleHostUserMessage, findMessageIndex } from "../messages/utils"
 import { collectMessageContents } from "../token-utils"
 import { setContextCount } from "./context-count"
-import { activeOrdinaryCounter, countBody } from "./ordinary-accounting"
+import { activeOrdinaryCounter, countBody, unwrapCounter } from "./ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 
 /**
@@ -125,7 +125,11 @@ export function armPostManagementBaseline(
 ): void {
     const anchor = findLastAssistantMessage(messages)
     const active = activeOrdinaryCounter(state)
-    if (active !== state.ordinaryCounters.legacy && legacyNewTokens === undefined) {
+    // UNWRAPPED identity: `activeOrdinaryCounter` returns a session-bound counter (CP-ctx-058 L4
+    // fixes 4), so a bare `!==` against the raw registry counter is ALWAYS true — every legacy
+    // session would be misclassified as modern and required to supply a legacy witness it never
+    // had to produce.
+    if (unwrapCounter(active) !== state.ordinaryCounters.legacy && legacyNewTokens === undefined) {
         throw new Error("Modern management baseline requires an independent legacy-path count")
     }
     const pairedLegacy = legacyNewTokens ?? approxNewTokens

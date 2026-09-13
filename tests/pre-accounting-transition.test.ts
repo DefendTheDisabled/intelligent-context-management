@@ -201,7 +201,13 @@ describe("CP-038 PA-1 — computeReconciliation is pure", () => {
     })
 })
 
-function jsonSafe(_key: string, value: any): any {
+function jsonSafe(key: string, value: any): any {
+    // CP-ctx-058 L4 fixes 4: omit DIAGNOSTIC use-evidence from whole-state comparisons. Ordinary
+    // counting now records which basis did this session's arithmetic, so the field changes on any
+    // counting path — which is not an accounting write, and is not what these cases guard.
+    // (`snapshotFields` needs its own guard: it stringifies each value separately, so the replacer
+    // sees the root key `""` there and this check cannot fire.)
+    if (key === "countedProfileIds") return undefined
     if (value instanceof Map) return [...value.entries()]
     if (value instanceof Set) return [...value.values()]
     return value
@@ -216,6 +222,12 @@ function snapshotFields(state: any): Record<string, string> {
     const out: Record<string, string> = {}
     for (const key of Object.keys(state)) {
         if (key === "contextAwareness") continue
+        // CP-ctx-058 L4 fixes 4: `countedProfileIds` is DIAGNOSTIC use-evidence, not accounting
+        // state, and this view is defined as "the state fields an accounting step could touch".
+        // Ordinary counting now records which basis did the session's arithmetic, so the field
+        // legitimately changes on any counting path; including it would make these immutability
+        // cases fail for a reason outside the duty they state.
+        if (key === "countedProfileIds") continue
         const v = state[key]
         if (typeof v === "function") continue
         out[key] = JSON.stringify(v, jsonSafe)

@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
 import { createOrdinaryCounterRegistry, type ClassProxyPolicy } from "../lib/accounting/registry.js"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
+import { unwrapCounter } from "../lib/state/ordinary-accounting.js"
 import {
     CLAUDE_MODEL_REGISTRATIONS,
     corroboratesReportedApiModelId,
@@ -608,7 +609,13 @@ describe("CP-ctx-058 L1 — T2: real-registry selection through observeReadingCu
             registry.legacy.profileId,
         )
         assert.equal(decision.kind, "declared-fallback")
-        assert.equal(decision.kind === "declared-fallback" && decision.counter, registry.legacy)
+        // CP-ctx-058 L4 fixes 4: the decision's counter is SESSION-BOUND, so it is structurally
+        // identical to the registry's legacy counter but not reference-equal. The duty here is
+        // "this identity resolves to LEGACY arithmetic", which unwrapping preserves exactly.
+        assert.equal(
+            decision.kind === "declared-fallback" && unwrapCounter(decision.counter),
+            registry.legacy,
+        )
     })
 
     it("an unknown route and an unregistered exact id both reach the declared alternative", async () => {

@@ -31,6 +31,7 @@ import {
     resolveInformationalBasis,
 } from "../lib/messages/informational-basis.js"
 import { pairedBodyCounter } from "../lib/state/ordinary-accounting.js"
+import { estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
 import { createSessionState } from "../lib/state/state.js"
@@ -979,6 +980,57 @@ describe("CP-058 L4 fix — the disclosure waits for THIS session's counting (R3
             1,
             "sweep's own arithmetic is disclosable use, even with informational valuation unavailable",
         )
+    })
+
+    it("⚠ PRODUCER: HOLD growth alone discloses (L4 fixes 4)", async () => {
+        // Astra's reproduction. `estimatePostAnchorGrowth` resolves its own counter and calls
+        // `countBody` directly — bypassing the mark that L4 fixes 3 put inside
+        // `pairedBodyCounter().count()`. Before the binding, a restored legacy HOLD plus
+        // post-anchor text counted twice and disclosed NOTHING with `countedProfileIds` empty.
+        //
+        // It now marks because the counter it resolves is SESSION-BOUND, which is the same reason
+        // execute's summary callbacks mark: the binding is at the object, not at the call site.
+        const state = sessionWithRequest("ses_hold")
+        assert.equal(
+            hasCounterBeenUsed(state.countedProfileIds, legacyProfile(state)),
+            false,
+            "premise: nothing has counted yet",
+        )
+
+        const messages: any[] = [
+            {
+                info: { id: "a1", sessionID: "ses_hold", role: "assistant", time: { created: 100 } },
+                parts: [{ id: "a1t", type: "text", messageID: "a1", text: "anchor" }],
+            },
+            {
+                info: { id: "u2", sessionID: "ses_hold", role: "user", time: { created: 200 } },
+                parts: [{ id: "u2t", type: "text", messageID: "u2", text: "POST-ANCHOR ".repeat(20) }],
+            },
+        ]
+        const baseline: any = {
+            active: true,
+            baselineCount: 100,
+            baselineUsagePct: 10,
+            anchorMessageId: "a1",
+            anchorCreatedAt: 100,
+            overflowReasoningCarry: 0,
+        }
+
+        estimatePostAnchorGrowth(state, messages, baseline, new Set<string>())
+
+        assert.equal(
+            hasCounterBeenUsed(state.countedProfileIds, legacyProfile(state)),
+            true,
+            "HOLD growth is this session's arithmetic, so it is disclosable use",
+        )
+        await noteBasisUseAtIngress(
+            clientFor("ses_hold"),
+            state,
+            "ses_hold",
+            noopLogger,
+            "HOLD growth",
+        )
+        assert.equal(takeUnattemptedBasisNotices().length, 1)
     })
 
     it("⚠ R3 ACCEPTANCE: two sessions, one counts — only that one discloses", async () => {
