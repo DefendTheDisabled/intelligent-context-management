@@ -686,6 +686,15 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     /** seq → the compress summary's token count as COMMITTED (real ID), for the per-intent rebuild. */
     const boundSummaryTokensBySeq = new Map<number, number>()
     const legacyBoundSummaryTokensBySeq = new Map<number, number>()
+    // CP-ctx-058 §5.3 step 5 — the same real-summary correction the per-intent rebuild applies,
+    // accumulated SPLIT BY THE MANAGEMENT ANCHOR so overflow preflight can consume a bound-real
+    // partition instead of the staged placeholder one. Accumulated in the loop below rather than
+    // in a second pass, so the placeholder values are read exactly once and the correction cannot
+    // drift from the totals computed beside it.
+    let preAnchorSummaryCorrection = 0
+    let postAnchorSummaryCorrection = 0
+    let legacyPreAnchorSummaryCorrection = 0
+    let legacyPostAnchorSummaryCorrection = 0
 
     for (const draft of compressDrafts) {
         const seq = seqByKey.get(authoredKeyId(draft.authoredKey))
@@ -766,10 +775,37 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         legacyBoundSummaryTokensBySeq.set(seq, legacyBoundSummaryTokens)
         boundSummaryTokenTotal += boundSummaryTokens
         legacyBoundSummaryTokenTotal += legacyBoundSummaryTokens
-        placeholderSummaryTokenTotal +=
-            op?.tool === "compress" ? (op.newSummaryTokens ?? 0) : 0
-        legacyPlaceholderSummaryTokenTotal +=
+        // Bound to locals so the placeholder rule has ONE home. It used to be written inline
+        // twice, in the two `+=` below; CP-ctx-058 §5.3 step 5 needs the same two values again
+        // for the anchor split, and a third and fourth inline copy is how two of them end up
+        // disagreeing after an unrelated edit.
+        const placeholderSummaryTokens = op?.tool === "compress" ? (op.newSummaryTokens ?? 0) : 0
+        const legacyPlaceholderSummaryTokens =
             op?.tool === "compress" ? (op.legacyTokens?.summary ?? op.newSummaryTokens ?? 0) : 0
+        placeholderSummaryTokenTotal += placeholderSummaryTokens
+        legacyPlaceholderSummaryTokenTotal += legacyPlaceholderSummaryTokens
+
+        // CP-ctx-058 §5.3 step 5 — place this intent's correction on the anchor side its delta
+        // was counted into. FAIL CLOSED on a missing classification rather than choosing a side:
+        // the correction's sign decides whether preflight reports the next request as larger or
+        // smaller, and a silently misplaced one is a wrong number on the transport floor, which
+        // is the one error direction overflow cannot absorb.
+        const preAnchorSide = prepared.candidate.preAnchorBySeq.get(seq)
+        if (preAnchorSide === undefined) {
+            throw new UnboundDraftError(
+                `Staged compress (seq ${seq}) has no recorded management-anchor side; bind ` +
+                    `refuses to place its real-summary correction (CP-ctx-058 §5.3 step 5).`,
+            )
+        }
+        if (preAnchorSide) {
+            preAnchorSummaryCorrection += boundSummaryTokens - placeholderSummaryTokens
+            legacyPreAnchorSummaryCorrection +=
+                legacyBoundSummaryTokens - legacyPlaceholderSummaryTokens
+        } else {
+            postAnchorSummaryCorrection += boundSummaryTokens - placeholderSummaryTokens
+            legacyPostAnchorSummaryCorrection +=
+                legacyBoundSummaryTokens - legacyPlaceholderSummaryTokens
+        }
 
         const topology = {
             selectedSourceMessageIds: exactTopology.selectedSourceMessageIds,
@@ -1112,22 +1148,51 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // batch also consumes fails CJ-4.4 here rather than at the next load.
     // Whole-graph validation runs below after every new record has its integrity seal.
 
-    // Gate C B2a — V2, carried onto the bound object so the values overflow preflight APPLIES
-    // are the values this candidate is sealed against. Read from `prepared.candidate`, which is
-    // the very object `installStagedQueue` consumes: `prepareDegradedCommitCandidate` spreads
-    // `prepared` unchanged when a commit exists, so the two cannot be different numbers.
+    // Gate C B2a — the arm overflow preflight APPLIES, carried onto the bound object so the
+    // values it applies are the values this candidate is sealed against. Based on
+    // `prepared.candidate`, which is the very object `installStagedQueue` consumes:
+    // `prepareDegradedCommitCandidate` spreads `prepared` unchanged when a commit exists.
     //
-    // The management-anchor partition is what preflight uses, and it lives only here — bind's
+    // The management-anchor partition is what preflight uses, and it lives ONLY here — bind's
     // own `overflowEffects` partitions by the provider READING instead, which answers a
-    // different question and must not be substituted (CP-053's V2/V3 relationship).
+    // different question and must not be substituted; `ordinaryEffects`/`legacyPathEffects`
+    // carry one signed total and no split at all.
+    //
+    // ⚠ CP-ctx-058 §5.3 step 5 / §6 row 8 — BOUND-REAL, not the staged placeholder.
+    //
+    // The candidate values every compress summary through
+    // `PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE`, so for one counted compress with removed
+    // mass `r`, placeholder summary `p` and committed summary `s`, preflight used to apply
+    // `r - p` for a commit that actually cost `r - s`. Bind was already handed the real-summary
+    // callback and already rebuilt its per-intent values from it — CP §6 row 8's complaint is
+    // precisely that preflight kept "an unused actual-summary callback beside prepared
+    // placeholder credit". The correction is now applied here, on the anchor side each intent
+    // was counted into, so the ONE arm both application paths read is denominated in committed
+    // bytes.
+    //
+    // The total is the sum of the two partitioned corrections rather than the independently
+    // accumulated `summaryCorrection`, so the split and the total cannot disagree with each
+    // other by construction. They are provably the same number — both loops read the same seqs
+    // and the same placeholder rule — and `tests/cp058-l5b-bound-real-preflight.test.ts` pins
+    // the cross-arm consequence (`totalDelta === ordinaryEffects.finalSignedDelta`) rather than
+    // leaving it a coincidence.
+    //
+    // Unbound batches never reach here: `installStagedQueue` falls back to the candidate, whose
+    // placeholder figures are the truthful account of what a degraded apply actually did.
     const stagedApplicationEffects: StagedApplicationEffects = {
-        representation: "staged-placeholder",
-        totalDelta: prepared.candidate.totalDelta,
-        preAnchorDelta: prepared.candidate.preAnchorDelta,
-        postAnchorDelta: prepared.candidate.postAnchorDelta,
-        legacyTotalDelta: prepared.candidate.legacyTotalDelta,
-        legacyPreAnchorDelta: prepared.candidate.legacyPreAnchorDelta,
-        legacyPostAnchorDelta: prepared.candidate.legacyPostAnchorDelta,
+        representation: "bound-real",
+        totalDelta:
+            prepared.candidate.totalDelta -
+            (preAnchorSummaryCorrection + postAnchorSummaryCorrection),
+        preAnchorDelta: prepared.candidate.preAnchorDelta - preAnchorSummaryCorrection,
+        postAnchorDelta: prepared.candidate.postAnchorDelta - postAnchorSummaryCorrection,
+        legacyTotalDelta:
+            prepared.candidate.legacyTotalDelta -
+            (legacyPreAnchorSummaryCorrection + legacyPostAnchorSummaryCorrection),
+        legacyPreAnchorDelta:
+            prepared.candidate.legacyPreAnchorDelta - legacyPreAnchorSummaryCorrection,
+        legacyPostAnchorDelta:
+            prepared.candidate.legacyPostAnchorDelta - legacyPostAnchorSummaryCorrection,
     }
 
     // --- (11) fingerprints + the shared commit ----------------------------

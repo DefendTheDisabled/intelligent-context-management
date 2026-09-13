@@ -835,6 +835,25 @@ export interface QueueApplicationCandidate {
     // here is the same discipline `manageMessageIds` already serves (see `directIds`): one
     // derivation, read by both writers, rather than a second loop free to diverge.
     survivingDirectCallIds: string[]
+    /**
+     * CP-ctx-058 §5.3 step 5 — seq → which side of the MANAGEMENT ANCHOR this intent fell on.
+     *
+     * Carried for the same reason `survivingDirectCallIds` is: bind needs a decision this
+     * function has already made, and a second derivation is free to diverge from the first.
+     * Bind applies the real-summary correction per intent, so it must place each correction on
+     * the anchor side that intent's delta was counted into — and `isPreAnchorOperation` is the
+     * ONE home for that question (it resolves block prunes by their anchor message and regions
+     * by their callback parent, neither of which a naive call-ID scan finds). Re-deriving it in
+     * bind would mean a second classifier over a different message array, which is exactly the
+     * drift this codebase keeps having to correct.
+     *
+     * TOTAL over the ops this candidate was computed from: the loop below records every entry,
+     * and bind reads it only for seqs present in its own per-intent map, which is built from the
+     * same `effectiveOps`. A corrected seq missing from here is a producer inconsistency, and
+     * bind fails closed on it rather than silently choosing a side — the direction of a
+     * misplaced correction changes the reported request size on the transport floor.
+     */
+    preAnchorBySeq: Map<number, boolean>
 }
 
 /**
@@ -1301,6 +1320,10 @@ function computeQueueApplication(
     let legacyTotalDelta = 0
     let legacyPreAnchorDelta = 0
     let legacyPostAnchorDelta = 0
+    // CP-ctx-058 §5.3 step 5 — the anchor decision, recorded as it is made so bind can place
+    // each real-summary correction on the side that intent's delta was counted into. See the
+    // field's own note on `QueueApplicationCandidate` for why bind must not re-derive it.
+    const preAnchorBySeq = new Map<number, boolean>()
 
     const recordOrigin = (callID: string, origin: ManageOrigin | undefined): void => {
         if (origin) {
@@ -1341,6 +1364,10 @@ function computeQueueApplication(
         // Hoisted so the block-removal branch can record its OWN share of the split without
         // asking the same question twice and risking two different answers.
         const preAnchor = isPreAnchorOperation(op, messages, anchorIndex)
+        // Recorded at the point of decision, for the same reason it is hoisted: bind asks this
+        // same question about the same intent, and a second derivation there could answer
+        // differently (CP-ctx-058 §5.3 step 5).
+        preAnchorBySeq.set(op.seq, preAnchor)
         const contribution = contributions.get(op.seq)!
         const ordinaryDelta = contribution.ordinary
         const legacyDelta = contribution.legacy
@@ -1536,6 +1563,7 @@ function computeQueueApplication(
         origins,
         creditedTokens,
         survivingDirectCallIds,
+        preAnchorBySeq,
     }
 }
 

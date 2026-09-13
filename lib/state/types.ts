@@ -2361,22 +2361,42 @@ export interface LegacyPathEffects {
 }
 
 /**
- * V2 — the staged-placeholder application arithmetic the OVERFLOW-PREFLIGHT path applies, in
- * both currencies, partitioned by the MANAGEMENT ANCHOR.
+ * The application arithmetic the OVERFLOW-PREFLIGHT path applies, in both currencies,
+ * partitioned by the MANAGEMENT ANCHOR.
  *
- * A distinct arm rather than a reading of `legacyPathEffects`, because the three values are
- * genuinely different questions. V3 (`legacyPathEffects`, `bound-real`) is `r - s` and answers
- * "what did the committed bytes cost"; V2 is `r - p` and answers "what does the path that
- * applies before a real summary exists report". Preflight consumes V2 by design (CP-053), and
- * bind's provider-reading partition in `overflowEffects` answers a third question again.
+ * A distinct arm rather than a reading of `legacyPathEffects`, because the values answer
+ * genuinely different questions. `legacyPathEffects` partitions nothing — it carries one
+ * signed total — and bind's `overflowEffects` partitions by the provider READING, which is a
+ * third question again (§6.1: pre/post-reading attribution). **The management-anchor split
+ * lives only here**, which is why preflight cannot substitute either of the others.
+ *
+ * ⚠ CP-ctx-058 §5.3 step 5 / §6 row 8 — THE REPRESENTATION IS NOW DISCRIMINATED, and on the
+ * bound path it is `bound-real`. Preflight used to consume V2, the staged-PLACEHOLDER
+ * arithmetic: for one counted compress with removed mass `r`, staged placeholder summary `p`
+ * and real summary `s`, it applied `r - p` while the commit actually cost `r - s`. Bind was
+ * already handed a real-summary callback (`countSummaryTokens`) and already computed the
+ * corrected per-intent values — CP §6 row 8's complaint is exactly that preflight "keeps an
+ * unused actual-summary callback beside prepared placeholder credit". It now consumes the
+ * correction, applied to the anchor side each intent belongs to, so `totalDelta` here equals
+ * `ordinaryEffects.finalSignedDelta` by construction rather than by coincidence.
+ *
+ * The discriminator matches `LegacyPathEffects.representation` deliberately: same two words,
+ * same meaning, so the codebase has one vocabulary for "plan" versus "committed bytes" rather
+ * than two. `staged-placeholder` remains reachable and remains TRUTHFUL on the DEGRADED
+ * (unbound) route, where `installStagedQueue` falls back to the candidate — a batch that never
+ * bound a commit has no real summary to be denominated against, so the placeholder figures are
+ * what it actually applied. §5.5's "distinct planned/bound-real representation scopes" is
+ * preserved by keeping both forms, each where it is true, with the discriminator naming which.
  *
  * It is sealed because it is APPLIED. The bound digest previously covered V1, the overflow arm
  * and V3 only, so perturbing the carried placeholder `p` moved the applied preflight legacy
  * base while every hashed arm stayed put — two candidates with different applied arithmetic
- * could share one bound identity (Gate C B2a).
+ * could share one bound identity (Gate C B2a). The seal's PURPOSE survives this change and its
+ * discriminator moves with it: what is applied is now the bound-real anchor partition, which no
+ * other hashed arm carries (`ordinaryEffects` hashes `finalSignedDelta`, never the split).
  */
 export interface StagedApplicationEffects {
-    readonly representation: "staged-placeholder"
+    readonly representation: "staged-placeholder" | "bound-real"
     readonly totalDelta: number
     readonly preAnchorDelta: number
     readonly postAnchorDelta: number

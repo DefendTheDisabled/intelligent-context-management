@@ -148,10 +148,22 @@ describe("D2b overflow-withheld compress valuation", () => {
             const event = withheld.f.events.findLast((entry) => entry.message === "Queue executed")
             assert.ok(event)
             assert.equal(event.fields.ordinaryPath, "V1-selected")
-            assert.equal(
-                event.fields.legacyPath,
-                path === "explicit" ? "V3-bound-real" : "V2-staged-placeholder",
-            )
+            // CP-ctx-058 L5b §5.3 step 5 — SUPERSEDED EXPECTATION, named.
+            //
+            // This asserted the two paths report DIFFERENT representations, which was true while
+            // autonomous preflight consumed the staged placeholder arm. Preflight now consumes the
+            // bound-real arm exactly as explicit execute does, so a bound apply reports
+            // `V3-bound-real` whichever path drove it, and the old expectation would pin the
+            // defect §6 row 8 exists to close. The duty it served — that this field truthfully
+            // names what was applied — is preserved and is why the value had to change.
+            assert.equal(event.fields.legacyPath, "V3-bound-real")
+            // ⚠ NON-DISCRIMINATING FOR REPRESENTATION, deliberately recorded so a later reader
+            // does not mistake this suite for coverage of the placeholder/real distinction. These
+            // expectations are computed from the STAGED placeholder summary, and they hold on both
+            // paths only because this fixture's committed summary happens to be the same size —
+            // `r - p` and `r - s` coincide here. The distinction is covered by
+            // `tests/cp058-l5b-bound-real-preflight.test.ts`, which sets the two sizes apart on
+            // purpose. This suite's own duty is the M/L notice valuation below, which is unaffected.
             assert.equal(event.fields.plannedTokens, expectedMDelta)
             assert.equal(event.fields.legacyPlannedTokens, expectedLDelta)
 

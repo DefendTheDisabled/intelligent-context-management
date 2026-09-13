@@ -489,6 +489,14 @@ export function applyQueueOnOverflowPreflight(
     let legacyBaseBeforeApply: number | null = null
 
     let applied: ApplyStagedQueueResult
+    // CP-ctx-058 §5.3 step 5 — the representation this path actually applied, hoisted so the
+    // log below can name it. It is no longer a constant: since L5b a bound preflight consumes
+    // the BOUND-REAL arm (`r - s`), and only the degraded route still applies the staged
+    // placeholder (`r - p`). Reporting `V2-staged-placeholder` unconditionally would now be
+    // false on the ordinary path, and this field is exactly what the field-test corpus analysis
+    // discriminates the two paths by — a stale label there is a wrong answer in the evidence,
+    // not a cosmetic slip.
+    let appliedRepresentation: "V2-staged-placeholder" | "V3-bound-real" = "V2-staged-placeholder"
     try {
         legacyBaseBeforeApply = currentLegacyPathCount(state)
         // CP-037 B-1F — same apply-time valuation as the explicit path, from the one shared
@@ -515,6 +523,7 @@ export function applyQueueOnOverflowPreflight(
             path: "overflow-preflight",
             logger,
         })
+        appliedRepresentation = bound ? "V3-bound-real" : "V2-staged-placeholder"
         const commitPrepared = prepareDegradedCommitCandidate(state, prepared, bound)
         applied = installStagedQueue(state, commitPrepared, bound)
     } catch (error) {
@@ -528,7 +537,7 @@ export function applyQueueOnOverflowPreflight(
         })
         return null
     }
-    logQueueExecuted(logger, applied)
+    logQueueExecuted(logger, applied, appliedRepresentation)
     // CP-036 §6.4 — a reset apply on this path, which drives both the baseline supersession
     // below and the completion test. `opCount > 0` is what makes it an APPLY rather than an
     // attempt.
@@ -739,7 +748,19 @@ export async function noteBasisUseAtIngress(
         })
         return
     }
-    const effectiveJob = ordinaryUsed ? job : "overflow"
+    // CP-ctx-058 L5b — NAME EVERY JOB THE EVIDENCE CAME FROM.
+    //
+    // This collapsed to a single job: `ordinaryUsed ? job : "overflow"`. A transform that counted
+    // through BOTH ledgers therefore named only the ordinary one, and the transport-safety work
+    // that also ran went undisclosed — the notice under-reported what the basis affected. The
+    // ledger already supported the fix (`PendingBasisNotice.jobs` is an array, `recordBasisUse`
+    // dedupes on append, and `formatBasisNotice` renders "a and b"); only this site was choosing.
+    //
+    // The two ledgers stay DISTINCT rather than being merged behind one flag: `countedProfileIds`
+    // and `countedProjectionBasisIds` answer different questions, which is exactly why L5a fixes 3
+    // separated them, and the diagnostic below records each basis on its own.
+    const primaryJob = ordinaryUsed ? job : "overflow"
+    const alsoOverflow = ordinaryUsed && projectionUsed && primaryJob !== "overflow"
 
     const owner = await resolveOwnerSessionId(sessionID, async (id) =>
         // An SDK error tuple is a FAILED lookup, not a root session — see
@@ -778,8 +799,31 @@ export async function noteBasisUseAtIngress(
                   })`,
         // The job the EVIDENCE came from — `overflow` when only the projection basis was used, so
         // the notice names the work that actually counted rather than the ingress that noticed.
-        job: effectiveJob,
+        job: primaryJob,
     })
+    // CP-ctx-058 L5b — the SECOND job, when one transform's evidence came from both ledgers.
+    //
+    // This always MERGES (the call above just created or merged the record under the same key),
+    // so only `job` is load-bearing here; `basisLabel` is inert on a merge and is passed as the
+    // projection's own basis because that is the honest value for this contribution rather than a
+    // copy of the ordinary one.
+    //
+    // BOUNDED RESIDUAL, recorded rather than silently accepted: the ledger keys on
+    // `(ownerSessionId, modelLabel, status)`, not on basis, so when a session's two jobs counted
+    // through DIFFERENT bases the emitted sentence names both jobs but only the ordinary basis.
+    // Widening the key is an L4 coalescing-contract change and is deliberately not taken here; the
+    // diagnostic below carries both bases so the distinction survives in the evidence.
+    if (alsoOverflow) {
+        recordBasisUse({
+            ownerSessionId: owner.ownerSessionId,
+            ownerResolved: owner.resolved,
+            sessionId: sessionID,
+            modelLabel,
+            status,
+            basisLabel: `a general-purpose estimator (${projectionBasisId})`,
+            job: "overflow",
+        })
+    }
     // CP-ctx-058 L4 fix — EVERY contribution is recorded, not only the one that creates.
     //
     // A merge previously returned `null` and wrote nothing, so a burst of delegated sessions — or
@@ -787,19 +831,31 @@ export async function noteBasisUseAtIngress(
     // user-facing notice is deliberately ONE message, which is exactly why the diagnostic record
     // must carry the rest: otherwise the only evidence that five sessions hit an unqualified basis
     // is a single line that names one of them.
+    // CP-ctx-058 L5b — the two ledgers' evidence, kept SEPARABLE in the record. The emitted
+    // sentence can name only one basis (see the residual noted above), so this is where a session
+    // whose management and transport-safety work counted through different bases stays
+    // diagnosable. `null` means that ledger supplied no evidence this transform, which is a
+    // different fact from "the same basis served both".
     const key = { ownerSessionId: owner.ownerSessionId, modelLabel, status }
+    const evidence = {
+        jobs: alsoOverflow ? [primaryJob, "overflow"] : [primaryJob],
+        ordinaryBasisId: ordinaryUsed ? selection.counter.profileId : null,
+        projectionBasisId: projectionUsed ? projectionBasisId : null,
+    }
     if (created) {
         logger.debug("Counter-basis notice created", {
             ...key,
             ownerResolved: created.ownerResolved,
             sessionId: sessionID,
             job,
+            ...evidence,
         })
     } else {
         logger.debug("Counter-basis notice contribution merged", {
             ...key,
             sessionId: sessionID,
             job,
+            ...evidence,
             note: "already disclosed or pending under this key",
         })
     }
