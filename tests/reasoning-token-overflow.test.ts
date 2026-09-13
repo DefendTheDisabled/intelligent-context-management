@@ -1094,20 +1094,35 @@ describe("§8 provider-differential reach floor + encode-throw fallback", () => 
         )
     })
 
-    it("encode-throw fallback: a disallowed special token → countO200k returns Buffer.byteLength (never throws)", () => {
+    /**
+     * CP-ctx-058 L5a / EP-C — SUPERSEDED DUTY, inverted deliberately.
+     *
+     * This asserted that `countO200k` SWALLOWED an encode error and returned `Buffer.byteLength`.
+     * The arithmetic was defensible; the label was not. Reporting a byte count under the `o200k`
+     * name is the mislabelling EP-11 and §5.4 forbid — "No number from X is reported solely as Y"
+     * — and, worse, it hid the failure so completely that nothing downstream could drop the
+     * affected candidate or record that anything had gone wrong.
+     *
+     * The primitive now PROPAGATES, and §5.4's policy receives it path-specifically. This case
+     * keeps the same input and asserts the opposite outcome, which is what makes it a real
+     * discriminator: restoring the catch turns these `throws` red immediately.
+     *
+     * ⚠ THE OTHER HALF OF THIS CONTRACT IS NOT HERE. That a propagated error does not abort the
+     * request — candidate dropped with zero credit, growth degraded under an explicit label, the
+     * floor still running — is asserted against the real producers in
+     * `tests/cp058-l5a-projection-transaction.test.ts`. A unit test of the primitive cannot
+     * establish it, and must not be read as if it had.
+     */
+    it("encode-throw PROPAGATES: a disallowed special token is no longer swallowed as bytes", () => {
         const gpt = resolveOverflowTokenCounter({ modelId: "gpt-5.6" })
-        // o200k `encode` throws on a raw special token; the counter must fall back, not propagate.
         const special = "<|endoftext|>"
-        assert.equal(
-            gpt.count(special),
-            Buffer.byteLength(special, "utf8"),
-            "falls back to byte length on encode throw",
-        )
-        assert.ok(Number.isFinite(gpt.count(special)))
-        // countBatch (joins then encodes) is also protected.
-        assert.equal(
-            gpt.countBatch([special, "<|fim_prefix|>"]),
-            Buffer.byteLength([special, "<|fim_prefix|>"].join(" "), "utf8"),
-        )
+        assert.throws(() => gpt.count(special), /Disallowed special token/)
+        // countBatch joins then encodes, so it propagates through the same path.
+        assert.throws(() => gpt.countBatch([special, "<|fim_prefix|>"]), /Disallowed special token/)
+        // ⚠ CONFUSABLE NEGATIVE, through the SAME counter: ordinary text still counts normally, so
+        // the assertions above are about the special token and not about a counter that now throws
+        // on everything — which a removal that broke the encoder outright would also satisfy.
+        assert.ok(gpt.count("ordinary prose counts normally") > 0)
+        assert.ok(gpt.countBatch(["ordinary", "prose"]) > 0)
     })
 })

@@ -6,14 +6,30 @@ export const LEGACY_ALGORITHM_REVISION = "0.0.4"
 export const LEGACY_ASSET_ID =
     "lock-closure-sha256:f1c647718889aebfa9d138e34ac055f746702565b1c366e98115cacfbae87cc0"
 
-/** Incumbent primitive, including its incumbent fallback; rough and overflow users retain it. */
+/**
+ * The incumbent primitive. CP-ctx-058 §5.4 REMOVED ITS HIDDEN ROUGH FALLBACK.
+ *
+ * It returned `Math.round(text.length / 4)` on any failure — silently, under the legacy profile's
+ * own name. Two separate defects, and the second is the one §5.4 names: the number UNDER-counts
+ * dense or non-Latin text (characters are not tokens, and `/4` is a Latin-prose rule of thumb), so
+ * a failure here produced a projection that reads LOW — the under-projection direction, on the
+ * path the transport floor depends on. And it was invisible, so nothing downstream could drop the
+ * affected candidate, degrade the affected term, or record that anything had happened at all.
+ *
+ * It now PROPAGATES, and each path's own policy receives it:
+ *
+ *   - ordinary — `countBody` wraps it as `OrdinaryAccountingError`, which §5.4's management row
+ *     requires to reach the dependent operation *before* it stages or installs;
+ *   - overflow — when a held legacy estimate makes this the transaction's P (§5.2 row 4), the
+ *     guarded helpers in `messages/overflow-currency.ts` catch it and apply the path-specific
+ *     rule: drop the candidate with zero credit, or degrade the term to a LABELLED byte length.
+ *
+ * Byte length is the only honest degraded substitute, because it is a true upper bound; `/4` never
+ * was one.
+ */
 export function countLegacyBody(text: string): number {
     if (!text) return 0
-    try {
-        return anthropicCountTokens(text)
-    } catch {
-        return Math.round(text.length / 4)
-    }
+    return anthropicCountTokens(text)
 }
 
 export const LEGACY_BODY_COUNTER = createOrdinaryBodyCounter({

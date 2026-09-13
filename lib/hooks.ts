@@ -32,6 +32,10 @@ import {
     resolveOverflowCounterIdentity,
     resolveQueueCurrencyIdentity,
 } from "./messages/overflow-protection"
+import {
+    buildOverflowProjectionTransaction,
+    resolveTransactionCounter,
+} from "./messages/overflow-currency"
 import { computeJournalReconciliation } from "./messages/journal-reconciliation"
 import {
     buildToolIdList,
@@ -1052,6 +1056,43 @@ async function discloseBasisAtCommandIngress(
  * false: the stored value already has reasoning subtracted, so the prior `+ reasoning` was a
  * correct compensation that eecf68a wrongly removed.)
  */
+/**
+ * CP-ctx-058 §5.3 step 2 — the OUTGOING request's identity and limits, for the projection context.
+ *
+ * The outgoing request is a different question from the accepted reading, and the transaction
+ * carries both precisely because they can disagree: §5.2 row 3 is the case where an A-derived
+ * estimate is projected for an outgoing B request, and the contract there is to keep A's base and
+ * A's profile while retaining **B's real limits**. Reading the limits off the reading, or the
+ * profile off the outgoing model, would each collapse that row onto the wrong side.
+ */
+function outgoingRequestIdentity(state: SessionState) {
+    return {
+        providerId: state.modelLimitsFor?.providerId ?? null,
+        modelId: state.modelLimitsFor?.modelId ?? null,
+        apiModelId: state.modelLimitsFor?.apiModelId ?? null,
+        inputLimit: state.modelInputLimit ?? null,
+        contextLimit: state.modelContextLimit ?? null,
+    }
+}
+
+/**
+ * §4.1's invariant, made observable at the two binding sites: no ingress should have left an
+ * engine unprepared for the synchronous accounting region below.
+ *
+ * A WARNING, never a throw. The synchronous bounded fallback (CP EP-5) is a real, measured path
+ * that produces CORRECT counts — it is only in the wrong place, so the honest response is to say
+ * so and continue. Failing the transform over it would convert a latency note into an outage on
+ * the transport-safety floor.
+ */
+function warnOnSynchronousFallbacks(state: SessionState, logger: Logger, surface: string): void {
+    const fallbacks = state.ordinaryCounters?.synchronousFallbacks?.() ?? []
+    if (fallbacks.length === 0) return
+    logger.warn("Ordinary counter took a synchronous fallback inside the transform", {
+        surface,
+        fallbacks: fallbacks.map((record) => `${record.dependencyId}:${record.surface}`),
+    })
+}
+
 export function updateContextUsage(
     state: SessionState,
     config: PluginConfig,
@@ -1116,13 +1157,51 @@ export function updateContextUsage(
     // that makes `reading` an identity rather than a re-scan, which is why both travel on the
     // same record.
     const overflowCounterIdentity = resolveOverflowCounterIdentity(config, messages)
-    const overflowCounter = resolveOverflowTokenCounter(overflowCounterIdentity)
+    // CP-ctx-058 §5.3 steps 1-2 — BIND THE LINEAGE, not just the identity.
+    //
+    // P comes from the OBSERVER'S OWN DECISION, which has already run at `:1076`: the transition
+    // `observeReadingCurrency` produced carries the epoch it selected, and that epoch embeds the
+    // body profile. Re-deriving P from the outgoing model here would be a second resolution of a
+    // question the observer already answered — and would answer it differently on exactly the
+    // supported case the observer exists to handle, a saved Opus reading under an outgoing GPT
+    // request (§5.2 row 3: keep the A-derived base, P = E, do NOT relabel E as Q).
+    //
+    // `heldLegacy` is the one thing the descriptor cannot tell us. §5.2 row 4 retires the ×1.35
+    // factor for a resumed pre-058 legacy HOLD, while §5.3's fallback selection KEEPS that factor
+    // for an unqualified Claude route on a fresh selection — and both carry the legacy descriptor.
+    // Two sources, because the HOLD is visible differently on the step that admits it and on the
+    // steps that continue it: `preserveLegacyBaseline` is the observer's own admission, and a
+    // still-active baseline under a derived count is a HOLD already in progress.
+    const heldLegacy =
+        ordinary.currency?.preserveLegacyBaseline === true ||
+        (state.contextAwareness.postManagementBaseline?.active === true &&
+            state.contextAwareness.lastTokenCountProvenance === "derived")
+    const projectionTransaction = buildOverflowProjectionTransaction({
+        identity: overflowCounterIdentity,
+        epoch: ordinary.currency?.epoch ?? state.ordinaryCounterEpoch,
+        heldLegacy,
+        base: state.contextAwareness.lastTokenCount,
+        outgoing: outgoingRequestIdentity(state),
+    })
+    state.overflowBoundEffects.transaction = projectionTransaction
+    // §5.3 step 2's "resolve its executable counter from the process registry", and the invariant
+    // §4.1 states for the whole synchronous accounting region: preparation happened at the
+    // ingress, so nothing here may yield. A non-empty fallback list means a consumer reached an
+    // engine no ingress prepared — reported, never thrown: a diagnostic must not fail the request
+    // it describes.
+    warnOnSynchronousFallbacks(state, logger, "ordinary-binding")
+    const overflowCounter = resolveTransactionCounter(state, projectionTransaction)
     const bindConservativeOverflowEffects = () => {
         state.overflowBoundEffects = {
             fullProjectionRequired: true,
             growthCharge: 0,
             reading: null,
             counter: overflowCounterIdentity,
+            // Carried on the conservative branch too, for the same reason `counter` is: a step
+            // with no usable reading still produces charges and still projects, so it still has a
+            // currency. Tying the transaction to the reading would re-open C-4's defect on
+            // precisely the branch that full-projects.
+            transaction: projectionTransaction,
         }
     }
     if (ordinary.selected && !ordinary.currency) {
@@ -1183,8 +1262,19 @@ export function updateContextUsage(
               ...outcome.transition.overflow,
               reading: outcome.transition.providerReading?.identity ?? null,
               counter: overflowCounterIdentity,
+              transaction: projectionTransaction,
           }
-        : { ...outcome.overflow, reading: null, counter: overflowCounterIdentity }
+        : {
+              ...outcome.overflow,
+              reading: null,
+              counter: overflowCounterIdentity,
+              transaction: projectionTransaction,
+          }
+    // §5.3 step 1 — the transaction's reading is the SAME reading the count was denominated
+    // against, taken from the transition rather than re-selected.
+    projectionTransaction.reading = outcome.readingUsable
+        ? (outcome.transition.providerReading?.identity ?? null)
+        : null
 
     // §9.4 F2-FIRST-PROJECTION is NOT retired here, deliberately.
     //
@@ -1202,6 +1292,16 @@ export function updateContextUsage(
 
     // --- applier (the ONLY writer of accounting-mutated fields) ------------
     applyContextUsageTransition(state, outcome.transition)
+
+    // CP-ctx-058 §5.3 step 1 — "finalize the base from the same transition before mutation."
+    //
+    // HERE, and not earlier: the transition has just been applied, so `lastTokenCount` is this
+    // transaction's own base; and not later, because `applyManagement` rebuilds the message array
+    // further down the transform and queue-first preflight can write a new count on top. This is
+    // the last valid scalar §5.4's request-boundary rule retains when a later dependent valuation
+    // fails — which is what makes the field load-bearing rather than a record of itself.
+    projectionTransaction.base = state.contextAwareness.lastTokenCount
+    projectionTransaction.countedScope = state.ordinaryCounterEpoch
 
     if (outcome.transition.ordinary.epochRelation !== "same") {
         recomposeStagedPlan(
@@ -1493,6 +1593,45 @@ export function preflightOverflowAccounting(
     // rule is per-STEP, not per-reading.
     state.overflowBoundEffects.counter = resolveOverflowCounterIdentity(config, messages)
 
+    // CP-ctx-058 §5.3 step 2 on the OVERFLOW-ONLY path, bound at the same point and for the same
+    // reason as the identity above: before the scan, because a step that installs no reading still
+    // reaches `applyManagement` and still projects.
+    //
+    // P IS Q HERE, and that is §5.2's first row rather than a shortcut. The base this path writes
+    // below is a RAW PROVIDER MEASUREMENT for the outgoing model — `provenance: "measured"`, taken
+    // fresh each step, with no ordinary HOLD path to retain an older estimate (the counterpart is
+    // explicitly cleared at the `setContextCount` call). So the profile justified for the outgoing
+    // request is the profile the base belongs to. The retained epoch is the fallback, not the
+    // preference: it is the only lineage left when the outgoing identity qualifies nothing, and it
+    // is what §5.2's fifth row means by "carry the projection origin/descriptor explicitly,
+    // especially overflow-only" — the ordinary epoch alone is insufficient evidence here.
+    const overflowOnlyLookup = state.modelLimitsFor
+        ? {
+              providerId: state.modelLimitsFor.providerId,
+              modelId: state.modelLimitsFor.modelId,
+              apiModelId: state.modelLimitsFor.apiModelId ?? null,
+          }
+        : null
+    const outgoingCounter =
+        overflowOnlyLookup && state.ordinaryCounters
+            ? state.ordinaryCounters.resolvePreferred(overflowOnlyLookup)
+            : null
+    const overflowOnlyEpoch =
+        (overflowOnlyLookup && outgoingCounter
+            ? buildOrdinaryCounterEpoch(overflowOnlyLookup, outgoingCounter)
+            : null) ?? state.ordinaryCounterEpoch
+    const overflowOnlyTransaction = buildOverflowProjectionTransaction({
+        identity: state.overflowBoundEffects.counter,
+        epoch: overflowOnlyEpoch,
+        // No ordinary HOLD path exists on this branch, so §5.2 row 4's held-legacy case cannot
+        // arise here — asserted by construction rather than inferred from an absent baseline.
+        heldLegacy: false,
+        base: state.contextAwareness.lastTokenCount,
+        outgoing: outgoingRequestIdentity(state),
+    })
+    state.overflowBoundEffects.transaction = overflowOnlyTransaction
+    warnOnSynchronousFallbacks(state, logger, "overflow-only-binding")
+
     for (let i = messages.length - 1; i >= 0; i--) {
         const msg = messages[i]
         if (msg.info.role !== "assistant") continue
@@ -1521,6 +1660,13 @@ export function preflightOverflowAccounting(
             // witness merely because its display metadata remains available for diagnostics.
             counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
+        // CP-ctx-058 §5.3 step 1 — the raw-reading rewrite UPDATES the transaction's base; it does
+        // not discard the bound basis. The distinction matters because this write is the only
+        // place an overflow-only step learns its number: binding before the scan and then leaving
+        // `base` at the pre-scan value would make the retained scalar describe the previous step,
+        // and §5.4's request-boundary rule retains it as *valid lineage* for a failed successor.
+        // P, origin and scope are untouched — the currency was settled before the scan.
+        overflowOnlyTransaction.base = state.contextAwareness.lastTokenCount
         state.contextAwareness.overflowReasoningCarry = reasoning
         if (state.contextAwareness.usableCapacity == null) {
             state.contextAwareness.usableCapacity =

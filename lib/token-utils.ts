@@ -287,19 +287,29 @@ export interface OverflowTokenCounter {
 export const DEFAULT_ANTHROPIC_TOKEN_FACTOR = 1.35
 
 /**
- * o200k token count with an ENCODE-time fallback to a conservative UTF-8 byte-length upper bound
- * (§8.4). NOT `Math.round(len/4)`, which UNDER-counts dense/numeric text and would reintroduce the
- * under-projection this CP removes. Byte length is a true upper bound on any BPE token count
- * (every token consumes >= 1 UTF-8 byte), so the fallback can only over-project (early, recoverable
- * withholding). Import-time subpath failure is covered separately by the smoke test.
+ * o200k token count. CP-ctx-058 A3/EP-C REMOVED THE BLANKET CATCH that stood here.
+ *
+ * It returned `Buffer.byteLength` on any encode error — and reported that number under the
+ * `o200k` label. The arithmetic was defensible (byte length is a true upper bound on any BPE token
+ * count, so it can only over-project); the LABEL was not. A byte count wearing a tokenizer's name
+ * is exactly the mislabelling EP-11 and §5.4 forbid: "No number from X is reported solely as Y."
+ * It also hid the failure completely, so nothing downstream could drop the affected candidate,
+ * degrade the affected term, or record what happened.
+ *
+ * WHY THE REMOVAL WAITED FOR §5.4 (EP-C). This primitive sits on the OVERFLOW path via
+ * `resolveOverflowTokenCounter`, which is the transport-safety floor. Removing the catch before a
+ * policy existed to receive the error would have let a literal-marker encode failure escape into
+ * transport — trading a mislabelled number for a failed request, which is strictly worse. The
+ * policy now lives in `messages/overflow-currency.ts` and is applied path-specifically at every
+ * counting site: candidates drop with zero credit, growth and reach degrade to bytes under an
+ * explicit `bytelen-degraded-from-<profileId>` status, and no counter error aborts a request.
+ *
+ * Literal token-looking strings, malformed Unicode and long inputs are REQUIRED SUCCESSFUL cases
+ * (§5.4), not exceptions this function is expected to swallow.
  */
 function countO200k(text: string): number {
     if (!text) return 0
-    try {
-        return encodeO200k(text).length
-    } catch {
-        return Buffer.byteLength(text, "utf8")
-    }
+    return encodeO200k(text).length
 }
 
 const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "utf8") : 0)

@@ -24,7 +24,7 @@ import {
     maxRealMessageCreatedAt,
     resolvePostManagementUsage,
 } from "../state/post-management-baseline"
-import { resolveEpochBodyCounter } from "../state/ordinary-accounting"
+import { OrdinaryAccountingError, resolveEpochBodyCounter } from "../state/ordinary-accounting"
 import { hasLegacyOrdinaryArithmetic } from "../state/ordinary-counter-epoch"
 import { evaluateExitCondition } from "../state/phase-transitions"
 import { selectLastStepFinishIdentity } from "./reading-identity"
@@ -287,20 +287,57 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
                 "Modern sticky baseline has no same-lineage, same-scope legacy counterpart",
             )
         }
-        const growth = estimatePostAnchorGrowth(
-            state,
-            messages,
-            baseline,
-            compressionOmittedMessageIds,
-            ordinaryCounter,
-        )
-        const legacyGrowth = estimatePostAnchorGrowth(
-            state,
-            messages,
-            baseline,
-            compressionOmittedMessageIds,
-            state.ordinaryCounters.legacy,
-        )
+        // CP-ctx-058 §5.4 REQUEST-BOUNDARY RULE.
+        //
+        // These two walks count text BEFORE the transport floor runs — autonomous ordinary
+        // bookkeeping on the way to a projection. A counter failure inside them used to escape
+        // `updateContextUsage` entirely, which does not merely lose the estimate: it prevents
+        // overflow from running at all, on the one path whose job is to keep the request sendable.
+        // "Never let an uncaught counter error abort the request" is not satisfied by a policy at
+        // the projection sites alone if the step never reaches them.
+        //
+        // Declining is the whole remedy, and it maps onto an outcome that already exists.
+        // `readingUsable: false` is PA-3's conservative-unknown branch: it writes NOTHING, so the
+        // last valid scalar, basis and scope are retained exactly as §5.4 requires, and it sets
+        // `fullProjectionRequired`, which is how the fallback projection transaction is
+        // established from that valid lineage before any queue or render mutation. No new state,
+        // no rollback of earlier independent operations, and no publication of an unvalued count.
+        //
+        // ⚠ NARROWED TO `OrdinaryAccountingError` ON PURPOSE. The two throws that bracket this
+        // block — the missing same-lineage counterpart above and the freshness divergence below —
+        // are DELIBERATE fail-closed structural invariants that L6 owns. Catching broadly would
+        // convert them into a silent conservative step and destroy the evidence they exist to
+        // produce. Only a count-time failure is a §5.4 failure.
+        const walked = ((): { growth: number; legacyGrowth: number } | null => {
+            try {
+                return {
+                    growth: estimatePostAnchorGrowth(
+                        state,
+                        messages,
+                        baseline,
+                        compressionOmittedMessageIds,
+                        ordinaryCounter,
+                    ),
+                    legacyGrowth: estimatePostAnchorGrowth(
+                        state,
+                        messages,
+                        baseline,
+                        compressionOmittedMessageIds,
+                        state.ordinaryCounters.legacy,
+                    ),
+                }
+            } catch (cause) {
+                if (!(cause instanceof OrdinaryAccountingError)) throw cause
+                return null
+            }
+        })()
+        if (!walked) {
+            return {
+                readingUsable: false,
+                overflow: { fullProjectionRequired: true, growthCharge: 0 },
+            }
+        }
+        const { growth, legacyGrowth } = walked
         const resolved = resolvePostManagementUsage({
             baseline,
             scanMsgId: assistantInfo.id,

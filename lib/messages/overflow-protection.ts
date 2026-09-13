@@ -9,6 +9,7 @@ import {
 import type {
     OverflowCounterIdentity,
     OverflowOutcome,
+    OverflowProjectionTransaction,
     OverflowRecoveryTier,
     OverflowWarning,
     OverflowWithheldEntry,
@@ -19,7 +20,10 @@ import type {
     WithParts,
 } from "../state"
 import { setContextCount } from "../state"
-import { bodyCounterId, currentLegacyPathCount } from "../state/ordinary-accounting"
+// `currentLegacyPathCount` is NO LONGER IMPORTED: CP-ctx-058 L5a removed this module's only call,
+// in `getProjectionBase`. The predicate itself survives for the consumers L6 owns (`execute.ts`'s
+// explicit path, `sweep.ts`'s detached base) — it left the projection, not the codebase.
+import { bodyCounterId } from "../state/ordinary-accounting"
 import { applyRequestPresentation } from "./request-presentation"
 import { TASK_FOLD_LINE } from "./task-fold-line"
 import {
@@ -30,6 +34,14 @@ import {
     type AsyncCallbackClassificationMap,
 } from "./async-task-return"
 import { isVisibleHostUserMessage } from "./utils"
+import {
+    degradationLogFields,
+    degradedBatchTokens,
+    recordDroppedCandidate,
+    resolveTransactionCounter,
+    tryCount,
+    tryCountBatch,
+} from "./overflow-currency"
 import type { Logger } from "../logger"
 import {
     getDisplayCeiling,
@@ -206,12 +218,29 @@ const getOverflowConfig = (config: PluginConfig) =>
  * its own count. With neither journal carrying a change, both additional charges are zero.
  */
 function getProjectionBase(state: SessionState): number | null {
-    // Throws on the one unsupported state: modern derived M without its same-lineage L.
-    // The host propagates this transform failure before provider dispatch.
-    const base =
-        state.contextAwareness.lastTokenCountProvenance === "derived"
-            ? currentLegacyPathCount(state)
-            : state.contextAwareness.lastTokenCount
+    // CP-ctx-058 §5.2 — THE LEGACY TWIN IS GONE FROM THIS CALCULATION, and that retirement is the
+    // whole point of the landing. This read used to be:
+    //
+    //     provenance === "derived" ? currentLegacyPathCount(state) : lastTokenCount
+    //
+    // so a modern derived base arrived in L (Claude-2) while every term added to or subtracted
+    // from it below is denominated in the step's bound P. One basis per calculation (EP-7):
+    // §5.2's rows all keep the ordinary-derived value AS the base, and P denominates the local
+    // terms against it. For a legacy session the two reads were already the same number —
+    // `currentLegacyPathCount` returns `count` unchanged when the active counter IS legacy — so
+    // the change is confined to exactly the modern case that was mixing bases.
+    //
+    // ⚠ IT ALSO RETIRES A FAIL-CLOSED THROW. `currentLegacyPathCount` threw when a modern derived
+    // count had no same-lineage counterpart, and the host propagated that before dispatch. The
+    // guard existed to stop a MIXED calculation; this removes the mixing instead of detecting it,
+    // which is the stronger form. The same predicate still guards the paths L6 owns.
+    //
+    // The base is read from STATE, not pinned to `transaction.base`, deliberately: queue-first
+    // preflight can legitimately apply staged management mid-step and shrink the real context, and
+    // the projection must see that. §5.3 step 3 fixes **P**, not the numeral — a provider/Q
+    // transaction must not become an E transaction, which is about the CURRENCY the terms are
+    // counted in, and that is what `resolveStepOverflowCounter` now holds fixed.
+    const base = state.contextAwareness.lastTokenCount
     if (base === null) return null
     // TWO charges, clamped independently, because they are produced by different passes that
     // see different things. `growthCharge` is the survival pass's compression-undo term;
@@ -297,6 +326,23 @@ export function resolveStepOverflowCounter(
     config: PluginConfig,
     messages: WithParts[],
 ): OverflowTokenCounter {
+    // CP-ctx-058 §5.3 step 3 — THE BOUND TRANSACTION OUTRANKS THE BOUND IDENTITY.
+    //
+    // Three tiers, strictly ordered, and each one is a real state rather than defensive padding:
+    //
+    //   1. the step's TRANSACTION — P, resolved from the observer's own lineage decision. This is
+    //      what keeps a provider/Q transaction from becoming an E transaction merely because
+    //      preflight later wrote an ordinary-derived count: every consumer below re-reads the same
+    //      bound profile, so the currency cannot move inside the step;
+    //   2. the bound IDENTITY — C-4's pre-058 answer, still correct for a step that bound an
+    //      identity but no transaction;
+    //   3. a fresh scan — the pre-C-4 behaviour, for a caller with neither (a direct
+    //      `applyOverflowProtection` on a hand-built state, or a tool running outside a transform).
+    //
+    // Keeping tiers 2 and 3 is what makes this landing's blast radius the qualified path ALONE: an
+    // unqualified route and an unbound caller both resolve exactly what they resolved before.
+    const transaction = state.overflowBoundEffects?.transaction
+    if (transaction) return resolveTransactionCounter(state, transaction)
     const bound = state.overflowBoundEffects?.counter
     return bound ? resolveOverflowTokenCounter(bound) : resolveOverflowCounter(config, messages)
 }
@@ -320,8 +366,18 @@ export function resolveQueueCurrencyIdentity(
     config: PluginConfig,
     messages: WithParts[],
 ): QueueCurrencyIdentity {
-    const model = (getLastUserMessage(messages)?.info as any)?.model
-    const counter = resolveOverflowCounter(config, messages)
+    // CP-ctx-058 §5.3 step 3 — READ THE BOUND TRANSACTION; DO NOT RESCAN.
+    //
+    // `getLastUserMessage` reads provider/model off the last real user message, which
+    // `applyManagement` rebuilds mid-transform — the same mutable input C-4 proved could swing a
+    // resolution from `o200k` to `claude2×1.35` inside one step. The counter came from a fresh
+    // `resolveOverflowCounter` here for exactly that reason, and it is now the step's bound one.
+    // The provider/model FIELDS have the same exposure, so they come from the transaction's
+    // recorded outgoing identity when there is one, and fall back to the scan when there is not —
+    // which is a tool invoked outside any transform, where the scan is the only evidence there is.
+    const transaction = state.overflowBoundEffects?.transaction
+    const model = transaction ? null : (getLastUserMessage(messages)?.info as any)?.model
+    const counter = resolveStepOverflowCounter(state, config, messages)
     return {
         ordinaryCounterId:
             state.contextAwareness.lastTokenCountProvenance === "measured"
@@ -336,8 +392,8 @@ export function resolveQueueCurrencyIdentity(
                 timeCreated: 0,
             },
         overflowCounterId: `overflow-${counter.kind}`,
-        provider: model?.providerID ?? "",
-        model: model?.modelID ?? "",
+        provider: transaction ? (transaction.outgoing.providerId ?? "") : (model?.providerID ?? ""),
+        model: transaction ? (transaction.outgoing.modelId ?? "") : (model?.modelID ?? ""),
         tokenizer: counter.kind,
     }
 }
@@ -711,6 +767,15 @@ export function applyOverflowProtection(
         // between the two (apply-management.ts:107-111, :320-321).
         boundGrowthCharge: state.overflowBoundEffects?.growthCharge ?? 0,
         boundFullProjectionRequired: state.overflowBoundEffects?.fullProjectionRequired ?? false,
+        // CP-ctx-058 §5.3 step 2 / §5.4 "Identity and limits" — the bound transaction, and any
+        // degradation it accumulated. The label reports a mixed/degraded CALCULATION; it never
+        // rewrites an epoch and never claims the unchanged provider base was bytes, which is why
+        // `boundProjectionProfile` (the original P) is logged BESIDE the degraded status rather
+        // than replaced by it. "No number from X is reported solely as Y."
+        boundProjectionProfile: state.overflowBoundEffects?.transaction?.profile?.profileId ?? null,
+        boundProjectionOrigin: state.overflowBoundEffects?.transaction?.origin ?? null,
+        boundProjectionScope: state.overflowBoundEffects?.transaction?.countedScope ?? null,
+        ...(degradationLogFields(state.overflowBoundEffects?.transaction?.degradation) ?? {}),
         components: projection.components,
     })
 
@@ -1462,8 +1527,22 @@ function estimatePostReadingGrowthForOverflow(
     }
     // §8 side (a): count post-reading growth with the provider counter (o200k for GPT), not the
     // shared Claude-2 estimateTokensBatch.
+    //
+    // CP-ctx-058 §5.4 growth row — on a count failure the FAILED TERM degrades to byte length and
+    // says so, while `messageCount * PER_MESSAGE_OVERHEAD` is retained. "Byte length only for the
+    // failed term, retaining existing structural allowances and clamping" is literal: substituting
+    // the whole calculation would silently discard the per-message overhead this projection needs.
+    const counted = tryCountBatch(counter, contents)
     return {
-        tokens: counter.countBatch(contents) + messageCount * PER_MESSAGE_OVERHEAD,
+        tokens:
+            (counted.ok
+                ? counted.value
+                : degradedBatchTokens(
+                      state.overflowBoundEffects?.transaction,
+                      "post-reading-growth",
+                      contents,
+                  )) +
+            messageCount * PER_MESSAGE_OVERHEAD,
         imageMediaTokens,
         toolCount,
     }
@@ -1525,6 +1604,7 @@ function collectCandidates(
     const out: OverflowCandidate[] = []
     const overflowConfig = getOverflowConfig(config)
     const excluded = new Set(overflowConfig.excludedTools)
+    const transaction = state.overflowBoundEffects?.transaction
     const floorIdx = findReachFloorIndex(
         state,
         overflowConfig,
@@ -1581,15 +1661,33 @@ function collectCandidates(
             // SAME provider counter — they form netSaved = output − notice, subtracted directly from
             // the projection (also provider-counted), so a tokenizer mismatch would make the
             // subtraction a unit mismatch and stop withholding early/late.
-            const outputTokens = counter.count(p.state.output)
+            //
+            // CP-ctx-058 §5.4 candidate row — DROP, CREDIT ZERO, RECORD, CONTINUE. The loop's own
+            // `continue` is the drop: an uncountable candidate is skipped exactly as a non-viable
+            // one is, so no new control flow is needed and ordered recovery among the remaining
+            // candidates is preserved. What is forbidden is the alternative the removed
+            // `countO200k` catch used to supply — a byte before/after difference standing in as
+            // removal credit, which credits a saving in a currency the projection is not in.
+            const outputAttempt = tryCount(counter, p.state.output)
+            if (!outputAttempt.ok) {
+                recordDroppedCandidate(transaction, p.callID)
+                continue
+            }
+            const outputTokens = outputAttempt.value
             const tier = classifyRecoveryTier(p.tool, overflowConfig)
-            const noticeTokens = counter.count(
+            const noticeAttempt = tryCount(
+                counter,
                 buildOverflowReplacementNotice(p.callID, {
                     tool: p.tool,
                     tier,
                     estimatedTokens: outputTokens,
                 }),
             )
+            if (!noticeAttempt.ok) {
+                recordDroppedCandidate(transaction, p.callID)
+                continue
+            }
+            const noticeTokens = noticeAttempt.value
             const netSaved = Math.max(0, outputTokens - noticeTokens)
             if (netSaved <= 0) continue
             out.push({
@@ -1679,7 +1777,19 @@ function regionCandidateFor(
     // cancels except for the tokenizer boundary effects DR-8 asks to be represented; no envelope
     // byte is ever claimed as removed. Both use the step's bound `counter`, the same currency the
     // projection is denominated in — the unit mix CP-045 C-4 already paid for.
-    const outputTokens = counter.count(partText.slice(bodyStart, bodyEnd))
+    //
+    // CP-ctx-058 §5.4 candidate row, region arm. FOUR counts have to succeed for this candidate to
+    // be viable — body, complete-before, complete-after and notice — and any one of them failing
+    // drops the whole candidate with zero credit. Partial success is NOT an option here: crediting
+    // a body whose before/after could not be counted would report `withheldTokens` in P while the
+    // figure subtracted from the projection came from somewhere else.
+    const transaction = state.overflowBoundEffects?.transaction
+    const bodyAttempt = tryCount(counter, partText.slice(bodyStart, bodyEnd))
+    if (!bodyAttempt.ok) {
+        recordDroppedCandidate(transaction, regionKey)
+        return null
+    }
+    const outputTokens = bodyAttempt.value
     const entry: OverflowWithheldRegionEntry = {
         parentSessionId: outcome.witness.parentSessionId,
         parentMessageId: outcome.witness.parentMessageId,
@@ -1690,7 +1800,14 @@ function regionCandidateFor(
     }
     const notice = buildOverflowRegionReplacementNotice(entry)
     const replacementText = partText.slice(0, bodyStart) + notice + partText.slice(bodyEnd)
-    const netSaved = Math.max(0, counter.count(partText) - counter.count(replacementText))
+    const beforeAttempt = tryCount(counter, partText)
+    const afterAttempt = tryCount(counter, replacementText)
+    const noticeAttempt = tryCount(counter, notice)
+    if (!beforeAttempt.ok || !afterAttempt.ok || !noticeAttempt.ok) {
+        recordDroppedCandidate(transaction, regionKey)
+        return null
+    }
+    const netSaved = Math.max(0, beforeAttempt.value - afterAttempt.value)
     if (netSaved <= 0) return null
 
     return {
@@ -1707,7 +1824,7 @@ function regionCandidateFor(
         messageIndex,
         partIndex,
         outputTokens,
-        noticeTokens: counter.count(notice),
+        noticeTokens: noticeAttempt.value,
         netSaved,
     }
 }
@@ -1729,13 +1846,21 @@ function findReachFloorIndex(
         if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         // §8.2c: the reach floor must share the projection's tokenizer currency — Claude-2's
         // over-count on GPT crosses the budget early → too-shallow floor → missed candidates.
-        accumulated += estimateMessageTokensForReach(msg, counter)
+        accumulated += estimateMessageTokensForReach(
+            msg,
+            counter,
+            state.overflowBoundEffects?.transaction,
+        )
         if (accumulated >= reachBudget) return i
     }
     return 0
 }
 
-function estimateMessageTokensForReach(msg: WithParts, counter: OverflowTokenCounter): number {
+function estimateMessageTokensForReach(
+    msg: WithParts,
+    counter: OverflowTokenCounter,
+    transaction?: OverflowProjectionTransaction | null,
+): number {
     const contents: string[] = []
     for (const part of msg.parts ?? []) {
         const p = part as any
@@ -1761,7 +1886,17 @@ function estimateMessageTokensForReach(msg: WithParts, counter: OverflowTokenCou
     }
     // Reach is a search-depth policy, not request projection. Image heuristics do not consume the
     // budget: scanning farther back only exposes recovery candidates. Sanitized metadata remains.
-    return counter.countBatch(contents) + PER_MESSAGE_OVERHEAD
+    //
+    // CP-ctx-058 §5.4 — THE LABELLED NON-CREDIT SIZING FALLBACK. A failed reach sizing degrades to
+    // byte length rather than dropping the message, and "non-credit" is what makes that safe: this
+    // figure sets how far back candidacy searches and is never subtracted from the projection, so
+    // an over-estimate only shortens the search. Returning 0 would be the dangerous direction —
+    // it would let the walk run past the backstop the budget exists to enforce.
+    const counted = tryCountBatch(counter, contents)
+    return (
+        (counted.ok ? counted.value : degradedBatchTokens(transaction, "reach-sizing", contents)) +
+        PER_MESSAGE_OVERHEAD
+    )
 }
 
 /**

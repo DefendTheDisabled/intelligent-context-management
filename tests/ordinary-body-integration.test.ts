@@ -15,6 +15,7 @@ import { createSessionState, resetSessionState, restoreFromPersistence } from ".
 import {
     activeOrdinaryCounter,
     bodyCounterId,
+    currentLegacyPathCount,
     pairedBodyCounter,
 } from "../lib/state/ordinary-accounting.js"
 import {
@@ -656,7 +657,20 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
 describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
     for (const [ordinaryCount, legacyCount] of [[400_000, 410_000], [410_000, 400_000]]) {
         for (const consumer of ["projectOverflow", "applyOverflowProtection"]) {
-            it(`${consumer} uses L after real HOLD (M=${ordinaryCount}, L=${legacyCount})`, async () => {
+            // CP-ctx-058 L5a — SUPERSEDED DUTY, named per §6 gate 2.
+            //
+            // This case asserted `${consumer} uses L after real HOLD`: a modern derived base was
+            // taken from the legacy Claude-2 twin. §5.2's rows retire that — every row keeps the
+            // ORDINARY-derived value as the base and denominates the local terms in P — so the old
+            // expectation now encodes the defect (base in L, terms in P) rather than the contract.
+            //
+            // The case is KEPT, not deleted, and its discriminating structure is kept with it: the
+            // two orderings (M<L and M>L) still separate "uses M" from "uses L" from "uses
+            // max(M,L)", and the trigger gate still fires on exactly one of them. What inverts is
+            // WHICH one — under L the 410,000 legacy case triggered, under M it is the 410,000
+            // ordinary case. An expectation that merely swapped the number without swapping the
+            // trigger would have passed in both worlds and discriminated nothing.
+            it(`${consumer} uses M after real HOLD (M=${ordinaryCount}, L=${legacyCount})`, async () => {
                 const { registry: counters } = await registry()
                 const state = acceptedState(counters)
                 const config = testConfig()
@@ -679,13 +693,22 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
                 assert.equal(state.overflowBoundEffects.growthCharge, 0)
                 assert.equal(state.overflowBoundEffects.suppressionCharge ?? 0, 0)
                 assert.equal(state.contextAwareness.overflowReasoningCarry, 24)
-                const expected = legacyCount + 24 + 3_000 + 10
+                // §5.3 step 2 — the step BOUND a transaction, and its profile is the modern Opus
+                // one. Asserted positively: it is what makes "base in M" a lineage decision rather
+                // than a coincidence of which number happened to be read.
+                assert.equal(
+                    state.overflowBoundEffects.transaction?.profile?.profileId,
+                    CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
+                )
+                assert.equal(state.overflowBoundEffects.transaction?.origin, "ordinary-epoch")
+                assert.equal(state.overflowBoundEffects.transaction?.base, ordinaryCount)
+                const expected = ordinaryCount + 24 + 3_000 + 10
 
                 if (consumer === "projectOverflow") {
                     const projection = projectOverflow(state, config, [anchor], new Set())
                     assert.ok(projection)
                     assert.deepEqual(projection.components, {
-                        baseTokens: legacyCount,
+                        baseTokens: ordinaryCount,
                         reasoningCarry: 24,
                         postReadingGrowth: 0,
                         imageMediaTokens: 0,
@@ -700,8 +723,12 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
                     assert.equal(result.projectedBefore, expected)
                     assert.equal(result.projectedAfter, expected)
                     assert.equal(result.triggerThreshold, 406_000)
-                    // Opposite directions discriminate borrowing M AND max(M,L), including the gate.
-                    assert.equal(result.triggered, legacyCount === 410_000)
+                    // Opposite directions discriminate borrowing L AND max(M,L), including the gate.
+                    // The gate inverts with the base: 400,000 + 3,034 stays under the 406,000
+                    // trigger, 410,000 + 3,034 crosses it. Keyed on `ordinaryCount` because the
+                    // base is now M — keyed on `legacyCount` this would fail in exactly the two
+                    // cases the pair exists to separate.
+                    assert.equal(result.triggered, ordinaryCount === 410_000)
                     assert.equal(result.withheldCount, 0)
                     assert.deepEqual(state.ordinaryCounterpart.baseline, baseline)
                     if (result.triggered) {
@@ -736,7 +763,14 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
         assert.notEqual(projected.contextAwareness.lastTokenCount, legacyCount)
         const projection = projectOverflow(projected, testConfig(), execution.messages, new Set())
         assert.ok(projection)
-        assert.equal(projection.components.baseTokens, legacyCount)
+        // CP-ctx-058 L5a — SUPERSEDED DUTY: this asserted `baseTokens === legacyCount`, the V3
+        // writer's LEGACY counterpart. §5.2 keeps the ordinary-derived value as the base, so the
+        // bound-real execute writer's own V3 ORDINARY count is what the projection must carry
+        // before any overflow-common rebase. The `notEqual` above is what makes the swap a real
+        // assertion rather than a relabelling: the two counts are deliberately different here, so
+        // exactly one of them can satisfy this line.
+        assert.equal(projection.components.baseTokens, projected.contextAwareness.lastTokenCount)
+        assert.notEqual(projection.components.baseTokens, legacyCount)
         const result = applyOverflowProtection(projected, noopLogger, testConfig(), execution.messages, new Set())
         assert.equal(result.projectedBefore, projection.projected)
         assert.equal(result.triggered, false)
@@ -778,7 +812,30 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
         }
     })
 
-    it("rejects absent or mismatched modern pairs in both consumers before accounting/withholding mutation", async () => {
+    /**
+     * CP-ctx-058 L5a — SUPERSEDED DUTY, and the most consequential of the five.
+     *
+     * This asserted that a missing or mismatched legacy counterpart made BOTH overflow consumers
+     * THROW, and that they mutated nothing on the way out. The throw came from
+     * `currentLegacyPathCount`, which `getProjectionBase` called for a `derived` base — and §5.2
+     * removes that call, because the base is the ordinary-derived value now.
+     *
+     * The guard existed to stop a MIXED-BASIS calculation. L5a removes the mixing instead of
+     * detecting it, which is the stronger form — but it means a broken counterpart can no longer
+     * disable the transport floor, and that is worth asserting positively rather than merely
+     * ceasing to assert the opposite. Under the old contract, a mismatched legacy twin threw out
+     * of the transform and overflow protection never ran AT ALL, on exactly the path whose job is
+     * to keep the request sendable. A defect in a counterpart L6 is about to delete could take the
+     * floor down with it.
+     *
+     * So the case is kept and re-pointed at three claims:
+     *   1. the pure consumer projects from M and still mutates nothing;
+     *   2. the acting consumer RECOVERS rather than throwing — the floor survives the defect;
+     *   3. the retired predicate still throws WHERE IT STILL LIVES. `currentLegacyPathCount` is
+     *      site #8's producer in `execute.ts` until L6 retires it, so this keeps the guard's own
+     *      duty covered instead of deleting the only test that it works.
+     */
+    it("survives absent or mismatched modern pairs in both consumers, and keeps the predicate's own duty", async () => {
         const { registry: counters } = await registry()
         for (const defect of ["missing", "ordinaryCount", "epoch", "ordinaryCounterId", "legacyCounterId"] as const) {
             const state = acceptedState(counters)
@@ -790,17 +847,38 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
             if (defect === "missing") state.ordinaryCounterpart.current = null
             else if (defect === "ordinaryCount") state.ordinaryCounterpart.current!.ordinaryCount++
             else state.ordinaryCounterpart.current![defect] = "wrong-lineage"
+
+            // 3 — the predicate itself is UNCHANGED and still refuses every one of these defects.
+            // Asserted FIRST, so a version of this file that silently lost the guard fails here
+            // rather than passing on the two claims below.
+            assert.throws(
+                () => currentLegacyPathCount(state),
+                /Modern derived context count has no matching legacy-path counterpart/,
+                defect,
+            )
+
+            // 1 — the pure consumer projects from M, and mutates nothing.
             const before = structuredClone({ ...state, ordinaryCounters: null })
             const beforeMessages = structuredClone(messages)
-            const failure = /Modern derived context count has no matching legacy-path counterpart/
-            assert.throws(() => projectOverflow(state, testConfig(), messages, new Set()), failure, defect)
-            assert.throws(() => applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set()), failure, defect)
+            const projection = projectOverflow(state, testConfig(), messages, new Set())
+            assert.ok(projection, defect)
+            assert.equal(projection.components.baseTokens, 400_000, defect)
             assert.deepEqual({ ...state, ordinaryCounters: null }, before, defect)
             assert.deepEqual(messages, beforeMessages, defect)
+
+            // 2 — the acting consumer runs the floor instead of dying on the counterpart.
+            const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
+            assert.equal(result.triggered, true, defect)
+            assert.ok(result.withheldCount > 0, defect)
         }
     })
 
-    it("adds independently clamped growth and suppression charges to L, retaining the seven terms", async () => {
+    // CP-ctx-058 L5a — SUPERSEDED DUTY: the charges were added to L. §5.2 makes the base M, so the
+    // same two independently-clamped charges now adjust the ordinary base. The CLAMPING contract
+    // this case exists for is untouched — each charge is still clamped separately, so a negative
+    // in one cannot cancel a real charge in the other, which is what the four [50,-80] / [-80,70]
+    // / [50,70] / [0,0] rows discriminate.
+    it("adds independently clamped growth and suppression charges to M, retaining the seven terms", async () => {
         const { registry: counters } = await registry()
         for (const [growthCharge, suppressionCharge, charge] of [[50, -80, 50], [-80, 70, 70], [50, 70, 120], [0, 0, 0]]) {
             const state = acceptedState(counters)
@@ -811,7 +889,7 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
             const projection = projectOverflow(state, testConfig(), messages, new Set())
             assert.ok(projection)
             assert.deepEqual(projection.components, {
-                baseTokens: 410_000 + charge,
+                baseTokens: 400_000 + charge,
                 reasoningCarry: 13,
                 postReadingGrowth: 0,
                 imageMediaTokens: 0,
@@ -819,9 +897,9 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
                 futureIcmInjection: 3_000,
                 messageIdTags: 10,
             })
-            assert.equal(projection.projected, 413_023 + charge)
+            assert.equal(projection.projected, 403_023 + charge)
             const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-            assert.equal(result.projectedBefore, 413_023 + charge)
+            assert.equal(result.projectedBefore, 403_023 + charge)
             assert.equal(result.triggered, false)
         }
     })

@@ -1017,6 +1017,22 @@ export interface SessionState {
          */
         counter?: OverflowCounterIdentity | null
         /**
+         * CP-ctx-058 §5.3 step 2 — the lineage-bound projection transaction for THIS step.
+         *
+         * A SUPERSET of `counter`, not a replacement: `counter` names the declared incumbent
+         * overflow identity, and the transaction names the profile that actually denominates the
+         * step plus the base, reading, scope and outgoing limits it was resolved against. Both are
+         * kept because an unqualified route's transaction resolves THROUGH `identity`, and because
+         * every consumer that predates this field keeps working when it is absent — a direct
+         * `applyOverflowProtection` call with a hand-built state binds no transaction and takes
+         * exactly the pre-L5a path.
+         *
+         * `null`/absent means "not bound this step" and is a real state for the same reason
+         * `counter` has one: the three guards above the resolution in `updateContextUsage` return
+         * before it exists.
+         */
+        transaction?: OverflowProjectionTransaction | null
+        /**
          * §9.4 F-17×B-1 — what RENDER SUPPRESSION added to the view that the survival pass
          * could not see, denominated in `counter`.
          *
@@ -2018,6 +2034,92 @@ export interface OverflowCounterIdentity {
     providerId?: string
     modelId?: string
     anthropicTokenFactor?: number
+}
+
+/**
+ * CP-ctx-058 §5.3 step 2 — **P**, the body profile one projection transaction is denominated in.
+ *
+ * STRUCTURAL, for the same reason `OverflowCounterIdentity` above is, and it is the reason the
+ * plan named this shape rather than a re-export: `OrdinaryBodyCounterDescriptor` lives in
+ * `accounting/ordinary-body-counter`, and this barrel is imported by `token-utils`, so pulling the
+ * accounting module in here closes a runtime cycle. The two agree by shape, and
+ * `registry.resolveDescriptor` accepts this directly.
+ */
+export interface OverflowProjectionProfile {
+    profileId: string
+    algorithmRevision: string
+    assetId: string
+}
+
+/**
+ * Where this transaction's basis came from (§5.3 step 6's origin tag).
+ *
+ * `legacy-hold` is NOT decoration: §5.2's fourth row retires the ×1.35 addition/removal policy for
+ * a resumed pre-058 legacy HOLD specifically, while an *unqualified* Claude route on a fresh
+ * selection keeps that factor as its declared incumbent fallback (§5.3 fallback selection). Both
+ * states carry the legacy descriptor, so the origin is the only thing that separates them.
+ */
+export type OverflowProjectionOrigin = "ordinary-epoch" | "legacy-hold" | "overflow-projection"
+
+/**
+ * §5.4's degradation record: what degraded, from which P, and what was dropped.
+ *
+ * Accumulated ON the transaction during the step rather than returned, because the failures happen
+ * inside counting helpers several frames below the site that reports. `status` is the label §5.4
+ * mandates (`bytelen-degraded-from-<profileId>`); `terms` names the affected terms; and dropped
+ * candidates are kept SEPARATE from degraded terms because they are different §5.4 rows with
+ * different consequences — a dropped candidate is credited zero, a degraded term is over-charged.
+ */
+export interface OverflowCountDegradation {
+    status: string
+    profileId: string | null
+    terms: string[]
+    droppedCandidates: string[]
+}
+
+/**
+ * CP-ctx-058 §5.3 step 2 — THE LINEAGE-BOUND PROJECTION CONTEXT (EP-D-i).
+ *
+ * One transform, one currency. Before this existed, `getProjectionBase` took the legacy Claude-2
+ * twin for a `derived` base while every local term — growth, suppression, candidates, reach — was
+ * denominated in the overflow counter, so the projection subtracted a figure in one basis from a
+ * figure in another: "an upper bound minus an upper bound is not an upper bound."
+ *
+ * TRANSIENT (EP-D-i). Per-transform, discarded with the step, never persisted — verified against
+ * `persistence.ts`'s field-by-field allowlist, `migration.ts` and `fork.ts`, with
+ * `ordinaryCounterEpoch` as the positive control that the search could find a field at all. The
+ * counterpart lifetime — provenance that must travel with the VALUE across transforms (EP-D-ii) —
+ * is a different home and is NOT this field.
+ */
+export interface OverflowProjectionTransaction {
+    /**
+     * P. `null` means this transaction takes the DECLARED INCUMBENT overflow fallback
+     * (`resolveOverflowTokenCounter` over `identity`) — which is the honest answer for an
+     * unqualified route, not a missing value. §5.3: "Unqualified/unavailable routes retain
+     * declared per-job incumbent fallback until qualification."
+     */
+    profile: OverflowProjectionProfile | null
+    /** The declared incumbent identity. Always carried: it is what `profile: null` resolves through. */
+    identity: OverflowCounterIdentity
+    origin: OverflowProjectionOrigin
+    /** The OUTGOING request this projection is for — identity and its limits. */
+    outgoing: {
+        providerId: string | null
+        modelId: string | null
+        apiModelId: string | null
+        inputLimit: number | null
+        contextLimit: number | null
+    }
+    /** The provider reading the base is denominated against, when there is one. */
+    reading: ProviderReadingIdentity | null
+    /** The counted scope: the ordinary epoch the base belongs to. */
+    countedScope: string | null
+    /**
+     * The transaction base, finalized from the SAME transition that resolved P and before
+     * `applyManagement` mutates anything. `null` when no usable count exists (§5.2's last row).
+     */
+    base: number | null
+    degradation: OverflowCountDegradation | null
 }
 
 /**

@@ -1,0 +1,93 @@
+{
+    "landing": "CP-ctx-058 L5a - lineage-bound projection context, P fixed through the step, path-specific failure policy",
+    "notes": [
+        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe. (i) restores the legacy-twin base, which is the defect the whole landing exists to close, and it is observed by BOTH the rewritten pre-existing cases and the new ones - so a run that fails to detect it has an instrument problem, not a coverage result.",
+        "(a) and (j) are the two halves of 'P is fixed through the step': (a) stops consumers reading the bound transaction at all, (j) restores the specific rescan of mutable user-model information that C-4 proved could swing a currency mid-transform.",
+        "(b) and (c) are EP-C's pair. (b) restores the mislabelled byte fallback inside the primitive; (c) restores byte-difference removal credit at the candidate site. They are separate because the policy has to hold even when the primitive propagates correctly.",
+        "(h) is the one mutation that tests a DISTINCTION rather than a mechanism: it makes the held-legacy row take the declared incumbent, which is exactly what an unqualified Claude route should take. Nothing in the descriptor separates those two states - only `origin` does - so if (h) survives, the row-4 pair is not discriminating.",
+        "(k) restores the pre-L5a escape: a count failure inside the HOLD growth walk leaves the request hook, which does not merely lose an estimate - it prevents overflow from running at all."
+    ],
+    "mutations": [
+        {
+            "id": "i",
+            "description": "getProjectionBase takes the legacy twin for a derived base, restoring base-in-L against terms-in-P",
+            "type": "type-2",
+            "file": "lib/messages/overflow-protection.ts",
+            "find": "    const base = state.contextAwareness.lastTokenCount",
+            "replace": "    const base = state.contextAwareness.lastTokenCountProvenance === \"derived\" ? (state.ordinaryCounterpart.current?.legacyCount ?? state.contextAwareness.lastTokenCount) : state.contextAwareness.lastTokenCount",
+            "expectKills": [
+                "an ordinary-derived count on a matching profile keeps its own value as the base",
+                "uses M after real HOLD",
+                "adds independently clamped growth and suppression charges to M"
+            ]
+        },
+        {
+            "id": "a",
+            "description": "consumers stop reading the bound transaction, so P is re-resolved mid-transaction",
+            "type": "type-1",
+            "file": "lib/messages/overflow-protection.ts",
+            "find": "    if (transaction) return resolveTransactionCounter(state, transaction)",
+            "replace": "    if (transaction && false) return resolveTransactionCounter(state, transaction)",
+            "expectKills": [
+                "a provider-measured base is admitted unchanged",
+                "a resumed legacy HOLD takes its UNSCALED legacy descriptor",
+                "an ordinary-derived write mid-step does not change the bound profile"
+            ]
+        },
+        {
+            "id": "b",
+            "description": "countO200k's byte fallback is restored, so an encode error is silently relabelled as o200k",
+            "type": "type-1",
+            "file": "lib/token-utils.ts",
+            "find": "    return encodeO200k(text).length",
+            "replace": "    try { return encodeO200k(text).length } catch { return Buffer.byteLength(text, \"utf8\") }",
+            "expectKills": [
+                "encode-throw PROPAGATES"
+            ]
+        },
+        {
+            "id": "c",
+            "description": "a failed candidate count is credited from byte length instead of dropping the candidate",
+            "type": "type-1",
+            "file": "lib/messages/overflow-protection.ts",
+            "find": "            const outputAttempt = tryCount(counter, p.state.output)\n            if (!outputAttempt.ok) {\n                recordDroppedCandidate(transaction, p.callID)\n                continue\n            }\n            const outputTokens = outputAttempt.value",
+            "replace": "            const outputAttempt = tryCount(counter, p.state.output)\n            const outputTokens = outputAttempt.ok ? outputAttempt.value : Buffer.byteLength(p.state.output, \"utf8\")",
+            "expectKills": [
+                "a failed candidate is DROPPED with zero credit"
+            ]
+        },
+        {
+            "id": "h",
+            "description": "the held-legacy row loses its profile, so x1.35 is applied to an estimate that already is the old value",
+            "type": "type-1",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "        descriptor && (!isLegacy || input.heldLegacy)",
+            "replace": "        descriptor && !isLegacy",
+            "expectKills": [
+                "a resumed legacy HOLD takes its UNSCALED legacy descriptor"
+            ]
+        },
+        {
+            "id": "j",
+            "description": "resolveQueueCurrencyIdentity rescans the mutable user model instead of reading the bound P",
+            "type": "type-1",
+            "file": "lib/messages/overflow-protection.ts",
+            "find": "    const model = transaction ? null : (getLastUserMessage(messages)?.info as any)?.model\n    const counter = resolveStepOverflowCounter(state, config, messages)",
+            "replace": "    const model = (getLastUserMessage(messages)?.info as any)?.model\n    const counter = resolveOverflowCounter(config, messages)",
+            "expectKills": [
+                "queue currency reads the bound transaction instead of rescanning"
+            ]
+        },
+        {
+            "id": "k",
+            "description": "a HOLD-walk count failure escapes the request hook, preventing overflow from running at all",
+            "type": "type-1",
+            "file": "lib/messages/sync.ts",
+            "find": "                if (!(cause instanceof OrdinaryAccountingError)) throw cause",
+            "replace": "                throw cause",
+            "expectKills": [
+                "a failed HOLD growth walk DECLINES the update and retains the last valid scalar"
+            ]
+        }
+    ]
+}

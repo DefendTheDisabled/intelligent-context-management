@@ -106,16 +106,66 @@ type Classification =
     | "delegated-parameter"
     | "UNCLASSIFIED"
 
-/** Classify one `countBody(<expr>, …)` call by the counter expression it passes, in its file. */
-export function classifyCounterArgument(argument: string, file: string): Classification {
+/**
+ * CP-ctx-058 L5a — path spelling is NORMALIZED on both sides.
+ *
+ * `DELEGATED_SITES` spells its files with backslashes and `sourceFiles` builds with `join`, so on a
+ * POSIX checkout `file.endsWith(site.file)` matched nothing and every delegation silently became
+ * UNCLASSIFIED — a census that fails loudly on one platform and not the other is not a census.
+ */
+function normalizePath(path: string): string {
+    return path.replace(/\\/g, "/")
+}
+
+/** A line that OPENS a new function region, so walking back past it has left the anchor's scope. */
+const FUNCTION_DECLARATION = /^\s*(?:export\s+)?(?:async\s+)?function\s/
+
+/**
+ * CP-ctx-058 L5a — THE EXEMPTION IS PER RECORDED SITE, not per file.
+ *
+ * `DELEGATED_SITES` already documents a file AND an anchor, and the anchor was being discarded:
+ * any bare `counter` anywhere in a listed file inherited the pardon, so a NEW bypass added to
+ * `tools/compress.ts` — a file listed for one helper — would have been classified as delegation.
+ * That is the blanket pardon the enumeration's own comment forbids, granted by the classifier.
+ *
+ * "Governs" is approximated structurally rather than by parsing: walk back from the call to the
+ * nearest line carrying the anchor, and stop at the first line that OPENS a different function.
+ * The anchor is checked before the stop so a single-line signature — which carries both — still
+ * matches, which is also the `export function countBody` declaration's own case.
+ */
+function governingDelegatedSite(
+    file: string,
+    lines: readonly string[],
+    lineIndex: number,
+): (typeof DELEGATED_SITES)[number] | null {
+    const normalizedFile = normalizePath(file)
+    for (const site of DELEGATED_SITES) {
+        if (!normalizedFile.endsWith(normalizePath(site.file))) continue
+        for (let i = lineIndex; i >= 0; i--) {
+            const line = lines[i]!
+            if (line.includes(site.anchor)) return site
+            if (i < lineIndex && FUNCTION_DECLARATION.test(line)) break
+        }
+    }
+    return null
+}
+
+/** Classify one `countBody(<expr>, …)` call by the counter expression it passes, at its own site. */
+export function classifyCounterArgument(
+    argument: string,
+    file: string,
+    lines: readonly string[] = [],
+    lineIndex = 0,
+): Classification {
     const arg = argument.trim()
     if (SESSION_BOUND.some((form) => arg.startsWith(form.replace(/,$/, "")))) return "session-bound"
     if (DELIBERATELY_UNBOUND.some(([form]) => arg.startsWith(form.replace(/,$/, "")))) {
         return "deliberately-unbound"
     }
-    // A bare parameter named `counter` is a delegation ONLY in a file enumerated above. Anywhere
-    // else it is exactly the shape that bypassed the mark three times, and stays unclassified.
-    if (/^counter\b/.test(arg) && DELEGATED_SITES.some((site) => file.endsWith(site.file))) {
+    // A bare parameter named `counter` is a delegation ONLY where a RECORDED site's anchor still
+    // governs. Anywhere else it is exactly the shape that bypassed the mark three times, and stays
+    // unclassified.
+    if (/^counter\b/.test(arg) && governingDelegatedSite(file, lines, lineIndex) !== null) {
         return "delegated-parameter"
     }
     return "UNCLASSIFIED"
@@ -131,18 +181,28 @@ interface Site {
 function censusOf(text: string, file: string): Site[] {
     const sites: Site[] = []
     const lines = text.split(/\r?\n/)
-    lines.forEach((line, index) => {
-        // `countBody(` is the ordinary-count funnel; the first argument is the counter.
-        for (const match of line.matchAll(/countBody\(\s*([^,)]+)/g)) {
-            const argument = match[1]!
-            sites.push({
-                file,
-                line: index + 1,
-                argument,
-                classification: classifyCounterArgument(argument, file),
-            })
-        }
-    })
+    // CP-ctx-058 L5a — MATCHED OVER THE WHOLE TEXT, not line by line. Prettier wraps a call whose
+    // arguments do not fit, so `countBody(\n    counter,\n    text,\n)` is an ordinary shape in this
+    // corpus — and a per-line scan cannot see it, because the counter argument is not on the line
+    // the call opens. Every wrapped ordinary count was therefore invisible to the census that
+    // exists to find exactly one thing: a count that bypasses the session binding.
+    for (const match of text.matchAll(/countBody\(\s*([^,)]+)/g)) {
+        const argument = match[1]!
+        // The call's own line, derived from the match offset rather than tracked by the scan.
+        const lineIndex = text.slice(0, match.index).split(/\r?\n/).length - 1
+        // A CENSUS OF CALLS DOES NOT COUNT PROSE. Widening the scan to the whole text made the
+        // docblocks visible, and this corpus documents `countBody(counter, …)` in comments — two
+        // of them inside `sessionBoundCounter`'s own explanation of the binding. The former
+        // file-level pardon hid that; a site-level one must not turn documentation into a finding.
+        // Narrow on purpose: only the three comment openers this corpus actually uses.
+        if (/^\s*(?:\*|\/\/|\/\*)/.test(lines[lineIndex] ?? "")) continue
+        sites.push({
+            file,
+            line: lineIndex + 1,
+            argument,
+            classification: classifyCounterArgument(argument, file, lines, lineIndex),
+        })
+    }
     return sites
 }
 
@@ -181,6 +241,63 @@ describe("CP-058 L4 fixes 4 — ordinary-use source census", () => {
             flagged[0]!.classification,
             "UNCLASSIFIED",
             "a new delegation point must be justified in DELEGATED_SITES, not assumed",
+        )
+    })
+
+    it("⚠ POSITIVE CONTROL 3: a bare `counter` OUTSIDE the anchor's region is flagged", () => {
+        // The per-site fix's own discriminator. The file IS listed (`tools/compress.ts` carries a
+        // `counter: OrdinaryBodyCounter` helper), but this call sits in a DIFFERENT function — the
+        // shape a file-level exemption pardoned and a site-level one must not.
+        const fixture = [
+            "function helper(counter: OrdinaryBodyCounter, text: string) {",
+            "    return countBody(counter, text)",
+            "}",
+            "export function somethingNew(counter: OrdinaryBodyCounter) {",
+            "    return 1",
+            "}",
+            "function laterBypass() {",
+            "    const counter = detachedCounter()",
+            "    return countBody(counter, text)",
+            "}",
+        ].join("\n")
+        const flagged = censusOf(fixture, "tools\\compress.ts")
+        assert.equal(flagged.length, 2, "both countBody calls must be seen")
+        assert.equal(
+            flagged[0]!.classification,
+            "delegated-parameter",
+            "the governed helper call keeps its recorded exemption",
+        )
+        assert.equal(
+            flagged[1]!.classification,
+            "UNCLASSIFIED",
+            "a call in a later function does not inherit another site's exemption",
+        )
+    })
+
+    it("⚠ POSITIVE CONTROL 4: a REAL call on a non-comment line is still counted", () => {
+        // The comment skip's own control. If this stops passing, the skip has widened past prose
+        // and the census is silent because it reads nothing — the exact degeneracy it guards.
+        const withProse = ["/**", " * calls countBody(counter, text) internally.", " */", "const n = countBody(detached, text)"].join("\n")
+        const seen = censusOf(withProse, "tools\\some-new-tool.ts")
+        assert.equal(seen.length, 1, "the prose mention is skipped and the real call is not")
+        assert.equal(seen[0]!.line, 4)
+        assert.equal(seen[0]!.classification, "UNCLASSIFIED")
+    })
+
+    it("⚠ PREMISE: a WRAPPED call is seen, and a POSIX-spelled file still classifies", () => {
+        // Two instrument premises, asserted rather than assumed. A per-line scan returns 0 for the
+        // first and a backslash-only path comparison returns UNCLASSIFIED for the second — in both
+        // cases the census reports cleanly while examining nothing.
+        const wrapped = censusOf(
+            "function helper(\n    counter: OrdinaryBodyCounter,\n) {\n    return countBody(\n        counter,\n        contents,\n    )\n}",
+            "state/post-management-baseline.ts",
+        )
+        assert.equal(wrapped.length, 1, "a prettier-wrapped countBody call must be seen at all")
+        assert.equal(wrapped[0]!.argument.trim(), "counter")
+        assert.equal(
+            wrapped[0]!.classification,
+            "delegated-parameter",
+            "a POSIX-spelled listed file must still match its recorded site",
         )
     })
 

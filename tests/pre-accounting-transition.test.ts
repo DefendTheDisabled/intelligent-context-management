@@ -1162,12 +1162,35 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
             growthCharge: 999,
             reading: { messageId: "stale", stepFinishPartId: "stale", timeCreated: 1 },
             counter: { providerId: "stale", modelId: "stale", anthropicTokenFactor: 9 },
+            // CP-ctx-058 L5a — the projection transaction is seeded STALE for exactly the reason
+            // every field beside it is: a writer that never sets it would otherwise pass on an
+            // absent value. Every member is deliberately wrong, including a profile, so a partial
+            // reset is visible as a partial reset.
+            transaction: {
+                profile: { profileId: "stale", algorithmRevision: "stale", assetId: "stale" },
+                identity: { providerId: "stale", modelId: "stale", anthropicTokenFactor: 9 },
+                origin: "overflow-projection",
+                outgoing: {
+                    providerId: "stale",
+                    modelId: "stale",
+                    apiModelId: "stale",
+                    inputLimit: 1,
+                    contextLimit: 1,
+                },
+                reading: { messageId: "stale", stepFinishPartId: "stale", timeCreated: 1 },
+                countedScope: "stale-scope",
+                base: 999,
+                degradation: null,
+            },
         }
 
         updateContextUsage(state, overflowCfg(), noopLogger, msgs(600_000), new Set<string>(), false)
 
+        // The transaction is asserted SEPARATELY below rather than inlined here, so this case does
+        // not have to hardcode the outgoing-limits shape to keep testing what it exists to test.
+        const { transaction, ...boundRest } = state.overflowBoundEffects
         assert.deepEqual(
-            state.overflowBoundEffects,
+            boundRest,
             {
                 fullProjectionRequired: false,
                 growthCharge: 0,
@@ -1185,6 +1208,22 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
             },
             "the transient must self-reset from the transition, never accumulate",
         )
+
+        // CP-ctx-058 L5a §5.3 step 2 — the transaction obeys the SAME self-reset rule, and every
+        // assertion below names a seeded stale value it had to displace.
+        assert.ok(transaction, "a transaction must be bound, not left absent")
+        // `null`, and it is a POSITIVE result rather than a missing one: this fixture's epoch is
+        // legacy arithmetic on a FRESH selection, which §5.3's fallback selection answers with the
+        // declared incumbent overflow fallback. A profile here would mean the held-legacy row
+        // (§5.2 row 4) had fired without a HOLD — the one confusion `origin` exists to prevent.
+        assert.equal(transaction.profile, null, "displaces the seeded stale profile")
+        assert.equal(transaction.origin, "ordinary-epoch", "displaces the seeded overflow origin")
+        assert.equal(transaction.base, 600_000, "displaces the seeded 999 base")
+        assert.notEqual(transaction.countedScope, "stale-scope")
+        assert.deepEqual(transaction.reading, { messageId: "a1", stepFinishPartId: "", timeCreated: 0 })
+        assert.equal(transaction.identity.providerId, undefined, "displaces the seeded identity")
+        assert.equal(transaction.outgoing.providerId, null, "displaces the seeded outgoing identity")
+        assert.equal(transaction.degradation, null, "a clean step records no degradation")
     })
 })
 
