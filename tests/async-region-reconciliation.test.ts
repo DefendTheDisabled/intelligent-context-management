@@ -429,3 +429,53 @@ describe("CP-040 F-1 — the region charge reaches growthCharge", () => {
         assert.equal(reconcile(s).transition.overflow.growthCharge, 0)
     })
 })
+
+// ============================================================================
+// CP-ctx-058 L5a fixes 3 B9 - the region valuation must be guarded too
+// ============================================================================
+
+describe("CP-058 L5a fixes 3 B9 - regionPartSize routes through the guarded surface", () => {
+    const REGION_BOOM = "REGION-BOOM-UNCOUNTABLE"
+
+    /** Counts normally except on the named text - the narrowest possible injected failure. */
+    const failingOn = (needle: string) => ({
+        count(text: string): number {
+            if (text.includes(needle)) throw new Error("injected region count failure")
+            return gptCounter.count(text)
+        },
+        countBatch(texts: readonly string[]): number {
+            if (texts.some((t) => t.includes(needle))) throw new Error("injected region count failure")
+            return gptCounter.countBatch(texts as string[])
+        },
+        kind: gptCounter.kind,
+    })
+
+    it("HEALTHY CONTROL - a complete-region restoration is charged when counts succeed", () => {
+        const s = scene({ revision: { kind: "extract-distill", text: `${REGION_BOOM} short` } })
+        const result = run(s)
+        assert.ok(
+            result.postReadingRegionGrowth !== undefined,
+            "fixture premise: the region half really is exercised",
+        )
+    })
+
+    it("a counter failing ONLY on the region text does not reject the hook", () => {
+        // PROBE, as observed at `5b7b6f7`: `regionPartSize` counted the materialized region part
+        // unguarded, so this threw out of `computeJournalReconciliation` with no degradation - the
+        // same class as the displaced-replacement defect, on the region half.
+        const s = scene({ revision: { kind: "extract-distill", text: `${REGION_BOOM} short` } })
+        const counter = failingOn(REGION_BOOM)
+        // CONFUSABLE NEGATIVE: the injected failure is real AND narrow.
+        assert.throws(() => counter.count(REGION_BOOM), /injected region count failure/)
+        assert.ok(counter.count("ordinary region prose") > 0)
+
+        assert.doesNotThrow(() => {
+            computeJournalReconciliation({
+                state: s.state,
+                messages: s.messages,
+                counter: counter as any,
+                cutoff: s.cutoff,
+            })
+        }, "a region counter failure must degrade, never reject the request hook")
+    })
+})

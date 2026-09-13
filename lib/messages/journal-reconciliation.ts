@@ -45,7 +45,13 @@ import { isNativelyCompacted } from "../shared-utils"
 import { isIgnoredUserMessage } from "./utils"
 // CP-ctx-058 L5a fixes B2 — §5.4's guarded surface. Journal restoration counts text on the way to
 // a projection, so an unguarded throw here aborts the request before the transport floor runs.
-import { degradedBatchTokens, degradedTokens, tryCount, tryCountBatch } from "./overflow-currency"
+import {
+    degradedBatchTokens,
+    degradedTokens,
+    recordDegradation,
+    tryCount,
+    tryCountBatch,
+} from "./overflow-currency"
 
 /**
  * CP-038 §2.8 PA-1 — the JOURNAL half of the pre-accounting reconciliation.
@@ -251,13 +257,33 @@ function bodySize(
 function displacedReplacementSize(
     revision: ToolRevision | MigrationBarrierRevision,
     counter: OverflowTokenCounter,
+    /**
+     * CP-ctx-058 L5a fixes 3 B9 — §5.4's surface. Both arms below counted unguarded, and this
+     * value is consumed as `restored - displacedReplacementSize(...)` inside a `try` whose catch
+     * deliberately rethrows anything that is not a `MalformedJournalError`. A counter failing on
+     * the displaced stub alone therefore rejected the whole request hook, recorded nothing, and
+     * the transport floor never ran.
+     */
+    transaction?: OverflowProjectionTransaction | null,
 ): number {
     const representation = revision.representation
+    // ⚠ A FAILED SUBTRAHEND CREDITS ZERO — it does NOT degrade to bytes. This figure is
+    // SUBTRACTED from a restoration charge, so a byte substitute would subtract bytes from tokens
+    // and could over-credit the removal, under-projecting against the hard model input limit.
+    // §5.4's rule for anything on the credit side is the same one the candidate row states:
+    // "credit zero". Charging the full restoration over-projects, which is the absorbable
+    // direction and exactly what the both-null branch already does by design.
+    const guarded = (text: string): number => {
+        const counted = tryCount(counter, text)
+        if (counted.ok) return counted.value
+        recordDegradation(transaction, "displaced-replacement")
+        return 0
+    }
     switch (representation.kind) {
         case "extract-distill":
-            return counter.count(representation.text)
+            return guarded(representation.text)
         case "prune":
-            return counter.count(REMOVED_TOOL_OUTPUT_REPLACEMENT)
+            return guarded(REMOVED_TOOL_OUTPUT_REPLACEMENT)
         default:
             return 0
     }
@@ -283,6 +309,10 @@ function regionPartSize(
     target: AsyncRegionTarget,
     revisions: readonly AsyncRegionRevision[],
     counter: OverflowTokenCounter,
+    /** CP-ctx-058 L5a fixes 3 B9 — §5.4's surface, on the region half of the same defect. */
+    transaction?: OverflowProjectionTransaction | null,
+    /** Reports whether THIS call degraded, so a before/after pair can refuse to mix units. */
+    outcome?: { degraded: boolean },
 ): number {
     const { active } = materializeRegionAt(
         context,
@@ -292,7 +322,11 @@ function regionPartSize(
         revisions,
     )
     const text = getActiveRegionPartText(active)
-    return text === null ? 0 : counter.count(text)
+    if (text === null) return 0
+    const counted = tryCount(counter, text)
+    if (counted.ok) return counted.value
+    if (outcome) outcome.degraded = true
+    return degradedTokens(transaction, "region-part-size", text)
 }
 
 /**
@@ -588,7 +622,12 @@ export function computeJournalReconciliation(input: {
                     )
                     restoredOutputGrowth += Math.max(
                         0,
-                        restored - displacedReplacementSize(displaced, counter),
+                        restored -
+                    displacedReplacementSize(
+                        displaced,
+                        counter,
+                        state.overflowBoundEffects?.transaction,
+                    ),
                     )
                 } catch (error) {
                     if (!(error instanceof MalformedJournalError)) throw error
@@ -777,17 +816,37 @@ export function computeJournalReconciliation(input: {
                 }
             }
 
+            const beforeRegion = { degraded: false }
+            const afterRegion = { degraded: false }
             const before = regionPartSize(
                 regionContext,
                 evidence.target,
                 fromIndex >= 0 ? revisions.slice(0, fromIndex + 1) : [],
                 counter,
+                state.overflowBoundEffects?.transaction,
+                beforeRegion,
             )
-            const after = regionPartSize(regionContext, evidence.target, revisions, counter)
+            const after = regionPartSize(
+                regionContext,
+                evidence.target,
+                revisions,
+                counter,
+                state.overflowBoundEffects?.transaction,
+                afterRegion,
+            )
             // §9.4 "prefer overestimation": charge growth, never credit shrinkage. A post-reading
             // prune shrinks the view, and crediting it here would lower the projection base on the
             // strength of an operation the next request has not yet been measured with (§9.5).
-            postReadingRegionGrowth += Math.max(0, after - before)
+            //
+            // CP-ctx-058 L5a fixes 3 B9 — a degraded side charges the COMPLETE PRESENTED
+            // AFTER-BODY, never the difference, for the same reason as the tool-output pair:
+            // `after - before` with one side in tokens and the other in bytes has an unpredictable
+            // sign and can silently credit growth that happened. Both sides healthy is the
+            // untouched path, so the healthy control is bit-identical.
+            postReadingRegionGrowth +=
+                beforeRegion.degraded || afterRegion.degraded
+                    ? after
+                    : Math.max(0, after - before)
         }
     }
 

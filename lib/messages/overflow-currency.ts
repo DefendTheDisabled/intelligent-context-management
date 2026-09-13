@@ -77,7 +77,14 @@ import { resolveOverflowTokenCounter, type OverflowTokenCounter } from "../token
  * `markOrdinaryUse` established. A state with no scope records nothing and counts normally.
  */
 function markProjectionUse(state: SessionState, counterId: string): void {
-    const scope = state?.countedProfileIds
+    // ⚠ A SEPARATE LEDGER FROM ORDINARY USE, and the separation is the fix.
+    //
+    // Both marks used to land in `countedProfileIds`. On a GPT class-proxy route the ORDINARY
+    // selection resolves the same `o200kBaseLiteral` the projection counts through, so a
+    // projection-only mark satisfied the ordinary gate and the notice claimed "context accounting"
+    // for work that was purely overflow. Two different claims about the session need two different
+    // pieces of evidence; sharing one set made them indistinguishable by construction.
+    const scope = state?.countedProjectionBasisIds
     if (!scope) return
     markCounterUsed(scope, counterId)
 }
@@ -98,15 +105,54 @@ function markingCounter(
 ): OverflowTokenCounter {
     return {
         count(text: string): number {
-            markProjectionUse(state, basisId)
+            // ⚠ ONLY WHEN THERE IS REAL WORK. An empty string is not arithmetic, and marking on
+            // the call rather than on the content is how a projection that counted nothing came to
+            // claim it had counted.
+            if (text.length > 0) markProjectionUse(state, basisId)
             return counter.count(text)
         },
         countBatch(texts: string[]): number {
-            markProjectionUse(state, basisId)
+            // `countBatch([])` returns 0 without touching the tokenizer, and a batch of empty
+            // strings is the same. Either marked the profile and produced a first-use notice for a
+            // session whose projection had no post-reading content at all.
+            if (texts.some((text) => text.length > 0)) markProjectionUse(state, basisId)
             return counter.countBatch(texts)
         },
         kind: counter.kind,
     }
+}
+
+/**
+ * CP-ctx-058 L5a fixes 3 B8 — the arithmetic a projection is ACTUALLY denominated in.
+ *
+ * Not "the profile id or else legacy". A null profile means the declared incumbent, and the
+ * incumbents are genuinely different arithmetics from one another and from unscaled legacy:
+ * `bytelen` counts bytes, `claude2x1.35` scales, `o200k` is a different vocabulary entirely.
+ * Collapsing them all onto the legacy id made a legacy-valued queue look compatible with a bytes
+ * or scaled projection, which is precisely how 462 legacy tokens were credited against a
+ * projection that was not in legacy tokens.
+ *
+ * ⚠ `claude2` IS unscaled legacy, and mapping it back is load-bearing rather than tidy: §5.2
+ * row 4's resumed HOLD carries the legacy descriptor as its P, and an unqualified Claude route
+ * with `anthropicTokenFactor: 1` resolves the plain `claude2` kind. Both are the same arithmetic
+ * the queue was valued in, so both must keep auto-applying — a gate that retained them would stall
+ * queue-first recovery on exactly the sessions that have no modern profile to move to.
+ */
+function projectionArithmeticIdentity(
+    profile: OverflowProjectionProfile | null,
+    identity: OverflowCounterIdentity,
+): string {
+    if (profile) return profile.profileId
+    const kind = resolveOverflowTokenCounter(identity).kind
+    // ⚠ A FACTOR OF EXACTLY 1 IS UNSCALED LEGACY ARITHMETIC, and the kind is spelled `claude2x1`
+    // rather than `claude2` — matching the bare literal alone left a route that produces
+    // NUMERICALLY IDENTICAL counts to the legacy counter looking like a different currency. That
+    // over-retains: queue-first recovery would stall on sessions whose arithmetic actually agrees,
+    // which is the opposite error from the one B8 fixes and just as real. The factor is parsed
+    // rather than string-matched so this holds for any spelling of one.
+    const scaled = /^claude2x(.+)$/.exec(kind)
+    if (kind === "claude2" || (scaled && Number(scaled[1]) === 1)) return LEGACY_BODY_PROFILE_ID
+    return kind
 }
 
 /** §5.4's label. One home, so a degraded status can never be spelled two ways. */
@@ -203,18 +249,23 @@ export function buildOverflowProjectionTransaction(input: {
         degradation: null,
         // P != E: the staged queue is valued in E and therefore unvalued in P.
         //
-        // ⚠ LEGACY ARITHMETIC **IS** AN E. The former test required `epochProfile != null`, reading
-        // an omitted epoch as "no E-valued staged effects" — but a session with no modern epoch
-        // values its queue in LEGACY, which is a currency, not an absence. That let a real
-        // legacy-valued queue install against a measured o200k projection and subtract legacy
-        // tokens from an o200k base: the precise mixed-basis subtraction this gate exists to stop,
-        // reached by treating one of the two currencies as if it were not there.
+        // ⚠ COMPARE ACTUAL ARITHMETIC IDENTITY. Legacy arithmetic is a real E — that much the
+        // previous form got right — but it then mapped BOTH absent profiles to the legacy id, and
+        // a null P does not mean legacy: it means the DECLARED INCUMBENT, which is `bytelen` for an
+        // unknown model and `claude2×factor` for an unqualified Claude one. Neither is unscaled
+        // legacy arithmetic. So a real legacy-valued queue installed against a bytes or scaled
+        // projection and its credit was subtracted in the wrong unit — the same mixed-basis
+        // subtraction the gate exists to stop, surviving one layer deeper than the previous fix
+        // reached.
         //
-        // Both sides collapse to the legacy id when no profile is named, so the comparison asks the
-        // only question that matters — are the queue and the projection in the same arithmetic?
+        // Each side now answers "what arithmetic is this actually in?":
+        //   E — the epoch's profile, or unscaled legacy when it names none;
+        //   P — a qualified profile id, or the declared incumbent's own kind, EXCEPT that a plain
+        //       `claude2` incumbent IS unscaled legacy and must compare equal to it, which is what
+        //       lets §5.2 row 4's resumed HOLD keep auto-applying.
         requiresPValuation:
             (epochProfile?.profileId ?? LEGACY_BODY_PROFILE_ID) !==
-            (profile?.profileId ?? LEGACY_BODY_PROFILE_ID),
+            projectionArithmeticIdentity(profile, input.identity),
     }
 }
 

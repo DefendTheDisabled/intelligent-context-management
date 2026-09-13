@@ -133,7 +133,8 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         modelLimitsFor: null,
         ordinaryReadingIdentity: null,
         ordinaryRequestObservations: new Map(),
-    countedProfileIds: new Set(),
+        countedProfileIds: new Set(),
+        countedProjectionBasisIds: new Set(),
         acceptedReadingBinding: null,
         ordinaryCounterEpoch: null,
         contextAwareness: {

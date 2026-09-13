@@ -728,7 +728,8 @@ export async function noteBasisUseAtIngress(
     const projectionBasisId = state.overflowBoundEffects?.transaction?.projectionBasisId ?? null
     const ordinaryUsed = hasCounterBeenUsed(state.countedProfileIds, selection.counter.profileId)
     const projectionUsed =
-        projectionBasisId !== null && hasCounterBeenUsed(state.countedProfileIds, projectionBasisId)
+        projectionBasisId !== null &&
+        hasCounterBeenUsed(state.countedProjectionBasisIds, projectionBasisId)
     if (!ordinaryUsed && !projectionUsed) {
         logger.debug("Counter-basis notice deferred - basis selected but not yet used", {
             profileId: selection.counter.profileId,
@@ -758,10 +759,23 @@ export async function noteBasisUseAtIngress(
         // registration also selects, so printing it here would tell the user the one thing this
         // notice exists to distinguish: whether the count rests on exact-model evidence or on a
         // generation-class guess. `classProxyId` is non-null by type on a class-proxy admission.
+        // CP-ctx-058 L5a fixes 3 — NAME THE BASIS THAT ACTUALLY COUNTED FOR THIS JOB.
+        //
+        // The estimator branch printed the ORDINARY selection's profile id, so an overflow-only
+        // session was told its context was counted by "a general-purpose estimator
+        // (legacy-claude2)" while the projection had in fact used o200k, bytes, or a scaled Claude
+        // count. The notice exists to tell the user WHAT counted; naming a basis that never ran is
+        // the one thing it must not do. When the evidence is projection-only, the projection's own
+        // basis is the honest answer. The class-proxy phrasing is unchanged — a proxy names its
+        // POLICY, and that is true for either job.
         basisLabel:
             selection.admission === "class-proxy"
                 ? `a tokenizer matched to its model generation (${selection.classProxyId})`
-                : `a general-purpose estimator (${selection.counter.profileId})`,
+                : `a general-purpose estimator (${
+                      !ordinaryUsed && projectionBasisId !== null
+                          ? projectionBasisId
+                          : selection.counter.profileId
+                  })`,
         // The job the EVIDENCE came from — `overflow` when only the projection basis was used, so
         // the notice names the work that actually counted rather than the ingress that noticed.
         job: effectiveJob,

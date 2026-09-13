@@ -528,7 +528,12 @@ describe("CP-058 L5a fixes — should-fix set", () => {
         assert.equal(summary[0]!.fields.degradedFromProfileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
     })
 
-    it("overflow arithmetic marks ordinary use, so an unqualified overflow-only session discloses", async () => {
+    // CP-ctx-058 L5a fixes 3 — SUPERSEDED TITLE AND DUTY. This said overflow arithmetic marks
+    // "ordinary use", which fixes 3 explicitly reverses: projection use is its OWN evidence, in
+    // its own ledger, because "ICM counted your context for transport safety" is a different claim
+    // from "ICM counted it for management" — and on a GPT class-proxy route both jobs resolve the
+    // same profile id, so one shared set made them indistinguishable exactly where they diverge.
+    it("overflow arithmetic records PROJECTION use, distinctly from ordinary use", async () => {
         // PROBE, as observed: overflow-only on an unqualified route produced growth 255 and ZERO
         // notices, because only the ordinary path marked use and this session has no ordinary path.
         const { registry: counters } = await registry()
@@ -541,9 +546,12 @@ describe("CP-058 L5a fixes — should-fix set", () => {
         preflightOverflowAccounting(state, testConfig(false), noopLogger, messages)
         projectOverflow(state, testConfig(false), messages, new Set())
         assert.ok(
-            state.countedProfileIds.size > 0,
+            state.countedProjectionBasisIds.size > 0,
             "the projection counter's actual use is recorded, incumbent fallbacks included",
         )
+        // THE DISTINCTNESS CLAIM, and it is the stronger half: a projection-only session must not
+        // look like it did ordinary accounting, or the notice names the wrong job.
+        assert.equal(state.countedProfileIds.size, 0, "projection use is not ordinary use")
     })
 
     it("CONFUSABLE NEGATIVE — a session that never counts discloses nothing", async () => {
@@ -670,10 +678,17 @@ describe("CP-058 L5a fixes 2 B6 — legacy arithmetic is an E", () => {
             assistant(state, "a1", 100, 90_000, UNKNOWN),
         ]
         updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
+        // ⚠ CP-ctx-058 L5a fixes 3 B8 — SUPERSEDED, AND THIS CASE ENCODED THE DEFECT.
+        //
+        // It asserted `false` for an unknown non-Claude route, on the reasoning that "no qualified
+        // profile on either side" meant the same arithmetic. It does not: this route's P is
+        // `bytelen`, and a legacy-valued queue credited against a bytes projection is exactly the
+        // 462-token mis-subtraction Astra measured. The genuine compatible pair — legacy E against
+        // an UNSCALED-LEGACY P — is covered by the resumed-HOLD control in the B8 matrix above.
         assert.equal(
             state.overflowBoundEffects.transaction?.requiresPValuation,
-            false,
-            "same arithmetic on both sides must stay auto-appliable",
+            true,
+            "bytes are not unscaled legacy arithmetic, so this queue is unvalued in P",
         )
     })
 })
@@ -721,11 +736,18 @@ describe("CP-058 L5a fixes 2 B7 + disclosure", () => {
             },
         })
         const counter = resolveTransactionCounter(state, built)
-        assert.equal(state.countedProfileIds.size, 0, "resolution alone must disclose nothing")
+        assert.equal(
+            state.countedProjectionBasisIds.size,
+            0,
+            "resolution alone must disclose nothing",
+        )
         assert.equal(built.projectionBasisId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
         // Now COUNT, and the basis is recorded.
         assert.ok(counter.count("some body text") > 0)
-        assert.equal(state.countedProfileIds.has(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId), true)
+        assert.equal(
+            state.countedProjectionBasisIds.has(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId),
+            true,
+        )
     })
 
     it("DISCLOSURE — an unqualified overflow-only projection records its DECLARED basis", async () => {
@@ -744,7 +766,7 @@ describe("CP-058 L5a fixes 2 B7 + disclosure", () => {
         assert.ok(tx)
         assert.equal(tx.projectionBasisId, "bytelen", "the declared fallback IS the basis")
         assert.equal(
-            state.countedProfileIds.has("bytelen"),
+            state.countedProjectionBasisIds.has("bytelen"),
             true,
             "the gate can now ask about the basis that actually counted",
         )
@@ -797,5 +819,151 @@ describe("CP-058 L5a fixes 2 - the disclosure GATE itself", () => {
         resolveTransactionCounter(state, built)
         await noteBasisUseAtIngress(undefined, state, state.sessionId!, noopLogger, "context accounting")
         assert.equal(takeUnattemptedBasisNotices().length, 0, "resolution is not use")
+    })
+})
+
+// ================================================================================================
+// L5a fixes 3 — B8 arithmetic-identity queue gate, and the disclosure basis/empty-batch defects
+// ================================================================================================
+
+describe("CP-058 L5a fixes 3 B8 - the queue gate keys on ACTUAL arithmetic identity", () => {
+    /** Build a measured transaction whose E is legacy and whose outgoing route is `outgoing`. */
+    async function legacyEUnder(outgoing: any) {
+        const { registry: counters } = await registry()
+        await counters.prepareFor(GPT as any)
+        const state = measuredState(counters, UNKNOWN, outgoing)
+        // ⚠ THE USER MESSAGE CARRIES THE OUTGOING MODEL. `resolveOverflowCounterIdentity` reads it
+        // to resolve the declared incumbent, so a hardcoded acme model here would resolve `bytelen`
+        // for every row and the claude2x1.35 case would silently test the bytes case instead.
+        const messages = [
+            user(state, "u1", 50, { providerID: outgoing.providerId, modelID: outgoing.modelId }),
+            assistant(state, "a1", 100, 90_000, UNKNOWN),
+        ]
+        updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
+        // PREMISE: the queue really is valued in unscaled legacy.
+        assert.equal(
+            counters.resolvePreferred(UNKNOWN as any).profileId,
+            LEGACY_BODY_PROFILE_ID,
+            "the reading's route must qualify nothing or this tests the wrong thing",
+        )
+        return { state, messages }
+    }
+
+    it("legacy-E x BYTELEN P is a mismatch (retained)", async () => {
+        const { state, messages } = await legacyEUnder(UNKNOWN)
+        assert.equal(resolveStepOverflowCounter(state, testConfig(), messages).kind, "bytelen")
+        assert.equal(
+            state.overflowBoundEffects.transaction?.requiresPValuation,
+            true,
+            "bytes are not unscaled legacy arithmetic",
+        )
+    })
+
+    it("legacy-E x CLAUDE2x1.35 P is a mismatch (retained)", async () => {
+        const { state, messages } = await legacyEUnder(HAIKU)
+        assert.equal(resolveStepOverflowCounter(state, testConfig(), messages).kind, "claude2x1.35")
+        assert.equal(
+            state.overflowBoundEffects.transaction?.requiresPValuation,
+            true,
+            "a scaled Claude count is not unscaled legacy arithmetic",
+        )
+    })
+
+    it("CONTROL: legacy-E x o200k P is a mismatch (already held before fixes 3)", async () => {
+        const { state } = await legacyEUnder(GPT)
+        assert.equal(state.overflowBoundEffects.transaction?.requiresPValuation, true)
+    })
+
+    it("CONTROL: legacy-E x UNSCALED-LEGACY P (resumed HOLD) installs", async () => {
+        const { registry: counters } = await registry()
+        const state = baseState(counters)
+        state.ordinaryCounterEpoch = buildOrdinaryCounterEpoch(OPUS, counters.legacy)
+        state.ordinaryReadingIdentity = OPUS
+        state.acceptedReadingBinding = {
+            sessionId: state.sessionId!,
+            reading: { messageId: "a1", stepFinishPartId: "a1-finish", timeCreated: 100 },
+            identity: OPUS,
+        }
+        setContextCount(state, {
+            count: 80_000,
+            usagePct: 8,
+            provenance: "measured",
+            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+        })
+        const anchor = assistant(state, "a1", 100, 900_000)
+        armPostManagementBaseline(state, [anchor], 400_000, 40, 400_000, "explicit-v3")
+        updateContextUsage(state, testConfig(), noopLogger, [anchor], new Set(), false)
+        const tx = state.overflowBoundEffects.transaction
+        assert.equal(tx?.origin, "legacy-hold")
+        assert.equal(tx?.requiresPValuation, false, "same unscaled legacy arithmetic on both sides")
+    })
+
+    it("CONTROL: a modern P equal to E installs", async () => {
+        const { registry: counters } = await registry()
+        const state = measuredState(counters, OPUS, OPUS)
+        updateContextUsage(state, testConfig(), noopLogger, [assistant(state, "a1", 100, 90_000)], new Set(), false)
+        assert.equal(state.overflowBoundEffects.transaction?.requiresPValuation, false)
+    })
+})
+
+describe("CP-058 L5a fixes 3 - disclosure names the basis that actually counted", () => {
+    it("the notice renders the PROJECTION basis, not the ordinary fallback label", async () => {
+        resetBasisNoticeLedger()
+        const { registry: counters } = await registry()
+        const state = baseState(counters, UNKNOWN)
+        const messages = [
+            user(state, "u1", 50, { providerID: "acme", modelID: "acme-1" }),
+            assistant(state, "a1", 100, 90_000, UNKNOWN),
+            toolMessage(state, "m1", 200, "growth body that must be counted"),
+        ]
+        preflightOverflowAccounting(state, testConfig(false), noopLogger, messages)
+        projectOverflow(state, testConfig(false), messages, new Set())
+        await noteBasisUseAtIngress(undefined, state, state.sessionId!, noopLogger, "context accounting")
+        const notices = takeUnattemptedBasisNotices()
+        assert.equal(notices.length, 1)
+        assert.ok(
+            notices[0]!.basisLabel.includes("bytelen"),
+            `the notice must name what counted; got: ${notices[0]!.basisLabel}`,
+        )
+        assert.ok(
+            !notices[0]!.basisLabel.includes(LEGACY_BODY_PROFILE_ID),
+            "it must not name the ordinary fallback the projection never used",
+        )
+    })
+
+    it("a class-proxy overflow-only session with ZERO counts stays quiet", async () => {
+        // An empty batch is not a count. `countBatch([])` returning 0 marked the profile anyway,
+        // so a projection with no post-reading content claimed arithmetic that never happened.
+        resetBasisNoticeLedger()
+        const { registry: counters } = await registry()
+        await counters.prepareFor(GPT as any)
+        const state = baseState(counters, GPT)
+        const messages = [
+            user(state, "u1", 50, { providerID: "openai", modelID: "gpt-5.6" }),
+            assistant(state, "a1", 100, 90_000, GPT),
+        ]
+        preflightOverflowAccounting(state, testConfig(false), noopLogger, messages)
+        projectOverflow(state, testConfig(false), messages, new Set())
+        await noteBasisUseAtIngress(undefined, state, state.sessionId!, noopLogger, "context accounting")
+        assert.equal(takeUnattemptedBasisNotices().length, 0, "an empty batch is not arithmetic")
+    })
+
+    it("a class-proxy overflow-only session WITH counts emits one notice naming `overflow`", async () => {
+        resetBasisNoticeLedger()
+        const { registry: counters } = await registry()
+        await counters.prepareFor(GPT as any)
+        const state = baseState(counters, GPT)
+        const messages = [
+            user(state, "u1", 50, { providerID: "openai", modelID: "gpt-5.6" }),
+            assistant(state, "a1", 100, 90_000, GPT),
+            toolMessage(state, "m1", 200, "growth body that must be counted"),
+        ]
+        preflightOverflowAccounting(state, testConfig(false), noopLogger, messages)
+        projectOverflow(state, testConfig(false), messages, new Set())
+        await noteBasisUseAtIngress(undefined, state, state.sessionId!, noopLogger, "context accounting")
+        const notices = takeUnattemptedBasisNotices()
+        assert.equal(notices.length, 1)
+        assert.deepEqual(notices[0]!.jobs, ["overflow"], "a projection-only mark is not context accounting")
+        assert.ok(notices[0]!.basisLabel.includes("generation"), "the class-proxy basis is named")
     })
 })

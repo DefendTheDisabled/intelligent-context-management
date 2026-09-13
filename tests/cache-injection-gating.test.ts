@@ -1586,15 +1586,30 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         const terminal = makeAssistantWithTokens("a-002", terminalTokens)
         terminal.info.finish = "stop"
         terminal.info.tokens.reasoning = 120_000
-        const messages = [
-            makeUserMessage("u-old"),
-            earlier,
-            terminal,
-            makeUserMessage("u-current"),
-        ]
+        const current = makeUserMessage("u-current")
+        // The factor above only reaches a CLAUDE route; the default `test/test-model` resolves
+        // `bytelen` whatever the factor is. `resolveOverflowCounterIdentity` reads the LAST user
+        // message, so this is the one that decides the projection's arithmetic.
+        current.info.model = { providerID: "anthropic", modelID: "claude-test" }
+        const messages = [makeUserMessage("u-old"), earlier, terminal, current]
         const config = makeConfig("event-gated")
         config.compactionAuto = false
         config.contextAwareness.stepProtection = 0
+        // CP-ctx-058 L5a fixes 3 B8 — KEEP THIS FIXTURE'S CURRENCIES COMPATIBLE.
+        //
+        // These CP-042 cases are about PHASE LIFECYCLE GIVEN RELIEF — "queue applied", "phase
+        // closes", "D-close flaps". They are not about accounting compatibility. The default
+        // `test/test-model` route is an unrecognized non-Claude one, so its projection resolves
+        // `bytelen` while this fixture's queue is valued in unscaled LEGACY (no epoch); B8's gate
+        // now correctly REFUSES to auto-apply a legacy-valued queue against a bytes projection,
+        // which is the defect it exists to close — and it would silently turn every case below
+        // into a no-relief case, leaving them asserting a phase contract they no longer reach.
+        //
+        // So the route is made compatible rather than the assertions relaxed: an Anthropic model
+        // at factor 1 resolves the plain `claude2` kind, which IS unscaled legacy arithmetic, so
+        // E and P agree and the queue applies exactly as these cases intend. The retention
+        // behaviour itself is pinned separately by the B8 matrix in `cp058-l5a-fixes.test.ts`.
+        config.contextAwareness.overflowProtection.anthropicTokenFactor = 1
         const logger = captureLogger()
         logger.saveContext = async () => {}
         const sessions = new Map<string, any>([[state.sessionId, state]])

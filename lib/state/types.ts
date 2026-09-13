@@ -863,6 +863,17 @@ export interface SessionState {
      * stays process-wide because coalescing is cross-session by definition.
      */
     countedProfileIds: Set<string>
+    /**
+     * CP-ctx-058 L5a fixes 3 — PROJECTION use, kept separate from ordinary use above.
+     *
+     * The overflow projection's basis is disclosed too (an overflow-only session has no ordinary
+     * path to disclose on its behalf), but it is a DIFFERENT claim: "ICM counted your context for
+     * transport safety" is not "ICM counted your context for management". Sharing one set made
+     * them indistinguishable exactly where they diverge — a GPT class-proxy route resolves the
+     * same `o200kBaseLiteral` for both jobs, so a projection-only mark satisfied the ordinary gate
+     * and the notice named the wrong job.
+     */
+    countedProjectionBasisIds: Set<string>
     /** The one accepted reading; persisted atomically with ordinaryCounterEpoch. */
     acceptedReadingBinding: AcceptedReadingBinding | null
     /** Durable ordinary-accounting currency; null until a usable reading establishes it. */
