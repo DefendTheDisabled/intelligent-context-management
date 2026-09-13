@@ -2141,6 +2141,19 @@ export interface OverflowProjectionTransaction {
      */
     requiresPValuation: boolean
     /**
+     * CP-ctx-058 L5a fixes 2 — the basis the PROJECTION actually counts through, as an id the
+     * first-use ledger can be asked about.
+     *
+     * Set at counter resolution: a qualified profile's `profileId`, or a declared fallback's own
+     * kind (`bytelen`, `claude2x1.35`) because no profile id names one. It exists because the
+     * notice gate was testing the ORDINARY selection's fallback id (`legacy-claude2`) against a
+     * ledger the projection had marked with `o200k` — a mismatch that silenced every overflow-only
+     * disclosure. The gate reads this instead of assuming the two jobs share an id.
+     *
+     * Recording it is NOT a claim that counting happened; `markingCounter` decides that on use.
+     */
+    projectionBasisId?: string | null
+    /**
      * The transform bound nothing this step, and this record is the PREVIOUS step's.
      *
      * Kept rather than deleted so a consumer can tell "no transaction" from "a transaction that no

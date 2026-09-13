@@ -28,14 +28,22 @@ import {
     projectOverflow,
     resolveStepOverflowCounter,
 } from "../lib/messages/overflow-protection.js"
-import { degradedStatusFor } from "../lib/messages/overflow-currency.js"
+import {
+    buildOverflowProjectionTransaction,
+    degradedStatusFor,
+    resolveTransactionCounter,
+} from "../lib/messages/overflow-currency.js"
 import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
+import { noteBasisUseAtIngress } from "../lib/hooks.js"
+import { resetBasisNoticeLedger, takeUnattemptedBasisNotices } from "../lib/accounting/basis-notice.js"
 import type { SessionState, WithParts } from "../lib/state/types.js"
 
 const OPUS = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "claude-opus-5" }
 const GPT = { providerId: "openai", modelId: "gpt-5.6", apiModelId: null }
 /** Unqualified, non-Claude: the declared incumbent for overflow is BYTES. */
 const UNKNOWN = { providerId: "acme", modelId: "acme-1", apiModelId: null }
+/** An UNREGISTERED Anthropic route: qualifies no profile, so its declared incumbent keeps x1.35. */
+const HAIKU = { providerId: "anthropic", modelId: "claude-haiku-9", apiModelId: null }
 
 const BOOM = "BOOM-UNCOUNTABLE"
 const noopLogger: any = {
@@ -542,5 +550,252 @@ describe("CP-058 L5a fixes — should-fix set", () => {
         const { registry: counters } = await registry()
         const state = baseState(counters, UNKNOWN)
         assert.equal(state.countedProfileIds.size, 0)
+    })
+})
+
+// ================================================================================================
+// L5a fixes 2 — B5/B6/B7 and the disclosure wiring
+// ================================================================================================
+
+describe("CP-058 L5a fixes 2 B5 — measured bases take Q, including a declared fallback", () => {
+    it("B5(a) — a measured base under an UNQUALIFIED Claude route takes claude2x1.35, not E", async () => {
+        // PROBE, as observed at `84b98b8`: bound `claudeUtokV5Opus` (E). CP 5.2 row 1 is
+        // unconditional — P = Q — and an unqualified route's Q is its DECLARED per-job fallback.
+        const { registry: counters } = await registry()
+        const state = measuredState(counters, OPUS, HAIKU)
+        const messages = [
+            user(state, "u1", 50, { providerID: "anthropic", modelID: "claude-haiku-9" }),
+            assistant(state, "a1", 100, 90_000),
+        ]
+        updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx)
+        assert.equal(tx.base, 90_000)
+        assert.equal(tx.origin, "provider-measured")
+        // `null` IS the assertion — a declared fallback is carried as a null profile, which is
+        // strictly stronger than "not Opus". (A follow-up `tx.profile?.profileId` check was both
+        // redundant and untypeable: the line above narrows `profile` to `never`.)
+        assert.equal(tx.profile, null, "a declared fallback is carried as a null profile")
+        assert.equal(resolveStepOverflowCounter(state, testConfig(), messages).kind, "claude2x1.35")
+    })
+
+    it("B5(a) — an unknown non-Claude measured route takes bytelen, not E", async () => {
+        const { registry: counters } = await registry()
+        const state = measuredState(counters, OPUS, UNKNOWN)
+        const messages = [
+            user(state, "u1", 50, { providerID: "acme", modelID: "acme-1" }),
+            assistant(state, "a1", 100, 90_000),
+        ]
+        updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx)
+        assert.equal(tx.origin, "provider-measured")
+        assert.equal(resolveStepOverflowCounter(state, testConfig(), messages).kind, "bytelen")
+    })
+
+    it("B5(b) — a reading that RELEASES a real HOLD binds Q, not the held estimate's E", async () => {
+        // PROBE, as observed: bound Opus because the binder read the PRE-transition baseline flag.
+        const { registry: counters } = await registry()
+        await counters.prepareFor(GPT as any)
+        const state = measuredState(counters, OPUS, GPT)
+        const anchor = assistant(state, "a1", 100, 400_000)
+        armPostManagementBaseline(state, [anchor], 102_500, 10, 102_500, "explicit-v3")
+        // A genuine STRICTLY-POST-ANCHOR reading: R1 adopts it unconditionally.
+        const fresh = assistant(state, "a2", 200, 102_500)
+        updateContextUsage(state, testConfig(), noopLogger, [anchor, fresh], new Set(), false)
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx)
+        assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured", "the HOLD released")
+        assert.equal(tx.origin, "provider-measured")
+        assert.equal(tx.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P = Q")
+    })
+
+    it("B5(b) CONFUSABLE NEGATIVE — a reading that does NOT release the HOLD still binds E", async () => {
+        // Same fixture minus the fresh reading: the selected reading IS the anchor, so it is stale
+        // and the hold continues. Without this pair, "always bind Q" would pass B5(b).
+        const { registry: counters } = await registry()
+        await counters.prepareFor(GPT as any)
+        const state = measuredState(counters, OPUS, GPT)
+        const anchor = assistant(state, "a1", 100, 400_000)
+        armPostManagementBaseline(state, [anchor], 102_500, 10, 102_500, "explicit-v3")
+        updateContextUsage(state, testConfig(), noopLogger, [anchor], new Set(), false)
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx)
+        assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived", "still holding")
+        assert.equal(tx.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "P = E")
+    })
+})
+
+describe("CP-058 L5a fixes 2 B6 — legacy arithmetic is an E", () => {
+    it("a legacy-E queue under a measured o200k Q requires P valuation (retained)", async () => {
+        // PROBE, as observed: requiresPValuation=false, the queue installed, and 462 legacy tokens
+        // were subtracted from an o200k projection.
+        // ⚠ THE READING'S ROUTE MUST BE UNQUALIFIED WHILE THE OUTGOING MODEL IS GPT. My first
+        // fixture used a GPT reading with no epoch, and the observer simply ESTABLISHED an o200k
+        // epoch from that reading — E = P = o200k, and `requiresPValuation:false` was correct.
+        // The condition Astra measured is cross-model: staged effects valued in legacy (the
+        // reading's route qualifies nothing) meeting a projection denominated in the outgoing
+        // model's o200k. Asserting the premise below is what keeps this honest.
+        const { registry: counters } = await registry()
+        await counters.prepareFor(GPT as any)
+        const state = measuredState(counters, UNKNOWN, GPT)
+        const messages = [
+            user(state, "u1", 50, { providerID: "acme", modelID: "acme-1" }),
+            assistant(state, "a1", 100, 90_000, UNKNOWN),
+        ]
+        updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx)
+        // PREMISE: the queue's valuation currency really is legacy (no qualified epoch profile).
+        assert.equal(
+            counters.resolvePreferred(UNKNOWN as any).profileId,
+            LEGACY_BODY_PROFILE_ID,
+            "the reading's route must qualify nothing, or this tests the wrong thing",
+        )
+        assert.equal(tx.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P = Q")
+        assert.equal(tx.requiresPValuation, true, "legacy E vs o200k P is a real mismatch")
+    })
+
+    it("CONFUSABLE NEGATIVE — a legacy-E queue under an unqualified (legacy) P installs", async () => {
+        const { registry: counters } = await registry()
+        const state = baseState(counters, UNKNOWN)
+        setContextCount(state, {
+            count: 90_000,
+            usagePct: 9,
+            provenance: "measured",
+            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+        })
+        const messages = [
+            user(state, "u1", 50, { providerID: "acme", modelID: "acme-1" }),
+            assistant(state, "a1", 100, 90_000, UNKNOWN),
+        ]
+        updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
+        assert.equal(
+            state.overflowBoundEffects.transaction?.requiresPValuation,
+            false,
+            "same arithmetic on both sides must stay auto-appliable",
+        )
+    })
+})
+
+describe("CP-058 L5a fixes 2 B7 + disclosure", () => {
+    it("B7 STRUCTURAL — every journal body valuation routes through the guarded surface", async () => {
+        const { readFile } = await import("node:fs/promises")
+        const text = await readFile(
+            new URL("../lib/messages/journal-reconciliation.ts", import.meta.url),
+            "utf8",
+        )
+        assert.ok(text.length > 1_000, "the file must actually have been read")
+        // POSITIVE CONTROL on the selection: the guarded form is present.
+        assert.ok(/tryCount\(counter, body\)/.test(text), "bodySize must guard its count")
+        // The defect's own shape: an unguarded body count.
+        assert.equal(
+            [...text.matchAll(/return body === null \? 0 : counter\.count\(body\)/g)].length,
+            0,
+            "the output-revision valuation still counts unguarded",
+        )
+        // A degraded before/after must charge the after-body, never a subtraction.
+        assert.ok(
+            /beforeOutcome\.degraded \|\| afterOutcome\.degraded/.test(text),
+            "a degraded before/after pair must not mix units",
+        )
+    })
+
+    it("DISCLOSURE — the mark fires on USE, not on resolution", async () => {
+        // PROBE, as observed: a qualified overflow-only transform that resolved a counter and
+        // performed zero counts emitted a notice, because the mark fired at resolution.
+        const { registry: counters } = await registry()
+        const state = measuredState(counters, OPUS, OPUS)
+        const tx = state.overflowBoundEffects.transaction ?? null
+        assert.equal(tx, null)
+        const built = buildOverflowProjectionTransaction({
+            identity: {},
+            epoch: state.ordinaryCounterEpoch,
+            heldLegacy: false,
+            outgoing: {
+                providerId: null,
+                modelId: null,
+                apiModelId: null,
+                inputLimit: null,
+                contextLimit: null,
+            },
+        })
+        const counter = resolveTransactionCounter(state, built)
+        assert.equal(state.countedProfileIds.size, 0, "resolution alone must disclose nothing")
+        assert.equal(built.projectionBasisId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
+        // Now COUNT, and the basis is recorded.
+        assert.ok(counter.count("some body text") > 0)
+        assert.equal(state.countedProfileIds.has(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId), true)
+    })
+
+    it("DISCLOSURE — an unqualified overflow-only projection records its DECLARED basis", async () => {
+        // PROBE, as observed: growth counted, zero notices, because the mark recorded the
+        // projection basis while the gate tested the ordinary fallback id `legacy-claude2`.
+        const { registry: counters } = await registry()
+        const state = baseState(counters, UNKNOWN)
+        const messages = [
+            user(state, "u1", 50, { providerID: "acme", modelID: "acme-1" }),
+            assistant(state, "a1", 100, 90_000, UNKNOWN),
+            toolMessage(state, "m1", 200, "growth body that must be counted"),
+        ]
+        preflightOverflowAccounting(state, testConfig(false), noopLogger, messages)
+        projectOverflow(state, testConfig(false), messages, new Set())
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx)
+        assert.equal(tx.projectionBasisId, "bytelen", "the declared fallback IS the basis")
+        assert.equal(
+            state.countedProfileIds.has("bytelen"),
+            true,
+            "the gate can now ask about the basis that actually counted",
+        )
+    })
+})
+
+describe("CP-058 L5a fixes 2 - the disclosure GATE itself", () => {
+    it("an unqualified overflow-only session that COUNTS emits one notice naming `overflow`", async () => {
+        // PROBE, as observed at `84b98b8`: zero notices. The gate asked the ledger about the
+        // ORDINARY selection's fallback id (`legacy-claude2`) while the projection had marked
+        // `bytelen`, so the question and the evidence named different things.
+        resetBasisNoticeLedger()
+        const { registry: counters } = await registry()
+        const state = baseState(counters, UNKNOWN)
+        const messages = [
+            user(state, "u1", 50, { providerID: "acme", modelID: "acme-1" }),
+            assistant(state, "a1", 100, 90_000, UNKNOWN),
+            toolMessage(state, "m1", 200, "growth body that must be counted"),
+        ]
+        preflightOverflowAccounting(state, testConfig(false), noopLogger, messages)
+        projectOverflow(state, testConfig(false), messages, new Set())
+        await noteBasisUseAtIngress(undefined, state, state.sessionId!, noopLogger, "context accounting")
+        const notices = takeUnattemptedBasisNotices()
+        assert.equal(notices.length, 1, "the session that shaped every withholding decision discloses")
+        assert.ok(notices[0]!.jobs.includes("overflow"), "the notice names the job that counted")
+    })
+
+    it("CONFUSABLE NEGATIVE - a disclosable route that never COUNTS stays quiet", async () => {
+        // Status is non-null here (a class proxy IS disclosable), so this is not quiet because
+        // there was nothing to say - it is quiet because no arithmetic happened. That is the half
+        // `markingCounter` protects, and a mark-on-resolution regression makes this fire.
+        resetBasisNoticeLedger()
+        const { registry: counters } = await registry()
+        await counters.prepareFor(GPT as any)
+        const state = baseState(counters, GPT)
+        const built = buildOverflowProjectionTransaction({
+            identity: {},
+            epoch: null,
+            heldLegacy: false,
+            outgoing: { providerId: null, modelId: null, apiModelId: null, inputLimit: null, contextLimit: null },
+            measuredBase: true,
+            outgoingProfile: {
+                profileId: O200K_BODY_COUNTER_DESCRIPTOR.profileId,
+                algorithmRevision: O200K_BODY_COUNTER_DESCRIPTOR.algorithmRevision,
+                assetId: O200K_BODY_COUNTER_DESCRIPTOR.assetId,
+            },
+        })
+        state.overflowBoundEffects.transaction = built
+        // RESOLVE, and deliberately never count.
+        resolveTransactionCounter(state, built)
+        await noteBasisUseAtIngress(undefined, state, state.sessionId!, noopLogger, "context accounting")
+        assert.equal(takeUnattemptedBasisNotices().length, 0, "resolution is not use")
     })
 })

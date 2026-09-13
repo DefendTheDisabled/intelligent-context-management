@@ -398,7 +398,12 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
         assert.equal(tx.profile, null, "no qualified profile, so the declared incumbent applies")
-        assert.equal(tx.origin, "ordinary-epoch")
+        // CP-ctx-058 L5a fixes 2 B5 — SUPERSEDED DUTY. This fixture is a fresh reading with no
+        // hold, so it IS a provider-measured base and correctly takes §5.2 row 1. The row-4
+        // contrast this case exists for is untouched: `profile` is still null and the counter
+        // below is still `claude2x1.35`, which is the whole point — a declared fallback under a
+        // measured base is still the declared fallback, not the reading's profile.
+        assert.equal(tx.origin, "provider-measured")
         const counter = resolveStepOverflowCounter(state, testConfig(), messages)
         assert.equal(counter.kind, "claude2x1.35")
         const sample = "some fresh body text"

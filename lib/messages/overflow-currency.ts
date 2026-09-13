@@ -82,6 +82,33 @@ function markProjectionUse(state: SessionState, counterId: string): void {
     markCounterUsed(scope, counterId)
 }
 
+/**
+ * CP-ctx-058 L5a fixes 2 — WRAP THE COUNTER SO USE IS MARKED WHERE COUNTING HAPPENS.
+ *
+ * The same construction `sessionBoundCounter` uses for ordinary, and for the same reason: a mark
+ * placed at a call site is a mark some future producer reaches around, while a mark on the object
+ * fires wherever that object is used, with no per-site edit and no way to opt out. Marking at
+ * resolution instead made "a counter was chosen" indistinguishable from "arithmetic happened",
+ * and the notice claims the latter.
+ */
+function markingCounter(
+    state: SessionState,
+    counter: OverflowTokenCounter,
+    basisId: string,
+): OverflowTokenCounter {
+    return {
+        count(text: string): number {
+            markProjectionUse(state, basisId)
+            return counter.count(text)
+        },
+        countBatch(texts: string[]): number {
+            markProjectionUse(state, basisId)
+            return counter.countBatch(texts)
+        },
+        kind: counter.kind,
+    }
+}
+
 /** §5.4's label. One home, so a degraded status can never be spelled two ways. */
 export function degradedStatusFor(profileId: string | null): string {
     return `bytelen-degraded-from-${profileId ?? "declared-fallback"}`
@@ -146,11 +173,22 @@ export function buildOverflowProjectionTransaction(input: {
                   assetId: descriptor.assetId,
               }
             : null
-    // Row 1 takes Q; everything else takes E. Q FALLS BACK to E when the outgoing route qualifies
-    // nothing — a measured base under an unqualified outgoing model has no Q to bind, and the
-    // accepted reading's profile is the only real lineage left.
-    const measured = input.measuredBase === true && input.outgoingProfile != null
-    const profile = measured ? input.outgoingProfile! : epochProfile
+    // §5.2 row 1 takes Q; everything else takes E.
+    //
+    // ⚠ Q IS NOT "THE QUALIFIED PROFILE, OR ELSE E". For a measured base the row is unconditional,
+    // and an unqualified outgoing route's Q is its DECLARED PER-JOB FALLBACK — `claude2×factor` for
+    // an unqualified Claude model, `bytelen` for an unknown non-Claude one (§5.3 fallback
+    // selection). Reaching for `epochProfile` when Q was null collapsed row 1 back onto rows 2-3
+    // and denominated the local terms in the READING's profile, which is the exact substitution
+    // row 1 exists to forbid.
+    //
+    // `profile: null` IS how a declared incumbent is carried — `resolveTransactionCounter` resolves
+    // it through `identity` and gets the multiplier or bytes — so the measured case simply keeps
+    // Q as it found it, null included. The earlier `LEGACY_BODY_PROFILE_ID` guard in
+    // `outgoingRequestProfile` remains correct and is what makes this safe: it refuses *unscaled
+    // legacy* as a qualified Q, leaving the declared fallback to be applied here instead.
+    const measured = input.measuredBase === true
+    const profile = measured ? (input.outgoingProfile ?? null) : epochProfile
     const origin: OverflowProjectionOrigin =
         input.origin ??
         (measured ? "provider-measured" : profile && isLegacy ? "legacy-hold" : "ordinary-epoch")
@@ -163,24 +201,38 @@ export function buildOverflowProjectionTransaction(input: {
         countedScope: input.epoch,
         base: input.base ?? null,
         degradation: null,
-        // P != E: the staged queue is valued in E and therefore unvalued in P. Both must exist for
-        // the comparison to mean anything — with no E there are no E-valued staged effects to
-        // mis-credit, and flagging that case would retain queues for no reason.
+        // P != E: the staged queue is valued in E and therefore unvalued in P.
+        //
+        // ⚠ LEGACY ARITHMETIC **IS** AN E. The former test required `epochProfile != null`, reading
+        // an omitted epoch as "no E-valued staged effects" — but a session with no modern epoch
+        // values its queue in LEGACY, which is a currency, not an absence. That let a real
+        // legacy-valued queue install against a measured o200k projection and subtract legacy
+        // tokens from an o200k base: the precise mixed-basis subtraction this gate exists to stop,
+        // reached by treating one of the two currencies as if it were not there.
+        //
+        // Both sides collapse to the legacy id when no profile is named, so the comparison asks the
+        // only question that matters — are the queue and the projection in the same arithmetic?
         requiresPValuation:
-            profile != null && epochProfile != null && profile.profileId !== epochProfile.profileId,
+            (epochProfile?.profileId ?? LEGACY_BODY_PROFILE_ID) !==
+            (profile?.profileId ?? LEGACY_BODY_PROFILE_ID),
     }
 }
 
 /**
  * The transaction's executable counter, resolved from the PROCESS registry.
  *
- * ⚠ NOT session-bound. `sessionBoundCounter` exists to mark ordinary use for L4's first-use
- * disclosure, and the overflow floor's internal projection arithmetic is not the ordinary
- * management estimate that disclosure describes. In every case where P is qualified the ordinary
- * path resolved the same epoch and marks it there; the one divergence is overflow-only mode
- * (`contextAwareness.enabled=false`), which has no ordinary accounting at all. Deliberately left
- * as-is rather than widened inside this landing — widening the disclosure is a change to L4's
- * audited notice behaviour, and it is recorded as an open question rather than made silently.
+ * ⚠ USE IS MARKED ON THE COUNTER, NOT HERE — "who counts, not who calls", which is the rule L4
+ * established for ordinary and had to learn three times. Marking at RESOLUTION made an
+ * overflow-only transform that resolved a counter and then performed zero physical counts emit a
+ * first-use notice, which is the same false claim L4's own `countBody` mark was moved to avoid.
+ * The returned counter marks inside `count`/`countBatch`, so a resolution that never counts stays
+ * silent by construction.
+ *
+ * The earlier note here — that overflow arithmetic is not the ordinary estimate the disclosure
+ * describes — was overruled: an overflow-only session on an unqualified route shapes every
+ * withholding decision the user experiences, and it is the one session with no ordinary path to
+ * disclose on its behalf. So the projection basis is disclosed too, incumbent fallbacks included,
+ * and `projectionBasisId` carries the basis the notice gate must test.
  *
  * Metadata validity is NOT executable availability (EP-E, §5.3 step 7): a registered profile whose
  * engine did not initialize resolves to `null` here, and the answer is §5.4's non-blocking
@@ -197,8 +249,12 @@ export function resolveTransactionCounter(
         // a failure and not a degradation. Recording a degradation here would label every
         // unqualified session as broken and make the real failures below unfindable.
         const incumbent = resolveOverflowTokenCounter(transaction.identity)
-        markProjectionUse(state, incumbent.kind)
-        return incumbent
+        // The declared fallback's own status IS its basis — `bytelen`, `claude2x1.35` — because no
+        // profile id names it. L4 discloses a declared fallback for ordinary; this is the same
+        // disclosure for the projection job, and `projectionBasisId` is what the notice gate reads
+        // instead of a hardcoded ordinary fallback id that this route never uses.
+        transaction.projectionBasisId = incumbent.kind
+        return markingCounter(state, incumbent, incumbent.kind)
     }
     const resolved = state.ordinaryCounters?.resolveDescriptor(transaction.profile) ?? null
     if (!resolved) {
@@ -217,20 +273,28 @@ export function resolveTransactionCounter(
         // non-credit fallback. One shape, four correct outcomes, no site-by-site special-casing.
         recordDegradation(transaction, "profile-unavailable")
         const profileId = transaction.profile.profileId
+        // Recorded for diagnostics, but deliberately NOT marked as used: this counter never
+        // completes a count, and a notice claiming arithmetic that only ever threw would be the
+        // same false claim in the opposite direction.
+        transaction.projectionBasisId = degradedStatusFor(profileId)
         const unavailable = () => {
             throw new Error(`Ordinary body profile unavailable for projection (${profileId})`)
         }
         return { count: unavailable, countBatch: unavailable, kind: degradedStatusFor(profileId) }
     }
-    markProjectionUse(state, resolved.profileId)
-    return {
-        // Batch semantics are IDENTICAL on both sides — `createOrdinaryBodyCounter` and
-        // `estimateTokensBatch` both `join(" ")` — so this adapter changes the profile, never the
-        // shape of what is counted.
-        count: (text) => resolved.count(text),
-        countBatch: (texts) => (texts.length === 0 ? 0 : resolved.countBatch(texts)),
-        kind: resolved.profileId,
-    }
+    transaction.projectionBasisId = resolved.profileId
+    return markingCounter(
+        state,
+        {
+            // Batch semantics are IDENTICAL on both sides — `createOrdinaryBodyCounter` and
+            // `estimateTokensBatch` both `join(" ")` — so this adapter changes the profile, never
+            // the shape of what is counted.
+            count: (text) => resolved.count(text),
+            countBatch: (texts) => (texts.length === 0 ? 0 : resolved.countBatch(texts)),
+            kind: resolved.profileId,
+        },
+        resolved.profileId,
+    )
 }
 
 // ============================================================================================

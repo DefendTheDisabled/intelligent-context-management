@@ -116,6 +116,10 @@ import { clearTurnBoundary, completeAppliedReset } from "./state/phase-lifecycle
 import {
     armPostManagementBaseline,
     estimatePostAnchorGrowth,
+    // CP-ctx-058 L5a fixes 2 B5(b) — the HOLD-release predicate, imported rather than
+    // reimplemented so the binder's lineage decision cannot drift from the producer that
+    // actually performs the release.
+    isAtOrBeforeAnchor,
     maxRealMessageCreatedAt,
     resolvePostManagementUsage,
     validateRestoredBaseline,
@@ -709,14 +713,32 @@ export async function noteBasisUseAtIngress(
     // callers below are placed AFTER the counting work for the same reason.
     // R3: asked of THIS session's evidence, not a process-global set. The `state` here is the
     // session the disclosure is about, so the scope and the claim finally describe the same thing.
-    if (!hasCounterBeenUsed(state.countedProfileIds, selection.counter.profileId)) {
+    // CP-ctx-058 L5a fixes 2 — TEST THE BASIS THAT ACTUALLY COUNTED, not only the ordinary one.
+    //
+    // This asked the ledger about `selection.counter.profileId` — the ORDINARY selection, which
+    // for an unqualified route is `legacy-claude2`. An overflow-only session marks the basis its
+    // PROJECTION counted through (`bytelen`, `claude2x1.35`, or a qualified profile id), so the
+    // question and the evidence named different things and the notice was silenced for exactly
+    // the session that most needed it: no ordinary accounting runs there, so nothing else would
+    // ever disclose on its behalf.
+    //
+    // Both are accepted, and the JOB follows whichever supplied the evidence, so the notice names
+    // the work that actually happened. `recordBasisUse` accumulates jobs across calls, so a
+    // session doing both ends up naming both.
+    const projectionBasisId = state.overflowBoundEffects?.transaction?.projectionBasisId ?? null
+    const ordinaryUsed = hasCounterBeenUsed(state.countedProfileIds, selection.counter.profileId)
+    const projectionUsed =
+        projectionBasisId !== null && hasCounterBeenUsed(state.countedProfileIds, projectionBasisId)
+    if (!ordinaryUsed && !projectionUsed) {
         logger.debug("Counter-basis notice deferred - basis selected but not yet used", {
             profileId: selection.counter.profileId,
+            projectionBasisId,
             status,
             job,
         })
         return
     }
+    const effectiveJob = ordinaryUsed ? job : "overflow"
 
     const owner = await resolveOwnerSessionId(sessionID, async (id) =>
         // An SDK error tuple is a FAILED lookup, not a root session — see
@@ -740,7 +762,9 @@ export async function noteBasisUseAtIngress(
             selection.admission === "class-proxy"
                 ? `a tokenizer matched to its model generation (${selection.classProxyId})`
                 : `a general-purpose estimator (${selection.counter.profileId})`,
-        job,
+        // The job the EVIDENCE came from — `overflow` when only the projection basis was used, so
+        // the notice names the work that actually counted rather than the ingress that noticed.
+        job: effectiveJob,
     })
     // CP-ctx-058 L4 fix — EVERY contribution is recorded, not only the one that creates.
     //
@@ -1281,10 +1305,32 @@ export function updateContextUsage(
     // "Measured" is read from the observer, not guessed: a reading was selected AND currency was
     // established AND no post-management baseline is holding an estimate over it. A HOLD is what
     // makes rows 2-4 derived, so its presence is exactly what disqualifies row 1.
+    //
+    // CP-ctx-058 L5a fixes 2 B5(b) — DECIDE FROM THIS READING, NOT THE PREVIOUS STEP'S FLAG.
+    //
+    // The former test asked whether a post-management baseline was active BEFORE the transition,
+    // so a genuine strictly-post-anchor reading that RELEASES the hold still bound E: the step
+    // published a `measured` count while the projection stayed denominated in the held estimate's
+    // profile. §5.3 step 1 says the lineage comes from the observer's decision about THIS reading,
+    // and "a baseline existed a moment ago" is a fact about the previous one.
+    //
+    // The release rule is `resolvePostManagementUsage`'s R1, evaluated here from the same two
+    // inputs rather than paraphrased: a reading strictly after the anchor is adopted
+    // unconditionally — higher or lower — so it is a measured base; a reading at or before the
+    // anchor is stale, the hold continues, and the base stays derived. `isAtOrBeforeAnchor` is
+    // imported rather than reimplemented, so its createdAt-primary tie-breaking cannot drift from
+    // the producer that actually performs the release.
+    const holdBaseline = state.contextAwareness.postManagementBaseline
+    const releasesHold =
+        holdBaseline?.active !== true ||
+        !isAtOrBeforeAnchor(
+            ordinary.selected?.info?.id ?? null,
+            (ordinary.selected?.info as any)?.time?.created ?? null,
+            holdBaseline.anchorMessageId,
+            holdBaseline.anchorCreatedAt,
+        )
     const measuredBase =
-        Boolean(ordinary.selected) &&
-        ordinary.currency != null &&
-        state.contextAwareness.postManagementBaseline?.active !== true
+        Boolean(ordinary.selected) && ordinary.currency != null && releasesHold
     const projectionTransaction = buildOverflowProjectionTransaction({
         identity: overflowCounterIdentity,
         epoch: ordinary.currency?.epoch ?? state.ordinaryCounterEpoch,

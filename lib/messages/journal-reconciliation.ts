@@ -1,5 +1,5 @@
 import { selectCandidateActiveRevision, materializeActiveOutputFromCandidateStream } from "../state/output-authority-candidate-render"
-import type { ToolRevisionStream } from "../state/types"
+import type { OverflowProjectionTransaction, ToolRevisionStream } from "../state/types"
 import type {
     CommitBoundary,
     ContextUsageTransition,
@@ -199,6 +199,20 @@ function bodySize(
     withheldCallIds: ReadonlySet<string>,
     compactedCallIds: ReadonlySet<string>,
     counter: OverflowTokenCounter,
+    /**
+     * CP-ctx-058 L5a fixes 2 B7 — §5.4's surface, applied at the single choke point every output
+     * revision valuation funnels through.
+     *
+     * All four callers reach `counter.count(body)` on the line below, and it was unguarded: an
+     * ordinary counter error propagated out of `updateContextUsage` and took the transform down
+     * before the transport floor could run. The two `try` blocks around the callers do NOT catch
+     * it — they deliberately rethrow anything that is not a `MalformedJournalError`, because
+     * journal corruption must stay fail-closed. That invariant is preserved exactly: guarding HERE
+     * means a counter failure never reaches those catches, and a corrupt journal still does.
+     */
+    transaction?: OverflowProjectionTransaction | null,
+    /** Reports whether THIS call degraded, so a before/after pair can refuse to mix units. */
+    outcome?: { degraded: boolean },
 ): number {
     const active = materializeActiveOutputFromCandidateStream({
         identity: resolveTargetIdentity(raw, callID),
@@ -212,7 +226,11 @@ function bodySize(
         fingerprintOrderedPartIds: computeOrderedPartIdsFingerprint,
     })
     const body = getCanonicalBody(active)
-    return body === null ? 0 : counter.count(body)
+    if (body === null) return 0
+    const counted = tryCount(counter, body)
+    if (counted.ok) return counted.value
+    if (outcome) outcome.degraded = true
+    return degradedTokens(transaction, "journal-output-revision", body)
 }
 
 /**
@@ -566,6 +584,7 @@ export function computeJournalReconciliation(input: {
                         state.overflowWithheldCallIds,
                         compactedCallIds,
                         counter,
+                        state.overflowBoundEffects?.transaction,
                     )
                     restoredOutputGrowth += Math.max(
                         0,
@@ -614,6 +633,7 @@ export function computeJournalReconciliation(input: {
                     state.overflowWithheldCallIds,
                     compactedCallIds,
                     counter,
+                    state.overflowBoundEffects?.transaction,
                 )
             } catch (error) {
                 if (!(error instanceof MalformedJournalError)) throw error
@@ -632,6 +652,8 @@ export function computeJournalReconciliation(input: {
         })
 
         try {
+            const beforeOutcome = { degraded: false }
+            const afterOutcome = { degraded: false }
             const before = bodySize(
                 callID,
                 fromIndex >= stream.renderFrom ? { ...stream, revisions: revisions.slice(0, fromIndex + 1) } : undefined,
@@ -640,6 +662,8 @@ export function computeJournalReconciliation(input: {
                 state.overflowWithheldCallIds,
                 compactedCallIds,
                 counter,
+                state.overflowBoundEffects?.transaction,
+                beforeOutcome,
             )
             const after = bodySize(
                 callID,
@@ -649,12 +673,27 @@ export function computeJournalReconciliation(input: {
                 state.overflowWithheldCallIds,
                 compactedCallIds,
                 counter,
+                state.overflowBoundEffects?.transaction,
+                afterOutcome,
             )
             // §9.4 "prefer overestimation": charge growth, never credit shrinkage. A
             // post-reading prune shrinks the view, and crediting it here would let an
             // estimate lower the projection base on the strength of an operation the next
             // request has not yet been measured with — §9.5's zero-credit rule.
-            postReadingOutputGrowth += Math.max(0, after - before)
+            //
+            // CP-ctx-058 L5a fixes 2 B7 — WHEN EITHER SIDE DEGRADED, CHARGE THE COMPLETE PRESENTED
+            // AFTER-BODY, never the difference. §5.4's growth row is explicit that a failed
+            // before/after is not rescued by a byte subtraction: `after - before` with one side in
+            // tokens and the other in bytes is a unit mismatch whose sign is unpredictable, and
+            // subtracting a byte length from a token count can silently CREDIT growth that
+            // happened. The whole after-body is the conservative charge — it can only
+            // over-project, which is the direction the model input limit absorbs.
+            //
+            // Both sides healthy is the untouched path, so the healthy control is bit-identical.
+            postReadingOutputGrowth +=
+                beforeOutcome.degraded || afterOutcome.degraded
+                    ? after
+                    : Math.max(0, after - before)
         } catch (error) {
             // A `MalformedJournalError` means persisted state is corrupt, and §2.9's
             // fail-closed belongs to the authoritative renderer a few lines later in the
