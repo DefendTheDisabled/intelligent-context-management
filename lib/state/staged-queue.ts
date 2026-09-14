@@ -1,5 +1,5 @@
 import { validateOutputAuthorityCandidateGraph, type OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
-import type { StagedApplicationEffects, ToolRevision } from "./types"
+import type { AppliedEffectsRecord, StagedApplicationEffects, ToolRevision } from "./types"
 import { buildDirectCB3RevisionCandidate, buildCompressInducedRevisionCandidates } from "./output-authority-graded-revisions"
 import type { ToolContext } from "@opencode-ai/plugin"
 import type {
@@ -866,6 +866,19 @@ export interface QueueApplicationCandidate {
      * misplaced correction changes the reported request size on the transport floor.
      */
     preAnchorBySeq: Map<number, boolean>
+    /**
+     * CP-ctx-058 §5.3 step 4 — seq → the COUNTED contribution this candidate's totals were built
+     * from, carried for the same reason `preAnchorBySeq` is.
+     *
+     * The DEGRADED route has to credit under the same per-intent rule the bound route does, and
+     * that rule is `max(0, before − committedAfter)` PER INTENT — not an aggregate correction
+     * applied to a total, because `max(0, …)` does not distribute over a sum. Without the
+     * per-intent contributions here, the unbound install could only subtract in aggregate and
+     * would credit a different number than the bound install for the same queue. Bind reads the
+     * equivalent from its own `plan.ordinaryEffects.perIntent`; this is the unbound twin of that
+     * map, taken from the ONE producer (`countedContributions`) both arms already read.
+     */
+    contributionsBySeq: Map<number, CountedContribution>
 }
 
 /**
@@ -1576,6 +1589,7 @@ function computeQueueApplication(
         creditedTokens,
         survivingDirectCallIds,
         preAnchorBySeq,
+        contributionsBySeq: contributions,
     }
 }
 
@@ -1585,42 +1599,44 @@ function computeQueueApplication(
  * are not persisted, making null currency unreachable there; direct internal callers can still
  * violate that precondition and receive the assertion before any live mutation.
  */
-function installQueueApplication(state: SessionState, candidate: QueueApplicationCandidate, bound?: BoundCommit | null): void {
+function installQueueApplication(
+    state: SessionState,
+    candidate: QueueApplicationCandidate,
+    applied: AppliedEffectsRecord,
+    /**
+     * Still needed, and for a reason unrelated to valuation: the consumed-block edges below are a
+     * property of the COMMIT, not of the applied effects. Keeping it separate is what stops the
+     * record from growing a field it has no other use for.
+     */
+    bound: BoundCommit | null | undefined,
+): void {
     // Gate C B2b / CP-053 line 776 — "every application path records stats from bound
-    // modern/fallback ordinary credit". `candidate.creditedTokens` is the sum of every staged
-    // `max(0, plannedDelta)`, which diverges from the bound credit in two ways: it values each
-    // summary through the PLACEHOLDER block ID rather than the committed bytes, and it counts a
-    // SUBSUMED intent in full where the compiler's zero-credit rule gives it nothing — so a
-    // prune swallowed by a compress had its saving credited twice, once for itself and again
-    // inside the compress that removed its parent.
+    // modern/fallback ordinary credit". Both application paths now record it from the ONE
+    // valued-once record the caller built, so the credit and the reported deltas are the same
+    // arithmetic rather than two arithmetics that used to agree only on the bound route.
     //
-    // ⚠ CORRECTED CLAIM, AND A KNOWN RESIDUAL (CP-ctx-058 §5.3 step 4). This note used to end:
-    // "The pre-bind estimate remains correct for the degrade path, which has no bound effects and
-    // whose candidate figures are the truthful account of what it applied." That is the SAME
-    // false premise L5b-i(b1) retired from three other homes — `types.ts`'s
-    // `StagedApplicationEffects` docblock, `bind.ts`'s arm note, and `installStagedQueue`'s
-    // `appliedAggregates` note. A degraded batch stores the REAL summary, so its candidate
-    // figures are not the truthful account of anything.
+    // ⚠ TWO CORRECTED CLAIMS, both of which were acted on before they were measured.
     //
-    // THE RESIDUAL IS DELIBERATE AND BOUNDED, and it is stated here rather than left for an
-    // audit to find. b1 corrected the degraded route's reported DELTAS and did not touch this
-    // CREDIT, so on that route the two now disagree: `ApplyStagedQueueResult.totalDelta` is
-    // denominated in committed bytes while `state.stats.manageTokenCounter` below still takes the
-    // placeholder-valued plan. Before b1 both were placeholder — consistent, and both wrong.
-    // The gap reaches lifetime session statistics only; it is NOT on the transport-projection
-    // path, which reads the applied arm.
+    // (1) This note used to end: "The pre-bind estimate remains correct for the degrade path,
+    // which has no bound effects and whose candidate figures are the truthful account of what it
+    // applied." That is the SAME false premise L5b-i(b1) retired from three other homes. A
+    // degraded batch stores the REAL summary, so its candidate figures were the truthful account
+    // of nothing.
     //
-    // CLOSING IT IS b2'S FIRST STEP, and it is not a source swap: the two sides credit under
-    // different RULES — `nonnegativeManagedCredit` applies the compiler's zero-credit rule to a
-    // subsumed intent, `creditedTokens` is the raw sum of every staged `max(0, plannedDelta)` and
-    // counts that intent in full. Parity requires computing the applied aggregates BEFORE this
-    // call (they are built at the `appliedAggregates` site, 38 lines below) so both routes credit
-    // one closure under one rule. Attempting the retained-sibling closure before that parity
-    // exists reproduces the measured divergence: bound 240 against degraded 128 in
-    // `tests/gatec6-b1-degraded-survivor-rendering.test.ts` (plan §7.27 Finding 1).
-    const credit = bound
-        ? bound.ordinaryEffects.nonnegativeManagedCredit
-        : candidate.creditedTokens
+    // (2) THE "TWO RULES" CLAIM WAS ALSO FALSE, and it is the more dangerous of the two because
+    // it made parity look like a semantic decision rather than a plumbing one. It read: "the two
+    // sides credit under different RULES — `nonnegativeManagedCredit` applies the compiler's
+    // zero-credit rule to a subsumed intent, `creditedTokens` is the raw sum of every staged
+    // `max(0, plannedDelta)` and counts that intent in full." Source says otherwise and so does
+    // measurement. `computeQueueApplication` accumulates `creditedTokens` as
+    // `Math.max(0, ordinaryDelta)` where `ordinaryDelta` is the COUNTED contribution from
+    // `countedContributions` — the very producer `compileQueue` reads for
+    // `nonnegativeManagedCredit`, which zeroes a fully-subsumed intent at source. Driven through
+    // a real covered prune: staged saving 307, counted contribution 0, on BOTH sides. There has
+    // only ever been ONE rule. What actually diverged is that the bound route rebuilt a compress
+    // intent's `after` from committed bytes and the degraded route did not — so parity is one
+    // record read by both, not a rule change.
+    const credit = applied.credit
     // FIRST statement, per this function's docblock: `prepareStatsForPositiveCredit` throws on a
     // null epoch before any of its own writes, so keeping it ahead of the scratch assignment below
     // is what preserves "no partial live-state write can precede the epoch assertion".
@@ -2268,8 +2284,8 @@ function degradedApplicationEffects(
     candidate: QueueApplicationCandidate,
     valuation: RealSummaryValuation | undefined,
     logger?: Logger,
-): StagedApplicationEffects {
-    const staged: StagedApplicationEffects = {
+): AppliedEffectsRecord {
+    const staged: AppliedEffectsRecord = {
         representation: "staged-placeholder",
         totalDelta: candidate.totalDelta,
         preAnchorDelta: candidate.preAnchorDelta,
@@ -2277,6 +2293,10 @@ function degradedApplicationEffects(
         legacyTotalDelta: candidate.legacyTotalDelta,
         legacyPreAnchorDelta: candidate.legacyPreAnchorDelta,
         legacyPostAnchorDelta: candidate.legacyPostAnchorDelta,
+        // §5.4 all-or-nothing: an uncorrected arm keeps the plan's own credit, so the deltas and
+        // the credit stay denominated the same way. Before b2 these disagreed on this route.
+        credit: candidate.creditedTokens,
+        perIntentSummaryAfter: new Map(),
     }
     if (!valuation) return staged
     try {
@@ -2290,6 +2310,24 @@ function degradedApplicationEffects(
         let postCorrection = 0
         let legacyPreCorrection = 0
         let legacyPostCorrection = 0
+        // CP-ctx-058 §5.3 step 4 — the CREDIT arm, closing b1's recorded residual.
+        //
+        // Expressed as a correction to `candidate.creditedTokens` rather than as a fresh sum over
+        // every intent, and that is a correctness choice rather than a shortcut:
+        // `max(0, …)` does NOT distribute over a sum, so an aggregate subtraction from the total
+        // would give a different answer than the bound route's per-intent rebuild whenever one
+        // intent is growth-heavy. Re-deriving the whole sum instead would have to reproduce the
+        // withholding subtraction this candidate already carries (`creditedTokens` arrives net of
+        // `withheld.creditedTokens`) — a second home for a rule that is not this arm's to own.
+        // Adjusting only the compress terms is exact BECAUSE the withheld classes are block
+        // prunes and regions: a compress is never withheld, so every term touched below is
+        // present in the post-withholding candidate. That premise is asserted, not assumed.
+        let creditCorrection = 0
+        const perIntentSummaryAfter = new Map<number, number>()
+        const withheldSeqs = new Set([
+            ...candidate.blockRemovals.seqs,
+            ...candidate.regionApplications.seqs,
+        ])
         for (const row of candidate.perOpSummaries) {
             if (row.tool !== "compress" || row.blockId === undefined) continue
             const op = opBySeq.get(row.seq)
@@ -2299,11 +2337,31 @@ function degradedApplicationEffects(
             if (preAnchor === undefined) {
                 throw new Error(`staged compress (seq ${row.seq}) has no recorded anchor side`)
             }
-            const correction =
-                valuation.countSummaryTokens(storedSummary) - (op.newSummaryTokens ?? 0)
+            if (withheldSeqs.has(row.seq)) {
+                throw new Error(
+                    `staged compress (seq ${row.seq}) is in a withheld class; the credit ` +
+                        `correction below assumes compress intents are never withheld`,
+                )
+            }
+            const committed = valuation.countSummaryTokens(storedSummary)
+            perIntentSummaryAfter.set(row.seq, committed)
+            const correction = committed - (op.newSummaryTokens ?? 0)
             const legacyCorrection =
                 valuation.countLegacySummaryTokens(storedSummary) -
                 (op.legacyTokens?.summary ?? op.newSummaryTokens ?? 0)
+            // The SAME rule bind applies when it rebuilds per-intent credit from committed bytes:
+            // `max(0, before − committedAfter)`. Since this intent's counted contribution is
+            // `before − placeholderAfter`, subtracting `correction` yields `before − committedAfter`
+            // exactly, and the two routes are then provably equal rather than nearly so.
+            const contribution = candidate.contributionsBySeq.get(row.seq)
+            if (contribution === undefined) {
+                throw new Error(
+                    `staged compress (seq ${row.seq}) has no recorded counted contribution`,
+                )
+            }
+            creditCorrection +=
+                Math.max(0, contribution.ordinary - correction) -
+                Math.max(0, contribution.ordinary)
             if (preAnchor) {
                 preCorrection += correction
                 legacyPreCorrection += legacyCorrection
@@ -2322,6 +2380,8 @@ function degradedApplicationEffects(
                 candidate.legacyTotalDelta - (legacyPreCorrection + legacyPostCorrection),
             legacyPreAnchorDelta: candidate.legacyPreAnchorDelta - legacyPreCorrection,
             legacyPostAnchorDelta: candidate.legacyPostAnchorDelta - legacyPostCorrection,
+            credit: candidate.creditedTokens + creditCorrection,
+            perIntentSummaryAfter,
         }
     } catch (error) {
         logger?.warn(
@@ -2329,6 +2389,82 @@ function degradedApplicationEffects(
             { error, representation: staged.representation },
         )
         return staged
+    }
+}
+
+/**
+ * The post-withholding candidate an application actually applies, resolved in ONE place.
+ *
+ * `installStagedQueue` and `valueQueueApplication` both need it, and they must not answer it
+ * separately: the record is built before the install and the install then reports it, so a second
+ * withholding rule would let the valued batch and the applied batch differ by exactly the
+ * operations CP-033 B-1 and Gate C re-audit R3 withhold. Pure and side-effect-free, so calling it
+ * twice is a repetition of arithmetic rather than a second evaluation of a counter — the
+ * distinction that makes this shareable where a `RealSummaryValuation` was not.
+ */
+function resolveAppliedCandidate(
+    prepared: Pick<PreparedQueueApplication, "candidate">,
+    bound: BoundCommit | null | undefined,
+): { candidate: QueueApplicationCandidate; withheldSeqCount: number } {
+    const computed = prepared.candidate
+    const withheld = bound
+        ? null
+        : withheldStagedEffectsOf(computed.blockRemovals, computed.regionApplications)
+    if (withheld === null || withheld.seqs.length === 0) {
+        return { candidate: computed, withheldSeqCount: 0 }
+    }
+    return {
+        withheldSeqCount: withheld.seqs.length,
+        candidate: {
+            ...computed,
+            totalDelta: computed.totalDelta - withheld.totalDelta,
+            preAnchorDelta: computed.preAnchorDelta - withheld.preAnchorDelta,
+            postAnchorDelta: computed.postAnchorDelta - withheld.postAnchorDelta,
+            legacyTotalDelta: computed.legacyTotalDelta - withheld.legacyTotalDelta,
+            legacyPreAnchorDelta: computed.legacyPreAnchorDelta - withheld.legacyPreAnchorDelta,
+            legacyPostAnchorDelta:
+                computed.legacyPostAnchorDelta - withheld.legacyPostAnchorDelta,
+            creditedTokens: computed.creditedTokens - withheld.creditedTokens,
+            perOpSummaries: computed.perOpSummaries.filter(
+                (summary) => !withheld.seqs.includes(summary.seq),
+            ),
+        },
+    }
+}
+
+/**
+ * CP-ctx-058 §5.3 step 4 — value ONE queue application, ONCE, before anything installs it.
+ *
+ * Every consumer reads the returned record: the live install, the projected install whose bytes
+ * `persist` writes, the credit, the reported deltas and the agent-visible line items. See
+ * `AppliedEffectsRecord` for why a shared callback was not sufficient and a shared RESULT is.
+ *
+ * THE BOUND ARM IS A READ-THROUGH, deliberately. Bind already valued every committed summary and
+ * already rebuilt its per-intent credit from those bytes (§7.26's landed arm); re-deriving either
+ * here would be a second authority over numbers that are already sealed into the bound
+ * fingerprint. This function's job on that route is to present them under one shape, not to
+ * recompute them.
+ */
+export function valueQueueApplication(
+    prepared: PreparedQueueApplication,
+    bound?: BoundCommit | null,
+    valuation?: RealSummaryValuation,
+    logger?: Logger,
+): AppliedEffectsRecord {
+    const { candidate } = resolveAppliedCandidate(prepared, bound)
+    if (!bound) return degradedApplicationEffects(prepared, candidate, valuation, logger)
+    const perIntentSummaryAfter = new Map<number, number>()
+    for (const row of candidate.perOpSummaries) {
+        if (row.tool !== "compress") continue
+        const entry = bound.ordinaryEffects.perIntent[String(row.seq)]
+        // Only a compress intent's `after` was rebuilt from committed bytes; every other intent
+        // passes through, which is what preserves the compiler's subsumed zero-credit rule.
+        if (entry) perIntentSummaryAfter.set(row.seq, entry.after)
+    }
+    return {
+        ...bound.stagedApplicationEffects,
+        credit: bound.ordinaryEffects.nonnegativeManagedCredit,
+        perIntentSummaryAfter,
     }
 }
 
@@ -2349,7 +2485,7 @@ export function installStagedQueue(
     state: SessionState,
     prepared: CommitReadyQueueApplication,
     bound?: BoundCommit | null,
-    valuation?: RealSummaryValuation,
+    effects?: AppliedEffectsRecord,
     logger?: Logger,
 ): ApplyStagedQueueResult
 // eslint-disable-next-line no-redeclare -- TypeScript overload declaration.
@@ -2357,7 +2493,7 @@ export function installStagedQueue(
     state: SessionState,
     prepared: PreparedQueueApplication,
     bound: BoundCommit,
-    valuation?: RealSummaryValuation,
+    effects?: AppliedEffectsRecord,
     logger?: Logger,
 ): ApplyStagedQueueResult
 // eslint-disable-next-line no-redeclare -- TypeScript overload implementation.
@@ -2377,16 +2513,25 @@ export function installStagedQueue(
      */
     bound?: BoundCommit | null,
     /**
-     * CP-ctx-058 §5.3 step 4 — consumed ONLY when no commit bound. A bound batch reads its
-     * denomination off the sealed arm, so passing this changes nothing there; an unbound one has
-     * no arm and would otherwise report the staged plan for bytes it really committed.
-     * Optional so that the many direct-install tests exercising ML-3 ordering, object identity or
-     * withholding keep their existing (staged-placeholder) disposition unchanged.
+     * CP-ctx-058 §5.3 step 4 — the applied effects, VALUED ONCE BY THE CALLER.
+     *
+     * This used to be a `RealSummaryValuation`, and the change is the landing's point. Explicit
+     * execute calls this function TWICE for one queue — once over the shallow-cloned `projected`
+     * state whose bytes `persist` writes, once over live state — so while the valuation arrived
+     * here, each call evaluated it again and the persisted and live denominations agreed only
+     * because the counter happened to be deterministic. A counter failing on exactly one of the
+     * two invocations was measured producing a persisted legacy base of 19,485 against a live
+     * 19,486. Taking the RESULT instead makes that agreement structural: there is no counter here
+     * to invoke a second time.
+     *
+     * Optional so the many direct-install tests exercising ML-3 ordering, object identity or
+     * withholding keep their existing (staged-placeholder) disposition unchanged — when absent,
+     * one valuation-free record is built below, which is exactly what those callers had before.
      */
-    valuation?: RealSummaryValuation,
+    effects?: AppliedEffectsRecord,
     logger?: Logger,
 ): ApplyStagedQueueResult {
-    const { ops, effectiveOps, candidate: computed } = prepared
+    const { ops, effectiveOps } = prepared
 
     // CP-ctx-047 §4.3 — THE APPLICATION SIGNAL, advanced here and nowhere else.
     //
@@ -2431,28 +2576,12 @@ export function installStagedQueue(
     // staging-time model that needed it. `regionApplications` now carries each region's COUNTED
     // delta, which is already net of anything a same-batch compress subsumes, so withholding it
     // on the unbound route removes exactly what the totals contained and nothing more.
-    const withheld = bound
-        ? null
-        : withheldStagedEffectsOf(computed.blockRemovals, computed.regionApplications)
-    const candidate: QueueApplicationCandidate =
-        withheld === null || withheld.seqs.length === 0
-            ? computed
-            : {
-                  ...computed,
-                  totalDelta: computed.totalDelta - withheld.totalDelta,
-                  preAnchorDelta: computed.preAnchorDelta - withheld.preAnchorDelta,
-                  postAnchorDelta: computed.postAnchorDelta - withheld.postAnchorDelta,
-                  legacyTotalDelta:
-                      computed.legacyTotalDelta - withheld.legacyTotalDelta,
-                  legacyPreAnchorDelta:
-                      computed.legacyPreAnchorDelta - withheld.legacyPreAnchorDelta,
-                  legacyPostAnchorDelta:
-                      computed.legacyPostAnchorDelta - withheld.legacyPostAnchorDelta,
-                  creditedTokens: computed.creditedTokens - withheld.creditedTokens,
-                  perOpSummaries: computed.perOpSummaries.filter(
-                      (summary) => !withheld.seqs.includes(summary.seq),
-                  ),
-              }
+    // ONE home for the withholding rule, shared with `valueQueueApplication` so the batch that
+    // was valued and the batch that applies cannot differ by the withheld classes.
+    const { candidate, withheldSeqCount } = resolveAppliedCandidate(prepared, bound)
+    // CP-ctx-058 §5.3 step 4 — the applied effects, valued ONCE. Supplied by every production
+    // caller; built here, valuation-free, only for the direct-install tests that pass none.
+    const applied = effects ?? valueQueueApplication(prepared, bound, undefined, logger)
     // F-1 / CP-ctx-051 §6.1 — the degrade path still has to close the graph, and its complete
     // floor+record candidate must be resolved
     // BEFORE `installQueueApplication` runs. Post-bind preparation already ran every
@@ -2461,7 +2590,7 @@ export function installStagedQueue(
     // durable floor — not the candidate's direct omission list — is the authority this candidate extends.
     const degraded = bound ? null : prepared.degradedCommitCandidate
 
-    installQueueApplication(state, candidate, bound)
+    installQueueApplication(state, candidate, applied, bound)
     if (bound) installBoundCommit(state, bound)
     else if (degraded) {
         state.outputAuthority = degraded.graph
@@ -2499,10 +2628,10 @@ export function installStagedQueue(
     // degraded figures are the ones carrying the block-removal and region WITHHOLDING subtracted
     // just above, which no bound arm describes because a degraded batch never bound one: the
     // correction is applied to the post-withholding `candidate`, so both survive together.
-    const appliedAggregates =
-        bound?.stagedApplicationEffects ??
-        degradedApplicationEffects(prepared, candidate, valuation, logger)
-
+    // ⚠ NOTHING IS VALUED HERE ANY MORE, and that is the b2 change. This site used to select
+    // between the bound arm and a freshly-computed degraded arm, which meant the SECOND install
+    // of a two-install explicit execute re-ran the valuation. `applied` was resolved once, above,
+    // from the caller's record.
     return {
         // The EFFECT, not the attempt (CP-037 B-1F). Every consumer of `opCount` asks what
         // this application actually did: `qualifiesForCapacityEvidence` and
@@ -2520,17 +2649,35 @@ export function installStagedQueue(
         // and `isResetApply` all gate on `opCount > 0`, so a degraded batch of nothing but block
         // prunes must present ZERO here or it would record capacity evidence, complete a reset
         // and arm a baseline for work it did not do.
-        opCount: effectiveOps.length - (withheld?.seqs.length ?? 0),
-        // CP-ctx-058 §5.3 step 4 — read off the arm the deltas below came from, in the same
+        opCount: effectiveOps.length - withheldSeqCount,
+        // CP-ctx-058 §5.3 step 4 — read off the record the deltas below came from, in the same
         // object literal, so the label and the numbers cannot be sourced differently.
-        representation: appliedAggregates.representation,
-        totalDelta: appliedAggregates.totalDelta,
-        preAnchorDelta: appliedAggregates.preAnchorDelta,
-        postAnchorDelta: appliedAggregates.postAnchorDelta,
-        legacyTotalDelta: appliedAggregates.legacyTotalDelta,
-        legacyPreAnchorDelta: appliedAggregates.legacyPreAnchorDelta,
-        legacyPostAnchorDelta: appliedAggregates.legacyPostAnchorDelta,
-        perOpSummaries: candidate.perOpSummaries,
+        representation: applied.representation,
+        totalDelta: applied.totalDelta,
+        preAnchorDelta: applied.preAnchorDelta,
+        postAnchorDelta: applied.postAnchorDelta,
+        legacyTotalDelta: applied.legacyTotalDelta,
+        legacyPreAnchorDelta: applied.legacyPreAnchorDelta,
+        legacyPostAnchorDelta: applied.legacyPostAnchorDelta,
+        // CP-ctx-058 §5.3 step 4 — the AGENT-VISIBLE line items, corrected on BOTH routes.
+        //
+        // `withBoundEffects` used to do this for the bound route only, which is why a degraded
+        // execute reported a compress as `(~114→~41)` — the placeholder it carried — while
+        // actually committing 44. Doing it here, off the one record, makes the two routes report
+        // the same shape for the same queue and leaves that function with only the totals to
+        // substitute. Compress-only, exactly as before: for a compress `before − after` IS
+        // `plannedDelta`'s own definition, whereas a prune's `before` is `max(0, plannedDelta)`
+        // and the same arithmetic would discard a growth-heavy operation's sign.
+        perOpSummaries: candidate.perOpSummaries.map((summary) => {
+            const after = applied.perIntentSummaryAfter.get(summary.seq)
+            // A null `beforeTokens` is `computeLiveRemoved`'s DD-5 degradation rung — the compress
+            // staged without a live-removed estimate at all. There is no transition to express, so
+            // the row is left exactly as staged rather than given a committed `after` beside a
+            // `plannedDelta` derived from something else.
+            if (summary.tool !== "compress" || after === undefined) return summary
+            if (summary.beforeTokens === null) return summary
+            return { ...summary, afterTokens: after, plannedDelta: summary.beforeTokens - after }
+        }),
     }
 }
 

@@ -2413,6 +2413,51 @@ export interface StagedApplicationEffects {
     readonly legacyPostAnchorDelta: number
 }
 
+/**
+ * CP-ctx-058 §5.3 step 4 — what ONE queue application actually does, VALUED ONCE.
+ *
+ * WHY A RECORD RATHER THAN A CALLBACK PASSED TO EACH INSTALL. `installStagedQueue` runs TWICE per
+ * explicit execute — once over the shallow-cloned `projected` state whose bytes `persist` writes
+ * (`execute.ts` `projectPostInstallState`), once over live state. While each install held a
+ * `RealSummaryValuation`, each invoked it afresh, so the persisted and live denominations were
+ * two independent evaluations that agreed only because the counter happened to be deterministic.
+ * Measured: a counter failing on exactly one of the two invocations produced a persisted legacy
+ * base of 19,485 against a live 19,486, and reversing WHICH invocation failed reversed which side
+ * was wrong. One record, computed before either install and read by both, makes the agreement
+ * structural. `installStagedQueue` no longer takes a valuation AT ALL — the datum that enabled the
+ * second evaluation is absent from the parameter list rather than guarded by a comment.
+ *
+ * ONE CREDIT RULE, NOT TWO. A superseded note here and at `installQueueApplication` claimed the
+ * routes credited under "different RULES" — that `creditedTokens` was "the raw sum of every staged
+ * `max(0, plannedDelta)`" while the bound arm applied a zero-credit rule to a subsumed intent.
+ * FALSE, and measured false: `computeQueueApplication` accumulates `creditedTokens` from
+ * `countedContributions` (`creditedTokens += Math.max(0, ordinaryDelta)` where `ordinaryDelta` is
+ * the COUNTED contribution), which is the very producer `compileQueue` reads for
+ * `nonnegativeManagedCredit`. A covered prune measured staged saving 307 and counted contribution
+ * 0 on BOTH sides. The real divergence was never the rule: it was that only the bound side
+ * rebuilt a compress intent's `after` from the committed summary bytes. Parity is therefore both
+ * routes reading ONE record built under the one rule, not a rule change.
+ *
+ * `perIntentSummaryAfter` carries the committed per-compress `after` for the agent-visible line
+ * items, so the degraded route reports the summary it actually stored rather than the placeholder
+ * it carried. It is keyed by `seq` for the same reason `preAnchorBySeq` is: the producer already
+ * decided it, and a second derivation is free to disagree.
+ *
+ * NO LEGACY CREDIT, AND THE ASYMMETRY IS MEASURED RATHER THAN OVERLOOKED. The six deltas are
+ * genuinely dual-currency — overflow preflight applies `legacyPreAnchorDelta` directly
+ * (`hooks.ts`) — but credit has exactly ONE consumer in `lib/`, `state.stats.manageTokenCounter`,
+ * and it is ordinary. `LegacyPathEffects.nonnegativeManagedCredit` (`bind.ts`,
+ * `compileQueue`) and `OverflowCurrencyEffects.provenRemovalCredit` are both WRITTEN and never
+ * READ; adding a third unread twin here would be a field no test could kill. It is omitted until
+ * a reader exists, which is L6's question rather than this landing's.
+ */
+export interface AppliedEffectsRecord extends StagedApplicationEffects {
+    /** Ordinary lifetime credit, under the ONE rule above. Never the placeholder plan. */
+    readonly credit: number
+    /** seq → the committed ordinary summary valuation, compress intents only. */
+    readonly perIntentSummaryAfter: ReadonlyMap<number, number>
+}
+
 /** No commit boundary; NO blockId — the draft type cannot carry either (F-67). */
 export interface BoundaryFreeCompressDraft {
     authoredKey: AuthoredMutationKey

@@ -85,6 +85,7 @@ import {
     prepareDegradedCommitCandidate,
     prepareStagedQueue,
     settleFailedManagementAttempt,
+    valueQueueApplication,
     type ApplyStagedQueueResult,
     type RealSummaryValuation,
 } from "./state/staged-queue"
@@ -531,7 +532,17 @@ export function applyQueueOnOverflowPreflight(
             logger,
         })
         const commitPrepared = prepareDegradedCommitCandidate(state, prepared, bound)
-        applied = installStagedQueue(state, commitPrepared, bound, realSummaryValuation, logger)
+        // CP-ctx-058 §5.3 step 4 — valued ONCE, then installed. This path installs only once (it
+        // has no persisted projection to keep faithful), so the record changes no number here;
+        // building it the same way the explicit path does is what keeps ONE contract for "what
+        // this application did" rather than two that happen to agree.
+        const effects = valueQueueApplication(
+            commitPrepared,
+            bound,
+            realSummaryValuation,
+            logger,
+        )
+        applied = installStagedQueue(state, commitPrepared, bound, effects, logger)
     } catch (error) {
         // `prepareStagedQueue` settles its own throws before rethrowing; settling again is
         // free (every act is an assignment to a fixed value) and is what keeps every other

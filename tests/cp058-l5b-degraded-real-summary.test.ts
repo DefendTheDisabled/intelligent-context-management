@@ -9,6 +9,7 @@ import {
     logQueueExecuted,
     prepareDegradedCommitCandidate,
     prepareStagedQueue,
+    valueQueueApplication,
     type RealSummaryValuation,
 } from "../lib/state/staged-queue.js"
 import { measureMessageTokenPairFor } from "../lib/tools/compress.js"
@@ -231,14 +232,26 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
             direct.logger,
             measureMessageTokenPairFor(direct.state, new Set()),
         )
+        // CP-ctx-058 §5.3 step 4 — the valuation now reaches the installer as a RECORD. The duty
+        // is unchanged and so is the independence: this is still a direct unbound install over a
+        // producer-built queue, constructed without the tool route, and it must still agree with
+        // that route on every figure.
+        const directCommit = prepareDegradedCommitCandidate(direct.state, prepared, null)
         const applied = installStagedQueue(
             direct.state,
-            prepareDegradedCommitCandidate(direct.state, prepared, null),
+            directCommit,
             null,
-            {
-                countSummaryTokens: (s) => countBody(activeOrdinaryCounter(direct.state), s),
-                countLegacySummaryTokens: (s) => countBody(direct.state.ordinaryCounters.legacy, s),
-            },
+            valueQueueApplication(
+                directCommit,
+                null,
+                {
+                    countSummaryTokens: (s: string) =>
+                        countBody(activeOrdinaryCounter(direct.state), s),
+                    countLegacySummaryTokens: (s: string) =>
+                        countBody(direct.state.ordinaryCounters.legacy, s),
+                },
+                direct.logger,
+            ),
             direct.logger,
         )
 
@@ -351,11 +364,12 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
             countSummaryTokens: (s) => countBody(activeOrdinaryCounter(f.state), s),
             countLegacySummaryTokens: (s) => countBody(f.state.ordinaryCounters.legacy, s),
         }
+        const healthyCommit = prepareDegradedCommitCandidate(f.state, prepared, null)
         const healthyApplied = installStagedQueue(
             seededClone(f),
-            prepareDegradedCommitCandidate(f.state, prepared, null),
+            healthyCommit,
             null,
-            healthy,
+            valueQueueApplication(healthyCommit, null, healthy, f.logger),
             f.logger,
         )
         // PREMISE — the healthy control genuinely corrects, so "the failure reports the plan"
@@ -373,11 +387,16 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
             },
             countLegacySummaryTokens: (s) => countBody(f.state.ordinaryCounters.legacy, s),
         }
+        // The failure now surfaces inside `valueQueueApplication` rather than inside the install.
+        // That is the §5.4 contract moving WITH the valuation, not weakening: the record builder
+        // catches, logs and returns the staged plan under its own honest label, and the installer
+        // reports exactly that record. Every assertion below is unchanged.
+        const failingCommit = prepareDegradedCommitCandidate(f.state, prepared, null)
         const applied = installStagedQueue(
             f.state,
-            prepareDegradedCommitCandidate(f.state, prepared, null),
+            failingCommit,
             null,
-            failing,
+            valueQueueApplication(failingCommit, null, failing, f.logger),
             f.logger,
         )
 

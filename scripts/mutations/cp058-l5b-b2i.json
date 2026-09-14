@@ -1,0 +1,60 @@
+{
+    "landing": "CP-ctx-058 L5b-i(b2-i) — once-valued applied effects, credit parity, line items",
+    "mutations": [
+        {
+            "id": "at",
+            "description": "the degraded route credits the placeholder plan again (b1's residual restored)",
+            "file": "lib/state/staged-queue.ts",
+            "find": "            credit: candidate.creditedTokens + creditCorrection,",
+            "replace": "            credit: candidate.creditedTokens,",
+            "type": "type-1",
+            "expectKills": [
+                "CREDIT PARITY: both routes credit the committed bytes for one queue"
+            ]
+        },
+        {
+            "id": "aq",
+            "description": "the projection re-invokes the valuation instead of reading the caller's record",
+            "file": "lib/tools/execute.ts",
+            "find": "                                    messages,\n                                    effects,\n                                ),",
+            "replace": "                                    messages,\n                                    valueQueueApplication(commitPrepared, bound, valuation, logger),\n                                ),",
+            "type": "type-1",
+            "expectKills": [
+                "VALUED ONCE: a degraded execute evaluates the summary valuation once, not once per install"
+            ]
+        },
+        {
+            "id": "au",
+            "description": "line items fall through to the carried placeholder on every route",
+            "file": "lib/state/staged-queue.ts",
+            "find": "            if (summary.beforeTokens === null) return summary\n            return { ...summary, afterTokens: after, plannedDelta: summary.beforeTokens - after }",
+            "replace": "            if (summary.beforeTokens === null) return summary\n            return summary",
+            "type": "type-1",
+            "expectKills": [
+                "LINE ITEMS: a degraded apply reports the summary it stored, not the one it carried"
+            ]
+        },
+        {
+            "id": "av",
+            "description": "candidate credit becomes the RAW sum of staged deltas — the rule the retired claim described",
+            "file": "lib/state/staged-queue.ts",
+            "find": "        creditedTokens += Math.max(0, ordinaryDelta)",
+            "replace": "        creditedTokens += Math.max(0, stagedDeltasOf(op, op.counterEpoch).ordinary)",
+            "type": "type-2",
+            "expectKills": [
+                "SUBSUMED PRUNE: one credit rule, applied identically on both routes"
+            ]
+        },
+        {
+            "id": "aw",
+            "description": "the arm reaches for the valuation even when no compress staged a summary",
+            "file": "lib/state/staged-queue.ts",
+            "find": "    if (!valuation) return staged\n    try {",
+            "replace": "    if (!valuation) return staged\n    try {\n        valuation.countSummaryTokens(\"\")",
+            "type": "type-1",
+            "expectKills": [
+                "CONFUSABLE NEGATIVE: with no compress staged, the record corrects nothing"
+            ]
+        }
+    ]
+}
