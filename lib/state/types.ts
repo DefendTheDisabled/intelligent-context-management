@@ -2380,13 +2380,21 @@ export interface LegacyPathEffects {
  * correction, applied to the anchor side each intent belongs to, so `totalDelta` here equals
  * `ordinaryEffects.finalSignedDelta` by construction rather than by coincidence.
  *
- * The discriminator matches `LegacyPathEffects.representation` deliberately: same two words,
+ * The first two values match `LegacyPathEffects.representation` deliberately: same two words,
  * same meaning, so the codebase has one vocabulary for "plan" versus "committed bytes" rather
- * than two. `staged-placeholder` remains reachable and remains TRUTHFUL on the DEGRADED
- * (unbound) route, where `installStagedQueue` falls back to the candidate — a batch that never
- * bound a commit has no real summary to be denominated against, so the placeholder figures are
- * what it actually applied. §5.5's "distinct planned/bound-real representation scopes" is
- * preserved by keeping both forms, each where it is true, with the discriminator naming which.
+ * than two.
+ *
+ * ⚠ THE THIRD VALUE CORRECTS A CLAIM THIS DOCBLOCK USED TO MAKE. It read: "`staged-placeholder`
+ * remains reachable and remains TRUTHFUL on the DEGRADED (unbound) route … a batch that never
+ * bound a commit has no real summary to be denominated against". The premise is false. A
+ * degraded batch DOES commit real summary bytes — `buildDegradedRecords` reads
+ * `candidate.compressSummaries`, which `computeQueueApplication` built with the REAL allocated
+ * block ID — so it stored `s` while consuming `r - p`. What degraded mode lacks is a bound
+ * commit, not a real summary. `degraded-real-summary` is that route denominated in the bytes it
+ * actually stored; `staged-placeholder` now means only what it says — nothing corrected it —
+ * and survives as the honest label when the correction itself cannot be counted (§5.4: no number
+ * from X reported solely as Y). §5.5's "distinct planned/bound-real representation scopes" is
+ * preserved by keeping every form, each where it is true, with the discriminator naming which.
  *
  * It is sealed because it is APPLIED. The bound digest previously covered V1, the overflow arm
  * and V3 only, so perturbing the carried placeholder `p` moved the applied preflight legacy
@@ -2396,7 +2404,7 @@ export interface LegacyPathEffects {
  * other hashed arm carries (`ordinaryEffects` hashes `finalSignedDelta`, never the split).
  */
 export interface StagedApplicationEffects {
-    readonly representation: "staged-placeholder" | "bound-real"
+    readonly representation: "staged-placeholder" | "bound-real" | "degraded-real-summary"
     readonly totalDelta: number
     readonly preAnchorDelta: number
     readonly postAnchorDelta: number

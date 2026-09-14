@@ -1,0 +1,76 @@
+{
+    "landing": "CP-ctx-058 L5b-i(b1) - degraded-route real-summary valuation, fixture-premise repairs, queue-executed path label",
+    "notes": [
+        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe. (an) restores the pre-b1 behaviour - the degraded route consuming the candidate's placeholder figures - which every case in the new suite observes, so a run that fails to detect it has an instrument problem rather than a coverage result.",
+        "GENUINE RED FIRST: all five failures this landing repairs were observed against 4c2584c before any fix was written - the three reset-integration cases (7878 and 878 against an expected -1000, and an EXPLICIT case whose reset flipped to completed because a false +7878 correction dropped the post-apply estimate below the boundary), tool-staging's 644 against 630, and the missing flat-inventory entry. The mutations here corroborate those reproductions rather than substitute for them.",
+        "(an) IS EXPECTED TO BE TYPE-1, and that is the finding rather than a weakness. Before this landing nothing in 4201 tests observed how a DEGRADED batch denominates itself: the bound route was pinned by cp058-l5b-bound-real-preflight, and the degraded route's figures were asserted only where they happened to equal the plan. The kill count being confined to the new suite is the measurement that establishes it.",
+        "WHY THE REPAIRED FIXTURES DO NOT DIE UNDER (an), AND WHY THAT IS CORRECT. reset-integration and tool-staging now declare exactly what they commit, so their correction is ZERO and the two representations are numerically identical there. A fixture whose correction is zero cannot discriminate representation - plan 7.26's lesson, and the reason those files are repaired rather than repointed as representation evidence. Their duty is the path-discriminating totalDelta/preAnchorDelta contrast and the execute-step baseline, both preserved exactly.",
+        "(fx1) AND (fx2) ARE FIXTURE-GUARD LIVENESS PROBES, NOT COVERAGE MEASUREMENTS. They break each repaired fixture's own premise and assert that the PREMISE assertion is what fires - so a future drift back to a declared placeholder that disagrees with the committed bytes fails AS A FIXTURE, with a message naming the premise, instead of surfacing as an unexplained number several assertions later. Their kill counts are by construction and must not be read as suite coverage.",
+        "BIND'S OWN REJECTION ENTRANCE (F-7) HAS NO MUTATION HERE BECAUSE IT HAS NO TEST, and it has no test because it is not reachable as a degraded APPLICATION from a healthy fixture. Four branches were driven and measured: an unresolvable request-tail boundary returns at hooks.ts:424 before preparing (nothing is applied); a null ordinary epoch is fenced at execute.ts:87; a stale op.counterEpoch is fenced at execute.ts:100/:150; and removing the compress's authoring parts, then its whole authoring message, from raw leaves the compile VALID and the batch binds. The distinction would also buy nothing at this seam: degradedApplicationEffects never learns WHY bound was null. Recorded in the suite at the site."
+    ],
+    "mutations": [
+        {
+            "id": "an",
+            "description": "the degraded (unbound) route consumes the candidate's staged placeholder again for a batch that stored a REAL summary",
+            "type": "unknown-measure-it",
+            "file": "lib/state/staged-queue.ts",
+            "find": "    const appliedAggregates =\n        bound?.stagedApplicationEffects ??\n        degradedApplicationEffects(prepared, candidate, valuation, logger)",
+            "replace": "    const appliedAggregates =\n        bound?.stagedApplicationEffects ?? { ...candidate, representation: \"staged-placeholder\" as const }",
+            "expectKills": [
+                "DISCRIMINATOR: the placeholder moves the candidate and leaves the DEGRADED applied figures fixed",
+                "the degraded correction is the SAME correction the exact route applies",
+                "SECOND CONSTRUCTION: a direct unbound install values the same queue identically",
+                "CONFUSABLE NEGATIVE: with no compress there is nothing to correct, and the arm still says so",
+                "the correction applies to the POST-WITHHOLDING figures, so withholding and valuation survive together",
+                "the label is read off the applied arm, at every caller that logs one"
+            ]
+        },
+        {
+            "id": "ar",
+            "description": "logQueueExecuted reports a constant path label again, so a bound commit is recorded in the field corpus as a staged-placeholder application",
+            "type": "unknown-measure-it",
+            "file": "lib/state/staged-queue.ts",
+            "find": "    const legacyPath = LEGACY_PATH_LABEL[result.representation]",
+            "replace": "    const legacyPath = \"V2-staged-placeholder\"",
+            "expectKills": [
+                "the label is read off the applied arm, at every caller that logs one",
+                "both application paths report the same representation for the same queue"
+            ]
+        },
+        {
+            "id": "ao",
+            "description": "a failed real-summary valuation escapes instead of reporting the staged plan under its own label, converting an accounting failure into a failed application",
+            "type": "unknown-measure-it",
+            "file": "lib/state/staged-queue.ts",
+            "find": "            { error, representation: staged.representation },\n        )\n        return staged",
+            "replace": "            { error, representation: staged.representation },\n        )\n        throw error",
+            "expectKills": [
+                "5.4: an uncountable summary reports the STAGED PLAN under its own label, and applies anyway"
+            ]
+        },
+        {
+            "id": "fx1",
+            "description": "FIXTURE-GUARD LIVENESS - tool-staging's committed-summary literal drifts away from what the counter actually measures",
+            "type": "fixture-guard-by-construction",
+            "file": "tests/tool-staging.test.ts",
+            "find": "const EXECUTE_FIXTURE_SUMMARY_TOKENS = 24",
+            "replace": "const EXECUTE_FIXTURE_SUMMARY_TOKENS = 10",
+            "expectKills": [
+                "applies the queued records, folds stats once, arms the execute-step baseline, and sets pending exit"
+            ]
+        },
+        {
+            "id": "fx2",
+            "description": "FIXTURE-GUARD LIVENESS - reset-integration's net-additive summary shrinks below the magnitude its plannedDelta claims, restoring the declared-versus-committed divergence this landing repaired",
+            "type": "fixture-guard-by-construction",
+            "file": "tests/reset-integration.test.ts",
+            "find": "NET ADDITIVE SUMMARY LINE \".repeat(1_150)",
+            "replace": "NET ADDITIVE SUMMARY LINE \".repeat(10)",
+            "expectKills": [
+                "EXPLICIT: a NET-ADDITIVE apply raises the estimate and completes nothing",
+                "OVERFLOW: the SAME net-additive queue completes, because this path measures preAnchorDelta",
+                "OVERFLOW: a net-additive apply that does NOT cross the boundary still completes nothing"
+            ]
+        }
+    ]
+}

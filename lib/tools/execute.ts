@@ -1,7 +1,7 @@
 import { tool } from "@opencode-ai/plugin"
 import type { ManageToolContext } from "./types"
 import type { ApplyStagedQueueResult, SessionState, StagedOperation, WithParts } from "../state"
-import type { CommitReadyQueueApplication } from "../state/staged-queue"
+import type { CommitReadyQueueApplication, RealSummaryValuation } from "../state/staged-queue"
 import {
     installStagedQueue,
     invocationCallId,
@@ -54,6 +54,16 @@ interface ExplicitQueueCandidate {
     prepared: CommitReadyQueueApplication
     bound: BoundCommit | null
     projected: SessionState
+    /**
+     * CP-ctx-058 §5.3 step 4 — the real-byte valuations, built ONCE in `prepare` and carried so
+     * that the binder, the live install and the persisted projection are denominated by the same
+     * functions. It rides here rather than being rebuilt in `install` for the reason the note
+     * above `projectPostInstallState`'s own install call gives about the bound effects: the
+     * projection exists to produce faithful persistable bytes, so anything that could make it
+     * answer differently from the live install is the divergence persist-before-install exists
+     * to prevent.
+     */
+    valuation: RealSummaryValuation
 }
 
 export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof tool> {
@@ -286,6 +296,15 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                             : "invocation-callID",
                                 })
                             }
+                            // CP-ctx-058 §5.3 step 4 — built once and carried on the candidate so
+                            // the binder, the live install and the persisted projection share
+                            // one denomination rather than three literals that happen to agree.
+                            const valuation: RealSummaryValuation = {
+                                countSummaryTokens: (summary) =>
+                                    countBody(activeOrdinaryCounter(state), summary),
+                                countLegacySummaryTokens: (summary) =>
+                                    countBody(state.ordinaryCounters.legacy, summary),
+                            }
                             const bound = authoredKey
                                 ? bindPreparedQueue({
                                       state,
@@ -297,10 +316,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                           messages,
                                       ),
                                       commitBoundary: toolCallBoundaryFromKey(authoredKey),
-                                      countSummaryTokens: (summary) =>
-                                          countBody(activeOrdinaryCounter(state), summary),
-                                      countLegacySummaryTokens: (summary) =>
-                                          countBody(state.ordinaryCounters.legacy, summary),
+                                      countSummaryTokens: valuation.countSummaryTokens,
+                                      countLegacySummaryTokens: valuation.countLegacySummaryTokens,
                                       path: "execute-management",
                                       logger,
                                   })
@@ -314,6 +331,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                 now,
                                 prepared: commitPrepared,
                                 bound,
+                                valuation,
                                 projected: projectPostInstallState(
                                     state,
                                     commitPrepared,
@@ -322,6 +340,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                     evidenceCapture,
                                     config,
                                     messages,
+                                    valuation,
                                 ),
                             }
                         } catch (error) {
@@ -357,7 +376,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             throw new QueuePersistFailedError(sessionId)
                         }
                     },
-                    install: ({ prepared, bound, now }: ExplicitQueueCandidate) => {
+                    install: ({ prepared, bound, now, valuation }: ExplicitQueueCandidate) => {
                         // CP-037 B-1F — `effectiveOps`, and Gate C re-audit 4 moved WHERE it
                         // matters. This used to be load-bearing because the degrade branch
                         // subtracted subsumed intents at this seam, so the disposition had to
@@ -368,15 +387,15 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         // correct — an intent swallowed by a compress that was itself dropped is
                         // not subsumed — and it is the same array that producer read.
                         const applied = withBoundEffects(
-                            installStagedQueue(state, prepared, bound),
+                            installStagedQueue(state, prepared, bound, valuation, logger),
                             bound,
                             prepared.effectiveOps,
                         )
-                        logQueueExecuted(
-                            logger,
-                            applied,
-                            bound ? "V3-bound-real" : "V2-staged-placeholder",
-                        )
+                        // CP-ctx-058 §5.3 step 4 — the label now travels on the result. The
+                        // `bound ? "V3-bound-real" : "V2-staged-placeholder"` argument removed
+                        // here was a proxy that can no longer answer the question: an unbound
+                        // application reports committed bytes when its valuation succeeds.
+                        logQueueExecuted(logger, applied)
                         // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only
                         // queue application path that records a successful management-tool result
                         // here. Overflow application supplies A and resolves R, but is not agent
@@ -624,6 +643,16 @@ export function projectPostInstallState(
     evidenceCapture: PreApplyEvidenceCapture,
     config: ManageToolContext["config"],
     messages: WithParts[],
+    /**
+     * CP-ctx-058 §5.3 step 4 — REQUIRED IN PRACTICE by the note above this function's own
+     * install call: the projection exists to produce faithful persistable bytes, so a projection
+     * denominated in the staged plan while the live install denominates in committed bytes would
+     * persist exactly the disagreement persist-before-install exists to prevent. Optional only in
+     * the type, so the pre-existing direct callers that exercise projection shape keep their
+     * current (staged-placeholder) disposition rather than being rewritten to assert a currency
+     * they were never about.
+     */
+    valuation?: RealSummaryValuation,
 ): SessionState {
     const projected: SessionState = {
         ...state,
@@ -661,7 +690,7 @@ export function projectPostInstallState(
     // that disagrees with the session it models — the exact class of divergence
     // persist-before-install exists to prevent.
     const applied = withBoundEffects(
-        installStagedQueue(projected, prepared, bound),
+        installStagedQueue(projected, prepared, bound, valuation),
         bound,
         prepared.effectiveOps,
     )

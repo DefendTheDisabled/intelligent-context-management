@@ -1,5 +1,5 @@
 import { validateOutputAuthorityCandidateGraph, type OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
-import type { ToolRevision } from "./types"
+import type { StagedApplicationEffects, ToolRevision } from "./types"
 import { buildDirectCB3RevisionCandidate, buildCompressInducedRevisionCandidates } from "./output-authority-graded-revisions"
 import type { ToolContext } from "@opencode-ai/plugin"
 import type {
@@ -188,6 +188,18 @@ export interface AppliedStagedOperationSummary {
 }
 
 export interface ApplyStagedQueueResult {
+    /**
+     * CP-ctx-058 §5.3 step 4 — which arithmetic the deltas below are actually in, carried OFF THE
+     * APPLIED ARM rather than re-derived by each caller from `bound ? … : …`.
+     *
+     * A caller cannot compute this any more: whether an unbound application reports committed
+     * bytes or the staged plan depends on whether its valuation succeeded, which only
+     * `installStagedQueue` knows. It was already a latent proxy defect — `applyStagedQueue`
+     * logged with no label at all and therefore reported `V2-staged-placeholder` even when a
+     * commit had bound — and this field is what the field-test corpus analysis discriminates the
+     * application paths by, so a stale label there is a wrong answer in the evidence.
+     */
+    representation: StagedApplicationEffects["representation"]
     opCount: number
     totalDelta: number
     preAnchorDelta: number
@@ -1905,11 +1917,25 @@ export function applyStagedQueue(
  * persists, once for real — and an emission inside install would log both, making one
  * execution look like two to any agent tracing this signature by field.
  */
-export function logQueueExecuted(
-    logger: Logger,
-    result: ApplyStagedQueueResult,
-    legacyPath: "V2-staged-placeholder" | "V3-bound-real" = "V2-staged-placeholder",
-): void {
+/**
+ * CP-ctx-058 §5.3 step 4 — the ONE home mapping an applied arm to the field vocabulary the
+ * field-test corpus analysis keys on. `V2`/`V3` are retained exactly as the corpus already reads
+ * them; the third value is added rather than the vocabulary changed.
+ */
+const LEGACY_PATH_LABEL: Record<StagedApplicationEffects["representation"], string> = {
+    "staged-placeholder": "V2-staged-placeholder",
+    "bound-real": "V3-bound-real",
+    "degraded-real-summary": "V3-degraded-real-summary",
+}
+
+export function logQueueExecuted(logger: Logger, result: ApplyStagedQueueResult): void {
+    // DERIVED, not passed. The `legacyPath` parameter this replaced defaulted to
+    // `V2-staged-placeholder`, so `applyStagedQueue` — which never passed one — reported the
+    // staged plan for every application including bound ones, and each caller that DID pass one
+    // computed it from `bound ? … : …`, a proxy that can no longer answer the question (an
+    // unbound application now reports committed bytes when its valuation succeeds). Reading the
+    // label off the result makes a stale label unrepresentable.
+    const legacyPath = LEGACY_PATH_LABEL[result.representation]
     logger.debug("Queue executed", {
         count: result.opCount,
         plannedTokens: result.totalDelta,
@@ -2164,23 +2190,149 @@ export function settleFailedManagementAttempt(
 }
 
 /**
+ * CP-ctx-058 §5.3 step 4 — the valuations the DEGRADED (unbound) route needs to describe itself
+ * truthfully. Deliberately the same two functions `bindPreparedQueue` takes, under the same
+ * names, so the two application paths visibly share one contract rather than growing two.
+ */
+export interface RealSummaryValuation {
+    countSummaryTokens: (storedSummary: string) => number
+    countLegacySummaryTokens: (storedSummary: string) => number
+}
+
+/**
+ * CP-ctx-058 §5.3 step 4 — denominate a DEGRADED application in what it actually committed.
+ *
+ * THE CLAIM THIS REPLACES was that a degraded batch "has no real summary to be denominated
+ * against, so the placeholder figures are what it actually applied". It is false in both terms.
+ *
+ *  · SUMMARY. `buildDegradedRecords` stores `candidate.compressSummaries`, which
+ *    `computeQueueApplication` built by `addCompressedBlockHeader(blockId, …)` with the REAL
+ *    allocated ID — not the staged `PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE`. So the
+ *    degraded route commits `s` bytes while crediting `r - p`, exactly the discrepancy the bound
+ *    route corrects. What degraded mode lacks is a bound COMMIT, not a real summary.
+ * ⚠ THE SECOND TERM IS STILL OPEN HERE, exactly as it is at bind, and "no induced revisions ⇒
+ *   nothing to value" is false. A compress that preserves one output by compound ref leaves its
+ *   parent standing and prunes that parent's OTHER outputs — on BOTH routes, through ONE
+ *   certifier. `computeQueueApplication` passes `removableToolIds: op.manageableToolIds` into
+ *   `deriveOutputAuthorityCandidate` (`exact-candidate-topology.ts:222`), which decides each
+ *   output's disposition; bind reads that decision directly (`bind.ts`) and writes CI-1's journal
+ *   revisions, while THIS route reads the candidate's already-derived
+ *   `survivingDirectCallIds` (:1803, "READ, never re-derived here") and writes its induced-prune
+ *   revisions into `graph.outputs.revisions`. Neither route values them, so both carry the
+ *   summary cost alone, and this arm's label says only what it actually corrected.
+ *
+ *   ⚠ DO NOT re-derive this from the flat `manageToolIds` assembled above. That trio is WRITTEN
+ *   and never READ in `lib/` — CP-ctx-054 retired the flat render path (`bind.ts:270`,
+ *   `overflow-protection.ts:1761`, `types.ts:1707`); the surviving `state.manage.toolIds` readers
+ *   are fork/migration/persistence validation only. An earlier draft of this very docblock named
+ *   it as the live mechanism and said "the renderer stubs by `state.manage.toolIds`", which sent
+ *   one implementation attempt looking for a flat-marks-versus-certifier reconciliation that does
+ *   not exist. The certified candidate is the single authority; there is nothing to reconcile it
+ *   against.
+ *
+ * FAILURE IS ALL-OR-NOTHING, and that is §5.4 rather than convenience: a half-corrected arm would
+ * report a number denominated one way for one term and another way for the rest, which is
+ * precisely "a number from X reported solely as Y". Any failure — an uncountable summary, a
+ * missing anchor side — returns the staged plan under its own honest label and records why. The
+ * queue still applies: this is an accounting arm, not a gate, and declining to apply a queue that
+ * already committed its bytes would be a worse answer than reporting the plan.
+ */
+function degradedApplicationEffects(
+    prepared: PreparedQueueApplication,
+    candidate: QueueApplicationCandidate,
+    valuation: RealSummaryValuation | undefined,
+    logger?: Logger,
+): StagedApplicationEffects {
+    const staged: StagedApplicationEffects = {
+        representation: "staged-placeholder",
+        totalDelta: candidate.totalDelta,
+        preAnchorDelta: candidate.preAnchorDelta,
+        postAnchorDelta: candidate.postAnchorDelta,
+        legacyTotalDelta: candidate.legacyTotalDelta,
+        legacyPreAnchorDelta: candidate.legacyPreAnchorDelta,
+        legacyPostAnchorDelta: candidate.legacyPostAnchorDelta,
+    }
+    if (!valuation) return staged
+    try {
+        // The SAME filter `buildDegradedRecords` applies, so the blocks this arm denominates and
+        // the blocks that route actually writes cannot disagree about membership.
+        const opBySeq = new Map(prepared.effectiveOps.map((op) => [op.seq, op]))
+        const summaryByBlockId = new Map(
+            candidate.compressSummaries.map((summary) => [summary.blockId, summary.summary]),
+        )
+        let preCorrection = 0
+        let postCorrection = 0
+        let legacyPreCorrection = 0
+        let legacyPostCorrection = 0
+        for (const row of candidate.perOpSummaries) {
+            if (row.tool !== "compress" || row.blockId === undefined) continue
+            const op = opBySeq.get(row.seq)
+            const storedSummary = summaryByBlockId.get(row.blockId)
+            if (op?.tool !== "compress" || storedSummary === undefined) continue
+            const preAnchor = candidate.preAnchorBySeq.get(row.seq)
+            if (preAnchor === undefined) {
+                throw new Error(`staged compress (seq ${row.seq}) has no recorded anchor side`)
+            }
+            const correction =
+                valuation.countSummaryTokens(storedSummary) - (op.newSummaryTokens ?? 0)
+            const legacyCorrection =
+                valuation.countLegacySummaryTokens(storedSummary) -
+                (op.legacyTokens?.summary ?? op.newSummaryTokens ?? 0)
+            if (preAnchor) {
+                preCorrection += correction
+                legacyPreCorrection += legacyCorrection
+            } else {
+                postCorrection += correction
+                legacyPostCorrection += legacyCorrection
+            }
+        }
+
+        return {
+            representation: "degraded-real-summary",
+            totalDelta: candidate.totalDelta - (preCorrection + postCorrection),
+            preAnchorDelta: candidate.preAnchorDelta - preCorrection,
+            postAnchorDelta: candidate.postAnchorDelta - postCorrection,
+            legacyTotalDelta:
+                candidate.legacyTotalDelta - (legacyPreCorrection + legacyPostCorrection),
+            legacyPreAnchorDelta: candidate.legacyPreAnchorDelta - legacyPreCorrection,
+            legacyPostAnchorDelta: candidate.legacyPostAnchorDelta - legacyPostCorrection,
+        }
+    } catch (error) {
+        logger?.warn(
+            "Degraded queue application could not be denominated in committed bytes — reporting the staged plan",
+            { error, representation: staged.representation },
+        )
+        return staged
+    }
+}
+
+/**
  * The no-throw live-state application, plus CP-042 obligation 2.
  *
  * Pure data movement by construction — every value was computed and validated by
  * `prepareStagedQueue`, bind, and `prepareDegradedCommitCandidate`. Under
  * `runDurableMutation` this runs only after the candidate has been durably persisted, which is
  * what makes "did not persist ⇒ did not apply" true.
+ *
+ * The overload pair below sits here rather than above `degradedApplicationEffects` for a
+ * mechanical reason worth stating so it is not "tidied" back: TypeScript requires overload
+ * declarations to be immediately followed by their implementation, so nothing — not even a
+ * helper this function alone calls — may be placed between them.
  */
 export function installStagedQueue(
     state: SessionState,
     prepared: CommitReadyQueueApplication,
     bound?: BoundCommit | null,
+    valuation?: RealSummaryValuation,
+    logger?: Logger,
 ): ApplyStagedQueueResult
 // eslint-disable-next-line no-redeclare -- TypeScript overload declaration.
 export function installStagedQueue(
     state: SessionState,
     prepared: PreparedQueueApplication,
     bound: BoundCommit,
+    valuation?: RealSummaryValuation,
+    logger?: Logger,
 ): ApplyStagedQueueResult
 // eslint-disable-next-line no-redeclare -- TypeScript overload implementation.
 export function installStagedQueue(
@@ -2198,6 +2350,15 @@ export function installStagedQueue(
      * purpose; production callers always bind first.
      */
     bound?: BoundCommit | null,
+    /**
+     * CP-ctx-058 §5.3 step 4 — consumed ONLY when no commit bound. A bound batch reads its
+     * denomination off the sealed arm, so passing this changes nothing there; an unbound one has
+     * no arm and would otherwise report the staged plan for bytes it really committed.
+     * Optional so that the many direct-install tests exercising ML-3 ordering, object identity or
+     * withholding keep their existing (staged-placeholder) disposition unchanged.
+     */
+    valuation?: RealSummaryValuation,
+    logger?: Logger,
 ): ApplyStagedQueueResult {
     const { ops, effectiveOps, candidate: computed } = prepared
 
@@ -2304,10 +2465,17 @@ export function installStagedQueue(
     // `legacyPreAnchorDelta` directly, so a future edit that let the two diverge would apply
     // arithmetic no digest covered.
     //
-    // The degraded path keeps the candidate's own figures deliberately. They are the truthful
-    // account of what it applied — including the block-removal withholding above, which no
-    // bound arm can describe because a degraded batch never bound one.
-    const appliedAggregates = bound?.stagedApplicationEffects ?? candidate
+    // ⚠ CORRECTED CLAIM (CP-ctx-058 §5.3 step 4). This used to read: "The degraded path keeps the
+    // candidate's own figures deliberately. They are the truthful account of what it applied."
+    // They are not. A degraded batch stores the REAL summary and prunes the retained siblings the
+    // compress marked, then credited the staged plan for both — see `degradedApplicationEffects`
+    // for the two mechanisms and the evidence. What remains true, and is preserved, is that the
+    // degraded figures are the ones carrying the block-removal and region WITHHOLDING subtracted
+    // just above, which no bound arm describes because a degraded batch never bound one: the
+    // correction is applied to the post-withholding `candidate`, so both survive together.
+    const appliedAggregates =
+        bound?.stagedApplicationEffects ??
+        degradedApplicationEffects(prepared, candidate, valuation, logger)
 
     return {
         // The EFFECT, not the attempt (CP-037 B-1F). Every consumer of `opCount` asks what
@@ -2327,6 +2495,9 @@ export function installStagedQueue(
         // prunes must present ZERO here or it would record capacity evidence, complete a reset
         // and arm a baseline for work it did not do.
         opCount: effectiveOps.length - (withheld?.seqs.length ?? 0),
+        // CP-ctx-058 §5.3 step 4 — read off the arm the deltas below came from, in the same
+        // object literal, so the label and the numbers cannot be sourced differently.
+        representation: appliedAggregates.representation,
         totalDelta: appliedAggregates.totalDelta,
         preAnchorDelta: appliedAggregates.preAnchorDelta,
         postAnchorDelta: appliedAggregates.postAnchorDelta,

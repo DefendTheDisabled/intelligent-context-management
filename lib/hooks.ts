@@ -86,6 +86,7 @@ import {
     prepareStagedQueue,
     settleFailedManagementAttempt,
     type ApplyStagedQueueResult,
+    type RealSummaryValuation,
 } from "./state/staged-queue"
 import { clearLanePoison, isLanePoisoned } from "./state/mutation-lane"
 import {
@@ -489,14 +490,12 @@ export function applyQueueOnOverflowPreflight(
     let legacyBaseBeforeApply: number | null = null
 
     let applied: ApplyStagedQueueResult
-    // CP-ctx-058 §5.3 step 5 — the representation this path actually applied, hoisted so the
-    // log below can name it. It is no longer a constant: since L5b a bound preflight consumes
-    // the BOUND-REAL arm (`r - s`), and only the degraded route still applies the staged
-    // placeholder (`r - p`). Reporting `V2-staged-placeholder` unconditionally would now be
-    // false on the ordinary path, and this field is exactly what the field-test corpus analysis
-    // discriminates the two paths by — a stale label there is a wrong answer in the evidence,
-    // not a cosmetic slip.
-    let appliedRepresentation: "V2-staged-placeholder" | "V3-bound-real" = "V2-staged-placeholder"
+    // CP-ctx-058 §5.3 step 4 — the hoisted `appliedRepresentation` that used to live here is
+    // GONE, and its removal is the point. It was computed as `bound ? "V3-bound-real" :
+    // "V2-staged-placeholder"`, which is a proxy that can no longer answer the question: an
+    // unbound application now reports committed bytes when its valuation succeeds and the staged
+    // plan when it does not, and only `installStagedQueue` knows which happened. The label now
+    // travels on the result, so this path cannot report one arm while applying another.
     try {
         legacyBaseBeforeApply = currentLegacyPathCount(state)
         // CP-037 B-1F — same apply-time valuation as the explicit path, from the one shared
@@ -510,22 +509,29 @@ export function applyQueueOnOverflowPreflight(
             logger,
             measureMessageTokenPairFor(state, compressionOmittedMessageIds),
         )
+        // CP-ctx-058 §5.3 step 4 — the real-byte valuations this path supplies, built ONCE and
+        // handed to both the binder and the installer. One object rather than two literals
+        // because the bound and degraded arms must be denominated by the same functions: if they
+        // were constructed separately, the only thing keeping a bound apply and a degraded apply
+        // on the same currency would be that two call sites happened to agree.
+        const realSummaryValuation: RealSummaryValuation = {
+            countSummaryTokens: (summary) => countBody(activeOrdinaryCounter(state), summary),
+            countLegacySummaryTokens: (summary) =>
+                countBody(state.ordinaryCounters.legacy, summary),
+        }
         const bound = bindPreparedQueue({
             state,
             messages,
             prepared,
             currency: resolveQueueCurrencyIdentity(state, config, messages),
             commitBoundary,
-            countSummaryTokens: (summary) =>
-                countBody(activeOrdinaryCounter(state), summary),
-            countLegacySummaryTokens: (summary) =>
-                countBody(state.ordinaryCounters.legacy, summary),
+            countSummaryTokens: realSummaryValuation.countSummaryTokens,
+            countLegacySummaryTokens: realSummaryValuation.countLegacySummaryTokens,
             path: "overflow-preflight",
             logger,
         })
-        appliedRepresentation = bound ? "V3-bound-real" : "V2-staged-placeholder"
         const commitPrepared = prepareDegradedCommitCandidate(state, prepared, bound)
-        applied = installStagedQueue(state, commitPrepared, bound)
+        applied = installStagedQueue(state, commitPrepared, bound, realSummaryValuation, logger)
     } catch (error) {
         // `prepareStagedQueue` settles its own throws before rethrowing; settling again is
         // free (every act is an assignment to a fixed value) and is what keeps every other
@@ -537,7 +543,7 @@ export function applyQueueOnOverflowPreflight(
         })
         return null
     }
-    logQueueExecuted(logger, applied, appliedRepresentation)
+    logQueueExecuted(logger, applied)
     // CP-036 §6.4 — a reset apply on this path, which drives both the baseline supersession
     // below and the completion test. `opCount > 0` is what makes it an APPLY rather than an
     // attempt.

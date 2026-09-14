@@ -105,6 +105,12 @@ test("block scratch direct/literal accesses are limited to historical APIs, init
         "lib/state/utils.ts:resetOnCompaction:compressSummaries": 1,
         "lib/state/staged-queue.ts:installQueueApplication:compressSummaries": 2,
         "lib/state/staged-queue.ts:buildDegradedRecords:compressSummaries": 1,
+        // CP-ctx-058 §5.3 step 4: a NEW reader of the same candidate collection
+        // `buildDegradedRecords` above writes from. It is the site, not a count move, because
+        // denominating a degraded apply in the bytes that route stores requires reading exactly
+        // the summaries that route commits — reading any other collection would reintroduce the
+        // staged/committed disagreement this landing closes.
+        "lib/state/staged-queue.ts:degradedApplicationEffects:compressSummaries": 1,
         "lib/state/bind.ts:bindCommitCandidate:compressSummaries": 1,
     }
     assert.deepEqual(actual, Object.entries(sites).flatMap(([site, count]) => Array<string>(count).fill(site)).sort())

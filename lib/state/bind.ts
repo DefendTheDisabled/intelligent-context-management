@@ -755,6 +755,10 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         // instead of reporting only that some topology no longer resolves.
         if (!derived.valid) throw new UnboundDraftError(derived.error.message)
         const exactTopology = derived.topology
+        // CP-ctx-058 §5.3 step 4 — this walk is ALSO the closure's sibling membership: every
+        // `surviving-revision` here is an output this commit prunes in a parent it keeps, and
+        // nothing values it. See the note beside `summaryCorrection` below for why that term is
+        // not closed in this landing.
         for (const effect of exactTopology.outputEffects) {
             if (effect.disposition === "surviving-revision") {
                 inducedRevisions.push({ callID: effect.callId, authoredKey: draft.authoredKey })
@@ -1027,6 +1031,28 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // signed total.
     // Each compress's signed delta shifts by exactly −(boundAfter − placeholderAfter), so the
     // whole-batch correction is the difference between the two renderings, applied once.
+    // CP-ctx-058 §5.3 step 4 — ⚠ THE CLOSURE'S SECOND TERM IS NOT HERE, AND ITS ABSENCE IS A
+    // KNOWN DEFECT rather than a decision that it does not belong.
+    //
+    // `deriveOutputAuthorityCandidate` certifies more than the staged plan enumerates: a compress
+    // that preserves one output by compound ref leaves its parent standing and prunes that
+    // parent's OTHER outputs (CI-1, just above — every `surviving-revision` effect is one).
+    // No staged field values them, so the applied figures carry the summary cost alone.
+    // The direction is not one-sided: a large sibling's saving is omitted (the batch over-states
+    // what remains), and a short sibling's GROWTH is omitted because the induced stub can exceed
+    // the body it replaces (measured 1 → 13 ordinary / 1 → 9 legacy), which under-states what
+    // remains — the one error direction the transport floor cannot absorb. It scales with
+    // sibling count, and it has been live since CI-1 activated; it is not a CP-058 regression.
+    //
+    // WHY IT IS NOT CLOSED IN THIS LANDING. The term is buildable — `token-utils.ts`'s
+    // `calculateToolTokenReductions` already values these outputs through the candidate-render
+    // differential and would supply it signed — but it does not stop at the deltas. It moves
+    // `nonnegativeManagedCredit`, and the DEGRADED route credits `candidate.creditedTokens`
+    // instead, so a delta-only fix makes the two routes diverge in lifetime credit
+    // (`tests/gatec6-b1-degraded-survivor-rendering.test.ts` proves this). It also moves
+    // post-management baselines, reset-completion arithmetic and the overflow projection.
+    // Landing it means adjudicating each of those expectations to the standard a transport-floor
+    // number requires, which is its own evidence burden and its own landing.
     const summaryCorrection = boundSummaryTokenTotal - placeholderSummaryTokenTotal
     const finalSignedDelta = plan.ordinaryEffects.finalSignedDelta - summaryCorrection
 
@@ -1177,8 +1203,15 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // the cross-arm consequence (`totalDelta === ordinaryEffects.finalSignedDelta`) rather than
     // leaving it a coincidence.
     //
-    // Unbound batches never reach here: `installStagedQueue` falls back to the candidate, whose
-    // placeholder figures are the truthful account of what a degraded apply actually did.
+    // ⚠ CORRECTED CLAIM. This note used to end "Unbound batches never reach here:
+    // `installStagedQueue` falls back to the candidate, whose placeholder figures are the
+    // truthful account of what a degraded apply actually did." The first clause is true; the
+    // second is FALSE, and it was load-bearing enough to be acted on. A degraded apply stores
+    // the REAL summary — `buildDegradedRecords` reads `candidate.compressSummaries`, which
+    // `computeQueueApplication` built with the real block ID, not the placeholder — so it
+    // commits `s` bytes while consuming `r - p` credit. Degraded mode is not a currency in which
+    // placeholders are true; it is the absence of a bound commit. `installStagedQueue` now
+    // applies the same real-summary denomination on that path, under its own discriminator.
     const stagedApplicationEffects: StagedApplicationEffects = {
         representation: "bound-real",
         totalDelta:
