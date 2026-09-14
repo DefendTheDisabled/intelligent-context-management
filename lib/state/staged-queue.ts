@@ -1594,8 +1594,30 @@ function installQueueApplication(state: SessionState, candidate: QueueApplicatio
     // prune swallowed by a compress had its saving credited twice, once for itself and again
     // inside the compress that removed its parent.
     //
-    // The pre-bind estimate remains correct for the degrade path, which has no bound effects
-    // and whose candidate figures are the truthful account of what it applied.
+    // ⚠ CORRECTED CLAIM, AND A KNOWN RESIDUAL (CP-ctx-058 §5.3 step 4). This note used to end:
+    // "The pre-bind estimate remains correct for the degrade path, which has no bound effects and
+    // whose candidate figures are the truthful account of what it applied." That is the SAME
+    // false premise L5b-i(b1) retired from three other homes — `types.ts`'s
+    // `StagedApplicationEffects` docblock, `bind.ts`'s arm note, and `installStagedQueue`'s
+    // `appliedAggregates` note. A degraded batch stores the REAL summary, so its candidate
+    // figures are not the truthful account of anything.
+    //
+    // THE RESIDUAL IS DELIBERATE AND BOUNDED, and it is stated here rather than left for an
+    // audit to find. b1 corrected the degraded route's reported DELTAS and did not touch this
+    // CREDIT, so on that route the two now disagree: `ApplyStagedQueueResult.totalDelta` is
+    // denominated in committed bytes while `state.stats.manageTokenCounter` below still takes the
+    // placeholder-valued plan. Before b1 both were placeholder — consistent, and both wrong.
+    // The gap reaches lifetime session statistics only; it is NOT on the transport-projection
+    // path, which reads the applied arm.
+    //
+    // CLOSING IT IS b2'S FIRST STEP, and it is not a source swap: the two sides credit under
+    // different RULES — `nonnegativeManagedCredit` applies the compiler's zero-credit rule to a
+    // subsumed intent, `creditedTokens` is the raw sum of every staged `max(0, plannedDelta)` and
+    // counts that intent in full. Parity requires computing the applied aggregates BEFORE this
+    // call (they are built at the `appliedAggregates` site, 38 lines below) so both routes credit
+    // one closure under one rule. Attempting the retained-sibling closure before that parity
+    // exists reproduces the measured divergence: bound 240 against degraded 128 in
+    // `tests/gatec6-b1-degraded-survivor-rendering.test.ts` (plan §7.27 Finding 1).
     const credit = bound
         ? bound.ordinaryEffects.nonnegativeManagedCredit
         : candidate.creditedTokens
@@ -2217,9 +2239,13 @@ export interface RealSummaryValuation {
  *   `deriveOutputAuthorityCandidate` (`exact-candidate-topology.ts:222`), which decides each
  *   output's disposition; bind reads that decision directly (`bind.ts`) and writes CI-1's journal
  *   revisions, while THIS route reads the candidate's already-derived
- *   `survivingDirectCallIds` (:1803, "READ, never re-derived here") and writes its induced-prune
- *   revisions into `graph.outputs.revisions`. Neither route values them, so both carry the
- *   summary cost alone, and this arm's label says only what it actually corrected.
+ *   `survivingDirectCallIds` — the `const survivingDirect = new Set(prepared.candidate.…)` read,
+ *   whose own comment says "READ, never re-derived here" — and writes its induced-prune revisions
+ *   into `graph.outputs.revisions`. Neither route values them, so both carry the summary cost
+ *   alone, and this arm's label says only what it actually corrected.
+ *   (Cited by SYMBOL, not by line: an earlier draft of this note carried `:1803`, a number read
+ *   from the working tree before later edits in this same file shifted it to `:1825`. A
+ *   cross-reference inside the file it points into drifts on every edit above it.)
  *
  *   ⚠ DO NOT re-derive this from the flat `manageToolIds` assembled above. That trio is WRITTEN
  *   and never READ in `lib/` — CP-ctx-054 retired the flat render path (`bind.ts:270`,
