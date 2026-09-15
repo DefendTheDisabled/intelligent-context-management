@@ -638,9 +638,13 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
 
     const successes: Array<{ branch: string; run: () => Promise<string>; expect: string }> = [
         {
-            branch: "raw ordinary completed (kept verbatim — the only line carrying tokenStr)",
+            branch: "raw ordinary completed",
             run: () => promote(promoteState(), promoteMessages(promotePart()), [PROMOTE_REF]),
-            expect: `${PROMOTE_REF}: read, target.txt (~200 tokens) — eligible for extract-distill and prune; this output no longer anchors its containing message against compress`,
+            // CP-ctx-060 BLOCK 2 — the row grammar: two-space head, size via
+            // `formatTopologyTokens` (sub-1K renders bare and exact, so 200 → `~200`), and
+            // `; `-joined exception fields pushed only when true. A size now renders on EVERY
+            // branch; before this CP only raw-ordinary carried one.
+            expect: `${PROMOTE_REF}  read, target.txt  ~200`,
         },
         {
             branch: "active extract-distill body",
@@ -649,7 +653,10 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 reviseP(state, { kind: "extract-distill", text: "refined" })
                 return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
             },
-            expect: `${PROMOTE_REF}: read, target.txt — managed content re-eligible; this output no longer anchors its containing message against compress`,
+            // BLOCK 4 / §7 T-4 — byte-IDENTICAL to the raw-ordinary case above, and that is the
+            // change working rather than a copy-paste slip: `managed content re-eligible` goes
+            // because the standing prompt states the re-refinement lifecycle outright.
+            expect: `${PROMOTE_REF}  read, target.txt  ~200`,
         },
         {
             branch: "raw question",
@@ -663,7 +670,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
             // description, which §4.15.5 keeps untouched, and `extractParameterKey` resolves
             // the question tool's key to its own name. Asserted as it truly renders rather
             // than reshaped by a tidier fixture — the clause is what this CP changes.
-            expect: `${PROMOTE_REF}: question, question (question) — prune scrubs its inputs; extract-distill is unavailable for this form; this output no longer anchors its containing message against compress`,
+            expect: `${PROMOTE_REF}  question, question  ~200; prune only`,
         },
         {
             branch: "raw ordinary error",
@@ -671,7 +678,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 promote(promoteState(), promoteMessages(promotePart({ status: "error" })), [
                     PROMOTE_REF,
                 ]),
-            expect: `${PROMOTE_REF}: read, target.txt (error) — prune scrubs its inputs; extract-distill is unavailable for this form; this output no longer anchors its containing message against compress`,
+            expect: `${PROMOTE_REF}  read, target.txt  ~200; prune only`,
         },
         {
             branch: "raw question error",
@@ -681,7 +688,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                     promoteMessages(promotePart({ tool: "question", status: "error" })),
                     [PROMOTE_REF],
                 ),
-            expect: `${PROMOTE_REF}: question, question (question error) — prune scrubs its inputs; extract-distill is unavailable for this form; this output no longer anchors its containing message against compress`,
+            expect: `${PROMOTE_REF}  question, question  ~200; prune only`,
         },
         {
             branch: "raw edit",
@@ -691,7 +698,10 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                     promoteMessages(promotePart({ tool: "edit" })),
                     [PROMOTE_REF],
                 ),
-            expect: `${PROMOTE_REF}: edit, target.txt (edit) — prune removes the whole part; extract-distill is unavailable for this form; this output no longer anchors its containing message against compress`,
+            // The `(removes the part)` arm SURVIVES the same test that deletes every
+            // compress-only cause: here the agent's next action genuinely differs — pruning an
+            // edit/write occurrence leaves no stub, so the content must be secured first.
+            expect: `${PROMOTE_REF}  edit, target.txt  ~200; prune only (removes the part)`,
         },
         {
             branch: "raw write",
@@ -701,7 +711,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                     promoteMessages(promotePart({ tool: "write" })),
                     [PROMOTE_REF],
                 ),
-            expect: `${PROMOTE_REF}: write, target.txt (write) — prune removes the whole part; extract-distill is unavailable for this form; this output no longer anchors its containing message against compress`,
+            expect: `${PROMOTE_REF}  write, target.txt  ~200; prune only (removes the part)`,
         },
         {
             branch: "ordinary prune stub (defect-2 fix — was a reject)",
@@ -710,7 +720,11 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 reviseP(state, { kind: "prune" })
                 return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
             },
-            expect: `${PROMOTE_REF}: read, target.txt (pruned stub) — this output no longer anchors its containing message against compress`,
+            // §7 T-5 — this and the six compress-only cases below render IDENTICALLY apart from
+            // their label: all seven `${why}` causes are suppressed, because the agent's next
+            // call is the same whichever condition produced the refusal. Distinct labels are what
+            // keep the arms separately exercised (T-8.1's arm-separation mechanism).
+            expect: `${PROMOTE_REF}  read, target.txt  ~200; compress only`,
         },
         {
             branch: "question prune overlay",
@@ -721,7 +735,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                     PROMOTE_REF,
                 ])
             },
-            expect: `${PROMOTE_REF}: question, question (question, already reduced) — this output no longer anchors its containing message against compress`,
+            expect: `${PROMOTE_REF}  question, question  ~200; compress only`,
         },
         {
             branch: "error prune overlay",
@@ -732,7 +746,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                     PROMOTE_REF,
                 ])
             },
-            expect: `${PROMOTE_REF}: read, target.txt (error, already reduced) — this output no longer anchors its containing message against compress`,
+            expect: `${PROMOTE_REF}  read, target.txt  ~200; compress only`,
         },
         {
             branch: "edit removed-part journal address",
@@ -741,7 +755,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 reviseP(state, { kind: "prune" })
                 return promote(state, promoteMessages(promotePart({ tool: "edit" })), [PROMOTE_REF])
             },
-            expect: `${PROMOTE_REF}: edit, target.txt (edit part removed) — this output no longer anchors its containing message against compress`,
+            expect: `${PROMOTE_REF}  edit, target.txt  ~200; compress only`,
         },
         {
             branch: "write removed-part journal address",
@@ -752,7 +766,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                     PROMOTE_REF,
                 ])
             },
-            expect: `${PROMOTE_REF}: write, target.txt (write part removed) — this output no longer anchors its containing message against compress`,
+            expect: `${PROMOTE_REF}  write, target.txt  ~200; compress only`,
         },
         {
             branch: "external bodyless WITH an active containing message",
@@ -761,7 +775,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 state.overflowWithheldCallIds.add(PROMOTE_CALL)
                 return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
             },
-            expect: `${PROMOTE_REF}: read, target.txt (no live body) — this output no longer anchors its containing message against compress`,
+            expect: `${PROMOTE_REF}  read, target.txt  ~200; compress only`,
         },
         {
             branch: "legacy opaque WITH an active containing message",
@@ -770,7 +784,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 reviseP(state, { kind: "legacy-opaque", form: "edit", text: "migrated" })
                 return promote(state, promoteMessages(promotePart({ tool: "edit" })), [PROMOTE_REF])
             },
-            expect: `${PROMOTE_REF}: edit, target.txt (migrated form, not further refinable) — this output no longer anchors its containing message against compress`,
+            expect: `${PROMOTE_REF}  edit, target.txt  ~200; compress only`,
         },
     ]
 
@@ -785,25 +799,31 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
             s: false,
             c: false,
             granted: false,
-            expected: `${FAIL}${PROMOTE_REF}: already eligible for extract-distill and prune; this output does not anchor its containing message against compress — nothing to promote.`,
+            // BLOCK 7 — the default operation list, the C=false null result, and the structural
+            // `— nothing to promote.` all go; the `Not promoted:` header states the disposition.
+            expected: `${FAIL}${PROMOTE_REF}: already eligible`,
         },
         {
             s: false,
             c: true,
             granted: true,
-            expected: `${SUCCESS}${PROMOTE_REF}: read, target.txt (~200 tokens) — was already eligible for extract-distill and prune; this output no longer anchors its containing message against compress`,
+            expected: `${SUCCESS}${PROMOTE_REF}  read, target.txt  ~200`,
         },
         {
             s: true,
             c: false,
             granted: true,
-            expected: `${SUCCESS}${PROMOTE_REF}: read, target.txt (~200 tokens) — eligible for extract-distill and prune; this output did not anchor its containing message against compress`,
+            // §7 T-1's DISCRIMINATING assertion, in table form: this C=false row and the C=true
+            // row below are now BYTE-IDENTICAL. `compressProtected` is invisible on this
+            // surface, which is what proves the anchor withdrawal landed rather than being
+            // renamed — any surviving anchor text, in any form, breaks the equality.
+            expected: `${SUCCESS}${PROMOTE_REF}  read, target.txt  ~200`,
         },
         {
             s: true,
             c: true,
             granted: true,
-            expected: `${SUCCESS}${PROMOTE_REF}: read, target.txt (~200 tokens) — eligible for extract-distill and prune; this output no longer anchors its containing message against compress`,
+            expected: `${SUCCESS}${PROMOTE_REF}  read, target.txt  ~200`,
         },
     ]) {
         it(`CP-ctx-054 S=${Number(s)}/C=${Number(c)} reports relation-local raw authority`, async () => {
@@ -907,7 +927,9 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 state.promotedCallIds.add(PROMOTE_CALL)
                 return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
             },
-            expect: `${PROMOTE_REF}: already promoted in this phase — eligible for extract-distill and prune.`,
+            // BLOCK 6 — `in this phase` is structural (these lines render only inside a
+            // management phase) and the default operation set is restated by the prompt.
+            expect: `${PROMOTE_REF}: already promoted`,
         },
         {
             branch: "message-ref with no promotable tool parts",
@@ -945,9 +967,11 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
         }
         // "any success string offering body refinement for a stub/overlay/removed/bodyless/
         // legacy form" — the false-promise class the branch table exists to prevent.
-        const bodyless = successes.filter((c) =>
-            c.expect.includes(") — this output no longer anchors"),
-        )
+        // Re-anchored for CP-ctx-060: the old filter keyed on `") — this output no longer
+        // anchors"`, a phrase BLOCK 1 deletes. The population it selected is exactly the
+        // compress-only set, which the settled grammar names directly — so the filter now
+        // selects on the surviving field and the count below is unchanged.
+        const bodyless = successes.filter((c) => c.expect.includes("; compress only"))
         assert.equal(bodyless.length, 7)
         for (const c of bodyless) {
             assert.ok(!c.expect.includes("re-distill"), c.branch)
@@ -967,7 +991,14 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
 
         const result = await promote(state, messages, [PROMOTE_REF])
 
-        assert.ok(result.includes("(pruned stub) — this output no longer anchors"))
+        // Re-anchored for CP-ctx-060. The old pin was `"(pruned stub) — this output no longer
+        // anchors"`, and this CP deletes BOTH halves: the cause by §2's action-changing ruling,
+        // the standing sentence by BLOCK 1. What the assertion is FOR is untouched — a promoted
+        // stub must still report a compress-only reach, because a stub that had been re-inflated
+        // would take the raw-ordinary branch and render NO exception field at all. That is the
+        // discriminating property, and it is now pinned by exact equality rather than
+        // containment, per §7's standing rule.
+        assert.equal(result, `${SUCCESS}${PROMOTE_REF}  read, target.txt  ~200; compress only`)
         assert.equal(state.promotedCallIds.has(PROMOTE_CALL), true, "authority granted")
         assert.equal(state.outputAuthority.outputs.revisions[PROMOTE_CALL].revisions.at(-1).representation.kind, "prune", "stub retained")
         assert.equal(JSON.stringify(messages), before, "canonical bytes unchanged")

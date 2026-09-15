@@ -151,7 +151,13 @@ describe("CP-033 §4.1 — `promote bN` reaches an active compressed block", () 
         const result = await handlePromote(cmdCtx(state, makeConfig(), ["b2"]))
 
         assert.equal(result.success, true, result.message)
-        assert.match(result.message, /~\d+ tokens/)
+        // CP-ctx-060 BLOCK 21 / DD-3 — the literal ` tokens` is retired at this site in favour of
+        // `formatTopologyTokens`, so one occurrence reads the same on promote, `enumerate` and the
+        // `<context-topology>` grid. Sub-1K renders BARE and exact (`~125`), which is more precise
+        // than a decimal, not a fallback from one. The `: ` head and parentheses stay: this is a
+        // single-fact confirmation with no exception fields, so there is no row to join.
+        assert.match(result.message, /b2: compressed block \(~\d+\)/)
+        assert.ok(!result.message.includes(" tokens"), "the raw-integer ` tokens` form is gone")
     })
 
     it("refuses a block that is not active, and grants nothing", async () => {

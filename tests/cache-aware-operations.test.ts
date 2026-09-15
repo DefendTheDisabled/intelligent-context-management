@@ -153,10 +153,10 @@ function collectInjectedText(messages: any[]): string {
 // rather than to a missing coordinate.
 
 // ================================================================
-// D6 — promote confirmation carries the position hint
+// D6 — promote confirmation does NOT carry the position hint (CP-ctx-060 BLOCK 2a)
 // ================================================================
-describe("D6: promote confirmation includes the position hint", () => {
-    it("promote (CASE 3 protected item) confirmation line carries (pos ~N%)", async () => {
+describe("D6: promote confirmation omits the position hint", () => {
+    it("promote (CASE 3 protected item) emits NO position, on a fixture that would have", async () => {
         const state = createSessionState()
         state.contextAwareness.activated = true
         state.contextAwareness.managementPhaseActive = true
@@ -193,11 +193,22 @@ describe("D6: promote confirmation includes the position hint", () => {
             args: [ref],
         })
         assert.equal(result.success, true, "promote accepted")
+        // §7 T-2 — THE NEGATIVE MUST BE NON-DEGENERATE, and that is this test's whole design. A
+        // bare "promote output contains no `pos`" passes trivially on any fixture whose coordinate
+        // does not resolve — which is most of them, and exactly the condition the shipped helper
+        // already renders nothing for. So assert the fixture's OWN PREMISE first: the untouched
+        // helper really would have rendered a hint for this exact ref, state and config. If this
+        // returns "", the fixture is broken and this must fail AS A FIXTURE, not pass.
         assert.match(
-            result.message,
-            /msg0003-cccccc:.*\(pos ~100%\)/,
-            "confirmation carries the position hint",
+            formatPositionHint(ref, state, makeConfig({ positionHints: true })),
+            /^ \(pos ~\d+%\)$/,
+            "FIXTURE PREMISE: the helper would have rendered a hint here",
         )
+        // Now the claim. Match on bare `pos`, not `(pos` — the parenthetical is only one of the
+        // two spellings this CP retired, and matching it alone would leave the negative trivially
+        // true if a field form were ever reintroduced.
+        assert.ok(!result.message.includes("pos"), "no position anywhere on promote's row")
+        assert.equal(result.message, "Promoted for management:\nmsg0003-cccccc  task return  ~500")
     })
 
     it("positionHints=false → promote confirmation has no hint", async () => {

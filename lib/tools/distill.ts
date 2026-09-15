@@ -872,13 +872,13 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 if (anySuccess) {
                     result = `Queued extract-distill for ${successes.length + regionSuccesses.length} target(s):`
                     for (const s of successes) {
-                        result += `\n- ${s.ref}: ${s.description} → ~${formatTokens(s.originalTokens, false)} → ~${formatTokens(s.replacementTokens)} planned`
+                        result += `\n- ${s.ref}: ~${formatTokens(s.originalTokens, false)} → ~${formatTokens(s.replacementTokens)} planned`
                     }
                     // The same line shape, over the COMPLETE canonical part rather than the body:
                     // the envelope survives, so reporting the interior's before/after would show a
                     // reduction larger than the one the queue will actually deliver (§3.5.3).
                     for (const s of regionSuccesses) {
-                        result += `\n- ${s.ref}: ${s.description} → ~${formatTokens(s.target.beforeTokens, false)} → ~${formatTokens(s.target.afterTokens)} planned`
+                        result += `\n- ${s.ref}: ~${formatTokens(s.target.beforeTokens, false)} → ~${formatTokens(s.target.afterTokens)} planned`
                     }
 
                     for (const f of failures) {

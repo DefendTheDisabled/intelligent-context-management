@@ -227,7 +227,10 @@ describe("CP-040 §4.2 SF-1 — promotion never advertises an address the matrix
         assert.equal(liveResult.success, true, liveResult.message)
         assert.match(
             liveResult.message,
-            /manage it as `msg0002-task_result`/,
+            // CP-ctx-060 BLOCK 15 deletes the `manage it as` METHOD wrapper, not the address:
+            // the ref is the fact ICM minted and no agent can derive, and it survives in the row
+            // head where it names the occurrence. The teaching this line exists for is intact.
+            /^Promoted for management:\nmsg0002  task return, `msg0002-task_result`  ~\d+$/,
             "a live region still teaches the addressable shape",
         )
 
@@ -260,11 +263,19 @@ describe("CP-040 §4.2 SF-1 — promotion never advertises an address the matrix
             /manage it as/,
             "both body operations reject this form — the address must not be offered",
         )
-        assert.match(result.message, /no live body: removed by native compaction/)
+        // CP-ctx-060 BLOCKS 10, 10a — the cause AND the standing anchor sentence are both
+        // deleted with no successor. `compress only` survives because the standing prompt
+        // promises a body reach this form does not have, so a bare grant would leave the agent
+        // expecting an operation the matrix refuses; the cause inside it does not survive,
+        // because the agent's next call is the same whichever condition produced the refusal.
+        //
+        // §7 T-8.1 — this arm is byte-identical to the overflow-withheld arm below. That
+        // convergence is INTENDED (one consequence, one line) and the two tests' distinct
+        // scenes are the arm-separation mechanism that keeps each separately exercised.
         assert.match(
             result.message,
-            /this return no longer anchors its message against compress/,
-            "the relation the grant releases",
+            /^Promoted for management:\nmsg0002  task return  ~\d+; compress only$/,
+            "the reach the grant bought, with no cause and no anchor sentence",
         )
 
         // STILL MINTED. The grant is not withheld with the address: it is what compress reads.
@@ -293,10 +304,14 @@ describe("CP-040 §4.2 SF-1 — promotion never advertises an address the matrix
         )
         assert.equal(result.success, true, result.message)
         assert.doesNotMatch(result.message, /manage it as/)
-        // Wording borrowed from `regionMatrixReject`'s own arm — one vocabulary for one condition,
-        // so promoting a withheld region and then distilling it read the same way.
-        assert.match(result.message, /no live body: withheld to keep the request sendable/)
-        assert.match(result.message, /this return no longer anchors its message against compress/)
+        // Byte-identical to the native-compacted arm above, deliberately: a withheld body and a
+        // natively-compacted one are different CAUSES with the same CONSEQUENCE for the agent —
+        // no body operation is available, compress is the reach — so one line is right. The two
+        // arms are separated by their distinct fixtures, not by their text (§7 T-8.1).
+        assert.match(
+            result.message,
+            /^Promoted for management:\nmsg0002  task return  ~\d+; compress only$/,
+        )
     })
 
     it("the grant retained on a bodyless region is not empty — compress folds it, unpromoted holds", async () => {
@@ -380,20 +395,16 @@ describe("CP-040 §4.2/§4.4 — promoting a callback message grants its one reg
         const { messages, state, callbackRef } = conversation(bytes("completed.plain"))
         const result = await handlePromote(cmdCtx(state, makeConfig(), messages, [callbackRef]))
 
-        assert.match(result.message, /msg0002: task return, its task_result region/)
         // THE SCALE ASYMMETRY, shown with both real refs (§6.1 S40-2): `msg0002` grants,
         // `msg0002-task_result` manages. Nothing else in the corpus states that promotion and
         // management take different address scales for one object, and an agent assuming
-        // symmetry types the wrong form at one of the two steps.
-        assert.match(
+        // symmetry types the wrong form at one of the two steps. That teaching SURVIVES
+        // CP-ctx-060 intact — BLOCKS 15/15a move the minted ref into the row head and delete
+        // only the `manage it as` method wrapper around it and the standing anchor sentence
+        // after it. The ref is the fact ICM minted; the imperative was method the prompt owns.
+        assert.equal(
             result.message,
-            /manage it as `msg0002-task_result`/,
-            "the address a body tool now resolves",
-        )
-        assert.match(
-            result.message,
-            /this return no longer anchors its message against compress/,
-            "the message-scale relation",
+            "Promoted for management:\nmsg0002  task return, `msg0002-task_result`  ~4",
         )
         // The grant itself stays message-scale and durably keyed — asserted here too, because
         // handing back a compound ref must not tempt a future change into keying the GRANT on
@@ -409,8 +420,10 @@ describe("CP-040 §4.2/§4.4 — promoting a callback message grants its one reg
 
         const again = await handlePromote(cmdCtx(state, config, messages, [callbackRef]))
         assert.equal(again.success, false)
-        assert.match(again.message, /already promoted in this phase/)
-        assert.match(again.message, /manage its task_result region as `msg0002-task_result`/)
+        // BLOCK 39 — converges on BLOCK 6's sync duplicate grammar. `in this phase` is
+        // structural, and nothing is MINTED on a duplicate, so the address goes with it
+        // (BLOCK 14's ruling): the region-ref construction rule is in the standing prompt.
+        assert.equal(again.message, "Not promoted:\nmsg0002: already promoted")
         assert.equal(state.promotedCallIds.size, size)
     })
 
@@ -430,25 +443,32 @@ describe("CP-ctx-054 L2 — async raw promotion reports the four S×C states", (
             s: false,
             c: false,
             success: false,
-            line: "Not promoted:\nmsg0002: already eligible — manage its task_result region as `msg0002-task_result`; this return does not anchor its message against compress.",
+            // BLOCK 14 — nothing is minted on a decline, so the address does NOT survive here.
+            line: "Not promoted:\nmsg0002: already eligible",
         },
+        // §7 T-7 — the three GRANT rows below are now byte-IDENTICAL, and that three-way
+        // equality is the collapse's defining property: BLOCK 15 removes the
+        // `!bodyProtected && compressProtected` ternary entirely, and BLOCK 10 removes the
+        // anchor sentence, so once `was already eligible` (a narration of non-change) goes
+        // there is nothing left for either flag to vary. An accidentally-preserved ternary
+        // cannot satisfy this.
         {
             s: false,
             c: true,
             success: true,
-            line: "Promoted for management:\nmsg0002: task return, its task_result region (~4 tokens) — its returned content was already eligible as `msg0002-task_result`; this return no longer anchors its message against compress.",
+            line: "Promoted for management:\nmsg0002  task return, `msg0002-task_result`  ~4",
         },
         {
             s: true,
             c: false,
             success: true,
-            line: "Promoted for management:\nmsg0002: task return, its task_result region (~4 tokens) — manage it as `msg0002-task_result`; this return did not anchor its message against compress.",
+            line: "Promoted for management:\nmsg0002  task return, `msg0002-task_result`  ~4",
         },
         {
             s: true,
             c: true,
             success: true,
-            line: "Promoted for management:\nmsg0002: task return, its task_result region (~4 tokens) — manage it as `msg0002-task_result`; this return no longer anchors its message against compress.",
+            line: "Promoted for management:\nmsg0002  task return, `msg0002-task_result`  ~4",
         },
     ]) {
         it(`S=${Number(s)}/C=${Number(c)}`, async () => {
@@ -477,7 +497,12 @@ describe("CP-ctx-054 L2 — async raw promotion reports the four S×C states", (
         assert.equal(result.success, false)
         assert.equal(
             result.message,
-            "Not promoted:\nmsg0002: nothing to promote — its task_result region has no live body (removed by native compaction), and this return does not anchor its message against compress.",
+            // BLOCK 11 — the BARE ref. Five spans go: the C=false null result, the structural
+            // `nothing to promote — ` stem (the `Not promoted:` header states it), `${region}`
+            // (a classified callback exposes exactly one region and the agent typed `msgNNNN`),
+            // the cause, and the terminal period. The colon goes WITH the clause rather than
+            // dangling — `msg0002:` would read as a sentence whose predicate failed to render.
+            "Not promoted:\nmsg0002",
         )
         assert.doesNotMatch(result.message, /msg0002-task_result/)
         assert.equal(
@@ -521,12 +546,15 @@ describe("CP-040 §3.3 — resolved state selects the region tag", () => {
             // is actually TOLD unasserted, and being told the wrong region is being told the
             // callback succeeded when it was cancelled.
             //
-            // The line is keyed on `msgNNNN` since wave-end fix 3 — the compound form it used to
-            // carry was an address no body tool resolves — but naming the RIGHT region is the
-            // property this loop has always been about, and it is unchanged.
+            // Naming the RIGHT region is the property this loop has always been about, and it is
+            // unchanged by CP-ctx-060 — only where the tag sits has moved. BLOCK 15a replaces the
+            // `its <tag> region` phrase with the minted region REF in the row head, so the tag is
+            // still named, now in the exact form a body tool resolves. (The older note here said
+            // the line is keyed on `msgNNNN` because the compound form "was an address no body
+            // tool resolves"; Lane B2 ended that, and the address returned on grant arms.)
             assert.match(
                 result.message,
-                new RegExp(`${callbackRef}: task return, its ${expectedTag} region`),
+                new RegExp(`${callbackRef}  task return, \`${callbackRef}-${expectedTag}\``),
                 `result line must name ${expectedTag}`,
             )
             assert.doesNotMatch(

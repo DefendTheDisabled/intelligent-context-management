@@ -39,7 +39,6 @@ import {
     isMessageRef,
     parseCompoundRef,
     extractParameterKey,
-    formatPositionHint,
     getInstructionBeingExecuted,
     isUserAuthoredMessage,
     messageGrantKey,
@@ -48,6 +47,9 @@ import {
     blockGrantKey,
     regionGrantKey,
 } from "../messages/utils"
+// CP-ctx-060 DD-3 — the size helper `enumerate` and the `<context-topology>` grid already
+// share, so one occurrence renders `~1.1K` identically on every surface that names it.
+import { formatTopologyTokens } from "../messages/topology-surface"
 import { mintCallIdFragment } from "../ref-grammar"
 import {
     createToolOutputRefResolver,
@@ -333,16 +335,22 @@ const UNCACHED_REJECT = (ref: string): string =>
  */
 type PromoteBranch =
     | { kind: "raw-ordinary" }
-    | { kind: "raw-special"; form: string; clause: string }
+    | { kind: "raw-special"; pruneOnly: string }
     | { kind: "journal-body" }
-    | { kind: "compress-only"; why: string }
+    | { kind: "compress-only" }
     | { kind: "reject"; message: string }
 
 function promoteBranch(
     ref: string,
     active: ActiveOutput,
 ): PromoteBranch {
-    const compressOnly = (why: string): PromoteBranch => ({ kind: "compress-only", why })
+    // CP-ctx-060 §11 sweep — `why` lost its last consumer to §2's action-changing ruling (no
+    // cause renders) and to audit finding 060-B1 (which ended the test use). It reaches no
+    // rendered line, no log channel — `promote.ts`'s only logging is a `{ successes, failures }`
+    // count — and no test, so the parameter and all seven cause literals are deleted. Provenance
+    // for a code reader lives in the `case` labels, which name each condition exactly and cannot
+    // drift from the branch they select the way a hand-written phrase can.
+    const compressOnly = (): PromoteBranch => ({ kind: "compress-only" })
 
     switch (active.kind) {
         case "absent":
@@ -358,28 +366,26 @@ function promoteBranch(
                       kind: "reject",
                       message: `${ref}: nothing to promote — no live body, and its containing message is no longer active.`,
                   }
-                : compressOnly("no live body")
+                : compressOnly()
         case "legacy-opaque-question":
         case "legacy-opaque-edit-write":
-            return compressOnly("migrated form, not further refinable")
+            return compressOnly()
         case "journal-prune":
             switch (active.representation.kind) {
                 case "ordinary-stub":
                     // Defect-2 fix: was a reject ("content was already removed — nothing to
                     // re-manage"). A pruned stub sits in a message compress can still fold, so
                     // refusing the grant withheld the one operation that remained.
-                    return compressOnly("pruned stub")
+                    return compressOnly()
                 case "question-input-scrub":
-                    return compressOnly("question, already reduced")
+                    return compressOnly()
                 case "question-error-input-scrub":
                 case "error-input-scrub":
-                    return compressOnly("error, already reduced")
+                    return compressOnly()
             }
         // eslint-disable-next-line no-fallthrough -- every representation above returns
         case "journal-part-removed":
-            return compressOnly(
-                active.form.startsWith("edit") ? "edit part removed" : "write part removed",
-            )
+            return compressOnly()
         case "journal-body":
             return { kind: "journal-body" }
         case "raw-terminal":
@@ -397,47 +403,33 @@ function promoteBranch(
                 case "question-completed":
                 case "ordinary-error":
                 case "question-error":
-                    return {
-                        kind: "raw-special",
-                        form: rawSpecialForm(active.form),
-                        clause: `(${rawSpecialForm(active.form)}) — prune scrubs its inputs; extract-distill is unavailable for this form`,
-                    }
+                    return { kind: "raw-special", pruneOnly: "prune only" }
                 case "edit-completed":
                 case "edit-error":
                 case "write-completed":
                 case "write-error":
-                    return {
-                        kind: "raw-special",
-                        form: active.form.startsWith("edit") ? "edit" : "write",
-                        clause: `(${active.form.startsWith("edit") ? "edit" : "write"}) — prune removes the whole part; extract-distill is unavailable for this form`,
-                    }
+                    return { kind: "raw-special", pruneOnly: "prune only (removes the part)" }
             }
     }
 }
-
-function rawSpecialForm(form: "question-completed" | "ordinary-error" | "question-error"): string {
-    if (form === "question-completed") return "question"
-    return form === "question-error" ? "question error" : "error"
-}
-
-const compressStanding = (compressProtected: boolean): string =>
-    compressProtected
-        ? "this output no longer anchors its containing message against compress"
-        : "this output did not anchor its containing message against compress"
 
 function alreadyPromotedOutput(
     ref: string,
     branch: Exclude<PromoteBranch, { kind: "reject" }>,
 ): string {
     switch (branch.kind) {
+        // `raw-ordinary` and `journal-body` collapse onto ONE line, and that is intended
+        // rather than an oversight: the default operation set and the re-refinement lifecycle
+        // are both stated by the standing prompt, so once those narrations go the two arms say
+        // the same thing. Do not "restore" a difference here — the form distinction lives in
+        // the prompt, not on the line (CP-ctx-060 BLOCKS 4, 6; §7 T-4).
         case "raw-ordinary":
-            return `${ref}: already promoted in this phase — eligible for extract-distill and prune.`
-        case "raw-special":
-            return `${ref}: already promoted in this phase ${branch.clause}.`
         case "journal-body":
-            return `${ref}: already promoted in this phase — managed content re-eligible.`
+            return `${ref}: already promoted`
+        case "raw-special":
+            return `${ref}: already promoted; ${branch.pruneOnly}`
         case "compress-only":
-            return `${ref}: already promoted in this phase (${branch.why}).`
+            return `${ref}: already promoted; compress only`
     }
 }
 
@@ -554,17 +546,17 @@ function promoteCompoundRef(
             return branch.kind === "raw-ordinary"
                 ? {
                       success: false,
-                      error: `${admittedRef}: already eligible for extract-distill and prune; this output does not anchor its containing message against compress — nothing to promote.`,
+                      error: `${admittedRef}: already eligible`,
                   }
                 : {
                       success: false,
-                      error: `${admittedRef}: already eligible for prune (${branch.form}: extract-distill is unavailable for this form); this output does not anchor its containing message against compress — nothing to promote.`,
+                      error: `${admittedRef}: already eligible; ${branch.pruneOnly}`,
                   }
         }
         if (branch.kind === "compress-only") {
             return {
                 success: false,
-                error: `${ref}: nothing to promote — ${branch.why}; this output does not anchor its containing message against compress.`,
+                error: ref,
             }
         }
         throw new Error("ICM invariant: journal-body promotion always requires a grant")
@@ -579,39 +571,22 @@ function promoteCompoundRef(
     state.manageableIdMap.set(ref, callID)
     state.promotedCallIds.add(callID)
 
-    const description = formatToolDescription(entry)
-    // CP-ctx-047 §3.6 — the position comes from the presented-order coordinate, never from this
-    // handler's `messages`, which is the RAW IPC-fetched array and differs from what the model saw
-    // by omitted parents, generated carriers and withheld bodies. An absent or stale coordinate
-    // renders NOTHING (user ruling 2026-09-10): `hint` is suffix-final on all four branches below
-    // and carries its own leading space, so omitting it leaves no stray separator, double space or
-    // dangling punctuation on any of them.
-    const hint = formatPositionHint(ref, state, config)
-    const standing = compressStanding(compressProtected)
-    switch (branch.kind) {
-        case "raw-ordinary": {
-            const tokenStr = entry.tokenCount ? ` (~${entry.tokenCount} tokens)` : ""
-            return {
-                success: true,
-                line: `${ref}: ${description}${tokenStr} — ${bodyProtected ? "eligible" : "was already eligible"} for extract-distill and prune; ${standing}${hint}`,
-            }
-        }
-        case "raw-special":
-            return {
-                success: true,
-                line: `${ref}: ${description} ${branch.clause}; ${standing}${hint}`,
-            }
-        case "journal-body":
-            return {
-                success: true,
-                line: `${ref}: ${description} — managed content re-eligible; ${standing}${hint}`,
-            }
-        case "compress-only":
-            return {
-                success: true,
-                line: `${ref}: ${description} (${branch.why}) — ${standing}${hint}`,
-            }
-    }
+    // CP-ctx-060 §4.1 — ONE composition for every branch, in `enumerate`'s occurrence-row
+    // grammar: a two-space head, the size through the helper `enumerate` already calls, and
+    // `; `-joined fields pushed ONLY when true. Stating the grammar in a single place is what
+    // stops the four branches drifting apart. The branch kinds are mutually exclusive by
+    // construction (`promoteBranch` returns exactly one), so at most one exception field can
+    // render — a second would be a composition defect.
+    //
+    // Position is deliberately NOT a field here (BLOCK 2a). `enumerate` pushes `pos ~N%`
+    // because browsing is where position is weighed; a promote confirmation answers a call the
+    // agent made AFTER weighing it, and promotion changes nothing about position.
+    const label = formatToolDescription(entry)
+    const size = entry.tokenCount ? `  ~${formatTopologyTokens(entry.tokenCount)}` : ""
+    const fields = [`${ref}  ${label}${size}`]
+    if (branch.kind === "raw-special") fields.push(branch.pruneOnly)
+    else if (branch.kind === "compress-only") fields.push("compress only")
+    return { success: true, line: fields.join("; ") }
 }
 
 /**
@@ -669,7 +644,7 @@ function promoteUserAuthoredMessage(
     const tokens = estimateTokensBatch(
         parts.map((part: any) => (typeof part.text === "string" ? part.text : "")),
     )
-    const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
+    const tokenStr = tokens > 0 ? ` (~${formatTopologyTokens(tokens)})` : ""
     return { successes: [`${msgRef}: user-authored message${tokenStr}`], failures: [] }
 }
 
@@ -717,7 +692,7 @@ function promoteBlockRef(
     state.promotedCallIds.add(key)
 
     const tokens = estimateTokensBatch([summary.summary])
-    const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
+    const tokenStr = tokens > 0 ? ` (~${formatTopologyTokens(tokens)})` : ""
     return { success: true, line: `${ref}: compressed block${tokenStr}` }
 }
 
@@ -751,28 +726,36 @@ function promoteBlockRef(
  * not two sentences for one condition.
  */
 type RegionPromoteBranch =
-    | { kind: "grant"; tail: string }
+    // CP-ctx-060 BLOCK 10 — a grant carries an ADDRESS and FIELDS, never a pre-joined tail.
+    // `address: string | null` makes SF-1 structural rather than a review catch: an arm the
+    // matrix rejects for body operations passes `null` and therefore CANNOT compose an address
+    // the agent must not use. Widening this back to `string` removes a safety property.
+    | { kind: "grant"; address: string | null; fields: string[] }
     | { kind: "decline"; message: string }
     | { kind: "reject"; message: string }
 
 function regionPromoteBranch(
     msgRef: string,
     regionRef: string,
-    region: string,
     active: ActiveAsyncRegion,
     bodyProtected: boolean,
     compressProtected: boolean,
 ): RegionPromoteBranch {
-    const anchorStanding = compressProtected
-        ? "this return no longer anchors its message against compress."
-        : "this return did not anchor its message against compress."
-    const bodyless = (reasonPhrase: string): RegionPromoteBranch =>
+    // CP-ctx-060 BLOCKS 10, 10a, 11 — the standing anchor sentence is deleted on BOTH arms with
+    // NO successor field. `compress only` survives on the grant because the standing prompt
+    // promises a body reach this form does not have, so a bare grant would leave the agent
+    // expecting an operation the matrix refuses. The CAUSE inside it does not survive: the
+    // agent's next call is the same whichever condition produced the refusal.
+    //
+    // This grant is byte-identical to the journal-prune arm below, and the decline is
+    // byte-identical to that arm's decline. The convergence is INTENDED — one consequence, one
+    // line — and must not be "fixed" apart. §7 T-8.1 gives each arm a distinct fixture so all
+    // are separately exercised, and records why nothing can establish which branch produced a
+    // given line: within the converged set the arms are observationally equivalent.
+    const bodyless = (): RegionPromoteBranch =>
         compressProtected
-            ? { kind: "grant", tail: ` (no live body: ${reasonPhrase}) — ${anchorStanding}` }
-            : {
-                  kind: "decline",
-                  message: `${msgRef}: nothing to promote — ${region} has no live body (${reasonPhrase}), and this return does not anchor its message against compress.`,
-              }
+            ? { kind: "grant", address: null, fields: ["compress only"] }
+            : { kind: "decline", message: msgRef }
 
     switch (active.kind) {
         case "absent":
@@ -794,70 +777,82 @@ function regionPromoteBranch(
                         kind: "reject",
                         message: `${msgRef}: nothing to promote — no live body, and its message is already folded into a compressed block.`,
                     }
+                // All four members stay NAMED so the exhaustiveness guard above still narrows
+                // `active` to `never`. The three live arms converge on one call because no
+                // cause renders; `storage-only` remains reserved with no producer.
                 case "native-compacted":
-                    return bodyless("removed by native compaction")
+                    return bodyless()
                 case "overflow-withheld":
-                    return bodyless("withheld to keep the request sendable")
+                    return bodyless()
                 case "storage-only":
-                    return bodyless("in storage only")
+                    return bodyless()
             }
         }
         // eslint-disable-next-line no-fallthrough -- every reason above returns
         case "journal-prune":
+            // Byte-identical to `bodyless`'s two arms above, deliberately (BLOCKS 10b, 12).
             return compressProtected
-                ? { kind: "grant", tail: ` (already a stub) — ${anchorStanding}` }
-                : {
-                      kind: "decline",
-                      message: `${msgRef}: nothing to promote — ${region} is already a stub, and this return does not anchor its message against compress.`,
-                  }
+                ? { kind: "grant", address: null, fields: ["compress only"] }
+                : { kind: "decline", message: msgRef }
         case "journal-body":
+            // CP-ctx-060 BLOCK 13 — the concrete region address survives (CP-040 §4.2 makes this
+            // line the moment that teaches the message-ref/region-ref asymmetry, and no agent can
+            // derive the second from the first). What goes is the METHOD wrapped around it:
+            // `manage it as` is an instruction the standing prompt already gives; the ref is the
+            // fact. `managed content re-eligible` goes with it — the prompt states that lifecycle
+            // outright, and the agent that typed this ref just performed that step.
             return {
                 kind: "grant",
-                tail: ` — manage it as \`${regionRef}\` (managed content re-eligible); ${anchorStanding}`,
+                address: `\`${regionRef}\``,
+                fields: [],
             }
         case "raw":
             if (!bodyProtected && !compressProtected) {
+                // BLOCK 14 — the address does NOT survive here. On a grant ICM MINTED something:
+                // an address that was not usable a moment ago and is now. Nothing is minted on
+                // this path — the ref the agent typed resolved to a region that was already
+                // eligible — and the region-ref construction rule is in the standing prompt.
                 return {
                     kind: "decline",
-                    message: `${msgRef}: already eligible — manage ${region} as \`${regionRef}\`; this return does not anchor its message against compress.`,
+                    message: `${msgRef}: already eligible`,
                 }
             }
+            // BLOCK 15 — the `!bodyProtected && compressProtected` ternary is removed entirely:
+            // once `was already eligible` (a narration of non-change) and the standing sentence
+            // both go, all three grant configurations say the same thing, so one address and an
+            // empty field list serve every case.
             return {
                 kind: "grant",
-                tail:
-                    !bodyProtected && compressProtected
-                        ? ` — its returned content was already eligible as \`${regionRef}\`; ${anchorStanding}`
-                        : ` — manage it as \`${regionRef}\`; ${anchorStanding}`,
+                address: `\`${regionRef}\``,
+                fields: [],
             }
     }
 }
 
 function alreadyPromotedRegion(
     msgRef: string,
-    regionRef: string,
-    region: string,
     active: ActiveAsyncRegion,
 ): string {
     switch (active.kind) {
+        // CP-ctx-060 BLOCK 39 — converges byte-for-byte on BLOCK 6's sync duplicate grammar.
+        // Without it one batch could print `already promoted` on a compound ref and `already
+        // promoted in this phase` on a message ref three lines apart. `in this phase` is
+        // structural: these lines render only inside a management phase, and a grant has no
+        // other scope. `raw` and `journal-body` collapse for BLOCK 6's reason — do not
+        // "restore" a difference here (§7 T-4).
         case "raw":
-            return `${msgRef}: already promoted in this phase — manage ${region} as \`${regionRef}\`.`
         case "journal-body":
-            return `${msgRef}: already promoted in this phase — manage ${region} as \`${regionRef}\` (managed content re-eligible).`
+            return `${msgRef}: already promoted`
         case "journal-prune":
-            return `${msgRef}: already promoted in this phase — ${region} is already a stub.`
+            return `${msgRef}: already promoted; compress only`
         case "bodyless": {
-            const phrases: Record<
-                Exclude<AsyncRegionBodylessReason, "callback-parent-omitted">,
-                string
-            > = {
-                "native-compacted": "removed by native compaction",
-                "overflow-withheld": "withheld to keep the request sendable",
-                "storage-only": "in storage only",
-            }
             if (active.reason === "callback-parent-omitted") {
                 return `${msgRef}: nothing to promote — no live body, and its message is already folded into a compressed block.`
             }
-            return `${msgRef}: already promoted in this phase — ${region} has no live body (${phrases[active.reason]}).`
+            // Byte-identical to the journal-prune arm above, deliberately: both forms have no
+            // body operation available, so `compress only` is the whole of what an agent needs
+            // beyond the duplicate verdict. No cause renders on either arm.
+            return `${msgRef}: already promoted; compress only`
         }
         case "absent":
             return `${msgRef}: its region is no longer resolvable in this snapshot.`
@@ -956,7 +951,6 @@ function promoteAsyncCallbackMessage(
     const branch = regionPromoteBranch(
         msgRef,
         regionRef,
-        region,
         active,
         bodyProtected,
         compressProtected,
@@ -971,7 +965,7 @@ function promoteAsyncCallbackMessage(
     if (state.promotedCallIds.has(key)) {
         return {
             successes: [],
-            failures: [alreadyPromotedRegion(msgRef, regionRef, region, active)],
+            failures: [alreadyPromotedRegion(msgRef, active)],
         }
     }
     if (branch.kind === "decline") {
@@ -988,7 +982,7 @@ function promoteAsyncCallbackMessage(
     const tokens = estimateTokensBatch([
         text.slice(classification.bodyStart, classification.bodyEnd),
     ])
-    const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
+    const size = tokens > 0 ? `  ~${formatTopologyTokens(tokens)}` : ""
 
     // CP-040 §4.2 - APPEND THE ENUMERATION. This is the one write that closes the asymmetry:
     // a region has no callID and is absent from `manageableIdMap`, so without a sibling
@@ -1041,8 +1035,17 @@ function promoteAsyncCallbackMessage(
     // is the overwhelmingly common case and the one the teaching is for — and is withheld only on
     // the forms the matrix rejects. Naming an address there taught the shape with an instance that
     // fails, which teaches the shape and then falsifies it.
+    // CP-ctx-060 BLOCK 15a — the head is BRANCH-DEPENDENT, and `${region}` is gone from both
+    // shapes. On an address arm it merely restated the tag the ref already spells; on a ref-less
+    // arm no naming is wanted at all, because naming a region where no region operation is
+    // available is a step TOWARD the SF-1 defect, not away from it. `task return` is
+    // `formatToolDescription`'s own label for a `task` output, so the sync and async surfaces
+    // name the tool identically.
+    const head = branch.address
+        ? `${msgRef}  task return, ${branch.address}${size}`
+        : `${msgRef}  task return${size}`
     return {
-        successes: [`${msgRef}: task return, ${region}${tokenStr}${branch.tail}`],
+        successes: [[head, ...branch.fields].join("; ")],
         failures: [],
     }
 }

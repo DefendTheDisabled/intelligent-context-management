@@ -838,7 +838,13 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const result = await handlePromote(cmdCtx(state, makeConfig(), messages5, [ref]))
 
         assert.equal(result.success, true)
-        assert.match(result.message, /re-eligible/)
+        // CP-ctx-060 BLOCK 4 — `managed content re-eligible` is deleted: the standing prompt
+        // states the re-refinement lifecycle outright ("promote it back to eligible via
+        // `icm-cmd promote`, then extract-distill again"), and the agent that typed this ref just
+        // performed that step. The journal-body arm now renders the bare row, identical to its
+        // raw sibling. The PROPERTY this test is named for — removed from `manage.toolIds`,
+        // distillation retained — is asserted below and is untouched.
+        assert.match(result.message, /^Promoted for management:\nmsg0005-\w+  read, \/x  ~\d+$/)
         assert.equal(
             state.outputAuthority.outputs.revisions[callID].revisions.at(-1).representation.kind,
             "extract-distill",
@@ -884,9 +890,13 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const result = await handlePromote(cmdCtx(state, config, messages6, [ref]))
 
         assert.equal(result.success, true)
+        // CP-ctx-060 BLOCKS 1, 2 — BOTH halves of this pin are retired: the `(pruned stub)` cause
+        // by §2's action-changing ruling (the agent's next call is the same whichever of the seven
+        // conditions produced the refusal), and the standing anchor sentence by BLOCK 1, with no
+        // successor field. What survives is the reach the grant actually bought.
         assert.match(
             result.message,
-            /\(pruned stub\) — this output no longer anchors its containing message against compress/,
+            /^Promoted for management:\nmsg0006-\w+  bash  ~\d+; compress only$/,
         )
         // The grant must not silently undo the prune: dropping the callID from manage.toolIds
         // would re-inflate the original body as a side effect of granting authority.
@@ -938,7 +948,8 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         // authority. The union behaviour this test exists to pin is unchanged and is asserted
         // below; only the vocabulary describing the grant is superseded. A raw ordinary
         // completed output takes the kept-verbatim line, so the tool description is what shows.
-        assert.match(result.message, /msg0007-\w+: special/)
+        // BLOCK 2 — the `: ` head becomes the two-space row head adopted from `enumerate`.
+        assert.match(result.message, /msg0007-\w+  special/)
         assert.ok(!result.message.includes("compress eligibility"))
         assert.equal(state.promotedCallIds.has(callID), true, "compress override added")
     })

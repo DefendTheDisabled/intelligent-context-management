@@ -250,11 +250,22 @@ describe("CP-ctx-047 §3.6 — presented, not raw", () => {
         })
 
         assert.equal(result.success, true, "promote accepted")
-        assert.match(result.message, /\(pos ~17%\)/, "reports the presented percentile")
+        // CP-ctx-060 BLOCK 2a — promote is no longer a `pos` consumer at all, so what this test
+        // discriminates has MOVED rather than been lost. The ONE-COORDINATE property is asserted
+        // where it still lives (the helper reads the PRESENTED 17%, never the raw 50%), and the
+        // new claim is that promote's row carries neither. Asserting the fixture's own premise
+        // first is what keeps the negative non-degenerate — without it, "no pos on the line"
+        // would pass on any fixture whose coordinate simply failed to resolve (§7 T-2).
+        assert.match(
+            formatPositionHint(TASK_REF, state, makeConfig({ positionHints: true })),
+            /^ \(pos ~17%\)$/,
+            "FIXTURE PREMISE: the helper still reads the PRESENTED ordinal, not the raw one",
+        )
+        assert.ok(!result.message.includes("pos"), "promote's row carries no position")
         assert.doesNotMatch(
             result.message,
-            /\(pos ~50%\)/,
-            "reported the RAW percentile — the coordinate is not reaching promote",
+            /17%|50%/,
+            "neither the presented nor the raw ordinal reaches the line",
         )
     })
 
@@ -319,11 +330,13 @@ describe("CP-ctx-047 §3.6 — an unavailable position renders nothing, on every
         })
         assert.equal(result.success, true, "the grant still lands — display never refuses a promote")
         assert.doesNotMatch(result.message, /\(pos /, "no position in any spelling, number or prose")
-        assert.match(
-            result.message,
-            /against compress$/,
-            "the line ENDS at the standing clause — no stray separator, double space or dangling punctuation",
-        )
+        // The PROPERTY survives CP-ctx-060 verbatim — the line must end clean, with no stray
+        // separator, double space or dangling punctuation. Only the terminus moved: BLOCK 1
+        // deletes the standing clause with no successor, so the row now ends at its last field.
+        // This is §7 T-1's separator hygiene, asserted on the shape that actually ships.
+        assert.doesNotMatch(result.message, /;\s*$/, "no dangling field separator")
+        assert.doesNotMatch(result.message, /\s$/, "no trailing whitespace")
+        assert.doesNotMatch(result.message, /;;|;\s{2,}/, "no doubled or padded separator")
     })
 
     it("promote renders NO position when the coordinate is stale", async () => {
@@ -346,7 +359,8 @@ describe("CP-ctx-047 §3.6 — an unavailable position renders nothing, on every
         // Load-bearing: staleness RETIRES the coordinate without erasing it, so 17% is genuinely
         // sitting in state and reachable. This asserts against a number the handler HAS.
         assert.doesNotMatch(result.message, /17%/, "and never reports the stale ordinal it still holds")
-        assert.match(result.message, /against compress$/, "the line ends clean at the standing clause")
+        assert.doesNotMatch(result.message, /;\s*$/, "the line still ends clean (BLOCK 1)")
+        assert.doesNotMatch(result.message, /\s$/, "no trailing whitespace")
     })
 
     // CP-ctx-047 step 6: was "the list OMITS on the very state where promote discloses". Re-pointed
@@ -388,15 +402,19 @@ describe("CP-ctx-047 §3.6 — an unavailable position renders nothing, on every
         assert.doesNotMatch(result.message, /\(pos /, "no position when the toggle is off")
         // The toggle must suppress to the SAME clean line the unavailable path produces, not to a
         // differently-truncated one.
-        assert.match(result.message, /against compress$/, "and the line still ends clean")
+        assert.doesNotMatch(result.message, /;\s*$/, "and the line still ends clean (BLOCK 1)")
+        assert.doesNotMatch(result.message, /\s$/, "no trailing whitespace")
     })
 
     /**
-     * The cleanliness proof, and the only assertion here that can fail on a trailing space:
-     * concatenation must REPRODUCE the hinted line exactly. If omission left a separator behind,
-     * the bare line would end with it and `bare + suffix` would carry a double space.
+     * CP-ctx-060 BLOCK 2a INVERTS this proof rather than retiring it. The old claim was that the
+     * hint is a pure SUFFIX, so `bare + suffix === hinted`. Promote no longer renders a position in
+     * ANY configuration — the caller is deleted — so the stronger claim now holds: the row is
+     * byte-identical whether or not a coordinate was captured. That is precisely BLOCK 2a's stated
+     * consequence, and it still fails on a trailing-separator artifact, which is what this test has
+     * always been for.
      */
-    it("the hint is a pure suffix — omitting it leaves exactly the base line", async () => {
+    it("the row is identical with and without a coordinate — position never reaches it", async () => {
         const run = async (withCoordinate: boolean) => {
             const { state, raw, presented } = promoteFixture()
             if (withCoordinate) {
@@ -416,35 +434,56 @@ describe("CP-ctx-047 §3.6 — an unavailable position renders nothing, on every
             return result.message
         }
 
-        const hinted = await run(true)
-        const bare = await run(false)
-        assert.match(hinted, /\(pos ~17%\)$/, "FIXTURE GUARD: the hinted run really rendered one")
-        assert.equal(
-            hinted,
-            `${bare} (pos ~17%)`,
-            "the bare line is the hinted line minus its suffix, byte for byte",
+        const withCoordinate = await run(true)
+        const without = await run(false)
+
+        // FIXTURE PREMISE, so the equality below is attributable to promote ignoring the
+        // coordinate rather than to a fixture that never captured one: the untouched helper DOES
+        // yield a hint from this exact state, ref and config.
+        const probe = promoteFixture()
+        probe.state.transformGeneration++
+        capturePresentationCoordinate(probe.state, probe.presented)
+        assert.match(
+            formatPositionHint(TASK_REF, probe.state, makeConfig({ positionHints: true })),
+            /^ \(pos ~17%\)$/,
+            "FIXTURE PREMISE: a captured coordinate really does yield a hint from the helper",
         )
+
+        assert.equal(withCoordinate, without, "the coordinate changes nothing on promote's row")
+        assert.ok(!withCoordinate.includes("pos"), "no position in either run")
+        assert.doesNotMatch(withCoordinate, /\s$/, "and no trailing artifact where it used to sit")
     })
 
     /**
-     * The other three success branches carry the same suffix but are reached only through
-     * different ActiveOutput forms. The property that makes omission clean is TEXTUAL — `hint` is
-     * last on the template — so assert it textually rather than build three materialization
-     * fixtures to observe it indirectly. The COUNT is part of the assertion: a fifth success
-     * branch added without the property fails here, rather than shipping a stranded separator on
-     * a line no behavioural test drives.
+     * CP-ctx-060 RETIRES the property this test guarded, rather than moving it. There is no
+     * `${hint}` on any success template — BLOCK 2a deletes the only production caller — and no
+     * `${standing}` — BLOCK 1 deletes that helper with no successor. "Omission is clean" dissolves
+     * with them: there is nothing left to omit.
+     *
+     * What replaces it is structural rather than textual, and stronger. The four branches no
+     * longer compose their own templates at all; BLOCK 2 has them push fields into ONE
+     * composition, so the suffix-ordering hazard this test policed cannot recur — a fifth branch
+     * cannot strand a separator, because no branch writes a separator.
      */
-    it("every promote success line ends with the hint, so omission is clean on all four", () => {
+    it("no promote success template carries a position or standing suffix", () => {
         const src = readFileSync(new URL("../lib/commands/promote.ts", import.meta.url), "utf8")
-        const suffix = "${standing}${hint}`,"
-        const carriers = src.split(/\r?\n/).filter((l) => l.includes("${hint}"))
-        assert.equal(carriers.length, 4, "all four success branches carry the hint, and nothing else does")
-        for (const line of carriers) {
-            assert.ok(
-                line.trimEnd().endsWith(suffix),
-                `hint must be suffix-final, found: ${line.trim()}`,
-            )
-        }
+
+        // POSITIVE CONTROLS FIRST. The zeros below are only meaningful if this same read really
+        // loaded the module and can still find what IS there — otherwise a failed read would
+        // satisfy every absence claim for the wrong reason.
+        assert.ok(src.length > 1000, "FIXTURE GUARD: promote.ts source loaded")
+        assert.ok(
+            src.includes('fields.join("; ")'),
+            "FIXTURE GUARD: BLOCK 2's single row composition is present",
+        )
+
+        assert.equal(src.split("${hint}").length - 1, 0, "no branch interpolates a position hint")
+        assert.equal(
+            src.split("${standing}").length - 1,
+            0,
+            "no branch interpolates a standing anchor clause",
+        )
+        assert.ok(!src.includes("formatPositionHint"), "and the import went with the caller")
     })
 })
 
