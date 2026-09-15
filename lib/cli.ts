@@ -38,9 +38,9 @@ async function readIpcResponse(response: Response): Promise<IpcResponse> {
         if (typeof parsed.success === "boolean" && typeof parsed.message === "string") {
             return parsed as IpcResponse
         }
-        return { success: false, message: "Invalid response from ICM runtime." }
+        return { success: false, message: "Invalid response; outcome unknown." }
     } catch {
-        return { success: false, message: "Invalid response from ICM runtime." }
+        return { success: false, message: "Invalid response; outcome unknown." }
     }
 }
 
@@ -102,10 +102,10 @@ async function main(): Promise<void> {
         console.log(result.message)
     } catch (error) {
         if (error instanceof Error && error.name === "AbortError") {
-            fail("ICM runtime unavailable.")
+            fail("ICM command timed out; outcome unknown.")
         }
         const message = error instanceof Error ? error.message : String(error)
-        fail(`ICM runtime unavailable: ${message}`)
+        fail(`ICM CLI request failed (${message}); outcome unknown.`)
     } finally {
         clearTimeout(timeout)
     }

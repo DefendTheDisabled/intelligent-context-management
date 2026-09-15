@@ -419,7 +419,7 @@ export function buildQueuedProjectionLines(
 ): string[] {
     const totals = stagedTotals(state)
     const lines = [
-        `Queue: ${totals.opCount} operations, ~${formatTokenCount(totals.plannedTotal)} planned.`,
+        `Queue: ${totals.opCount} operation${totals.opCount === 1 ? "" : "s"}, ~${formatTokenCount(totals.plannedTotal)} planned.`,
     ]
 
     const lastTokens = state.contextAwareness.lastTokenCount

@@ -156,7 +156,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
 
                 const state = sessions.get(payload.sessionId)
                 if (!state) {
-                    return reject("ICM not active for this session.")
+                    return reject("ICM has no runtime state for this session.")
                 }
 
                 // Upgrade to the session-scoped logger now that sessionId is
