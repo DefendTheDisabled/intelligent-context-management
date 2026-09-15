@@ -142,9 +142,16 @@ export class PreserveApplicationError extends Error {
 /**
  * §3.7.1 — "the agent-facing compound ref from the phase map when available, with the internal
  * call ID only as a diagnostic fallback if that map entry is gone." `manageableIdMap` is
- * ref-to-callID; this is the reverse lookup, matching the same pattern
- * `lib/tools/queue-result.ts`'s private `refForCallID` already uses for the same purpose (not
- * imported from there — `lib/state/*` does not depend on `lib/tools/*`).
+ * ref-to-callID; this is the reverse lookup. It is NOT imported from
+ * `lib/tools/queue-result.ts` — `lib/state/*` does not depend on `lib/tools/*`.
+ *
+ * AND IT IS NO LONGER THE SAME RULE as that file's `refForCallID`, which this docblock used to
+ * claim. Both prefer a staged label over the body map, but they search different populations:
+ * `refForCallID` scans EVERY staged compress op's labels, because its composition-note caller
+ * holds no particular operation; this one consults ONLY the op it was handed, because its caller
+ * always has the failing operation in hand and that op's own label is the precise answer. Two
+ * implementations of one rule are the hazard this codebase keeps naming — these are deliberately
+ * two rules, and the difference is which op's labels are in scope.
  *
  * CP-ctx-061 §3.4 — THE STAGED LABEL COMES FIRST, and the reason is not preference. The body map
  * is now the wrong place to look for the address of a preserved output: compress no longer

@@ -45,6 +45,7 @@ import { buildAsyncRegionContext } from "../lib/messages/target-classification.j
 import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
 import { stepChronology } from "../lib/state/utils.js"
 import { compoundRefFragmentKind } from "../lib/messages/utils.js"
+import { mintCallIdFragment } from "../lib/ref-grammar.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -235,10 +236,12 @@ const syncOutputsMessage = (callIDs: string[]): any => ({
 })
 
 /** msg0001 holds the collision pair; msg0002 supplies ordinary removable content. */
-function syncCollisionScene() {
+function syncCollisionScene(
+    parentCallIDs: string[] = ["toolu_task_result", "toolu_task_resultX"],
+) {
     const messages = [
         humanMessage("THE ACTUAL INSTRUCTION"),
-        syncOutputsMessage(["toolu_task_result", "toolu_task_resultX"]),
+        syncOutputsMessage(parentCallIDs),
         syncOutputsMessage(["toolu_removable01"]),
         trailingAssistant(),
     ]
@@ -255,7 +258,7 @@ function syncCollisionScene() {
     state.contextAwareness.lastUsagePct = 95
     state.managementEntryTokenCount = 950_000
     state.resolvedMode = "optimize"
-    for (const callID of ["toolu_task_result", "toolu_task_resultX", "toolu_removable01"]) {
+    for (const callID of [...parentCallIDs, "toolu_removable01"]) {
         state.toolParameters.set(callID, {
             tool: "read",
             parameters: { filePath: `${callID}.txt` },
@@ -270,7 +273,14 @@ function syncCollisionScene() {
         state.messageRefs.byRawId.set(m.info.id, ref)
     })
     state.currentStep = stepChronology(state, messages, new Set<string>()).total
-    return { messages, state, preserveRef: "msg0001-task_result" }
+    // DERIVED from the real mint, not hardcoded: the ref an agent would actually be shown for
+    // this parent's population. With the collision pair that is `task_result`; with the solo
+    // long CallID it is `task_r` — the CP's second canonical witness.
+    return {
+        messages,
+        state,
+        preserveRef: `msg0001-${mintCallIdFragment(parentCallIDs[0], parentCallIDs)}`,
+    }
 }
 
 function regionInput(state: any, messages: any[]): any {
@@ -357,68 +367,104 @@ describe("CP-ctx-047: the region-list gate is narrow BY DECISION, and compress d
         )
     })
 
-    it("DISCRIMINATING POSITIVE - a region-SHAPED fragment naming a real synchronous output resolves", async () => {
-        const s = syncCollisionScene()
+    /**
+     * BOTH canonical region-shaped witnesses, through the REAL compress consumer.
+     *
+     * §12.2 item 3 names two: `toolu_task_result` beside `toolu_task_resultX` mints the exact
+     * fragment `task_result`, and `toolu_task_resultXXXX` alone mints `task_r`. Pass 2 drove only
+     * the first through a real consumer and left `task_r` at the helper — the audit's MUST FIX 3.
+     * Each parent's ref is DERIVED from the real mint for that parent's own population, so the
+     * fixture cannot assert a spelling the producer would not issue.
+     */
+    const REGION_SHAPED_WITNESSES = [
+        {
+            label: "task_result (collision pair)",
+            fragment: "task_result",
+            parent: ["toolu_task_result", "toolu_task_resultX"],
+            resolves: "toolu_task_result",
+        },
+        {
+            label: "task_r (solo long CallID)",
+            fragment: "task_r",
+            parent: ["toolu_task_resultXXXX"],
+            resolves: "toolu_task_resultXXXX",
+        },
+    ] as const
 
-        // FIXTURE GUARD: the premise is that grammar reads this fragment as a region tag. If that
-        // stopped being true the test would pass for the wrong reason - it would no longer cross
-        // the kind boundary at all, and would discriminate nothing.
-        assert.equal(
-            compoundRefFragmentKind(s.preserveRef),
-            "region",
-            "the fixture must cross the grammar-kind boundary, or it tests nothing",
-        )
+    for (const witness of REGION_SHAPED_WITNESSES) {
+        it(`DISCRIMINATING POSITIVE - ${witness.label} resolves through real compress`, async () => {
+            const s = syncCollisionScene([...witness.parent])
 
-        const tool = createCompressTool({
-            client: {
-                session: {
-                    messages: async () => ({ data: s.messages }),
-                    prompt: async () => {},
-                },
-                tui: { showToast: async () => {} },
-            },
-            config: compressOnlyConfig(),
-            workingDirectory: "",
-            logger: noopLogger,
-            getState: () => s.state,
-        } as any) as any
+            // FIXTURE GUARDS. (1) the mint really did issue this spelling for this parent;
+            // (2) grammar really does read it as a region tag. If either stopped holding the
+            // test would pass for the wrong reason - it would no longer cross the kind boundary
+            // at all, and would discriminate nothing.
+            assert.equal(
+                s.preserveRef,
+                `msg0001-${witness.fragment}`,
+                "the mint must issue this witness's fragment for this parent's own population",
+            )
+            assert.equal(
+                compoundRefFragmentKind(s.preserveRef),
+                "region",
+                "the fixture must cross the grammar-kind boundary, or it tests nothing",
+            )
 
-        const err = await tool
-            .execute(
-                {
-                    topic: "Range Summary",
-                    content: {
-                        startId: "msg0000",
-                        endId: "msg0002",
-                        summary: "a short consolidated summary of the range",
+            const tool = createCompressTool({
+                client: {
+                    session: {
+                        messages: async () => ({ data: s.messages }),
+                        prompt: async () => {},
                     },
-                    preserve: [s.preserveRef],
+                    tui: { showToast: async () => {} },
                 },
-                { sessionID: PARENT as any, messageID: s.messages[3].info.id, ask: async () => {} },
-            )
-            .then(
-                () => null,
-                (e: Error) => e,
-            )
+                config: compressOnlyConfig(),
+                workingDirectory: "",
+                logger: noopLogger,
+                getState: () => s.state,
+            } as any) as any
 
-        assert.equal(
-            err,
-            null,
-            `a synchronous CallID must win over its region SPELLING, but compress threw: ${err?.message}`,
-        )
-        const staged: any = s.state.stagedOps[0]
-        assert.equal(staged?.tool, "compress", "the operation must have staged")
-        assert.deepEqual(
-            staged.preserveCallIds,
-            ["toolu_task_result"],
-            "the fragment must resolve to the output that minted it, not to the longer sibling",
-        )
-        // MUTATION SENSITIVITY: dispatching on `classifyCompoundRefFragment` before the concrete
-        // lookup turns this exact case back into `region refs not accepted`.
-        assert.deepEqual(
-            staged.preserveRefLabels,
-            [{ ref: s.preserveRef, callID: "toolu_task_result" }],
-            "the submitted ref is carried as a diagnostic label",
-        )
-    })
+            const err = await tool
+                .execute(
+                    {
+                        topic: "Range Summary",
+                        content: {
+                            startId: "msg0000",
+                            endId: "msg0002",
+                            summary: "a short consolidated summary of the range",
+                        },
+                        preserve: [s.preserveRef],
+                    },
+                    {
+                        sessionID: PARENT as any,
+                        messageID: s.messages[3].info.id,
+                        ask: async () => {},
+                    },
+                )
+                .then(
+                    () => null,
+                    (e: Error) => e,
+                )
+
+            assert.equal(
+                err,
+                null,
+                `a synchronous CallID must win over its region SPELLING, but compress threw: ${err?.message}`,
+            )
+            const staged: any = s.state.stagedOps[0]
+            assert.equal(staged?.tool, "compress", "the operation must have staged")
+            assert.deepEqual(
+                staged.preserveCallIds,
+                [witness.resolves],
+                "the fragment must resolve to the output that minted it",
+            )
+            // MUTATION SENSITIVITY: dispatching on `classifyCompoundRefFragment` before the
+            // concrete lookup turns this exact case back into `region refs not accepted`.
+            assert.deepEqual(
+                staged.preserveRefLabels,
+                [{ ref: s.preserveRef, callID: witness.resolves }],
+                "the submitted ref is carried as a diagnostic label",
+            )
+        })
+    }
 })
