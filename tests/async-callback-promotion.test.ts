@@ -164,6 +164,33 @@ const conversation = (
     return { messages, state: stateFor(messages), callbackRef: "msg0002" }
 }
 
+/**
+ * §7 T-8.1's ARM-SEPARATION MECHANISM — and after audit finding 060-B1 withdrew the branch-object
+ * assertion, the CP's ONLY one.
+ *
+ * The converged compress-only grant arms render byte-identically BY DESIGN: a withheld body and a
+ * natively-compacted one are different causes with the same consequence, so one line is right.
+ * That convergence is correct and must not be "fixed". But it means an exact assertion over
+ * IDENTICAL fixtures cannot tell which arm produced a line — a mis-wired or silently dead arm
+ * passes green, and "identity binding" (hardcoding the rendered `msgRef`, or taking the size from
+ * a constant) is unobservable. The CP predicts exactly this: *"A suite asserting exact strings
+ * over identical fixtures stays green on the middle one. That green is the finding."*
+ *
+ * T-8.1's answer is one fixture per arm, distinct in BOTH `msgRef` and size, so no assertion can
+ * be satisfied by a sibling's output. Both axes here come from real artifacts rather than
+ * hand-written bytes, which this file's fixture-faithfulness rule requires: the SIZE from a
+ * different captured envelope in the corpus, and the REF by re-indexing the callback's own
+ * mapping — the same `messageRefs` pair `stateFor` writes.
+ */
+const armFixture = (envelope: string, msgRef: string) => {
+    const c = conversation(bytes(envelope))
+    const callbackId = c.messages[2].info.id
+    c.state.messageRefs.byRef.delete("msg0002")
+    c.state.messageRefs.byRef.set(msgRef, callbackId)
+    c.state.messageRefs.byRawId.set(callbackId, msgRef)
+    return { ...c, callbackRef: msgRef }
+}
+
 // ===========================================================================
 // 0. The instrument checks itself before it is trusted
 // ===========================================================================
@@ -234,8 +261,9 @@ describe("CP-040 §4.2 SF-1 — promotion never advertises an address the matrix
             "a live region still teaches the addressable shape",
         )
 
-        // COMPACTED ARM.
-        const c = conversation(bytes("completed.plain"))
+        // COMPACTED ARM. T-8.1: its own envelope and its own `msgRef`, distinct from the
+        // overflow-withheld arm below, so neither arm's assertion can be satisfied by the other.
+        const c = armFixture("completed.plain", "msg0043")
         const callback = c.messages[2]
         // The finding's own scene: native compaction. `isNativelyCompacted` reads this against
         // each message's creation time, so one field reproduces it for the whole pre-compaction
@@ -272,9 +300,12 @@ describe("CP-040 §4.2 SF-1 — promotion never advertises an address the matrix
         // §7 T-8.1 — this arm is byte-identical to the overflow-withheld arm below. That
         // convergence is INTENDED (one consequence, one line) and the two tests' distinct
         // scenes are the arm-separation mechanism that keeps each separately exercised.
-        assert.match(
+        // EXACT whole line, no `\d+`. A wildcard size here is what made identity binding
+        // unobservable on the converged arms: a hardcoded `msgRef` or a constant size still
+        // satisfied it, so the mutation that should have died passed green.
+        assert.equal(
             result.message,
-            /^Promoted for management:\nmsg0002  task return  ~\d+; compress only$/,
+            "Promoted for management:\nmsg0043  task return  ~4; compress only",
             "the reach the grant bought, with no cause and no anchor sentence",
         )
 
@@ -289,7 +320,9 @@ describe("CP-040 §4.2 SF-1 — promotion never advertises an address the matrix
     })
 
     it("overflow-withheld: names the withholding rather than an address", async () => {
-        const c = conversation(bytes("completed.plain"))
+        // T-8.1: a DIFFERENT captured envelope (so a different region body size) and a different
+        // `msgRef` from the natively-compacted arm above. Both axes differ, per the CP's table.
+        const c = armFixture("completed.evidence_line", "msg0047")
         const callback = c.messages[2]
         const target = asyncRegionTargetFor({
             parentMessageId: callback.info.id,
@@ -308,9 +341,12 @@ describe("CP-040 §4.2 SF-1 — promotion never advertises an address the matrix
         // natively-compacted one are different CAUSES with the same CONSEQUENCE for the agent —
         // no body operation is available, compress is the reach — so one line is right. The two
         // arms are separated by their distinct fixtures, not by their text (§7 T-8.1).
-        assert.match(
+        // EXACT whole line, and deliberately NOT byte-identical to the natively-compacted arm's
+        // expectation: same rendered SHAPE, different ref and different size. The shape is what
+        // the convergence guarantees; the ref and size are what keep the two arms separable.
+        assert.equal(
             result.message,
-            /^Promoted for management:\nmsg0002  task return  ~\d+; compress only$/,
+            "Promoted for management:\nmsg0047  task return  ~113; compress only",
         )
     })
 

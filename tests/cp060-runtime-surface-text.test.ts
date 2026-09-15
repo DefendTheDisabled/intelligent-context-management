@@ -113,8 +113,19 @@ describe("CP-ctx-060 T-19 — transport accuracy corrections (BLOCKS 35-37)", ()
         ]
         for (const clause of clauses) {
             assert.ok(CLI_SOURCE.includes(clause), `${clause} present`)
-            assert.ok(clause.endsWith('; outcome unknown."') || clause.endsWith("; outcome unknown.`"))
         }
+        // The convergence, asserted against SOURCE rather than against this array. The previous
+        // line here ran `clause.endsWith(...)` over the literals above — it compared the test's own
+        // hardcoded strings to themselves and could not fail whatever `cli.ts` said. Counting the
+        // clause in the source is the claim actually being made: EXACTLY three sites carry it, so
+        // a fourth appearing, or one drifting to another spelling, both fail.
+        // FOUR occurrences across THREE distinct strings, and the asymmetry is the point: BLOCK 35
+        // carries its text at TWO sites (`cli.ts:41` and `:43`), which T-19 requires be asserted
+        // independently because fixing one and missing the other is the likely defect. So this
+        // count pins both the convergence and BLOCK 35's two-site completeness at once — a drop to
+        // 3 means a site was missed, a rise means a fourth string drifted in.
+        const occurrences = CLI_SOURCE.split("; outcome unknown.").length - 1
+        assert.equal(occurrences, 4, "three converged strings across four sites (BLOCK 35 has two)")
     })
 })
 
