@@ -22,7 +22,12 @@ import { createSessionState } from "../lib/state/state.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
-import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
+import {
+    updateContextUsage,
+    preflightOverflowAccounting,
+    applyQueueOnOverflowPreflight,
+} from "../lib/hooks.js"
+import { productionFixture } from "./cp054-production-fixture.js"
 import {
     applyOverflowProtection,
     projectOverflow,
@@ -317,6 +322,103 @@ describe("CP-058 L5a fixes B1 — lineage discrimination at binding", () => {
 function state0(s: SessionState): SessionState {
     return s
 }
+
+/**
+ * CP-ctx-058 L5b-i(b2-ii) FIXES gap 1 — the gate's ENFORCEMENT, not its construction.
+ *
+ * Astra's audit measured mutation `ap` (disable the CONSUMER at `hooks.ts:387`) killing **nothing**
+ * on the full 4,224, while `y` (perturb the PRODUCER at `overflow-currency.ts:268`) killed 3. The
+ * suite discriminated whether `requiresPValuation` is computed correctly and never whether anything
+ * OBEYS it — so a full-hook probe installed a legacy-E queue under a bytes-P projection instead of
+ * retaining it, and every test still passed.
+ *
+ * WHY THE EXISTING PREFLIGHT CASES COULD NOT CATCH IT. The gate reads
+ * `state.overflowBoundEffects?.transaction?.requiresPValuation`. A test that calls
+ * `applyQueueOnOverflowPreflight` DIRECTLY never binds a transaction, so the optional chain is
+ * `undefined` and the gate is inert. `cp054-production-proof.test.ts:37` installs for exactly that
+ * reason — not because its currencies agree: its `test/test` identity resolves to `bytelen`, so on
+ * a bound transaction it would be the retain case. Binding through `updateContextUsage` is what
+ * makes the gate reachable at all, and it is the step the pre-existing cases skip.
+ *
+ * ONE VARIABLE: the outgoing route. E is unscaled legacy in BOTH arms (the default legacy-only
+ * registry qualifies no profile), and `anthropicTokenFactor` is pinned to 1 in both so the factor
+ * can never be the thing that differs.
+ */
+describe("CP-058 L5b-i(b2-ii) fixes — the P != E retain gate is ENFORCED, not merely computed", () => {
+    async function stagedOverflowFixture(identity: any) {
+        const f = productionFixture({ identity })
+        // The factor lives on the overflow sub-config (`getOverflowConfig(config)`), not the root.
+        // Pinned to 1 in BOTH arms so the factor can never be the thing that differs between them.
+        ;(f.config as any).contextAwareness.overflowProtection.anthropicTokenFactor = 1
+        const staged: any = await f.compress([f.outputRef("keepAA")])
+        assert.ok(!staged?.isError, `fixture: compress staged (${JSON.stringify(staged)?.slice(0, 160)})`)
+        assert.equal(f.state.stagedOps.length, 1, "fixture: exactly one queued operation")
+        // THE STEP THE EXISTING CASES SKIP — bind the transaction so the gate has something to read.
+        //
+        // ORDER MATTERS, and getting it wrong is silent: `updateContextUsage` RECOMPUTES
+        // `lastTokenCount` from the actual messages, so seeding the near-limit count before this
+        // call has it overwritten by the fixture's real (small) count and overflow never triggers.
+        // Bind first, then seed.
+        updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
+        f.state.contextAwareness.lastTokenCount = 19_999
+        const projection = projectOverflow(f.state, f.config, f.raw, new Set())
+        assert.ok(
+            projection &&
+                Number.isFinite(projection.triggerThreshold) &&
+                projection.projected > projection.triggerThreshold,
+            "fixture: overflow genuinely triggers, so a null return can only be the gate's decision",
+        )
+        return f
+    }
+
+    it("RETAINS a legacy-E queue under a bytes-P projection, and discloses it", async () => {
+        const f = await stagedOverflowFixture({
+            providerId: "test",
+            modelId: "test",
+            apiModelId: "test-api",
+        })
+        const tx = f.state.overflowBoundEffects?.transaction
+        assert.ok(tx, "fixture: a transaction is bound")
+        assert.equal(tx.requiresPValuation, true, "PREMISE: P (bytelen) != E (unscaled legacy)")
+
+        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        assert.equal(applied, null, "an unvalued queue must NOT install")
+        assert.equal(f.state.stagedOps.length, 1, "and the queue is RETAINED, not consumed")
+        assert.equal(f.state.outputAuthority.records.length, 0, "nothing was committed")
+        assert.ok(
+            f.events.some(
+                (e: any) =>
+                    typeof e.message === "string" &&
+                    e.message.includes("unvalued in this step's projection currency"),
+            ),
+            "the decision is disclosed, so withholding recovery is the recorded disposition",
+        )
+    })
+
+    it("CONFUSABLE POSITIVE: the same queue installs when P == E", async () => {
+        // Identical in every respect except the outgoing route, which makes P `claude2x1` —
+        // normalized to unscaled legacy by `projectionArithmeticIdentity`, so it EQUALS E.
+        // A non-null `apiModelId` is required by the fixture's accepted-reading helper (story (b)).
+        // It qualifies no modern profile here — the default registry is legacy-only — so E stays
+        // unscaled legacy and only P moves, which is the single variable this pair turns on.
+        const f = await stagedOverflowFixture({
+            providerId: "anthropic",
+            modelId: "claude-legacy-unqualified",
+            apiModelId: "claude-legacy-unqualified",
+        })
+        const tx = f.state.overflowBoundEffects?.transaction
+        assert.ok(tx, "fixture: a transaction is bound")
+        assert.equal(
+            tx.requiresPValuation,
+            false,
+            "PREMISE: a factor of exactly 1 IS unscaled legacy, so the currencies agree",
+        )
+
+        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        assert.ok(applied, "queue-first recovery must still work where the arithmetic agrees")
+        assert.equal(f.state.stagedOps.length, 0, "the queue was consumed")
+    })
+})
 
 // ================================================================================================
 // B2 — positive restoration and suppression failures must not abort the request

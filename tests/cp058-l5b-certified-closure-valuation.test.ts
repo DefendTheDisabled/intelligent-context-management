@@ -1,7 +1,11 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { productionFixture, message, toolPart } from "./cp054-production-fixture.js"
-import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
+import {
+    injectedModernRegistry,
+    INJECTED_OPUS_ALIAS_IDENTITY,
+} from "./cp058-injected-modern-registry.js"
+import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import {
@@ -298,6 +302,132 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
             assert.ok(
                 value.ordinary > 0,
                 `the notice is still larger than the induced stub, got ${value.ordinary}`,
+            )
+        })
+    })
+
+    describe("the term's CURRENCY is discriminated (audit gap 2)", () => {
+        /**
+         * Astra's audit found the committed sibling tests could not tell the two currencies apart.
+         * `gatec6`'s complete-part prices are ordinary 123 -> 11 and legacy 122 -> 10: the counters
+         * differ by one primitive token per body, but that offset CANCELS in `before - after`, so
+         * both deltas are 112. Independently copying ordinary into legacy in the evaluator — and the
+         * reverse — therefore survived all 4,224 tests. The CI-1 fixture cannot help either: it
+         * genuinely resolves to legacy (`unknown-provider/unknown-model/null`), which is why -8/-8
+         * is correct there rather than a collapse, but equal-by-construction cannot discriminate.
+         *
+         * THE FIX IS A SCALING RULE, NOT A LARGER OFFSET. Ordinary is pinned to exactly TWICE
+         * legacy on every body, so the relationship survives subtraction:
+         * `ΔE = 2 · Δlegacy` for any sibling, whatever its size. That is asserted as a
+         * RELATIONSHIP rather than a pair of magic numbers, so the case keeps discriminating if the
+         * fixture's bodies ever change — and any mutation that copies one currency over the other
+         * collapses `ΔE = 2 · Δlegacy` into `ΔE = Δlegacy` and dies.
+         */
+        const DOUBLE_LEGACY = (text: string): number => 2 * LEGACY_BODY_COUNTER.count(text)
+
+        async function doubledFixture() {
+            const { registry } = await injectedModernRegistry({ primitive: DOUBLE_LEGACY })
+            const f = productionFixture({
+                identity: INJECTED_OPUS_ALIAS_IDENTITY,
+                ordinaryCounters: registry,
+            })
+            setContextCount(f.state, {
+                count: 100_000,
+                usagePct: 10,
+                provenance: "measured",
+                counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+            })
+            return f
+        }
+
+        it("values a sibling in TWO currencies whose deltas are unequal by construction", async () => {
+            const f = await doubledFixture()
+            setBody(f, "bodyBB", LARGE_BODY)
+            f.ready()
+            const staged: any = await f.compress([f.outputRef("keepAA")], "P", "P")
+            assert.ok(!staged?.isError, "fixture: compress staged")
+            const op: any = f.state.stagedOps.at(-1)
+            assert.deepEqual(
+                await siblingsOf(f, op),
+                ["bodyBB"],
+                "fixture premise: exactly one certified sibling",
+            )
+
+            const derived = await certifyFor(f, op)
+            const value = createCertifiedSiblingValuer(f.state, f.raw)(derived.topology.outputEffects)
+
+            // THE DISCRIMINATING PREMISE, asserted before anything downstream is believed.
+            assert.notEqual(
+                value.ordinary,
+                value.legacy,
+                "the fixture must make the two currencies genuinely distinguishable",
+            )
+            assert.ok(value.legacy > 0, `legacy must be a real saving, got ${value.legacy}`)
+            assert.equal(
+                value.ordinary,
+                2 * value.legacy,
+                "ordinary is pinned to exactly twice legacy, so a copied currency cannot pass",
+            )
+        })
+
+        it("carries BOTH currencies through to the applied arm, still unequal", async () => {
+            const f = await doubledFixture()
+            setBody(f, "bodyBB", LARGE_BODY)
+            f.ready()
+            const staged: any = await f.compress([f.outputRef("keepAA")], "P", "P")
+            assert.ok(!staged?.isError, "fixture: compress staged")
+            assert.deepEqual(
+                await siblingsOf(f, f.state.stagedOps.at(-1)),
+                ["bodyBB"],
+                "fixture premise: exactly one certified sibling",
+            )
+            await f.execute(true)
+
+            const executed = f.events.find((e: any) => e.message === "Queue executed")
+            assert.ok(executed, "fixture: the queue executed")
+            const fields = executed.fields as any
+            // The legacy arm is counted by the legacy counter, never the ordinary number under a
+            // legacy label (§5.4: "no number from X is reported solely as Y").
+            assert.notEqual(
+                fields.preAnchorDelta,
+                fields.legacyPreAnchorDelta,
+                "the applied arm must report two genuinely separate currencies",
+            )
+            assert.ok(
+                fields.preAnchorDelta > fields.legacyPreAnchorDelta,
+                `the doubled ordinary counter must exceed legacy, got ` +
+                    `${fields.preAnchorDelta} vs ${fields.legacyPreAnchorDelta}`,
+            )
+        })
+
+        it("parity holds in both currencies across the two routes", async () => {
+            const credits: Record<string, number> = {}
+            const legacyDeltas: Record<string, number> = {}
+            for (const exact of [true, false]) {
+                const f = await doubledFixture()
+                setBody(f, "bodyBB", LARGE_BODY)
+                f.ready()
+                const staged: any = await f.compress([f.outputRef("keepAA")], "P", "P")
+                assert.ok(!staged?.isError, "fixture: compress staged")
+                const before = f.state.stats.totalManageTokens as number
+                await f.execute(exact)
+                const key = exact ? "bound" : "degraded"
+                credits[key] = (f.state.stats.totalManageTokens as number) - before
+                const executed = f.events.find((e: any) => e.message === "Queue executed")
+                // `legacyPlannedTokens`, NOT `legacyTotalDelta` — the latter does not exist on this
+                // log line, and the premise assertion below is what caught the wrong name rather
+                // than letting `undefined === undefined` pass as agreement.
+                legacyDeltas[key] = (executed?.fields as any)?.legacyPlannedTokens
+            }
+            assert.equal(credits.degraded, credits.bound, "ordinary credit agrees across routes")
+            assert.equal(
+                legacyDeltas.degraded,
+                legacyDeltas.bound,
+                "and so does the LEGACY total, which is the currency the committed tests could not see",
+            )
+            assert.ok(
+                Number.isFinite(legacyDeltas.bound) && legacyDeltas.bound !== 0,
+                `premise: the legacy delta is non-zero, got ${legacyDeltas.bound}`,
             )
         })
     })

@@ -1,0 +1,64 @@
+{
+    "landing": "CP-ctx-058 L5b-i(b2-ii) FIXES - retain-gate enforcement, currency-discriminating sibling fixture, gatec2-r4 causal contrast",
+    "note": "`y` is REUSED VERBATIM from cp058-l5a-fixes-3.json rather than re-spelled, so its count stays directly comparable to the audit's measured 3. `al` is re-run from cp058-l5b-b2ii.json to record the gatec2-r4 causal contrast joining its kill set.",
+    "mutations": [
+        {
+            "id": "ap",
+            "description": "the P-not-equal-E retain gate is DISABLED at its consumer - an unvalued queue installs instead of being retained",
+            "file": "lib/hooks.ts",
+            "find": "    if (state.overflowBoundEffects?.transaction?.requiresPValuation) {",
+            "replace": "    if (false && state.overflowBoundEffects?.transaction?.requiresPValuation) {",
+            "type": "type-1",
+            "expectKills": [
+                "RETAINS a legacy-E queue under a bytes-P projection, and discloses it"
+            ]
+        },
+        {
+            "id": "ba",
+            "description": "the evaluator copies the ORDINARY count into the legacy currency",
+            "file": "lib/messages/certified-closure-valuation.ts",
+            "find": "                legacy += beforeCount.legacy - afterCount.legacy + structure",
+            "replace": "                legacy += beforeCount.ordinary - afterCount.ordinary + structure",
+            "type": "type-1",
+            "expectKills": [
+                "values a sibling in TWO currencies whose deltas are unequal by construction"
+            ]
+        },
+        {
+            "id": "bb",
+            "description": "the evaluator copies the LEGACY count into the ordinary currency",
+            "file": "lib/messages/certified-closure-valuation.ts",
+            "find": "                ordinary += beforeCount.ordinary - afterCount.ordinary + structure",
+            "replace": "                ordinary += beforeCount.legacy - afterCount.legacy + structure",
+            "type": "type-1",
+            "expectKills": [
+                "values a sibling in TWO currencies whose deltas are unequal by construction"
+            ]
+        },
+        {
+            "id": "al",
+            "description": "siblings dropped from the closure entirely (re-run: does the gatec2-r4 causal contrast now die too?)",
+            "file": "lib/messages/certified-closure-valuation.ts",
+            "find": "        const induced = buildCompressInducedRevisionCandidates(outputEffects)\n        if (induced.size === 0) return { ordinary: 0, legacy: 0 }",
+            "replace": "        const induced = buildCompressInducedRevisionCandidates(outputEffects)\n        if (induced.size >= 0) return { ordinary: 0, legacy: 0 }",
+            "type": "type-1",
+            "expectKills": [
+                "the overflow projection counts the managed form, not the restored raw body",
+                "values a sibling in TWO currencies whose deltas are unequal by construction",
+                "prices an already-withheld sibling at its NOTICE, not its hidden raw body"
+            ]
+        },
+        {
+            "id": "y",
+            "description": "a null P collapses onto legacy, so a legacy-valued queue installs against a bytes or scaled projection",
+            "type": "type-2",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "            projectionArithmeticIdentity(profile, input.identity),",
+            "replace": "            (profile?.profileId ?? LEGACY_BODY_PROFILE_ID),",
+            "expectKills": [
+                "legacy-E x BYTELEN P is a mismatch",
+                "legacy-E x CLAUDE2x1.35 P is a mismatch"
+            ]
+        }
+    ]
+}

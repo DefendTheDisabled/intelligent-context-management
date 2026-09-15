@@ -75,6 +75,12 @@ type Scenario = {
      */
     triggered: boolean
     newlyWithheld: number
+    /**
+     * `keepAA`'s PRESENTED form — the actual cause of the two runs' content-term difference.
+     * `bodyBB` renders as the identical induced stub in both scenarios, so it cannot be the 15
+     * tokens; `keepAA` can, because it is raw in one run and already a notice in the other.
+     */
+    keepAAShown: string
 }
 
 /**
@@ -162,6 +168,9 @@ async function runScenario(withheld: boolean): Promise<Scenario> {
         inducedForm,
         triggered: result.triggered,
         newlyWithheld: result.withheldCount,
+        keepAAShown: (
+            next.flatMap((m) => m.parts).find((p: any) => p.callID === "keepAA") as any
+        ).state.output,
     }
 }
 
@@ -241,6 +250,30 @@ describe("Gate C2 R4 — withheld-then-managed renders the managed form", () => 
             { triggered: withheld.triggered, newlyWithheld: withheld.newlyWithheld },
             { triggered: false, newlyWithheld: 0 },
             "withheld: unchanged — the existing notice is retained, not re-withheld",
+        )
+
+        // THE CAUSAL CONTRAST (audit gap 3). The assertions above pin the two END STATES; these pin
+        // WHY they differ, which is what makes the split explanatory rather than merely recorded.
+        //
+        // `bodyBB` renders as the IDENTICAL induced stub in both runs — the sibling-rendering test
+        // above asserts exactly that — so it cannot account for the 15-token difference. `keepAA`
+        // can, and does: the control never withholds it, so its raw body is counted; the withheld
+        // run already replaced it with a notice during that run's FIRST overflow pass, and
+        // `newlyWithheld: 0` means the notice is retained rather than re-issued.
+        assert.ok(
+            control.keepAAShown.includes("RAW keepAA"),
+            `control: keepAA must remain RAW, so its full content is what the projection counts ` +
+                `(got ${control.keepAAShown.length} characters)`,
+        )
+        assert.ok(
+            !withheld.keepAAShown.includes("RAW keepAA"),
+            `withheld: keepAA must already be its NOTICE, which is why the same message set costs ` +
+                `less here (got ${withheld.keepAAShown.length} characters)`,
+        )
+        assert.notEqual(
+            control.keepAAShown,
+            withheld.keepAAShown,
+            "and the two presented forms genuinely differ — the located cause of the 15 tokens",
         )
         // THE ORIGINAL DUTY, preserved in a form that survives the split: the projection must not
         // be blind to the 48,000 characters it is about to send. That defect showed as the two
