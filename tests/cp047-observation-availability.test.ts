@@ -504,12 +504,20 @@ describe("CP-ctx-047 row 18 - map failure suppresses nothing else", () => {
         )
     })
 
-    it("the queue-status line renders in BOTH arms", async () => {
+    it("NO queue-status line renders in either arm (BLOCK 22)", async () => {
         const a = await available()
         const u = await unavailable()
 
-        assert.match(a.text, QUEUE_LINE, "control: the queue line renders beside a healthy map")
-        assert.match(u.text, QUEUE_LINE, "2.7: nor queue feedback")
+        // CP-ctx-060 BLOCK 22 — the line is deleted entire, so this test's former subject (it
+        // renders in BOTH arms, because the carrier is independent of map health) has no subject
+        // left. The underlying §2.7 property — diagnostic unavailability suppresses nothing that
+        // does not depend on it — is still asserted by the FIGURE and starvation-footer tests
+        // either side of this one, on parts that survive.
+        assert.doesNotMatch(a.text, QUEUE_LINE, "no queue line beside a healthy map")
+        assert.doesNotMatch(u.text, QUEUE_LINE, "nor beside an unavailable one")
+        // Paired positives, so neither negative can pass on a carrier that stopped rendering.
+        assert.match(a.text, FIGURE, "the carrier still renders in the available arm")
+        assert.match(u.text, FIGURE, "and in the unavailable arm")
     })
 
     it("the starvation footer renders in BOTH arms", async () => {
@@ -529,15 +537,19 @@ describe("CP-ctx-047 row 18 - map failure suppresses nothing else", () => {
 
         // Presence one-by-one above; ORDER here. A coupling that dropped the block and shuffled the
         // rest would satisfy three separate presence assertions and still be wrong.
+        // CP-ctx-060 BLOCK 22 removes the queue line from this order, leaving THREE members. The
+        // ordering property itself is unchanged and still load-bearing: preserving §3.3's relative
+        // order among the surviving parts is exactly what the deletion had to get right, and a
+        // coupling that dropped the block and shuffled the rest would still fail here.
         const figure = u.text.search(FIGURE)
         const block = u.text.search(TOPOLOGY)
-        const queue = u.text.search(QUEUE_LINE)
         const footer = u.text.search(ALL_QUEUED)
-        assert.ok(figure >= 0 && block >= 0 && queue >= 0 && footer >= 0, "all four must be present")
+        assert.ok(figure >= 0 && block >= 0 && footer >= 0, "all three must be present")
         assert.ok(
-            figure < block && block < queue && queue < footer,
-            `3.3 order broken under an unavailable map: figure=${figure} block=${block} queue=${queue} footer=${footer}`,
+            figure < block && block < footer,
+            `3.3 order broken under an unavailable map: figure=${figure} block=${block} footer=${footer}`,
         )
+        assert.doesNotMatch(u.text, QUEUE_LINE, "and the removed member left no trace in the order")
     })
 })
 
@@ -593,10 +605,15 @@ describe("CP-ctx-047 row 18 - NEGATIVE CONTROLS: each member renders on its OWN 
         )
         assert.doesNotMatch(a.text, ALL_QUEUED, "an unqueued eligible target defeats the claim")
         assert.doesNotMatch(u.text, ALL_QUEUED, "and an unavailable map does not manufacture it")
-        // Both still carry a queue line, so the absence above is attributable to COVERAGE rather
-        // than to the whole carrier having gone.
-        assert.match(a.text, QUEUE_LINE, "the queue line is unaffected")
-        assert.match(u.text, QUEUE_LINE, "on both arms")
+        // CP-ctx-060 BLOCK 22 — the queue line no longer exists to serve as the carrier-integrity
+        // control this pairing needs. The FIGURE takes that role, and is a better one: it is
+        // independent of BOTH the map's health and the queue, so its presence is what makes the
+        // ALL_QUEUED absence above attributable to COVERAGE rather than to the whole carrier
+        // having gone.
+        assert.match(a.text, FIGURE, "the carrier is intact on the available arm")
+        assert.match(u.text, FIGURE, "and on the unavailable arm")
+        assert.doesNotMatch(a.text, QUEUE_LINE, "and no queue line survives on either")
+        assert.doesNotMatch(u.text, QUEUE_LINE)
     })
 })
 
@@ -680,11 +697,11 @@ describe("CP-ctx-047 row 18 - the invariance holds for a SECOND unavailability p
         )
     })
 
-    it("figure, queue line and footer render under a census-incomplete map too", () => {
+    it("figure and footer render under a census-incomplete map too", () => {
         const unwalked = directArm(false)
 
         assert.match(unwalked.text, FIGURE, "the figure is independent of the census gate as well")
-        assert.match(unwalked.text, QUEUE_LINE, "as is queue feedback")
         assert.match(unwalked.text, ALL_QUEUED, "as is the body-target footer")
+        assert.doesNotMatch(unwalked.text, QUEUE_LINE, "the queue line is gone (BLOCK 22)")
     })
 })

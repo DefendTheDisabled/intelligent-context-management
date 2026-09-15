@@ -148,7 +148,7 @@ describe("Gate C2 R3 — an unbound region operation is withheld, never credited
         assert.equal(Object.keys(f.state.manage.regionRevisions).length, 1, "the region journal is installed")
         assert.match(callbackText(f), /SMALL REGION/, "the replacement actually renders")
         assert.equal(f.state.stats.totalManageTokens, op.plannedDelta, "the exact route credits its saving")
-        assert.match(String(result?.output ?? result), /1 operations applied/, "reported as applied")
+        assert.match(String(result?.output ?? result), /Executed: 1 op,/, "reported as applied")
         assert.ok(
             f.state.contextAwareness.lastTokenCount! < 19_999,
             `the count moves on the exact route (${f.state.contextAwareness.lastTokenCount})`,
@@ -175,7 +175,7 @@ describe("Gate C2 R3 — an unbound region operation is withheld, never credited
             19_999,
             "the context count must not move for content that did not change",
         )
-        assert.match(String(result?.output ?? result), /0 operations applied/, "truthfully reported as not applied")
+        assert.match(String(result?.output ?? result), /Executed: 0 ops,/, "truthfully reported as not applied")
         assert.doesNotMatch(String(result?.output ?? result), /extract-distill/, "no applied line item")
     })
 
@@ -192,7 +192,7 @@ describe("Gate C2 R3 — an unbound region operation is withheld, never credited
         assert.deepEqual(Object.keys(f.state.manage.regionRevisions), [], "nothing was installed")
         assert.equal(callbackText(f), before, "the callback is byte-identical to raw")
         assert.equal(f.state.stats.totalManageTokens, 0, "no credit for a region prune that never landed")
-        assert.match(String(result?.output ?? result), /0 operations applied/, "truthfully reported")
+        assert.match(String(result?.output ?? result), /Executed: 0 ops,/, "truthfully reported")
     })
 
     it("MIXED-CLASS degraded batch: the synchronous prune still applies; only the region is withheld", async () => {
@@ -223,7 +223,7 @@ describe("Gate C2 R3 — an unbound region operation is withheld, never credited
             pruneOp.plannedDelta,
             "credit is exactly the synchronous prune's, with no region contribution",
         )
-        assert.match(String(result?.output ?? result), /1 operations applied/, "one of two operations applied")
+        assert.match(String(result?.output ?? result), /Executed: 1 op,/, "one of two operations applied")
     })
 
     it("cold restore preserves each route's actual outcome, and invents nothing", async () => {

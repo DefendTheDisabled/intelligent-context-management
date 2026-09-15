@@ -220,8 +220,19 @@ describe("CP-038 1f — the fence refuses authority commands before any mutation
         const body = (await response.json()) as any
         assert.equal(response.status, 400)
         assert.equal(body.success, false)
-        assert.match(body.message, /no invoking shell tool-call ID/)
-        assert.match(body.message, /Nothing was changed/)
+        assert.equal(
+            body.message,
+            "ICM could not authorize this command: no invoking shell tool-call ID was received.",
+        )
+        // CP-ctx-060 BLOCK 33 / §7 T-18 — the atomicity pin INVERTS, and becomes stronger for it.
+        // A string assertion could only ever establish that ICM CLAIMED nothing changed; the
+        // behavioural assertion below establishes that nothing changed. That is the blind
+        // verdict's own argument — the sentence was never the evidence. A pre-mutation fence is
+        // single-operation by construction, so "failed halfway" is not an outcome it has: where
+        // the invariant holds the sentence is redundant, and where it fails the sentence is false
+        // precisely when relied on.
+        assert.ok(!body.message.includes("Nothing was changed"), "the re-statement is gone")
+        assert.ok(!body.message.includes("icm-cmd "), "and the command mirror with it")
         assert.equal(state.stagedOps.length, 2, "refused BEFORE mutation — the queue survives")
     })
 
@@ -236,7 +247,7 @@ describe("CP-038 1f — the fence refuses authority commands before any mutation
         })
         const body = (await response.json()) as any
         assert.equal(body.success, false)
-        assert.match(body.message, /could not confirm the invoking shell tool call/)
+        assert.match(body.message, /the invoking shell tool call could not be resolved in this session/)
         assert.equal(state.stagedOps.length, 2)
     })
 
@@ -256,7 +267,7 @@ describe("CP-038 1f — the fence refuses authority commands before any mutation
         })
         const body = (await response.json()) as any
         assert.equal(body.success, false)
-        assert.match(body.message, /could not confirm the invoking shell tool call/)
+        assert.match(body.message, /the invoking shell tool call could not be resolved in this session/)
         assert.equal(state.stagedOps.length, 2)
     })
 
@@ -273,7 +284,7 @@ describe("CP-038 1f — the fence refuses authority commands before any mutation
             assert.equal(body.success, false, `${command} must be fenced`)
             assert.match(
                 body.message,
-                /was not authorized/,
+                /ICM could not authorize this command/,
                 `${command} must fail on the FENCE, not on its own gate`,
             )
             h.stop()

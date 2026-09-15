@@ -441,7 +441,9 @@ test("A-T10 U-T6: public compound preserve unresolved explicit executor is CB3, 
     const f = productionFixture()
     await f.compress([f.outputRef("keepAA")])
     const result = await f.execute(false)
-    assert.match(result, /Executed management queue/)
+        // CP-ctx-060 BLOCK 27 — the header's redundant attestation is gone; the result is now the
+        // one fact the agent cannot see, the MEASURED outcome.
+        assert.match(result, /^Executed: \d+ ops?, ~\S+ → ~\S+\./)
     assert.equal(f.state.pendingDegradeWarnings, 1, "the operator warning is deferred to transform, not part of this toolbox result")
     assert.ok(f.events.some((e) => e.message === COMMIT_BOUNDARY_UNRESOLVED && /CB-3/.test(e.fields.reason)))
     assert.equal(f.state.stagedOps.length, 0)

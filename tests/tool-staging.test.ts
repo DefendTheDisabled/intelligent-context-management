@@ -917,12 +917,19 @@ describe("execute-management tool", () => {
         assert.equal(state.contextAwareness.postManagementBaseline?.anchorMessageId, "execute-step")
         assert.equal(state.contextAwareness.postManagementBaseline?.baselineCount, 630)
         assert.equal(state.contextAwareness.lastTokenCount, 630)
-        assert.match(result, /^Executed management queue — 3 operations applied as one transformation:/)
-        assert.match(result, /- prune ×1:/)
-        assert.match(result, /- extract-distill ×1:/)
-        assert.match(result, /- compress ×1: .*\(block b3\)/)
-        assert.match(result, /Session total managed: ~382 tokens\./)
-        assert.match(result, /Context: ~32% .* — was ~50%\./)
+        // CP-ctx-060 BLOCKS 27 + 18 — the model-facing result is now ONE line carrying the only
+        // fact the agent cannot see: the MEASURED outcome. Asserted whole, because every deleted
+        // part is a substring-adjacent hazard that `toContain` could not discriminate.
+        assert.equal(result, "Executed: 3 ops, ~400 → ~30.")
+        assert.ok(!result.includes("Executed management queue"), "redundant attestation gone")
+        assert.ok(!result.includes("as one transformation"), "and its tail")
+        assert.ok(!result.includes("×1"), "the per-tool split — a mirror of the agent's own calls")
+        assert.ok(!result.includes("Session total managed"), "the proxy metric (BLOCK 18)")
+        assert.ok(!result.includes("Context: "), "and the status-readout mirror")
+        assert.equal(result.split("\n").length, 1, "exactly one line on the no-reset path")
+        // §7 T-10's OPERATOR-CHANNEL POSITIVE follows, and is deliberately untouched: it proves
+        // BLOCK 18's figure changed CHANNEL rather than being lost, and that the per-tool rows
+        // still ship where the operator reads them.
         assert.match(capture.prompts[0], /Executed management queue — 3 ops:/)
         assert.match(capture.prompts[0], /prune 1 \(~100→~0\)/)
         assert.match(capture.prompts[0], /extract-distill 1 \(~200→~20\)/)

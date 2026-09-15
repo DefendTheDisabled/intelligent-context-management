@@ -140,7 +140,11 @@ const buildContextStatus = (
         }
         if (!state.contextAwareness.criticalShown) {
             state.contextAwareness.criticalShown = true
-            return `${figureBody} — approaching the model input limit (the hard ceiling past which a request cannot be sent). Consider whether any completed work can be optimized now — to keep your context serving the work ahead, and to recover capacity. Otherwise, continue with your task.]`
+            // CP-ctx-060 BLOCK 25 — the gloss goes; `model input limit` is defined at
+            // `system.md:113`, which sits outside every conditional tag and so renders wherever
+            // this notice fires. `Otherwise, continue with your task.` is deliberate
+            // anti-eagerness configuration (grounding §8.3) and is untouched.
+            return `${figureBody} — approaching the model input limit. Consider whether any completed work can be optimized now — to keep your context serving the work ahead, and to recover capacity. Otherwise, continue with your task.]`
         }
         // Near-limit already shown this crossing — just show status
         return contextFigure
@@ -169,12 +173,19 @@ const buildContextStatus = (
         !state.contextAwareness.advisoryShown
     ) {
         state.contextAwareness.advisoryShown = true
-        const remaining = getRemainingBeforeCompaction(state, config)
-        const remainingStr =
-            remaining !== null
-                ? formatTokenCount(remaining)
-                : formatTokenCount(modelContextLimit - lastTokenCount)
-        return `${figureBody} — context approaching the advisory threshold. Remaining before the model input limit: ~${remainingStr} tokens (a hard ceiling — a request that reaches it cannot be sent). Consider whether your current context allocation serves your goals.]`
+        // CP-ctx-060 BLOCK 26 — the WHOLE headroom sentence goes, not just its gloss, and the
+        // `remaining`/`remainingStr` computation goes with it. This was literal self-duplication
+        // inside one rendered string: `${figureBody}` is `contextFigure.slice(0, -1)`, whose tail
+        // comes from `formatCompactionSuffix` calling THE SAME `getRemainingBeforeCompaction`
+        // (`:80`). The agent was reading one quantity twice, in two grammars.
+        //
+        // The null branch is why the deletion is right rather than despite. Its fallback was
+        // `modelContextLimit - lastTokenCount` — a DIFFERENT denominator from
+        // `getRemainingBeforeCompaction`, rendered under a label the agent has learned to read as
+        // the first. That is denominator divergence, so the branch was not supplying a missing
+        // fact but a differently-based one under a borrowed name. Deleting it removes the
+        // divergence; the headroom figure keeps its single home in the status prefix.
+        return `${figureBody} — context approaching the advisory threshold. Consider whether your current context allocation serves your goals.]`
     }
 
     return contextFigure
@@ -729,11 +740,6 @@ function eligibleBodyPopulation(
         if (stagedRegionToolFor(state, entry.regionKey)) queued++
     }
     return { kind: "known", total, queued }
-}
-
-function buildQueueStatusLine(state: SessionState): string {
-    const totals = stagedTotals(state)
-    return `Queued: ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — execute-management applies; icm-cmd queue-clear [tool] revises.`
 }
 
 
@@ -1445,7 +1451,7 @@ export const insertManagementContext = (
                     : ""
                 contentParts.push(
                     wrapDirective(
-                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; \`<context-topology>\` reports what your context holds and \`icm-cmd enumerate\` names its occurrences — compress additionally reaches message ranges.${taskFoldLine} You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible${promoteClause}; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
+                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; \`<context-topology>\` reports what your context holds and \`icm-cmd enumerate\` names its occurrences — compress additionally reaches message ranges.${taskFoldLine} You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible${promoteClause}; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead.`,
                     ),
                 )
             }
@@ -1528,20 +1534,17 @@ export const insertManagementContext = (
     ) {
         u1Parts.push(topologyBlock)
     }
-    // carrier is what changed. It sits after the topology block, which keeps §3.3's relative
-    // order (topology, then queue line). Step 6 removed the list body it was re-homed from.
-    //
-    // The phase conjunct is REDUNDANT TODAY, and is kept deliberately rather than trimmed. A
-    // mutation dropping it killed nothing, which is the honest result: `exitManagementPhase`
-    // (`state/phase-lifecycle.ts:38-56`) clears `managementPhaseActive` and empties `stagedOps`
-    // together, and its own docblock records that it is the single ACTUAL-exit path and the only
-    // correct home for that clearing. So a non-empty queue outside a management phase is not
-    // merely untested - it is unreachable by construction, and no fixture could express it.
-    // The conjunct is a second line that becomes load-bearing only if that atomic clearing is
-    // ever split; it is documented here rather than pinned by a test shaped to look like it kills.
-    if (state.contextAwareness.managementPhaseActive && state.stagedOps.length > 0) {
-        u1Parts.push(buildQueueStatusLine(state))
-    }
+    // CP-ctx-060 BLOCK 22 — the U1 queue status line is DELETED entire: the function and this
+    // guarded push together. It was the highest-recurrence item in either census, re-injecting on
+    // EVERY management step with a staged queue, as ordinary uncached input. Both halves failed
+    // their own test. The command tail was method with a standing home that renders
+    // unconditionally (`system.md:32`, `:72` — both outside every conditional tag). The totals
+    // were not ICM measuring something the agent cannot see: `opCount` counts the agent's own
+    // staging calls and `plannedTotal` sums the planned figures THOSE CALLS ALREADY RETURNED,
+    // re-derived and re-sent on every subsequent step — variation is not novelty. The moment of
+    // need is already named by `execute-management`'s own description ("review the plan your queue
+    // holds"), which arrives exactly when review is due, from the surface being used. The figures
+    // keep their single home in the staging result (`queue-result.ts`, BLOCK 30).
     // §3.5/C - the body-target starvation footer, last in §3.3's fixed order. The capability
     // guard is not an optimization: in a compress-only configuration no body operation exists, so
     // the footer's question is INAPPLICABLE rather than answered "none", and skipping the

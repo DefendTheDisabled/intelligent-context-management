@@ -151,7 +151,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                 }
 
                 if (!validCommands.includes(payload.command)) {
-                    return reject(`Unknown ICM CLI command: ${payload.command}`)
+                    return reject("Unknown ICM CLI command.")
                 }
 
                 const state = sessions.get(payload.sessionId)
@@ -200,7 +200,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                             command: payload.command,
                         })
                         return reject(
-                            `icm-cmd ${payload.command} was not authorized: ICM received no invoking shell tool-call ID, so it cannot confirm which call authored this command. Nothing was changed.`,
+                            "ICM could not authorize this command: no invoking shell tool-call ID was received.",
                         )
                     }
                     const boundary = resolveInvokerBoundary(messages, payload.invokerCallId)
@@ -210,7 +210,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                             invokerCallId: payload.invokerCallId,
                         })
                         return reject(
-                            `icm-cmd ${payload.command} was not authorized: ICM could not confirm the invoking shell tool call in this session's messages. Nothing was changed.`,
+                            "ICM could not authorize this command: the invoking shell tool call could not be resolved in this session.",
                         )
                     }
                     // F-5's observability lesson applied to this fence: a resolution that
@@ -277,7 +277,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     if (payload.command === "enumerate") {
                         return handleEnumerate({ state, config, logger: slog, args: payload.args })
                     }
-                    return { success: false, message: `Unknown ICM CLI command: ${payload.command}` }
+                    return { success: false, message: "Unknown ICM CLI command." }
                 }
 
                 // CP-038 §2.14 / §4.12 — authority mutations run in the session's exclusive

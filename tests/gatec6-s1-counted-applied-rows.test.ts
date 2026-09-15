@@ -84,11 +84,47 @@ function resultText(res: unknown): string {
     return typeof out === "string" ? out : JSON.stringify(res)
 }
 
-/** The `- prune x1: ~BEFORE -> ~AFTER` row, read back without depending on the separator glyphs. */
+/**
+ * The applied prune row, read back without depending on the separator glyphs.
+ *
+ * CP-ctx-060 BLOCK 27 removed the per-tool rows from the MODEL-facing execute result, which is
+ * where this suite used to read them. The rows themselves are UNTOUCHED — `formatGroupedExecutionLines`
+ * still produces them and the operator channel still ships them (`ui/notification.ts:14,:340`).
+ * So the accounting property this suite exists for is fully intact; only its observation channel
+ * moved, and `executeReadingAppliedRows` below follows it there. The alternative — asserting on
+ * the new aggregate `Executed: N ops, ~B → ~A.` line — would have WEAKENED the test, because the
+ * aggregate conflates the prune with the same-batch compress and could not isolate the counted
+ * contribution this suite is named for.
+ *
+ * The pattern accepts either shape (`prune ×1: ~B → ~A` or `prune 1 (~B→~A)`); both interpolate
+ * the same `perOpSummaries` fields.
+ */
 function pruneRow(text: string): { before: string; after: string } {
-    const match = text.match(/prune[^:\n]*:\s*~([0-9.]+K?)[^~\n]*~([0-9.]+K?)/)
+    const match = text.match(/prune[^:(\n]*[:(]\s*~([0-9.]+K?)[^~\n]*~([0-9.]+K?)/)
     assert.ok(match, `an applied prune row is present (in ${JSON.stringify(text).slice(0, 260)})`)
     return { before: match![1], after: match![2] }
+}
+
+/**
+ * Drives the real execute path and returns the OPERATOR-channel text carrying the applied rows.
+ * The fixture ships with `manageNotification: "off"`, so this enables it for the call. `minimal`
+ * is chosen deliberately over `detailed`: the detailed arm truncates its toast body, which could
+ * cut the very row under test.
+ */
+async function executeReadingAppliedRows(f: any, exact: boolean): Promise<string> {
+    const captured: string[] = []
+    f.config.manageNotification = "minimal"
+    f.config.manageNotificationType = "toast"
+    // `showToast` receives `{ body: { title, message, variant, duration } }` (`notification.ts:350`).
+    f.context.client.tui.showToast = async (t: any) =>
+        void captured.push(String(t?.body?.message ?? JSON.stringify(t)))
+
+    await f.execute(exact)
+
+    // FIXTURE GUARD — without it a silent notification change would make every assertion below
+    // fail as "no prune row" rather than as the accounting defect this suite is built to catch.
+    assert.ok(captured.length > 0, "FIXTURE GUARD: the operator notification actually fired")
+    return captured.join("\n")
 }
 
 describe("Gate C6 — C5-S1 applied rows report the counted contribution", () => {
@@ -122,7 +158,7 @@ describe("Gate C6 — C5-S1 applied rows report the counted contribution", () =>
             )
 
             await f.compress()
-            const row = pruneRow(resultText(await f.execute(exact)))
+            const row = pruneRow(await executeReadingAppliedRows(f, exact))
 
             assert.equal(
                 row.before,
@@ -159,7 +195,7 @@ describe("Gate C6 — C5-S1 applied rows report the counted contribution", () =>
                 "fixture: this form really removes the parent",
             )
 
-            const row = pruneRow(resultText(await f.execute(exact)))
+            const row = pruneRow(await executeReadingAppliedRows(f, exact))
             assert.equal(row.before, "0", "a fully subsumed prune applied nothing and must say so")
             assert.equal(row.after, "0")
             assert.notEqual(

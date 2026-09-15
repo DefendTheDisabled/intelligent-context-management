@@ -35,11 +35,9 @@ import { completeAppliedReset, settleAppliedReset } from "../state/phase-lifecyc
 import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { getCurrentParams } from "../token-utils"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
-import { formatTokenCount } from "../messages/inject"
 import { sendExecuteNotification } from "../ui/notification"
 import { formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { loadPrompt } from "../prompts"
-import { formatGroupedExecutionLines } from "./queue-result"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import { hasStaleOrdinaryEpochOperation } from "../state/ordinary-counter-epoch"
 import {
@@ -144,11 +142,6 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     }
                 }
                 requireOwningCurrency()
-                const beforeTokens = state.contextAwareness.lastTokenCount
-                const beforePct =
-                    beforeTokens !== null && getDisplayCeiling(state) > 0
-                        ? Math.round((beforeTokens / getDisplayCeiling(state)) * 100)
-                        : (state.contextAwareness.lastUsagePct ?? 0)
 
                 // CP-038 §2.14 / DD-61 `required` half — ML-3 COMPLETE: prepare → persist →
                 // install, all inside the session's exclusive critical section. CP-052 BIR-1
@@ -468,13 +461,13 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     completedReset,
                 )
 
-                return buildExecuteResult(
-                    applied,
-                    beforePct,
-                    approx,
-                    state.stats.totalManageTokens,
-                    completedReset,
-                )
+                // `approx` is deliberately still COMPUTED above and still carried in the
+                // durable-mutation result shape — only its rendering stops. The call to
+                // `armCumulativeBaseline` arms the post-management sticky baseline, and
+                // `execute-management` is its SOLE arming path (overflow preflight deliberately
+                // does not arm). Removing the call to tidy an unused binding would change
+                // behaviour well outside this CP's scope; §7 T-10 pins the call.
+                return buildExecuteResult(applied, completedReset)
             } catch (error) {
                 // RULING 4 — a persist failure settles §4.7 obligation 3 in FULL, through the
                 // same single-homed transition every other failure site uses. It is a failed
@@ -767,24 +760,28 @@ function armCumulativeBaseline(
     return { approxNewPct, remaining: Math.max(0, boundary - approxNewTokens) }
 }
 
-function buildExecuteResult(
-    applied: ApplyStagedQueueResult,
-    beforePct: number,
-    approx: { approxNewPct: number; remaining: number } | null,
-    sessionTotalManaged: number,
-    completedReset: boolean,
-): string {
+function buildExecuteResult(applied: ApplyStagedQueueResult, completedReset: boolean): string {
+    // CP-ctx-060 BLOCKS 27 + 18 — the result reduces to the ONE fact the agent cannot see: the
+    // MEASURED outcome. Applied deltas can differ from planned, and the agent cannot observe the
+    // transform. Everything else deleted here was something it already held — the per-tool split
+    // restated the calls it authored and the tools it chose; the `Context:` line mirrored the
+    // status readout in the status line's own format; `was ~N%` was a figure it held; and
+    // `Session total managed` was a monotonic session counter attached to no decision the agent
+    // makes (grounding §8.1 — utilization is an effect, never a goal). That figure is not lost:
+    // `sendExecuteNotification` composes the operator's own copy at `ui/notification.ts:340`.
+    //
+    // Re-attesting atomicity was likewise dropped: `system.md:72` and the `execute-management`
+    // description PROMISE it in advance, so restating it afterwards adds no proposition.
+    //
+    // The `?? 0` coalesce is INHERITED, not introduced. `formatGroupedExecutionLines` already
+    // reduces these same two fields per tool group with the same coalesce, so a null
+    // `beforeTokens` under-counts the before-total exactly as it does today; the aggregate adopts
+    // that behaviour rather than defining a second rule.
+    const before = applied.perOpSummaries.reduce((sum, s) => sum + (s.beforeTokens ?? 0), 0)
+    const after = applied.perOpSummaries.reduce((sum, s) => sum + s.afterTokens, 0)
     const lines = [
-        `Executed management queue — ${applied.opCount} operations applied as one transformation:`,
-        ...formatGroupedExecutionLines(applied.perOpSummaries),
-        `Session total managed: ~${formatTokenCountUi(Math.max(0, sessionTotalManaged))}.`,
+        `Executed: ${applied.opCount} op${applied.opCount === 1 ? "" : "s"}, ~${formatTokenCountUi(before, false)} → ~${formatTokenCountUi(after, false)}.`,
     ]
-    if (approx !== null) {
-        lines.push(
-            "",
-            `Context: ~${approx.approxNewPct}% (~${formatTokenCount(approx.remaining)} before model input limit) — was ~${beforePct}%.`,
-        )
-    }
     if (completedReset) {
         // CP-036 §7.4. This is the ONLY in-model disclosure of a site-(a) completion: the
         // phase closed synchronously inside this call, so `cooldownPending` is already false

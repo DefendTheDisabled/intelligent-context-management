@@ -357,7 +357,7 @@ describe("(f) plain capacity step is silent", () => {
 
 // Step 6: queued operations reshape the durable list and capacity re-arm surfaces.
 describe("batch queue injection surfaces", () => {
-    it("queue-status line renders while non-empty, is byte-stable between mutations, and disappears when cleared", () => {
+    it("no queue-status line is carried at ANY queue state (BLOCK 22), and the carrier stays intact", () => {
         const { state, messages } = setup({
             listInjected: false,
             toolIndices: [1, 2],
@@ -371,8 +371,14 @@ describe("batch queue injection surfaces", () => {
         stagePrune(state, 1, 1000)
         const m2 = messagesFor([1, 2])
         insertManagementContext(state, makeConfig(), noopLogger, m2)
-        const first = injectedText(m2).match(QUEUE_STATUS)?.[0]
-        assert.ok(first, "queue status renders")
+        // CP-ctx-060 BLOCK 22 — this test's former identity (the line appears while non-empty, is
+        // byte-stable between mutations, and disappears when cleared) dissolves WITH the line. The
+        // per-step carrier no longer re-derives and re-sends totals that the agent's own staging
+        // calls already returned.
+        const staged = injectedText(m2)
+        assert.doesNotMatch(staged, QUEUE_STATUS, "no queue line WITH a queue staged")
+        assert.ok(!staged.includes("Queued: "), "in any spelling")
+        assert.ok(staged.length > 0, "and the carrier itself still renders")
         // CP-ctx-047 step 6: the two ref-level observations here - the staged target dropping off
         // the list, the unstaged one remaining - are dropped with the list. They were the DISPLAY
         // half of 10.3 control 3's "staged != unusable"; the meaning is ported to
@@ -386,13 +392,23 @@ describe("batch queue injection surfaces", () => {
 
         const m3 = messagesFor([1, 2])
         insertManagementContext(state, makeConfig(), noopLogger, m3)
-        const second = injectedText(m3).match(QUEUE_STATUS)?.[0]
-        assert.equal(second, first, "line is byte-stable while the queue is unchanged")
+        assert.doesNotMatch(injectedText(m3), QUEUE_STATUS, "and none on a later step either")
 
         clearStagedOps(state)
         const m4 = messagesFor([1, 2])
         insertManagementContext(state, makeConfig(), noopLogger, m4)
-        assert.doesNotMatch(injectedText(m4), QUEUE_STATUS, "queue line disappears after clear")
+        assert.doesNotMatch(injectedText(m4), QUEUE_STATUS, "still none after clear")
+
+        // §7 T-14's REQUIRED PAIRING, and the strongest form available: a negative alone would
+        // pass if the carrier had stopped rendering altogether. With the queue line gone, the
+        // staged and cleared carriers must now be BYTE-IDENTICAL — which proves both that the
+        // rest of U1 still assembles and that removing the guarded push left no artifact where
+        // it sat (no doubled separator, no empty line).
+        assert.equal(
+            injectedText(m4),
+            staged,
+            "staged and cleared carriers are identical in every part that is not the queue line",
+        )
     })
 
     it("all-queued starvation variant replaces the standard E.5 notice", () => {
@@ -446,7 +462,12 @@ describe("batch queue injection surfaces", () => {
         // operation count on this one path. Recorded here rather than smoothed over, so the
         // duplication is visible as a known transitional state with a named owner (§3.5/C) rather
         // than discovered later as a defect.
-        assert.match(t, QUEUE_STATUS, "§3.7/E: the queue line renders from the carrier, independent of the list body")
+        // CP-ctx-060 BLOCK 22 RESOLVES the duplication the comment above records as transitional.
+        // The queue line is deleted entire, so the all-queued companion footer is now the ONLY
+        // surface stating the operation count on this path — the property that comment wanted (an
+        // agent never sees the counts stated twice) holds here now, without waiting for §3.5/C.
+        assert.doesNotMatch(t, QUEUE_STATUS, "the carrier no longer states the counts a second time")
+        assert.ok(t.length > 0, "and the carrier itself still renders")
     })
 
     // CP-ctx-047 step 6 - RETIRED: "staged primary targets are excluded from capacity unsurfaced
@@ -468,15 +489,33 @@ describe("batch queue injection surfaces", () => {
     // QUEUE-AWARENESS underneath it - that a staged queue changes what the agent is told - survives
     // on the queue-status line, asserted above.
 
-    it("management entry directive carries queue execution language", () => {
+    it("management entry directive DROPS the queue execution language (BLOCK 23)", () => {
         const { state, messages } = setup({ listInjected: false, toolIndices: [1] })
         state.managementPhaseEntryThisStep = true
 
         insertManagementContext(state, makeConfig(), noopLogger, messages)
         const t = injectedText(messages)
 
-        assert.match(t, /Your operations stage into a queue — decisions now, transformation at execution\./)
-        assert.match(t, /your plan is complete: review what you have queued, then execute\./)
+        // CP-ctx-060 BLOCK 23 — both closing sentences go. The first restates `system.md:72`
+        // ("Decisions stage; execution transforms", itself a bolded handle); the second restates
+        // `system.md:76` AND the `execute-management` description the agent reads at the moment it
+        // matters. Grounding §6.3's directive-content invariant governs: a notice may carry a
+        // protocol-invoking HANDLE and may not carry METHOD.
+        assert.doesNotMatch(t, /Your operations stage into a queue/)
+        assert.doesNotMatch(t, /your plan is complete/)
+
+        // §7 T-11's REQUIRED PAIRING — a negative alone would pass if the directive stopped
+        // rendering altogether. Everything below is §2's first carve-out (performative
+        // configuration repeats correctly) and is deliberately untouched.
+        assert.match(t, /You are mapping this problem space/, "the nudge arc survives verbatim")
+        assert.match(t, /choose by reach/, "protocol handle 1")
+        assert.match(t, /manage in conservation order/, "protocol handle 2")
+        assert.match(t, /Management tools are licensed/, "the state-fact survives")
+        assert.match(
+            t,
+            /strengthen your capacity for the work ahead\.$/m,
+            "and the directive now ENDS at its surviving close",
+        )
     })
 
     it("C=0 ordinary entry discloses the exact Task-fold line before the first action verbs", () => {

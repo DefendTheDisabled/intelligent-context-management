@@ -1171,7 +1171,9 @@ describe("CP-045 PT-4 byte-exact buildContextStatus composition", () => {
 
         assert.equal(
             status,
-            "[context: 950K/1000K tokens (95%) | ~50K before model input limit — approaching the model input limit (the hard ceiling past which a request cannot be sent). Consider whether any completed work can be optimized now — to keep your context serving the work ahead, and to recover capacity. Otherwise, continue with your task.]",
+            // CP-ctx-060 BLOCK 25 — the gloss goes; `model input limit` is defined at
+            // `system.md:113`, outside every conditional tag, so it renders wherever this fires.
+            "[context: 950K/1000K tokens (95%) | ~50K before model input limit — approaching the model input limit. Consider whether any completed work can be optimized now — to keep your context serving the work ahead, and to recover capacity. Otherwise, continue with your task.]",
         )
         assert.equal(state.contextAwareness.criticalShown, true)
     })
@@ -1204,7 +1206,12 @@ describe("CP-045 PT-4 byte-exact buildContextStatus composition", () => {
 
         assert.equal(
             status,
-            "[context: 880K/1000K tokens (88%) | ~120K before model input limit — context approaching the advisory threshold. Remaining before the model input limit: ~120K tokens (a hard ceiling — a request that reaches it cannot be sent). Consider whether your current context allocation serves your goals.]",
+            // CP-ctx-060 BLOCK 26 — the WHOLE headroom sentence goes. Note the PAIRED POSITIVE
+            // visible right here in the same string: the prefix still carries
+            // `~120K before model input limit`, computed from the same
+            // `getRemainingBeforeCompaction` call. The agent was reading ONE quantity twice, in
+            // two grammars; the deletion removes the duplicate, not the figure.
+            "[context: 880K/1000K tokens (88%) | ~120K before model input limit — context approaching the advisory threshold. Consider whether your current context allocation serves your goals.]",
         )
         assert.equal(
             status.slice(0, status.indexOf(advisorySeparator)),
@@ -1310,7 +1317,14 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on advisory crossing")
         assert.match(injected, /advisory threshold/, "advisory notice fires")
-        assert.match(injected, /Remaining before the model input limit/, "advisory notice retargets remaining capacity")
+        // BLOCK 26 — the figure keeps its single home in the status prefix rather than being
+        // restated by a second sentence on a different denominator.
+        assert.match(
+            injected,
+            /~\d+K? before model input limit/,
+            "advisory notice still carries remaining capacity, at its one home",
+        )
+        assert.ok(!injected.includes("Remaining before"), "the duplicate sentence is gone")
         assert.doesNotMatch(injected, /before compaction/, "retired compaction suffix absent")
     })
 

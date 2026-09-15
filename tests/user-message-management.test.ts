@@ -2550,7 +2550,8 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
             runExplicitCaller(state, msgs, config),
         )
 
-        assert.match(String(out), /\b0 operations?\b/, "the agent is told zero operations applied")
+        // BLOCK 27 — the count survives, in the measured-outcome line's own noun.
+        assert.match(String(out), /\b0 ops\b/, "the agent is told zero operations applied")
         assert.equal(exactRecords(state.outputAuthority.records).length, 0, "no exact record was written")
         assert.equal(state.outputAuthority.records.length, 0, "and no degraded record either")
         assert.equal(state.stagedOps.length, 0, "the queue still clears")
