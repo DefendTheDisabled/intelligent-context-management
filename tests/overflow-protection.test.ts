@@ -946,8 +946,26 @@ describe("applyOverflowProtection", () => {
 
         insertManagementContext(state, makeConfig(), noopLogger, msgs)
         const text = injectedText(msgs)
-        assert.match(text, /Your queued management \(1 operations, ~1K\) was applied first/)
+        assert.match(text, /Your queued management \(1 operation, ~1K\) was applied first/)
         assert.match(text, /OVERFLOW-THRESHOLD/)
+    })
+
+    it("agrees the queue-applied count with its noun on the plural arm (adjacent to CP-ctx-060 BLOCK 30)", () => {
+        const state = makeState(32_000, 50_000)
+        state.overflowQueueAppliedThisStep = { opCount: 2, totalDelta: 1_000 }
+        const msgs = [
+            userMessage("u-old"),
+            assistantWithTokenReading("a-anchor", 32_000),
+            userMessageWithParts("u-image", [imageFilePart("QUJD")]),
+        ]
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
+        assert.equal(result.triggered, true, "FIXTURE GUARD: the overflow event must fire for the directive to render")
+
+        insertManagementContext(state, makeConfig(), noopLogger, msgs)
+        const text = injectedText(msgs)
+        assert.match(text, /Your queued management \(2 operations, ~1K\) was applied first/)
+        assert.ok(!text.includes("2 operation,"), "a hardcoded singular would render '2 operation,'")
     })
 
     it("makes image projection invariant to base64 transport size", () => {
@@ -1415,7 +1433,7 @@ describe("queue-first overflow preflight", () => {
         assert.match(text, /OVERFLOW-THRESHOLD/)
         assert.match(
             text,
-            /Your queued management \(1 operations, ~5K\) was applied first — your own planned recovery, realized early\./,
+            /Your queued management \(1 operation, ~5K\) was applied first — your own planned recovery, realized early\./,
         )
         assert.match(text, /No text tool output was withheld/)
         assert.equal(state.persistPending, true)
