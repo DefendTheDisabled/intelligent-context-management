@@ -78,12 +78,6 @@ function addOutside(f: any) {
     f.ready()
 }
 
-function resultText(res: unknown): string {
-    if (typeof res === "string") return res
-    const out = (res as { output?: unknown })?.output
-    return typeof out === "string" ? out : JSON.stringify(res)
-}
-
 /**
  * The applied prune row, read back without depending on the separator glyphs.
  *
@@ -112,19 +106,48 @@ function pruneRow(text: string): { before: string; after: string } {
  * cut the very row under test.
  */
 async function executeReadingAppliedRows(f: any, exact: boolean): Promise<string> {
-    const captured: string[] = []
+    const calls: unknown[] = []
     f.config.manageNotification = "minimal"
     f.config.manageNotificationType = "toast"
-    // `showToast` receives `{ body: { title, message, variant, duration } }` (`notification.ts:350`).
-    f.context.client.tui.showToast = async (t: any) =>
-        void captured.push(String(t?.body?.message ?? JSON.stringify(t)))
+    // Capture the RAW argument, coercing nothing. The guard below has to be able to see the
+    // envelope's real shape, and a `String(...)`/`JSON.stringify` fallback would conceal exactly
+    // the change it exists to catch: the serialized form still contains the applied row, so every
+    // arithmetic assertion downstream would sail through against a WRONG envelope.
+    f.context.client.tui.showToast = async (t: unknown) => void calls.push(t)
 
     await f.execute(exact)
 
-    // FIXTURE GUARD — without it a silent notification change would make every assertion below
-    // fail as "no prune row" rather than as the accounting defect this suite is built to catch.
-    assert.ok(captured.length > 0, "FIXTURE GUARD: the operator notification actually fired")
-    return captured.join("\n")
+    // ---- FIXTURE GUARD: the observation CONTRACT, asserted before any accounting runs ---------
+    //
+    // This suite reads its applied rows from the operator channel, because CP-ctx-060 BLOCK 27
+    // removed them from the model-facing result. That makes `sendExecuteNotification`'s toast
+    // envelope a PREMISE of every arithmetic assertion below. If the envelope changes, this must
+    // fail as a FIXTURE error that names the shape — never as an accounting defect, and never
+    // silently green. Each failure message carries the serialized form for diagnosis; that is the
+    // only place serialization belongs.
+    const seen = JSON.stringify(calls).slice(0, 400)
+    assert.equal(
+        calls.length,
+        1,
+        `FIXTURE GUARD: expected exactly ONE execute toast, saw ${calls.length}. Captured: ${seen}`,
+    )
+
+    const call = calls[0] as { body?: { message?: unknown } }
+    assert.equal(
+        typeof call?.body?.message,
+        "string",
+        "FIXTURE GUARD: the execute toast must carry { body: { message: string } } " +
+            `(notification.ts:350-357). Envelope seen: ${seen}`,
+    )
+
+    const message = call.body!.message as string
+    assert.match(
+        message,
+        /prune/,
+        "FIXTURE GUARD: the captured toast carries no applied prune row, so the accounting " +
+            `assertions below would be reading nothing. Message seen: ${JSON.stringify(message).slice(0, 300)}`,
+    )
+    return message
 }
 
 describe("Gate C6 — C5-S1 applied rows report the counted contribution", () => {

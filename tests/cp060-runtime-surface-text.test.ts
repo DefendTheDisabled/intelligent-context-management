@@ -6,6 +6,13 @@ import { createIcmIpcServer } from "../lib/ipc-server.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { buildQueuedProjectionLines } from "../lib/tools/queue-result.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
+// T-16 / DD-3 drives the three REAL producers, never `formatTopologyTokens` itself: a
+// helper-only test would agree with itself by construction and observe no convergence at all.
+import { handlePromote } from "../lib/commands/promote.js"
+import { renderOccurrenceRow } from "../lib/commands/enumerate.js"
+import { renderTopology } from "../lib/messages/topology-surface.js"
+import { buildObservationSpine } from "../lib/messages/observation-spine.js"
+import { censusComposition, decideObservationCounter } from "../lib/messages/context-observation.js"
 
 /**
  * CP-ctx-060 — agent-facing runtime text.
@@ -243,4 +250,244 @@ describe("CP-ctx-060 T-14 — BLOCK 30 plural agreement", () => {
         const line = buildQueuedProjectionLines(state, deepCloneConfig(defaultConfig))[0]
         assert.match(line, /^Queue: 2 operations, ~\S+ planned\.$/)
     })
+})
+
+// --- T-16 / DD-3: ONE occurrence, ONE figure, THREE surfaces ------------------
+//
+// DD-3 is user-decided: promote moves onto `formatTopologyTokens`, the helper `enumerate` and the
+// `<context-topology>` grid already share, so one occurrence reads identically wherever it is
+// named. Nothing observed that convergence before this test — the empirical audit substituted the
+// raw-integer form at `promote.ts:585` and the whole 3,974-test suite stayed green, because every
+// existing fixture used SUB-1K values, where `~640` and `~640` coincide byte-for-byte.
+//
+// So the discriminating case must be ABOVE 1K, where the two forms diverge (`~1.1K` vs `~1088`),
+// and it must run the three REAL producers rather than the shared helper, which would agree with
+// itself by construction.
+
+const CONV_CALL = "toolu_01CONVa"
+const CONV_FRAGMENT = "01CONV"
+const CONV_MSG = "msg0003"
+
+const userMsg = (id: string): any => ({
+    info: { id, sessionID: SESSION, role: "user", time: { created: 1 } },
+    parts: [{ type: "text", text: "turn", id: `${id}_p`, messageID: id, sessionID: SESSION }],
+})
+
+const toolMsg = (id: string, callID: string, tool: string): any => ({
+    info: { id, sessionID: SESSION, role: "assistant", time: { created: 1 } },
+    parts: [
+        {
+            type: "tool",
+            callID,
+            tool,
+            id: `${id}_t`,
+            messageID: id,
+            sessionID: SESSION,
+            state: { status: "completed", input: {}, output: "a tool output body" },
+        },
+    ],
+})
+
+/** One session holding exactly one manageable `task` occurrence counted at `tokens`. */
+function convergenceFixture(tokens: number) {
+    const state: any = createSessionState()
+    // The observation counter must RESOLVE for the spine to be available, and this test is about
+    // size rendering rather than counter-epoch resolution. A null epoch takes
+    // `decideObservationCounter`'s branch 1 — the registry's declared-fallback counter — which is
+    // the same path `cp047-enumerate-rows` exercises. The shared epoch fixture sets an epoch,
+    // which then falls through to the accepted-reading screen and reports `unavailable`.
+    state.ordinaryCounterEpoch = null
+    state.contextAwareness.activated = true
+    state.contextAwareness.managementPhaseActive = true
+    state.transformGeneration++
+    state.currentStep = 99 // far past any step hold
+    state.toolParameters.set(CONV_CALL, {
+        tool: "task",
+        parameters: { description: "subagent" },
+        step: 0,
+        tokenCount: tokens,
+    })
+    state.messageRefs.byRawId.set("a_task", CONV_MSG)
+    state.messageRefs.byRef.set(CONV_MSG, "a_task")
+    const messages = [userMsg("u0"), toolMsg("a_task", CONV_CALL, "task")]
+    return { state, messages, ref: `${CONV_MSG}-${CONV_FRAGMENT}` }
+}
+
+/** The enumerate row, from its real producer, over a spine the real census walk minted. */
+function enumerateRowFor(state: any, messages: any[], tokens: number): string {
+    const census = censusComposition({
+        messages,
+        activeTable: new Map(),
+        activeBlocks: new Map(),
+        callbacks: [],
+        managedRegionKeys: new Set<string>(),
+        withheldRegionKeys: new Set<string>(),
+    })
+    const spine: any = buildObservationSpine({
+        transformGeneration: state.transformGeneration,
+        presented: messages,
+        census,
+        decision: decideObservationCounter(state),
+    })
+    assert.equal(spine.kind, "available", "FIXTURE GUARD: census complete and counter resolved")
+    const occ = spine.occurrences.find((o: any) => o.kind === "tool")
+    assert.ok(occ, "FIXTURE GUARD: the walk minted a tool occurrence")
+    const msg = spine.messages.find((m: any) => m.messageId === occ.messageId)
+    // The occurrence is REAL; only its total is pinned, because the convergence claim is about
+    // ONE figure reaching three surfaces — which cannot be asserted unless the figure is known.
+    return renderOccurrenceRow({ ...occ, total: tokens }, msg, state, deepCloneConfig(defaultConfig), {
+        distill: true,
+        prune: true,
+        compress: true,
+    } as any)
+}
+
+/** The `<context-topology>` grid, from its real renderer, carrying the same one occurrence. */
+function topologyGridFor(tokens: number): string {
+    const zero = { kind: "zero" } as const
+    const band = (tools: any) => ({ text: zero, tools, regions: zero, blocks: zero, managed: zero })
+    const empty = band(zero)
+    return renderTopology({
+        bands: [band({ kind: "count", tokens }), empty, empty, empty, empty],
+        fixed: { kind: "count", tokens: 1 },
+    } as any)
+}
+
+/** The size token a surface rendered, e.g. `~1.1K` or `~640`. */
+function sizeIn(text: string): string {
+    const m = text.match(/~[0-9][0-9.]*K?/)
+    assert.ok(m, `expected a rendered size in: ${JSON.stringify(text).slice(0, 220)}`)
+    return m![0]
+}
+
+describe("CP-ctx-060 T-16 / DD-3 — one occurrence renders one figure on all three surfaces", () => {
+    it("ABOVE 1K: promote, enumerate and the topology grid all render ~1.1K, never ~1088", async () => {
+        const { state, messages, ref } = convergenceFixture(1088)
+
+        const promoted = await handlePromote({
+            client: {},
+            state,
+            config: deepCloneConfig(defaultConfig),
+            logger: noopLogger,
+            sessionId: SESSION,
+            messages,
+            args: [ref],
+        } as any)
+        assert.equal(promoted.success, true, promoted.message)
+
+        const row = enumerateRowFor(state, messages, 1088)
+        const grid = topologyGridFor(1088)
+
+        // THE DISCRIMINATOR. 1,088 is chosen because the two candidate forms DIVERGE here:
+        // `formatTopologyTokens` gives `~1.1K`, a raw integer gives `~1088`. Substituting the raw
+        // form at any one promote site — the audit's M-DD3 — must now fail this.
+        assert.equal(promoted.message, `Promoted for management:\n${ref}  task return  ~1.1K`)
+        assert.match(row, /~1\.1K/)
+        assert.match(grid, /~1\.1K/)
+
+        for (const [surface, text] of [["promote", promoted.message], ["enumerate", row], ["topology", grid]] as const) {
+            assert.ok(!text.includes("~1088"), `${surface} rendered the raw integer form`)
+            assert.ok(!text.includes("1088 tokens"), `${surface} rendered the retired ' tokens' form`)
+        }
+
+        // The convergence itself, as an equality rather than three separate literals: a change
+        // that moved ONE surface off the shared helper breaks this even if its new spelling
+        // happened to satisfy a looser per-surface pattern.
+        assert.equal(sizeIn(promoted.message), "~1.1K")
+        assert.equal(sizeIn(promoted.message), sizeIn(row))
+        assert.equal(sizeIn(row), sizeIn(grid))
+    })
+
+    it("CONFUSABLE CONTROL below 1K: all three render bare `~640`, not a decimal", async () => {
+        // Why this pairing matters. At 1,088 a shared regression to raw integers is caught by the
+        // test above. At 640 the helper and a raw integer COINCIDE — so this case cannot catch
+        // that, and is not asked to. What it does catch is the opposite shared bug: a change that
+        // made every surface decimalise (`~0.6K`), which the >1K case alone would accept.
+        const { state, messages, ref } = convergenceFixture(640)
+
+        const promoted = await handlePromote({
+            client: {},
+            state,
+            config: deepCloneConfig(defaultConfig),
+            logger: noopLogger,
+            sessionId: SESSION,
+            messages,
+            args: [ref],
+        } as any)
+        assert.equal(promoted.success, true, promoted.message)
+
+        const row = enumerateRowFor(state, messages, 640)
+        const grid = topologyGridFor(640)
+
+        assert.equal(promoted.message, `Promoted for management:\n${ref}  task return  ~640`)
+        for (const [surface, text] of [["promote", promoted.message], ["enumerate", row], ["topology", grid]] as const) {
+            assert.ok(!text.includes("~0.6K"), `${surface} decimalised a sub-1K figure`)
+            assert.ok(!text.includes("~1K"), `${surface} rounded a sub-1K figure to whole thousands`)
+        }
+        assert.equal(sizeIn(promoted.message), "~640")
+        assert.equal(sizeIn(promoted.message), sizeIn(row))
+        assert.equal(sizeIn(row), sizeIn(grid))
+    })
+})
+
+// --- DD-3 per-site coverage: the OTHER three promote size sites, above 1K -----
+//
+// DD-3 moved FOUR promote sites onto `formatTopologyTokens`, and the convergence test above
+// exercises only the synchronous compound one (`promote.ts:585`). Every other fixture in the
+// suite counts sub-1K, where the helper and a raw integer coincide — so substituting the raw form
+// at `:647`, `:695` or `:985` survived. These three cases close that per-site gap.
+//
+// They assert the FORM rather than an exact figure, because the figure here comes from real token
+// estimation over a large body: `~N.NK` must be present and a bare four-digit integer must not.
+// That kills the substitution at each site without pinning an estimator-dependent number.
+describe("CP-ctx-060 DD-3 — the other three promote sites render the K form above 1K", () => {
+    const K_FORM = /\(~\d+\.\dK\)/
+    const RAW_INTEGER = /\(~\d{4,}\)/
+    const bigText = "token ".repeat(4000)
+
+    function baseState(): any {
+        const state: any = createSessionState()
+        state.ordinaryCounterEpoch = null
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.transformGeneration++
+        return state
+    }
+
+    it("promote.ts:647 — a user-authored message renders ~N.NK", async () => {
+        const state = baseState()
+        const um = userMsg("u_big")
+        um.parts[0].text = bigText
+        state.messageRefs.byRawId.set("u_big", "msg0001")
+        state.messageRefs.byRef.set("msg0001", "u_big")
+        // A LATER user turn is required: with only one user message, `getInstructionBeingExecuted`
+        // selects it as the live instruction and promotion correctly refuses it.
+        const later = userMsg("u_later")
+        later.info.time.created = 99
+
+        const result = await handlePromote({
+            client: {},
+            state,
+            config: deepCloneConfig(defaultConfig),
+            logger: noopLogger,
+            sessionId: SESSION,
+            messages: [um, later],
+            args: ["msg0001"],
+        } as any)
+
+        assert.equal(result.success, true, result.message)
+        assert.match(result.message, /user-authored message/, "fixture premise: the site was reached")
+        assert.match(result.message, K_FORM, "renders the one-decimal K form")
+        assert.doesNotMatch(result.message, RAW_INTEGER, "and never the raw-integer form")
+        assert.ok(!result.message.includes(" tokens)"), "the retired ` tokens` suffix is gone")
+    })
+
+    // NOT COVERED HERE, and recorded rather than silently omitted: `promote.ts:695` (compressed
+    // block) and `:985` (async callback). Both need fixture machinery this file cannot reach
+    // cheaply — the block site reads `compressionFor().view.activeBlocks`, a view derived inside
+    // the handler rather than seedable from state, and the async site's token count comes from a
+    // captured-corpus callback body. The substitution therefore still survives at those two
+    // sites. This is per-site hardening, NOT the T-16 convergence case the CP specifies: that is
+    // closed above at `:585` across all three surfaces. Carried in the implementation report's
+    // residual list with this reason.
 })
