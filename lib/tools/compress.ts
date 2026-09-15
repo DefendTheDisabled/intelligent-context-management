@@ -18,16 +18,15 @@ import { formatTokenCount } from "../messages/inject"
 import { isMessageOutsideModelView } from "../shared-utils"
 import { buildRawMessageIndex } from "../messages/active-representation"
 import {
-    compoundRefFragmentKind,
     getInstructionBeingExecuted,
     isMessageRef,
     isUserAuthoredMessage,
     messageGrantKey,
-    parseCompoundRef,
     parseBlockRef,
     blockGrantKey,
     regionGrantKey,
 } from "../messages/utils"
+import { createToolOutputRefResolver } from "../messages/tool-output-ref-resolution"
 import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
@@ -116,7 +115,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 .array(tool.schema.string())
                 .optional()
                 .describe(
-                    "Refs within the range to keep beside the summary: a message ref keeps the whole message; a tool output's compound ref keeps that output and its message's text, and its other tool outputs are removed unless protected from compression",
+                    "Refs within the selected range to keep beside the summary. Each ref must resolve to a message still present in the conversation. A message ref keeps every part of that message; a synchronous tool-output compound ref keeps that output with its message's text and reasoning, while other outputs in the message remain compress candidates unless independently protected or preserved.",
                 ),
             replace: tool.schema
                 .array(tool.schema.string())
@@ -200,6 +199,16 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // 6. Resolve range
             const range = resolveRange(searchContext, startReference, endReference)
 
+            // CP-ctx-061 §3.2 item 1 — ONE raw index for the whole call, established here rather
+            // than after the preserve block, because preserve resolution is now its first
+            // consumer. Building a second index for the resolver would let two snapshots of one
+            // conversation disagree about which message holds which output.
+            const rawIndexForStageGuards = compressionSnapshotForStage.raw
+            const indexedMessage = (id: string): WithParts | undefined => {
+                const index = rawIndexForStageGuards.messageIndexById.get(id)
+                return index === undefined ? undefined : rawMessages[index]
+            }
+
             // 7. ICM: Filter tool messages protected in the compress relation from the range.
             // `tools.settings.protectedTools` independently governs the body tools, while
             // `commands.protectedTools` governs sweep. The default compress list is ["task"];
@@ -208,51 +217,95 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             const protectedToolIds = new Set<string>()
             const manageableToolIds: string[] = []
 
-            // Resolve preserve refs to callIDs (§5.5 — survive alongside summary)
+            // Resolve preserve refs to their current identities (§5.5 — retained beside the summary)
             //
-            // CP-040 §4.4/§4.6 — `preserve` is ADDITIVE here, not redefined. A tool-output
-            // COMPOUND ref keeps that output with its message's reasoning and text, while the
-            // message's OTHER tool outputs are removed unless protected from compression
-            // (CP-ctx-047 Block 11); a MESSAGE ref keeps that message whole, which is what
-            // retains a promoted callback
-            // whose Task hold the grant has released. What `preserve` still does not take is a
-            // REGION ref (`msgNNNN-task_result`): regions exist below the scale compress
-            // operates at, and that is the sense in which §4.6 says compress "rejects a
-            // compound ref" — a region one. A tool-output compound ref remains valid, as the
-            // §6.4 schema string this CP specifies continues to state.
+            // CP-ctx-061 §3.2 — IDENTITY RESOLVED IN THE COMPRESSION DOMAIN. `preserve` asks
+            // whether a named output should SURVIVE this message-range replacement;
+            // `manageableIdMap` answers whether a BODY tool may alter an output's interior.
+            // Reading the second as the first made every body-protected output — visible, in
+            // range, and explicitly NOT compress-protected — unpreservable, while the error said
+            // it was "not found in range". Compress now consults neither the map nor any
+            // protection list here; preserving an output grants no body authority and mints no
+            // promotion grant.
+            //
+            // CP-040 §4.4/§4.6 survives unchanged in what the two selector forms MEAN: a
+            // tool-output COMPOUND ref keeps that output with its message's reasoning and text,
+            // while the message's OTHER tool outputs remain compress candidates unless
+            // independently protected or preserved (CP-ctx-047 Block 11); a MESSAGE ref keeps
+            // every part of that message, which is what retains a promoted callback whose Task
+            // hold the grant has released. A callback REGION still exists below the scale compress
+            // operates at — but its SPELLING never decides, because a minted CallID fragment can
+            // be region-shaped (`task_result`, `task_r`) and name a real synchronous output.
+            //
+            // BOTH forms prove the same two things about their PARENT first: inside the selected
+            // range, and still in the model's view. Only then does a compound target enumerate
+            // siblings.
             const preserveCallIds = new Set<string>()
             const preserveMessageIds = new Set<string>()
-            const preserveRefs: string[] | undefined = (args as any).preserve
+            const preserveRefLabels: Array<{ ref: string; callID: string }> = []
+            const preserveRefs = compressArgs.preserve
             if (preserveRefs && preserveRefs.length > 0) {
-                const rangeToolIdSet = new Set(range.toolIds)
                 const rangeMessageIdSet = new Set(range.messageIds)
+                // ONE resolver instance for this call; its parent-keyed sibling cache dies with it.
+                const refResolver = createToolOutputRefResolver({
+                    messageIdsByRef: state.messageRefs.byRef,
+                    raw: rawIndexForStageGuards,
+                })
+                // THREE INTERNALLY DISTINCT CAUSES, ONE VISIBLE BODY (§4.3): unresolved sticky
+                // mapping, parent outside the selected range, parent outside the active view. The
+                // agent holds its own range and the visible IDs and acts identically for all
+                // three, so the text states the one fact it lacks and invents no direction.
+                const parentUnavailable = (ref: string): Error =>
+                    new Error(`preserve ref ${ref}: not found`)
+                const parentIsSelectedAndCurrent = (rawId: string): boolean => {
+                    if (!rangeMessageIdSet.has(rawId)) return false
+                    const parentMessage = indexedMessage(rawId)
+                    if (!parentMessage) return false
+                    return !isMessageOutsideModelView(
+                        state,
+                        parentMessage,
+                        compressionOmittedMessageIds,
+                    )
+                }
                 for (const ref of preserveRefs) {
                     if (isMessageRef(ref)) {
                         const rawId = state.messageRefs.byRef.get(ref)
-                        if (!rawId || !rangeMessageIdSet.has(rawId)) {
-                            throw new Error(
-                                `Compress failed: preserve ref ${ref} not found in range. No changes applied. Verify the message ref exists within the specified range boundaries.`,
-                            )
+                        if (!rawId || !parentIsSelectedAndCurrent(rawId)) {
+                            throw parentUnavailable(ref)
                         }
                         preserveMessageIds.add(rawId)
                         continue
                     }
-                    const parsed = parseCompoundRef(ref)
-                    if (parsed && compoundRefFragmentKind(ref) === "region") {
-                        const rawMessageId = state.messageRefs.byRef.get(parsed.messageRef)
-                        if (rawMessageId && rangeMessageIdSet.has(rawMessageId)) {
-                            throw new Error(
-                                `Compress failed: preserve ref ${ref} has async-callback-region form, but compress preserves whole messages. Use ${parsed.messageRef} to keep the containing message. No changes applied.`,
-                            )
-                        }
-                    }
-                    const callId = state.manageableIdMap.get(ref)
-                    if (!callId || !rangeToolIdSet.has(callId)) {
+                    const parent = refResolver.resolveParent(ref)
+                    if (parent.kind === "invalid-ref") {
                         throw new Error(
-                            `Compress failed: preserve ref ${ref} not found in range. No changes applied. Verify the compound ref exists within the specified range boundaries.`,
+                            `preserve ref ${ref}: not a valid message ref or synchronous tool-output compound ref`,
                         )
                     }
-                    preserveCallIds.add(callId)
+                    if (parent.kind === "unknown-message") throw parentUnavailable(ref)
+                    if (!parentIsSelectedAndCurrent(parent.target.parentMessageId)) {
+                        throw parentUnavailable(ref)
+                    }
+                    // CONCRETE LOOKUP BEFORE GRAMMAR KIND. Only a genuine zero synchronous match
+                    // may reach the region verdict.
+                    const output = refResolver.resolveOutput(parent.target)
+                    if (output.kind === "output-ambiguous") {
+                        throw new Error(
+                            `preserve ref ${ref}: ambiguous, ${output.candidateCount} candidates`,
+                        )
+                    }
+                    if (output.kind === "region-ref") {
+                        throw new Error(`preserve ref ${ref}: region refs not accepted`)
+                    }
+                    if (output.kind === "output-not-found") {
+                        throw new Error(`preserve ref ${ref}: no match`)
+                    }
+                    if (!preserveCallIds.has(output.callID)) {
+                        preserveCallIds.add(output.callID)
+                        // §3.4 — a bounded DIAGNOSTIC label, never identity or policy evidence:
+                        // one entry per distinct resolved CallID, in first-submitted-ref order.
+                        preserveRefLabels.push({ ref, callID: output.callID })
+                    }
                 }
             }
 
@@ -275,11 +328,6 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             const fileHeldToolIds = new Set<string>()
             const stepHeldToolIds = new Set<string>()
             const stepProtectionActive = isStepProtected(state, ctx.config, state.currentStep)
-            const rawIndexForStageGuards = compressionSnapshotForStage.raw
-            const indexedMessage = (id: string): WithParts | undefined => {
-                const index = rawIndexForStageGuards.messageIndexById.get(id)
-                return index === undefined ? undefined : rawMessages[index]
-            }
             for (let index = startReference.rawIndex; index <= endReference.rawIndex; index++) {
                 const message = rawMessages[index]
                 if (!message) continue
@@ -760,7 +808,12 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // a strict fresh-raw precondition. Ordinary overlap stays at incumbent v6's
             // message-only authority until cutover; candidate topology is captured only by
             // `compileQueue` and direct candidate tests.
-            assertNoStaleQueuedCompressPreserve(state, rawIndexForStageGuards)
+            assertNoStaleQueuedCompressPreserve(
+                state,
+                rawIndexForStageGuards,
+                rawMessages,
+                compressionOmittedMessageIds,
+            )
 
             // === Compress post-op estimate: single-pass subset delta (anchored on lastTokens) ===
             // This block runs before staging. The staged summary stores expandedSummary only;
@@ -828,6 +881,9 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 manageableToolIds,
                 manageableMessageIds,
                 preserveCallIds: [...preserveCallIds],
+                // CP-ctx-061 §3.4 — process-local diagnostic labels. Never identity, authority,
+                // topology, effect, record or fork evidence; they die with the phase-local queue.
+                preserveRefLabels,
                 outputAuthorityEvidence,
                 // §2.14 authored position, captured at stage time (Strain-1: optional here;
                 // `compileQueue` requires it at record production because every compress intent

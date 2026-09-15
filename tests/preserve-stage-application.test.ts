@@ -36,9 +36,18 @@ const noopLogger: any = {
     },
 }
 
+/**
+ * CP-ctx-061 — `time.created` is a FIXTURE PREMISE, not decoration. The stale-preserve gates now
+ * ask a current-view question, and `isNativelyCompacted` reads `info.time.created`; a message
+ * without it makes the guard throw a TypeError that reads exactly like a product defect.
+ * `MESSAGE_CREATED` sits above the default `lastCompaction` so these messages are IN view unless
+ * a test deliberately raises that clock.
+ */
+const MESSAGE_CREATED = 1_000
+
 function toolMessage(id: string, callIds: string[]): WithParts {
     return {
-        info: { id, role: "assistant" },
+        info: { id, role: "assistant", time: { created: MESSAGE_CREATED } },
         parts: callIds.map((callID) => ({
             type: "tool",
             tool: "read",
@@ -242,7 +251,13 @@ describe("CP-ctx-054 P1 — stale authored compound-preserve remains atomic fail
         const { operation } = stageCompress(state, { preserveCallIds: ["call-stale"] })
 
         assert.throws(
-            () => assertNoStaleQueuedCompressPreserve(state, buildRawMessageIndex([])),
+            () =>
+                assertNoStaleQueuedCompressPreserve(
+                    state,
+                    buildRawMessageIndex([]),
+                    [],
+                    new Set<string>(),
+                ),
             (error: unknown) => {
                 assert.ok(error instanceof Error)
                 assert.equal(
@@ -300,7 +315,9 @@ describe("CP-ctx-054 P1 — stale authored compound-preserve remains atomic fail
         ]
         const raw = buildRawMessageIndex(rawMessages)
 
-        assert.doesNotThrow(() => assertNoStaleQueuedCompressPreserve(state, raw))
+        assert.doesNotThrow(() =>
+            assertNoStaleQueuedCompressPreserve(state, raw, rawMessages, new Set<string>()),
+        )
         assert.doesNotThrow(() => prepareStagedQueue(state, rawMessages, noopLogger))
     })
 })

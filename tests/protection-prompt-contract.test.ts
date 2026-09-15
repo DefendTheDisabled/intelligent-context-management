@@ -247,9 +247,11 @@ describe("CP-ctx-054 L7a model-visible parameter descriptions", () => {
                 'Targets to prune: compound refs — a tool output (e.g., "msg0005-01NFqK"), or an async Task callback\\\'s returned region (e.g., "msg0042-task_result") — which may be mixed in one call; or eligible compressed-block IDs (e.g., "b3"), which take a call of their own',
             ),
         )
+        // CP-ctx-061 BLOCK 16 — byte-exact over the WHOLE new description, same standard as the
+        // two above it.
         assert.ok(
             compress.includes(
-                "Refs within the range to keep beside the summary: a message ref keeps the whole message; a tool output's compound ref keeps that output and its message's text, and its other tool outputs are removed unless protected from compression",
+                "Refs within the selected range to keep beside the summary. Each ref must resolve to a message still present in the conversation. A message ref keeps every part of that message; a synchronous tool-output compound ref keeps that output with its message's text and reasoning, while other outputs in the message remain compress candidates unless independently protected or preserved.",
             ),
         )
         assert.equal(distill.includes("promoted asynchronous Task callback"), false)

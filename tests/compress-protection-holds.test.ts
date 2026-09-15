@@ -580,8 +580,13 @@ describe("CP-ctx-054 L7b cause-complete empty compress result", () => {
             user("msg_current_preserve_tool", 3, "current instruction"),
         ]
         const state = stateFor(messages)
-        const compoundRef = "msg0001-ABCDEF"
-        state.manageableIdMap.set(compoundRef, target.callID)
+        // CP-ctx-061 — a PRODUCIBLE ref, and no body-map seed. The retired fixture hand-wrote
+        // `msg0001-ABCDEF` into `manageableIdMap`, an address the mint could never issue for
+        // `call_preserve_tool` (its stripped form is `preserve_tool`, so the six-character
+        // fragment is `preser`). That only resolved because the old lookup bypassed identity
+        // entirely. Dropping the seed is the point: compress must reach its refusal through
+        // real identity resolution, proving `preserve` no longer depends on body admission.
+        const compoundRef = "msg0001-preser"
         await assertEmptyCompress(messages, state, configFor(), 1, 1, {
             preserve: [compoundRef],
         })

@@ -75,6 +75,7 @@ import type { AsyncRegionRevision } from "../messages/async-task-return"
 // `preserve-parent-resolver.ts`'s file header for why that would close a cycle.
 import { buildRawMessageIndex } from "../messages/active-representation"
 import { resolvePreserveParents } from "./preserve-parent-resolver"
+import { isMessageOutsideModelView } from "../shared-utils"
 // §9.3 Lane 3 item 1 — value import into `lib/state/*` from a sibling `lib/state/*` leaf
 // module. Safe direction: `exact-candidate-topology.ts`'s own file header states it imports
 // from neither `staged-queue.ts` nor `bind.ts`, so no cycle closes.
@@ -144,8 +145,22 @@ export class PreserveApplicationError extends Error {
  * ref-to-callID; this is the reverse lookup, matching the same pattern
  * `lib/tools/queue-result.ts`'s private `refForCallID` already uses for the same purpose (not
  * imported from there — `lib/state/*` does not depend on `lib/tools/*`).
+ *
+ * CP-ctx-061 §3.4 — THE STAGED LABEL COMES FIRST, and the reason is not preference. The body map
+ * is now the wrong place to look for the address of a preserved output: compress no longer
+ * resolves `preserve` through it, so the whole population this CP makes preservable — an output
+ * body protection kept OUT of that map — has no entry there to find. The map reverse-scan is
+ * retained as the second source for operations staged before labels existed (or by a fixture
+ * that omits them), and the raw CallID remains the truthful floor. Nothing here resolves
+ * identity; the CallID is already known and this only chooses how to NAME it.
  */
-function refOrCallIdForApplicationFailure(state: SessionState, callId: string): string {
+function refOrCallIdForApplicationFailure(
+    state: SessionState,
+    op: StagedCompressOperation,
+    callId: string,
+): string {
+    const labelled = op.preserveRefLabels?.find((entry) => entry.callID === callId)
+    if (labelled) return labelled.ref
     for (const [ref, mappedCallId] of state.manageableIdMap) {
         if (mappedCallId === callId) return ref
     }
@@ -1949,17 +1964,49 @@ export function prepareStagedQueue(
         // current-turn exclusion) is not spuriously failed for a target it was never going to
         // apply preserve evidence for.
         const raw = buildRawMessageIndex(messages)
+        // CP-ctx-061 §3.3 — the compression snapshot is derived BEFORE the preserve
+        // preconditions, because those preconditions now ask a CURRENT-VIEW question and not
+        // merely a raw-membership one. A parent can survive in raw history while an intervening
+        // compression or a native compaction has taken it out of the model's view; honoring an
+        // affirmative retention commitment against a message the model can no longer see is the
+        // same raw-membership hole the stage-time gate closes, and a queued operation must not
+        // reach application through it. BOTH populations are checked on the same footing: a
+        // stale whole-message preserve is no more honorable than a stale output.
+        //
+        // This sits on the SHARED preparation path deliberately. Explicit `execute-management`
+        // and autonomous overflow both converge here, so neither can be protected while the
+        // other is not.
+        const compression = deriveCurrentCompressionSnapshot(state, raw)
+        const preservedParentIsCurrent = (messageId: string): boolean => {
+            const index = raw.messageIndexById.get(messageId)
+            const message = index === undefined ? undefined : messages[index]
+            if (!message) return false
+            return !isMessageOutsideModelView(state, message, compression.view.omittedMessageIds)
+        }
         for (const op of effectiveOps) {
             if (op.tool !== "compress") continue
             const resolution = resolvePreserveParents(raw, op.preserveCallIds)
             if (!resolution.resolved) {
                 throw new PreserveApplicationError(
-                    refOrCallIdForApplicationFailure(state, resolution.unresolvedCallIds[0]),
+                    refOrCallIdForApplicationFailure(state, op, resolution.unresolvedCallIds[0]),
                 )
             }
+            for (const pair of resolution.pairs) {
+                if (!preservedParentIsCurrent(pair.parentMessageId)) {
+                    throw new PreserveApplicationError(
+                        refOrCallIdForApplicationFailure(state, op, pair.callId),
+                    )
+                }
+            }
+            for (const messageId of op.outputAuthorityEvidence.messagePreserveIds) {
+                if (!preservedParentIsCurrent(messageId)) {
+                    // §3.4 — the message domain keeps the stable reverse map; no second label.
+                    throw new PreserveApplicationError(
+                        state.messageRefs.byRawId.get(messageId) ?? messageId,
+                    )
+                }
+            }
         }
-
-        const compression = deriveCurrentCompressionSnapshot(state, raw)
         const recordedBlockIds = new Set(state.outputAuthority.records.map((record) =>
             record.kind === "recorded-v6-exact-compress" ? record.record.createdBlockId : record.createdBlockId))
         // Revalidate block reach once per application, before exact/degraded branching. A
@@ -2930,18 +2977,19 @@ function compressDraftFor(
     // for the draft's own consistency and its `omittedMessageIds`, not as the CJ-4.3 gate the
     // paragraph below describes; `tests/compress-preserve-commit.test.ts` drives the real path.
     //
-    // A preserved output keeps its PARENT alive, so that parent is RETAINED rather than
-    // removable - and it enters the selected domain HERE, from the preserve, not from the
-    // staged operation. `op.manageableMessageIds` is the REMOVAL set: `compress.ts` excludes a
-    // message holding a preserved (or protected) part from it at `hasProtectedPart`, because
-    // the preserve keeps the whole containing message. So a preserved output's parent is, by
-    // construction, never in that array. The former `selected.includes(parent)` filter could
-    // therefore admit nothing, `retained` was always empty, and CJ-4.3 — every preserve
-    // evidence must name a retained parent — rejected EVERY commit carrying a compound-ref
-    // preserve (`preserve evidence names <parent>, which is not retained`; 14 production
-    // failures across 6 sessions, 2026-08-31..09-06, two of them overflow auto-applies). The
-    // fixture that kept this green placed the parent inside `manageableMessageIds`, a shape the
-    // tool never produces; `tests/compress-preserve-commit.test.ts` now drives the real tool.
+    // A preserved output keeps its PARENT from being removed, so that parent is RETAINED rather
+    // than removable — without implying that every sibling output survives. Eligible sibling
+    // bodies may still receive CI-1 effects. The parent enters the selected domain HERE, from the
+    // preserve, not from the staged removal set. `op.manageableMessageIds` is the REMOVAL set:
+    // `compress.ts` excludes a parent holding a preserved (or protected) part, so a preserved
+    // output's parent is, by construction, never in that array. The former
+    // `selected.includes(parent)` filter could therefore admit nothing, `retained` was always
+    // empty, and CJ-4.3 — every preserve evidence must name a retained parent — rejected EVERY
+    // commit carrying a compound-ref preserve (`preserve evidence names <parent>, which is not
+    // retained`; 14 production failures across 6 sessions, 2026-08-31..09-06, two of them
+    // overflow auto-applies). The fixture that kept this green placed the parent inside
+    // `manageableMessageIds`, a shape the tool never produces;
+    // `tests/compress-preserve-commit.test.ts` now drives the real tool.
     //
     // CJ-4.1's partition — selected = removable ⊎ retained — is satisfied by composing the
     // domain from both halves. The `!retainedSet.has` filter on removable is defensive only:

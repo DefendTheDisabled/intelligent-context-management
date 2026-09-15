@@ -13,15 +13,9 @@ export interface CompressToolArgs {
         endId: string
         summary: string
     }
-    /**
-     * CP-033 §4.2 — canonical `bN` refs whose stored text is NOT carried into the summary.
-     *
-     * Typed here rather than read through the `(args as any).preserve` escape hatch its sibling
-     * uses. That hatch exists because this interface has never mirrored the schema's optional
-     * arguments; propagating it for a new field would trade real type coverage for symmetry
-     * with a gap. `preserve` is deliberately left as it is — correcting it is not this CP's
-     * scope, and its call sites are outside this change.
-     */
+    /** Refs retained beside the summary against this compress. */
+    preserve?: string[]
+    /** Canonical `bN` refs whose stored text is not carried into the summary. */
     replace?: string[]
 }
 

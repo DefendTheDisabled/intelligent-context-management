@@ -203,10 +203,19 @@ describe("CP-038 4.15.9 - compress argument-schema describes", () => {
         const s = src("lib/tools/compress.ts")
         // Behavior pin only: the deleted prose sentence was not byte-identical to this describe.
         assert.ok(s.includes("Complete technical summary replacing the range's eligible messages"))
+        // CP-ctx-061 BLOCK 16 — the describe now states the current-parent requirement and the
+        // SELECTIVE sibling outcome, which the retired text got backwards ("removed unless
+        // protected from compression" omitted `preserve` as an independent basis).
         assert.ok(
             s.includes(
-                "Refs within the range to keep beside the summary: a message ref keeps the whole message; a tool output's compound ref keeps that output and its message's text, and its other tool outputs are removed unless protected from compression",
+                "Refs within the selected range to keep beside the summary. Each ref must resolve to a message still present in the conversation. A message ref keeps every part of that message; a synchronous tool-output compound ref keeps that output with its message's text and reasoning, while other outputs in the message remain compress candidates unless independently protected or preserved.",
             ),
+        )
+        assert.ok(
+            !s.includes(
+                "Refs within the range to keep beside the summary: a message ref keeps the whole message",
+            ),
+            "the retired describe must be gone, not merely supplemented",
         )
         // Negatives pin the COMPLETE emitted describe, not a fragment. 4.15.9's corpus governs
         // model-visible surfaces; a bare fragment also matches developer-facing source comments,

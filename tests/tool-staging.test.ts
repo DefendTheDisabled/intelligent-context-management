@@ -122,7 +122,7 @@ function assistantMessage(parts: any[], id = "a1", created = 200): any {
     }
 }
 
-function makeState(callID = "call-read", ref = "msg0001-read01", tool = "read"): any {
+function makeState(callID = "call_read01aaaa", ref = "msg0001-read01", tool = "read"): any {
     const state = createSessionState()
     state.contextAwareness.managementPhaseActive = true
     state.contextAwareness.lastTokenCount = 800
@@ -270,7 +270,7 @@ async function runExecute(state: any, messages: any[], config = makeConfig()) {
 }
 
 function compressMessages(
-    firstTools: any | any[] = toolPart("call-read", "read", "ORIGINAL OUTPUT ".repeat(200)),
+    firstTools: any | any[] = toolPart("call_read01aaaa", "read", "ORIGINAL OUTPUT ".repeat(200)),
 ): any[] {
     const toolParts = Array.isArray(firstTools) ? firstTools : [firstTools]
     return [
@@ -284,15 +284,15 @@ describe("prune tool staging", () => {
     it("queues validated prune decisions without changing rendered context or arming baselines", async () => {
         const state = makeState()
         const config = makeConfig()
-        const messages = [userMessage(), assistantMessage([toolPart("call-read")])]
+        const messages = [userMessage(), assistantMessage([toolPart("call_read01aaaa")])]
         const before = rendered(state, messages, config)
 
         const { result, capture } = await runPrune(state, messages, config)
 
         assert.equal(state.stagedOps.length, 1)
         assert.equal(state.stagedOps[0].tool, "prune")
-        assert.deepEqual((state.stagedOps[0] as any).callIDs, ["call-read"])
-        assert.equal(state.outputAuthority.outputs.revisions["call-read"], undefined)
+        assert.deepEqual((state.stagedOps[0] as any).callIDs, ["call_read01aaaa"])
+        assert.equal(state.outputAuthority.outputs.revisions["call_read01aaaa"], undefined)
         assert.equal(rendered(state, messages, config), before)
         assert.equal(state.contextAwareness.postManagementBaseline, null)
         assert.equal(state.phaseHadManagementTool, false)
@@ -309,10 +309,10 @@ describe("prune tool staging", () => {
     it("surfaces last-write-wins and staged-compress subsumption notes", async () => {
         const state = makeState()
         const config = makeConfig()
-        const messages = [userMessage(), assistantMessage([toolPart("call-read")])]
+        const messages = [userMessage(), assistantMessage([toolPart("call_read01aaaa")])]
         stageOperation(state, {
             tool: "extract-distill",
-            callID: "call-read",
+            callID: "call_read01aaaa",
             replacementText: "prior",
             originalTokens: 100,
             replacementTokens: 10,
@@ -324,7 +324,7 @@ describe("prune tool staging", () => {
             anchorMessageId: "a1",
             expandedSummary: "summary",
             consumedBlockIds: [],
-            manageableToolIds: ["call-read"],
+            manageableToolIds: ["call_read01aaaa"],
             manageableMessageIds: ["a1"],
             preserveCallIds: [],
             outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
@@ -404,7 +404,7 @@ describe("extract-distill tool staging", () => {
         const config = makeConfig()
         const messages = [
             userMessage(),
-            assistantMessage([toolPart("call-read", "read", "ORIGINAL CONTENT ".repeat(200))]),
+            assistantMessage([toolPart("call_read01aaaa", "read", "ORIGINAL CONTENT ".repeat(200))]),
         ]
         const before = rendered(state, messages, config)
 
@@ -412,9 +412,9 @@ describe("extract-distill tool staging", () => {
 
         assert.equal(state.stagedOps.length, 1)
         assert.equal(state.stagedOps[0].tool, "extract-distill")
-        assert.equal((state.stagedOps[0] as any).callID, "call-read")
+        assert.equal((state.stagedOps[0] as any).callID, "call_read01aaaa")
         assert.match((state.stagedOps[0] as any).replacementText, /\[extract-distill output\]/)
-        assert.equal(state.outputAuthority.outputs.revisions["call-read"], undefined)
+        assert.equal(state.outputAuthority.outputs.revisions["call_read01aaaa"], undefined)
         assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "no replacement authority before execution")
         assert.equal(rendered(state, messages, config), before)
         assert.equal(state.contextAwareness.postManagementBaseline, null)
@@ -432,11 +432,11 @@ describe("extract-distill tool staging", () => {
         const config = makeConfig()
         const messages = [
             userMessage(),
-            assistantMessage([toolPart("call-read", "read", "ORIGINAL CONTENT ".repeat(200))]),
+            assistantMessage([toolPart("call_read01aaaa", "read", "ORIGINAL CONTENT ".repeat(200))]),
         ]
         stageOperation(state, {
             tool: "prune",
-            callIDs: ["call-read"],
+            callIDs: ["call_read01aaaa"],
             plannedDelta: 90,
             origins: new Map(),
         })
@@ -445,7 +445,7 @@ describe("extract-distill tool staging", () => {
             anchorMessageId: "a1",
             expandedSummary: "summary",
             consumedBlockIds: [],
-            manageableToolIds: ["call-read"],
+            manageableToolIds: ["call_read01aaaa"],
             manageableMessageIds: ["a1"],
             preserveCallIds: [],
             outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
@@ -483,7 +483,7 @@ describe("extract-distill tool staging", () => {
         })
         const messages = [
             userMessage(),
-            assistantMessage([toolPart("call-read", "read", "ORIGINAL CONTENT ".repeat(200))]),
+            assistantMessage([toolPart("call_read01aaaa", "read", "ORIGINAL CONTENT ".repeat(200))]),
         ]
 
         const { result } = await runDistill(state, messages, config)
@@ -544,12 +544,12 @@ describe("compress tool staging", () => {
         assert.equal(op.anchorMessageId, "a1")
         assert.equal(op.expandedSummary, "short summary")
         assert.deepEqual(op.consumedBlockIds, [])
-        assert.deepEqual(op.manageableToolIds, ["call-read"])
+        assert.deepEqual(op.manageableToolIds, ["call_read01aaaa"])
         assert.deepEqual(op.manageableMessageIds, ["a1", "a2"])
         assert.equal(op.newSummaryTokens > countTokens(op.expandedSummary), true)
         assert.equal(op.plannedDelta, op.liveRemoved - op.newSummaryTokens)
         assert.equal(state.compressSummaries.length, 0)
-        assert.equal(state.outputAuthority.outputs.revisions["call-read"], undefined)
+        assert.equal(state.outputAuthority.outputs.revisions["call_read01aaaa"], undefined)
         assert.equal(Object.hasOwn(state.manage, "messageIds"), false)
         assert.equal(rendered(state, messages, config), before)
         assert.equal(state.contextAwareness.postManagementBaseline, null)
@@ -569,11 +569,11 @@ describe("compress tool staging", () => {
         const state = makeState()
         const config = makeConfig()
         const rawOutput = "ORIGINAL OUTPUT ".repeat(200)
-        const messages = compressMessages(toolPart("call-read", "read", rawOutput))
+        const messages = compressMessages(toolPart("call_read01aaaa", "read", rawOutput))
         const replacement = "[extract-distill output]\n\nDistilled:\nshort"
         stageOperation(state, {
             tool: "extract-distill",
-            callID: "call-read",
+            callID: "call_read01aaaa",
             replacementText: replacement,
             originalTokens: countTokens(rawOutput),
             replacementTokens: countTokens(replacement),
@@ -592,7 +592,7 @@ describe("compress tool staging", () => {
             compressOp.liveRemoved >= countTokens(rawOutput),
             "the raw output is valued, not a stub that will never exist",
         )
-        assert.equal(state.outputAuthority.outputs.revisions["call-read"], undefined, "estimate does not create authority")
+        assert.equal(state.outputAuthority.outputs.revisions["call_read01aaaa"], undefined, "estimate does not create authority")
         assert.equal(
             Object.keys(state.outputAuthority.outputs.revisions).length,
             0,
@@ -602,15 +602,15 @@ describe("compress tool staging", () => {
 
     it("surfaces rule 2 staged prune/distill subsumption notes", async () => {
         const state = makeState()
-        addManageable(state, "call-other", "msg0001-otherr")
+        addManageable(state, "call_otherraaa", "msg0001-otherr")
         const config = makeConfig()
         const messages = compressMessages([
-            toolPart("call-read", "read", "ORIGINAL OUTPUT ".repeat(200)),
-            toolPart("call-other", "read", "OTHER OUTPUT ".repeat(200)),
+            toolPart("call_read01aaaa", "read", "ORIGINAL OUTPUT ".repeat(200)),
+            toolPart("call_otherraaa", "read", "OTHER OUTPUT ".repeat(200)),
         ] as any)
         stageOperation(state, {
             tool: "extract-distill",
-            callID: "call-read",
+            callID: "call_read01aaaa",
             replacementText: "[extract-distill output]\n\nDistilled:\nshort",
             originalTokens: 100,
             replacementTokens: 10,
@@ -619,7 +619,7 @@ describe("compress tool staging", () => {
         })
         stageOperation(state, {
             tool: "prune",
-            callIDs: ["call-other"],
+            callIDs: ["call_otherraaa"],
             plannedDelta: 90,
             origins: new Map(),
         })
@@ -638,15 +638,15 @@ describe("compress tool staging", () => {
 
     it("surfaces rule 3 concert and rule 8 preserved-prune notes", async () => {
         const state = makeState()
-        addManageable(state, "call-other", "msg0001-otherr")
+        addManageable(state, "call_otherraaa", "msg0001-otherr")
         const config = makeConfig()
         const messages = compressMessages([
-            toolPart("call-read", "read", "ORIGINAL OUTPUT ".repeat(200)),
-            toolPart("call-other", "read", "OTHER OUTPUT ".repeat(200)),
+            toolPart("call_read01aaaa", "read", "ORIGINAL OUTPUT ".repeat(200)),
+            toolPart("call_otherraaa", "read", "OTHER OUTPUT ".repeat(200)),
         ] as any)
         stageOperation(state, {
             tool: "extract-distill",
-            callID: "call-read",
+            callID: "call_read01aaaa",
             replacementText: "[extract-distill output]\n\nDistilled:\nshort",
             originalTokens: 100,
             replacementTokens: 10,
@@ -655,7 +655,7 @@ describe("compress tool staging", () => {
         })
         stageOperation(state, {
             tool: "prune",
-            callIDs: ["call-other"],
+            callIDs: ["call_otherraaa"],
             plannedDelta: 90,
             origins: new Map(),
         })
@@ -739,7 +739,7 @@ describe("compress tool staging", () => {
         await runCompress(state, messages, config, undefined, ["msg0001-read01"])
 
         const op = state.stagedOps[0] as any
-        assert.deepEqual(op.preserveCallIds, ["call-read"])
+        assert.deepEqual(op.preserveCallIds, ["call_read01aaaa"])
         assert.deepEqual(op.manageableMessageIds, ["a2"])
 
         const raw = buildRawMessageIndex(messages)
@@ -748,7 +748,7 @@ describe("compress tool staging", () => {
         if (candidate.valid) {
             assert.deepEqual(candidate.topology.retainedMessageIds, ["a1"])
             assert.deepEqual(candidate.topology.preserveEvidence, [
-                { callId: "call-read", parentMessageId: "a1", reason: "authored-preserve" },
+                { callId: "call_read01aaaa", parentMessageId: "a1", reason: "authored-preserve" },
             ])
             assert.deepEqual(
                 candidate.topology.outputEffects,
@@ -762,14 +762,14 @@ describe("compress tool staging", () => {
         const state = makeState()
         const config = makeConfig()
         const messages = compressMessages([
-            toolPart("call-read", "read", "CALL X OUTPUT ".repeat(50)),
+            toolPart("call_read01aaaa", "read", "CALL X OUTPUT ".repeat(50)),
             toolPart("call-y", "read", "CALL Y OUTPUT ".repeat(50)),
         ] as any)
 
         await runCompress(state, messages, config, undefined, ["msg0001", "msg0001-read01"])
 
         const op = state.stagedOps[0] as any
-        assert.deepEqual(op.preserveCallIds, ["call-read"])
+        assert.deepEqual(op.preserveCallIds, ["call_read01aaaa"])
         assert.deepEqual(op.outputAuthorityEvidence.messagePreserveIds, ["a1"])
         assert.deepEqual(op.manageableMessageIds, ["a2"])
         assert.deepEqual(
@@ -784,7 +784,7 @@ describe("compress tool staging", () => {
         if (candidate.valid) {
             assert.deepEqual(candidate.topology.retainedMessageIds, ["a1"])
             assert.deepEqual(candidate.topology.preserveEvidence, [
-                { callId: "call-read", parentMessageId: "a1", reason: "authored-preserve" },
+                { callId: "call_read01aaaa", parentMessageId: "a1", reason: "authored-preserve" },
             ])
             assert.deepEqual(
                 candidate.topology.outputEffects,
@@ -799,14 +799,14 @@ describe("compress tool staging", () => {
         const config = makeConfig()
         const messages = compressMessages([
             toolPart("call-task", "task", "TASK OUTPUT ".repeat(50)),
-            toolPart("call-read", "read", "READ OUTPUT ".repeat(50)),
+            toolPart("call_read01aaaa", "read", "READ OUTPUT ".repeat(50)),
         ] as any)
 
         await runCompress(state, messages, config)
 
         const op = state.stagedOps[0] as any
         assert.deepEqual(op.manageableMessageIds, ["a2"])
-        assert.deepEqual(op.manageableToolIds, ["call-read"])
+        assert.deepEqual(op.manageableToolIds, ["call_read01aaaa"])
         assert.deepEqual(op.outputAuthorityEvidence.externalBases, [
             { parentMessageId: "a1", parentBases: ["configured-protection"] },
         ])
@@ -821,7 +821,7 @@ describe("compress tool staging", () => {
             )
             assert.deepEqual(candidate.topology.outputEffects, [
                 {
-                    callId: "call-read",
+                    callId: "call_read01aaaa",
                     parentMessageId: "a1",
                     disposition: "surviving-revision",
                     parentBases: ["configured-protection"],
@@ -1211,7 +1211,7 @@ describe("CP-042 observable retry state", () => {
 
     it("extract-distill all-target and mixed failures set retry while mixed staging still advances", async () => {
         const allFailed = makeState()
-        const messages = [userMessage(), assistantMessage([toolPart("call-read")])]
+        const messages = [userMessage(), assistantMessage([toolPart("call_read01aaaa")])]
         const allCapture = { prompts: [] as string[] }
         const allTool = createDistillTool(
             context(allFailed, makeClient(messages, allCapture), makeConfig()),
@@ -1257,7 +1257,7 @@ describe("CP-042 observable retry state", () => {
     it("successful staging does not resolve an earlier retry", async () => {
         const state = makeState()
         state.turnHasUnresolvedManagementRetry = true
-        const messages = [userMessage(), assistantMessage([toolPart("call-read")])]
+        const messages = [userMessage(), assistantMessage([toolPart("call_read01aaaa")])]
 
         await runRegisteredPrune(state, messages, { ids: ["msg0001-read01"] })
 
@@ -1270,7 +1270,7 @@ describe("CP-042 observable retry state", () => {
         const state = makeState()
         stageOperation(state, {
             tool: "prune",
-            callIDs: ["call-read"],
+            callIDs: ["call_read01aaaa"],
             plannedDelta: 10,
             origins: new Map(),
         })
@@ -1315,7 +1315,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
     function executeAuthoringMessages(): any[] {
         return [
             userMessage(),
-            assistantMessage([toolPart("call-read")], "a1", 200),
+            assistantMessage([toolPart("call_read01aaaa")], "a1", 200),
             // `id` is set explicitly because `resolveAuthoredKey` requires BOTH a callID and
             // a part id, and the shared `toolPart` helper sets no id. Without it the key
             // fails to resolve, `bound` is null, and the whole fixture silently exercises
@@ -1331,7 +1331,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
     function stagedPrune(state: any): void {
         stageOperation(state, {
             tool: "prune",
-            callIDs: ["call-read"],
+            callIDs: ["call_read01aaaa"],
             plannedDelta: 10,
             origins: new Map(),
             // Required, not decorative: this prune is visible and record-producing, so
@@ -1344,7 +1344,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
                 messageId: "a1",
                 partIndex: 0,
                 partId: "p-read",
-                callId: "call-read",
+                callId: "call_read01aaaa",
             },
         } as any)
     }
@@ -1374,7 +1374,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
         // only when `bound` is non-null. An earlier draft of this fixture asserted the
         // queue alone and passed while the authored key never resolved and bind never ran.
         assert.ok(
-            state.outputAuthority.outputs.revisions["call-read"].revisions.some((r: { commit: { kind: string } }) => r.commit.kind === "tool-call"),
+            state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.some((r: { commit: { kind: string } }) => r.commit.kind === "tool-call"),
             "bind produced output revisions, so the corrupted case below fails at bind",
         )
     })
@@ -1511,7 +1511,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
     function unidentifiableExecutePart(): any[] {
         return [
             userMessage(),
-            assistantMessage([toolPart("call-read")], "a1", 200),
+            assistantMessage([toolPart("call_read01aaaa")], "a1", 200),
             assistantMessage([toolPart("call-exec", "execute-management", "")], "a3", 400),
         ]
     }
@@ -1520,7 +1520,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
     function twoExecuteParts(): any[] {
         return [
             userMessage(),
-            assistantMessage([toolPart("call-read")], "a1", 200),
+            assistantMessage([toolPart("call_read01aaaa")], "a1", 200),
             assistantMessage(
                 [
                     { ...toolPart("call-exec-1", "execute-management", ""), id: "p-exec-1" },
@@ -1544,9 +1544,9 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
 
             // It APPLIED — degrading is not refusing.
             assert.equal(state.stagedOps.length, 0, "the queue applied")
-            assert.equal(state.outputAuthority.outputs.revisions["call-read"].revisions.at(-1).representation.kind, "prune", "and reached live state")
+            assert.equal(state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.at(-1).representation.kind, "prune", "and reached live state")
             // …and committed NOTHING. This is the half that distinguishes degrade from bind.
-            assert.equal(state.outputAuthority.outputs.revisions["call-read"].revisions.at(-1).commit.kind, "legacy-unanchored", "degraded authority is not an exact commit")
+            assert.equal(state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.at(-1).commit.kind, "legacy-unanchored", "degraded authority is not an exact commit")
             assert.deepEqual(state.outputAuthority.records, [], "and no compression records")
 
             const signature = warnings.filter((w) => w.message === COMMIT_BOUNDARY_UNRESOLVED)
@@ -1568,7 +1568,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
 
         assert.equal(state.stagedOps.length, 0, "the queue applied")
         assert.ok(
-            state.outputAuthority.outputs.revisions["call-read"].revisions.some((r: { commit: { kind: string } }) => r.commit.kind === "tool-call"),
+            state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.some((r: { commit: { kind: string } }) => r.commit.kind === "tool-call"),
             "and BOUND — revisions exist, which only `installBoundCommit` writes",
         )
         assert.equal(
@@ -1975,7 +1975,7 @@ describe("CP-033 §4.7 — semantic effect guard at the compress tool", () => {
         // a manageable tool part, so real relief exists.
         const { state, messages } = blockFixture([
             text("anchor message"),
-            toolPart("call-read", "read", "OUTPUT ".repeat(50)),
+            toolPart("call_read01aaaa", "read", "OUTPUT ".repeat(50)),
         ])
 
         const { result } = await runCompress(state, messages, makeConfig(), {
@@ -2367,13 +2367,13 @@ describe("CP-ctx-055 §8.1 — same-message compress attribution", () => {
 describe("CP-ctx-055 C3 — every staging handler receives invocation identity", () => {
     it("extract-distill stages each target under its invoking call", async () => {
         const state = makeState()
-        addManageable(state, "call-other", "msg0001-other1")
+        addManageable(state, "call_otherraaa", "msg0001-other1")
         const config = makeConfig()
         const messages = [
             userMessage(),
             assistantMessage([
-                toolPart("call-read"),
-                toolPart("call-other", "read", "OTHER OUTPUT ".repeat(120)),
+                toolPart("call_read01aaaa"),
+                toolPart("call_otherraaa", "read", "OTHER OUTPUT ".repeat(120)),
             ]),
             assistantMessage(
                 [
@@ -2419,11 +2419,11 @@ describe("CP-ctx-055 C3 — every staging handler receives invocation identity",
 
     it("tool-output prune stages each target under its invoking call", async () => {
         const state = makeState()
-        addManageable(state, "call-other", "msg0001-other1")
+        addManageable(state, "call_otherraaa", "msg0001-other1")
         const config = makeConfig()
         const messages = [
             userMessage(),
-            assistantMessage([toolPart("call-read"), toolPart("call-other")]),
+            assistantMessage([toolPart("call_read01aaaa"), toolPart("call_otherraaa")]),
             assistantMessage(
                 [
                     { ...toolPart("call-prune-1", "prune", "", {}), id: "part-prune-1" },
@@ -2503,7 +2503,7 @@ async function runCp055ConcurrentExecuteFixture(): Promise<{
     state.sessionId = "ses_cp055_parallel_execute"
     stageOperation(state, {
         tool: "prune",
-        callIDs: ["call-read"],
+        callIDs: ["call_read01aaaa"],
         plannedDelta: 200,
         origins: new Map(),
         authoredKey: {
@@ -2512,13 +2512,13 @@ async function runCp055ConcurrentExecuteFixture(): Promise<{
             messageCreatedAt: 200,
             partIndex: 0,
             partId: "part-read",
-            callId: "call-read",
+            callId: "call_read01aaaa",
         },
     })
     const messages = [
         userMessage(),
         assistantMessage(
-            [{ ...toolPart("call-read"), id: "part-read" }],
+            [{ ...toolPart("call_read01aaaa"), id: "part-read" }],
             "read-authoring",
             200,
         ),
@@ -2636,7 +2636,7 @@ describe("CP-ctx-055 §8.3 — concurrent execute attribution", () => {
 
     it("the second invocation adds no output revision or compression record", async () => {
         const { state } = await runCp055ConcurrentExecuteFixture()
-        assert.equal(state.outputAuthority.outputs.revisions["call-read"].revisions.length, 1)
+        assert.equal(state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.length, 1)
         assert.deepEqual(state.outputAuthority.records, [])
     })
 
@@ -2655,7 +2655,7 @@ describe("CP-ctx-055 C4 — commit-boundary keying observability", () => {
         const state = makeState()
         stageOperation(state, {
             tool: "prune",
-            callIDs: ["call-read"],
+            callIDs: ["call_read01aaaa"],
             plannedDelta: 200,
             origins: new Map(),
             authoredKey: {
@@ -2664,13 +2664,13 @@ describe("CP-ctx-055 C4 — commit-boundary keying observability", () => {
                 messageCreatedAt: 200,
                 partIndex: 0,
                 partId: "part-read",
-                callId: "call-read",
+                callId: "call_read01aaaa",
             },
         })
         const messages = [
             userMessage(),
             assistantMessage(
-                [{ ...toolPart("call-read"), id: "part-read" }],
+                [{ ...toolPart("call_read01aaaa"), id: "part-read" }],
                 "read-authoring",
                 200,
             ),

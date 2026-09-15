@@ -181,7 +181,7 @@ const readToolMessage = (callID: string): any => ({
 
 const REGION_REF = "msg0002-task_result"
 const TOOL_REF = "msg0003-aaaaaa"
-const TOOL_CALL = "call-ordinary"
+const TOOL_CALL = "call_aaaaaabbb"
 
 /**
  * instruction → task start → callback, optionally plus an ordinary tool output. Message refs are
@@ -1060,9 +1060,14 @@ describe("CP-040 §3.5.2 — a region inside a folding compress gets its subsump
         const result = await compressPreserving(s.state, s.messages, [REGION_REF])
 
         assert.equal(result.ok, false)
+        // CP-ctx-061 §4.3 — the parent is selected and current and holds NO synchronous sibling
+        // matching `task_result`, so the zero-match fallback reaches the region verdict. The body
+        // states only the fact the standing prompt does not give the agent: region refs are not
+        // accepted. The retired text restated the failure channel, the ref's own form, the
+        // message-ref method the prompt already teaches, and a false whole-message claim.
         assert.equal(
             result.message,
-            "Compress failed: preserve ref msg0002-task_result has async-callback-region form, but compress preserves whole messages. Use msg0002 to keep the containing message. No changes applied.",
+            "preserve ref msg0002-task_result: region refs not accepted",
         )
         assert.deepEqual(s.state.stagedOps, before.stagedOps, "no region alias is staged")
         assert.deepEqual([...s.state.stagedPrimaryTargets], before.stagedPrimaryTargets)
@@ -1103,10 +1108,12 @@ describe("CP-040 §3.5.2 — a region inside a folding compress gets its subsump
         assert.equal(toolOp.manageableToolIds.includes(TOOL_CALL), false)
     })
 
-    it("keeps outside-range regions, malformed refs, and unresolved CallID refs on the generic error", async () => {
-        const generic = (ref: string) =>
-            `Compress failed: preserve ref ${ref} not found in range. No changes applied. Verify the compound ref exists within the specified range boundaries.`
-
+    it("separates outside-range, malformed, and unresolved-CallID refs into three typed causes", async () => {
+        // CP-ctx-061 §4.3 — the retired body gave all three the SAME sentence, "not found in
+        // range … Verify the compound ref exists within the specified range boundaries." That was
+        // false for the malformed ref (which is not a compound ref at all) and unactionable for
+        // the unresolved one (which IS in range — only its fragment matches nothing). The three
+        // bodies below are three DIFFERENT strings, and that difference is the assertion.
         const outside = scenario()
         const outsideResult = await compressPreserving(
             outside.state,
@@ -1116,15 +1123,28 @@ describe("CP-040 §3.5.2 — a region inside a folding compress gets its subsump
             "msg0001",
         )
         assert.equal(outsideResult.ok, false)
-        assert.equal(outsideResult.message, generic(REGION_REF))
+        // Its parent lies outside the SELECTED RANGE, so it fails on the parent cause and never
+        // reaches sibling enumeration or the region verdict — §3.2's precedence, observable.
+        assert.equal(outsideResult.message, `preserve ref ${REGION_REF}: not found`)
 
-        for (const ref of ["not-a-canonical-ref", "msg0002-abcdef"] as const) {
+        const cases: ReadonlyArray<readonly [string, string]> = [
+            [
+                "not-a-canonical-ref",
+                "preserve ref not-a-canonical-ref: not a valid message ref or synchronous tool-output compound ref",
+            ],
+            // In range and current; `abcdef` is CallID-SHAPED and matches no sibling, so it takes
+            // the ordinary zero-match body rather than the region one.
+            ["msg0002-abcdef", "preserve ref msg0002-abcdef: no match"],
+        ]
+        for (const [ref, expected] of cases) {
             const s = scenario()
             const result = await compressPreserving(s.state, s.messages, [ref])
             assert.equal(result.ok, false)
-            assert.equal(result.message, generic(ref))
+            assert.equal(result.message, expected)
             assert.equal(s.state.stagedOps.length, 0)
         }
+        // The three causes must not collapse back into one shared string.
+        assert.equal(new Set([outsideResult.message, cases[0][1], cases[1][1]]).size, 3)
     })
 
     it("DISCRIMINATING CONTROL: a compress that does NOT fold the callback emits no note", async () => {

@@ -978,25 +978,16 @@ export const insertManagementContext = (
         return
     }
 
-    // === CP-ctx-047 §7 item 9: ADDRESS-MAP CONSTRUCTION, RE-HOMED ===
-    // The map is built HERE, at a phase-active site, rather than inside the manageable-items
-    // renderer. Two facts, not one.
+    // === BODY ADDRESS-MAP CONSTRUCTION ===
+    // The retired renderer no longer owns this phase-local map. `manageableIdMap` admits and
+    // resolves synchronous output refs for body management; promotion and body diagnostics share
+    // that state. Compress resolves `preserve` identities from its fresh range evidence instead —
+    // preserving an output grants no body authority and never requires admission to this map.
     //
-    // (1) The renderer has gone (§7 item 8), and the map outlives it.
-    // (2) It repairs a present defect. `buildManageableIdMap` had exactly one production call
-    //     site, nested in `buildManageableItemsList`, which runs only under
-    //     `pruneOrDistillEnabled` — while `compress.ts:247` resolves a compound-ref `preserve`
-    //     through this same map and throws when the lookup misses. In a COMPRESS-ONLY
-    //     configuration nothing ever built the map, so an ordinary compound-ref `preserve`
-    //     could not resolve. A map's lifetime must not depend on a renderer whose capability
-    //     gate is NARROWER than the map's own consumers.
-    //
-    // `anyToolEnabled` is therefore the correct gate: it is the union the capability resolver
-    // already computes (`reset-eligibility.ts:86`), so it covers every staging tool that can
-    // consume the map — compress included — and cannot drift from the resolver.
-    //
-    // Ordering matters and is guaranteed by placement: this runs before the capacity growth
-    // block below, so `growManageableIdMap` always appends to a built map, never creates one.
+    // Keep the existing `anyToolEnabled` construction gate in this CP. Narrowing the map's phase
+    // lifetime is not required for correct preserve resolution and would enlarge this repair into
+    // an unrelated eligibility/lifecycle change. Ordering remains load-bearing: build before the
+    // capacity-growth block so `growManageableIdMap` appends to an initialized map.
     if (state.contextAwareness.managementPhaseActive && anyToolEnabled) {
         if (!state.manageableIdMapFrozen) {
             buildManageableIdMap(state, config, logger, messages, active)

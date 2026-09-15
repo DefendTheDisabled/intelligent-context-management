@@ -9,11 +9,12 @@
  * assume changing map construction changes either growth gate, so the two were decided separately.
  *
  * THE REASON, which is the thing actually worth pinning: `asyncRegionListMap` has no compress
- * consumer. Compress resolves region authority through the GRANT store (`promotedCallIds` via
- * `regionGrantKey`), and it rejects a region-form `preserve` outright on GRAMMAR, at
- * `compress.ts:239-245`, BEFORE it ever reaches the `manageableIdMap` lookup at `:247`. So a
- * compress-only session has nothing to do with the region list, and building one for it would be
- * work with no consumer - the opposite error from step 1's, where a real consumer had no producer.
+ * consumer. For a selected, current compound target, compress first resolves the fragment against
+ * synchronous CallIDs in its parent. A concrete match wins even when grammar classifies that
+ * spelling as region-shaped; only a zero-match region-shaped fragment is refused at compress's
+ * message-selection scale. Neither path consults the region list. Building one for a compress-only
+ * session would therefore be work with no consumer — the opposite error from step 1's, where a
+ * real consumer had no producer.
  *
  * WHY A COMMENT WAS NOT ENOUGH. A mutation widening that gate to `anyToolEnabled` killed NOTHING
  * across 3,502 tests. An argued disposition that no test observes is indistinguishable from an
@@ -30,8 +31,9 @@
  * step 1's claim and lives in `cp047-compress-only-preserve.test.ts`.
  */
 
-import { describe, it } from "node:test"
+import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
+import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
@@ -42,6 +44,7 @@ import { createCompressTool } from "../lib/tools/compress.js"
 import { buildAsyncRegionContext } from "../lib/messages/target-classification.js"
 import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
 import { stepChronology } from "../lib/state/utils.js"
+import { compoundRefFragmentKind } from "../lib/messages/utils.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -66,6 +69,11 @@ const noopLogger: any = {
         return noopLogger
     },
 }
+
+// The lookup-before-kind positive below drives a SUCCESSFUL compress, which persists; the
+// physical writer is stubbed so it never touches disk.
+before(() => __setPhysicalWriteForTests(async () => {}))
+after(() => __setPhysicalWriteForTests(null))
 
 let seq = 0
 const partId = () => `prt_regiongate${String(++seq).padStart(17, "0")}`
@@ -194,6 +202,77 @@ function scene() {
     return { messages, state, regionRef: "msg0002-task_result", callbackRef: "msg0002" }
 }
 
+/**
+ * CP-ctx-061 061-B1 — a message whose SYNCHRONOUS CallIDs are spelled like exposed region tags.
+ *
+ * `toolu_task_result` beside `toolu_task_resultX` forces the shorter to mint as its whole stripped
+ * form, which IS `task_result` (`tests/compound-refs.test.ts:373-392`). The grammar classifies that
+ * fragment `"region"`, so it is the exact input on which kind-first dispatch and lookup-first
+ * resolution disagree.
+ */
+const syncOutputsMessage = (callIDs: string[]): any => ({
+    info: {
+        id: `msg_sync${String(++seq).padStart(21, "0")}`,
+        role: "assistant",
+        sessionID: PARENT,
+        time: { created: 1_756_000_050_000 },
+    },
+    parts: [
+        { id: partId(), type: "step-start" },
+        ...callIDs.map((callID) => ({
+            id: partId(),
+            type: "tool",
+            tool: "read",
+            callID,
+            state: {
+                status: "completed",
+                input: { filePath: `${callID}.txt` },
+                output: "SYNC OUTPUT ".repeat(40),
+            },
+        })),
+        { id: partId(), type: "step-finish" },
+    ],
+})
+
+/** msg0001 holds the collision pair; msg0002 supplies ordinary removable content. */
+function syncCollisionScene() {
+    const messages = [
+        humanMessage("THE ACTUAL INSTRUCTION"),
+        syncOutputsMessage(["toolu_task_result", "toolu_task_resultX"]),
+        syncOutputsMessage(["toolu_removable01"]),
+        trailingAssistant(),
+    ]
+    const state: any = createRawSessionState()
+    state.sessionId = PARENT
+    state.agentName = "test-agent"
+    state.contextAwareness.activated = true
+    state.contextAwareness.managementPhaseActive = true
+    state.contextAwareness.managementPhaseShown = true
+    state.phaseReason = "assessment"
+    state.modelContextLimit = 1_000_000
+    state.contextAwareness.usableCapacity = 1_000_000
+    state.contextAwareness.lastTokenCount = 950_000
+    state.contextAwareness.lastUsagePct = 95
+    state.managementEntryTokenCount = 950_000
+    state.resolvedMode = "optimize"
+    for (const callID of ["toolu_task_result", "toolu_task_resultX", "toolu_removable01"]) {
+        state.toolParameters.set(callID, {
+            tool: "read",
+            parameters: { filePath: `${callID}.txt` },
+            step: 0,
+            tokenCount: 500,
+        })
+        state.toolIdList.push(callID)
+    }
+    messages.forEach((m, i) => {
+        const ref = `msg${String(i).padStart(4, "0")}`
+        state.messageRefs.byRef.set(ref, m.info.id)
+        state.messageRefs.byRawId.set(m.info.id, ref)
+    })
+    state.currentStep = stepChronology(state, messages, new Set<string>()).total
+    return { messages, state, preserveRef: "msg0001-task_result" }
+}
+
 function regionInput(state: any, messages: any[]): any {
     return {
         context: buildAsyncRegionContext(state, messages, classifyAsyncCallbacks(messages)),
@@ -269,23 +348,77 @@ describe("CP-ctx-047: the region-list gate is narrow BY DECISION, and compress d
                 (e: Error) => e,
             )
 
-        assert.ok(err, "a region-form preserve must be rejected, not accepted")
-        // The grammar rejection at `compress.ts:239-245`, NOT the `manageableIdMap` miss at `:247`.
-        // If compress ever started resolving regions through a list, this message would change.
-        assert.match(
+        assert.ok(err, "a selected/current callback ref with no synchronous match must be rejected")
+        // The fixture proves the parent gates and zero-synchronous-match premise before testing scale.
+        assert.equal(
             err!.message,
-            /async-callback-region form/,
-            `expected the region-form rejection, got: ${err!.message}`,
+            `preserve ref ${s.regionRef}: region refs not accepted`,
+            "the rejection must report only the unprompted region-ref fact",
         )
-        assert.ok(
-            !/not found in range/.test(err!.message),
-            "a 'not found in range' message would mean compress fell through to a MAP lookup - " +
-                "which is exactly the coupling this disposition denies",
+    })
+
+    it("DISCRIMINATING POSITIVE - a region-SHAPED fragment naming a real synchronous output resolves", async () => {
+        const s = syncCollisionScene()
+
+        // FIXTURE GUARD: the premise is that grammar reads this fragment as a region tag. If that
+        // stopped being true the test would pass for the wrong reason - it would no longer cross
+        // the kind boundary at all, and would discriminate nothing.
+        assert.equal(
+            compoundRefFragmentKind(s.preserveRef),
+            "region",
+            "the fixture must cross the grammar-kind boundary, or it tests nothing",
         )
-        assert.match(
-            err!.message,
-            new RegExp(`Use ${s.callbackRef} to keep the containing message`),
-            "the rejection must name the message ref, the affordance CP-054 DD-U1 actually provides",
+
+        const tool = createCompressTool({
+            client: {
+                session: {
+                    messages: async () => ({ data: s.messages }),
+                    prompt: async () => {},
+                },
+                tui: { showToast: async () => {} },
+            },
+            config: compressOnlyConfig(),
+            workingDirectory: "",
+            logger: noopLogger,
+            getState: () => s.state,
+        } as any) as any
+
+        const err = await tool
+            .execute(
+                {
+                    topic: "Range Summary",
+                    content: {
+                        startId: "msg0000",
+                        endId: "msg0002",
+                        summary: "a short consolidated summary of the range",
+                    },
+                    preserve: [s.preserveRef],
+                },
+                { sessionID: PARENT as any, messageID: s.messages[3].info.id, ask: async () => {} },
+            )
+            .then(
+                () => null,
+                (e: Error) => e,
+            )
+
+        assert.equal(
+            err,
+            null,
+            `a synchronous CallID must win over its region SPELLING, but compress threw: ${err?.message}`,
+        )
+        const staged: any = s.state.stagedOps[0]
+        assert.equal(staged?.tool, "compress", "the operation must have staged")
+        assert.deepEqual(
+            staged.preserveCallIds,
+            ["toolu_task_result"],
+            "the fragment must resolve to the output that minted it, not to the longer sibling",
+        )
+        // MUTATION SENSITIVITY: dispatching on `classifyCompoundRefFragment` before the concrete
+        // lookup turns this exact case back into `region refs not accepted`.
+        assert.deepEqual(
+            staged.preserveRefLabels,
+            [{ ref: s.preserveRef, callID: "toolu_task_result" }],
+            "the submitted ref is carried as a diagnostic label",
         )
     })
 })

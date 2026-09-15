@@ -300,29 +300,68 @@ export function mintCallIdFragment(callID: string, siblingCallIDs: readonly stri
  * stripped ID is a prefix of another, the shorter mints as its full stripped form, and only an
  * exact-match-first resolver returns the output that minted it instead of rejecting it as ambiguous.
  */
+/**
+ * CP-ctx-061 §3.1 — the SAME scan, reporting WHY it failed.
+ *
+ * `resolveCallIdFragment` collapses "no sibling matched" and "several matched" into one `null`,
+ * which is enough for a caller that only needs an identity and wrong for a caller that must tell
+ * an agent what to do next: a no-match calls for checking the ref, an ambiguity calls for typing
+ * more CallID characters. The two attempts below already MATERIALIZE their hit set, so the count
+ * is a projection of work the matcher does anyway — not a second matching algorithm, which this
+ * module deliberately does not acquire.
+ */
+export type CallIdFragmentResolution =
+    | { kind: "resolved"; callID: string }
+    | { kind: "ambiguous"; candidateCount: number }
+    | { kind: "not-found" }
+
+const FRAGMENT_NOT_FOUND: CallIdFragmentResolution = { kind: "not-found" }
+
+/**
+ * THE DETAILED RESOLVER. Precedence is byte-identical to the string-or-null projection below:
+ * exact-stripped, exact-raw, prefix-stripped, prefix-raw, and the FIRST attempt with any hit at
+ * all decides — a two-hit exact match is `ambiguous` and never falls through to a prefix attempt
+ * that might have found one. A fragment below the floor cannot name anything and reports
+ * `not-found`, the same zero-match verdict the projection renders as `null`.
+ */
+export function resolveCallIdFragmentDetailed(
+    fragment: string,
+    siblingCallIDs: readonly string[],
+): CallIdFragmentResolution {
+    if (fragment.length < CALL_ID_FRAGMENT_MIN_LENGTH) return FRAGMENT_NOT_FOUND
+    const attempt = (
+        project: (id: string) => string,
+        matches: (projected: string) => boolean,
+    ): CallIdFragmentResolution | undefined => {
+        const hits = siblingCallIDs.filter((id) => matches(project(id)))
+        if (hits.length === 1) return { kind: "resolved", callID: hits[0] }
+        if (hits.length > 1) return { kind: "ambiguous", candidateCount: hits.length }
+        return undefined
+    }
+    const exact = (projected: string): boolean => projected === fragment
+    const prefix = (projected: string): boolean => projected.startsWith(fragment)
+    for (const run of [
+        () => attempt(stripCallIdPrefix, exact),
+        () => attempt((id) => id, exact),
+        () => attempt(stripCallIdPrefix, prefix),
+        () => attempt((id) => id, prefix),
+    ]) {
+        const hit = run()
+        if (hit !== undefined) return hit
+    }
+    return FRAGMENT_NOT_FOUND
+}
+
+/**
+ * The string-or-null PROJECTION of the detailed resolver, retained because most callers want an
+ * identity and nothing else. One matcher, two views: this cannot drift from the detail above.
+ */
 export function resolveCallIdFragment(
     fragment: string,
     siblingCallIDs: readonly string[],
 ): string | null {
-    if (fragment.length < CALL_ID_FRAGMENT_MIN_LENGTH) return null
-    const exact = (project: (id: string) => string): string | null | undefined => {
-        const hits = siblingCallIDs.filter((id) => project(id) === fragment)
-        return hits.length === 1 ? hits[0] : hits.length > 1 ? null : undefined
-    }
-    const prefix = (project: (id: string) => string): string | null | undefined => {
-        const hits = siblingCallIDs.filter((id) => project(id).startsWith(fragment))
-        return hits.length === 1 ? hits[0] : hits.length > 1 ? null : undefined
-    }
-    for (const attempt of [
-        () => exact(stripCallIdPrefix),
-        () => exact((id) => id),
-        () => prefix(stripCallIdPrefix),
-        () => prefix((id) => id),
-    ]) {
-        const hit = attempt()
-        if (hit !== undefined) return hit
-    }
-    return null
+    const resolution = resolveCallIdFragmentDetailed(fragment, siblingCallIDs)
+    return resolution.kind === "resolved" ? resolution.callID : null
 }
 
 /**

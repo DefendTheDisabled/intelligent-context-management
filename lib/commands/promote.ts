@@ -48,7 +48,11 @@ import {
     blockGrantKey,
     regionGrantKey,
 } from "../messages/utils"
-import { mintCallIdFragment, resolveCallIdFragment } from "../ref-grammar"
+import { mintCallIdFragment } from "../ref-grammar"
+import {
+    createToolOutputRefResolver,
+    type ToolOutputRefResolver,
+} from "../messages/tool-output-ref-resolution"
 import {
     classifyAsyncCallbacks,
     isClassifiedAsyncCallback,
@@ -143,33 +147,47 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
 
     let activeCache: ReturnType<typeof buildManagementActiveView> | undefined
     let regionCache: AsyncRegionContext | undefined
+    // CP-ctx-061 §3.1/DD-1 — ONE resolver instance for the WHOLE command, over the one raw index
+    // the compression snapshot already built. Lazy for the same reason its neighbours are: a
+    // command naming only block refs must not pay for it. Every consumer below shares this
+    // instance, so a parent named by several refs — and by a message-ref expansion — decodes its
+    // sibling list exactly once, and the cache dies when the command does.
+    let refsCache: ToolOutputRefResolver | undefined
+    const refsFor = (): ToolOutputRefResolver =>
+        refsCache ??= createToolOutputRefResolver({
+            messageIdsByRef: state.messageRefs.byRef,
+            raw: compressionFor().raw,
+        })
     const views: PromotionViews = {
         compression: compressionFor,
+        refs: refsFor,
         active: () => {
             if (activeCache) return activeCache
             const snapshot = compressionFor()
+            const resolver = refsFor()
             const ids = new Set<string>()
             for (const ref of args) {
                 if (isBlockRef(ref)) continue
-                const parsed = parseCompoundRef(ref)
                 const mapped = state.manageableIdMap.get(ref)
                 if (mapped) { ids.add(mapped); continue }
-                const rawId = state.messageRefs.byRef.get(parsed?.messageRef ?? ref)
-                const parent = rawId ? snapshot.raw.messagesById.get(rawId) : undefined
-                // D-11: one shared resolver, so this pre-filter and `resolveRefToOccurrence` cannot
-                // disagree about which output a typed fragment names. A bare message ref (no
-                // `parsed`) still gathers every tool part; an ambiguous fragment gathers none,
-                // which matches what the resolution below will conclude.
-                const siblings: string[] = []
-                for (const part of parent?.parts ?? []) {
-                    if (part.type === "tool" && part.callID) siblings.push(part.callID)
+                // D-11 / CP-ctx-061 §3.1: ONE shared resolver, so this pre-filter and
+                // `resolveRefToOccurrence` cannot disagree about which output a typed fragment
+                // names — they now run the same code rather than two copies of it. Concrete
+                // CallID lookup still precedes any grammar-kind reading, so a region-shaped
+                // minted fragment (`task_result`, `task_r`) reaches the output that minted it.
+                // An ambiguous fragment gathers none, matching what resolution will conclude.
+                const parent = resolver.resolveParent(ref)
+                if (parent.kind === "parent") {
+                    const output = resolver.resolveOutput(parent.target)
+                    if (output.kind === "resolved") ids.add(output.callID)
+                    continue
                 }
-                if (!parsed) {
-                    for (const id of siblings) ids.add(id)
-                } else {
-                    const hit = resolveCallIdFragment(parsed.fragment, siblings)
-                    if (hit) ids.add(hit)
-                }
+                // A well-formed compound ref whose message is gone gathers nothing. Anything that
+                // is not a compound ref at all may still be a bare MESSAGE ref, which gathers
+                // every tool part in its message.
+                if (parent.kind === "unknown-message") continue
+                const rawId = state.messageRefs.byRef.get(ref)
+                if (rawId) for (const id of resolver.siblingCallIds(rawId)) ids.add(id)
             }
             return activeCache = buildManagementActiveView(state, messages, ids, undefined, snapshot)
         },
@@ -240,6 +258,8 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
 
 interface PromotionViews {
     compression: () => CurrentCompressionSnapshot
+    /** CP-ctx-061 §3.1 — the command's single tool-output identity resolver and sibling cache. */
+    refs: () => ToolOutputRefResolver
     active: () => ReturnType<typeof buildManagementActiveView>
     regions: () => AsyncRegionContext
 }
@@ -255,30 +275,25 @@ interface ResolvedToolOccurrence {
 
 function resolveRefToOccurrence(
     ref: string,
-    state: SessionState,
-    messages: WithParts[],
+    resolver: ToolOutputRefResolver,
 ): ResolvedToolOccurrence | null {
-    const parsed = parseCompoundRef(ref)
-    if (!parsed) return null
-
-    const rawId = state.messageRefs.byRef.get(parsed.messageRef)
-    if (!rawId) return null
-
-    const msg = messages.find((m) => m.info.id === rawId)
-    if (!msg) return null
-
-    // D-11: ANY unique prefix of at least six characters names the output, of the stripped or the
-    // raw CallID. The retired form recomputed the mint at whatever length the agent typed and
-    // compared for equality — which worked for prefixed IDs by coincidence and failed silently for
-    // unprefixed ones, where the mint took a SUFFIX: the six- and seven-character forms of one
-    // CallID are different strings, so typing seven characters of a ref displayed at six resolved
-    // to nothing. An ambiguous fragment resolves to null rather than to its first match.
-    const siblingCallIDs: string[] = []
-    for (const part of Array.isArray(msg.parts) ? msg.parts : []) {
-        if (part.type === "tool" && part.callID) siblingCallIDs.push(part.callID)
-    }
-    const callID = resolveCallIdFragment(parsed.fragment, siblingCallIDs)
-    return callID ? { callID, parentMessageId: msg.info.id } : null
+    // CP-ctx-061 §3.1 — the private parent/sibling implementation this function used to carry is
+    // gone; it and the active-view pre-filter now share one resolver, so they cannot drift.
+    //
+    // D-11 semantics are unchanged and live in that resolver: ANY unique prefix of at least six
+    // characters names the output, of the stripped or the raw CallID. The retired form recomputed
+    // the mint at whatever length the agent typed and compared for equality — which worked for
+    // prefixed IDs by coincidence and failed silently for unprefixed ones, where the mint took a
+    // SUFFIX: the six- and seven-character forms of one CallID are different strings, so typing
+    // seven characters of a ref displayed at six resolved to nothing. An ambiguous fragment still
+    // yields null rather than its first match, and a region-SHAPED fragment that names a real
+    // synchronous output still resolves to it — kind is never dispatch authority.
+    const parent = resolver.resolveParent(ref)
+    if (parent.kind !== "parent") return null
+    const output = resolver.resolveOutput(parent.target)
+    return output.kind === "resolved"
+        ? { callID: output.callID, parentMessageId: parent.target.parentMessageId }
+        : null
 }
 
 /**
@@ -451,7 +466,7 @@ function promoteCompoundRef(
 ): { success: boolean; line?: string; error?: string } {
     // Resolve to callID: frozen map (authoritative this phase) then message scan. Retain the
     // occurrence proof so a real-but-uncached part earns a truthful cause.
-    const occurrence = resolved?.occurrence ?? resolveRefToOccurrence(ref, state, messages)
+    const occurrence = resolved?.occurrence ?? resolveRefToOccurrence(ref, views.refs())
     const callID = state.manageableIdMap.get(ref) ?? occurrence?.callID
     if (!callID) {
         // Defect-1 fix: bare `ref not found` asserted a false identity — the ref may be
@@ -1138,10 +1153,10 @@ function promoteMessageRef(
     // promotable subset collected below. Scoping it to the subset is one of the two disagreements
     // the shared rule retires: this site saw only what it deemed promotable while admission saw
     // only what it had admitted, so one output could be minted two different refs by two paths.
-    const siblingCallIDs: string[] = []
-    for (const part of parts) {
-        if (part.type === "tool" && part.callID) siblingCallIDs.push(part.callID)
-    }
+    // CP-ctx-061 §3.1 — the message-ref EXPANSION reuses the command's one sibling cache rather
+    // than decoding this parent again. That is what makes "one decode per reached parent" true
+    // for a whole promote command instead of only for its compound refs.
+    const siblingCallIDs: readonly string[] = views.refs().siblingCallIds(msg.info.id)
     const activeParts = views.active()
     // Grant changes do not change active representation. Resolve this message's exceptional
     // uncached age only once, lazily; no per-part transcript/prefix work in the inner loop.

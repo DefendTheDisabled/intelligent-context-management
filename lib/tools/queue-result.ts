@@ -1,7 +1,7 @@
 import { candidateTopologiesOverlap, deriveOutputAuthorityCandidate, type CompressTopologyInput } from "../state/exact-candidate-topology"
 import type { StagedCompressOperation } from "../state/types"
 import type { PluginConfig } from "../config"
-import type { RawMessageIndex, SessionState, StagedOperation, ToolParameterEntry } from "../state"
+import type { RawMessageIndex, SessionState, StagedOperation, ToolParameterEntry, WithParts } from "../state"
 import type { AppliedStagedOperationSummary, SupersededTarget } from "../state/staged-queue"
 import {
     isRegionExtractDistill,
@@ -11,7 +11,7 @@ import {
     stagedTotals,
 } from "../state/staged-queue"
 import { formatTokenCount } from "../messages/inject"
-import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
+import { getDisplayCeiling, getEffectiveInputBoundary, isMessageOutsideModelView } from "../shared-utils"
 import { formatManagedItemsList, formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { parseCompoundRef } from "../messages/utils"
 import { resolvePreserveParents } from "../state/preserve-parent-resolver"
@@ -171,12 +171,11 @@ export function formatSupersessionNotes(
  * with the standing text. The prune-side notes are gone entirely rather than rewritten, because
  * a prune inside a range that removes it anyway has no consequence the agent could act on.
  *
- * The fact that motivated the old advice REMAINS TRUE and still governs the compress-second
- * region note in `formatCompressCompositionNotes`: `preserve` resolves a non-message ref through
- * `manageableIdMap`, which is callID-valued, so `msg0042-task_result` throws `preserve ref …
- * not found in range`. What retains a promoted callback is its MESSAGE ref. That is why the
- * preserved-parent note over there names `msgNNNN` — it is reporting the argument the agent
- * actually passed, not recommending one.
+ * The compress-second region note in `formatCompressCompositionNotes` reports the argument the
+ * agent actually passed. A callback region remains below compress's message selection scale, so
+ * its `msgNNNN-task_result` ref is rejected while its containing `msgNNNN` message ref is the
+ * valid whole-message selector. Synchronous tool-output compound refs resolve separately from
+ * body-tool admission; this note recommends no remedy.
  */
 export function formatQueuedCompressSubsumptionNotes(
     state: SessionState,
@@ -256,20 +255,54 @@ export function validateNoStagedCompressOverlap(
 }
 
 /**
- * Rev3 §3.7.2's narrow live exception: an authored compound-preserve target that went stale
- * blocks every later compress stage until the queued compress work is cleared and re-authored.
+ * Rev3 §3.7.2's narrow live exception: an authored preserve target that went stale blocks every
+ * later compress stage until the queued compress work is cleared and re-authored.
+ *
+ * CP-ctx-061 §3.3 — the staleness question is CURRENT-VIEW scale, and it covers BOTH preserve
+ * populations. A parent can still be present in raw history while an intervening compression or a
+ * native compaction has taken it out of the model's view; honoring a retention commitment against
+ * a message the model can no longer see is exactly the raw-membership hole the stage-time gate
+ * closes, and a queued operation must not sneak it in through the back door. Message-ref preserves
+ * are checked on the same footing as compound ones — a whole-message retention that has gone stale
+ * is no more honorable than a stale output.
  */
-export function assertNoStaleQueuedCompressPreserve(state: SessionState, raw: RawMessageIndex): void {
+export function assertNoStaleQueuedCompressPreserve(
+    state: SessionState,
+    raw: RawMessageIndex,
+    messages: readonly WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
+): void {
+    const stale = (op: StagedCompressOperation, label: string): Error =>
+        new Error(
+            `Queued compress operation #${op.seq} has stale preserve target ${label}. ` +
+                "No new operation was staged. `icm-cmd queue-clear compress` clears every " +
+                "queued compress operation; run it, then re-stage from current refs.",
+        )
+    const parentIsCurrent = (messageId: string): boolean => {
+        // Resolve through the index into the SAME array the index was built from, exactly as
+        // `compress.ts`'s `indexedMessage` does — `messagesById` holds a deep-readonly view, and
+        // the shared current-view predicate takes the live message.
+        const index = raw.messageIndexById.get(messageId)
+        const message = index === undefined ? undefined : messages[index]
+        if (!message) return false
+        return !isMessageOutsideModelView(state, message, compressionOmittedMessageIds)
+    }
     for (const op of state.stagedOps) {
         if (op.tool !== "compress") continue
         const resolution = resolvePreserveParents(raw, op.preserveCallIds)
         if (!resolution.resolved) {
-            const refOrCallId = refForCallID(state, resolution.unresolvedCallIds[0])
-            throw new Error(
-                `Queued compress operation #${op.seq} has stale preserve target ${refOrCallId}. ` +
-                    "No new operation was staged. `icm-cmd queue-clear compress` clears every " +
-                    "queued compress operation; run it, then re-stage from current refs.",
-            )
+            throw stale(op, refForCallID(state, resolution.unresolvedCallIds[0], op))
+        }
+        for (const pair of resolution.pairs) {
+            if (!parentIsCurrent(pair.parentMessageId)) {
+                throw stale(op, refForCallID(state, pair.callId, op))
+            }
+        }
+        for (const messageId of op.outputAuthorityEvidence.messagePreserveIds) {
+            if (!parentIsCurrent(messageId)) {
+                // §3.4 — the message domain keeps the stable reverse map; no second label field.
+                throw stale(op, state.messageRefs.byRawId.get(messageId) ?? messageId)
+            }
         }
     }
 }
@@ -461,7 +494,34 @@ function isFoldedByStagedCompress(ops: StagedOperation[], messageId: string): bo
 // home, and beats writing a second because two implementations would be free to disagree about
 // which payload-bearing variants get subtracted — the one thing this function is.
 
-function refForCallID(state: SessionState, callID: string): string {
+/**
+ * CP-ctx-061 §3.4 — name a stale preserve target the way the AGENT addressed it.
+ *
+ * The staged label comes first because it is the only source that survives the map's phase
+ * lifetime AND covers an output the body map never admitted — the whole population this CP makes
+ * preservable. The body-map reverse scan stays as the second source for operations staged before
+ * labels existed (or by a fixture that omits them), and the raw CallID is the truthful floor.
+ */
+function refForCallID(
+    state: SessionState,
+    callID: string,
+    /** The operation whose own label should win, when the caller has one in hand. */
+    preferOp?: StagedCompressOperation,
+): string {
+    const labelIn = (op: StagedOperation): { ref: string; callID: string } | undefined =>
+        op.tool === "compress"
+            ? op.preserveRefLabels?.find((entry) => entry.callID === callID)
+            : undefined
+    let labelled = preferOp ? labelIn(preferOp) : undefined
+    if (!labelled) {
+        for (const op of state.stagedOps) {
+            labelled = labelIn(op)
+            if (labelled) break
+        }
+    }
+    if (labelled) {
+        return labelled.ref
+    }
     for (const [ref, mappedCallID] of state.manageableIdMap) {
         if (mappedCallID === callID) {
             return ref

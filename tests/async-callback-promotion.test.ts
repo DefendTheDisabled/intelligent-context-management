@@ -987,8 +987,11 @@ describe("CP-040 §4.6 — compress consumes the region grant", () => {
             "msg0004",
         ])
         assert.equal(r.ok, false, "must reject")
-        assert.match(r.error ?? "", /msg0004/)
-        assert.match(r.error ?? "", /No changes applied/)
+        // CP-ctx-061 §4.1/§4.3 — EXACT body, not a substring pair. The thrown-error channel
+        // already signals failure and preserve resolution precedes `stageOperation`, so the
+        // retired `No changes applied` tail restated two facts the agent already held. Exact
+        // equality is what proves the prefix, direction and queue-status text are all gone.
+        assert.equal(r.error, "preserve ref msg0004: not found")
     })
 })
 

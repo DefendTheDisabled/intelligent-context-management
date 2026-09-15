@@ -333,6 +333,23 @@ export interface StagedCompressOperation extends StagedOperationBase {
     manageableMessageIds: string[]
     preserveCallIds: string[]
     /**
+     * CP-ctx-061 §3.4 — the ref the AGENT submitted for each distinct resolved preserve CallID,
+     * in first-submitted order. PROCESS-LOCAL DIAGNOSTIC LABELS AND NOTHING ELSE.
+     *
+     * Never used to resolve identity, authorize an operation, derive topology, calculate an
+     * effect, persist a record, or fork state — a later stale-target error consults it only so it
+     * can name the address the agent actually typed instead of a raw CallID. It dies with the
+     * phase-local queue and appears in no durable or fork state.
+     *
+     * OPTIONAL, and that is NOT the pattern `outputAuthorityEvidence` below forbids. That field
+     * DECIDES POLICY, so an implicit empty default would be the silent policy default it exists
+     * to close; this one changes only how an already-identified CallID is NAMED, and its absence
+     * selects an explicit truthful CallID fallback rather than a different disposition.
+     * Production compress always populates it (empty when no compound ref was preserved);
+     * hand-built and historical fixtures may omit it.
+     */
+    preserveRefLabels?: Array<{ ref: string; callID: string }>
+    /**
      * CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, item A) — REQUIRED
      * transient evidence consumed by compile-time candidate derivation instead of re-deriving
      * classification facts. Never persisted, never read by the live v6
