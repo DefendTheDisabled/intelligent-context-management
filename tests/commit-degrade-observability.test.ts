@@ -210,7 +210,11 @@ describe("F-7: the compile-invalid entrance carries the single-homed degrade sig
         assert.ok(op.tool === "compress")
         op.preserveCallIds = ["call-preserved"]
         op.outputAuthorityEvidence = { messagePreserveIds: [], externalBases: [] }
-        state.manageableIdMap.set("preserved-ref", "call-preserved")
+        // CP-ctx-061 BLOCK 23 — the SUBMITTED REF travels with the operation, not through the body
+        // map. Compress no longer resolves `preserve` through `manageableIdMap`, so for the whole
+        // population this CP makes preservable there is no map entry to reverse-scan; seeding one
+        // here would prove the address survives by a route production can no longer rely on.
+        op.preserveRefLabels = [{ ref: "preserved-ref", callID: "call-preserved" }]
         const raw = messagesWithProvableTail()
         const preserved = {
             type: "tool",

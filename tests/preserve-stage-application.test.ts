@@ -62,6 +62,8 @@ interface CompressOverrides {
     manageableMessageIds?: string[]
     manageableToolIds?: string[]
     preserveCallIds?: string[]
+    /** CP-ctx-061 §3.4 — optional, exactly as production leaves it for a hand-built fixture. */
+    preserveRefLabels?: Array<{ ref: string; callID: string }>
     anchorMessageId?: string
     outputAuthorityEvidence?: StagedCompressOutputAuthorityEvidence
 }
@@ -75,6 +77,7 @@ function stageCompress(state: SessionState, overrides: CompressOverrides = {}) {
         manageableToolIds: overrides.manageableToolIds ?? [],
         manageableMessageIds: overrides.manageableMessageIds ?? [],
         preserveCallIds: overrides.preserveCallIds ?? [],
+        ...(overrides.preserveRefLabels ? { preserveRefLabels: overrides.preserveRefLabels } : {}),
         outputAuthorityEvidence:
             overrides.outputAuthorityEvidence ?? { messagePreserveIds: [], externalBases: [] },
         newSummaryTokens: 10,
@@ -319,5 +322,87 @@ describe("CP-ctx-054 P1 — stale authored compound-preserve remains atomic fail
             assertNoStaleQueuedCompressPreserve(state, raw, rawMessages, new Set<string>()),
         )
         assert.doesNotThrow(() => prepareStagedQueue(state, rawMessages, noopLogger))
+    })
+})
+
+describe("CP-ctx-061 §3.3/§3.4 — current-view staleness, both populations, and the submitted ref", () => {
+    const staleGuard = (state: SessionState) =>
+        assertNoStaleQueuedCompressPreserve(state, buildRawMessageIndex([]), [], new Set<string>())
+
+    it("the SUBMITTED REF names the target, with no body-map entry anywhere", () => {
+        const state = createSessionState()
+        // The population this CP makes preservable has NO map entry to reverse-scan: it was kept
+        // out of `manageableIdMap` by body protection. The label is the only truthful source.
+        const { operation } = stageCompress(state, {
+            preserveCallIds: ["call-stale"],
+            preserveRefLabels: [{ ref: "msg0007-skill0", callID: "call-stale" }],
+        })
+        assert.equal(state.manageableIdMap.size, 0, "premise: nothing in the body map")
+
+        assert.throws(staleGuard.bind(null, state), (error: unknown) => {
+            assert.ok(error instanceof Error)
+            assert.equal(
+                error.message,
+                `Queued compress operation #${operation.seq} has stale preserve target msg0007-skill0. ` +
+                    "No new operation was staged. `icm-cmd queue-clear compress` clears every " +
+                    "queued compress operation; run it, then re-stage from current refs.",
+            )
+            return true
+        })
+    })
+
+    it("CONTROL: with no label and no map entry the raw CallID is reported, still truthfully", () => {
+        const state = createSessionState()
+        const { operation } = stageCompress(state, { preserveCallIds: ["call-stale"] })
+        assert.throws(staleGuard.bind(null, state), (error: unknown) => {
+            assert.ok(error instanceof Error)
+            assert.match(
+                (error as Error).message,
+                new RegExp(`operation #${operation.seq} has stale preserve target call-stale\\.`),
+                "the fallback names the CallID rather than inventing an address",
+            )
+            return true
+        })
+    })
+
+    it("a parent still in RAW HISTORY but outside the model's view is stale for both populations", () => {
+        // §3.3's whole point: raw membership is not current presence. `resolvePreserveParents`
+        // finds this parent — only the current-view predicate rejects it.
+        for (const population of ["compound", "message"] as const) {
+            const state = createSessionState()
+            stageCompress(
+                state,
+                population === "compound"
+                    ? { preserveCallIds: ["call-preserved"] }
+                    : {
+                          outputAuthorityEvidence: {
+                              messagePreserveIds: ["preserved-parent"],
+                              externalBases: [],
+                          },
+                      },
+            )
+            const rawMessages = [toolMessage("preserved-parent", ["call-preserved"])]
+            const raw = buildRawMessageIndex(rawMessages)
+
+            // POSITIVE CONTROL first: in view, both populations pass. Without this the refusal
+            // below could mean the fixture never resolved at all.
+            assert.doesNotThrow(
+                () => assertNoStaleQueuedCompressPreserve(state, raw, rawMessages, new Set()),
+                `${population}: the in-view parent must pass`,
+            )
+
+            // Now the ONLY change is the omission set — the parent is untouched in raw history.
+            assert.throws(
+                () =>
+                    assertNoStaleQueuedCompressPreserve(
+                        state,
+                        raw,
+                        rawMessages,
+                        new Set(["preserved-parent"]),
+                    ),
+                /has stale preserve target/,
+                `${population}: an ICM-omitted parent must be stale`,
+            )
+        }
     })
 })
