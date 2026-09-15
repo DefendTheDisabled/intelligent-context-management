@@ -542,6 +542,12 @@ describe("F-25: the degraded total excludes subsumed intents, as the bound total
         legacyPostAnchorDelta: total,
         credit: 0,
         perIntentSummaryAfter: new Map(),
+        // Kept PRODUCTION-SHAPED even though this literal is `any`. The escape hatch is why the
+        // field's absence did not fail typecheck here, and an absent map would throw in the line
+        // -item builder the moment this fixture grew a compress row — a defect the current early
+        // return happens to hide rather than prevent (technique 11: a fixture literal for a field
+        // another module computes is a premise, and premises are asserted, not assumed).
+        perIntentSiblingDelta: new Map(),
     })
 
     it("no longer corrects at this seam — the candidate arrives already reconciled", () => {

@@ -66,6 +66,15 @@ type Scenario = {
     growth: number
     projected: number
     inducedForm: string | undefined
+    /**
+     * CP-ctx-058 §5.3 step 4 — THE MECHANISM, captured so the scenario split below is pinned to
+     * its cause rather than to a pair of bare numbers. Once the certified closure is valued, the
+     * two runs recover different amounts (the control prunes a 48,000-character raw body; the
+     * withheld run prunes a notice), so they can reach different withholding decisions — and a
+     * test that asserted only the totals could not say which.
+     */
+    triggered: boolean
+    newlyWithheld: number
 }
 
 /**
@@ -151,6 +160,8 @@ async function runScenario(withheld: boolean): Promise<Scenario> {
         growth: projection!.components.postReadingGrowth,
         projected: result.projectedAfter,
         inducedForm,
+        triggered: result.triggered,
+        newlyWithheld: result.withheldCount,
     }
 }
 
@@ -197,13 +208,47 @@ describe("Gate C2 R4 — withheld-then-managed renders the managed form", () => 
         const control = await runScenario(false)
         const withheld = await runScenario(true)
 
-        // Both runs present the same message set and the same managed body, so the content term
-        // must be equal. Pre-fix it differed by the whole raw body: a projection that cannot see
-        // 48,000 characters it is about to send.
-        assert.equal(
-            withheld.growth,
-            control.growth,
-            `full-projection content term must not carry a restored raw body ` +
+        // ⚠ SUPERSEDED EXPECTATION, with its duty preserved rather than relaxed.
+        //
+        // This assertion used to be `withheld.growth === control.growth` (both 417). It was
+        // correct while the certified closure was UNVALUED, and CP-ctx-058 §5.3 step 4 makes the
+        // two runs legitimately differ. Measured in both directions, by zeroing the closure and
+        // re-running:
+        //
+        //            | closure unvalued              | closure valued
+        //   control  | g 417, triggered TRUE,  w 1   | g 432, triggered false, w 0
+        //   withheld | g 417, triggered false, w 0   | g 417, triggered false, w 0
+        //
+        // THE CAUSE. In the control run `bodyBB` is a 48,000-character RAW body, so valuing the
+        // closure recovers its true cost (~17,992) and the projection falls far enough that
+        // overflow no longer triggers — `keepAA` is therefore never newly withheld, survives into
+        // the presented set, and the content term rises 417 -> 432. In the withheld run `bodyBB`
+        // is already presented as its ~113-token NOTICE, so the same closure is worth only ~102;
+        // the projection barely moves and nothing changes.
+        //
+        // THE DIVERGENCE IS THE EVIDENCE, which is why it is pinned rather than smoothed away. If
+        // a withheld sibling were priced at its hidden raw body instead of its notice, this run
+        // would have moved by ~17,992 too, BOTH runs would have flipped together, and the old
+        // equality would still have passed while the accounting was wrong.
+        assert.equal(control.growth, 432, "control: keepAA survives, so its content is counted")
+        assert.equal(withheld.growth, 417, "withheld: the notice is worth ~102, so nothing moves")
+        assert.deepEqual(
+            { triggered: control.triggered, newlyWithheld: control.newlyWithheld },
+            { triggered: false, newlyWithheld: 0 },
+            "control: the corrected recovery means overflow does not withhold at this step",
+        )
+        assert.deepEqual(
+            { triggered: withheld.triggered, newlyWithheld: withheld.newlyWithheld },
+            { triggered: false, newlyWithheld: 0 },
+            "withheld: unchanged — the existing notice is retained, not re-withheld",
+        )
+        // THE ORIGINAL DUTY, preserved in a form that survives the split: the projection must not
+        // be blind to the 48,000 characters it is about to send. That defect showed as the two
+        // content terms differing by ROUGHLY THE RAW BODY (~12,000 tokens). The legitimate
+        // difference is 15.
+        assert.ok(
+            Math.abs(withheld.growth - control.growth) < 1_000,
+            `the content terms must not differ by a restored raw body ` +
                 `(withheld ${withheld.growth} vs control ${control.growth})`,
         )
     })

@@ -2,6 +2,7 @@ import { tool } from "@opencode-ai/plugin"
 import type { ManageToolContext } from "./types"
 import type { AppliedEffectsRecord, ApplyStagedQueueResult, SessionState, WithParts } from "../state"
 import type { CommitReadyQueueApplication, RealSummaryValuation } from "../state/staged-queue"
+import { createCertifiedSiblingValuer } from "../messages/certified-closure-valuation"
 import {
     installStagedQueue,
     invocationCallId,
@@ -308,6 +309,14 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                     countBody(activeOrdinaryCounter(state), summary),
                                 countLegacySummaryTokens: (summary) =>
                                     countBody(state.ordinaryCounters.legacy, summary),
+                                // ONE valuer for this application, shared by the binder and the
+                                // degraded arm. It resolves its snapshot and counter pair once,
+                                // so the two routes cannot price the same occurrence against
+                                // different views.
+                                valueCertifiedSiblings: createCertifiedSiblingValuer(
+                                    state,
+                                    messages,
+                                ),
                             }
                             const bound = authoredKey
                                 ? bindPreparedQueue({
@@ -322,6 +331,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                       commitBoundary: toolCallBoundaryFromKey(authoredKey),
                                       countSummaryTokens: valuation.countSummaryTokens,
                                       countLegacySummaryTokens: valuation.countLegacySummaryTokens,
+                                      valueCertifiedSiblings: valuation.valueCertifiedSiblings,
                                       path: "execute-management",
                                       logger,
                                   })
@@ -669,12 +679,21 @@ export function projectPostInstallState(
      * only while the counter was deterministic. Measured under a counter failing on exactly one
      * invocation, the persisted legacy base was 19,485 against a live 19,486 — and reversing
      * which invocation failed reversed which side was wrong. Passing the RESULT removes the
-     * second evaluation rather than hoping both succeed. Optional only in the type, so the
-     * pre-existing direct callers that exercise projection shape keep their current
-     * (staged-placeholder) disposition rather than being rewritten to assert a currency they were
-     * never about.
+     * second evaluation rather than hoping both succeed.
+     *
+     * ⚠ NOW REQUIRED (CP-ctx-058 §5.3 step 4, b2-ii). It was optional, and the superseded note
+     * here justified that by letting "pre-existing direct callers that exercise projection shape
+     * keep their current (staged-placeholder) disposition". That reasoning protected the wrong
+     * thing. The hazard the optionality left open is not a second VALUATION — the fallback built
+     * a valuation-free record, so no counter could run twice — it is DIVERGENCE: a caller that
+     * omitted this argument persisted bytes denominated as the staged plan while the live install
+     * applied the bound-real arm, which is precisely the disagreement persist-before-install
+     * exists to prevent. A required parameter makes that unrepresentable, exactly as
+     * `installStagedQueue`'s type narrowing did for the counter. Direct callers that want the
+     * old disposition still get it, by passing `valueQueueApplication(prepared, bound)` — the
+     * same record, now stated rather than defaulted.
      */
-    effects?: AppliedEffectsRecord,
+    effects: AppliedEffectsRecord,
 ): SessionState {
     const projected: SessionState = {
         ...state,
@@ -711,10 +730,12 @@ export function projectPostInstallState(
     // estimate while live state armed from the bound total would persist a sticky baseline
     // that disagrees with the session it models — the exact class of divergence
     // persist-before-install exists to prevent.
-    // One record for this projection's install and its result normalization. When the caller
-    // supplied none — the direct callers that exercise projection SHAPE — a valuation-free record
-    // is built once here, which is the disposition those callers already had.
-    const record = effects ?? valueQueueApplication(prepared, bound, undefined)
+    // One record for this projection's install and its result normalization, SUPPLIED BY THE
+    // CALLER. The `?? valueQueueApplication(prepared, bound, undefined)` fallback that used to
+    // stand here is gone with the optional parameter: it let a caller persist staged-placeholder
+    // bytes beside a bound-real live install, and a defaulted disagreement is worse than a
+    // compile error. Callers wanting that disposition now pass the record explicitly.
+    const record = effects
     const applied = withBoundEffects(
         installStagedQueue(projected, prepared, bound, record),
         record,

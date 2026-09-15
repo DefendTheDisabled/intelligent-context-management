@@ -75,6 +75,7 @@ import {
     prepareStagedQueue,
     resolveAuthoredKey,
     stageOperation,
+    valueQueueApplication,
 } from "../lib/state/staged-queue.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
@@ -1985,6 +1986,7 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
             capture,
             config,
             live,
+            valueQueueApplication(commitPrepared, bound),
         )
 
         const exact = snapshotPersistedSessionState(projected).graph.records.filter((r) => r.kind === "exact-compress")

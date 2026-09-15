@@ -41,6 +41,7 @@ import {
 // qualifies the legacy profile", which `resolvePreferred` deliberately does not distinguish.
 import { LEGACY_BODY_PROFILE_ID } from "./accounting/legacy-body-counter"
 import { computeJournalReconciliation } from "./messages/journal-reconciliation"
+import { createCertifiedSiblingValuer } from "./messages/certified-closure-valuation"
 import {
     buildToolIdList,
     capturePresentationCoordinate,
@@ -519,6 +520,10 @@ export function applyQueueOnOverflowPreflight(
             countSummaryTokens: (summary) => countBody(activeOrdinaryCounter(state), summary),
             countLegacySummaryTokens: (summary) =>
                 countBody(state.ordinaryCounters.legacy, summary),
+            // ONE valuer for this application, for the same reason the object itself is built
+            // once: the binder and the degraded arm must price the certified closure against the
+            // same snapshot and the same counter pair, not merely reach equal numbers.
+            valueCertifiedSiblings: createCertifiedSiblingValuer(state, messages),
         }
         const bound = bindPreparedQueue({
             state,
@@ -528,6 +533,7 @@ export function applyQueueOnOverflowPreflight(
             commitBoundary,
             countSummaryTokens: realSummaryValuation.countSummaryTokens,
             countLegacySummaryTokens: realSummaryValuation.countLegacySummaryTokens,
+            valueCertifiedSiblings: realSummaryValuation.valueCertifiedSiblings,
             path: "overflow-preflight",
             logger,
         })

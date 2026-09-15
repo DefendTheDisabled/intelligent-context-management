@@ -1,5 +1,8 @@
 import { validateOutputAuthorityCandidateGraph, type OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
 import type { AppliedEffectsRecord, StagedApplicationEffects, ToolRevision } from "./types"
+// TYPE-ONLY, and that is what keeps this edge free: the import erases at compile time, so no
+// runtime `lib/state` -> `lib/messages` dependency is created by naming the valuer's contract here.
+import type { CertifiedSiblingValuer } from "../messages/certified-closure-valuation"
 import { buildDirectCB3RevisionCandidate, buildCompressInducedRevisionCandidates } from "./output-authority-graded-revisions"
 import type { ToolContext } from "@opencode-ai/plugin"
 import type {
@@ -2229,12 +2232,18 @@ export function settleFailedManagementAttempt(
 
 /**
  * CP-ctx-058 §5.3 step 4 — the valuations the DEGRADED (unbound) route needs to describe itself
- * truthfully. Deliberately the same two functions `bindPreparedQueue` takes, under the same
+ * truthfully. Deliberately the same functions `bindPreparedQueue` takes, under the same
  * names, so the two application paths visibly share one contract rather than growing two.
+ *
+ * `valueCertifiedSiblings` closes the second term. It is ONE valuer per queue application, shared
+ * by every intent, so two intents in one batch cannot price the same occurrence against different
+ * views — and shared by both ROUTES, so parity is a property of the contract rather than of two
+ * implementations that happen to agree.
  */
 export interface RealSummaryValuation {
     countSummaryTokens: (storedSummary: string) => number
     countLegacySummaryTokens: (storedSummary: string) => number
+    valueCertifiedSiblings: CertifiedSiblingValuer
 }
 
 /**
@@ -2297,6 +2306,10 @@ function degradedApplicationEffects(
         // the credit stay denominated the same way. Before b2 these disagreed on this route.
         credit: candidate.creditedTokens,
         perIntentSummaryAfter: new Map(),
+        // EMPTY, never a zero per intent. A row with no entry is left exactly as staged by the
+        // line-item builder, which is the honest rendering of "nothing was corrected"; a zero
+        // would claim the closure was valued and found to be worth nothing.
+        perIntentSiblingDelta: new Map(),
     }
     if (!valuation) return staged
     try {
@@ -2310,6 +2323,17 @@ function degradedApplicationEffects(
         let postCorrection = 0
         let legacyPreCorrection = 0
         let legacyPostCorrection = 0
+        // CP-ctx-058 §5.3 step 4 — THE CERTIFIED-CLOSURE SIBLING TERM, kept in its own
+        // accumulators rather than folded into the summary correction above. They move the same
+        // numbers in OPPOSITE directions — a summary correction is subtracted from the deltas, a
+        // sibling saving is added — so one net accumulator would make each term unobservable in
+        // the other's presence, and the suite could not assert either alone.
+        let preSibling = 0
+        let postSibling = 0
+        let legacyPreSibling = 0
+        let legacyPostSibling = 0
+        /** seq -> this intent's signed ordinary sibling delta, for the agent-visible line items. */
+        const perIntentSiblingDelta = new Map<number, number>()
         // CP-ctx-058 §5.3 step 4 — the CREDIT arm, closing b1's recorded residual.
         //
         // Expressed as a correction to `candidate.creditedTokens` rather than as a fresh sum over
@@ -2359,29 +2383,59 @@ function degradedApplicationEffects(
                     `staged compress (seq ${row.seq}) has no recorded counted contribution`,
                 )
             }
+            // CP-ctx-058 §5.3 step 4 — the certified closure, through the SAME certifier the
+            // degraded writer authors its induced-prune revisions with a few lines away
+            // (`prepareDegradedCommitCandidate`). Derived from `prepared.raw` and this op exactly
+            // as that writer derives it, so the set this arm VALUES and the set that route PRUNES
+            // are one decision rather than two that must be kept in step.
+            const derived = deriveOutputAuthorityCandidate(prepared.raw, op)
+            if (!derived.valid) throw new Error(derived.error.message)
+            const sibling = valuation.valueCertifiedSiblings(derived.topology.outputEffects)
+            perIntentSiblingDelta.set(row.seq, sibling.ordinary)
+            // The SAME expression bind evaluates: `max(0, before + sibling − committedAfter)`.
+            // `contribution.ordinary` is `before − placeholderAfter`, so subtracting `correction`
+            // gives `before − committedAfter`; adding the signed sibling term then reaches the
+            // identical value bind reaches by rebuilding `before`. Parity is therefore arithmetic,
+            // not agreement.
             creditCorrection +=
-                Math.max(0, contribution.ordinary - correction) -
+                Math.max(0, contribution.ordinary - correction + sibling.ordinary) -
                 Math.max(0, contribution.ordinary)
             if (preAnchor) {
                 preCorrection += correction
                 legacyPreCorrection += legacyCorrection
+                preSibling += sibling.ordinary
+                legacyPreSibling += sibling.legacy
             } else {
                 postCorrection += correction
                 legacyPostCorrection += legacyCorrection
+                postSibling += sibling.ordinary
+                legacyPostSibling += sibling.legacy
             }
         }
 
+        // Both terms land on the anchor side their own intent was counted into, and they carry
+        // OPPOSITE signs by construction: a committed summary larger than its placeholder costs
+        // the batch (subtract), a pruned sibling body recovers (add, or costs when its induced
+        // stub exceeds the body it replaces).
         return {
             representation: "degraded-real-summary",
-            totalDelta: candidate.totalDelta - (preCorrection + postCorrection),
-            preAnchorDelta: candidate.preAnchorDelta - preCorrection,
-            postAnchorDelta: candidate.postAnchorDelta - postCorrection,
+            totalDelta:
+                candidate.totalDelta -
+                (preCorrection + postCorrection) +
+                (preSibling + postSibling),
+            preAnchorDelta: candidate.preAnchorDelta - preCorrection + preSibling,
+            postAnchorDelta: candidate.postAnchorDelta - postCorrection + postSibling,
             legacyTotalDelta:
-                candidate.legacyTotalDelta - (legacyPreCorrection + legacyPostCorrection),
-            legacyPreAnchorDelta: candidate.legacyPreAnchorDelta - legacyPreCorrection,
-            legacyPostAnchorDelta: candidate.legacyPostAnchorDelta - legacyPostCorrection,
+                candidate.legacyTotalDelta -
+                (legacyPreCorrection + legacyPostCorrection) +
+                (legacyPreSibling + legacyPostSibling),
+            legacyPreAnchorDelta:
+                candidate.legacyPreAnchorDelta - legacyPreCorrection + legacyPreSibling,
+            legacyPostAnchorDelta:
+                candidate.legacyPostAnchorDelta - legacyPostCorrection + legacyPostSibling,
             credit: candidate.creditedTokens + creditCorrection,
             perIntentSummaryAfter,
+            perIntentSiblingDelta,
         }
     } catch (error) {
         logger?.warn(
@@ -2454,17 +2508,25 @@ export function valueQueueApplication(
     const { candidate } = resolveAppliedCandidate(prepared, bound)
     if (!bound) return degradedApplicationEffects(prepared, candidate, valuation, logger)
     const perIntentSummaryAfter = new Map<number, number>()
+    const perIntentSiblingDelta = new Map<number, number>()
     for (const row of candidate.perOpSummaries) {
         if (row.tool !== "compress") continue
         const entry = bound.ordinaryEffects.perIntent[String(row.seq)]
         // Only a compress intent's `after` was rebuilt from committed bytes; every other intent
         // passes through, which is what preserves the compiler's subsumed zero-credit rule.
         if (entry) perIntentSummaryAfter.set(row.seq, entry.after)
+        // CP-ctx-058 §5.3 step 4 — READ THROUGH, exactly as the arms above are. Bind already
+        // valued this closure and already folded it into `perIntent.before` and the sealed
+        // `stagedApplicationEffects`; re-deriving it here would be a second authority over a
+        // number the bound fingerprint's inputs already depend on.
+        const sibling = bound.siblingDeltasBySeq.get(row.seq)
+        if (sibling !== undefined) perIntentSiblingDelta.set(row.seq, sibling.ordinary)
     }
     return {
         ...bound.stagedApplicationEffects,
         credit: bound.ordinaryEffects.nonnegativeManagedCredit,
         perIntentSummaryAfter,
+        perIntentSiblingDelta,
     }
 }
 
@@ -2676,7 +2738,14 @@ export function installStagedQueue(
             // `plannedDelta` derived from something else.
             if (summary.tool !== "compress" || after === undefined) return summary
             if (summary.beforeTokens === null) return summary
-            return { ...summary, afterTokens: after, plannedDelta: summary.beforeTokens - after }
+            // CP-ctx-058 §5.3 step 4 — the certified closure rides in `beforeTokens`, exactly as
+            // it does in `perIntent.before`, so ONE rule holds at every surface: a row's
+            // `before − after` IS its `plannedDelta`, and the rows still sum to the reported
+            // total. Reporting a corrected grand total over closure-blind rows would be the
+            // internal inconsistency b2-i's line-item work exists to prevent, one term later.
+            // Absent entry, not zero: a route that valued no closure leaves the row as staged.
+            const before = summary.beforeTokens + (applied.perIntentSiblingDelta.get(summary.seq) ?? 0)
+            return { ...summary, beforeTokens: before, afterTokens: after, plannedDelta: before - after }
         }),
     }
 }

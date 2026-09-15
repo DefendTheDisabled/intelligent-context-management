@@ -22,6 +22,7 @@ import {
     prepareDegradedCommitCandidate,
     prepareStagedQueue,
     stageOperation,
+    valueQueueApplication,
 } from "../lib/state/staged-queue.js"
 import { projectPostInstallState } from "../lib/tools/execute.js"
 import { runDurableMutation } from "../lib/state/mutation-lane.js"
@@ -264,6 +265,7 @@ describe("CP-ctx-051 §6.1 — CB-3 durable floor candidate", () => {
             noEvidence,
             config,
             messages(),
+            valueQueueApplication(prepared, null),
         )
         assert.deepEqual(live.outputAuthority.legacyCompressedMessageIds, [], "projection leaves live floor untouched")
         assert.deepEqual(projected.outputAuthority.legacyCompressedMessageIds, ["m2", "m1"])
@@ -373,6 +375,7 @@ describe("CP-ctx-051 §6.1 — CB-3 durable floor candidate", () => {
                             noEvidence,
                             config,
                             messages(),
+                            valueQueueApplication(prepared, null),
                         ),
                     }),
                     persist: async () => {

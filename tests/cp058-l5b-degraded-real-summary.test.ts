@@ -13,6 +13,7 @@ import {
     type RealSummaryValuation,
 } from "../lib/state/staged-queue.js"
 import { measureMessageTokenPairFor } from "../lib/tools/compress.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
 import type { StagedCompressOperation } from "../lib/state/types.js"
 import { observe, productionFixture } from "./cp054-production-fixture.js"
@@ -249,6 +250,13 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
                         countBody(activeOrdinaryCounter(direct.state), s),
                     countLegacySummaryTokens: (s: string) =>
                         countBody(direct.state.ordinaryCounters.legacy, s),
+                    // The REAL valuer, not a zero stub. This fixture has no certified sibling, so
+                    // it short-circuits to a genuine zero — and would start counting if the
+                    // fixture ever grew one, which a stub would silently hide.
+                    valueCertifiedSiblings: createCertifiedSiblingValuer(
+                        direct.state,
+                        direct.raw,
+                    ),
                 },
                 direct.logger,
             ),
@@ -363,6 +371,7 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
         const healthy: RealSummaryValuation = {
             countSummaryTokens: (s) => countBody(activeOrdinaryCounter(f.state), s),
             countLegacySummaryTokens: (s) => countBody(f.state.ordinaryCounters.legacy, s),
+            valueCertifiedSiblings: createCertifiedSiblingValuer(f.state, f.raw),
         }
         const healthyCommit = prepareDegradedCommitCandidate(f.state, prepared, null)
         const healthyApplied = installStagedQueue(
@@ -386,6 +395,10 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
                 throw new Error("injected count failure")
             },
             countLegacySummaryTokens: (s) => countBody(f.state.ordinaryCounters.legacy, s),
+            // The REAL valuer here too, so the injected failure is isolated to the SUMMARY term.
+            // A throwing stub would make this case pass for either reason and stop
+            // discriminating which one §5.4 caught.
+            valueCertifiedSiblings: createCertifiedSiblingValuer(f.state, f.raw),
         }
         // The failure now surfaces inside `valueQueueApplication` rather than inside the install.
         // That is the §5.4 contract moving WITH the valuation, not weakening: the record builder

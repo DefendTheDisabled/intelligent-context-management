@@ -21,6 +21,7 @@ import {
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import { CompressionGraphError } from "../lib/state/compress-journal.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
 import { computeOrderedPartIdsFingerprint } from "../lib/state/fingerprints.js"
 import type {
     ActiveOutput,
@@ -179,6 +180,11 @@ function bindFrom(
             commitBoundary: opts.commit ?? COMMIT,
             reading: opts.reading === undefined ? READING : opts.reading,
             countSummaryTokens: COUNT,
+            // CP-ctx-058 §5.3 step 4 — the REAL valuer over this fixture's own state and
+            // messages, not a synthetic re-implementation of the arithmetic under test. Bind
+            // fails closed without one whenever the certifier produced a surviving sibling, so
+            // supplying it here is what lets the CI-1 case reach its assertions at all.
+            valueCertifiedSiblings: createCertifiedSiblingValuer(state, messages),
             resolveRegionEvidence: NO_REGION_EVIDENCE,
         }),
     }
@@ -414,6 +420,22 @@ describe("§6.1 step 9 — recomputed sets", () => {
                 }),
             ],
             { messages: raw, view: activeView([["sibling", "m0"], ["c1", "m1"]]) },
+        )
+        // CP-ctx-058 §5.3 step 4 — PREMISE: the certified closure is genuinely VALUED here, and
+        // its sign is the growth direction. The sibling's body is replaced by an induced prune
+        // stub 8 tokens LARGER than it, so this batch costs 8 rather than saving. A zero would
+        // mean the valuer silently declined the occurrence, and none of the dispositional
+        // assertions below could tell that apart from a correct run.
+        //
+        // BOTH CURRENCIES COINCIDE, and that is correct rather than a collapse:
+        // `createTestSessionState` resolves an UNREGISTERED identity, so the ordinary counter IS
+        // the legacy counter (`ordinary-epoch-fixture.ts`) and `pairedBodyCounter` returns one
+        // number for both by construction. A modern-registry fixture separates them.
+        const measured = [...bound.siblingDeltasBySeq.values()][0]
+        assert.deepEqual(
+            measured,
+            { ordinary: -8, legacy: -8 },
+            "the certified sibling is valued, and valued as GROWTH",
         )
         const record = bound.compressRecords[0]
         assert.deepEqual(record.retainedMessageIds, ["m0"])

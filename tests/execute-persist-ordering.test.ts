@@ -19,6 +19,7 @@ import {
     settleFailedManagementAttempt,
     stageOperation,
     stagedTotals,
+    valueQueueApplication,
 } from "../lib/state/staged-queue.js"
 import { createExecuteTool, projectPostInstallState } from "../lib/tools/execute.js"
 import { createDistillTool } from "../lib/tools/distill.js"
@@ -546,7 +547,7 @@ describe("persist-before-install: the persisted projection equals what install p
         const now = 1_700_000_000_000
 
         const prepared = prepareReady(live, msgs)
-        const projected = projectPostInstallState(live, prepared, null, now, noEvidence(), makeConfig(), msgs)
+        const projected = projectPostInstallState(live, prepared, null, now, noEvidence(), makeConfig(), msgs, valueQueueApplication(prepared, null))
 
         // The projection is built BEFORE install, so live must still be untouched here.
         assert.deepEqual(live.outputAuthority.outputs.revisions, {}, "prepare/projection must not mutate live")
@@ -571,7 +572,7 @@ describe("persist-before-install: the persisted projection equals what install p
         const live = seeded()
         const msgs = messages()
         const prepared = prepareReady(live, msgs)
-        const projected = projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs)
+        const projected = projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs, valueQueueApplication(prepared, null))
 
         installStagedQueue(live, prepared)
 
@@ -592,7 +593,7 @@ describe("persist-before-install: the persisted projection equals what install p
         const before = persistedBytes(live)
 
         const prepared = prepareReady(live, msgs)
-        projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs)
+        projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs, valueQueueApplication(prepared, null))
 
         assert.equal(
             persistedBytes(live),
@@ -687,7 +688,7 @@ describe("prepare leaves live persisted state clean, so a persist failure applie
         trapLiveWrites(live)
 
         assert.doesNotThrow(() =>
-            projectPostInstallState(live, prepared, null, 1_234, noEvidence(), makeConfig(), msgs),
+            projectPostInstallState(live, prepared, null, 1_234, noEvidence(), makeConfig(), msgs, valueQueueApplication(prepared, null)),
         )
     })
 
@@ -802,7 +803,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
 
         const prepared = prepareReady(live, msgs)
         const projected = projectPostInstallState(
-            live, prepared, null, now, resetEvidence(), makeConfig(), msgs,
+            live, prepared, null, now, resetEvidence(), makeConfig(), msgs, valueQueueApplication(prepared, null),
         )
 
         assert.equal(live.resetActive, true, "building the candidate must not settle live state")
@@ -825,7 +826,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
         const msgs = messages()
         const prepared = prepareReady(live, msgs)
         const projected = projectPostInstallState(
-            live, prepared, null, 1, resetEvidence(), makeConfig(), msgs,
+            live, prepared, null, 1, resetEvidence(), makeConfig(), msgs, valueQueueApplication(prepared, null),
         )
         completeLive(live, prepared, projected, 1)
 
@@ -841,7 +842,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
         const msgs = messages()
         const prepared = prepareReady(live, msgs)
         const projected = projectPostInstallState(
-            live, prepared, null, 1, resetEvidence(), makeConfig(), msgs,
+            live, prepared, null, 1, resetEvidence(), makeConfig(), msgs, valueQueueApplication(prepared, null),
         )
         completeLive(live, prepared, projected, 1)
 
@@ -860,7 +861,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
         const msgs = messages()
         const prepared = prepareReady(live, msgs)
         const projected = projectPostInstallState(
-            live, prepared, null, 1, noEvidence(), makeConfig(), msgs,
+            live, prepared, null, 1, noEvidence(), makeConfig(), msgs, valueQueueApplication(prepared, null),
         )
 
         assert.equal(projected.resetActive, true, "the candidate leaves the reset untouched")
@@ -885,7 +886,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
         const msgs = messages()
         const prepared = prepareReady(live, msgs)
 
-        projectPostInstallState(live, prepared, null, 1, resetEvidence(), makeConfig(), msgs)
+        projectPostInstallState(live, prepared, null, 1, resetEvidence(), makeConfig(), msgs, valueQueueApplication(prepared, null))
 
         assert.equal(live.promotedCallIds.has("toolu_granted"), true, "the grant survives")
         assert.equal(live.manageableIdMap.size, 1, "and so does the frozen map")
@@ -904,7 +905,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
                 return {
                     prepared,
                     projected: projectPostInstallState(
-                        live, prepared, null, 1, resetEvidence(), makeConfig(), msgs,
+                        live, prepared, null, 1, resetEvidence(), makeConfig(), msgs, valueQueueApplication(prepared, null),
                     ),
                 }
             },
@@ -949,7 +950,7 @@ describe("the 1b promote-erasure window, sharpened against the REAL execute path
                 const prepared = prepareReady(live, msgs)
                 return {
                     prepared,
-                    projected: projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs),
+                    projected: projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs, valueQueueApplication(prepared, null)),
                 }
             },
             persist: async () => {
@@ -1019,7 +1020,7 @@ describe("Queue executed telemetry survives installing twice", () => {
         // The real path installs TWICE — once over the throwaway projection to produce the
         // bytes it persists, once for real. An emission inside installStagedQueue would make
         // one execution look like two to any agent tracing this signature (project AGENTS.md).
-        projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs)
+        projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs, valueQueueApplication(prepared, null))
         const applied = installStagedQueue(live, prepared)
         logQueueExecuted(capturing, applied)
 

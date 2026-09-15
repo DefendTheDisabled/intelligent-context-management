@@ -2456,6 +2456,23 @@ export interface AppliedEffectsRecord extends StagedApplicationEffects {
     readonly credit: number
     /** seq → the committed ordinary summary valuation, compress intents only. */
     readonly perIntentSummaryAfter: ReadonlyMap<number, number>
+    /**
+     * seq → this intent's SIGNED ordinary certified-closure sibling delta (CI-1), compress
+     * intents only. Positive is a saving; negative is growth — the induced stub exceeding the
+     * body it replaces — which is the one direction the transport floor cannot absorb.
+     *
+     * Carried BESIDE `perIntentSummaryAfter` rather than folded into it, because the two answer
+     * different questions: what this compress's summary cost, and what the siblings it pruned in
+     * a RETAINED parent cost. The agent-visible line items need both, so that a row's
+     * `before − after` remains its own `plannedDelta` and the rows still sum to the reported
+     * total. Folding them would make a growth-heavy closure look like a larger summary.
+     *
+     * ORDINARY ONLY, for `credit`'s reason: the six deltas are dual-currency because overflow
+     * preflight applies `legacyPreAnchorDelta` directly, but this map exists for the line items,
+     * which are ordinary. The legacy sibling term still reaches the legacy DELTAS; it simply has
+     * no per-intent reader, and a third unread twin would be a field no mutation could kill.
+     */
+    readonly perIntentSiblingDelta: ReadonlyMap<number, number>
 }
 
 /** No commit boundary; NO blockId — the draft type cannot carry either (F-67). */

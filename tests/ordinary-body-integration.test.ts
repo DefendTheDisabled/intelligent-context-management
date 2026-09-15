@@ -40,6 +40,7 @@ import {
     prepareDegradedCommitCandidate,
     prepareStagedQueue,
     stageOperation,
+    valueQueueApplication,
 } from "../lib/state/staged-queue.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { bindCommitCandidate } from "../lib/state/bind.js"
@@ -523,6 +524,7 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
             capturePreApplyEvidence(explicitState, 90, "explicit"),
             testConfig(),
             explicit.messages,
+            valueQueueApplication(explicit.prepared, explicit.bound),
         )
         assert.equal(
             projected.ordinaryCounterpart.current?.ordinaryCount,
@@ -754,6 +756,7 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
             capturePreApplyEvidence(state, 90, "explicit"),
             testConfig(),
             execution.messages,
+            valueQueueApplication(execution.prepared, execution.bound),
         )
         const legacyCount = 80_000 - execution.bound.legacyPathEffects.finalSignedDelta
         assert.equal(activeOrdinaryCounter(projected).profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
@@ -1094,6 +1097,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
                 capturePreApplyEvidence(state, 90, "explicit"),
                 testConfig(),
                 operation.messages,
+                valueQueueApplication(operation.prepared, operation.bound),
             )
             assert.equal(projected.ordinaryCounterpart.current?.source, "explicit-v3")
             assert.equal(

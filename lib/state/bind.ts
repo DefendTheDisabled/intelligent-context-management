@@ -1,4 +1,8 @@
 import { deriveOutputAuthorityCandidate } from "./exact-candidate-topology"
+// TYPE-ONLY: the import erases, so naming the valuer's contract here creates no runtime
+// `lib/state` -> `lib/messages` dependency. The VALUE arrives as a caller-supplied function, on
+// `countSummaryTokens`' established precedent and for the same reason.
+import type { CertifiedSiblingValuer } from "../messages/certified-closure-valuation"
 import { computeCandidateRecordIntegrity } from "./fingerprints"
 import { validateOutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
 import type { ExactCompressCommitRecordCandidate } from "./types"
@@ -190,6 +194,17 @@ import { isMessageRef } from "../ref-grammar"
  */
 export type BoundCommit = Omit<BoundCommitCandidate, "candidateState"> & {
     materializedLegacyRecords: LegacyCompressRecord[]
+    /**
+     * CP-ctx-058 §5.3 step 4 — seq -> this intent's signed certified-closure sibling delta.
+     *
+     * ON THE INTERSECTION, NOT ON `BoundCommitCandidate`, and deliberately: the candidate is the
+     * shape `computeBoundFingerprint` hashes, and this map is a PRESENTATION carrier for the
+     * agent-visible line items, not a term the digest must cover. Its arithmetic already reaches
+     * the sealed arms — `ordinaryEffects.perIntent[seq].before`, `legacyPathEffects`, and
+     * `stagedApplicationEffects` all carry it — so hashing it again would cover one datum twice
+     * while advancing the fingerprint DOMAIN, which is L6's to advance, not this landing's.
+     */
+    siblingDeltasBySeq: ReadonlyMap<number, { ordinary: number; legacy: number }>
 }
 
 /**
@@ -508,6 +523,19 @@ export interface BindInput {
     /** Required for a modern plan; optional only for legacy-only compatibility callers. */
     countLegacySummaryTokens?: (storedSummary: string) => number
     /**
+     * CP-ctx-058 §5.3 step 4 — value ONE compress intent's certified closure (the CI-1 siblings
+     * it prunes in a parent it keeps standing).
+     *
+     * OPTIONAL IN THE TYPE, FAIL-CLOSED IN THE BODY, and the asymmetry is the point. Making it
+     * required would force every direct-bind caller to supply a valuer for a fixture that has no
+     * surviving sibling at all — an inert mandatory parameter teaches nothing and gets satisfied
+     * with a stub that returns zero, which is precisely the value this term must never take by
+     * default. Instead: a batch whose certifier produced at least one `surviving-revision` effect
+     * and reached here WITHOUT a valuer throws. The omission is detectable exactly where it would
+     * lose a number, and there it is fatal rather than silently zero.
+     */
+    valueCertifiedSiblings?: CertifiedSiblingValuer
+    /**
      * CP-040 §3.5.1 — re-derive one region's durable evidence from the SAME fresh raw this bind
      * runs against, or `null` if the target no longer resolves there.
      *
@@ -695,6 +723,17 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     let postAnchorSummaryCorrection = 0
     let legacyPreAnchorSummaryCorrection = 0
     let legacyPostAnchorSummaryCorrection = 0
+    // CP-ctx-058 §5.3 step 4 — THE CERTIFIED-CLOSURE SIBLING TERM. Its own accumulators, not
+    // folded into the summary correction above, because the two move the same numbers in
+    // OPPOSITE directions: a committed summary larger than its placeholder is SUBTRACTED from the
+    // deltas, a recovered sibling body is ADDED. One net accumulator would make each term
+    // unobservable in the other's presence, and no test could then assert either alone.
+    let preAnchorSiblingDelta = 0
+    let postAnchorSiblingDelta = 0
+    let legacyPreAnchorSiblingDelta = 0
+    let legacyPostAnchorSiblingDelta = 0
+    /** seq -> this intent's signed sibling delta, valued ONCE at the membership walk below. */
+    const siblingDeltasBySeq = new Map<number, { ordinary: number; legacy: number }>()
 
     for (const draft of compressDrafts) {
         const seq = seqByKey.get(authoredKeyId(draft.authoredKey))
@@ -756,14 +795,36 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         if (!derived.valid) throw new UnboundDraftError(derived.error.message)
         const exactTopology = derived.topology
         // CP-ctx-058 §5.3 step 4 — this walk is ALSO the closure's sibling membership: every
-        // `surviving-revision` here is an output this commit prunes in a parent it keeps, and
-        // nothing values it. See the note beside `summaryCorrection` below for why that term is
-        // not closed in this landing.
+        // `surviving-revision` here is an output this commit prunes in a parent it keeps.
+        //
+        // ⚠ CORRECTED CLAIM. This note used to end "and nothing values it. See the note beside
+        // `summaryCorrection` below for why that term is not closed in this landing." Both halves
+        // are now false: the term IS valued, here, and the note below no longer defers it.
         for (const effect of exactTopology.outputEffects) {
             if (effect.disposition === "surviving-revision") {
                 inducedRevisions.push({ callID: effect.callId, authoredKey: draft.authoredKey })
             }
         }
+        // Valued ONCE per intent, from the certifier's own effects — never re-derived, and never
+        // defaulted. FAIL CLOSED on an absent valuer rather than crediting zero: a batch that
+        // genuinely prunes siblings and cannot price them must retain the queue (the caller's
+        // §5.4 disposition), because a silent zero here is the under-statement of what remains
+        // that the transport floor cannot absorb.
+        const certifiedSiblings = exactTopology.outputEffects.some(
+            (effect) => effect.disposition === "surviving-revision",
+        )
+        if (certifiedSiblings && !input.valueCertifiedSiblings) {
+            throw new UnboundDraftError(
+                `Staged compress (seq ${seq}) prunes at least one output in a RETAINED parent, ` +
+                    `and bind was given no certified-closure valuer; it refuses to commit a ` +
+                    `batch whose sibling effects would be credited as zero ` +
+                    `(CP-ctx-058 §5.3 step 4).`,
+            )
+        }
+        const siblingDelta = input.valueCertifiedSiblings
+            ? input.valueCertifiedSiblings(exactTopology.outputEffects)
+            : { ordinary: 0, legacy: 0 }
+        siblingDeltasBySeq.set(seq, siblingDelta)
 
         const marginal = [...omitted].filter((messageId) => !preCommitOmitted.has(messageId))
 
@@ -805,10 +866,16 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
             preAnchorSummaryCorrection += boundSummaryTokens - placeholderSummaryTokens
             legacyPreAnchorSummaryCorrection +=
                 legacyBoundSummaryTokens - legacyPlaceholderSummaryTokens
+            // The closure lands on the SAME side, resolved by the same producer decision. A
+            // sibling is pruned by this intent, so it belongs wherever this intent was counted.
+            preAnchorSiblingDelta += siblingDelta.ordinary
+            legacyPreAnchorSiblingDelta += siblingDelta.legacy
         } else {
             postAnchorSummaryCorrection += boundSummaryTokens - placeholderSummaryTokens
             legacyPostAnchorSummaryCorrection +=
                 legacyBoundSummaryTokens - legacyPlaceholderSummaryTokens
+            postAnchorSiblingDelta += siblingDelta.ordinary
+            legacyPostAnchorSiblingDelta += siblingDelta.legacy
         }
 
         const topology = {
@@ -1031,30 +1098,40 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // signed total.
     // Each compress's signed delta shifts by exactly −(boundAfter − placeholderAfter), so the
     // whole-batch correction is the difference between the two renderings, applied once.
-    // CP-ctx-058 §5.3 step 4 — ⚠ THE CLOSURE'S SECOND TERM IS NOT HERE, AND ITS ABSENCE IS A
-    // KNOWN DEFECT rather than a decision that it does not belong.
+    // CP-ctx-058 §5.3 step 4 — THE CLOSURE'S SECOND TERM, now closed on both routes.
     //
     // `deriveOutputAuthorityCandidate` certifies more than the staged plan enumerates: a compress
     // that preserves one output by compound ref leaves its parent standing and prunes that
     // parent's OTHER outputs (CI-1, just above — every `surviving-revision` effect is one).
-    // No staged field values them, so the applied figures carry the summary cost alone.
-    // The direction is not one-sided: a large sibling's saving is omitted (the batch over-states
-    // what remains), and a short sibling's GROWTH is omitted because the induced stub can exceed
+    // No staged field values them, so the applied figures used to carry the summary cost alone.
+    // The direction is not one-sided: a large sibling's saving was omitted (the batch over-states
+    // what remains), and a short sibling's GROWTH was omitted because the induced stub can exceed
     // the body it replaces (measured 1 → 13 ordinary / 1 → 9 legacy), which under-states what
-    // remains — the one error direction the transport floor cannot absorb. It scales with
-    // sibling count, and it has been live since CI-1 activated; it is not a CP-058 regression.
+    // remains — the one error direction the transport floor cannot absorb. It scaled with
+    // sibling count, and it had been live since CI-1 activated; it was not a CP-058 regression.
     //
-    // WHY IT IS NOT CLOSED IN THIS LANDING. The term is buildable — `token-utils.ts`'s
-    // `calculateToolTokenReductions` already values these outputs through the candidate-render
-    // differential and would supply it signed — but it does not stop at the deltas. It moves
-    // `nonnegativeManagedCredit`, and the DEGRADED route credits `candidate.creditedTokens`
-    // instead, so a delta-only fix makes the two routes diverge in lifetime credit
-    // (`tests/gatec6-b1-degraded-survivor-rendering.test.ts` proves this). It also moves
-    // post-management baselines, reset-completion arithmetic and the overflow projection.
-    // Landing it means adjudicating each of those expectations to the standard a transport-floor
-    // number requires, which is its own evidence burden and its own landing.
+    // ⚠ A CORRECTED CLAIM ABOUT THE VALUER. This note used to say the term was buildable because
+    // "`token-utils.ts`'s `calculateToolTokenReductions` already values these outputs … and would
+    // supply it signed". BOTH halves are false, and acting on them would have produced silent
+    // zeros. That function CLAMPS per term (`Math.max(0, …)`), which discards exactly the growth
+    // case above; and it SKIPS every bodyless form while still emitting an entry for every
+    // requested id, so an already-withheld sibling comes back `{0,0}` with its id present and
+    // `id in result` cannot tell "valued at zero" from "not valued". §7.27/§7.28's "free
+    // fail-closed gate" finding is wrong as stated: only whole-representation failure is
+    // distinguishable there.
+    //
+    // The valuer is `createCertifiedSiblingValuer` (`../messages/certified-closure-valuation`):
+    // certified membership from the producer, ACTUAL presentation through the shared overflow
+    // presentation seam, signed, both currencies, fail-closed. It arrives as a caller-supplied
+    // function for `countSummaryTokens`' reason.
     const summaryCorrection = boundSummaryTokenTotal - placeholderSummaryTokenTotal
-    const finalSignedDelta = plan.ordinaryEffects.finalSignedDelta - summaryCorrection
+    // Taken as the sum of the two PARTITIONED accumulators rather than a third independent one,
+    // so the anchor split and the total cannot disagree by construction — the same discipline
+    // §5.3 step 5 already applies to the summary correction below.
+    const siblingDeltaTotal = preAnchorSiblingDelta + postAnchorSiblingDelta
+    const legacySiblingDeltaTotal = legacyPreAnchorSiblingDelta + legacyPostAnchorSiblingDelta
+    const finalSignedDelta =
+        plan.ordinaryEffects.finalSignedDelta - summaryCorrection + siblingDeltaTotal
 
     // Per-intent is REBUILT rather than corrected in aggregate. A compress intent's `after`
     // IS the summary it leaves behind, so the committed bytes replace the placeholder
@@ -1063,6 +1140,14 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // a swallowed output must not be counted twice). `nonnegativeManagedCredit` is then the
     // sum of the rebuilt credits rather than an aggregate subtraction: summing what the
     // line items actually say cannot drift from them.
+    // THE CLOSURE FOLDS INTO `before`, NOT INTO A NEW TERM, and the choice is arithmetic rather
+    // than cosmetic. `before` is the mass this intent removes; a sibling body it prunes in a
+    // retained parent IS mass it removes, and the induced stub it leaves behind is mass it does
+    // not. Their signed difference therefore belongs in `before` measured against the same
+    // `after`. Keeping ONE rule — `credit = max(0, before − after)` — is what lets the degraded
+    // route reach the identical number by adding the same signed term to its counted
+    // contribution, and what keeps a row's `before − after` its own `plannedDelta`. A separate
+    // credit-only adjustment would have broken both.
     const ordinaryPerIntent: OrdinaryCurrencyEffects["perIntent"] = {}
     let nonnegativeManagedCredit = 0
     for (const [seqKey, entry] of Object.entries(plan.ordinaryEffects.perIntent)) {
@@ -1072,8 +1157,9 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
             nonnegativeManagedCredit += entry.credit
             continue
         }
-        const credit = Math.max(0, entry.before - boundAfter)
-        ordinaryPerIntent[seqKey] = { before: entry.before, after: boundAfter, credit }
+        const before = entry.before + (siblingDeltasBySeq.get(Number(seqKey))?.ordinary ?? 0)
+        const credit = Math.max(0, before - boundAfter)
+        ordinaryPerIntent[seqKey] = { before, after: boundAfter, credit }
         nonnegativeManagedCredit += credit
     }
 
@@ -1097,14 +1183,21 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
             legacyCredit += entry.credit
             continue
         }
-        const credit = Math.max(0, entry.before - boundAfter)
-        legacyPerIntent[seqKey] = { before: entry.before, after: boundAfter, credit }
+        // The legacy twin of the fold above, in the legacy currency — the sibling is valued by
+        // the same counter pair that values every other legacy term, never by reusing the
+        // ordinary number under a legacy label (§5.4: no number from X reported solely as Y).
+        const before = entry.before + (siblingDeltasBySeq.get(Number(seqKey))?.legacy ?? 0)
+        const credit = Math.max(0, before - boundAfter)
+        legacyPerIntent[seqKey] = { before, after: boundAfter, credit }
         legacyCredit += credit
     }
     const legacyPathEffects: LegacyPathEffects = {
         ...plan.legacyPathEffects,
         representation: "bound-real",
-        finalSignedDelta: plan.legacyPathEffects.finalSignedDelta - legacySummaryCorrection,
+        finalSignedDelta:
+            plan.legacyPathEffects.finalSignedDelta -
+            legacySummaryCorrection +
+            legacySiblingDeltaTotal,
         nonnegativeManagedCredit: legacyCredit,
         perIntent: legacyPerIntent,
     }
@@ -1212,20 +1305,37 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // commits `s` bytes while consuming `r - p` credit. Degraded mode is not a currency in which
     // placeholders are true; it is the absence of a bound commit. `installStagedQueue` now
     // applies the same real-summary denomination on that path, under its own discriminator.
+    // CP-ctx-058 §5.3 step 4 — THE CLOSURE RIDES HERE TOO, on each intent's own anchor side.
+    // This is the arm overflow preflight APPLIES, so an unvalued sibling would be a wrong number
+    // on the transport floor rather than a reporting blemish: a growth-heavy closure omitted here
+    // under-states the next request, which is the one direction overflow cannot absorb.
+    // Both terms are present and OPPOSITELY SIGNED — summary correction subtracted, closure
+    // added — and both are sealed by `computeBoundFingerprint` immediately below, so a candidate
+    // cannot carry applied arithmetic no digest covers (Gate C B2a).
     const stagedApplicationEffects: StagedApplicationEffects = {
         representation: "bound-real",
         totalDelta:
             prepared.candidate.totalDelta -
-            (preAnchorSummaryCorrection + postAnchorSummaryCorrection),
-        preAnchorDelta: prepared.candidate.preAnchorDelta - preAnchorSummaryCorrection,
-        postAnchorDelta: prepared.candidate.postAnchorDelta - postAnchorSummaryCorrection,
+            (preAnchorSummaryCorrection + postAnchorSummaryCorrection) +
+            siblingDeltaTotal,
+        preAnchorDelta:
+            prepared.candidate.preAnchorDelta - preAnchorSummaryCorrection + preAnchorSiblingDelta,
+        postAnchorDelta:
+            prepared.candidate.postAnchorDelta -
+            postAnchorSummaryCorrection +
+            postAnchorSiblingDelta,
         legacyTotalDelta:
             prepared.candidate.legacyTotalDelta -
-            (legacyPreAnchorSummaryCorrection + legacyPostAnchorSummaryCorrection),
+            (legacyPreAnchorSummaryCorrection + legacyPostAnchorSummaryCorrection) +
+            legacySiblingDeltaTotal,
         legacyPreAnchorDelta:
-            prepared.candidate.legacyPreAnchorDelta - legacyPreAnchorSummaryCorrection,
+            prepared.candidate.legacyPreAnchorDelta -
+            legacyPreAnchorSummaryCorrection +
+            legacyPreAnchorSiblingDelta,
         legacyPostAnchorDelta:
-            prepared.candidate.legacyPostAnchorDelta - legacyPostAnchorSummaryCorrection,
+            prepared.candidate.legacyPostAnchorDelta -
+            legacyPostAnchorSummaryCorrection +
+            legacyPostAnchorSiblingDelta,
     }
 
     // --- (11) fingerprints + the shared commit ----------------------------
@@ -1348,6 +1458,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         stagedApplicationEffects,
         boundFingerprint,
         materializedLegacyRecords,
+        siblingDeltasBySeq,
     }
 }
 
@@ -1382,6 +1493,15 @@ export function bindPreparedQueue(input: {
     commitBoundary: CommitBoundary
     countSummaryTokens: (storedSummary: string) => number
     countLegacySummaryTokens?: (storedSummary: string) => number
+    /**
+     * CP-ctx-058 §5.3 step 4 — CALLER-SUPPLIED, for `countSummaryTokens`' stated reason and one
+     * more that is specific to this term: the caller holds ONE valuer for the whole queue
+     * application and hands the SAME instance to the degraded arm. Building a second one here
+     * would give the two routes two snapshots and two counter pairs — same inputs, so the same
+     * answer, but agreement by coincidence rather than by construction. Parity is asserted as an
+     * invariant, and this is what makes it one.
+     */
+    valueCertifiedSiblings?: CertifiedSiblingValuer
     /** Which commit path is binding — travels in the degrade signature's `path` field. */
     path: "execute-management" | "overflow-preflight"
     logger?: Logger
@@ -1451,6 +1571,7 @@ export function bindPreparedQueue(input: {
         reading: state.overflowBoundEffects?.reading ?? null,
         countSummaryTokens,
         countLegacySummaryTokens: input.countLegacySummaryTokens,
+        valueCertifiedSiblings: input.valueCertifiedSiblings,
         resolveRegionEvidence: regionEvidenceResolver(messages, raw),
     })
 }

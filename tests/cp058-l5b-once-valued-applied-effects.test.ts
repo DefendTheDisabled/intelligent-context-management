@@ -9,6 +9,7 @@ import {
     valueQueueApplication,
 } from "../lib/state/staged-queue.js"
 import { measureMessageTokenPairFor } from "../lib/tools/compress.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
 import type { StagedCompressOperation } from "../lib/state/types.js"
 import { productionFixture } from "./cp054-production-fixture.js"
@@ -214,6 +215,7 @@ describe("CP-ctx-058 L5b(b2-i) — the applied effects are valued once and read 
                 countSummaryTokens: (s: string) => countBody(activeOrdinaryCounter(f.state), s),
                 countLegacySummaryTokens: (s: string) =>
                     countBody(f.state.ordinaryCounters.legacy, s),
+                valueCertifiedSiblings: createCertifiedSiblingValuer(f.state, f.raw),
             },
             f.logger,
         )
@@ -303,6 +305,12 @@ describe("CP-ctx-058 L5b(b2-i) — the applied effects are valued once and read 
                 },
                 countLegacySummaryTokens: () => {
                     throw new Error("must not be called: there is no summary to value")
+                },
+                // Held to the same standard, and it widens the control: with no compress in the
+                // effective set there is no certified closure either, so reaching for this is as
+                // much a defect as reaching for the summary counters above.
+                valueCertifiedSiblings: () => {
+                    throw new Error("must not be called: there is no closure to value")
                 },
             },
             f.logger,
