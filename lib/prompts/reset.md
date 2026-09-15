@@ -32,8 +32,10 @@ the context you will work from?" Three dispositions:
 - **Extract-distill** — high-signal content worth keeping in concentrated form.
   Already-managed outputs may be refined again where that still serves.
 - **Release** — compress ranges into summaries that carry forward what mattered; `preserve`
-  names a tool output, and its containing message is kept alongside the summary. Your summaries
-  are what remains of the released work — write them to serve the work ahead.
+  keeps every part of a current message by its message ref, or keeps a current synchronous output
+  with its message's text and reasoning by compound ref while eligible sibling outputs remain
+  compress candidates. Your summaries are what remains of the released work — write them to serve
+  the work ahead.
 
 Where eligibility arrived by the reset rather than from a promotion you chose, supply the
 weighing that promotion would have forced — item by item. Most of it still releases. Retain's
