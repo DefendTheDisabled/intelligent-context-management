@@ -1240,6 +1240,14 @@ describe("CP-039 true consumers and diagnostics", () => {
 
         state.contextAwareness.lastTokenCount = 40_000
         state.contextAwareness.lastUsagePct = 80
+        // CP-ctx-058 L5b-ii — the overflow consumer below projects from the TRANSACTION'S base,
+        // which `updateContextUsage` bound above from this fixture's (small) real counts. Seeding
+        // only the shared scalar no longer reaches the projection, so `triggered` would be false
+        // for a reason with nothing to do with the enrolled policy this case is about. Production
+        // keeps the two in step; the fixture does the same rather than assert against a divergence
+        // production cannot produce.
+        const fiveTx = state.overflowBoundEffects?.transaction
+        if (fiveTx) fiveTx.base = 40_000
         const overflowMessages: any[] = [
             {
                 info: {

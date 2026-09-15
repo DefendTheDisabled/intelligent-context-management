@@ -46,6 +46,7 @@
  */
 
 import type {
+    ContextCountBasis,
     OverflowCountDegradation,
     OverflowCounterIdentity,
     OverflowProjectionOrigin,
@@ -421,6 +422,40 @@ export function recordProjectionWriteback(
 ): void {
     if (!transaction) return
     transaction.origin = "overflow-projection"
+}
+
+/**
+ * CP-ctx-058 §5.3 step 6 / EP-D-ii — the RETAINED basis for a value overflow itself wrote.
+ *
+ * The transient transaction dies with the transform (EP-D-i); this is what the NEXT transform has
+ * to reason from, and §5.2 row 5 is explicit about why a bare `derived` + ordinary epoch will not
+ * serve: "`derived` plus the ordinary epoch is insufficient, especially overflow-only. Carry the
+ * projection origin/descriptor explicitly, not a reconstructed ordinary/legacy pair."
+ *
+ * `consumedReasoning` is the row's other half — "reasoning already consumed". The projected figure
+ * already contains the carry, which is why the writeback zeroes it; recording the amount is what
+ * lets a successor prove the reasoning was consumed ONCE rather than infer it from a zero that
+ * could equally mean "there was none".
+ *
+ * Read from the transaction AFTER `recordProjectionWriteback` has set its origin, so the transient
+ * record stays the single authority for that word rather than this function spelling it a second
+ * time. With no transaction bound — a direct `applyOverflowProtection`, or a tool outside any
+ * transform — the origin is still overflow's, and only the DESCRIPTOR is unknown: the honest record
+ * is the origin with a null basis, never a carried predecessor that would credit E for a number
+ * overflow produced.
+ */
+export function projectionWritebackBasis(
+    transaction: OverflowProjectionTransaction | null | undefined,
+    consumedReasoning: number,
+    fallbackScope: string | null,
+): ContextCountBasis {
+    return {
+        origin: transaction?.origin ?? "overflow-projection",
+        basisId: transaction?.projectionBasisId ?? transaction?.profile?.profileId ?? null,
+        countedScope: transaction?.countedScope ?? fallbackScope,
+        consumedReasoning,
+        degradation: transaction?.degradation ?? null,
+    }
 }
 
 export function recordDegradation(

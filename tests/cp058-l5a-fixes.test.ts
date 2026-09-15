@@ -360,7 +360,21 @@ describe("CP-058 L5b-i(b2-ii) fixes — the P != E retain gate is ENFORCED, not 
         // call has it overwritten by the fixture's real (small) count and overflow never triggers.
         // Bind first, then seed.
         updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
+        // CP-ctx-058 L5b-ii — SEED BOTH, because the projection is now lineage-bound.
+        //
+        // `getProjectionBase` reads the TRANSACTION'S base rather than this shared scalar, so
+        // seeding the scalar alone no longer reaches the projection and overflow silently stops
+        // triggering — which reads as a broken gate rather than an unseeded fixture.
+        //
+        // Setting both is not a workaround, it is what models production: the base is finalized
+        // from the same transition that writes the scalar, and the only mid-step writer
+        // (`applyQueueOnOverflowPreflight`) adjusts the transaction's base alongside it. A fixture
+        // that moved one and not the other would be asserting against a state production cannot
+        // produce — the premise error this suite has hit twice before.
+        const bound = f.state.overflowBoundEffects?.transaction
+        assert.ok(bound, "fixture: updateContextUsage bound a transaction to seed")
         f.state.contextAwareness.lastTokenCount = 19_999
+        bound.base = 19_999
         const projection = projectOverflow(f.state, f.config, f.raw, new Set())
         assert.ok(
             projection &&

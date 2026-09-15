@@ -68,6 +68,14 @@ export const checkSession = async (
 export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = LEGACY_ONLY_REGISTRY): SessionState {
     const state = {
         ordinaryCounterpart: { current: null, baseline: null },
+        // CP-ctx-058 §5.3 step 6 / EP-D-ii — initialized beside the witness it succeeds (§5.5).
+        //
+        // ⚠ ADDED BY HAND BECAUSE THE COMPILER CANNOT REQUIRE IT HERE. This literal is erased by
+        // `as unknown as SessionState` at the end of the function, so a missing required field
+        // type-checks clean — the omission would have surfaced only at runtime, as `undefined`
+        // under a field the type declares `ContextCountBasis | null`. A green typecheck is
+        // evidence about what the instrument can see, and through a double cast it sees nothing.
+        contextCountBasis: null,
         sessionId: null,
         isSubAgent: false,
         agentName: undefined,

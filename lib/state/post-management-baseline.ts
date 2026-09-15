@@ -151,6 +151,17 @@ export function armPostManagementBaseline(
                           anchorCreatedAt: anchor.info.time.created,
                       },
         },
+        // CP-ctx-058 §5.3 step 6 — "...until an independently valid reading OR BASELINE replaces
+        // the value." Arming a post-management baseline is that second clause, so the carried
+        // provenance ends here: this estimate is freshly produced by management arithmetic in the
+        // active epoch, and letting it inherit a previous overflow projection's origin — or a
+        // degradation the new count never suffered — would keep a stale label alive indefinitely.
+        //
+        // Stated EXPLICITLY rather than inferred from the `baseline` disposition above, which would
+        // be a proxy for the reason: the anchorless rung passes `{ kind: "clear" }` and still
+        // genuinely replaces the value, so a proxy would answer "carry" on exactly the path whose
+        // own comment explains it is replacing a stale prior baseline.
+        basis: { kind: "establish" },
     })
 
     if (anchor === null) {

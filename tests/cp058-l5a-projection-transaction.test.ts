@@ -461,12 +461,20 @@ describe("CP-ctx-058 L5a §5.3 step 3 — P stays fixed through the step", () =>
         assert.equal(boundProfile, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
 
         // A shared-state write lands mid-step, exactly as queue-first preflight would produce.
+        //
+        // CP-ctx-058 L5b-ii — MODELS BOTH HALVES OF WHAT PREFLIGHT DOES. The scalar write alone
+        // was only half the producer: since the base separation, `applyQueueOnOverflowPreflight`
+        // also adjusts the bound transaction's base by the delta it applied, and the projection
+        // reads THAT. Writing only the scalar here would assert against a shape production never
+        // emits, and would have quietly converted this case into the opposite claim — that the
+        // base ignores a real context change.
         setContextCount(state, {
             count: 250_000,
             usagePct: 25,
             provenance: "derived",
             counterpart: { kind: "common", source: "preflight-v2", baseline: { kind: "retain" } },
         })
+        state.overflowBoundEffects.transaction!.base = 250_000
 
         // THE BASE MOVES — it must, because the context really did change — while the CURRENCY
         // does not. Both halves are asserted: a change that froze the numeral instead of the
@@ -478,6 +486,46 @@ describe("CP-ctx-058 L5a §5.3 step 3 — P stays fixed through the step", () =>
         assert.equal(
             resolveStepOverflowCounter(state, testConfig(), messages).kind,
             CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
+        )
+    })
+
+    it("a BARE shared-state write does not move the lineage-bound base (discriminator 3, L5b-ii half)", async () => {
+        const { registry: counters } = await registry()
+        const state = acceptedState(counters)
+        const anchor = assistant(state, "a1", 100, 300_000)
+        const messages = [anchor]
+        updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
+        const bound = state.overflowBoundEffects.transaction
+        assert.ok(bound, "PREMISE: a transaction is bound")
+        assert.equal(bound.base, 300_000, "PREMISE: the base was finalized from the transition")
+
+        // The ORDINARY path writing an E-basis count mid-step — NOT preflight, which adjusts the
+        // transaction alongside (the case above). §5.3 step 3: "a provider/Q transaction must not
+        // become an E transaction merely because preflight subsequently writes an ordinary-derived
+        // count." Before the base separation this scalar WAS the projection's base, so an
+        // unrelated E write silently redenominated a Q projection through the one number the
+        // currency guarantee did not cover — the terms were held in P while the base was not.
+        setContextCount(state, {
+            count: 250_000,
+            usagePct: 25,
+            provenance: "derived",
+            counterpart: { kind: "common", source: "hold", baseline: { kind: "retain" } },
+        })
+
+        const projection = projectOverflow(state, testConfig(), messages, new Set())
+        assert.equal(
+            projection?.components.baseTokens,
+            300_000,
+            "the lineage-bound base is unmoved by a write that did not adjust it",
+        )
+        // CONFUSABLE NEGATIVE, through the same path: the moment the transaction's OWN base moves,
+        // the projection follows. Without this the case would pass equally if the base were
+        // inert — isolation and inertness are indistinguishable from a single unmoved number.
+        bound.base = 250_000
+        assert.equal(
+            projectOverflow(state, testConfig(), messages, new Set())?.components.baseTokens,
+            250_000,
+            "and it follows as soon as the transaction's own base changes",
         )
     })
 

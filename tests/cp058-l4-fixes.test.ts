@@ -25,6 +25,7 @@ import {
 import {
     recordBasisUse,
     takeUnattemptedBasisNotices,
+    formatBasisNotice,
 } from "../lib/accounting/basis-notice.js"
 import {
     countInformational,
@@ -1059,5 +1060,103 @@ describe("CP-058 L4 fix — the disclosure waits for THIS session's counting (R3
             "probe",
         )
         assert.equal(takeUnattemptedBasisNotices().length, 1, "the session that counted discloses")
+    })
+
+    // --- CP-ctx-058 L5b-ii: BOTH LEDGERS, BOTH JOBS ---------------------------------------
+    //
+    // Closes the documented survivor `ak` from L5b-i(a). That landing changed this site to name
+    // every job the evidence came from — `primaryJob` plus `alsoOverflow` — and recorded honestly
+    // that the change shipped as "code without a behavioural test", because building a fixture
+    // where ONE transform counts through BOTH ledgers was not taken inside it. The mutation that
+    // restores the single-job form (`ordinaryUsed ? job : "overflow"`) therefore killed nothing.
+    //
+    // The two ledgers are deliberately separate stores (L5a fixes 3): on a class-proxy route both
+    // jobs resolve the SAME profile id, so one shared set made "counted for transport safety"
+    // indistinguishable from "counted for management". That is why a session can be in both.
+    //
+    // SCOPE, stated rather than implied: the subject here is the notice's COMPOSITION, so the
+    // projection ledger is marked through `markCounterUsed` — the same API `markProjectionUse`
+    // calls — rather than by driving a whole projection. Whether counting marks the ledger is
+    // already pinned by L5a fixes 3's own cases; duplicating that here would test the mark twice
+    // and the composition never.
+
+    const withProjectionBasis = (state: any, basisId: string) => {
+        state.overflowBoundEffects.transaction = { projectionBasisId: basisId }
+        markCounterUsed(state.countedProjectionBasisIds, basisId)
+    }
+
+    it("⚠ BOTH LEDGERS: one transform that counted for management AND transport names both jobs", async () => {
+        const state = sessionWithRequest("ses_both")
+        countInSession(state)
+        withProjectionBasis(state, "bytelen")
+        assert.equal(
+            hasCounterBeenUsed(state.countedProfileIds, legacyProfile(state)),
+            true,
+            "PREMISE: the ordinary ledger holds evidence",
+        )
+        assert.equal(
+            hasCounterBeenUsed(state.countedProjectionBasisIds, "bytelen"),
+            true,
+            "PREMISE: and so does the projection ledger — the case only exists if BOTH are true",
+        )
+
+        await noteBasisUseAtIngress(
+            clientFor("ses_both"),
+            state,
+            "ses_both",
+            noopLogger,
+            "context accounting",
+        )
+        const notices = takeUnattemptedBasisNotices()
+        assert.equal(notices.length, 1, "still ONE user-facing notice, not one per job")
+        assert.deepEqual(
+            notices[0]!.jobs,
+            ["context accounting", "overflow"],
+            "both jobs are named, in evidence order — this is what the single-job form loses",
+        )
+        // The user-visible consequence, which is what the notice exists for.
+        assert.match(
+            formatBasisNotice(notices[0]!),
+            /This affects context accounting and overflow,/,
+            "and the rendered sentence names both",
+        )
+    })
+
+    it("CONFUSABLE NEGATIVE: ordinary evidence alone names one job, through the same path", async () => {
+        const state = sessionWithRequest("ses_ord_only")
+        countInSession(state)
+        // The transaction exists and names a basis, but that basis never counted — so the
+        // projection ledger holds nothing and there is no second job to name. Without this the
+        // positive above would pass equally under a rule that simply always appends "overflow".
+        state.overflowBoundEffects.transaction = { projectionBasisId: "bytelen" }
+
+        await noteBasisUseAtIngress(
+            clientFor("ses_ord_only"),
+            state,
+            "ses_ord_only",
+            noopLogger,
+            "context accounting",
+        )
+        const notices = takeUnattemptedBasisNotices()
+        assert.equal(notices.length, 1)
+        assert.deepEqual(notices[0]!.jobs, ["context accounting"])
+    })
+
+    it("CONFUSABLE NEGATIVE: projection evidence alone names overflow, not the caller's job", async () => {
+        // The overflow-only session L5a fixes 2/3 exist for: no ordinary accounting runs, so the
+        // job the ingress passes is NOT the work that happened. `primaryJob` follows the evidence.
+        const state = sessionWithRequest("ses_proj_only")
+        withProjectionBasis(state, "bytelen")
+
+        await noteBasisUseAtIngress(
+            clientFor("ses_proj_only"),
+            state,
+            "ses_proj_only",
+            noopLogger,
+            "context accounting",
+        )
+        const notices = takeUnattemptedBasisNotices()
+        assert.equal(notices.length, 1)
+        assert.deepEqual(notices[0]!.jobs, ["overflow"])
     })
 })

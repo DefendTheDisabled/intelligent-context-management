@@ -249,6 +249,15 @@ function changedFields(before: Record<string, string>, after: Record<string, str
  *  regression §14 names. */
 const APPLIER_OWNED = new Set([
     "ordinaryCounterpart",
+    // CP-ctx-058 §5.3 step 6 / EP-D-ii — the retained basis is applier-owned for exactly the same
+    // reason, and by exactly the same route, as the twin witness above it: both are written by
+    // `setContextCount`, which the applier reaches through `applyContextUsageTransition`. §5.5
+    // retires `ordinaryCounterpart` and names this its successor, so the two belong in this set
+    // together until that landing removes the first.
+    //
+    // Added rather than the guard relaxed: the escaped-field assertion is unchanged and still
+    // fails on anything outside this set, which is what kept its POSITIVE CONTROL meaningful.
+    "contextCountBasis",
     "ordinaryCounterEpoch",
     "ordinaryReadingIdentity",
     "acceptedReadingBinding",

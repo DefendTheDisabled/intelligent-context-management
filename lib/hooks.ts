@@ -621,6 +621,32 @@ export function applyQueueOnOverflowPreflight(
                 },
             })
         }
+        // CP-ctx-058 L5b-ii — THE APPLIED QUEUE ADJUSTS THIS TRANSACTION'S OWN BASE.
+        //
+        // The second half of the E/P base separation. `getProjectionBase` no longer reads the
+        // shared scalar, so without this line a queue applied here would be invisible to the
+        // re-projection below — losing exactly the mid-step visibility the superseded rule in
+        // `getProjectionBase` was written to protect. The separation keeps that property and
+        // changes only WHOSE number carries it.
+        //
+        // Applied as a DELTA to the transaction's own base rather than assigned from `adjusted`,
+        // and that is not a stylistic preference. `adjusted` is derived from the shared scalar as
+        // it stood before the apply; assigning it would re-import the scalar's lineage through the
+        // back door on precisely the path this landing is separating. Subtracting the delta leaves
+        // the base in its own lineage and records only the in-scope adjustment — which is what
+        // §5.3 step 5 means by "adjust only for effects inside the projection base's counted
+        // scope". The two agree whenever the scalar and the base agree; they should, and where
+        // they do not the transaction's own value is the correct one.
+        //
+        // `preAnchorDelta` is the E-denominated pre-anchor half — correct TODAY because
+        // `requiresPValuation` retains every P != E queue, so nothing reaches this line unless P
+        // and E are the same arithmetic. ⚠ ACTIVATION (§5.3 step 4) INHERITS THIS SITE: once a
+        // P != E queue can install, the figure subtracted here must be the P-valued one, or the
+        // mixed basis re-enters through the base after all.
+        const appliedTo = state.overflowBoundEffects?.transaction
+        if (appliedTo && appliedTo.stale !== true && appliedTo.base !== null) {
+            appliedTo.base = Math.max(0, appliedTo.base - applied.preAnchorDelta)
+        }
     }
     // CP-036 §4.2 — capacity evidence on the overflow path.
     //

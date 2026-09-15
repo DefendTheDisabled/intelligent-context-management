@@ -671,6 +671,30 @@ export interface SessionState {
             anchorCreatedAt: number
         }) | null
     }
+    /**
+     * CP-ctx-058 §5.3 step 6 / EP-D-ii — RETAINED SCALAR PROVENANCE, and the successor to the
+     * witness above.
+     *
+     * §5.5 retires `ordinaryCounterpart` and replaces it with "the sole-writer basis/origin
+     * invariant" — this is that field, sited beside the twin it outlives so the succession is
+     * visible rather than archaeological. The twin answers "what would the OLD counter have said?";
+     * this answers "what produced the value that is actually here?", which is the question a
+     * successor step needs and the one a numeric twin never could.
+     *
+     * ⚠ THE LIFETIME IS THE POINT, and it is why this is NOT on `overflowBoundEffects`. That record
+     * is EP-D-i, reset per transform (`hooks.ts`'s three replacement sites), so it structurally
+     * cannot carry O-origin across the step boundary — and §5.3 step 6 requires exactly that:
+     * "derived successors carry that degradation until an independently valid reading/baseline
+     * replaces the value, NOT merely until the next log line." Two lifetimes, two homes; merging
+     * them is the error audit F4 caught.
+     *
+     * Process-only, like its neighbour: never persisted, migrated or forked. That is asserted by
+     * test against `persistence.ts`'s field-by-field allowlist with `ordinaryCounterEpoch` as the
+     * positive control, rather than claimed here.
+     *
+     * `null` exactly when `lastTokenCount` is null — the sole writer keeps the two in step.
+     */
+    contextCountBasis: ContextCountBasis | null
     sessionId: string | null
     isSubAgent: boolean
     /** Cached agent name from chat.message hook — used for enablement checks */
@@ -2077,6 +2101,43 @@ export type OverflowProjectionOrigin =
     | "ordinary-epoch"
     | "legacy-hold"
     | "overflow-projection"
+
+/**
+ * CP-ctx-058 §5.3 step 6 / EP-D-ii — the provenance that travels with the VALUE.
+ *
+ * "Each current/baseline value has one currency, not parallel ordinary/legacy values." This is that
+ * one currency, recorded rather than reconstructed — and the reason it can replace a numeric twin
+ * is that a successor step's real question is never "what would the old counter have said?" but
+ * "may I keep using this number, and what is it denominated in?"
+ *
+ * ⚠ `origin` REUSES `OverflowProjectionOrigin` deliberately. EP-D-i and EP-D-ii are two LIFETIMES
+ * of one provenance concept, not two concepts, and minting a parallel spelling here is how the two
+ * would drift into disagreeing about the same value's history. The transient transaction names
+ * where a projection STARTED; this names what produced the number now on the state.
+ */
+export interface ContextCountBasis {
+    origin: OverflowProjectionOrigin
+    /**
+     * What counted this value: a qualified profile id, or a declared fallback's own kind
+     * (`bytelen`, `claude2x1.35`) because no profile id names one. `null` only when no counter can
+     * be identified at all.
+     */
+    basisId: string | null
+    /** The counted scope — the ordinary epoch this value belongs to (§5.2 row 5). */
+    countedScope: string | null
+    /**
+     * §5.2 row 5 — "reasoning already consumed". Present on an OVERFLOW writeback, whose projected
+     * figure already contains the reasoning carry, so a successor cannot add it a second time. Its
+     * ABSENCE is meaningful: a value that never went through a writeback has consumed nothing.
+     */
+    consumedReasoning?: number
+    /**
+     * §5.4's degradation, CARRIED by derived successors "until an independently valid reading or
+     * baseline replaces the value". A degraded number does not become trustworthy because a later
+     * step re-derived from it, and that is the precise failure this field exists to prevent.
+     */
+    degradation: OverflowCountDegradation | null
+}
 
 /**
  * §5.4's degradation record: what degraded, from which P, and what was dropped.

@@ -38,6 +38,7 @@ import {
     degradationLogFields,
     degradedBatchTokens,
     recordDroppedCandidate,
+    projectionWritebackBasis,
     recordProjectionWriteback,
     resolveTransactionCounter,
     tryCount,
@@ -231,7 +232,11 @@ const getOverflowConfig = (config: PluginConfig) =>
  * transaction" holds by construction rather than by a de-duplication flag.
  */
 function logTransactionDegradation(state: SessionState, logger: Logger): void {
-    const transaction = state.overflowBoundEffects?.transaction
+    // Refuses a stale record for the same reason every other consumer does, and the consistency is
+    // load-bearing rather than tidy: if the counter resolver declines a stale transaction then no
+    // degradation is ever recorded ON one, so reading it here could only ever republish a PREVIOUS
+    // step's degradation as this step's.
+    const transaction = boundProjectionTransaction(state)
     const fields = degradationLogFields(transaction?.degradation)
     if (!fields) return
     logger.debug("Overflow transaction degradation", {
@@ -239,6 +244,28 @@ function logTransactionDegradation(state: SessionState, logger: Logger): void {
         boundProjectionProfile: transaction?.profile?.profileId ?? null,
         boundProjectionOrigin: transaction?.origin ?? null,
     })
+}
+
+/**
+ * CP-ctx-058 L5b-ii — THE ONE READ OF THE BOUND TRANSACTION, and the one place `stale` is obeyed.
+ *
+ * `updateContextUsage` MARKS the carried record `stale` on each of its three early-return guards
+ * rather than deleting it, so "no transaction" and "a transaction that no longer describes this
+ * step" stay distinguishable (`types.ts`'s `stale` docblock). L5a fixes recorded the other half as
+ * a deliberate residual: the flag was *set* and no consumer refused the flagged record, so every
+ * consumer below still read last step's P, base and scope as though bound today — which is exactly
+ * the misdenomination C-4 and §5.3 step 3 exist to prevent, surviving one field over.
+ *
+ * Refusing it here means a guarded step falls to `resolveStepOverflowCounter`'s tier 2/3 (bound
+ * identity, else a fresh scan) and to the raw scalar base — the pre-transaction behaviour, which is
+ * the honest answer for a step whose accounting never ran. Single-homed so the refusal cannot be
+ * restated per call site and then omitted at one of them.
+ */
+function boundProjectionTransaction(
+    state: SessionState,
+): OverflowProjectionTransaction | undefined {
+    const transaction = state.overflowBoundEffects?.transaction
+    return transaction && transaction.stale !== true ? transaction : undefined
 }
 
 function getProjectionBase(state: SessionState): number | null {
@@ -259,12 +286,41 @@ function getProjectionBase(state: SessionState): number | null {
     // guard existed to stop a MIXED calculation; this removes the mixing instead of detecting it,
     // which is the stronger form. The same predicate still guards the paths L6 owns.
     //
-    // The base is read from STATE, not pinned to `transaction.base`, deliberately: queue-first
-    // preflight can legitimately apply staged management mid-step and shrink the real context, and
-    // the projection must see that. §5.3 step 3 fixes **P**, not the numeral — a provider/Q
-    // transaction must not become an E transaction, which is about the CURRENCY the terms are
-    // counted in, and that is what `resolveStepOverflowCounter` now holds fixed.
-    const base = state.contextAwareness.lastTokenCount
+    // CP-ctx-058 L5b-ii — E/P BASE SEPARATION. The base is the TRANSACTION'S, not the shared scalar.
+    //
+    // ⚠ THIS REVERSES THE RULE THE PREVIOUS COMMENT STATED, and the reversal is the landing. It
+    // read: "the base is read from STATE, not pinned to `transaction.base`, deliberately —
+    // queue-first preflight can legitimately apply staged management mid-step and shrink the real
+    // context, and the projection must see that."
+    //
+    // The OBSERVATION is correct and is preserved. The INFERENCE was not. `lastTokenCount` is a
+    // single scalar that two different accountings write, and the projection cannot tell them
+    // apart from here:
+    //
+    //   - preflight's queue-apply writeback subtracts an E-denominated `preAnchorDelta` — an
+    //     adjustment INSIDE this transaction, which the projection genuinely must see;
+    //   - the ORDINARY accounting path writes an E-basis count for its own reasons, which a
+    //     provider-measured (P = Q) transaction must NOT silently inherit as its base.
+    //
+    // Reading the scalar accepts both, so a Q transaction became an E transaction through the
+    // BASE while `resolveStepOverflowCounter` was still correctly holding P fixed for the terms —
+    // §5.3 step 3's currency guarantee defeated by the one number it did not cover. The fix keeps
+    // the mid-step visibility the old rule was protecting and moves it onto the transaction:
+    // `applyQueueOnOverflowPreflight` updates `transaction.base` from the value it actually
+    // applied, in the partition the base's counted scope admits (§5.3 step 5, landed at
+    // L5b-i(a)). So the projection still sees an applied queue — it now sees it as an adjustment
+    // to ITS OWN base rather than as whatever the shared scalar last happened to hold.
+    //
+    // Live effect today is deliberately narrow, and saying so is not hedging: `requiresPValuation`
+    // RETAINS every P != E queue, so the only application that reaches the writeback is one where
+    // P and E agree and both reads return the same number. This is the structural prerequisite for
+    // activating that valuation (§5.3 step 4) — activating it first would re-mix the bases through
+    // the base itself, which is why the ordering is derived rather than chosen.
+    //
+    // A stale record is refused (see `boundProjectionTransaction`), so a step whose accounting
+    // never ran falls back to the raw scalar exactly as it did before any transaction existed.
+    const transaction = boundProjectionTransaction(state)
+    const base = transaction ? transaction.base : state.contextAwareness.lastTokenCount
     if (base === null) return null
     // TWO charges, clamped independently, because they are produced by different passes that
     // see different things. `growthCharge` is the survival pass's compression-undo term;
@@ -365,7 +421,12 @@ export function resolveStepOverflowCounter(
     //
     // Keeping tiers 2 and 3 is what makes this landing's blast radius the qualified path ALONE: an
     // unqualified route and an unbound caller both resolve exactly what they resolved before.
-    const transaction = state.overflowBoundEffects?.transaction
+    //
+    // CP-ctx-058 L5b-ii — TIER 1 REFUSES A STALE RECORD. `updateContextUsage` marks the carried
+    // transaction stale on each of its three early-return guards; reading it here denominated this
+    // step's terms in LAST step's P. A guarded step now falls to tier 2/3, which is precisely the
+    // "a step that bound an identity but no transaction" / "neither" case those tiers describe.
+    const transaction = boundProjectionTransaction(state)
     if (transaction) return resolveTransactionCounter(state, transaction)
     const bound = state.overflowBoundEffects?.counter
     return bound ? resolveOverflowTokenCounter(bound) : resolveOverflowCounter(config, messages)
@@ -399,7 +460,11 @@ export function resolveQueueCurrencyIdentity(
     // The provider/model FIELDS have the same exposure, so they come from the transaction's
     // recorded outgoing identity when there is one, and fall back to the scan when there is not —
     // which is a tool invoked outside any transform, where the scan is the only evidence there is.
-    const transaction = state.overflowBoundEffects?.transaction
+    //
+    // CP-ctx-058 L5b-ii — a STALE record is not "there is one". A guarded step carries last
+    // transform's outgoing identity, and preferring it over a fresh scan would pin the plan's
+    // currency to a request that is no longer the one being composed.
+    const transaction = boundProjectionTransaction(state)
     const model = transaction ? null : (getLastUserMessage(messages)?.info as any)?.model
     const counter = resolveStepOverflowCounter(state, config, messages)
     return {
@@ -887,6 +952,10 @@ export function applyOverflowProtection(
             outcome,
         }
         state.overflowEventThisStep = true
+        // §5.2 row 5 — this value came from overflow, not from the ordinary epoch. MOVED ABOVE the
+        // write for the same reason as the withholding exit: the retained basis reads `origin` off
+        // the transaction, so recording it first keeps this call the single authority for the word.
+        recordProjectionWriteback(boundProjectionTransaction(state))
         setContextCount(state, {
             count: projectedBefore,
             usagePct: Math.round((projectedBefore / getDisplayCeiling(state)) * 100),
@@ -896,9 +965,15 @@ export function applyOverflowProtection(
                 source: "overflow",
                 baseline: { kind: "retain" },
             },
+            // CP-ctx-058 §5.3 step 6 / EP-D-ii — read BEFORE the carry is zeroed below. This is
+            // the triggered no-candidate exit: nothing was withheld, so the projection stands as
+            // written and its consumed reasoning is exactly the carry it folded in.
+            basis: projectionWritebackBasis(
+                boundProjectionTransaction(state),
+                state.contextAwareness.overflowReasoningCarry,
+                state.ordinaryCounterEpoch,
+            ),
         })
-        // §5.2 row 5 — this value came from overflow, not from the ordinary epoch.
-        recordProjectionWriteback(state.overflowBoundEffects?.transaction)
         logTransactionDegradation(state, logger)
         // CP-ICM-reasoning-token-overflow-accounting (§2.4): the written count already contains
         // reasoning (projected = D + reasoningCarry + ...), so zero the carry to stop a re-projection
@@ -1013,6 +1088,11 @@ export function applyOverflowProtection(
         outcome,
     }
     state.overflowEventThisStep = true
+    // §5.2 row 5 — this value came from overflow, not from the ordinary epoch. MOVED ABOVE the
+    // write: the retained basis below reads `origin` off the transaction, so recording it first
+    // keeps this call the single authority for that word rather than having the basis builder
+    // spell it a second time and drift.
+    recordProjectionWriteback(boundProjectionTransaction(state))
     // Intentional transient for this step's downstream injection: updateContextUsage
     // self-corrects next step from the genuine post-withholding API reading (no sticky baseline).
     setContextCount(state, {
@@ -1024,9 +1104,17 @@ export function applyOverflowProtection(
             source: "overflow",
             baseline: { kind: "retain" },
         },
+        // CP-ctx-058 §5.3 step 6 / EP-D-ii — the retained half of row 5.
+        //
+        // ⚠ THE CARRY IS READ HERE, BEFORE THE LINE BELOW ZEROES IT. The amount consumed is what
+        // lets a successor prove reasoning was consumed exactly ONCE; read after the zeroing it is
+        // unrecoverable, and a recorded `0` would be indistinguishable from "there was none".
+        basis: projectionWritebackBasis(
+            boundProjectionTransaction(state),
+            state.contextAwareness.overflowReasoningCarry,
+            state.ordinaryCounterEpoch,
+        ),
     })
-    // §5.2 row 5 — this value came from overflow, not from the ordinary epoch.
-    recordProjectionWriteback(state.overflowBoundEffects?.transaction)
     logTransactionDegradation(state, logger)
     // CP-ICM-reasoning-token-overflow-accounting (§2.4): projectedAfter already contains reasoning
     // (it derives from the inclusive projectedBefore), so zero the carry — a re-projection this step

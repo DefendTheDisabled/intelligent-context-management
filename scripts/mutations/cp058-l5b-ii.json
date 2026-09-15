@@ -1,0 +1,136 @@
+{
+    "landing": "CP-ctx-058 L5b-ii-a - E/P base separation, retained scalar provenance (EP-D-ii), O-origin continuation, stale-transaction refusal, both-job notices",
+    "note": "`knownRed` declares the two leaves this branch inherits from CP-ctx-061's resync of the SHARED project SPEC (reset-integration's Appendix-H guard reads it from outside the worktree). They are not this work's and are unfixable from this branch; the harness now requires the clean tree to match this set EXACTLY and scores kills as leaves beyond it. `ap`, `ba`, `bb`, `al` and `y` are re-run VERBATIM from cp058-l5b-b2ii-fixes.json and cp058-l5a-fixes-3.json so their counts stay directly comparable across landings.",
+    "knownRed": [
+        "is content-identical to `lib/prompts/reset.md` after newline normalization",
+        "closes immediately after the body — no stray line inside the fence"
+    ],
+    "mutations": [
+        {
+            "id": "be",
+            "description": "the projection base is read from the SHARED SCALAR again, so an ordinary mid-step write redenominates a lineage-bound projection",
+            "file": "lib/messages/overflow-protection.ts",
+            "find": "    const base = transaction ? transaction.base : state.contextAwareness.lastTokenCount",
+            "replace": "    const base = state.contextAwareness.lastTokenCount",
+            "type": "type-1",
+            "expectKills": [
+                "a BARE shared-state write does not move the lineage-bound base (discriminator 3, L5b-ii half)",
+                "the base and the counter both fall back once the record is marked stale"
+            ]
+        },
+        {
+            "id": "bf",
+            "description": "the retained basis re-establishes on every derived write, so an overflow origin is lost the moment any successor writes",
+            "file": "lib/state/context-count.ts",
+            "find": "    if (carries && state.contextCountBasis) {",
+            "replace": "    if (false && state.contextCountBasis) {",
+            "type": "type-1",
+            "expectKills": [
+                "a DERIVED successor carries its predecessor's basis WHOLE, scope included"
+            ]
+        },
+        {
+            "id": "bg",
+            "description": "the O writeback records no consumed reasoning, so a successor cannot prove reasoning was consumed exactly once",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "        consumedReasoning,",
+            "replace": "        consumedReasoning: 0,",
+            "type": "type-1",
+            "expectKills": [
+                "an O writeback records overflow origin, P, counted scope and the reasoning it consumed",
+                "a derived successor with NO fresh reading keeps O's basis and does not re-consume reasoning"
+            ]
+        },
+        {
+            "id": "bh",
+            "description": "a derived successor carries the basis but DROPS its degradation - a degraded number becomes trustworthy by being re-derived from",
+            "file": "lib/state/context-count.ts",
+            "find": "        return state.contextCountBasis",
+            "replace": "        return { ...state.contextCountBasis, degradation: null }",
+            "type": "type-1",
+            "expectKills": [
+                "a DERIVED successor carries its predecessor's basis WHOLE, scope included"
+            ]
+        },
+        {
+            "id": "bi",
+            "description": "the notice names a SINGLE job again even when both ledgers hold evidence - the documented `ak` survivor from L5b-i(a)",
+            "file": "lib/hooks.ts",
+            "find": "    const alsoOverflow = ordinaryUsed && projectionUsed && primaryJob !== \"overflow\"",
+            "replace": "    const alsoOverflow = false",
+            "type": "type-1",
+            "expectKills": [
+                "BOTH LEDGERS: one transform that counted for management AND transport names both jobs"
+            ]
+        },
+        {
+            "id": "bj",
+            "description": "a STALE transaction is consumed again - this step's terms denominated in last step's P, and its base taken from a transform that never ran",
+            "file": "lib/messages/overflow-protection.ts",
+            "find": "    return transaction && transaction.stale !== true ? transaction : undefined",
+            "replace": "    return transaction",
+            "type": "type-1",
+            "expectKills": [
+                "the base and the counter both fall back once the record is marked stale"
+            ]
+        },
+        {
+            "id": "ap",
+            "description": "RE-RUN: the P-not-equal-E retain gate is DISABLED at its consumer - an unvalued queue installs instead of being retained",
+            "file": "lib/hooks.ts",
+            "find": "    if (state.overflowBoundEffects?.transaction?.requiresPValuation) {",
+            "replace": "    if (false && state.overflowBoundEffects?.transaction?.requiresPValuation) {",
+            "type": "type-1",
+            "expectKills": [
+                "RETAINS a legacy-E queue under a bytes-P projection, and discloses it"
+            ]
+        },
+        {
+            "id": "ba",
+            "description": "RE-RUN: the evaluator copies the ORDINARY count into the legacy currency",
+            "file": "lib/messages/certified-closure-valuation.ts",
+            "find": "                legacy += beforeCount.legacy - afterCount.legacy + structure",
+            "replace": "                legacy += beforeCount.ordinary - afterCount.ordinary + structure",
+            "type": "type-1",
+            "expectKills": [
+                "values a sibling in TWO currencies whose deltas are unequal by construction"
+            ]
+        },
+        {
+            "id": "bb",
+            "description": "RE-RUN: the evaluator copies the LEGACY count into the ordinary currency",
+            "file": "lib/messages/certified-closure-valuation.ts",
+            "find": "                ordinary += beforeCount.ordinary - afterCount.ordinary + structure",
+            "replace": "                ordinary += beforeCount.legacy - afterCount.legacy + structure",
+            "type": "type-1",
+            "expectKills": [
+                "values a sibling in TWO currencies whose deltas are unequal by construction"
+            ]
+        },
+        {
+            "id": "al",
+            "description": "RE-RUN: siblings dropped from the closure entirely",
+            "file": "lib/messages/certified-closure-valuation.ts",
+            "find": "        const induced = buildCompressInducedRevisionCandidates(outputEffects)\n        if (induced.size === 0) return { ordinary: 0, legacy: 0 }",
+            "replace": "        const induced = buildCompressInducedRevisionCandidates(outputEffects)\n        if (induced.size >= 0) return { ordinary: 0, legacy: 0 }",
+            "type": "type-1",
+            "expectKills": [
+                "the overflow projection counts the managed form, not the restored raw body",
+                "values a sibling in TWO currencies whose deltas are unequal by construction",
+                "prices an already-withheld sibling at its NOTICE, not its hidden raw body"
+            ]
+        },
+        {
+            "id": "y",
+            "description": "RE-RUN: a null P collapses onto legacy, so a legacy-valued queue installs against a bytes or scaled projection",
+            "type": "type-2",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "            projectionArithmeticIdentity(profile, input.identity),",
+            "replace": "            (profile?.profileId ?? LEGACY_BODY_PROFILE_ID),",
+            "expectKills": [
+                "legacy-E x BYTELEN P is a mismatch",
+                "legacy-E x CLAUDE2x1.35 P is a mismatch"
+            ]
+        }
+    ]
+}
