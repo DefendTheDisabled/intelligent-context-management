@@ -33,6 +33,8 @@ import { createPruneTool } from "../lib/tools/prune.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { projectOverflow } from "../lib/messages/overflow-protection.js"
+import { PreserveApplicationError } from "../lib/state/staged-queue.js"
+import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import {
     __setPhysicalWriteForTests,
@@ -665,7 +667,7 @@ describe("CP-ctx-061 T-5 — composition and topology from the real S=1/C=0 prod
      * An earlier draft of this test asserted the distillation's CONTENT survives. It does not, and
      * asserting it would have pinned a behaviour the product never had.
      */
-    it("extract-distill → preserve: both ops apply, the named output is untouched, the raw body never returns", async () => {
+    it("extract-distill → preserve: both staged decisions are consumed; only the compression leaves a representation for the sibling", async () => {
         const messages = conversationWithSkill()
         const config = makeConfig()
         const state = stateWithRealMap(messages, config)
@@ -999,4 +1001,342 @@ describe("CP-ctx-061 T-5 — composition and topology from the real S=1/C=0 prod
         )
         assert.equal(state.stagedOps.length, 0, "nothing staged")
     })
+})
+
+// ===========================================================================
+// CP-ctx-061 pass 3 item 4 — T-2's RELATION COUNTERFACTUAL for the new population
+//
+// The relations are independent, and the only way to show that is to move ONE of them and watch
+// the other hold still. Toggling `skill` in `tools.settings.protectedTools` moves S while C
+// (`tools.compress.protectedTools = ["task"]`) and every other input stay fixed. Body-tool
+// admission must INVERT across the toggle; compress topology, survival, the sibling CI-1 effect
+// and the recorded bases must not move at all.
+//
+// M1 does not supply this: it discriminates body-map coupling for one base case, not the
+// independence of the two relations under a controlled change.
+// ===========================================================================
+
+describe("CP-ctx-061 item 4 — toggling S leaves the compress relation untouched", () => {
+    const runWithS = async (skillIsBodyProtected: boolean) => {
+        const messages = conversationWithSkill()
+        const config = makeConfig()
+        // THE ONLY VARIABLE. Default already contains `skill`; removing it makes the same output
+        // an ordinary body-tool target while leaving compress's own list alone.
+        if (!skillIsBodyProtected) {
+            config.tools.settings.protectedTools = config.tools.settings.protectedTools.filter(
+                (t: string) => t !== "skill",
+            )
+        }
+        assert.equal(
+            config.tools.compress.protectedTools.includes("skill"),
+            false,
+            "C must hold still: skill is never compress-protected in either arm",
+        )
+        const state = stateWithRealMap(messages, config)
+        const bodyAdmitsSkill = state.manageableIdMap.has(SKILL_REF)
+
+        await stageCompress(state, messages, config, [SKILL_REF])
+        await runExecute(state, messages, config)
+        const r = exactRecords(state)[0]
+        return {
+            bodyAdmitsSkill,
+            grants: state.promotedCallIds.size,
+            topology: {
+                retained: r.retainedMessageIds,
+                removable: r.removableMessageIds,
+                omitted: r.omittedMessageIds,
+                evidence: r.preserveEvidence,
+                effects: (r.outputEffects ?? [])
+                    .map((e: any) => `${e.callId}:${e.disposition}`)
+                    .sort(),
+            },
+            skillBody: render(state, config, messages)
+                .find((m: any) => m.info.id === "a1")
+                ?.parts.find((p: any) => p.callID === SKILL)?.state?.output,
+            sibRevisions: revisionSources(state, SIB),
+        }
+    }
+
+    it("body-tool admission INVERTS while compress topology, survival and bases hold still", async () => {
+        const sProtected = await runWithS(true)
+        const sOrdinary = await runWithS(false)
+
+        // THE MOVING PART — asserted first, because if this does not invert the toggle did
+        // nothing and every equality below would be trivially true.
+        assert.equal(sProtected.bodyAdmitsSkill, false, "S=1: body tools cannot address it")
+        assert.equal(sOrdinary.bodyAdmitsSkill, true, "S=0: body tools can")
+
+        // THE PARTS THAT MUST NOT MOVE.
+        assert.deepEqual(sOrdinary.topology, sProtected.topology, "compress topology is S-blind")
+        assert.equal(sOrdinary.skillBody, sProtected.skillBody, "and so is the preserved body")
+        assert.deepEqual(sOrdinary.sibRevisions, sProtected.sibRevisions, "and the CI-1 effect")
+        assert.deepEqual(sProtected.sibRevisions, ["compress-induced"], "non-degenerate")
+        assert.equal(sProtected.grants, 0, "no grant consumed in either arm")
+        assert.equal(sOrdinary.grants, 0)
+    })
+
+    it("MIXED BASES: an authored preserve coexists with a C-anchored task output, each recorded independently", async () => {
+        const messages = conversationWithSkill()
+        // a2 gains a `task` output, which the DEFAULT compress list anchors — a base that is
+        // neither the authored preserve nor a body-tool concern.
+        messages[2].parts.splice(1, 0, readPart("call_taskaa000000", "TASK OUTPUT ".repeat(20), "a2"))
+        messages[2].parts[1].tool = "task"
+        const config = makeConfig()
+        assert.deepEqual(config.tools.compress.protectedTools, ["task"], "premise: task anchors")
+        const state = stateWithRealMap(messages, config)
+        state.toolParameters.set("call_taskaa000000", {
+            tool: "task",
+            parameters: {},
+            step: 0,
+            tokenCount: 300,
+        })
+        state.toolIdList.push("call_taskaa000000")
+
+        await stageCompress(state, messages, config, [SKILL_REF])
+        const op = state.stagedOps.find((o: any) => o.tool === "compress")
+        // Each base stands on its own: the authored preserve names only the skill output, and the
+        // task anchor keeps a2 out of the removal set without appearing as a preserve.
+        assert.deepEqual(op.preserveCallIds, [SKILL], "authored preserve is exactly the named one")
+        assert.equal(
+            op.manageableMessageIds.includes("a2"),
+            false,
+            "the C-anchored task output independently keeps its parent from removal",
+        )
+        assert.equal(op.manageableMessageIds.includes("a1"), false, "as does the authored preserve")
+        assert.equal(state.promotedCallIds.size, 0, "and nothing consumed a grant")
+    })
+})
+
+// ===========================================================================
+// CP-ctx-061 pass 3 item 3 — T-4's BODY-FORM matrix under a current parent
+//
+// The resolver works from RAW tool identities; rendered body form is governed elsewhere. T-4
+// exists to prove that separation does not accidentally resurrect a managed body or reject a
+// bodyless one. Each case puts the NAMED output into a given form, records its representation,
+// preserves it by compound ref, applies, and asserts the representation is BYTE-IDENTICAL after.
+//
+// WHY THE NAMED TARGET HERE IS THE ORDINARY SIBLING, not the skill output: the S=1/C=0 target is
+// body-protected, so extract-distill and prune cannot reach it at all without consuming a
+// promotion grant — which would change the relation under test. T-4's claim is about body FORM
+// versus identity, so the output that can legitimately take every form is the right subject. The
+// skill output stays in the message as the C-unprotected companion, which keeps the parent shape
+// identical to the T-1 fixture.
+// ===========================================================================
+
+describe("CP-ctx-061 item 3 — a named output resolves and is preserved in every body form", () => {
+    const SIB_REF = "msg0001-sib000"
+
+    /** The rendered representation of the named output, as the model would see it. */
+    const representationOf = (state: any, config: any, messages: any[], callID: string): string =>
+        String(
+            render(state, config, messages)
+                .find((m: any) => m.info.id === "a1")
+                ?.parts.find((p: any) => p.callID === callID)?.state?.output,
+        )
+
+    /**
+     * @param prepare applies earlier body management and returns nothing; run BEFORE the compress
+     *                so the form is already installed when preserve resolves it.
+     */
+    const bodyForm = (label: string, prepare?: (ctx: any) => Promise<void>) => ({ label, prepare })
+
+    const FORMS = [
+        bodyForm("raw terminal body"),
+        bodyForm("journal-distilled body", async ({ state, messages, config }) => {
+            await distillOn(state, messages, config, SIB_REF, "distilled core for the matrix")
+            await runExecute(state, messages, config)
+        }),
+        bodyForm("ordinary prune stub", async ({ state, messages, config }) => {
+            await pruneOn(state, messages, config, [SIB_REF])
+            await runExecute(state, messages, config)
+        }),
+    ]
+
+    for (const { label, prepare } of FORMS) {
+        it(`${label}: resolves, preserves, and restores no bytes`, async () => {
+            const messages = conversationWithSkill()
+            const config = makeConfig()
+            const state = stateWithRealMap(messages, config)
+            if (prepare) await prepare({ state, messages, config })
+
+            // The representation the form actually produced, captured BEFORE the compress.
+            const before = representationOf(state, config, messages, SIB)
+            if (prepare) {
+                assert.notEqual(
+                    before,
+                    SIB_OUTPUT,
+                    `FIXTURE PREMISE: "${label}" must actually have changed the body, or this ` +
+                        "case is the raw-terminal case wearing a different name",
+                )
+            } else {
+                assert.equal(before, SIB_OUTPUT, "FIXTURE PREMISE: the raw case is raw")
+            }
+
+            await stageCompress(state, messages, config, [SIB_REF])
+            const op = state.stagedOps.find((o: any) => o.tool === "compress")
+            assert.deepEqual(op.preserveCallIds, [SIB], "the named output resolved in this form")
+            await runExecute(state, messages, config)
+
+            const after = representationOf(state, config, messages, SIB)
+            assert.equal(
+                after,
+                before,
+                `"${label}": preserve must not alter the named output's representation`,
+            )
+            // No separate "raw did not come back" assertion: for a managed form the premise above
+            // established `before !== SIB_OUTPUT`, so byte-equality with `before` IS that claim.
+            // A sentinel-guarded extra check would pass unconditionally in the raw case.
+            //
+            // Its parent is retained, and the C-unprotected skill sibling takes the CI-1 effect.
+            const record = exactRecords(state).at(-1)
+            assert.deepEqual(record.retainedMessageIds, ["a1"])
+            assert.deepEqual(inducedOutputIds(record), [SKILL])
+        })
+    }
+})
+
+// ===========================================================================
+// CP-ctx-061 pass 3 item 1 — APPLICATION-TIME current-view revalidation
+//
+// The audit's M9 removed `preservedParentIsCurrent`'s `isMessageOutsideModelView` result in
+// `staged-queue.ts` while KEEPING raw membership, and the entire suite stayed green. Stage-time
+// tests covered current-view staleness; the application-time tests only ever covered raw
+// DISAPPEARANCE. A parent still present in raw history but gone from the model's view was
+// therefore unobserved at application on BOTH routes.
+//
+// The lever is native compaction — the same mechanism the stage-time T-4 negative uses — applied
+// BETWEEN stage and application, so the parent is never deleted. Raw membership is asserted to
+// hold before AND after, which is precisely what makes these cases discriminate M9 rather than
+// re-testing the raw-absence path that already passed.
+// ===========================================================================
+
+const applyStaleBody = (target: string): string =>
+    `Cannot apply compress: preserve target ${target} no longer resolves to its ` +
+    "containing message. Nothing applied; the queue is retained. " +
+    "`icm-cmd queue-clear compress` clears every queued compress operation; run it, " +
+    "then re-stage the compress work from current refs."
+
+/** a1 is created at 200; anything above it compacts the parent out of the view. */
+const COMPACT_PAST_PARENT = 250
+
+const PRESERVE_FORMS = [
+    // The label rule differs per form: a compound target reports the agent's SUBMITTED ref via
+    // `preserveRefLabels`; a message target reports the stable `messageRefs.byRawId` reverse map.
+    { form: "compound", preserve: [SKILL_REF], target: SKILL_REF },
+    { form: "message-ref", preserve: ["msg0001"], target: "msg0001" },
+] as const
+
+describe("CP-ctx-061 item 1 — a queued preserve whose parent leaves the VIEW fails at application", () => {
+    for (const { form, preserve, target } of PRESERVE_FORMS) {
+        it(`${form} / EXPLICIT: refuses before compute, bind, persistence and install`, async () => {
+            const messages = conversationWithSkill()
+            const config = makeConfig()
+            const state = stateWithRealMap(messages, config)
+            await stageCompress(state, messages, config, [...preserve])
+            assert.equal(state.stagedOps.length, 1, "premise: staged while the parent was current")
+
+            // PREMISE: raw membership holds now — and must still hold at the assertion below,
+            // or this would be the raw-absence path rather than the view path.
+            assert.equal(buildRawMessageIndex(messages).messagesById.has("a1"), true)
+            state.lastCompaction = COMPACT_PAST_PARENT
+
+            let writes = 0
+            __setPhysicalWriteForTests(async () => {
+                writes++
+            })
+            const err = await runExecute(state, messages, config).then(
+                () => null,
+                (e: any) => e,
+            )
+            __setPhysicalWriteForTests(async () => {})
+
+            assert.ok(
+                err instanceof PreserveApplicationError,
+                `expected PreserveApplicationError, got ${err?.constructor?.name}: ${err?.message}`,
+            )
+            assert.equal(err.message, applyStaleBody(target))
+            assert.equal(exactRecords(state).length, 0, "no partial install")
+            assert.equal(writes, 0, "no persistence write")
+            assert.equal(state.stagedOps.length, 1, "queue retained")
+            assert.equal(state.lastManagementSucceeded, false, "settlement recorded")
+            assert.equal(state.turnHasUnresolvedManagementRetry, true)
+            assert.equal(
+                buildRawMessageIndex(messages).messagesById.has("a1"),
+                true,
+                "the parent NEVER left raw history — only the view",
+            )
+        })
+
+        it(`${form} / EXPLICIT: the otherwise identical CURRENT parent applies`, async () => {
+            const messages = conversationWithSkill()
+            const config = makeConfig()
+            const state = stateWithRealMap(messages, config)
+            await stageCompress(state, messages, config, [...preserve])
+            // The ONLY difference from the negative above is that the clock is not advanced.
+            await runExecute(state, messages, config)
+            assert.equal(state.stagedOps.length, 0, "the queue applied")
+            assert.equal(exactRecords(state).length, 1, "and installed its record")
+        })
+
+        it(`${form} / OVERFLOW: declines, retains the queue, and falls back to withholding`, async () => {
+            const messages = conversationWithSkill()
+            const config = makeConfig()
+            const state = stateWithRealMap(messages, config)
+            await stageCompress(state, messages, config, [...preserve])
+
+            assert.equal(
+                state.outputAuthority?.outputs?.outputRepresentationAuthority,
+                "journal",
+                "premise: journal authority, or the preflight refuses for that reason instead",
+            )
+            config.contextAwareness.overflowProtection.enabled = true
+            state.modelContextLimit = 2_000
+            state.contextAwareness.usableCapacity = 1_600
+            state.contextAwareness.lastTokenCount = 1_900
+            const projection = projectOverflow(state, config, messages, new Set<string>())
+            assert.ok(
+                projection && projection.projected > projection.triggerThreshold,
+                "premise: real overflow pressure, or declining is simply correct",
+            )
+            state.lastCompaction = COMPACT_PAST_PARENT
+
+            const warnings: any[] = []
+            const capturing: any = {
+                info() {},
+                debug() {},
+                error() {},
+                warn(message: string, fields?: any) {
+                    warnings.push({ message, fields })
+                },
+                forSession() {
+                    return capturing
+                },
+            }
+            let writes = 0
+            __setPhysicalWriteForTests(async () => {
+                writes++
+            })
+            const applied = applyQueueOnOverflowPreflight(
+                state,
+                config,
+                capturing,
+                messages,
+                new Set<string>(),
+            )
+            __setPhysicalWriteForTests(async () => {})
+
+            assert.equal(applied, null, "the autonomous route must decline, not apply")
+            assert.equal(exactRecords(state).length, 0, "no partial install")
+            assert.equal(writes, 0, "no persistence write")
+            assert.equal(state.stagedOps.length, 1, "queue retained for a later explicit execute")
+            const failure = warnings.find(
+                (w) => w.fields?.error instanceof PreserveApplicationError,
+            )
+            assert.ok(
+                failure,
+                `a PreserveApplicationError must be reported; saw: ${JSON.stringify(warnings.map((w) => w.message))}`,
+            )
+            assert.equal(failure.fields.error.message, applyStaleBody(target))
+        })
+    }
 })

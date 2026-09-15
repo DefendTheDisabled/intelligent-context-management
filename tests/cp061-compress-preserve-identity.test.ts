@@ -620,53 +620,92 @@ describe("CP-ctx-061 T-10 — the operation-local cache decodes each reached par
 // ===========================================================================
 
 describe("CP-ctx-061 — promotion resolves the same identities through the same factory", () => {
-    it("promotes a region-SHAPED compound ref that names a real synchronous output", async () => {
-        const messages = [
-            human("u0", 100, "instruction"),
-            assistant("m1", 200, [
-                toolPart("toolu_task_result", "skill", "A", "m1"),
-                toolPart("toolu_task_resultX", "skill", "B", "m1"),
-            ]),
-            human("u1", 300, "current"),
-        ]
-        const state = stateFor(messages)
-        // FIXTURE PREMISE: promotion resolves identity through the shared factory, but it then
-        // asks its OWN active-view question, and that view is built from the tool cache. Without
-        // these entries the command refuses with "not addressable by ref now" — an authority
-        // outcome that would masquerade as an identity failure and prove nothing about either.
-        for (const callID of ["toolu_task_result", "toolu_task_resultX"]) {
-            state.toolParameters.set(callID, {
-                tool: "skill",
-                parameters: { filePath: `${callID}.txt` },
-                step: 0,
-                tokenCount: 500,
-            })
-            state.toolIdList.push(callID)
-        }
-        assignMessageRefs(state, messages as any)
-        const config = makeConfig()
+    /**
+     * BOTH canonical witnesses through the REAL promotion consumer (§12.2 item 3).
+     *
+     * Pass 2 drove only `task_result` here and left `task_r` at the helper — the audit's MUST
+     * FIX 3. The two differ in WHY their fragment is region-shaped: `task_result` is the exact
+     * stripped form of a CallID that has a longer sibling, while `task_r` is the six-character
+     * prefix of a solo CallID. A resolver that read grammar kind first would refuse both.
+     */
+    const PROMOTION_WITNESSES = [
+        {
+            label: "task_result (collision pair)",
+            fragment: "task_result",
+            parent: ["toolu_task_result", "toolu_task_resultX"],
+            grants: "toolu_task_result",
+            denies: "toolu_task_resultX",
+        },
+        {
+            label: "task_r (solo long CallID)",
+            fragment: "task_r",
+            parent: ["toolu_task_resultXXXX"],
+            grants: "toolu_task_resultXXXX",
+            denies: null,
+        },
+    ] as const
 
-        const result: any = await handlePromote({
-            client: makeClient(messages),
-            state,
-            config,
-            logger: noopLogger,
-            sessionId: SES,
-            messages: messages as any,
-            args: ["msg0001-task_result"],
-        } as any)
+    for (const witness of PROMOTION_WITNESSES) {
+        it(`promotes ${witness.label} — a region-SHAPED ref naming a real synchronous output`, async () => {
+            const messages = [
+                human("u0", 100, "instruction"),
+                assistant(
+                    "m1",
+                    200,
+                    witness.parent.map((c) => toolPart(c, "skill", c, "m1")),
+                ),
+                human("u1", 300, "current"),
+            ]
+            const state = stateFor(messages)
+            for (const callID of witness.parent) {
+                state.toolParameters.set(callID, {
+                    tool: "skill",
+                    parameters: { filePath: `${callID}.txt` },
+                    step: 0,
+                    tokenCount: 500,
+                })
+                state.toolIdList.push(callID)
+            }
+            assignMessageRefs(state, messages as any)
 
-        const text = typeof result === "string" ? result : (result?.text ?? JSON.stringify(result))
-        assert.match(
-            text,
-            /Promoted for management/,
-            `a region-shaped ref naming a real output must promote, got: ${text}`,
-        )
-        assert.equal(
-            state.promotedCallIds.has("toolu_task_result"),
-            true,
-            "the grant must land on the output that minted the fragment, not its longer sibling",
-        )
-        assert.equal(state.promotedCallIds.has("toolu_task_resultX"), false)
-    })
+            // FIXTURE GUARDS: the mint issues this fragment for this parent, and grammar reads
+            // it as a region tag — the boundary the resolver must not dispatch on.
+            assert.equal(
+                mintCallIdFragment(witness.parent[0], [...witness.parent]),
+                witness.fragment,
+            )
+            assert.equal(compoundRefFragmentKind(`msg0001-${witness.fragment}`), "region")
+
+            const result: any = await handlePromote({
+                client: makeClient(messages),
+                state,
+                config: makeConfig(),
+                logger: noopLogger,
+                sessionId: SES,
+                messages: messages as any,
+                args: [`msg0001-${witness.fragment}`],
+            } as any)
+
+            const text =
+                typeof result === "string" ? result : (result?.text ?? JSON.stringify(result))
+            assert.match(
+                text,
+                /Promoted for management/,
+                `a region-shaped ref naming a real output must promote, got: ${text}`,
+            )
+            assert.equal(
+                state.promotedCallIds.has(witness.grants),
+                true,
+                "the grant must land on the output that minted the fragment",
+            )
+            if (witness.denies) {
+                assert.equal(
+                    state.promotedCallIds.has(witness.denies),
+                    false,
+                    "and not on its longer sibling",
+                )
+            }
+        })
+    }
+
 })
