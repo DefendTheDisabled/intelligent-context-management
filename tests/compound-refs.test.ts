@@ -14,6 +14,7 @@ import {
     parseMessageRef,
     mintCallIdFragment,
     resolveCallIdFragment,
+    resolveCallIdFragmentDetailed,
     stripCallIdPrefix,
     CALL_ID_FRAGMENT_MIN_LENGTH,
 } from "../lib/ref-grammar.js"
@@ -148,6 +149,62 @@ describe("D-11 fragment rule — tolerant resolution", () => {
 
     it("resolution is total over an empty sibling set", () => {
         assert.equal(resolveCallIdFragment("01NFqK", []), null)
+    })
+
+    /**
+     * CP-ctx-061 — the DETAILED result and the string-or-null PROJECTION are two views of one
+     * scan, pinned together at the matcher's own home so they cannot drift apart.
+     *
+     * The table is this file's own cases. The first assertion is the projection law; the second is
+     * the capability the detail ADDS — every `null` above collapsed absence and ambiguity into one
+     * answer, and a caller that must tell an agent what to do next needs them separated.
+     */
+    it("the detailed result projects EXACTLY to the string-or-null API, and discriminates the nulls", () => {
+        const e = "toolu_task_result"
+        const f = "toolu_task_resultX"
+        const dupA = "toolu_abc123"
+        const dupB = "call_abc123"
+        const long = "toolu_01NFqKabcdefghij"
+        const a = "toolu_01NFqKaaaa"
+        const b = "toolu_01NFqKbbbb"
+
+        const cases: ReadonlyArray<
+            readonly [string, readonly string[], "resolved" | "not-found" | "ambiguous"]
+        > = [
+            ["task_result", [e, f], "resolved"],
+            ["task_resultX", [e, f], "resolved"],
+            ["abc123", [dupA, dupB], "ambiguous"],
+            ["01NFqK", [long], "resolved"],
+            ["01NFqKa", [long], "resolved"],
+            ["01NFqKab", [long], "resolved"],
+            ["01NFqKabcdefghij", [long], "resolved"],
+            ["toolu_01NFqK", [long], "resolved"],
+            ["toolu_01NFqKabcdefghij", [long], "resolved"],
+            ["01NFq", [long], "not-found"],
+            ["", [long], "not-found"],
+            ["zzzzzz", [long], "not-found"],
+            ["01NFqK", [a, b], "ambiguous"],
+            ["01NFqKa", [a, b], "resolved"],
+            ["01NFqK", [], "not-found"],
+        ]
+
+        for (const [fragment, siblings, expectedKind] of cases) {
+            const detailed = resolveCallIdFragmentDetailed(fragment, siblings)
+            const label = `${JSON.stringify(fragment)} against [${siblings.join(", ")}]`
+            assert.equal(detailed.kind, expectedKind, `kind for ${label}`)
+            assert.equal(
+                resolveCallIdFragment(fragment, siblings),
+                detailed.kind === "resolved" ? detailed.callID : null,
+                `projection law broken for ${label}`,
+            )
+        }
+
+        // The discrimination is REAL, not a relabelling: both ambiguous cases carry their count.
+        assert.deepEqual(resolveCallIdFragmentDetailed("abc123", [dupA, dupB]), {
+            kind: "ambiguous",
+            candidateCount: 2,
+        })
+        assert.deepEqual(resolveCallIdFragmentDetailed("zzzzzz", [long]), { kind: "not-found" })
     })
 })
 
