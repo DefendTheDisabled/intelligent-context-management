@@ -1214,8 +1214,18 @@ describe("CP-ctx-060 addendum §5.3 - the async region form travels from the rea
         return { state, spine, occ: regions[0] }
     }
 
+    // `journal-prune` carries no `body` in the real union (`async-task-return.ts`), so the shape is
+    // per-kind rather than one literal with a spare field — a fixture that hands an inoperable form
+    // a body would be asserting against a shape the producer never emits.
     const asRegion = (kind: string): Map<string, any> =>
-        new Map([[REGION_KEY, { kind, body: "a region body of some length", canonicalPartText: "x" } as any]])
+        new Map([
+            [
+                REGION_KEY,
+                (kind === "journal-prune"
+                    ? { kind, canonicalPartText: "x" }
+                    : { kind, body: "a region body of some length", canonicalPartText: "x" }) as any,
+            ],
+        ])
 
     it("I-J1 FIXTURE GUARD: a real envelope produces one region, and a RAW form freezes false", () => {
         const f = regionSpine(asRegion("raw"))
@@ -1284,6 +1294,38 @@ describe("CP-ctx-060 addendum §5.3 - the async region form travels from the rea
         assert.equal(
             formatProtected(regionAuthority(f.occ, f.state, shipped, ALL_ON), ALL_ON),
             "protected: extract-distill/prune",
+        )
+    })
+
+    it("I-J6 APPLICABILITY, the REGION half — an inoperable region reports compress ONLY", () => {
+        // S-2, from the Addendum 2 audit. Deleting the region applicability gate killed **0 of
+        // 4,003 tests**: `asRegion` only ever produced `raw` and `journal-body`, both `{true,true}`,
+        // so no test anywhere gave a region an inoperable form. Section J was genuinely
+        // producer-driven for `reRefinementGrantRequired` and could not cover applicability — the
+        // sampling-frame lesson (SAMS #12) one addendum after it was written down. This is that
+        // test, and it must die under the region-gate mutation.
+        const spent = regionSpine(asRegion("journal-prune"))
+        assert.deepEqual(
+            spent.occ.bodyOperable,
+            { distill: false, prune: false },
+            "FIXTURE GUARD: the producer really froze an inoperable form",
+        )
+
+        // Shipped defaults — `task` is in BOTH S and C, so the name arm is live on both axes.
+        const cfg = makeConfig({ protectedTools: ["task"], compressProtected: ["task"] })
+        assert.equal(
+            formatProtected(regionAuthority(spent.occ, spent.state, cfg, ALL_ON), ALL_ON),
+            "protected: compress",
+            "the task-NAME arm must not claim body operations for a form that supports neither",
+        )
+
+        // CONTROL: same config, same producer, OPERABLE form — the name arm still claims both, so
+        // the assertion above cannot pass merely because the region arm went inert.
+        const live = regionSpine(asRegion("journal-body"))
+        assert.deepEqual(live.occ.bodyOperable, { distill: true, prune: true }, "FIXTURE GUARD: operable")
+        assert.equal(
+            formatProtected(regionAuthority(live.occ, live.state, cfg, ALL_ON), ALL_ON),
+            "protected: all",
         )
     })
 })

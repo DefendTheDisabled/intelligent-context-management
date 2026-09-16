@@ -507,9 +507,16 @@ export function buildObservationSpine(input: {
                               ? reRefinementGrantRequired(regionActive?.get(owner.regionKey))
                               : false,
                     // §5.2's conjunct 2, per class and per operation, from the module that owns it.
-                    // A BLOCK is not a form question: `utils.ts:567-569` records that a block has no
-                    // extract-distill reach at all, while block prune is a real operation — so it is
-                    // stated here rather than looked up.
+                    //
+                    // THE BLOCK VALUE IS STRUCTURAL COMPLETENESS ONLY — NOTHING READS IT. A block is
+                    // not a form question: `utils.ts:567-569` records that a block has no
+                    // extract-distill reach at all, while block prune is a real operation, so the
+                    // pair below is the truthful value. But `blockAuthority` computes the block-prune
+                    // grant directly and never consults `occ.bodyOperable`, and an audit mutation
+                    // flipping this literal to `{true,true}` killed **0 of 4,003 tests**. It is
+                    // stated rather than looked up, and kept so the field is total across all three
+                    // occurrence classes — not because any consumer depends on it. Anything that
+                    // starts reading it must pin it first.
                     bodyOperable:
                         owner.callId !== undefined
                             ? bodyOperabilityOf(activeTable.get(owner.callId))

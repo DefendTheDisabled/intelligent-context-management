@@ -913,10 +913,23 @@ export function toolAuthority(
     // operations through here, and every one of them previously claimed both regardless of form.
     //
     // NOT A SINGLE BIT. `raw-terminal`'s `ordinary-error`, `question-completed`, `question-error`,
-    // `edit-*` and `write-*` forms are prune-supported and extract-distill-rejected, and the shipped
-    // S default (`task`, `write`, `edit`, `multiedit`, `apply_patch`, `skill`, `question`) is made
-    // of exactly those — so this is ordinary traffic, not a corner. A spent `journal-prune` stub is
-    // operable under NEITHER, which is why its row now falls silent.
+    // `edit-*` and `write-*` forms are prune-supported and extract-distill-rejected, so a lone
+    // "body-operable" flag would either suppress a real prune protection or keep a false
+    // extract-distill one.
+    //
+    // WHICH OCCURRENCES ACTUALLY CHANGE, measured rather than inferred from the S list. `classifyForm`
+    // (`active-representation.ts:147-151`) maps only THREE tool names off `ordinary` — `question`,
+    // `edit`, `write` — so of the shipped S default it is those three whose completed calls move from
+    // `extract-distill/prune` to `prune`. `task`, `multiedit`, `apply_patch` and `skill` are
+    // `ordinary-completed` and are UNCHANGED. The population is wider in a different direction
+    // instead: ANY tool whose call ERRORS resolves `ordinary-error`, which is prune-only — which is
+    // why an errored `task` or `skill` row also changes. An earlier form of this comment said the S
+    // default "is made of exactly those forms", which is false for four of its seven members; two
+    // lists looked co-extensive and the inference was asserted without being measured.
+    //
+    // A spent `journal-prune` stub is operable under NEITHER operation, which is why its row now
+    // falls silent — and so are `journal-part-removed`, `nonterminal`, `absent`, `external-bodyless`
+    // and both `legacy-opaque-*` forms.
     //
     // COMPRESS IS NOT GATED BY IT, and that asymmetry is the point rather than an omission: compress
     // removes MESSAGES, so it applies to every occurrence whatever its body form. A spent stub's
@@ -1011,8 +1024,13 @@ export function toolAuthority(
  * grant store in the census domain "misses every time while reading as a plain set lookup"
  * (`body-protected.ts:92-101`).
  *
- * An ABSENT `grantKey` makes the grant UNDECIDABLE rather than absent, so the row declines to
- * claim protection it cannot establish — the same safe direction the spine's own field records.
+ * AN ABSENT `grantKey` CLAIMS PROTECTION — it does not decline to. `granted` is
+ * `allPromoted || (occ.grantKey !== undefined && …)`, so a missing key yields `granted === false`,
+ * `!granted` is true, and both relations fire. That is the safe direction, because the row never
+ * claims false ELIGIBILITY; what it declines to claim is eligibility, not protection. An earlier
+ * form of this sentence said the opposite of what the code does — the comment-states-a-reason-while-
+ * the-code-tests-a-proxy shape this file's own §5.1 ruling exists to prevent — and it became
+ * load-bearing when the compress arm below started consulting the same `granted`.
  */
 export function regionAuthority(
     occ: SpineOccurrence,

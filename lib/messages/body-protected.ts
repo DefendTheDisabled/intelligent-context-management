@@ -158,9 +158,16 @@ export function reRefinementGrantRequired(
  * forms, not merely for the spent ones: `ordinary-error`, `question-completed`, `question-error`,
  * `edit-*` and `write-*` all report prune `supported` and extract-distill `reject`
  * (`active-representation.ts:655-680`). A single "body-operable" bit would collapse that and either
- * suppress a real prune protection or keep a false extract-distill one. The shipped S default
- * (`task`, `write`, `edit`, `multiedit`, `apply_patch`, `skill`, `question`) is populated with
- * exactly those forms, so the distinction is ordinary traffic rather than a corner.
+ * suppress a real prune protection or keep a false extract-distill one.
+ *
+ * WHICH TOOLS THAT ACTUALLY REACHES, measured rather than read off the S list. `classifyForm`
+ * (`:147-151`) maps exactly three tool names off `ordinary` — `question`, `edit`, `write` — so only
+ * those three of the seven shipped S defaults have non-`ordinary` COMPLETED forms; `task`,
+ * `multiedit`, `apply_patch` and `skill` are `ordinary-completed`. The divergent population is
+ * those three by name PLUS any tool whose call ERRORS, since `ordinary-error` is prune-only. An
+ * earlier form of this comment claimed the S default "is populated with exactly those forms" — false
+ * for four of seven, and exactly the co-extensive-lists trap grounding §3.3 documents for
+ * `DEFAULT_PROTECTED_TOOLS` versus overflow's `STORAGE_ONLY_TOOLS`.
  *
  * ONLY `supported` COUNTS, which is conjunct 2 stated exactly: `idempotent` is not supported and
  * `reject` is not supported. A `journal-prune` stub is therefore operable under NEITHER body
@@ -193,6 +200,15 @@ export interface BodyOperability {
  * dropping protections rather than raising anything. No mutation site exists today (searched), so
  * this is hardening, not a bug fix: in an ES module (always strict) a write now throws at the
  * offending line instead of corrupting a later, innocent read.
+ *
+ * COMPLETE ONLY WHILE `BodyOperability` STAYS FLAT. `Object.freeze` is shallow, and the interface
+ * holds two booleans, so today it covers the whole value. Add a nested member later and the freeze
+ * silently becomes partial while still READING as a guarantee — the same shape as the inverted
+ * `regionAuthority` docblock this addendum corrects. Deepen the freeze with the type, or say here
+ * that it no longer covers everything.
+ *
+ * It is NOT this incident's fix. The 8-failure run was caused by a concurrent audit mutation
+ * editing this constant's literal value; freezing an object does not prevent editing its source.
  */
 const OPERABLE_UNKNOWN: BodyOperability = Object.freeze({ distill: true, prune: true })
 
