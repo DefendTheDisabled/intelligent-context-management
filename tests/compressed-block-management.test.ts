@@ -445,6 +445,84 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
         )
     })
 
+    // ========================================================================
+    // CP-ctx-060 ADDENDUM 3 — the grammar is CASE-SENSITIVE.
+    //
+    // THE FIELD DEFECT. `BLOCK_PLACEHOLDER_REGEX` carried an `i` flag, so an agent citing the
+    // A/B option labels of a document it was summarizing — "(B1)", "(B2)" — had that ordinary
+    // prose captured as block-carry directives. Session `ses_f5cfa4865ffeCME0Onmk7CRrWv`, compress
+    // `toolu_016Zqdzhwr2M8n1B5fmjTaTv`: fifteen capital-B citations, zero lowercase, and the call
+    // failed with `Invalid block placeholders for selected range: (b1), (b2)` plus
+    // `Duplicate block placeholders are not allowed: (b1), (b2)`.
+    //
+    // AND IT WAS UNDIAGNOSABLE: the errors re-render from the parsed integer, so they named `(b1)`
+    // — a string absent from the agent's input. The strings below are the REAL ONES from that
+    // summary, not synthetic stand-ins.
+    //
+    // Pre-existing since `c8697da` and present verbatim in canonical `54a33bc`.
+    // ========================================================================
+
+    /** Verbatim from the field summary that failed. */
+    const FIELD_PROSE =
+        "3 usage constants (B1)\n" +
+        "5b `src/paths.ts` (B1)\n" +
+        "16 `tui.tsx` (B2)\n" +
+        "17 `package.json` exports + deps (B2)"
+
+    it("A3-1 the REAL field prose parses to ZERO placeholders", () => {
+        // FIXTURE GUARD: the fixture really contains the pattern, or this passes vacuously.
+        assert.match(FIELD_PROSE, /\(B1\)/, "FIXTURE GUARD: capital-B citations are present")
+        assert.doesNotMatch(FIELD_PROSE, /\(b\d+\)/, "FIXTURE GUARD: and NO lowercase form is")
+
+        assert.deepEqual(
+            parseBlockPlaceholders(FIELD_PROSE),
+            [],
+            "capital-B prose is prose. Under the `i` flag this yielded four placeholders — two " +
+                "distinct ids, each twice — which is exactly the duplicate+invalid pair the field " +
+                "call reported",
+        )
+    })
+
+    it("A3-2 CONTRAST THAT MUST SURVIVE: a genuine lowercase carry still parses and validates", () => {
+        // The control against over-correction. If removing `i` had broken the real grammar, this
+        // is what would catch it — and it is the whole point of the feature.
+        const parsed = parseBlockPlaceholders("summary carrying (b1) forward")
+        assert.equal(parsed.length, 1)
+        assert.equal(parsed[0].blockId, 1)
+        assert.equal(parsed[0].raw, "(b1)", "the matched text is the canonical form")
+        assert.doesNotThrow(() => validateSummaryPlaceholders(parsed, [1], blockMap(1), []))
+    })
+
+    it("A3-3 FAILURE DIRECTION: a would-be uppercase carry now gets the ACTIONABLE error", () => {
+        // The disposition that makes case-sensitivity safe. An agent that writes `(B1)` INTENDING
+        // a carry no longer has it silently accepted as a directive, nor silently dropped: block 1
+        // is in range, nothing carried it, so the fail-closed rule names the real problem and says
+        // what to do about it. Before the fix this same input produced `Invalid`/`Duplicate`
+        // errors naming a string the agent never wrote.
+        assert.throws(
+            () => validateSummaryPlaceholders(parseBlockPlaceholders("carrying (B1) forward"), [1], blockMap(1), []),
+            /Block not handled: \(b1\)\. Carry each as \(bN\) in your summary, or name it in replace\./,
+        )
+    })
+
+    it("A3-4 CASE AXIS on BOTH alternatives", () => {
+        // `{block_N}` is dead grammar — no prompt, schema, README or test uses it, and a scan of
+        // 79,482 context snapshots found zero genuine occurrences. It is retained lowercase-only
+        // rather than removed, so its case behaviour is pinned alongside the live alternative.
+        assert.equal(parseBlockPlaceholders("x {block_1} y").length, 1, "lowercase second alternative parses")
+        assert.deepEqual(parseBlockPlaceholders("x {BLOCK_1} y"), [], "uppercase does not")
+        assert.deepEqual(parseBlockPlaceholders("x (B1) y"), [], "nor does uppercase on the first")
+        assert.equal(parseBlockPlaceholders("x (b1) y").length, 1, "lowercase first alternative parses")
+    })
+
+    it("A3-5 MIXED: real carries survive beside capital-B prose in one summary", () => {
+        // The composite the field case would actually produce once an agent carries correctly
+        // while still citing option labels. Only the lowercase directive is a directive.
+        const parsed = parseBlockPlaceholders(`carrying (b2) forward. ${FIELD_PROSE}`)
+        assert.deepEqual(parsed.map((p) => p.blockId), [2], "one carry, and the prose stays prose")
+        assert.doesNotThrow(() => validateSummaryPlaceholders(parsed, [2], blockMap(2), []))
+    })
+
     // The boundary exemption is not merely unused — it is UNREPRESENTABLE. The validator no
     // longer accepts the start/end references it keyed on, so no caller can restore the
     // positional exception without changing this signature. That is the structural form of

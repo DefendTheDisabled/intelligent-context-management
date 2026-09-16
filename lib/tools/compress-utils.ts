@@ -4,7 +4,40 @@ import { isVisibleHostUserMessage } from "../messages/utils"
 import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
 import type { CompressionSnapshot } from "../state/compress-journal"
 
-const BLOCK_PLACEHOLDER_REGEX = /\(b(\d+)\)|\{block_(\d+)\}/gi
+/**
+ * The block-carry grammar — CASE-SENSITIVE, deliberately.
+ *
+ * THE `i` FLAG MADE ORDINARY PROSE PARSE AS A DIRECTIVE. An agent summarizing a document whose
+ * items are labelled `B1`/`B2` writes `(B1)` as an ordinary citation, and this captured it as a
+ * carry of block 1. Field incident, session `ses_f5cfa4865ffeCME0Onmk7CRrWv` (compress call
+ * `toolu_016Zqdzhwr2M8n1B5fmjTaTv`, range msg0193→msg0217): the summary contained fifteen
+ * capital-B citations — "3 usage constants (B1)", "16 `tui.tsx` (B2)" — and ZERO lowercase
+ * `(b\d+)`. The call failed with `Invalid block placeholders for selected range: (b1), (b2)` and
+ * `Duplicate block placeholders are not allowed: (b1), (b2)`, naming blocks that exist in the
+ * session but were outside the selected range.
+ *
+ * THE FAILURE WAS ALSO UNDIAGNOSABLE, which is why the incident cost so much. Those messages
+ * re-render from the parsed integer through `formatBlockPlaceholder`, so they displayed `(b1)` —
+ * a string appearing NOWHERE in the agent's input. The agent could not find its own text and went
+ * looking for a range problem instead. Case-sensitivity removes that class at the source rather
+ * than explaining it downstream: `(B1)` is now simply prose, and never a placeholder.
+ *
+ * ICM'S DOCUMENTED GRAMMAR IS LOWERCASE EVERYWHERE — `system.md`'s "A compressed block is its
+ * `bN`", `icm-cmd promote b3`, and `formatBlockPlaceholder`'s own `(b${id})` output. Case
+ * insensitivity was over-permissive and never specified.
+ *
+ * `{block_N}` IS RETAINED, lowercase-only, and it is dead grammar rather than a second contract:
+ * it appears in no prompt, no schema, no README and no test, `formatBlockPlaceholder` never emits
+ * it, and a scan of 79,482 context snapshots found zero genuine uses — every corpus hit was an
+ * echo of this source line or of the incident report itself. It is left in place because removing
+ * an alternative is a larger grammar change than removing a flag, and a lowercase-only dead
+ * alternative is harmless.
+ *
+ * Introduced with the `i` flag at `c8697da` (2026-02-25). **Pre-existing, and present verbatim in
+ * canonical `54a33bc`** — so this is not a field-build regression, and canonical needs the same
+ * fix wherever it is served.
+ */
+const BLOCK_PLACEHOLDER_REGEX = /\(b(\d+)\)|\{block_(\d+)\}/g
 
 export interface CompressToolArgs {
     topic: string

@@ -184,7 +184,17 @@ export interface BodyOperability {
     readonly prune: boolean
 }
 
-const OPERABLE_UNKNOWN: BodyOperability = { distill: true, prune: true }
+/**
+ * FROZEN, because it is a shared singleton handed straight to callers.
+ *
+ * `readonly` on `BodyOperability` is compile-time only, so an unfrozen module-level object returned
+ * from every unknown-form lookup could be mutated once and poison every later caller in the
+ * process — and the symptom would be occurrences silently reporting `{false, false}`, i.e. rows
+ * dropping protections rather than raising anything. No mutation site exists today (searched), so
+ * this is hardening, not a bug fix: in an ES module (always strict) a write now throws at the
+ * offending line instead of corrupting a later, innocent read.
+ */
+const OPERABLE_UNKNOWN: BodyOperability = Object.freeze({ distill: true, prune: true })
 
 export function bodyOperabilityOf(active: ActiveOutput | undefined): BodyOperability {
     if (!active) return OPERABLE_UNKNOWN
