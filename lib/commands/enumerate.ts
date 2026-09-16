@@ -904,9 +904,26 @@ export function toolAuthority(
     const queued = stagedPrimaryToolFor(state, callId)
     const protectedOps = new Set<EnabledOp>()
 
+    // APPLICABILITY IS ASKED HERE, ONCE, SO EVERY ARM INHERITS IT (§5.3 line 679; §4.3 line 487).
+    //
+    // The contract scopes the row's silence to "every enabled operation THAT APPLIES TO ITS FORM",
+    // so an arm may only claim an operation that exists for this occurrence. Gating the helper
+    // rather than each caller is the whole fix for defect (a): the step hold, the user-container
+    // hold, the re-refinement relation, the file hold and the S-name relation all add body
+    // operations through here, and every one of them previously claimed both regardless of form.
+    //
+    // NOT A SINGLE BIT. `raw-terminal`'s `ordinary-error`, `question-completed`, `question-error`,
+    // `edit-*` and `write-*` forms are prune-supported and extract-distill-rejected, and the shipped
+    // S default (`task`, `write`, `edit`, `multiedit`, `apply_patch`, `skill`, `question`) is made
+    // of exactly those — so this is ordinary traffic, not a corner. A spent `journal-prune` stub is
+    // operable under NEITHER, which is why its row now falls silent.
+    //
+    // COMPRESS IS NOT GATED BY IT, and that asymmetry is the point rather than an omission: compress
+    // removes MESSAGES, so it applies to every occurrence whatever its body form. A spent stub's
+    // containing message is still compressible, and saying so is true.
     const bodyOps = (): void => {
-        if (enabled.distill) protectedOps.add("extract-distill")
-        if (enabled.prune) protectedOps.add("prune")
+        if (enabled.distill && occ.bodyOperable.distill) protectedOps.add("extract-distill")
+        if (enabled.prune && occ.bodyOperable.prune) protectedOps.add("prune")
     }
     const everyOp = (): void => {
         bodyOps()
@@ -967,7 +984,17 @@ export function toolAuthority(
     if (!granted && config.tools.settings.protectedTools.includes(entry.tool)) bodyOps()
 
     // --- SOURCE 3: the compress relation, which `body-protected.ts` never reads -----------------
-    if (enabled.compress && config.tools.compress.protectedTools.includes(entry.tool)) {
+    // GATED ON THE SAME LIVE GRANT AS SOURCE 1 — defect (b). The real tool applies its C-name
+    // protection with an explicit promotion override: `compress.ts:364-370` protects only when
+    // `protectedTools.includes(toolName) && !state.allPromoted && !state.promotedCallIds.has(...)`,
+    // under its own comment "Protection check with promotion override (§5.5)". This row read
+    // authority LIVE for body operations and FROZEN for compress in the same breath, so a promoted
+    // occurrence reported `protected: compress` while compress would have accepted it — against
+    // `system.md:21` and CP-047 §4.4's rule that authority is read live and never cached.
+    //
+    // The FILE and STEP holds above are deliberately unaffected: compress checks those first, in
+    // `hardHeldToolIds`, BEFORE the grant, so they survive promotion there exactly as they do here.
+    if (enabled.compress && !granted && config.tools.compress.protectedTools.includes(entry.tool)) {
         protectedOps.add("compress")
     }
 
@@ -1011,14 +1038,21 @@ export function regionAuthority(
     // a journal-body region still needs its grant (`inject.ts:574`; `body-protected.ts:223` counts
     // it). The form arm is what keeps the row true under that configuration rather than true by
     // coincidence of a default.
+    // Applicability first, on the REGION matrix (§5.2) — the tool matrix would lose the row that
+    // gives `overflow-withheld` and the reserved `storage-only` one bodyless arm. Defect (a) on the
+    // region side: the `task`-NAME limb previously claimed both body operations regardless of form,
+    // so a bodyless or spent region reported a protection no grant could convert into an operation.
     if (
         !granted &&
         (occ.reRefinementGrantRequired || config.tools.settings.protectedTools.includes("task"))
     ) {
-        if (enabled.distill) protectedOps.add("extract-distill")
-        if (enabled.prune) protectedOps.add("prune")
+        if (enabled.distill && occ.bodyOperable.distill) protectedOps.add("extract-distill")
+        if (enabled.prune && occ.bodyOperable.prune) protectedOps.add("prune")
     }
-    if (enabled.compress && config.tools.compress.protectedTools.includes("task")) {
+    // Defect (b), region side: `compress.ts:538-548` computes `granted` from `regionGrantKey` and
+    // skips its C-name protection when it holds, so the row must consult the same grant. `granted`
+    // above is already keyed by `occ.grantKey` — the same domain — so this is that one condition.
+    if (enabled.compress && !granted && config.tools.compress.protectedTools.includes("task")) {
         protectedOps.add("compress")
     }
 

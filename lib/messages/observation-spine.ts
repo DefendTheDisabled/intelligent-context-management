@@ -38,7 +38,12 @@
 import type { WithParts } from "../state"
 import type { ActiveRepresentationTable } from "../state/types"
 import { countBody } from "../state/ordinary-accounting"
-import { reRefinementGrantRequired } from "./body-protected"
+import {
+    bodyOperabilityOf,
+    regionBodyOperabilityOf,
+    reRefinementGrantRequired,
+    type BodyOperability,
+} from "./body-protected"
 import type { ActiveAsyncRegion } from "./async-task-return"
 import {
     CHANNEL_COLUMN,
@@ -124,6 +129,28 @@ export interface SpineOccurrence {
      * records that a block has no extract-distill reach to grant at all.
      */
     readonly reRefinementGrantRequired: boolean
+    /**
+     * Which BODY OPERATIONS apply to this occurrence's form at all (§5.2's conjunct 2).
+     *
+     * THE SECOND FROZEN FORM FACT, on exactly `reRefinementGrantRequired`'s pattern and for the
+     * same out-of-band reason. That field answers *"does a grant bar this operation?"*; this one
+     * answers the prior question *"is there an operation to bar?"* — and §5.3 line 679 and §4.3's
+     * row-grammar row (line 487) both scope the row's silence to "every enabled operation **that
+     * applies to its form**", so an arm that adds a body operation without asking this reports a
+     * protection no grant and no lifted hold could ever convert into an available operation.
+     *
+     * PER OPERATION, NOT A SINGLE BIT, because `classifyOperation` diverges by operation for most
+     * raw forms: `ordinary-error`, `question-completed`, `question-error`, `edit-*` and `write-*`
+     * are prune-supported and extract-distill-rejected. Collapsing them would either suppress a
+     * real prune protection or keep a false extract-distill one, and the shipped S default is
+     * populated with precisely those forms.
+     *
+     * Its answer comes from `body-protected.ts#bodyOperabilityOf` / `#regionBodyOperabilityOf` —
+     * the module that owns §5.2's conjunct — never a local `classifyOperation` call here. Blocks
+     * carry `{ distill: false, prune: true }`: `utils.ts:567-569` records that a block has no
+     * extract-distill reach to grant at all, while block prune is a real operation.
+     */
+    readonly bodyOperable: BodyOperability
     /**
      * A region occurrence's PROMOTION-GRANT key — `regionGrantKey`'s domain, not this record's.
      *
@@ -257,6 +284,7 @@ interface OccurrenceAccumulator {
     managed: number
     step?: number
     reRefinementGrantRequired: boolean
+    bodyOperable: BodyOperability
     grantKey?: string
     regionTag?: string
     messageOrdinal: number
@@ -478,6 +506,16 @@ export function buildObservationSpine(input: {
                             : owner.regionKey !== undefined
                               ? reRefinementGrantRequired(regionActive?.get(owner.regionKey))
                               : false,
+                    // §5.2's conjunct 2, per class and per operation, from the module that owns it.
+                    // A BLOCK is not a form question: `utils.ts:567-569` records that a block has no
+                    // extract-distill reach at all, while block prune is a real operation — so it is
+                    // stated here rather than looked up.
+                    bodyOperable:
+                        owner.callId !== undefined
+                            ? bodyOperabilityOf(activeTable.get(owner.callId))
+                            : owner.regionKey !== undefined
+                              ? regionBodyOperabilityOf(regionActive?.get(owner.regionKey))
+                              : { distill: false, prune: true },
                     grantKey:
                         owner.regionKey !== undefined
                             ? regionGrantKeys?.get(owner.regionKey)
@@ -536,6 +574,7 @@ export function buildObservationSpine(input: {
             managed: acc.managed,
             step: acc.step,
             reRefinementGrantRequired: acc.reRefinementGrantRequired,
+            bodyOperable: acc.bodyOperable,
             grantKey: acc.grantKey,
             regionTag: acc.regionTag,
             messageOrdinal: acc.messageOrdinal,

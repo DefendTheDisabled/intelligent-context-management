@@ -152,6 +152,58 @@ export function reRefinementGrantRequired(
 }
 
 /**
+ * §5.2's CONJUNCT 2 — "is this operation representation-supported for this form?" — per operation.
+ *
+ * WHY PER OPERATION AND NOT ONE BOOLEAN. `classifyOperation` diverges by operation for most raw
+ * forms, not merely for the spent ones: `ordinary-error`, `question-completed`, `question-error`,
+ * `edit-*` and `write-*` all report prune `supported` and extract-distill `reject`
+ * (`active-representation.ts:655-680`). A single "body-operable" bit would collapse that and either
+ * suppress a real prune protection or keep a false extract-distill one. The shipped S default
+ * (`task`, `write`, `edit`, `multiedit`, `apply_patch`, `skill`, `question`) is populated with
+ * exactly those forms, so the distinction is ordinary traffic rather than a corner.
+ *
+ * ONLY `supported` COUNTS, which is conjunct 2 stated exactly: `idempotent` is not supported and
+ * `reject` is not supported. A `journal-prune` stub is therefore operable under NEITHER body
+ * operation — prune is `idempotent`, extract-distill is `reject`.
+ *
+ * WHAT IT IS FOR. §5.3 line 679 and §4.3's row-grammar row (line 487) both scope the row's silence
+ * to "every enabled operation **that applies to its form**". So an arm that adds a body operation
+ * must first ask whether that operation applies at all; otherwise the row reports a protection that
+ * no grant, and no lifted hold, could ever convert into an available operation. `bodyProtectedUnits`
+ * below already applies this conjunct before its grant relations; `enumerate`'s row did not, and
+ * `tests/cp047-enumerate-rows.test.ts` pins the two in agreement across the whole form matrix.
+ *
+ * ABSENT FORM DEFAULTS TO OPERABLE, deliberately and in the opposite direction from
+ * `reRefinementGrantRequired`'s `undefined`. There, absence cannot bar; here, absence must not
+ * SUPPRESS — treating an unknown form as inoperable would silently drop protections the row
+ * reports today, which is a regression rather than a correction. Unknown therefore preserves
+ * current behaviour, and the row's other epistemic states (the dead-address residual) still apply.
+ */
+export interface BodyOperability {
+    readonly distill: boolean
+    readonly prune: boolean
+}
+
+const OPERABLE_UNKNOWN: BodyOperability = { distill: true, prune: true }
+
+export function bodyOperabilityOf(active: ActiveOutput | undefined): BodyOperability {
+    if (!active) return OPERABLE_UNKNOWN
+    return {
+        distill: classifyOperation(active, "extract-distill").kind === "supported",
+        prune: classifyOperation(active, "prune").kind === "supported",
+    }
+}
+
+/** The region sibling, through the region matrix — never the tool matrix (§5.2). */
+export function regionBodyOperabilityOf(active: ActiveAsyncRegion | undefined): BodyOperability {
+    if (!active) return OPERABLE_UNKNOWN
+    return {
+        distill: classifyAsyncRegionOperation(active, "extract-distill").kind === "supported",
+        prune: classifyAsyncRegionOperation(active, "prune").kind === "supported",
+    }
+}
+
+/**
  * Does `op` reach this unit, given the transform the classifier returned?
  *
  * Reads the transform rather than the form, so a future form that maps onto an existing

@@ -524,7 +524,9 @@ describe("CP-ctx-047 §5.2 — region and block relations are their own", () => 
     it("a region's grant is keyed by `grantKey`, and an absent one claims no release", () => {
         const state: any = createSessionState()
         const cfg = makeConfig({ protectedTools: ["task"], compressProtected: [] })
-        const withKey: any = { kind: "region", regionKey: "rk", grantKey: "region:2:mm", messageId: "m", channels: {}, total: 10, managed: 0, messageOrdinal: 0, partOrdinal: 0 }
+        // `bodyOperable` states the form is body-operable, which is what this test is ABOUT: it
+        // isolates the grant-key domain, so the applicability conjunct must not be what decides it.
+        const withKey: any = { kind: "region", regionKey: "rk", grantKey: "region:2:mm", messageId: "m", channels: {}, total: 10, managed: 0, bodyOperable: { distill: true, prune: true }, messageOrdinal: 0, partOrdinal: 0 }
 
         assert.deepEqual([...regionAuthority(withKey, state, cfg, ALL_ON).protectedOps], ["extract-distill", "prune"])
 
@@ -831,20 +833,20 @@ describe("CP-ctx-060 addendum §5.3 - a journal body states its re-refinement re
         assert.equal(formatProtected(toolAuthority(occ, msg, state, cfg, ALL_ON), ALL_ON), null)
     })
 
-    it("KNOWN INCONSISTENCY, pinned: an S-PROTECTED spent stub — the row says protected, the column does not", () => {
-        // WHAT THIS PINS, and what it does NOT endorse. CP-ctx-060 §14.8 originally claimed the two
-        // surfaces AGREE on spent forms. That is true only at S=0 (the test above). With the tool
-        // IN the S list, `toolAuthority`'s SOURCE 1 fires on the NAME without consulting operability
-        // (`enumerate.ts:967`), while `bodyProtectedUnits` applies the form/reach gate FIRST and
-        // excludes the occurrence, because `journal-prune` is `idempotent` under prune and `reject`
-        // under extract-distill. So the row calls it protected — and implicitly promotable — while
-        // the ambient column does not count it, and no grant could reach it either way.
+    it("ADDENDUM 2 — an S-PROTECTED spent stub: the row and the column now AGREE, both silent", () => {
+        // THIS TEST CHANGED DELIBERATELY IN ADDENDUM 2, and it is the reason it existed.
         //
-        // PRE-EXISTING, not introduced by the re-refinement arm: the new arm is form-gated and does
-        // not fire here (`reRefinementGrantRequired` is false for a prune form). Found by
-        // Associate-GPT's audit of 43d96e1. Recorded AT-RISK in §14.5 and corrected in §14.8. This
-        // asserts CURRENT behaviour so the inconsistency is visible, and so a later fix fails here
-        // deliberately rather than silently changing an undocumented surface.
+        // As written in the Addendum 1 audit response it pinned the DEFECT: at S=1 the row rendered
+        // `protected: extract-distill/prune` from the NAME arm while `bodyProtectedUnits` counted
+        // nothing, because `toolAuthority`'s SOURCE 1 fired on the tool name without consulting
+        // operability. It asserted current behaviour precisely so that correcting it could not
+        // happen silently — and when Addendum 2 gated `bodyOps()` on `occ.bodyOperable`, this was
+        // the ONE failing test in the suite. That failure is the intended signal, not a regression.
+        //
+        // It now pins the CORRECTED contract: §5.3 line 679 and §4.3 line 487 scope the row's
+        // silence to "every enabled operation THAT APPLIES TO ITS FORM", and no body operation
+        // applies to a spent stub — prune is `idempotent`, extract-distill is `reject`. So silence
+        // is contract-correct, and the two surfaces agree by construction rather than by luck.
         const state: any = createSessionState()
         state.sessionId = SES
         state.transformGeneration++
@@ -898,11 +900,21 @@ describe("CP-ctx-060 addendum §5.3 - a journal body states its re-refinement re
         assert.equal(column.units.size, 0, "the column counts NOTHING for a spent stub")
         assert.equal(column.unknown.size, 0, "and it is DECIDED, not undecidable")
 
-        // THE ROW: says protected, on the name alone.
+        // THE ROW: now silent too. `bodyOperable` is false on both operations for this form.
+        assert.deepEqual(occ.bodyOperable, { distill: false, prune: false }, "FIXTURE GUARD: inoperable")
         assert.equal(
             formatProtected(toolAuthority(occ, msg, state, cfg, ALL_ON), ALL_ON),
-            "protected: extract-distill/prune",
-            "the row claims a body protection the column does not count and no grant can release",
+            null,
+            "the row no longer claims a body protection the column does not count",
+        )
+
+        // THE CONTRAST THAT MUST SURVIVE: compress is NOT gated by body operability, because it
+        // removes MESSAGES. A spent stub's containing message is still compressible, so a C-listed
+        // spent stub still reports `compress` — silence would be the opposite over-correction.
+        const cWithC = makeConfig({ protectedTools: S, compressProtected: ["bash"] })
+        assert.equal(
+            formatProtected(toolAuthority(occ, msg, state, cWithC, ALL_ON), ALL_ON),
+            "protected: compress",
         )
     })
 
@@ -918,7 +930,7 @@ describe("CP-ctx-060 addendum §5.3 - a journal body states its re-refinement re
         // configuration without `task` silences the name arm while the grant is still required.
         const state: any = createSessionState()
         const cfg = makeConfig({ protectedTools: ["write", "edit"], compressProtected: [] })
-        const base = { kind: "region", regionKey: "rk", grantKey: "region:2:mm", messageId: "m", channels: {}, total: 10, managed: 0, messageOrdinal: 0, partOrdinal: 0 }
+        const base = { kind: "region", regionKey: "rk", grantKey: "region:2:mm", messageId: "m", channels: {}, total: 10, managed: 0, bodyOperable: { distill: true, prune: true }, messageOrdinal: 0, partOrdinal: 0 }
         const journal: any = { ...base, reRefinementGrantRequired: true }
         const raw: any = { ...base, reRefinementGrantRequired: false }
 
@@ -931,6 +943,188 @@ describe("CP-ctx-060 addendum §5.3 - a journal body states its re-refinement re
 
         state.promotedCallIds.add("region:2:mm")
         assert.deepEqual([...regionAuthority(journal, state, cfg, ALL_ON).protectedOps], [], "the grant releases it")
+    })
+})
+
+// ============================================================================
+// K. CP-ctx-060 ADDENDUM 2 - AN ARM MAY NOT CLAIM AN OPERATION THAT DOES NOT APPLY.
+//
+// TWO DEFECTS, ONE SHAPE: an authority arm claimed an operation without consulting the thing that
+// governs whether that operation is available.
+//   (a) the S-name arm claimed BODY operations without consulting OPERABILITY;
+//   (b) the C-name arm claimed COMPRESS without consulting the live GRANT that compress honours.
+//
+// THE CONTRACT DECIDES (a) - it is not a design choice. CP-ctx-047 §5.3 line 679 and §4.3 line 487
+// both scope the row's silence to "every enabled operation THAT APPLIES TO ITS FORM".
+//
+// SAMPLING. These tests move along three axes rather than one point each: FORM (ordinary-completed
+// / write-completed / journal-body / journal-prune), the S and C lists, and ENABLED-OP
+// configuration. The form axis matters most because `classifyOperation` diverges BY OPERATION for
+// most raw forms, and the shipped S default is made of exactly those.
+// ============================================================================
+
+describe("CP-ctx-060 Addendum 2 - applicability and the live grant", () => {
+    const CALL_K = "toolu_01ADDENDUM2"
+
+    /** One occurrence, built through the production materializer, at a chosen tool and form. */
+    function occurrenceFor(tool: string, input: any, revision?: any) {
+        const state: any = createSessionState()
+        state.sessionId = SES
+        state.transformGeneration++
+        state.currentStep = 999
+        const presented = [userMessage("m_user"), assistantTool("m_tool", CALL_K, tool, input)]
+        if (revision) {
+            state.outputAuthority.outputs.revisions[CALL_K] = {
+                renderFrom: 0,
+                revisions: [{ representation: revision, commit: { kind: "legacy-unanchored" }, source: revision.kind === "prune" ? "prune" : "extract-distill" }],
+            }
+        }
+        state.toolParameters.set(CALL_K, { tool, parameters: input, step: 0, tokenCount: 10 })
+        const activeTable: any = buildManagementActiveView(state, presented as any, [CALL_K])
+        const census = censusComposition({
+            messages: presented, activeTable, activeBlocks: new Map(), callbacks: [],
+            managedRegionKeys: new Set<string>(), withheldRegionKeys: new Set<string>(),
+        })
+        const spine: any = buildObservationSpine({
+            transformGeneration: state.transformGeneration, presented, census, activeTable,
+            decision: decideObservationCounter(state),
+        })
+        const occ = spine.occurrences.find((o: any) => o.kind === "tool")
+        assert.ok(occ, "FIXTURE GUARD: the walk minted a tool occurrence")
+        const msg = spine.messages.find((m: any) => m.messageId === occ.messageId)
+        return { state, occ, msg, census, activeTable }
+    }
+
+    const columnFor = (f: any, S: string[]) =>
+        bodyProtectedUnits(f.census.units, {
+            enabled: { prune: true, distill: true }, active: f.activeTable, regionActive: new Map(),
+            protectedTools: S, allPromoted: false, grants: new Set<string>(), regionGrants: new Set<string>(),
+            toolNameFor: (id: string) => f.state.toolParameters?.get(id)?.tool,
+        })
+
+    it("K-1 FORM AXIS, the ordinary-traffic case: a prune-only form reports `prune`, never extract-distill", () => {
+        // THE CASE THAT MAKES THIS MORE THAN A SPENT-STUB CORNER. `write-completed` is prune-
+        // supported (`full-part-removal`) and extract-distill REJECTED (`edit-write-invisible`) -
+        // and `write` ships in the default S list, so this row is ordinary production traffic.
+        const f = occurrenceFor("write", { filePath: "notes.txt", content: "hello" })
+        assert.deepEqual(
+            f.occ.bodyOperable,
+            { distill: false, prune: true },
+            "FIXTURE GUARD: prune-only. If this fires, the form assumption is wrong, not the arm",
+        )
+        const cfg = makeConfig({ protectedTools: ["write", "task"], compressProtected: [] })
+        assert.equal(
+            formatProtected(toolAuthority(f.occ, f.msg, f.state, cfg, ALL_ON), ALL_ON),
+            "protected: prune",
+            "extract-distill can never apply here, so claiming protection from it is an over-report",
+        )
+    })
+
+    it("K-2 REGRESSION GUARD: applicability does NOT suppress Addendum 1's journal-body arm", () => {
+        // The failure mode of fixing (a) carelessly: gating body ops on form could silence the very
+        // arm Addendum 1 added. A journal body IS operable under both - merely grant-gated.
+        const f = occurrenceFor("bash", { command: "x" }, { kind: "extract-distill", text: "REFINED" })
+        assert.deepEqual(f.occ.bodyOperable, { distill: true, prune: true }, "FIXTURE GUARD: operable")
+        assert.equal(f.occ.reRefinementGrantRequired, true, "FIXTURE GUARD: and grant-gated")
+        const cfg = makeConfig({ protectedTools: ["task"], compressProtected: [] })
+        assert.equal(
+            formatProtected(toolAuthority(f.occ, f.msg, f.state, cfg, ALL_ON), ALL_ON),
+            "protected: extract-distill/prune",
+            "Addendum 1's arm must still fire in full",
+        )
+    })
+
+    it("K-3 DEFECT (b) SYNC: promotion releases compress, and the row now says so", () => {
+        const f = occurrenceFor("bash", { command: "x" })
+        const cfg = makeConfig({ protectedTools: ["bash"], compressProtected: ["bash"] })
+
+        assert.equal(
+            formatProtected(toolAuthority(f.occ, f.msg, f.state, cfg, ALL_ON), ALL_ON),
+            "protected: all",
+            "S=1 and C=1 before promotion",
+        )
+        f.state.promotedCallIds.add(CALL_K)
+        assert.equal(
+            formatProtected(toolAuthority(f.occ, f.msg, f.state, cfg, ALL_ON), ALL_ON),
+            null,
+            "compress.ts:364-370 applies its C-name protection with a promotion override, so the " +
+                "row must release compress too - it previously kept `protected: compress`",
+        )
+    })
+
+    it("K-4 the FILE hold survives promotion, exactly as compress's own `hardHeldToolIds` does", () => {
+        // The control for K-3: if the grant released everything, this would wrongly go silent.
+        // compress checks hard holds BEFORE the grant, so a file hold must outlive promotion here.
+        const f = occurrenceFor("read", { filePath: "/secrets/key.pem" })
+        const cfg = makeConfig({ protectedTools: [], compressProtected: [], protectedFilePatterns: ["**/*.pem"] })
+        f.state.promotedCallIds.add(CALL_K)
+        assert.equal(
+            formatProtected(toolAuthority(f.occ, f.msg, f.state, cfg, ALL_ON), ALL_ON),
+            "protected: all (file)",
+            "a file hold is never promotion-liftable",
+        )
+    })
+
+    it("K-5 HOLD ARMS inherit applicability: a step-held spent stub reports compress ONLY", () => {
+        // The arm the commissioning brief flagged as unchecked. A step hold calls `everyOp()`, so
+        // before Addendum 2 it claimed both body operations for a form that supports neither.
+        // Compress genuinely applies (it removes messages), so it survives - and the `(step)`
+        // parenthetical rides it.
+        const f = occurrenceFor("bash", { command: "x" }, { kind: "prune" })
+        assert.deepEqual(f.occ.bodyOperable, { distill: false, prune: false }, "FIXTURE GUARD: spent")
+        const held = { ...f.occ, step: 998 }
+        const cfg = makeConfig({ protectedTools: ["bash"], compressProtected: [] })
+        const auth = toolAuthority(held as any, f.msg, f.state, cfg, ALL_ON)
+        assert.equal(auth.hold, "step", "the hold is still found")
+        assert.equal(formatProtected(auth, ALL_ON), "protected: compress (step)")
+    })
+
+    it("K-6 ENABLED-OP AXIS: `all` stays relative to what is enabled, and body-only goes silent", () => {
+        const f = occurrenceFor("bash", { command: "x" }, { kind: "prune" })
+        const cfg = makeConfig({ protectedTools: ["bash"], compressProtected: ["bash"] })
+
+        // Compress-only: the sole enabled op is the one that applies, so `all` is correct.
+        const compressOnly: EnabledOps = { distill: false, prune: false, compress: true }
+        assert.equal(formatProtected(toolAuthority(f.occ, f.msg, f.state, cfg, compressOnly), compressOnly), "protected: all")
+
+        // Body-only on an inoperable form: nothing applies, so the row is silent.
+        const bodyOnly: EnabledOps = { distill: true, prune: true, compress: false }
+        assert.equal(formatProtected(toolAuthority(f.occ, f.msg, f.state, cfg, bodyOnly), bodyOnly), null)
+    })
+
+    it("K-7 ANTI-DRIFT: row and column agree on applicability across the form matrix", () => {
+        // The guarantee Addendum 1 got from a shared predicate, asserted here as BEHAVIOUR across
+        // four form points. Where no body operation applies, the column counts nothing and the row
+        // claims nothing - with the tool S-protected in every case, so the NAME arm is always live
+        // and only applicability can be what differs.
+        const S = ["bash", "write", "task"]
+        const cases: Array<{ name: string; f: any; operable: boolean }> = [
+            { name: "raw ordinary-completed", f: occurrenceFor("bash", { command: "x" }), operable: true },
+            { name: "raw write-completed", f: occurrenceFor("write", { filePath: "a.txt", content: "c" }), operable: true },
+            { name: "journal-body", f: occurrenceFor("bash", { command: "x" }, { kind: "extract-distill", text: "R" }), operable: true },
+            { name: "journal-prune stub", f: occurrenceFor("bash", { command: "x" }, { kind: "prune" }), operable: false },
+        ]
+        const cfg = makeConfig({ protectedTools: S, compressProtected: [] })
+        for (const c of cases) {
+            const counted = columnFor(c.f, S).units.size > 0
+            const claimed = toolAuthority(c.f.occ, c.f.msg, c.f.state, cfg, ALL_ON).protectedOps.length > 0
+            assert.equal(counted, c.operable, `${c.name}: column`)
+            assert.equal(claimed, c.operable, `${c.name}: row must agree with the column`)
+        }
+    })
+
+    it("K-8 DEFECT (b) REGION: promotion releases the region's compress anchor", () => {
+        const state: any = createSessionState()
+        const cfg = makeConfig({ protectedTools: [], compressProtected: ["task"] })
+        const occ: any = { kind: "region", regionKey: "rk", grantKey: "region:2:mm", messageId: "m", channels: {}, total: 10, managed: 0, bodyOperable: { distill: true, prune: true }, reRefinementGrantRequired: false, messageOrdinal: 0, partOrdinal: 0 }
+
+        assert.equal(formatProtected(regionAuthority(occ, state, cfg, ALL_ON), ALL_ON), "protected: compress")
+        state.promotedCallIds.add("region:2:mm")
+        assert.equal(
+            formatProtected(regionAuthority(occ, state, cfg, ALL_ON), ALL_ON),
+            null,
+            "compress.ts:538-548 skips its C-name protection when the region grant holds",
+        )
     })
 })
 
