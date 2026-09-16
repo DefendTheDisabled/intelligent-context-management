@@ -1,0 +1,18 @@
+{
+  "landing": "CP-ctx-058 L5b-ii-a fixes 3 - bs re-verification after the discriminating case was added",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "bs",
+      "description": "requiresPValuation derived from the retained scope instead of the epoch bound this step",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "        (transaction.gateEpochIdentity ?? LEGACY_BODY_PROFILE_ID) !==",
+      "replace": "        (epochBodyDescriptor(retained.countedScope)?.profileId ?? LEGACY_BODY_PROFILE_ID) !==",
+      "type": "type-1",
+      "expectKills": ["E comes from the epoch bound THIS step, not from O's recorded counted scope"]
+    }
+  ]
+}

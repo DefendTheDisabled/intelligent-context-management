@@ -526,6 +526,46 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
         assert.equal(tx.countedScope, oBasis.countedScope, "O's counted scope travels with it")
     })
 
+    it("bs — E comes from the epoch bound THIS step, not from O's recorded counted scope", async () => {
+        // ⚠ WHY THIS CASE EXISTS: the `br/bs` case above CANNOT discriminate `bs`, and the mutation
+        // campaign proved it — `bs` survived with 0 kills. That fixture asserts O's counted scope
+        // names E, so "E from the bound gate identity" and "E from the retained scope" return the
+        // SAME id and swapping them is a no-op. A second degenerate premise of exactly the kind
+        // this suite has already been caught on twice.
+        //
+        // The two sources diverge only when E and O's scope disagree — Astra's E1 != E2 question.
+        // Here P and the CURRENT epoch are both Opus while O's recorded scope names a different
+        // profile, so exactly one source agrees with P and the gate's answer is decisive:
+        //   correct  — E (bound, Opus) vs P (Opus)            -> false
+        //   mutated  — E (from scope, o200k) vs P (Opus)      -> true
+        const { state } = await oUnderForeignP(false)
+        const basis: any = structuredClone(state.contextCountBasis)
+        assert.equal(basis.projectionIdentity, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "PREMISE: P is Opus")
+        // Only PARSED by the mutated expression, never resolved, so this needs no live counter.
+        basis.countedScope = buildOrdinaryCounterEpoch(IDENTITY, O200K_BODY_COUNTER_DESCRIPTOR as any)
+        assert.notEqual(
+            epochBodyDescriptor(basis.countedScope)?.profileId,
+            epochBodyDescriptor(state.ordinaryCounterEpoch)?.profileId,
+            "PREMISE: the recorded scope and the CURRENT epoch name different profiles — without this the case is inert",
+        )
+        setContextCount(state, {
+            count: 56_732,
+            usagePct: 10,
+            provenance: "derived",
+            basis,
+            counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
+        })
+        updateContextUsage(state, testConfig(), noopLogger, [toolMessage(state, "t2", 300, "later")], new Set(), false)
+
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx, "PREMISE: a coherent O still continues — the scope is not part of coherence")
+        assert.equal(
+            tx.requiresPValuation,
+            false,
+            "E is the epoch bound this step; taking it from O's recorded scope reports a mismatch that does not exist",
+        )
+    })
+
     it("CONTROL — when O's P IS the epoch's profile, the same path reports P == E", async () => {
         // The confusable negative for the pair above: identical mechanism, one variable moved. It
         // fails if the continuation ever hardcodes a foreign profile or forces the gate true.
