@@ -307,44 +307,18 @@ export function createCertifiedSiblingValuer(
 }
 
 /**
- * CP-ctx-058 §5.3 step 4 — the SAME closure, priced in the overflow projection's P.
+ * ⚠ `createCertifiedSiblingValuerInP` WAS HERE, AND ITS REMOVAL IS RECORDED RATHER THAN SILENT.
  *
- * ⚠ WHY A SINGLE COUNTER HERE IS THE PRODUCTION CONTRACT AND NOT THE HAZARD b2-ii REJECTED. That
- * landing declined an *injectable* counter parameter on the paired valuer, because a caller free to
- * pass any counter reopens "two counters that happen to agree": the unit fixture would price with
- * `COUNT` while production priced with `pairedBodyCounter`, and the test could not see the
- * difference. The hazard was arbitrary provenance, not arity.
+ * It priced this same certified closure in the overflow projection's P, as the per-intent half of
+ * `71a086f`'s compress-only P entry. Design C (ii-b-1c) supersedes that approach outright: it values
+ * the WHOLE staged queue by rendering the request as it stands and as it would stand installed, then
+ * pricing the difference — so sibling closure is no longer valued term by term, it arrives inside
+ * the after-view because the real `installStagedQueue` already performed CI-1 in the projection the
+ * view renders over.
  *
- * This entry's counter has exactly one legitimate source — `resolveTransactionCounter` over the
- * step's bound `ProjectionCurrency` — and that is what makes it the contract rather than an
- * injection point: the number it produces is denominated in the arithmetic the projection is
- * actually spending, which is the whole of what step 4 asks for. Callers pass a `price` closure
- * rather than the counter itself so this module stays free of `overflow-currency` imports and the
- * §5.4 guarded surface (`tryCount`) stays single-homed where its degradation policy lives.
+ * With its only caller gone the valuer had zero consumers, and an unconsumed mechanism is removed
+ * rather than kept warm for a future that may never arrive. Git holds it; §7.38 holds its design.
  *
- * MEMBERSHIP AND PRESENTATION ARE SHARED WITH THE PAIRED VALUER, by construction: both walk
- * `presentCertifiedSiblings`. So P and E can differ in arithmetic and cannot differ in *what they
- * priced* — the property that makes the two figures comparable instead of merely adjacent.
+ * `createCertifiedSiblingPresenter` below is NOT removed with it — the paired E valuer still walks
+ * it, which is what keeps membership and presentation single-homed for the E path.
  */
-export type CertifiedSiblingValuerInP = (
-    outputEffects: readonly CompressOutputEffect[],
-) => number
-
-export function createCertifiedSiblingValuerInP(
-    state: SessionState,
-    messages: WithParts[],
-    price: (texts: readonly string[]) => number,
-): CertifiedSiblingValuerInP {
-    const present = createCertifiedSiblingPresenter(state, messages)
-    return (outputEffects) => {
-        let total = 0
-        for (const presented of present(outputEffects)) {
-            const structure = presented.wholePartRemoved ? TOOL_OVERHEAD : 0
-            total +=
-                price(presented.beforeText) -
-                (presented.afterText === undefined ? 0 : price(presented.afterText)) +
-                structure
-        }
-        return total
-    }
-}

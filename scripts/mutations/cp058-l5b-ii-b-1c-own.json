@@ -1,0 +1,98 @@
+{
+  "landing": "CP-ctx-058 L5b-ii-b-1c - P != E activation; whole-queue effect by projected before/after (OWN SEVEN)",
+  "note": "knownRed and the 28 prior mutations are transferred PROGRAMMATICALLY from cp058-l5b-ii-b-2.json, never retyped. This landing's own seven (cg/ch/ci/cj/cn/cp/cq) anchor on pure-ASCII CODE lines only - no comment prose, no dashes - so a transcription cannot turn a find string into a silent no-op that scores as survival.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "cg",
+      "description": "the P valuation is never run, so an E-denominated figure adjusts a P-denominated base",
+      "file": "lib/hooks.ts",
+      "find": "    if (unvaluedTransaction?.requiresPValuation === true) {",
+      "replace": "    if (false && unvaluedTransaction?.requiresPValuation === true) {",
+      "type": "type-1",
+      "expectKills": [
+        "INSTALLS a legacy-E queue under a bytes-P projection, adjusting the base by the P figure",
+        "legacy-E x BYTELEN P installs, base adjusted in P",
+        "legacy-E x CLAUDE2x1.35 P installs, base adjusted in P"
+      ]
+    },
+    {
+      "id": "ch",
+      "description": "a failed valuation falls through and installs anyway instead of retaining the queue",
+      "file": "lib/hooks.ts",
+      "find": "            )\n            return null\n        }\n        logger.info(\"Overflow queue valued in projection currency\", {",
+      "replace": "            )\n        }\n        logger.info(\"Overflow queue valued in projection currency\", {",
+      "type": "type-1",
+      "expectKills": [
+        "and the preflight turns that throw into retain-and-withhold, disclosed"
+      ]
+    },
+    {
+      "id": "ci",
+      "description": "the base is adjusted by the E figure even when a P figure was produced",
+      "file": "lib/hooks.ts",
+      "find": "            const baseCurrencyPreAnchorDelta =\n                projectionEffect !== null ? projectionEffect.preAnchorDelta : applied.preAnchorDelta",
+      "replace": "            const baseCurrencyPreAnchorDelta = applied.preAnchorDelta",
+      "type": "type-1",
+      "expectKills": [
+        "INSTALLS a legacy-E queue under a bytes-P projection, adjusting the base by the P figure",
+        "legacy-E x BYTELEN P installs, base adjusted in P",
+        "legacy-E x CLAUDE2x1.35 P installs, base adjusted in P"
+      ]
+    },
+    {
+      "id": "cj",
+      "description": "the P counter comes from an arbitrary source rather than the bound ProjectionCurrency",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "    return resolveTransactionCounter(valuationState, transaction)",
+      "replace": "    return { count: (t: string) => t.length, countBatch: (ts: string[]) => ts.join(\"\").length, kind: \"mutated-source\" } as any",
+      "type": "type-1",
+      "expectKills": [
+        "with P = E, design C's own figure equals both views priced with the E counter",
+        "an unresolvable projection profile throws ProjectionValuationError rather than a number",
+        "and the preflight turns that throw into retain-and-withhold, disclosed"
+      ],
+      "expectKillsNote": "expectKills CORRECTED AFTER MEASUREMENT (a correction, not drift).\n\nThe two B8 rows were named here originally and do NOT discriminate this mutation. Each derives\nits expected figure by calling `valueStagedQueueInProjectionCurrency` - the same entry production\nuses internally - so under `cj` BOTH sides carry the mutated counter and still agree. The\nexpectation moves with the bug, which is the same family as deriving an expectation through the\ncode under test.\n\nThose rows discriminate WHICH figure reaches the base (P vs E), and they do that job: mutation\n`ci` kills all three on target. Counter PROVENANCE is a different claim, discriminated by\ncalibration (i) - which prices the same views with an INDEPENDENTLY constructed counter - and by\nthe failure cases that depend on `resolveTransactionCounter` returning an unavailable counter,\nwhich a always-succeeding substitute silently defeats."
+    },
+    {
+      "id": "cn",
+      "description": "the after-view is rendered over the pre-install clone, so no queue effect is ever observed",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        renderValuationView(projected, afterMessages, input.config, input.logger)",
+      "replace": "        renderValuationView(valuationState, afterMessages, input.config, input.logger)",
+      "type": "type-1",
+      "expectKills": [
+        "sync prune + sync extract-distill: the after-view differs exactly where the queue acts",
+        "the after-view drops the removed range and the before-view still carries it",
+        "with P = E, design C's own figure equals both views priced with the E counter",
+        "mass after the last tokenized assistant lands post-anchor, not in the base's half"
+      ]
+    },
+    {
+      "id": "cp",
+      "description": "the anchor partition is ignored, so post-anchor effects are charged to the projection base",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "            preAnchorDelta: before.pre - after.pre,",
+      "replace": "            preAnchorDelta: before.pre + before.post - (after.pre + after.post),",
+      "type": "type-1",
+      "expectKills": [
+        "mass after the last tokenized assistant lands post-anchor, not in the base's half"
+      ]
+    },
+    {
+      "id": "cq",
+      "description": "the valuation runs against LIVE state instead of a clone, so a declined step leaves a trace",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        const valuationState = cloneStateForValuation(input.state)",
+      "replace": "        const valuationState = input.state",
+      "type": "type-1",
+      "expectKills": [
+        "live SessionState and output.messages are byte-identical across a SUCCESSFUL valuation",
+        "and across a DECLINED one — a failed valuation leaves no trace either"
+      ]
+    }
+  ]
+}

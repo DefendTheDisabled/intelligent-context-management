@@ -28,6 +28,7 @@ import {
     applyQueueOnOverflowPreflight,
 } from "../lib/hooks.js"
 import { productionFixture } from "./cp054-production-fixture.js"
+import { valueStagedQueueInProjectionCurrency } from "../lib/tools/projection-queue-valuation.js"
 import {
     applyOverflowProtection,
     projectOverflow,
@@ -386,7 +387,22 @@ describe("CP-058 L5b-i(b2-ii) fixes — the P != E retain gate is ENFORCED, not 
         return f
     }
 
-    it("RETAINS a legacy-E queue under a bytes-P projection, and discloses it", async () => {
+    /**
+     * ⚠ SUPERSEDED BY ACTIVATION (§5.3 step 4, ii-b-1c), AND THE SUPERSESSION IS THE POINT.
+     *
+     * This case asserted RETAIN, because that was the gate's whole behaviour while the P valuation
+     * did not exist: an unvalued queue could not install, so `requiresPValuation` meant "retain".
+     * Activation separates those two facts. The queue is now VALUED in the transaction's own
+     * currency and installed, and the user's ruling is queue-first on mismatch — retain survives
+     * only as the FAILURE clause, which `cp058-l5b-ii-b-projection-valuation.test.ts` drives through
+     * an unresolvable projection profile.
+     *
+     * It is rewritten rather than deleted because it is the one pre-existing leaf the activation
+     * killed, and the discriminator it carried — that something OBEYS the flag rather than merely
+     * computing it (Astra's `ap`/`y` measurement) — is still exactly what is needed. It now asserts
+     * obedience in the other direction, plus the number that obedience spends.
+     */
+    it("INSTALLS a legacy-E queue under a bytes-P projection, adjusting the base by the P figure", async () => {
         const f = await stagedOverflowFixture({
             providerId: "test",
             modelId: "test",
@@ -395,18 +411,36 @@ describe("CP-058 L5b-i(b2-ii) fixes — the P != E retain gate is ENFORCED, not 
         const tx = f.state.overflowBoundEffects?.transaction
         assert.ok(tx, "fixture: a transaction is bound")
         assert.equal(tx.requiresPValuation, true, "PREMISE: P (bytelen) != E (unscaled legacy)")
+        const baseBefore = tx.base
+        assert.ok(baseBefore !== null, "fixture: the transaction carries a base to adjust")
+
+        // Computed BEFORE the apply, through the production entry. It is traceless by construction
+        // (R-C5), so running it here cannot change what the apply below does — and the pair of calls
+        // is itself a use of that property.
+        const valued = valueStagedQueueInProjectionCurrency({
+            state: f.state,
+            config: f.config,
+            logger: f.logger,
+            messages: f.raw,
+            compressionOmittedMessageIds: new Set<string>(),
+        })
 
         const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-        assert.equal(applied, null, "an unvalued queue must NOT install")
-        assert.equal(f.state.stagedOps.length, 1, "and the queue is RETAINED, not consumed")
-        assert.equal(f.state.outputAuthority.records.length, 0, "nothing was committed")
-        assert.ok(
-            f.events.some(
-                (e: any) =>
-                    typeof e.message === "string" &&
-                    e.message.includes("unvalued in this step's projection currency"),
-            ),
-            "the decision is disclosed, so withholding recovery is the recorded disposition",
+        assert.ok(applied, "queue-first recovery must now serve the mismatch population")
+        assert.equal(f.state.stagedOps.length, 0, "the queue was consumed")
+
+        // THE DISCRIMINATOR, and its premise stated first: if the two figures were equal this would
+        // assert nothing at all, which is how an E-figure regression would pass unnoticed.
+        assert.ok(valued.preAnchorDelta !== 0, `PREMISE: the P figure is non-zero (${valued.preAnchorDelta})`)
+        assert.notEqual(
+            valued.preAnchorDelta,
+            applied.preAnchorDelta,
+            "PREMISE: P and E genuinely differ here, so the base can only match one of them",
+        )
+        assert.equal(
+            tx.base,
+            Math.max(0, baseBefore - valued.preAnchorDelta),
+            "the base moved by the P figure — the E-denominated one must NOT reach it",
         )
     })
 
@@ -949,6 +983,16 @@ describe("CP-058 L5a fixes 2 - the disclosure GATE itself", () => {
 // L5a fixes 3 — B8 arithmetic-identity queue gate, and the disclosure basis/empty-batch defects
 // ================================================================================================
 
+/**
+ * ⚠ RE-DERIVED AT ACTIVATION (ii-b-1c). These rows pin how `requiresPValuation` is CONSTRUCTED —
+ * which arithmetic pairs are a genuine mismatch — and that construction is unchanged. What changed
+ * is the DISPOSITION each mismatch earns: a mismatch is no longer a retain, it is a request for a P
+ * valuation, and the queue installs once that valuation succeeds. The two row titles that said
+ * "(retained)" said it about a consequence they never asserted; they now say what they test.
+ *
+ * The outcome half of B8 — which cells install, by which figure, and which still retain — lives in
+ * `cp058-l5b-ii-b-projection-valuation.test.ts`, driven end to end through `applyQueueOnOverflowPreflight`.
+ */
 describe("CP-058 L5a fixes 3 B8 - the queue gate keys on ACTUAL arithmetic identity", () => {
     /** Build a measured transaction whose E is legacy and whose outgoing route is `outgoing`. */
     async function legacyEUnder(outgoing: any) {
@@ -972,7 +1016,7 @@ describe("CP-058 L5a fixes 3 B8 - the queue gate keys on ACTUAL arithmetic ident
         return { state, messages }
     }
 
-    it("legacy-E x BYTELEN P is a mismatch (retained)", async () => {
+    it("legacy-E x BYTELEN P is a mismatch (P != E: a P valuation is required)", async () => {
         const { state, messages } = await legacyEUnder(UNKNOWN)
         assert.equal(resolveStepOverflowCounter(state, testConfig(), messages).kind, "bytelen")
         assert.equal(
@@ -982,7 +1026,7 @@ describe("CP-058 L5a fixes 3 B8 - the queue gate keys on ACTUAL arithmetic ident
         )
     })
 
-    it("legacy-E x CLAUDE2x1.35 P is a mismatch (retained)", async () => {
+    it("legacy-E x CLAUDE2x1.35 P is a mismatch (P != E: a P valuation is required)", async () => {
         const { state, messages } = await legacyEUnder(HAIKU)
         assert.equal(resolveStepOverflowCounter(state, testConfig(), messages).kind, "claude2x1.35")
         assert.equal(

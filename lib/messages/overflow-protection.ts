@@ -325,7 +325,7 @@ function coverageFor(
  * whether a reading anchor's own `text`/`reasoning` is charged; it says nothing about what the part
  * IS. Mixing the two is exactly the conflation R7 removed when it deleted message-index anchoring.
  */
-function presentedPartContribution(
+export function presentedPartContribution(
     part: any,
 ): { kind: string; texts: string[]; mediaTokens: number } | null {
     if (part.type === "step-start" || part.type === "step-finish") return null

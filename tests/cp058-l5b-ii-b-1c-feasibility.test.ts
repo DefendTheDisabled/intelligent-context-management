@@ -1,23 +1,32 @@
 /**
- * CP-ctx-058 L5b-ii-b-1c — DESIGN C FEASIBILITY GATE (§7.41 → §7.42 → §7.43).
+ * CP-ctx-058 L5b-ii-b-1c — DESIGN C's GATES, now asserted against the PRODUCTION pipeline.
  *
  * Design C values the whole staged queue in P by rendering TWO views and subtracting: the
  * before-view over current state, the after-view over `projectPostInstallState`'s real-install
  * projection.
  *
+ * ⚠ THIS FILE NO LONGER CARRIES ITS OWN COPY OF THE PIPELINE. At the gate stage it reproduced
+ * `cloneStateForValuation` / clone / prepare / project / render locally, because no production home
+ * existed yet. That home is now `lib/tools/projection-queue-valuation.ts`, and a test that rebuilds
+ * a producer's pipeline asserts a contract the producer never signed. Every case below drives
+ * `renderProjectionValuationViews`.
+ *
+ * WHAT MOVED, STATED RATHER THAN QUIETLY DROPPED: the gate's `clones === 3` assertion is gone with
+ * the local copy. It measured the COST UNIT of a shape §7.43 already measured, and the behavioural
+ * property it stood for — that sharing the valuation state clone perturbs neither view — is now
+ * structural in production (one state clone, shared by construction). What remains asserted is what
+ * matters behaviourally: isolation (gate a), post-install forms per kind (gate b), bounded cost
+ * (gate c).
+ *
  * R-C1 — each render gets its own deep MESSAGE clone; neither ever receives the live
- * `output.messages`. `applyManagement` rewrites part bodies IN PLACE (`apply-management.ts:85`,
- * `:96-104`) and the authoritative render at `hooks.ts:3073` consumes that same array AFTER the
- * `:388` gate runs, so handing it over would corrupt the request the step is about to send.
+ * `output.messages`. `applyManagement` rewrites part bodies IN PLACE and rebuilds membership in
+ * place, and the authoritative render at `hooks.ts:3073` consumes that same array AFTER the `:388`
+ * gate runs, so handing it over would corrupt the request the step is about to send.
  *
- * R-C4 — the before-view also renders over a CLONED STATE. §7.42 measured that cloning only the
- * messages leaves the state argument live, and a non-speculative render is CERTIFYING
- * (`apply-management.ts:122`), so the before-view wrote to the live state it rendered FROM.
- *
- * R-C5 — the whole valuation phase runs against clones: clone → prepare on the clone → project
- * on the clone → both renders on clones. Only on success does the caller run the existing live
- * path. On DECLINE nothing live has moved, so `managementActivityGeneration` cannot record an
- * event that did not happen.
+ * R-C4/R-C5 — the before-view also renders over a CLONED STATE, and the whole valuation phase runs
+ * against clones. A non-speculative render is CERTIFYING, so the before-view writes to the state it
+ * renders FROM. Only on success does the caller run the live path; on DECLINE nothing live has
+ * moved, so `managementActivityGeneration` cannot record an event that did not happen.
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
@@ -27,15 +36,17 @@ import { tmpdir } from "os"
 process.env.XDG_DATA_HOME = join(tmpdir(), `icm-ii-b-1c-${process.pid}-${Date.now()}`)
 
 import { createTestSessionState as createSessionState, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
+import { stageOperation } from "../lib/state/staged-queue.js"
+import { buildOverflowProjectionTransaction } from "../lib/messages/overflow-currency.js"
 import {
-    stageOperation,
-    prepareStagedQueue,
-    prepareDegradedCommitCandidate,
-    valueQueueApplication,
-} from "../lib/state/staged-queue.js"
-import { projectPostInstallState } from "../lib/tools/execute.js"
-import { applyManagement } from "../lib/messages/apply-management.js"
+    ProjectionValuationError,
+    renderProjectionValuationViews,
+    valueStagedQueueInProjectionCurrency,
+} from "../lib/tools/projection-queue-valuation.js"
 import type { SessionState } from "../lib/state/types.js"
+
+let seq = 0
+const nextPartId = () => `prt_iib1c${String(++seq).padStart(20, "0")}`
 
 const noopLogger: any = {
     info() {},
@@ -49,16 +60,21 @@ const noopLogger: any = {
 
 function makeConfig(): any {
     return {
-        manageNotification: "detailed",
+        manageNotification: "off",
         manageNotificationType: "chat",
         protectedFilePatterns: [],
         protectedUserMessages: true,
         compactionAuto: false,
-        contextAwareness: { enabled: true, hardFloor: { enabled: true, retentionPct: 0.5 }, stepProtection: 0 },
+        contextAwareness: {
+            enabled: true,
+            hardFloor: { enabled: false, retentionPct: 0.5 },
+            stepProtection: 0,
+            promotion: { enabled: true },
+        },
         tools: {
-            settings: { protectedTools: ["task", "write", "edit", "question"] },
+            settings: { protectedTools: [] },
             distill: { permission: "allow", showDistillation: false },
-            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
+            compress: { permission: "ask", showCompression: false, protectedTools: [] },
             prune: { permission: "allow" },
         },
         stepProtection: { enabled: false, steps: 4 },
@@ -68,6 +84,7 @@ function makeConfig(): any {
 
 function toolPart(callID: string, output = "OUTPUT ".repeat(60)): any {
     return {
+        id: nextPartId(),
         type: "tool",
         callID,
         tool: "read",
@@ -77,7 +94,7 @@ function toolPart(callID: string, output = "OUTPUT ".repeat(60)): any {
 
 function messages(): any[] {
     return [
-        { info: { id: "u1", role: "user", time: { created: 100 } }, parts: [{ type: "text", text: "do it" }] },
+        { info: { id: "u1", role: "user", time: { created: 100 } }, parts: [{ id: nextPartId(), type: "text", text: "do it" }] },
         {
             info: {
                 id: "a1",
@@ -87,20 +104,50 @@ function messages(): any[] {
                 time: { created: 200 },
                 tokens: { input: 1000, output: 200, reasoning: 0, cache: { read: 0, write: 0 } },
             },
-            parts: [toolPart("c1"), toolPart("c2"), { type: "step-finish", id: "sf1" }],
+            parts: [toolPart("c1"), toolPart("c2"), { id: nextPartId(), type: "step-finish" }],
         },
     ]
 }
 
-/** A session with a sync prune (`c1`) and a sync extract-distill (`c2`) staged. */
-function seeded(): SessionState {
+/**
+ * A BOUND PROJECTION TRANSACTION, built through the real constructor.
+ *
+ * `renderProjectionValuationViews` resolves its counter from the transaction's own
+ * `ProjectionCurrency` and from nothing else, so a fixture that hand-wrote one would be testing a
+ * currency production never mints. `profile: null` takes the declared-incumbent arm, which for an
+ * unqualified non-Claude route is BYTES — deterministic, and adequate for a view-difference claim.
+ */
+function bindTransaction(state: SessionState): void {
+    state.overflowBoundEffects.transaction = buildOverflowProjectionTransaction({
+        identity: {} as any,
+        epoch: state.ordinaryCounterEpoch,
+        ordinaryEpoch: state.ordinaryCounterEpoch,
+        heldLegacy: false,
+        base: 50_000,
+        outgoing: {
+            providerId: null,
+            modelId: null,
+            apiModelId: null,
+            inputLimit: null,
+            contextLimit: null,
+        },
+    })
+}
+
+function baseState(): SessionState {
     const state = createSessionState()
     state.sessionId = "ses_iib1c"
     state.modelContextLimit = 200_000
     state.contextAwareness.lastTokenCount = 50_000
     state.contextAwareness.lastUsagePct = 25
     state.contextAwareness.managementPhaseActive = true
+    bindTransaction(state)
+    return state
+}
 
+/** A session with a sync prune (`c1`) and a sync extract-distill (`c2`) staged. */
+function seeded(): SessionState {
+    const state = baseState()
     stageOperation(state, {
         tool: "prune",
         callIDs: ["c1"],
@@ -125,158 +172,103 @@ function snapshot(value: unknown): unknown {
 }
 
 /**
- * R-C4/R-C5's state clone — SELECTIVE, not `structuredClone`.
+ * Every ADDRESSABLE form in a rendered view: tool outputs by callID, text/reasoning by part id.
  *
- * MEASURED (§7.43): a naive `structuredClone(state)` cannot run the valuation. It drops
- * `ordinaryCounters`, and even a faithful structural copy would break accounting, because that
- * registry's OBJECT IDENTITY is load-bearing — `ordinary-accounting.ts:273`/`:281` compare
- * against `state.ordinaryCounters.legacy` with `===`, and `:277-280` records that a mismatched
- * identity makes the common path throw rather than return its count.
- *
- * This mirrors `projectPostInstallState`'s own spread (`execute.ts:698-726`), which carries
- * `ordinaryCounters` BY REFERENCE for exactly that reason, and additionally copies the mutable
- * containers `prepareStagedQueue` and the render write to. The L5a hazard applies in both
- * directions: too shallow and the valuation writes through to live state, too deep and it
- * severs the references the machinery needs.
+ * Text parts are addressed too because a REGION lives inside a synthetic callback's text part — a
+ * tool-only extractor would report "nothing changed" for both region kinds and the gate would pass
+ * by blindness. That is the degenerate-instrument failure this plan has recorded repeatedly.
  */
-function cloneStateForValuation(state: SessionState): SessionState {
-    return {
-        ...state,
-        // BY REFERENCE, deliberately — identity is load-bearing (see docblock).
-        ordinaryCounters: state.ordinaryCounters,
-        manage: {
-            ...state.manage,
-            regionRevisions: { ...state.manage.regionRevisions },
-            regionEvidence: { ...state.manage.regionEvidence },
-        },
-        outputAuthority: structuredClone(state.outputAuthority),
-        stats: { ...state.stats },
-        contextAwareness: { ...state.contextAwareness },
-        ordinaryCounterpart: {
-            current: state.ordinaryCounterpart.current ? { ...state.ordinaryCounterpart.current } : null,
-            baseline: state.ordinaryCounterpart.baseline ? { ...state.ordinaryCounterpart.baseline } : null,
-        },
-        stagedOps: [...state.stagedOps],
-        stagedPrimaryTargets: new Set(state.stagedPrimaryTargets),
-        manageableIdMap: new Map(state.manageableIdMap),
-        toolParameters: new Map(state.toolParameters),
-        // MEASURED: `applyManagement` assigns `state.overflowBoundEffects.suppressionCharge`
-        // (`apply-management.ts:160`), so an uncloned reference lets the valuation's own render
-        // write through to live state — and it writes to the very record the P valuation is
-        // ABOUT, since the transaction lives here. Shallow, not deep, for the same reason
-        // `ordinaryCounters` is by-reference: `currency.profile` carries identity semantics.
-        overflowBoundEffects: state.overflowBoundEffects
-            ? {
-                  ...state.overflowBoundEffects,
-                  transaction: state.overflowBoundEffects.transaction
-                      ? { ...state.overflowBoundEffects.transaction }
-                      : state.overflowBoundEffects.transaction,
-              }
-            : state.overflowBoundEffects,
-    } as SessionState
-}
-
-function cloneMessages(liveMessages: any[]): any[] {
-    try {
-        return structuredClone(liveMessages)
-    } catch {
-        return JSON.parse(JSON.stringify(liveMessages))
-    }
-}
-
-/** R-C1/R-C4 — ONE definition of "render a view on its own clones", used by both sides. */
-function renderView(state: SessionState, messageClone: any[], config: any): Map<string, string> {
-    applyManagement(state, noopLogger, config, messageClone, {})
-    const outputs = new Map<string, string>()
-    for (const message of messageClone) {
+function addressedForms(viewMessages: any[]): Map<string, string> {
+    const forms = new Map<string, string>()
+    for (const message of viewMessages) {
         for (const part of message.parts ?? []) {
             if (part?.type === "tool" && typeof part.callID === "string") {
-                outputs.set(part.callID, String(part.state?.output ?? ""))
+                forms.set(`tool:${part.callID}`, String(part.state?.output ?? ""))
+            } else if (
+                (part?.type === "text" || part?.type === "reasoning") &&
+                typeof part.text === "string"
+            ) {
+                forms.set(`part:${part.id}`, part.text)
             }
         }
     }
-    return outputs
+    return forms
 }
 
-const EVIDENCE = {
-    wasResetActive: false,
-    phaseReason: null,
-    preApplyThresholdPct: 0,
-    managementPhaseThreshold: 0,
-    applyPath: "explicit",
-} as any
-
-/**
- * R-C5 — THE WHOLE VALUATION PHASE, against clones only.
- *
- * `shareValuationState` selects the clone budget under test: when true the before-view renders
- * over the SAME clone prepare/project used (three clones — R-C5's figure); when false it gets
- * its own (four). Whether sharing is safe is MEASURED below, not assumed, because the
- * before-view's certification writes to the state it renders over.
- */
-function valueOnClones(
-    live: SessionState,
-    liveMessages: any[],
-    config: any,
-    shareValuationState = true,
-): { before: Map<string, string>; after: Map<string, string>; clones: number } {
-    let clones = 0
-    const vstate = cloneStateForValuation(live)
-    clones++
-
-    let beforeState = vstate
-    if (!shareValuationState) {
-        beforeState = cloneStateForValuation(live)
-        clones++
-    }
-    const beforeMsgs = cloneMessages(liveMessages)
-    clones++
-    const before = renderView(beforeState, beforeMsgs, config)
-
-    const prepared = prepareDegradedCommitCandidate(
-        vstate,
-        prepareStagedQueue(vstate, liveMessages, noopLogger),
-        null,
-    )
-    const projected = projectPostInstallState(
-        vstate,
-        prepared,
-        null,
-        1_700_000_000_000,
-        EVIDENCE,
+/** Drive PRODUCTION, then read both views' addressable forms. */
+function viewsOf(state: SessionState, msgs: any[], config = makeConfig()) {
+    const views = renderProjectionValuationViews({
+        state,
         config,
-        liveMessages,
-        valueQueueApplication(prepared, null),
-    )
-    const afterMsgs = cloneMessages(liveMessages)
-    clones++
-    const after = renderView(projected, afterMsgs, config)
-
-    return { before, after, clones }
+        logger: noopLogger,
+        messages: msgs,
+        compressionOmittedMessageIds: new Set<string>(),
+    })
+    return {
+        views,
+        before: addressedForms(views.beforeMessages),
+        after: addressedForms(views.afterMessages),
+    }
 }
+
+/** The addresses whose FORM differs between the two views. */
+function changedAddresses(before: Map<string, string>, after: Map<string, string>): string[] {
+    return [...before.keys()].filter((id) => after.has(id) && before.get(id) !== after.get(id)).sort()
+}
+
+// ================================================================================================
+// Gate (a) — isolation
+// ================================================================================================
 
 describe("CP-ctx-058 ii-b-1c gate (a) — R-C5: the valuation phase never touches live state", () => {
-    for (const outcome of ["success", "decline"] as const) {
-        it(`live SessionState and output.messages are byte-identical across the whole valuation — ${outcome}`, () => {
-            const live = seeded()
-            const msgs = messages()
-            const config = makeConfig()
-            const liveBefore = snapshot(live)
-            const msgsBefore = snapshot(msgs)
+    it("live SessionState and output.messages are byte-identical across a SUCCESSFUL valuation", () => {
+        const live = seeded()
+        const msgs = messages()
+        const liveBefore = snapshot(live)
+        const msgsBefore = snapshot(msgs)
 
-            const valued = valueOnClones(live, msgs, config)
+        const { before, after } = viewsOf(live, msgs)
 
-            // PREMISE: the valuation did real work, so byte-identity is not a no-op's truth.
-            assert.ok(valued.before.size > 0, "premise: the before-view rendered tool outputs")
-            assert.ok(valued.after.size > 0, "premise: the after-view rendered tool outputs")
+        // PREMISE: the valuation did real work, so byte-identity is not a no-op's truth.
+        assert.ok(before.size > 0, "premise: the before-view rendered addressable forms")
+        assert.ok(after.size > 0, "premise: the after-view rendered addressable forms")
 
-            // DECLINE stops here and nothing live runs; SUCCESS runs the live path AFTER this
-            // point. Either way, at the moment the valuation hands back its figure live state
-            // must be untouched — which is exactly what R-C5 buys over §7.42's measurement.
-            assert.deepStrictEqual(live, liveBefore, `${outcome}: live SessionState must be byte-identical`)
-            assert.deepStrictEqual(msgs, msgsBefore, `${outcome}: output.messages must be byte-identical`)
-        })
-    }
+        assert.deepStrictEqual(live, liveBefore, "live SessionState must be byte-identical")
+        assert.deepStrictEqual(msgs, msgsBefore, "output.messages must be byte-identical")
+    })
+
+    it("and across a DECLINED one — a failed valuation leaves no trace either", () => {
+        const live = seeded()
+        const msgs = messages()
+        // EP-E: a registered-looking profile the registry cannot resolve yields `unavailableCounter`,
+        // whose every count throws. This is the production failure shape, not a stubbed throw.
+        ;(live.overflowBoundEffects.transaction!.currency as any).profile = {
+            profileId: "profile-that-cannot-resolve",
+        }
+        const liveBefore = snapshot(live)
+        const msgsBefore = snapshot(msgs)
+
+        // ⚠ THE PRICING ENTRY, NOT THE RENDER ONE, and the distinction is load-bearing rather than
+        // incidental. `renderProjectionValuationViews` RESOLVES the counter but never invokes it;
+        // every count happens in the arithmetic layer. A decline case driven through the render
+        // alone would therefore pass while asserting nothing about counting failure — measured: it
+        // did exactly that on the first run of this case.
+        assert.throws(
+            () =>
+                valueStagedQueueInProjectionCurrency({
+                    state: live,
+                    config: makeConfig(),
+                    logger: noopLogger,
+                    messages: msgs,
+                    compressionOmittedMessageIds: new Set<string>(),
+                }),
+            ProjectionValuationError,
+            "premise: it declines",
+        )
+
+        assert.deepStrictEqual(live, liveBefore, "a DECLINE must leave live SessionState untouched")
+        assert.deepStrictEqual(msgs, msgsBefore, "a DECLINE must leave output.messages untouched")
+    })
 
     it("POSITIVE CONTROL — the digest detects the mutations it is meant to catch", () => {
         const live = seeded()
@@ -290,43 +282,185 @@ describe("CP-ctx-058 ii-b-1c gate (a) — R-C5: the valuation phase never touche
         assert.notDeepStrictEqual(live, liveBefore, "control: a live-state mutation must be detected")
         assert.notDeepStrictEqual(msgs, msgsBefore, "control: a message mutation must be detected")
     })
+})
 
-    it("CLONE BUDGET — sharing the valuation state clone with the before-view is safe", () => {
-        const config = makeConfig()
-        const shared = valueOnClones(seeded(), messages(), config, true)
-        const separate = valueOnClones(seeded(), messages(), config, false)
+// ================================================================================================
+// Gate (b) — the projected-install render yields POST-INSTALL forms, per staged kind
+// ================================================================================================
 
-        // PREMISE: the runs produced non-trivial views, so the comparison is real.
-        assert.ok(shared.before.size > 0 && shared.after.size > 0, "premise: shared run produced both views")
+describe("CP-ctx-058 ii-b-1c gate (b) — SYNC kinds", () => {
+    it("sync prune + sync extract-distill: the after-view differs exactly where the queue acts", () => {
+        const { before, after } = viewsOf(seeded(), messages())
 
-        // MEASURED: the before-view's certification writes to the state it renders over, so
-        // sharing that clone with prepare/project is safe only if neither view is perturbed.
+        // PREMISE: both views carry the same addresses, so a difference is a FORM difference rather
+        // than a membership difference. (Compress is the kind where membership moves; it has its own
+        // case in `cp058-l5b-ii-b-projection-valuation.test.ts`.)
         assert.deepEqual(
-            [...shared.after.entries()].sort(),
-            [...separate.after.entries()].sort(),
-            "sharing the valuation state clone must not perturb the after-view",
+            [...before.keys()].sort(),
+            [...after.keys()].sort(),
+            "premise: both views address the same forms",
         )
+
         assert.deepEqual(
-            [...shared.before.entries()].sort(),
-            [...separate.before.entries()].sort(),
-            "sharing the valuation state clone must not perturb the before-view",
+            changedAddresses(before, after),
+            ["tool:c1", "tool:c2"],
+            "the after-view must differ exactly where the queue acts",
         )
-        assert.equal(shared.clones, 3, "R-C5's clone budget: one state clone + two message clones")
-        assert.equal(separate.clones, 4, "the unshared budget, for contrast")
+
+        // And the DIRECTION is post-install, not merely "different".
+        assert.ok(before.get("tool:c1")!.includes("OUTPUT"), "premise: before-view carries c1's raw body")
+        assert.ok(!after.get("tool:c1")!.includes("OUTPUT"), "the after-view carries c1's pruned form")
+        assert.match(after.get("tool:c2")!, /distilled/, "the after-view carries c2's replacement")
     })
 })
 
+/**
+ * ⚠ THE UNCOVERED KINDS' SAFETY PROPERTY — established here because the gate remainder makes it
+ * LOAD-BEARING, and because reasoning it is not establishing it.
+ *
+ * Gate (b) covers sync prune, sync extract-distill (above) and compress
+ * (`cp058-l5b-ii-b-projection-valuation.test.ts`). Region prune, region extract-distill and block
+ * prune are NOT covered — see §7.44, where the shortfall is named rather than rounded up.
+ *
+ * What makes that remainder BOUNDED rather than open-ended is the direction of its error. If a kind
+ * fails to render a post-install difference, the two views are identical and the subtraction yields
+ * ZERO — never a fabricated saving. The base is then under-adjusted, the projection stays HIGHER
+ * than reality, and overflow withholds more than strictly necessary. That is the conservative
+ * direction. The dangerous direction — claiming a saving that did not happen, under-projecting, and
+ * producing an unsendable request — is the one the transport floor cannot absorb, and design C
+ * cannot reach it for an unrendered kind, because there is nothing to subtract.
+ *
+ * This case pins that as a property of the arithmetic rather than a hope about the renderer.
+ */
+describe("CP-ctx-058 ii-b-1c — an unrendered queue credits ZERO, never a fabricated saving", () => {
+    it("identical views yield a zero P figure on both anchor sides", () => {
+        const state = baseState()
+        const msgs = messages()
+        // A queue whose target is absent from the conversation: prepare and install have nothing to
+        // act on, so the after-view is the before-view. This models the shape an UNCOVERED kind
+        // would take — a staged operation the render does not express.
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-that-is-not-in-this-conversation"],
+            plannedDelta: 9_999,
+            origins: new Map(),
+        } as any)
+
+        const valued = valueStagedQueueInProjectionCurrency({
+            state,
+            config: makeConfig(),
+            logger: noopLogger,
+            messages: msgs,
+            compressionOmittedMessageIds: new Set<string>(),
+        })
+
+        // PREMISE: the views are non-degenerate — real mass was priced on both sides. Two empty
+        // views would make every figure below zero for the wrong reason entirely.
+        assert.ok(valued.beforeTokens > 0, "premise: the before-view priced real mass")
+        assert.ok(valued.afterTokens > 0, "premise: the after-view priced real mass")
+
+        assert.equal(valued.preAnchorDelta, 0, "no rendered difference must credit nothing pre-anchor")
+        assert.equal(valued.postAnchorDelta, 0, "and nothing post-anchor")
+        assert.equal(valued.totalDelta, 0, "a staged plannedDelta of 9,999 must NOT reach the base")
+        // The direction claim, stated as an assertion rather than a comment: the figure can never
+        // exceed what the views justify, so it cannot over-credit the base.
+        assert.ok(
+            valued.totalDelta <= valued.beforeTokens - valued.afterTokens + 0,
+            "the figure is the view difference and nothing else",
+        )
+    })
+})
+
+/**
+ * THE ANCHOR PARTITION, on a conversation that actually HAS two sides.
+ *
+ * ⚠ THIS CASE EXISTS BECAUSE EVERY OTHER FIXTURE IN THIS CP IS BLIND TO IT. In `messages()` and in
+ * the production fixture alike, the last tokenized assistant is the FINAL message, so `anchorIndex`
+ * covers the whole conversation and `postAnchorDelta` is structurally 0. Against such a fixture,
+ * charging the post-anchor half to the base changes nothing and mutation `cp` survives — an
+ * assertion a mutation cannot break is not coverage, however many times it passes.
+ *
+ * So the conversation below puts a staged target AFTER the last tokenized assistant. The partition
+ * is load-bearing: `hooks.ts` adjusts the transaction's base by the PRE-ANCHOR half only, because
+ * the base covers the measured reading while the growth walk re-measures everything after it from
+ * the post-apply view. Charging the post-anchor half to the base would double-count it against a
+ * term that is about to observe the same change.
+ */
+describe("CP-ctx-058 ii-b-1c — the P effect is PARTITIONED at the anchor", () => {
+    it("mass after the last tokenized assistant lands post-anchor, not in the base's half", () => {
+        const state = baseState()
+        const msgs: any[] = [
+            { info: { id: "u1", role: "user", time: { created: 100 } }, parts: [{ id: nextPartId(), type: "text", text: "do it" }] },
+            {
+                info: {
+                    id: "a1",
+                    role: "assistant",
+                    providerID: TEST_ORDINARY_READING.providerId,
+                    modelID: TEST_ORDINARY_READING.modelId,
+                    time: { created: 200 },
+                    // THE ANCHOR: the last assistant message carrying a provider reading.
+                    tokens: { input: 1000, output: 200, reasoning: 0, cache: { read: 0, write: 0 } },
+                },
+                parts: [toolPart("pre1"), { id: nextPartId(), type: "step-finish" }],
+            },
+            {
+                // AFTER the anchor — growth. No `tokens`, so it cannot become the anchor itself.
+                info: { id: "a2", role: "assistant", time: { created: 300 } },
+                parts: [toolPart("post1"), { id: nextPartId(), type: "step-finish" }],
+            },
+        ]
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["pre1", "post1"],
+            plannedDelta: 800,
+            origins: new Map(),
+        } as any)
+
+        const valued = valueStagedQueueInProjectionCurrency({
+            state,
+            config: makeConfig(),
+            logger: noopLogger,
+            messages: msgs,
+            compressionOmittedMessageIds: new Set<string>(),
+        })
+
+        // PREMISE: BOTH sides carry real mass. If either were zero the partition claim below would
+        // be satisfied by an absence rather than by a split, which is the degenerate form of this
+        // assertion and the reason the case exists at all.
+        assert.ok(valued.preAnchorDelta > 0, `premise: pre-anchor mass is real (${valued.preAnchorDelta})`)
+        assert.ok(valued.postAnchorDelta > 0, `premise: post-anchor mass is real (${valued.postAnchorDelta})`)
+
+        // THE DISCRIMINATOR: the base's half is strictly less than the whole. Mutation `cp` collapses
+        // these two into one figure, and this is the assertion that catches it.
+        assert.equal(
+            valued.totalDelta,
+            valued.preAnchorDelta + valued.postAnchorDelta,
+            "the two halves must sum to the whole",
+        )
+        assert.ok(
+            valued.preAnchorDelta < valued.totalDelta,
+            "the base's half must EXCLUDE post-anchor mass — the growth walk owns that",
+        )
+    })
+})
+
+// ================================================================================================
+// Gate (c) — the cost unit, measured
+// ================================================================================================
+
 describe("CP-ctx-058 ii-b-1c gate (c) — the cost unit, measured", () => {
     it("three clones + two renders + two counts on a scaled view", () => {
-        // A SCALED view, and its shape is stated rather than implied: 120 assistant messages
-        // each carrying 4 tool outputs of ~2.4 KB, i.e. 480 manageable outputs over ~1.2 MB of
-        // presented body. That is the order of a large real session; it is synthesized rather
-        // than captured, so read the number as an order-of-magnitude cost, not a benchmark.
-        const big: any[] = [{ info: { id: "u1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "go" }] }]
+        // A SCALED view, and its shape is stated rather than implied: 120 assistant messages each
+        // carrying 4 tool outputs of ~2.4 KB, i.e. 480 manageable outputs over ~1.2 MB of presented
+        // body. That is the order of a large real session; it is synthesized rather than captured,
+        // so read the number as an order-of-magnitude cost, not a benchmark.
+        const big: any[] = [
+            { info: { id: "u1", role: "user", time: { created: 1 } }, parts: [{ id: nextPartId(), type: "text", text: "go" }] },
+        ]
         for (let m = 0; m < 120; m++) {
             const parts: any[] = []
             for (let p = 0; p < 4; p++) parts.push(toolPart(`m${m}p${p}`, "BODY ".repeat(480)))
-            parts.push({ type: "step-finish", id: `sf${m}` })
+            parts.push({ id: nextPartId(), type: "step-finish" })
             big.push({
                 info: {
                     id: `a${m}`,
@@ -341,50 +475,26 @@ describe("CP-ctx-058 ii-b-1c gate (c) — the cost unit, measured", () => {
         }
 
         const live = seeded()
-        const config = makeConfig()
 
         // PREMISE: the view is the size claimed, so the timing describes that workload.
-        const outputCount = big.reduce((n, msg) => n + (msg.parts ?? []).filter((x: any) => x?.type === "tool").length, 0)
+        const outputCount = big.reduce(
+            (n, msg) => n + (msg.parts ?? []).filter((x: any) => x?.type === "tool").length,
+            0,
+        )
         assert.equal(outputCount, 480, "premise: the scaled view carries the stated output count")
 
         const started = process.hrtime.bigint()
-        const valued = valueOnClones(live, big, config)
+        const { before } = viewsOf(live, big)
         const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6
 
-        assert.equal(valued.clones, 3, "the measured clone budget")
-        assert.ok(valued.before.size >= 480, "premise: the before-view rendered the whole view")
+        assert.ok(before.size >= 480, "premise: the before-view rendered the whole view")
 
-        // The GATE is that the unit is bounded and attributable, not a fixed millisecond
-        // budget — a threshold here would be a machine-speed assertion, which is not a
-        // property of the design. The number is reported in 7.43.
+        // The GATE is that the unit is bounded and attributable, not a fixed millisecond budget — a
+        // threshold here would be a machine-speed assertion, which is not a property of the design.
         assert.ok(
             elapsedMs < 60_000,
-            `cost unit must be bounded; measured ${elapsedMs.toFixed(1)} ms for 3 clones + 2 renders over ${outputCount} outputs`,
+            `cost unit must be bounded; measured ${elapsedMs.toFixed(1)} ms over ${outputCount} outputs`,
         )
         console.log(`[gate c] ${elapsedMs.toFixed(1)} ms — 3 clones + 2 renders, ${outputCount} outputs`)
-    })
-})
-
-describe("CP-ctx-058 ii-b-1c gate (b) — the projected-install render yields POST-INSTALL forms", () => {
-    it("sync prune + sync extract-distill: the after-view differs exactly where the queue acts", () => {
-        const live = seeded()
-        const msgs = messages()
-        const { before, after } = valueOnClones(live, msgs, makeConfig())
-
-        // PREMISE: both views carry the same addresses, so a difference is a FORM difference
-        // rather than a membership difference.
-        assert.deepEqual(
-            [...before.keys()].sort(),
-            [...after.keys()].sort(),
-            "premise: both views address the same tool outputs",
-        )
-
-        const changed = [...before.keys()].filter((id) => before.get(id) !== after.get(id)).sort()
-        assert.deepEqual(changed, ["c1", "c2"], "the after-view must differ exactly where the queue acts")
-
-        // And the DIRECTION is post-install, not merely "different".
-        assert.ok(before.get("c1")!.includes("OUTPUT"), "premise: the before-view carries c1's raw body")
-        assert.ok(!after.get("c1")!.includes("OUTPUT"), "the after-view must carry c1's pruned form")
-        assert.match(after.get("c2")!, /distilled/, "the after-view must carry c2's distilled replacement")
     })
 })

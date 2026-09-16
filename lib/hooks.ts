@@ -110,6 +110,11 @@ import {
 import { buildUnrenderableBlocksWarning } from "./state/compress-journal"
 import { measureMessageTokenPairFor } from "./tools/compress"
 import {
+    requiresProjectionValuation,
+    valueStagedQueueInProjectionCurrency,
+    type ProjectionQueueEffect,
+} from "./tools/projection-queue-valuation"
+import {
     activeOrdinaryCounter,
     countBody,
     currentLegacyPathCount,
@@ -371,31 +376,71 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
 
-    // CP-ctx-058 L5a fixes B1 — P != E: THE QUEUE IS UNVALUED IN THIS TRANSACTION'S CURRENCY.
+    // CP-ctx-058 §5.3 step 4 — ACTIVATED. P != E NO LONGER MEANS "RETAIN"; IT MEANS "VALUE IN P".
     //
     // Staged effects are valued in E, the ordinary epoch's arithmetic. When an admitted
-    // provider-measured base binds P = Q and Q differs from E, auto-applying would subtract an
-    // E-denominated saving from a P-denominated projection — the mixed basis §5 exists to close,
-    // arriving through a different door than the one the projection base shut.
+    // provider-measured base binds P = Q and Q differs from E, auto-applying an E-denominated saving
+    // against a P-denominated projection is the mixed basis §5 exists to close, arriving through the
+    // credit rather than through the base. The superseded behaviour here took step 4's own FAILURE
+    // clause unconditionally — retain and withhold — which is safe but spends queue-first recovery,
+    // the floor's cheapest tier, on precisely the sessions whose currencies disagree.
     //
-    // Valuing the queue's certified affected topology in P is §5.3 step 4, and that is L5b's work.
-    // Until it lands this takes step 4's OWN failure clause — "retain the queue and continue the
-    // existing withholding recovery path; do not install an unvalued queue" — so it is the
-    // specified behaviour reached early, not a new rule invented here.
+    // THE USER'S RULING IS QUEUE-FIRST ON MISMATCH. So the queue is valued in the transaction's own
+    // currency by rendering the request as it stands and as it would stand installed, and pricing
+    // the difference in P (`projection-queue-valuation.ts`). The whole valuation runs against clones,
+    // so a DECLINE leaves no trace — `managementActivityGeneration` cannot record an event that did
+    // not happen, and `output.messages` reaches the authoritative render at `:3073` untouched.
     //
-    // Deliberately the SAME SHAPE as the two gates around it: decline, keep the queue, let
-    // withholding recover the capacity. The request still gets sendable by ICM's native means.
-    if (state.overflowBoundEffects?.transaction?.requiresPValuation) {
-        logger.warn(
-            "Overflow queue auto-apply skipped — staged effects are unvalued in this step's projection currency; withholding instead",
-            {
-                opCount: state.stagedOps.length,
-                projectionProfile:
-                    state.overflowBoundEffects.transaction.currency.profile?.profileId ?? null,
-                projectionOrigin: state.overflowBoundEffects.transaction.origin,
-            },
-        )
-        return null
+    // The failure clause survives, narrowed to what it is for: if the valuation cannot produce a
+    // figure, retain and withhold. Never install unvalued.
+    let projectionEffect: ProjectionQueueEffect | null = null
+    const unvaluedTransaction = state.overflowBoundEffects?.transaction
+    if (unvaluedTransaction?.requiresPValuation === true) {
+        // A STALE transaction is refused rather than valued, and the reason is the consumer's:
+        // the adjustment site below declines to spend a figure against a stale record, so valuing
+        // one would be work whose result nothing may consume. This preserves the pre-activation
+        // disposition for exactly the population that still cannot be served.
+        if (!requiresProjectionValuation(unvaluedTransaction)) {
+            logger.warn(
+                "Overflow queue auto-apply skipped — staged effects are unvalued in this step's projection currency and the transaction is stale; withholding instead",
+                {
+                    opCount: state.stagedOps.length,
+                    projectionProfile: unvaluedTransaction.currency.profile?.profileId ?? null,
+                    projectionOrigin: unvaluedTransaction.origin,
+                },
+            )
+            return null
+        }
+        try {
+            projectionEffect = valueStagedQueueInProjectionCurrency({
+                state,
+                config,
+                logger,
+                messages,
+                compressionOmittedMessageIds,
+            })
+        } catch (error) {
+            logger.warn(
+                "Overflow queue auto-apply skipped — staged effects are unvalued in this step's projection currency; withholding instead",
+                {
+                    disposition: "retained-and-withheld",
+                    opCount: state.stagedOps.length,
+                    projectionProfile: unvaluedTransaction.currency.profile?.profileId ?? null,
+                    projectionOrigin: unvaluedTransaction.origin,
+                    error,
+                },
+            )
+            return null
+        }
+        logger.info("Overflow queue valued in projection currency", {
+            opCount: state.stagedOps.length,
+            projectionProfile: unvaluedTransaction.currency.profile?.profileId ?? null,
+            projectionOrigin: unvaluedTransaction.origin,
+            projectionCounter: projectionEffect.counterKind,
+            projectionPreAnchorDelta: projectionEffect.preAnchorDelta,
+            projectionPostAnchorDelta: projectionEffect.postAnchorDelta,
+            projectionTotalDelta: projectionEffect.totalDelta,
+        })
     }
 
     if (hasStaleOrdinaryEpochOperation(state)) {
@@ -652,14 +697,30 @@ export function applyQueueOnOverflowPreflight(
         // scope". The two agree whenever the scalar and the base agree; they should, and where
         // they do not the transaction's own value is the correct one.
         //
-        // `preAnchorDelta` is the E-denominated pre-anchor half — correct TODAY because
-        // `requiresPValuation` retains every P != E queue, so nothing reaches this line unless P
-        // and E are the same arithmetic. ⚠ ACTIVATION (§5.3 step 4) INHERITS THIS SITE: once a
-        // P != E queue can install, the figure subtracted here must be the P-valued one, or the
-        // mixed basis re-enters through the base after all.
+        // ⚠ CP-ctx-058 §5.3 step 4 ACTIVATION — THE FIGURE SUBTRACTED HERE IS DENOMINATED IN THE
+        // BASE'S OWN CURRENCY, WHICH IS NOT ALWAYS E.
+        //
+        // `applied.preAnchorDelta` is the E-denominated pre-anchor half. It was the only figure
+        // available while `requiresPValuation` retained every P != E queue, so nothing could reach
+        // this line unless P and E were the same arithmetic. Activation removes that guarantee: a
+        // P != E queue now installs, and subtracting its E figure from a P-denominated base would
+        // re-admit the mixed basis through the base after the gate had just shut the door on it.
+        //
+        // So the P figure is used whenever one was produced, and the E-valued `AppliedEffectsRecord`
+        // continues, untouched, to credit / stats / baseline. TWO NUMBERS, TWO READERS: the E record
+        // describes what the queue did in the ordinary epoch's arithmetic (which is what lifetime
+        // credit and the post-management baseline are denominated in), while this one describes what
+        // it did to THIS projection. Mutation `ci` swaps them.
+        //
+        // PRE-ANCHOR ONLY, and the partition is not cosmetic: the base covers the measured reading,
+        // and the growth walk re-measures everything after the anchor from the post-apply view. The
+        // post-anchor half is therefore already the growth term's business, and charging it here
+        // would double-count it. Mutation `cp` ignores the partition.
         const appliedTo = state.overflowBoundEffects?.transaction
         if (appliedTo && appliedTo.stale !== true && appliedTo.base !== null) {
-            appliedTo.base = Math.max(0, appliedTo.base - applied.preAnchorDelta)
+            const baseCurrencyPreAnchorDelta =
+                projectionEffect !== null ? projectionEffect.preAnchorDelta : applied.preAnchorDelta
+            appliedTo.base = Math.max(0, appliedTo.base - baseCurrencyPreAnchorDelta)
         }
     }
     // CP-036 §4.2 — capacity evidence on the overflow path.
