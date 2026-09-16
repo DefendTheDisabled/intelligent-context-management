@@ -27,6 +27,8 @@ import {
 } from "../lib/accounting/legacy-body-counter.js"
 import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
 import { CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family.js"
+import { O200K_BODY_COUNTER_DESCRIPTOR } from "../lib/accounting/o200k-body-counter.js"
+import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { createSessionState, resetSessionState } from "../lib/state/state.js"
 import { recordDegradation } from "../lib/messages/overflow-currency.js"
 import { markCounterUsed } from "../lib/accounting/basis-notice.js"
@@ -440,10 +442,26 @@ describe("CP-ctx-058 discriminator 4 — O origin continues, then yields to real
 // ================================================================================================
 
 describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually continued", () => {
-    /** An O writeback, then an epoch that names a DIFFERENT profile than O's. */
-    async function oThenDivergentEpoch() {
+    /**
+     * An O writeback whose P is a DIFFERENT arithmetic from the session's epoch — Astra's shape:
+     * an o200k O value over a retained Opus epoch.
+     *
+     * ⚠ THE PREVIOUS FORM OF THIS FIXTURE COULD NOT DISCRIMINATE, and that is the whole reason
+     * defect 1 survived my last round. It created O with **P = E** (both Opus) and then cleared the
+     * epoch to manufacture a difference. Under that shape "bind P from O's carried identity" and
+     * "rebuild P from the scope's descriptor" return the SAME answer, so the case passed under both
+     * the correct and the defective implementation. Clearing the epoch tested only that the scope
+     * was consulted — never that the currency was.
+     *
+     * The epoch is now RETAINED and P is moved instead, so the two rules give different answers and
+     * mutations `br`/`bs` can kill. `tx.profile` is set before the writeback rather than after,
+     * so the REAL `projectionWritebackBasis` records it and the REAL continuation reads it.
+     */
+    async function oUnderForeignP(foreignP = true) {
         const counters = await registry()
         const state = acceptedState(counters, 50_000)
+        const epochProfileId = epochBodyDescriptor(state.ordinaryCounterEpoch)?.profileId
+        assert.equal(epochProfileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "PREMISE: E is Opus")
         const messages = [
             assistant(state, "a1", 100, 40_000),
             toolMessage(state, "t1", 200, "overflow output ".repeat(6_000)),
@@ -454,7 +472,9 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
         state.contextAwareness.lastTokenCount = 45_000
         tx.base = 45_000
         state.contextAwareness.overflowReasoningCarry = 900
-        // Give the projection a degradation to carry, through the real recorder.
+        // §5.2 row 1's shape: the projection is denominated in the OUTGOING model's profile while
+        // the session's epoch remains Opus. Set on the transaction so the real writeback records it.
+        if (foreignP) tx.profile = { ...O200K_BODY_COUNTER_DESCRIPTOR }
         recordDegradation(tx, "post-reading-growth")
         const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
         assert.equal(result.triggered, true, "PREMISE: the floor acted and wrote O")
@@ -462,31 +482,54 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
         assert.equal(oBasis?.origin, "overflow-projection", "PREMISE: O is on the state")
         assert.ok(oBasis?.degradation, "PREMISE: O carries a degradation")
 
-        // ⚠ THE FIXTURE'S WHOLE POINT. With the epoch still naming O's own profile, "binds from O"
-        // and "binds from the epoch" are the SAME answer and the case cannot discriminate. Moving
-        // the epoch to unscaled legacy makes them differ, which is Astra's shape: an o200k O value
-        // whose successor rebound to the ordinary epoch's profile.
-        state.ordinaryCounterEpoch = null
-        assert.notEqual(oBasis?.countedScope, null, "PREMISE: O's own scope still names its profile")
-        return { state, messages, oBasis: oBasis! }
+        // THE RULING'S REQUIRED PREMISE. Without it this fixture can silently regress to P = E and
+        // every continuation case below would pass for the wrong reason.
+        assert.equal(
+            oBasis?.projectionIdentity !== epochProfileId,
+            foreignP,
+            foreignP
+                ? "PREMISE: O.P differs from the epoch profile, so scope-derived and identity-derived binding DIVERGE"
+                : "CONTROL PREMISE: O.P equals the epoch profile",
+        )
+        assert.equal(
+            epochBodyDescriptor(oBasis?.countedScope ?? null)?.profileId,
+            epochProfileId,
+            "PREMISE: the counted SCOPE still names E — which is exactly why it cannot supply P",
+        )
+        return { state, messages, oBasis: oBasis!, epochProfileId: epochProfileId! }
     }
+    const oThenDivergentEpoch = () => oUnderForeignP(true)
 
-    it("bk — the successor binds P from O, not from the ordinary epoch", async () => {
-        const { state, messages, oBasis } = await oThenDivergentEpoch()
-        // No usable reading: strip every tokenized assistant so the observer adopts nothing.
+    it("br/bs — the successor binds P from O's carried IDENTITY, never from the scope", async () => {
+        const { state, oBasis, epochProfileId } = await oUnderForeignP(true)
+        // No usable reading: the observer adopts nothing, so the continuation applies.
         const noReading = [toolMessage(state, "t2", 300, "later output")]
         updateContextUsage(state, testConfig(), noopLogger, noReading, new Set(), false)
 
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx, "a transaction is bound on the continuation step")
         assert.equal(tx.origin, "overflow-projection", "the step continues O's lineage")
-        assert.equal(
-            tx.profile?.profileId,
-            CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
-            "P is O's profile — with the epoch cleared, binding from the epoch would yield null",
-        )
-        assert.equal(tx.countedScope, oBasis.countedScope, "and O's counted scope travels with it")
-        void messages
+        // `br` — rebuilding P from `countedScope` yields the EPOCH's descriptor (Opus). Astra's
+        // measured defect: a real o200k O value continuing under Opus.
+        assert.equal(tx.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P is O's own currency")
+        assert.notEqual(tx.profile?.profileId, epochProfileId, "and is NOT the epoch's descriptor")
+        // `bs` — with P and E genuinely different arithmetics, the gate must say so. Derived from
+        // the scope, both sides came from one descriptor and this read FALSE, admitting an E-valued
+        // queue against a projection that was not in E.
+        assert.equal(tx.requiresPValuation, true, "P != E is reported, so the queue is retained")
+        assert.equal(tx.countedScope, oBasis.countedScope, "O's counted scope travels with it")
+    })
+
+    it("CONTROL — when O's P IS the epoch's profile, the same path reports P == E", async () => {
+        // The confusable negative for the pair above: identical mechanism, one variable moved. It
+        // fails if the continuation ever hardcodes a foreign profile or forces the gate true.
+        const { state, epochProfileId } = await oUnderForeignP(false)
+        updateContextUsage(state, testConfig(), noopLogger, [toolMessage(state, "t2", 300, "later")], new Set(), false)
+
+        const tx = state.overflowBoundEffects.transaction
+        assert.equal(tx?.origin, "overflow-projection")
+        assert.equal(tx?.profile?.profileId, epochProfileId, "P is the epoch's profile here")
+        assert.equal(tx?.requiresPValuation, false, "so the queue is NOT retained for a currency mismatch")
     })
 
     it("bn — O's degradation reaches the successor's TRANSACTION, not just the basis", async () => {
@@ -502,37 +545,62 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
         assert.deepEqual(tx?.degradation?.terms, oBasis.degradation?.terms)
     })
 
-    it("bm — the successor anchors growth at O's boundary instead of re-pricing it", async () => {
-        const { state } = await oThenDivergentEpoch()
-        const boundary = state.contextCountBasis?.growthBoundaryMessageId
-        assert.ok(boundary, "PREMISE: the writeback recorded where its growth coverage ended")
+    it("bm/bt/bu — O coverage is per PART, so genuinely new content is charged exactly once", async () => {
+        // R7. The superseded rule anchored at the boundary MESSAGE and lost real content: the first
+        // new message became the walker's own anchor, so `includeAllParts` dropped its text (455
+        // tokens), and a part appended to the boundary message was never visited at all (452).
+        // Both are correct for a READING anchor, whose own parts are step-start/step-finish — which
+        // is exactly why the two mechanisms must not share one.
+        const growthFor = async (build: (s: SessionState) => WithParts[]) => {
+            const { state } = await oThenDivergentEpoch()
+            const covered = state.contextCountBasis?.coveredPartIds
+            assert.ok(covered && covered.length > 0, "PREMISE: the writeback recorded per-part coverage")
+            const view = build(state)
+            updateContextUsage(state, testConfig(), noopLogger, view, new Set(), false)
+            assert.deepEqual(
+                state.overflowBoundEffects.transaction?.coveredPartIds,
+                covered,
+                "PREMISE: the continuation carried that coverage onto this step's transaction",
+            )
+            return projectOverflow(state, testConfig(), view, new Set())!.components.postReadingGrowth
+        }
+        const oOwnOutput = (s: SessionState) => toolMessage(s, "t1", 200, "overflow output ".repeat(6_000))
+        const NEW_TEXT = "APPENDED AT THE BOUNDARY ".repeat(50)
 
-        // ⚠ NO TOKENIZED ASSISTANT. The continuation — and therefore the boundary on the
-        // transaction — is applied only when the observer adopts no usable reading. An earlier
-        // version of this fixture left the tokenized assistant in the view, so the reading WAS
-        // usable, the continuation never fired, and the two projections were trivially equal: the
-        // case passed its own premise while testing nothing.
-        //
-        // The boundary message itself stays present (an anchor that has been removed cannot bound
-        // growth and correctly falls back), plus genuinely NEW content after it.
-        const view = [
-            toolMessage(state, "t1", 200, "overflow output ".repeat(6_000)),
-            toolMessage(state, "t2", 300, "NEW since O ".repeat(50)),
-        ]
-        assert.equal(view[0]!.info.id, boundary, "PREMISE: the boundary names the message it should")
-        updateContextUsage(state, testConfig(), noopLogger, view, new Set(), false)
-        const anchored = projectOverflow(state, testConfig(), view, new Set())
+        // O's own output, unchanged — every part covered. The original `bm` property.
+        assert.equal(await growthFor((s) => [oOwnOutput(s)]), 0, "O's own content is not charged twice")
 
-        // CONFUSABLE NEGATIVE through the same path: with the boundary removed the step falls back
-        // to full projection and charges O's own content again, so the growth term is strictly
-        // larger. Without this contrast the assertion could pass on an inert growth term.
-        const tx = state.overflowBoundEffects.transaction
-        assert.ok(tx)
-        tx.growthBoundaryMessageId = null
-        const unanchored = projectOverflow(state, testConfig(), view, new Set())
+        // A genuinely NEW message carrying TEXT. The index rule scored this 0.
+        const textAfter = await growthFor((s) => [
+            oOwnOutput(s),
+            {
+                info: { id: "new-text", sessionID: s.sessionId!, role: "user", time: { created: 300 } },
+                parts: [{ id: "new-text-part", type: "text", text: NEW_TEXT }],
+            } as unknown as WithParts,
+        ])
+        assert.ok(textAfter > 0, "the first new message's TEXT is charged, not skipped as an anchor")
+
+        // A new part appended to a COVERED message. The index rule never visited it.
+        const partAtBoundary = await growthFor((s) => {
+            const msg = oOwnOutput(s)
+            ;(msg.parts as any[]).push({
+                id: "appended-part",
+                type: "tool",
+                tool: "read",
+                callID: "appended-call",
+                state: { status: "completed", input: {}, output: NEW_TEXT, time: { start: 8, end: 9 } },
+            })
+            return [msg]
+        })
+        assert.ok(partAtBoundary > 0, "a new part on a covered message is charged")
+
+        // THE DISCRIMINATOR for the overhead rule: the SAME content as a wholly new message. Its
+        // only difference is the per-message overhead, which a covered message has already paid.
+        // Without this contrast both cases above could pass while the overhead rule was inverted.
+        const toolAfter = await growthFor((s) => [oOwnOutput(s), toolMessage(s, "t2", 300, NEW_TEXT)])
         assert.ok(
-            anchored!.components.postReadingGrowth < unanchored!.components.postReadingGrowth,
-            "anchoring at O's boundary prices strictly less than re-walking the whole view",
+            toolAfter > partAtBoundary,
+            "a wholly new message additionally costs the overhead a covered message already paid",
         )
     })
 

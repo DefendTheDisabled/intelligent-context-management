@@ -2138,25 +2138,48 @@ export interface ContextCountBasis {
      */
     degradation: OverflowCountDegradation | null
     /**
-     * R2 — WHERE THIS VALUE'S GROWTH COVERAGE ENDS. Set only by an overflow writeback.
+     * R2′ — P'S OWN ARITHMETIC IDENTITY, and the reason it cannot be read off `countedScope`.
      *
-     * An O value is a TOTAL for the view at the moment it was projected: its `postReadingGrowth`
-     * term already priced everything present then. A successor that re-walks the same messages
-     * therefore charges that content twice — measured by the audit as growth already inside the O
-     * value being priced again.
+     * `countedScope` says WHAT was counted — it is the ordinary epoch, and its descriptor is **E's**.
+     * This says in WHICH CURRENCY. The two diverge exactly when the projection was denominated in
+     * something other than the epoch's profile, which is the normal case for a measured base
+     * (P = Q) and for a declared incumbent.
      *
-     * The id of the newest message in the view O priced is what separates "already inside this
-     * number" from "new since it". Resolved by IDENTITY rather than position, exactly as a bound
-     * reading is (`resolveOverflowAnchorIndex` case 2), because management may remove messages
-     * after it.
+     * Reconstructing P from the scope silently rebuilt E: the audit measured a real **o200k** O
+     * value continuing under **Opus**, with or without the epoch cleared, and — because both sides
+     * of the comparison then came from the same descriptor — the continued transaction reported
+     * `requiresPValuation: false`, so a queue valued in E was admitted against a projection that
+     * was not in E.
      *
-     * ⚠ THIS IS AN ANCHOR, NOT A LICENCE TO SKIP. It supplies the growth anchor PA-3 could not
-     * (no usable reading), but it does NOT override `requiresFullCurrentViewProjection`: restored
-     * content carries an OLD creation time while being genuinely new to the view relative to O, so
-     * the restoration guard is consulted first and still full-projects. Under-projecting on the
-     * transport floor is the failure that matters here; this only removes a duplicate charge.
+     * Stored rather than recomputed: for a declared incumbent the identity depends on the outgoing
+     * route's kind and factor, so recomputing it later against a changed route answers a different
+     * question than "what was this number counted in?".
      */
-    growthBoundaryMessageId?: string | null
+    projectionIdentity?: string | null
+    /**
+     * P itself, carried so the continuation can BIND it. The identity above is the authority for
+     * comparison; this is the executable descriptor triple that identity names, and it is `null`
+     * for a declared incumbent (whose identity is its kind, not a profile).
+     */
+    projectionProfile?: OverflowProjectionProfile | null
+    /**
+     * R7 — WHAT O'S COUNTED SCOPE ACTUALLY COVERED, by part.
+     *
+     * An O value is a TOTAL for the view at its moment: its `postReadingGrowth` term already priced
+     * those parts, including any withholding notices the same pass created. A successor must charge
+     * everything OUTSIDE this set exactly once, and nothing inside it twice.
+     *
+     * ⚠ COVERAGE IS PER-PART BECAUSE A MESSAGE INDEX CANNOT EXPRESS IT. Message identity cannot
+     * prove a message's parts unchanged: the audit appended a genuinely new tool part to the
+     * boundary message and an index-based rule dropped 452 tokens, while making the first new
+     * message the walker's own anchor dropped another 455 — the walk excludes `text`/`reasoning`
+     * at its anchor index by design, which is correct for a READING anchor (whose own parts are
+     * step-start/step-finish) and wrong for a coverage boundary.
+     *
+     * A message with NO covered part is new and carries the per-message overhead; a message with
+     * some covered parts is already accounted and carries only its new parts' content.
+     */
+    coveredPartIds?: string[] | null
 }
 
 /**
@@ -2255,14 +2278,14 @@ export interface OverflowProjectionTransaction {
      */
     stale?: boolean
     /**
-     * R2 — this projection CONTINUES a prior overflow value, and its growth is anchored here.
+     * R7 — this projection CONTINUES a prior overflow value, and these parts are already inside it.
      *
-     * Set only by the O-continuation branch of `buildOverflowProjectionTransaction`, copied from
-     * the retained basis. Its presence is what distinguishes "this step continues O" from "this
-     * step's own writeback has just set `origin` to overflow-projection", which is why the anchor
-     * resolver keys on this field rather than on `origin`.
+     * Set only by `applyRetainedOverflowContinuation`, copied from the retained basis. Its presence
+     * is what distinguishes "this step continues O" from "this step's own writeback has just set
+     * `origin` to overflow-projection", which is why consumers key on this field rather than on
+     * `origin`. The growth walk charges every part outside this set exactly once.
      */
-    growthBoundaryMessageId?: string | null
+    coveredPartIds?: string[] | null
 }
 
 /**

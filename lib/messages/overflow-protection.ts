@@ -269,19 +269,51 @@ function boundProjectionTransaction(
 }
 
 /**
- * R2 — the newest message in the view a projection priced, single-homed for both writeback exits.
+ * R7 — every part already inside the number a writeback is about to store, single-homed for both
+ * writeback exits.
  *
- * The growth term walks the array forward, so the LAST element is the boundary: everything up to
- * and including it is already inside the number the writeback is about to store. Recorded by id
- * because `resolveOverflowAnchorIndex` resolves it by identity — management may remove messages
- * after it, and a position would then point at unrelated content.
+ * ⚠ THE WHOLE VIEW, NOT A TAIL. An O value is a TOTAL for the view at its moment: the base accounts
+ * for everything up to the accepted reading and the growth term for everything after it, so between
+ * them they cover every part present. Recording only the growth-walked tail would leave the earlier
+ * parts uncovered and a successor would re-charge them.
+ *
+ * Withholding notices are covered for free and correctly: this runs at the writeback, after the
+ * same pass installed them, so a notice part is simply a part in the view.
+ *
+ * PER-PART, because a message index cannot express coverage — a message's parts can change under a
+ * stable id, and the walk's anchor-index rule deliberately excludes `text`/`reasoning` at the anchor
+ * (right for a READING anchor, whose own parts are step-start/step-finish; wrong for a coverage
+ * boundary, where it silently dropped genuinely new content).
  */
-function newestPricedMessageId(messages: WithParts[]): string | null {
-    for (let i = messages.length - 1; i >= 0; i--) {
-        const id = messages[i]?.info?.id
-        if (typeof id === "string" && id.length > 0) return id
+/**
+ * R7 — a continued O value's coverage as a lookup, or `null` when this step continues nothing.
+ *
+ * `null` rather than an empty set: an empty set and "no continuation" must not be the same value,
+ * because an empty coverage would silently mean "charge everything", which is what a non-continuing
+ * step already does through its ordinary anchor.
+ */
+function coverageFor(
+    transaction: OverflowProjectionTransaction | undefined,
+): ReadonlySet<string> | null {
+    const covered = transaction?.coveredPartIds
+    return covered && covered.length > 0 ? new Set(covered) : null
+}
+
+function coveredPartIdsForView(
+    state: SessionState,
+    messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
+): string[] {
+    const covered: string[] = []
+    for (const msg of messages) {
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
+        for (const part of msg.parts ?? []) {
+            const p = part as any
+            if (p.type === "step-start" || p.type === "step-finish") continue
+            if (typeof p.id === "string" && p.id.length > 0) covered.push(p.id)
+        }
     }
-    return null
+    return covered
 }
 
 function getProjectionBase(state: SessionState): number | null {
@@ -1020,7 +1052,7 @@ export function applyOverflowProtection(
                 boundProjectionTransaction(state),
                 state.contextAwareness.overflowReasoningCarry,
                 state.ordinaryCounterEpoch,
-                newestPricedMessageId(messages),
+                coveredPartIdsForView(state, messages, compressionOmittedMessageIds),
             ),
         })
         logTransactionDegradation(state, logger)
@@ -1162,7 +1194,7 @@ export function applyOverflowProtection(
             boundProjectionTransaction(state),
             state.contextAwareness.overflowReasoningCarry,
             state.ordinaryCounterEpoch,
-            newestPricedMessageId(messages),
+            coveredPartIdsForView(state, messages, compressionOmittedMessageIds),
         ),
     })
     logTransactionDegradation(state, logger)
@@ -1583,39 +1615,20 @@ function clearWithheldRegion(state: SessionState, regionKey: string): void {
  */
 function resolveOverflowAnchorIndex(state: SessionState, messages: WithParts[]): number {
     const bound = state.overflowBoundEffects
-    // R2 — the RESTORATION guard is consulted first, ahead of `fullProjectionRequired`. Both return
-    // -1, so this reordering changes no existing outcome on its own; it exists so the O arm below
-    // can sit between them. Restored content carries an OLD creation time while being genuinely new
-    // to the view relative to O, so it must full-project even on an O continuation. Under-projecting
-    // on the transport floor is the failure that matters; the O arm only removes a double charge.
     if (requiresFullCurrentViewProjection(state, messages)) return -1
-    // R2 — AN O CONTINUATION HAS AN ANCHOR, and that is why it precedes `fullProjectionRequired`.
+    // R7 — NO O ARM HERE ANY MORE, and its removal is the fix rather than a simplification.
     //
-    // PA-3 raises that flag because no READING may anchor growth this step. An O value is better
-    // evidence than a reading: a total measured over a known view at a known moment. Without this
-    // arm the successor full-projects and charges O's own content a second time — the re-pricing
-    // the audit measured. Keyed on the boundary field rather than on `origin`, because this step's
-    // OWN writeback also sets `origin` to overflow-projection.
-    const carriedBoundary =
-        bound?.transaction?.stale !== true ? bound?.transaction?.growthBoundaryMessageId : null
-    if (carriedBoundary) {
-        // Identity, not position — management may remove messages after it. A boundary whose
-        // message is gone cannot bound growth, so it falls to the conservative -1 exactly as a
-        // vanished reading does (case 3a).
-        const index = messages.findIndex((msg) => msg?.info?.id === carriedBoundary)
-        // ⚠ `+ 1`, AND THE TWO ANCHOR KINDS GENUINELY DIFFER HERE.
-        //
-        // The growth walk starts INCLUSIVE of its anchor, and a tool part is priced regardless of
-        // the walk's `includeAllParts` guard. A READING anchor survives that because it is a
-        // tokenized assistant whose own parts are step-start/step-finish and are skipped — so
-        // starting at it prices only what follows. This boundary is the newest message ALREADY
-        // INSIDE the O value, usually a tool message, so starting at it re-prices exactly the
-        // output the continuation exists to stop charging twice.
-        //
-        // Growth therefore begins strictly after it. When the boundary is the newest message in the
-        // view, `index + 1 === messages.length` and growth is 0 — correct: nothing is new since O.
-        return index >= 0 ? index + 1 : -1
-    }
+    // An earlier form of this function anchored an O continuation at the recorded boundary message
+    // (`index + 1`). A message index cannot express coverage: it made the first new message the
+    // walker's own anchor, and `includeAllParts` then excluded that message's `text`/`reasoning`
+    // (455 tokens of genuinely new content silently dropped), while a new part appended to the
+    // boundary message was never visited at all (another 452). Both are correct behaviours FOR A
+    // READING ANCHOR, whose own parts are step-start/step-finish — which is precisely why the two
+    // mechanisms must not share one.
+    //
+    // A continuation now full-projects like any other no-reading step, and
+    // `estimatePostReadingGrowthForOverflow` excludes the parts already inside the O value. The
+    // double charge is removed where it actually lives — per part — and nothing new is lost.
     if (bound?.fullProjectionRequired) return -1
     const reading = bound?.reading
     if (reading) {
@@ -1643,6 +1656,10 @@ function estimateCurrentProjection(
         compressionOmittedMessageIds,
         anchorIdx,
         counter,
+        // R7 — the parts already inside a continued O value, from THIS step's bound record. A stale
+        // record is refused by the same single home every other consumer uses, so a carried
+        // coverage set can never suppress growth for a step it does not belong to.
+        coverageFor(boundProjectionTransaction(state)),
     )
     const messageIdTags = estimateMessageIdTagBudget(
         state,
@@ -1682,6 +1699,12 @@ function estimatePostReadingGrowthForOverflow(
     compressionOmittedMessageIds: ReadonlySet<string>,
     anchorIdx: number,
     counter: OverflowTokenCounter,
+    /**
+     * R7 — parts already inside a continued O value. Excluded here rather than skipped by index,
+     * because coverage is a property of PARTS: the same message can hold covered and new parts at
+     * once, which no anchor index can express.
+     */
+    coverage: ReadonlySet<string> | null = null,
 ): { tokens: number; imageMediaTokens: number; toolCount: number } {
     const contents: string[] = []
     let messageCount = 0
@@ -1692,9 +1715,18 @@ function estimatePostReadingGrowthForOverflow(
         if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         const includeAllParts = anchorIdx === -1 || i > anchorIdx
         let countedThisMessage = false
+        // R7 — a message holding ANY covered part was already accounted for in the O value, so its
+        // per-message overhead was too. Only a wholly new message earns another one: that is what
+        // makes a new part appended to a covered message cost its content and nothing more, while a
+        // genuinely new message still costs content + overhead.
+        let hadCoveredPart = false
         for (const part of msg.parts ?? []) {
             const p = part as any
             if (p.type === "step-start" || p.type === "step-finish") continue
+            if (coverage && typeof p.id === "string" && coverage.has(p.id)) {
+                hadCoveredPart = true
+                continue
+            }
             if (p.type === "tool") {
                 contents.push(...extractOverflowToolContent(p))
                 for (const attachment of getToolAttachments(p)) {
@@ -1723,7 +1755,7 @@ function estimatePostReadingGrowthForOverflow(
                 // Ignore non-serializable plugin metadata. Tool outputs dominate overflow cases.
             }
         }
-        if (countedThisMessage) messageCount++
+        if (countedThisMessage && !hadCoveredPart) messageCount++
     }
     // §8 side (a): count post-reading growth with the provider counter (o200k for GPT), not the
     // shared Claude-2 estimateTokensBatch.

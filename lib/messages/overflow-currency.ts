@@ -297,26 +297,33 @@ export function applyRetainedOverflowContinuation(
 ): boolean {
     if (!retained || retained.origin !== "overflow-projection") return false
     // Captured BEFORE the scope is overwritten: E stays the session's ordinary epoch, and only P
-    // moves to O's profile. Comparing the post-continuation scope against itself would report
-    // "same arithmetic" unconditionally and silently disable the retain gate.
+    // moves to O's own currency.
     const epochAtBind = transaction.countedScope
-    const carriedDescriptor = epochBodyDescriptor(retained.countedScope)
-    const carriedProfile: OverflowProjectionProfile | null =
-        carriedDescriptor && carriedDescriptor.profileId !== LEGACY_BODY_PROFILE_ID
-            ? {
-                  profileId: carriedDescriptor.profileId,
-                  algorithmRevision: carriedDescriptor.algorithmRevision,
-                  assetId: carriedDescriptor.assetId,
-              }
-            : null
-    transaction.profile = carriedProfile
+    // ⚠ R2′ — P COMES FROM THE CARRIED IDENTITY, NOT FROM THE SCOPE'S DESCRIPTOR.
+    //
+    // The superseded form rebuilt P via `epochBodyDescriptor(retained.countedScope)`. That scope is
+    // the ordinary EPOCH, so its descriptor is **E's** — reconstructing from it silently rebuilt E
+    // and called it P. Measured: a real **o200k** O value continued under **Opus**, with or without
+    // the epoch cleared. Worse, both sides of the gate then derived from the same descriptor, so
+    // `requiresPValuation` read **false** and a queue valued in E was admitted against a projection
+    // that was not in E — the exact mixed-basis admission the gate exists to refuse.
+    //
+    // `countedScope` answers "what was counted"; `projectionIdentity` answers "in which currency".
+    // Only the second can bind P, and it is stored rather than recomputed because a declared
+    // incumbent's identity depends on the outgoing route's kind and factor — recomputing it against
+    // a route that has since changed answers a different question than the one the value carries.
+    transaction.profile = retained.projectionProfile ?? null
     transaction.origin = "overflow-projection"
     transaction.countedScope = retained.countedScope
     transaction.degradation = retained.degradation
-    transaction.growthBoundaryMessageId = retained.growthBoundaryMessageId ?? null
+    transaction.coveredPartIds = retained.coveredPartIds ?? null
+    // Both sides are now genuinely independent: E from the epoch bound this step, P from the
+    // identity the value itself carries. A missing identity falls back to deriving from the bound
+    // profile, which is correct for a qualified P and never silently equal to E.
     transaction.requiresPValuation =
         (epochBodyDescriptor(epochAtBind)?.profileId ?? LEGACY_BODY_PROFILE_ID) !==
-        projectionArithmeticIdentity(carriedProfile, transaction.identity)
+        (retained.projectionIdentity ??
+            projectionArithmeticIdentity(transaction.profile, transaction.identity))
     return true
 }
 
@@ -499,10 +506,10 @@ export function projectionWritebackBasis(
     consumedReasoning: number,
     fallbackScope: string | null,
     /**
-     * R2 — the newest message in the view this projection priced. Its growth term already covers
-     * everything up to here, so a successor anchors from it instead of re-walking the same content.
+     * R7 — every part this projection's growth term priced, including any withholding notice the
+     * same pass created. A successor charges what lies outside this set, exactly once.
      */
-    growthBoundaryMessageId: string | null,
+    coveredPartIds: string[] | null,
 ): ContextCountBasis {
     return {
         origin: transaction?.origin ?? "overflow-projection",
@@ -510,7 +517,14 @@ export function projectionWritebackBasis(
         countedScope: transaction?.countedScope ?? fallbackScope,
         consumedReasoning,
         degradation: transaction?.degradation ?? null,
-        growthBoundaryMessageId,
+        // R2′ — recorded at the writeback, where P is still known. `projectionIdentity` is the
+        // authority for the currency comparison; `projectionProfile` is the descriptor it names,
+        // null for a declared incumbent whose identity is its kind rather than a profile.
+        projectionIdentity: transaction
+            ? projectionArithmeticIdentity(transaction.profile, transaction.identity)
+            : null,
+        projectionProfile: transaction?.profile ?? null,
+        coveredPartIds,
     }
 }
 
