@@ -258,8 +258,8 @@ describe("CP-058 L5a fixes B1 — lineage discrimination at binding", () => {
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
         assert.equal(tx.base, 90_000, "the provider total is never retokenized")
-        assert.equal(tx.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P = Q")
-        assert.notEqual(tx.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
+        assert.equal(tx.currency.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P = Q")
+        assert.notEqual(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
         assert.equal(tx.origin, "provider-measured")
     })
 
@@ -275,7 +275,7 @@ describe("CP-058 L5a fixes B1 — lineage discrimination at binding", () => {
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
         assert.equal(tx.base, 90_000)
-        assert.equal(tx.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "P = Q")
+        assert.equal(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "P = Q")
     })
 
     it("CONFUSABLE NEGATIVE — an ordinary-DERIVED base still binds E, not Q", async () => {
@@ -292,7 +292,7 @@ describe("CP-058 L5a fixes B1 — lineage discrimination at binding", () => {
         assert.ok(tx)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
         assert.equal(tx.base, 400_000)
-        assert.equal(tx.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "P = E")
+        assert.equal(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "P = E")
         assert.equal(tx.origin, "ordinary-epoch")
     })
 
@@ -553,7 +553,7 @@ describe("CP-058 L5a fixes B3 — failure and declared fallback are different th
 
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
-        assert.ok(tx.profile, "P WAS selected — this is a failure case, not a declared fallback")
+        assert.ok(tx.currency.profile, "P WAS selected — this is a failure case, not a declared fallback")
 
         let result: any
         assert.doesNotThrow(() => {
@@ -581,7 +581,7 @@ describe("CP-058 L5a fixes B3 — failure and declared fallback are different th
         updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
-        assert.equal(tx.profile, null, "no P was selected")
+        assert.equal(tx.currency.profile, null, "no P was selected")
         assert.equal(resolveStepOverflowCounter(state, testConfig(), messages).kind, "bytelen")
         assert.equal(tx.degradation, null, "a declared fallback is not a degradation")
     })
@@ -700,7 +700,7 @@ describe("CP-058 L5a fixes 2 B5 — measured bases take Q, including a declared 
         // `null` IS the assertion — a declared fallback is carried as a null profile, which is
         // strictly stronger than "not Opus". (A follow-up `tx.profile?.profileId` check was both
         // redundant and untypeable: the line above narrows `profile` to `never`.)
-        assert.equal(tx.profile, null, "a declared fallback is carried as a null profile")
+        assert.equal(tx.currency.profile, null, "a declared fallback is carried as a null profile")
         assert.equal(resolveStepOverflowCounter(state, testConfig(), messages).kind, "claude2x1.35")
     })
 
@@ -732,7 +732,7 @@ describe("CP-058 L5a fixes 2 B5 — measured bases take Q, including a declared 
         assert.ok(tx)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured", "the HOLD released")
         assert.equal(tx.origin, "provider-measured")
-        assert.equal(tx.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P = Q")
+        assert.equal(tx.currency.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P = Q")
     })
 
     it("B5(b) CONFUSABLE NEGATIVE — a reading that does NOT release the HOLD still binds E", async () => {
@@ -747,7 +747,7 @@ describe("CP-058 L5a fixes 2 B5 — measured bases take Q, including a declared 
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived", "still holding")
-        assert.equal(tx.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "P = E")
+        assert.equal(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "P = E")
     })
 })
 
@@ -777,7 +777,7 @@ describe("CP-058 L5a fixes 2 B6 — legacy arithmetic is an E", () => {
             LEGACY_BODY_PROFILE_ID,
             "the reading's route must qualify nothing, or this tests the wrong thing",
         )
-        assert.equal(tx.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P = Q")
+        assert.equal(tx.currency.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P = Q")
         assert.equal(tx.requiresPValuation, true, "legacy E vs o200k P is a real mismatch")
     })
 

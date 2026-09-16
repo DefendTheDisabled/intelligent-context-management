@@ -2112,6 +2112,67 @@ export type OverflowProjectionOrigin =
     | "overflow-projection"
 
 /**
+ * CP-ctx-058 R11 — how a transaction's currency was OBTAINED.
+ *
+ * Not decoration, and not the same question as `OverflowProjectionOrigin`. Origin says where the
+ * VALUE came from (an ordinary epoch, a provider measurement, a prior projection); this says where
+ * the ARITHMETIC came from. The distinction is load-bearing at exactly one place — the executable
+ * counter — because a fresh binding's incumbent is whatever the current route declares, while a
+ * continuation's is whatever produced the number it is continuing, and those diverge the moment the
+ * session changes model.
+ */
+export type ProjectionCurrencyProvenance = "fresh-from-route" | "continued-from-stored"
+
+/**
+ * CP-ctx-058 R11 — THE TRANSACTION'S CURRENCY, AS ONE VALUE.
+ *
+ * ⚠ THIS TYPE EXISTS BECAUSE THE SAME DEFECT ARRIVED THREE TIMES. The currency was threaded as
+ * separate fields — a profile here, a route identity there, a carried kind somewhere else — and
+ * every consumer that needed "what arithmetic is this in?" answered it by re-deriving from the
+ * ROUTE. Three audit rounds each closed one such site while another still did it: the gate, then
+ * the executable counter, then the writeback. One value, built once, read everywhere is the only
+ * form in which that class cannot recur.
+ *
+ * PLAIN DATA, deliberately. `overflowBoundEffects` must stay a plain serializable value (see
+ * `OverflowCounterIdentity` above), so this carries the incumbent's KIND rather than its counter;
+ * `resolveTransactionCounter` is the one reader that turns a currency into executable arithmetic.
+ *
+ * The union is the invariant: a qualified profile and a declared incumbent are the only two shapes,
+ * and exactly one of them applies. Expressed structurally so `if (!currency.profile)` narrows to a
+ * present `incumbentKind` — the compiler enumerates the arms rather than a reviewer.
+ */
+export type ProjectionCurrency = {
+    /**
+     * The NORMALIZED arithmetic identity — the single answer to "in which currency is this number?"
+     *
+     * A qualified profile's id, or a declared incumbent's kind, EXCEPT that `claude2` and any
+     * `claude2x1` spelling normalize to the unscaled legacy profile id: a factor of exactly one is
+     * unscaled legacy arithmetic (B8), and treating it as a distinct currency would stall queue-first
+     * recovery on sessions whose arithmetic actually agrees.
+     *
+     * Emitted AND parsed by the constructor alone, so what a writeback stores a successor accepts.
+     */
+    readonly identity: string
+    readonly provenance: ProjectionCurrencyProvenance
+} & (
+    | {
+          /** A qualified profile denominates its own transaction, with no multiplier (EP-15). */
+          readonly profile: OverflowProjectionProfile
+          readonly incumbentKind: null
+      }
+    | {
+          readonly profile: null
+          /**
+           * The declared incumbent's counter kind — `bytelen`, `o200k`, `claude2`, `claude2x<factor>`.
+           * The factor rides IN the kind, which is why kind and factor are one field rather than two
+           * that can disagree. Always a kind `overflowCounterForKind` can reconstruct: the
+           * constructor validates that on both branches before storing it.
+           */
+          readonly incumbentKind: string
+      }
+)
+
+/**
  * CP-ctx-058 §5.3 step 6 / EP-D-ii — the provenance that travels with the VALUE.
  *
  * "Each current/baseline value has one currency, not parallel ordinary/legacy values." This is that
@@ -2227,9 +2288,19 @@ export interface OverflowProjectionTransaction {
      * (`resolveOverflowTokenCounter` over `identity`) — which is the honest answer for an
      * unqualified route, not a missing value. §5.3: "Unqualified/unavailable routes retain
      * declared per-job incumbent fallback until qualification."
+     *
+     * R11 - P NOW LIVES ON `currency`, which carries the incumbent's kind beside it. The two were
+     * separate fields, and every consumer that needed "which arithmetic is this?" re-derived the
+     * incumbent half FROM THE ROUTE; three audit rounds each closed one such site while another
+     * still did it. `currency.profile` is exactly what this field held; `currency.incumbentKind` is
+     * what a `null` here used to leave to a route lookup at each consumer.
      */
-    profile: OverflowProjectionProfile | null
-    /** The declared incumbent identity. Always carried: it is what `profile: null` resolves through. */
+    currency: ProjectionCurrency
+    /**
+     * The route this step is bound to. Still carried - it is the outgoing request's resolved
+     * identity, and a FRESH currency is constructed from it - but it is no longer a currency source
+     * for any consumer: the constructor reads it once, and `currency` answers every later question.
+     */
     identity: OverflowCounterIdentity
     origin: OverflowProjectionOrigin
     /** The OUTGOING request this projection is for — identity and its limits. */
@@ -2311,15 +2382,6 @@ export interface OverflowProjectionTransaction {
      * not in E, on the one path that has no ordinary accounting to correct it.
      */
     gateEpochIdentity?: string
-    /**
-     * R9 — the stored arithmetic identity a CONTINUATION carries, so the executable counter can be
-     * resolved from it rather than from the current route.
-     *
-     * Only a continuation sets this. For a qualified P the profile alone suffices, but a DECLARED
-     * INCUMBENT has no profile — its whole identity is its kind (`bytelen`, `claude2x1.35`), and
-     * without carrying that, resolution falls back to the outgoing route's configuration.
-     */
-    carriedProjectionIdentity?: string | null
 }
 
 /**

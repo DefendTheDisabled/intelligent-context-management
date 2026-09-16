@@ -701,7 +701,7 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
                 // one. Asserted positively: it is what makes "base in M" a lineage decision rather
                 // than a coincidence of which number happened to be read.
                 assert.equal(
-                    state.overflowBoundEffects.transaction?.profile?.profileId,
+                    state.overflowBoundEffects.transaction?.currency.profile?.profileId,
                     CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
                 )
                 assert.equal(state.overflowBoundEffects.transaction?.origin, "ordinary-epoch")

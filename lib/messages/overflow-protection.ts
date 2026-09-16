@@ -241,7 +241,7 @@ function logTransactionDegradation(state: SessionState, logger: Logger): void {
     if (!fields) return
     logger.debug("Overflow transaction degradation", {
         ...fields,
-        boundProjectionProfile: transaction?.profile?.profileId ?? null,
+        boundProjectionProfile: transaction?.currency.profile?.profileId ?? null,
         boundProjectionOrigin: transaction?.origin ?? null,
     })
 }
@@ -950,7 +950,7 @@ export function applyOverflowProtection(
         // rewrites an epoch and never claims the unchanged provider base was bytes, which is why
         // `boundProjectionProfile` (the original P) is logged BESIDE the degraded status rather
         // than replaced by it. "No number from X is reported solely as Y."
-        boundProjectionProfile: state.overflowBoundEffects?.transaction?.profile?.profileId ?? null,
+        boundProjectionProfile: state.overflowBoundEffects?.transaction?.currency.profile?.profileId ?? null,
         boundProjectionOrigin: state.overflowBoundEffects?.transaction?.origin ?? null,
         boundProjectionScope: state.overflowBoundEffects?.transaction?.countedScope ?? null,
         ...(degradationLogFields(state.overflowBoundEffects?.transaction?.degradation) ?? {}),

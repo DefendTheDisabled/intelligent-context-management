@@ -1238,7 +1238,7 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
         // legacy arithmetic on a FRESH selection, which §5.3's fallback selection answers with the
         // declared incumbent overflow fallback. A profile here would mean the held-legacy row
         // (§5.2 row 4) had fired without a HOLD — the one confusion `origin` exists to prevent.
-        assert.equal(transaction.profile, null, "displaces the seeded stale profile")
+        assert.equal(transaction.currency.profile, null, "displaces the seeded stale profile")
         // CP-ctx-058 L5a fixes 2 B5(b) — SUPERSEDED DUTY: `ordinary-epoch` → `provider-measured`.
         // This step admits a fresh provider reading with no post-management baseline holding over
         // it, so §5.2 row 1 applies. The seeded-stale displacement this line exists to prove is

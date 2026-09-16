@@ -52,6 +52,7 @@ import type {
     OverflowProjectionOrigin,
     OverflowProjectionProfile,
     OverflowProjectionTransaction,
+    ProjectionCurrency,
     ProviderReadingIdentity,
     SessionState,
 } from "../state"
@@ -128,8 +129,9 @@ function markingCounter(
 }
 
 /**
- * CP-ctx-058 L5a fixes 3 B8 — the arithmetic a projection is ACTUALLY denominated in.
+ * CP-ctx-058 L5a fixes 3 B8 / R11 — EMIT: the identity an incumbent KIND is recorded under.
  *
+ * This is the arithmetic a projection is ACTUALLY denominated in, reduced to one comparable string.
  * Not "the profile id or else legacy". A null profile means the declared incumbent, and the
  * incumbents are genuinely different arithmetics from one another and from unscaled legacy:
  * `bytelen` counts bytes, `claude2x1.35` scales, `o200k` is a different vocabulary entirely.
@@ -143,12 +145,7 @@ function markingCounter(
  * the queue was valued in, so both must keep auto-applying — a gate that retained them would stall
  * queue-first recovery on exactly the sessions that have no modern profile to move to.
  */
-function projectionArithmeticIdentity(
-    profile: OverflowProjectionProfile | null,
-    identity: OverflowCounterIdentity,
-): string {
-    if (profile) return profile.profileId
-    const kind = resolveOverflowTokenCounter(identity).kind
+function normalizedIncumbentIdentity(kind: string): string {
     // ⚠ A FACTOR OF EXACTLY 1 IS UNSCALED LEGACY ARITHMETIC, and the kind is spelled `claude2x1`
     // rather than `claude2` — matching the bare literal alone left a route that produces
     // NUMERICALLY IDENTICAL counts to the legacy counter looking like a different currency. That
@@ -158,6 +155,119 @@ function projectionArithmeticIdentity(
     const scaled = /^claude2x(.+)$/.exec(kind)
     if (kind === "claude2" || (scaled && Number(scaled[1]) === 1)) return LEGACY_BODY_PROFILE_ID
     return kind
+}
+
+/**
+ * CP-ctx-058 R11 — PARSE: the incumbent counter KIND a stored identity denotes, or `null`.
+ *
+ * ⚠ THE INVERSE OF THE RULE ABOVE, AND IT LIVES BESIDE IT FOR THE REASON THE DEFECT EXISTED. The
+ * two halves were written by different code: this module EMITTED the normalized `legacy-claude2`
+ * for a factor-1 incumbent (correctly — B8), while the coherence check asked
+ * `overflowCounterForKind`, which knows only counter KINDS and has never heard of a profile id. So
+ * a legitimate 56,761 O was born unprovable and its successor refused a lineage this module had
+ * itself produced. Emitting and parsing from one place is what makes "what the writer stores, the
+ * reader accepts" a property rather than a hope.
+ *
+ * Reconstructing `legacy-claude2` as plain `claude2` is exact, not approximate: `claude2x1` scales
+ * by one, and `Math.ceil` of an integer is that integer. The only thing lost is which of the two
+ * numerically identical spellings the route originally used, which no consumer can act on.
+ *
+ * `null` for a kind that cannot be reconstructed — a guessed factor is a guessed currency, and the
+ * answer to that is refusal.
+ */
+function incumbentKindForIdentity(identity: string): string | null {
+    const kind = identity === LEGACY_BODY_PROFILE_ID ? "claude2" : identity
+    return overflowCounterForKind(kind) ? kind : null
+}
+
+/**
+ * CP-ctx-058 R11 — THE ONE CONSTRUCTOR. Two entry branches, one output, no other producer.
+ *
+ * ⚠ WHY A CONSTRUCTOR RATHER THAN A FIELD ASSIGNMENT AT EACH SITE. The currency was previously
+ * assembled at whichever site needed it, from whatever that site happened to hold, and every such
+ * site reached for the ROUTE when it needed the incumbent half. Three audit rounds each closed one
+ * of them — the gate (R8), the executable counter (R9), then the writeback — while another still
+ * did it, because closing a site is not closing a class. A single constructor is: there is nowhere
+ * else a currency can come from, and the census test pins that.
+ *
+ * `from: "route"` — a FRESH binding. The caller has already decided P (§5.2's rows: Q for a measured
+ * base, E otherwise); this resolves the declared incumbent when that decision was "no qualified
+ * profile", which is the one legitimate route read in the system.
+ *
+ * `from: "stored"` — a CONTINUATION. Validates coherence and reconstructs the counter kind, so
+ * "provable" means precisely "the thing that will be asked for can be produced" rather than a
+ * separate, driftable opinion about it. Returns `null` when the stored evidence cannot prove its
+ * own currency — the two halves disagreeing, or an unreconstructible kind — and `null` is the
+ * refusal R10 turned from a boolean into a decision.
+ */
+export type ProjectionCurrencyFromRoute = {
+    from: "route"
+    identity: OverflowCounterIdentity
+    /** Q or E as the caller's §5.2 row decided; `null` means "no qualified profile applies". */
+    profile: OverflowProjectionProfile | null
+}
+
+export type ProjectionCurrencyFromStored = { from: "stored"; basis: ContextCountBasis }
+
+export type ProjectionCurrencyInput = ProjectionCurrencyFromRoute | ProjectionCurrencyFromStored
+
+/**
+ * A FRESH binding ALWAYS has a currency — the route always declares an incumbent, even when it
+ * qualifies no profile. Stated as an overload so no caller needs a non-null assertion, which is the
+ * same reasoning R5 used on the factory cast: an invariant the compiler carries cannot be forgotten.
+ */
+export function projectionCurrency(input: ProjectionCurrencyFromRoute): ProjectionCurrency
+/** A CONTINUATION may fail to prove its own currency, and `null` is R10's refusal. */
+export function projectionCurrency(input: ProjectionCurrencyFromStored): ProjectionCurrency | null
+export function projectionCurrency(input: ProjectionCurrencyInput): ProjectionCurrency | null {
+    if (input.from === "route") {
+        if (input.profile) {
+            return {
+                identity: input.profile.profileId,
+                profile: input.profile,
+                incumbentKind: null,
+                provenance: "fresh-from-route",
+            }
+        }
+        // THE ONE LEGITIMATE ROUTE READ. A fresh binding's incumbent IS whatever this route
+        // declares — that is what stops the fix freezing every session to its first arithmetic.
+        const kind = resolveOverflowTokenCounter(input.identity).kind
+        return {
+            identity: normalizedIncumbentIdentity(kind),
+            profile: null,
+            incumbentKind: kind,
+            provenance: "fresh-from-route",
+        }
+    }
+    const basis = input.basis
+    if (basis.origin !== "overflow-projection") return null
+    const identity = basis.projectionIdentity
+    if (typeof identity !== "string" || identity.length === 0) return null
+    const profile = basis.projectionProfile ?? null
+    if (profile) {
+        // QUALIFIED — the two halves must agree about the currency. A mismatch means neither is
+        // authoritative, so there is nothing to continue.
+        if (identity !== profile.profileId) return null
+        return { identity, profile, incumbentKind: null, provenance: "continued-from-stored" }
+    }
+    // INCUMBENT — no profile, so the identity is the whole of it and must reconstruct.
+    const incumbentKind = incumbentKindForIdentity(identity)
+    if (!incumbentKind) return null
+    return { identity, profile: null, incumbentKind, provenance: "continued-from-stored" }
+}
+
+/**
+ * The gate, reading the currency object rather than re-deriving either side.
+ *
+ * P != E means the staged queue — valued in E — is unvalued in P. Both the builder and the
+ * continuation call this, so the two can never answer it by two expressions that agree until one
+ * is edited.
+ */
+function requiresPValuationFor(
+    gateEpochIdentity: string | undefined,
+    currency: ProjectionCurrency,
+): boolean {
+    return (gateEpochIdentity ?? LEGACY_BODY_PROFILE_ID) !== currency.identity
 }
 
 /** §5.4's label. One home, so a degraded status can never be spelled two ways. */
@@ -265,11 +375,15 @@ export function buildOverflowProjectionTransaction(input: {
     const profile = measured ? (input.outgoingProfile ?? null) : epochProfile
     // R8 — resolved from the session's retained epoch, independently of `input.epoch` above.
     const gateEpochIdentity = retainedEpochArithmeticIdentity(input.ordinaryEpoch)
+    // R11 — CONSTRUCTED ONCE, READ EVERYWHERE. The §5.2 row decision above chooses P; the
+    // constructor turns that decision plus the route into the one value every later consumer reads.
+    // This is the system's only legitimate route read for currency purposes.
+    const currency = projectionCurrency({ from: "route", identity: input.identity, profile })
     const origin: OverflowProjectionOrigin =
         input.origin ??
         (measured ? "provider-measured" : profile && isLegacy ? "legacy-hold" : "ordinary-epoch")
     return {
-        profile,
+        currency,
         identity: input.identity,
         origin,
         outgoing: input.outgoing,
@@ -302,8 +416,7 @@ export function buildOverflowProjectionTransaction(input: {
         // actual E still Opus. Stored below so the continuation reads the same value rather than
         // re-deriving from `countedScope`, which carries the same synthetic epoch.
         gateEpochIdentity,
-        requiresPValuation:
-            gateEpochIdentity !== projectionArithmeticIdentity(profile, input.identity),
+        requiresPValuation: requiresPValuationFor(gateEpochIdentity, currency),
     }
 }
 
@@ -343,12 +456,12 @@ export function buildOverflowProjectionTransaction(input: {
  * a basis becomes representable through one path and refused through the other.
  */
 export function isProvableProjectionBasis(basis: ContextCountBasis): boolean {
-    if (basis.origin !== "overflow-projection") return false
-    const identity = basis.projectionIdentity
-    if (typeof identity !== "string" || identity.length === 0) return false
-    const profile = basis.projectionProfile ?? null
-    if (profile) return identity === profile.profileId
-    return overflowCounterForKind(identity) !== null
+    // R11 — ONE RULE, NOT A SECOND OPINION. This used to restate the coherence checks inline, and
+    // the restatement is exactly where defect 3 lived: it asked `overflowCounterForKind`, which
+    // knows counter KINDS, about an identity this module had normalized to a PROFILE ID. Asking the
+    // constructor instead makes "provable" mean "a currency can actually be built from it" by
+    // construction, so the predicate cannot drift from what the continuation will do next.
+    return projectionCurrency({ from: "stored", basis }) !== null
 }
 
 /**
@@ -367,13 +480,16 @@ export function applyRetainedOverflowContinuation(
     retained: ContextCountBasis | null | undefined,
 ): ContinuationOutcome {
     if (!retained || retained.origin !== "overflow-projection") return "not-applicable"
-    // R10 — a projection origin that cannot prove its own currency is REFUSED, not guessed at. The
-    // check runs here as well as in the constructor because process state can be hand-built or
+    // R10/R11 — a projection origin that cannot prove its own currency is REFUSED, not guessed at,
+    // and the CONSTRUCTOR is the single home for that judgment: it validates coherence and
+    // reconstructs the incumbent kind in one step, so "is it provable" and "what will be used"
+    // cannot become different questions answered by different code. That split is precisely how a
+    // legitimate factor-1 incumbent came to be born unprovable.
+    //
+    // The check runs at runtime as well as in the type because process state can be hand-built or
     // arrive from a producer outside `lib/`; the type closes the door for producers we compile.
-    if (!isProvableProjectionBasis(retained)) return "refused"
-    // Captured BEFORE the scope is overwritten: E stays the session's ordinary epoch, and only P
-    // moves to O's own currency.
-    const epochAtBind = transaction.countedScope
+    const currency = projectionCurrency({ from: "stored", basis: retained })
+    if (!currency) return "refused"
     // ⚠ R2′ — P COMES FROM THE CARRIED IDENTITY, NOT FROM THE SCOPE'S DESCRIPTOR.
     //
     // The superseded form rebuilt P via `epochBodyDescriptor(retained.countedScope)`. That scope is
@@ -383,32 +499,65 @@ export function applyRetainedOverflowContinuation(
     // `requiresPValuation` read **false** and a queue valued in E was admitted against a projection
     // that was not in E — the exact mixed-basis admission the gate exists to refuse.
     //
-    // `countedScope` answers "what was counted"; `projectionIdentity` answers "in which currency".
+    // `countedScope` answers "what was counted"; `currency.identity` answers "in which currency".
     // Only the second can bind P, and it is stored rather than recomputed because a declared
     // incumbent's identity depends on the outgoing route's kind and factor — recomputing it against
     // a route that has since changed answers a different question than the one the value carries.
-    transaction.profile = retained.projectionProfile ?? null
+    //
+    // R9/R11 — the arithmetic this value is denominated in now travels onto the step as ONE object,
+    // so the executable counter resolves FROM IT rather than from whatever route is current now.
+    transaction.currency = currency
     transaction.origin = "overflow-projection"
     transaction.countedScope = retained.countedScope
     transaction.degradation = retained.degradation
     transaction.coveredPartIds = retained.coveredPartIds ?? null
-    // R9 — the arithmetic this value is denominated in travels onto the step's own record, so the
-    // executable counter can be resolved FROM IT rather than from whatever route is current now.
-    transaction.carriedProjectionIdentity = retained.projectionIdentity ?? null
-    // Both sides are now genuinely independent: E from the epoch bound this step, P from the
-    // identity the value itself carries. A missing identity falls back to deriving from the bound
-    // profile, which is correct for a qualified P and never silently equal to E.
     // R8 — E is the gate identity BOUND THIS STEP, not a re-derivation from `countedScope`.
     //
     // `countedScope` is now O's own scope, and before it was overwritten it was whatever epoch the
     // builder was handed — the synthetic one on the overflow-only path. Either way it is the wrong
     // source for E. `gateEpochIdentity` is resolved once per binding from the retained ordinary
     // epoch by one shared helper, so both binders answer this question identically.
-    transaction.requiresPValuation =
-        (transaction.gateEpochIdentity ?? LEGACY_BODY_PROFILE_ID) !==
-            (retained.projectionIdentity ??
-                projectionArithmeticIdentity(transaction.profile, transaction.identity))
+    //
+    // R11 — and P is the CURRENCY OBJECT'S own identity rather than a third derivation. The
+    // superseded form fell back to deriving from the route whenever the stored identity was absent;
+    // that fallback was unreachable (the coherence check already refuses an absent identity) and was
+    // one more place a route could silently supply a currency.
+    transaction.requiresPValuation = requiresPValuationFor(transaction.gateEpochIdentity, currency)
     return "continued"
+}
+
+/**
+ * §5.4's UNAVAILABLE-ARITHMETIC SHAPE: a counter that throws, carrying its degraded label.
+ *
+ * It used to return a byte counter, and that silently valued everything: a candidate was credited
+ * 30,000 bytes against 4,501 P tokens, the projection recorded `full-success`, and the writeback
+ * then threw on a number nothing could reconcile. Byte length is a valid DEGRADED SUBSTITUTE for an
+ * additive term, and never a valid REMOVAL CREDIT — subtracting bytes from a P-denominated
+ * projection is the mixed basis §5 exists to close.
+ *
+ * So the counter THROWS, and §5.4's guarded surface then applies the correct rule per path, which
+ * is exactly what it was built to do: candidates drop with zero credit and are recorded, growth
+ * takes labelled bytes for the failed term, reach takes the labelled non-credit fallback. One
+ * shape, four correct outcomes, no site-by-site special-casing.
+ *
+ * The label is recorded for diagnostics but deliberately NOT marked as used: this counter never
+ * completes a count, and a notice claiming arithmetic that only ever threw would be the same false
+ * claim in the opposite direction.
+ *
+ * R11 — single-homed because BOTH arms of the resolver now need it: a qualified profile whose
+ * engine did not initialize (the real, measured case) and an incumbent kind that cannot be
+ * reconstructed (structurally unreachable, routed here rather than asserted).
+ */
+function unavailableCounter(
+    transaction: OverflowProjectionTransaction,
+    profileId: string,
+): OverflowTokenCounter {
+    recordDegradation(transaction, "profile-unavailable")
+    transaction.projectionBasisId = degradedStatusFor(profileId)
+    const unavailable = () => {
+        throw new Error(`Ordinary body profile unavailable for projection (${profileId})`)
+    }
+    return { count: unavailable, countBatch: unavailable, kind: degradedStatusFor(profileId) }
 }
 
 /**
@@ -435,13 +584,14 @@ export function resolveTransactionCounter(
     state: SessionState,
     transaction: OverflowProjectionTransaction,
 ): OverflowTokenCounter {
-    if (!transaction.profile) {
+    const currency = transaction.currency
+    if (!currency.profile) {
         // (a) DECLARED INCUMBENT FALLBACK — no P was ever selected, because this route qualifies
         // no profile. Bytes for an unknown non-Claude model and `claude2×factor` for an unqualified
         // Claude one are the CP's explicit status quo until Phase B: a declared support status, not
         // a failure and not a degradation. Recording a degradation here would label every
         // unqualified session as broken and make the real failures below unfindable.
-        // ⚠ R9 — A CONTINUATION'S INCUMBENT IS RECONSTRUCTED FROM ITS STORED KIND.
+        // ⚠ R9/R11 — THE INCUMBENT IS THE CURRENCY'S OWN KIND, NEVER A FRESH ROUTE LOOKUP.
         //
         // `transaction.identity` is the CURRENT route. For a fresh binding that is exactly right —
         // the incumbent is whatever this route declares. For a CONTINUATION it is the defect: the
@@ -451,13 +601,17 @@ export function resolveTransactionCounter(
         // session happens to be speaking now (CP §5.4: "Do not reinterpret a retained modern
         // estimate").
         //
-        // `carriedProjectionIdentity` is set only by the continuation, so the route remains the
-        // source for every fresh binding. An unparseable carried kind cannot reach here: R10's
-        // coherence check refuses such a basis before a transaction is ever constructed.
-        const carried = transaction.carriedProjectionIdentity
-        const incumbent =
-            (carried ? overflowCounterForKind(carried) : null) ??
-            resolveOverflowTokenCounter(transaction.identity)
+        // Both provenances are served by ONE read. `fresh-from-route` recorded this route's kind at
+        // construction; `continued-from-stored` recorded the kind that produced the number. The
+        // route is consulted once, inside the constructor, and never again — which is what makes
+        // the fix a closed class rather than a third patched site.
+        const incumbent = overflowCounterForKind(currency.incumbentKind)
+        // STRUCTURALLY UNREACHABLE, and routed rather than asserted. The constructor stores an
+        // incumbent kind only after reconstructing it on both branches, so a null here means the
+        // invariant itself broke. It takes §5.4's existing unavailable-arithmetic answer rather
+        // than a `!`: this runs at BINDING time, outside the guarded counting surface, so a
+        // TypeError here would escape into the hook — which §5.4 forbids outright.
+        if (!incumbent) return unavailableCounter(transaction, currency.incumbentKind)
         // The declared fallback's own status IS its basis — `bytelen`, `claude2x1.35` — because no
         // profile id names it. L4 discloses a declared fallback for ordinary; this is the same
         // disclosure for the projection job, and `projectionBasisId` is what the notice gate reads
@@ -465,7 +619,7 @@ export function resolveTransactionCounter(
         transaction.projectionBasisId = incumbent.kind
         return markingCounter(state, incumbent, incumbent.kind)
     }
-    const resolved = state.ordinaryCounters?.resolveDescriptor(transaction.profile) ?? null
+    const resolved = state.ordinaryCounters?.resolveDescriptor(currency.profile) ?? null
     if (!resolved) {
         // (b) FAILURE — a P WAS selected and its engine is unavailable (EP-E: metadata validity is
         // not executable availability). §5.4 governs, and the fix is which SHAPE this returns.
@@ -480,16 +634,7 @@ export function resolveTransactionCounter(
         // path, which is exactly what it was built to do: candidates drop with zero credit and are
         // recorded, growth takes labelled bytes for the failed term, reach takes the labelled
         // non-credit fallback. One shape, four correct outcomes, no site-by-site special-casing.
-        recordDegradation(transaction, "profile-unavailable")
-        const profileId = transaction.profile.profileId
-        // Recorded for diagnostics, but deliberately NOT marked as used: this counter never
-        // completes a count, and a notice claiming arithmetic that only ever threw would be the
-        // same false claim in the opposite direction.
-        transaction.projectionBasisId = degradedStatusFor(profileId)
-        const unavailable = () => {
-            throw new Error(`Ordinary body profile unavailable for projection (${profileId})`)
-        }
-        return { count: unavailable, countBatch: unavailable, kind: degradedStatusFor(profileId) }
+        return unavailableCounter(transaction, currency.profile.profileId)
     }
     transaction.projectionBasisId = resolved.profileId
     return markingCounter(
@@ -613,17 +758,28 @@ export function projectionWritebackBasis(
 ): ContextCountBasis {
     return {
         origin: transaction?.origin ?? "overflow-projection",
-        basisId: transaction?.projectionBasisId ?? transaction?.profile?.profileId ?? null,
+        basisId:
+            transaction?.projectionBasisId ?? transaction?.currency.profile?.profileId ?? null,
         countedScope: transaction?.countedScope ?? fallbackScope,
         consumedReasoning,
         degradation: transaction?.degradation ?? null,
         // R2′ — recorded at the writeback, where P is still known. `projectionIdentity` is the
         // authority for the currency comparison; `projectionProfile` is the descriptor it names,
         // null for a declared incumbent whose identity is its kind rather than a profile.
-        projectionIdentity: transaction
-            ? projectionArithmeticIdentity(transaction.profile, transaction.identity)
-            : null,
-        projectionProfile: transaction?.profile ?? null,
+        //
+        // ⚠ R11 — THE TRANSACTION'S CURRENCY, NOT A RECONSTRUCTION FROM THE CURRENT ROUTE.
+        //
+        // This used to recompute the identity from `(profile, identity)`, and for a CONTINUED
+        // INCUMBENT that reads the route — which is not what priced the number. Measured: a
+        // `bytelen` O continued correctly under a qualified GPT route and EXECUTED in bytes, but
+        // its second writeback recorded `o200k`; the validator accepted it, and the next transform
+        // then priced new growth at 605 where the stored arithmetic gives 2,404. A producer defect:
+        // the writeback recorded the route it was standing on rather than the currency it spent.
+        //
+        // The qualified arm was never route-derived — a present profile short-circuited the old
+        // helper — so this changes exactly the incumbent arm, which is what the control pins.
+        projectionIdentity: transaction?.currency.identity ?? null,
+        projectionProfile: transaction?.currency.profile ?? null,
         coveredPartIds,
     }
 }
@@ -636,8 +792,8 @@ export function recordDegradation(
     const existing = transaction.degradation
     if (!existing) {
         transaction.degradation = {
-            status: degradedStatusFor(transaction.profile?.profileId ?? null),
-            profileId: transaction.profile?.profileId ?? null,
+            status: degradedStatusFor(transaction.currency.profile?.profileId ?? null),
+            profileId: transaction.currency.profile?.profileId ?? null,
             terms: [term],
             droppedCandidates: [],
         }
@@ -662,8 +818,8 @@ export function recordDroppedCandidate(
     if (!transaction) return
     if (!transaction.degradation) {
         transaction.degradation = {
-            status: degradedStatusFor(transaction.profile?.profileId ?? null),
-            profileId: transaction.profile?.profileId ?? null,
+            status: degradedStatusFor(transaction.currency.profile?.profileId ?? null),
+            profileId: transaction.currency.profile?.profileId ?? null,
             terms: [],
             droppedCandidates: [identifier],
         }

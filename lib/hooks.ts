@@ -391,7 +391,7 @@ export function applyQueueOnOverflowPreflight(
             {
                 opCount: state.stagedOps.length,
                 projectionProfile:
-                    state.overflowBoundEffects.transaction.profile?.profileId ?? null,
+                    state.overflowBoundEffects.transaction.currency.profile?.profileId ?? null,
                 projectionOrigin: state.overflowBoundEffects.transaction.origin,
             },
         )
@@ -1361,6 +1361,20 @@ export function updateContextUsage(
     if (state.overflowBoundEffects.transaction) {
         state.overflowBoundEffects.transaction.stale = true
     }
+    // CP-ctx-058 R11 — AND THE REFUSAL FLAG, for the same reason and at the same point.
+    //
+    // `projectionRefused` records that THIS transform declined to prove a lineage. It is a decision
+    // about one step, not a standing condition, and a decision that is never retired becomes one.
+    // Cleared at entry beside the two above so all three obey one rule: this record holds THIS
+    // step's answer or nothing.
+    //
+    // ⚠ HONEST SCOPE: on this binder the property is also achieved incidentally, because both
+    // binding exits below REPLACE `overflowBoundEffects` wholesale and neither literal carries the
+    // flag. The measured defect was on the overflow-only binder, which mutates in place. This line
+    // is therefore a lifecycle STATEMENT rather than the fix — it is what keeps the property true
+    // if that incidental rebuild ever stops, and it closes the window at `:1479`, where the fresh
+    // transaction is attached to the still-previous record.
+    state.overflowBoundEffects.projectionRefused = false
 
     // Currency observation is shared with overflow-only operation. It establishes no ordinary
     // phase decision by itself; the enabled path below hands the same selected reading to the
@@ -1919,6 +1933,19 @@ export function preflightOverflowAccounting(
     // Tying the identity to a found reading would leave exactly that step identity-less. The
     // rule is per-STEP, not per-reading.
     state.overflowBoundEffects.counter = resolveOverflowCounterIdentity(config, messages)
+
+    // CP-ctx-058 R11 — RETIRE THE PREVIOUS TRANSFORM'S REFUSAL. This is the measured defect.
+    //
+    // This binder mutates `overflowBoundEffects` IN PLACE rather than replacing it, so a refusal
+    // set on step N survived every later step: the audit drove a valid new transaction on step N+1
+    // — a genuine reading binding base 12,010, and an armed baseline binding 45,000 — and watched
+    // `getProjectionBase` return null anyway, because the flag still said "refused". The transport
+    // floor went blind on a session whose lineage was perfectly provable, and stayed blind.
+    //
+    // Cleared at the binding point, not at the continuation below, because a step that binds and
+    // then finds nothing to continue has still made no refusal. Refusal is set exclusively by THIS
+    // transform's own continuation outcome, which is what the "still refuses" control pins.
+    state.overflowBoundEffects.projectionRefused = false
 
     // CP-ctx-058 §5.3 step 2 on the OVERFLOW-ONLY path, bound at the same point and for the same
     // reason as the identity above: before the scan, because a step that installs no reading still

@@ -286,7 +286,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured")
         // The numeric base is the provider's own total — never retokenized, never multiplied.
         assert.equal(tx.base, 90_000)
-        assert.equal(tx.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
+        assert.equal(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
         // CP-ctx-058 L5a fixes B1 — SUPERSEDED DUTY. This asserted `ordinary-epoch`, which was the
         // only origin L5a could produce: the binder took the observed epoch unconditionally, so a
         // provider-measured base was indistinguishable from an ordinary-derived one. §5.2 row 1 is
@@ -298,7 +298,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         // row's "P = Q" true rather than an assumption about agreement.
         assert.equal(
             counters.resolvePreferred(state.modelLimitsFor as any).profileId,
-            tx.profile?.profileId,
+            tx.currency.profile?.profileId,
         )
         assert.equal(
             resolveStepOverflowCounter(state, testConfig(), messages).kind,
@@ -319,7 +319,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         // The ORDINARY value, not the legacy counterpart it is deliberately unequal to.
         assert.equal(tx.base, 400_000)
         assert.notEqual(tx.base, 410_000)
-        assert.equal(tx.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
+        assert.equal(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
         const projection = projectOverflow(state, testConfig(), [anchor], new Set())
         assert.equal(projection?.components.baseTokens, 400_000)
     })
@@ -338,7 +338,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         assert.ok(tx)
         assert.equal(tx.base, 400_000, "A's derived base is kept")
         assert.equal(
-            tx.profile?.profileId,
+            tx.currency.profile?.profileId,
             CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
             "P is E — the accepted reading's profile, not the outgoing route's",
         )
@@ -346,7 +346,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         // followed the outgoing model would be `legacy-claude2`. The outgoing request's REAL
         // identity is still recorded, which is what row 3 means by "keep the outgoing request's
         // real limits" while refusing to relabel the basis.
-        assert.notEqual(counters.resolvePreferred(HAIKU).profileId, tx.profile?.profileId)
+        assert.notEqual(counters.resolvePreferred(HAIKU).profileId, tx.currency.profile?.profileId)
         assert.equal(tx.outgoing.modelId, HAIKU.modelId)
     })
 
@@ -377,7 +377,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
 
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
-        assert.equal(tx.profile?.profileId, LEGACY_BODY_PROFILE_ID)
+        assert.equal(tx.currency.profile?.profileId, LEGACY_BODY_PROFILE_ID)
         assert.equal(tx.origin, "legacy-hold")
         // THE POINT OF THE ROW: the counter is the legacy profile itself, NOT `claude2x1.35`.
         const counter = resolveStepOverflowCounter(state, testConfig(), [anchor])
@@ -399,7 +399,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
 
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
-        assert.equal(tx.profile, null, "no qualified profile, so the declared incumbent applies")
+        assert.equal(tx.currency.profile, null, "no qualified profile, so the declared incumbent applies")
         // CP-ctx-058 L5a fixes 2 B5 — SUPERSEDED DUTY. This fixture is a fresh reading with no
         // hold, so it IS a provider-measured base and correctly takes §5.2 row 1. The row-4
         // contrast this case exists for is untouched: `profile` is still null and the counter
@@ -421,7 +421,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
-        const boundProfile = tx.profile?.profileId
+        const boundProfile = tx.currency.profile?.profileId
 
         const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
         assert.equal(result.triggered, true)
@@ -429,7 +429,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         // the descriptor is carried EXPLICITLY rather than reconstructed from an ordinary/legacy
         // pair. (Its retention across the NEXT transform is EP-D-ii and belongs to L5b.)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
-        assert.equal(state.overflowBoundEffects.transaction?.profile?.profileId, boundProfile)
+        assert.equal(state.overflowBoundEffects.transaction?.currency.profile?.profileId, boundProfile)
         assert.equal(state.contextAwareness.overflowReasoningCarry, 0, "reasoning consumed once")
     })
 
@@ -458,7 +458,7 @@ describe("CP-ctx-058 L5a §5.3 step 3 — P stays fixed through the step", () =>
         const anchor = assistant(state, "a1", 100, 300_000)
         const messages = [anchor]
         updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
-        const boundProfile = state.overflowBoundEffects.transaction?.profile?.profileId
+        const boundProfile = state.overflowBoundEffects.transaction?.currency.profile?.profileId
         const boundOrigin = state.overflowBoundEffects.transaction?.origin
         assert.equal(boundProfile, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
 
@@ -484,7 +484,7 @@ describe("CP-ctx-058 L5a §5.3 step 3 — P stays fixed through the step", () =>
         // profile would satisfy a test that only checked the profile.
         const projection = projectOverflow(state, testConfig(), messages, new Set())
         assert.equal(projection?.components.baseTokens, 250_000, "the base follows the real write")
-        assert.equal(state.overflowBoundEffects.transaction?.profile?.profileId, boundProfile)
+        assert.equal(state.overflowBoundEffects.transaction?.currency.profile?.profileId, boundProfile)
         assert.equal(state.overflowBoundEffects.transaction?.origin, boundOrigin)
         assert.equal(
             resolveStepOverflowCounter(state, testConfig(), messages).kind,
@@ -576,7 +576,7 @@ describe("CP-ctx-058 L5a T7 — every overflow ingress binds, or provably does n
         assert.ok(tx, "the overflow-only path binds its own transaction")
         // P = Q here: the base this path writes is a raw provider measurement for the outgoing
         // model, so the profile justified for the outgoing request is the one it belongs to.
-        assert.equal(tx.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
+        assert.equal(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
         assert.equal(tx.base, 120_000, "the raw-reading rewrite UPDATES the base")
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured")
     })
@@ -589,7 +589,7 @@ describe("CP-ctx-058 L5a T7 — every overflow ingress binds, or provably does n
         preflightOverflowAccounting(state, testConfig(false), noopLogger, messages)
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx, "a step that installs no reading still has a currency")
-        assert.equal(tx.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
+        assert.equal(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
         // The pre-scan base is retained, not overwritten by a scan that found nothing.
         assert.equal(tx.base, 80_000)
     })
@@ -670,7 +670,7 @@ describe("CP-ctx-058 L5a §5.4 — a counter failure never aborts the request", 
         ]
         updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
         assert.equal(
-            state.overflowBoundEffects.transaction?.profile?.profileId,
+            state.overflowBoundEffects.transaction?.currency.profile?.profileId,
             CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
             "the failing profile must actually be the bound one, or nothing below is exercised",
         )

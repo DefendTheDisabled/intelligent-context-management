@@ -31,7 +31,12 @@ import { O200K_BODY_COUNTER_DESCRIPTOR } from "../lib/accounting/o200k-body-coun
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import { createSessionState, resetSessionState } from "../lib/state/state.js"
-import { recordDegradation, resolveTransactionCounter } from "../lib/messages/overflow-currency.js"
+import {
+    isProvableProjectionBasis,
+    projectionCurrency,
+    recordDegradation,
+    resolveTransactionCounter,
+} from "../lib/messages/overflow-currency.js"
 import { markCounterUsed } from "../lib/accounting/basis-notice.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { setContextCount } from "../lib/state/context-count.js"
@@ -40,6 +45,7 @@ import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js
 import {
     applyOverflowProtection,
     projectOverflow,
+    resolveOverflowCounterIdentity,
     resolveStepOverflowCounter,
 } from "../lib/messages/overflow-protection.js"
 import type { SessionState, WithParts } from "../lib/state/types.js"
@@ -454,7 +460,7 @@ describe("CP-ctx-058 discriminator 4 — O origin continues, then yields to real
  * was consulted — never that the currency was.
  *
  * The epoch is now RETAINED and P is moved instead, so the two rules give different answers and
- * mutations `br`/`bs` can kill. `tx.profile` is set before the writeback rather than after,
+ * mutations `br`/`bs` can kill. The currency is built before the writeback rather than after,
  * so the REAL `projectionWritebackBasis` records it and the REAL continuation reads it.
  *
  * MODULE SCOPE, deliberately: the R1/R2/R3 and R10 suites both drive it. Scoping it inside one
@@ -478,7 +484,15 @@ async function oUnderForeignP(foreignP = true) {
     state.contextAwareness.overflowReasoningCarry = 900
     // §5.2 row 1's shape: the projection is denominated in the OUTGOING model's profile while
     // the session's epoch remains Opus. Set on the transaction so the real writeback records it.
-    if (foreignP) tx.profile = { ...O200K_BODY_COUNTER_DESCRIPTOR }
+    // R11 - through the real constructor rather than assigned onto the transaction, so the fixture
+    // installs a shape the producer actually signs.
+    if (foreignP) {
+        tx.currency = projectionCurrency({
+            from: "route",
+            identity: tx.identity,
+            profile: { ...O200K_BODY_COUNTER_DESCRIPTOR },
+        })
+    }
     recordDegradation(tx, "post-reading-growth")
     const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
     assert.equal(result.triggered, true, "PREMISE: the floor acted and wrote O")
@@ -517,8 +531,8 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
         assert.equal(tx.origin, "overflow-projection", "the step continues O's lineage")
         // `br` — rebuilding P from `countedScope` yields the EPOCH's descriptor (Opus). Astra's
         // measured defect: a real o200k O value continuing under Opus.
-        assert.equal(tx.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P is O's own currency")
-        assert.notEqual(tx.profile?.profileId, epochProfileId, "and is NOT the epoch's descriptor")
+        assert.equal(tx.currency.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P is O's own currency")
+        assert.notEqual(tx.currency.profile?.profileId, epochProfileId, "and is NOT the epoch's descriptor")
         // `bs` — with P and E genuinely different arithmetics, the gate must say so. Derived from
         // the scope, both sides came from one descriptor and this read FALSE, admitting an E-valued
         // queue against a projection that was not in E.
@@ -574,7 +588,7 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
 
         const tx = state.overflowBoundEffects.transaction
         assert.equal(tx?.origin, "overflow-projection")
-        assert.equal(tx?.profile?.profileId, epochProfileId, "P is the epoch's profile here")
+        assert.equal(tx?.currency.profile?.profileId, epochProfileId, "P is the epoch's profile here")
         assert.equal(tx?.requiresPValuation, false, "so the queue is NOT retained for a currency mismatch")
     })
 
@@ -756,7 +770,7 @@ describe("CP-ctx-058 R10 — a projection basis that cannot prove its currency g
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx, "a coherent O is continued, not refused")
         assert.equal(tx.origin, "overflow-projection")
-        assert.equal(tx.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId)
+        assert.equal(tx.currency.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId)
         assert.notEqual(projectOverflow(state, testConfig(), view, new Set()), null)
     })
 
@@ -768,7 +782,8 @@ describe("CP-ctx-058 R10 — a projection basis that cannot prove its currency g
         })
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx, "an incumbent whose kind reconstructs is provable")
-        assert.equal(tx.carriedProjectionIdentity, "bytelen")
+        assert.equal(tx.currency.identity, "bytelen")
+        assert.equal(tx.currency.provenance, "continued-from-stored")
         assert.notEqual(projectOverflow(state, testConfig(), view, new Set()), null)
     })
 })
@@ -794,9 +809,10 @@ describe("CP-ctx-058 R9 — a continuation prices in the arithmetic that produce
         assert.ok(tx, "PREMISE: bound")
         state.contextAwareness.lastTokenCount = 45_000
         tx.base = 45_000
-        // An incumbent: no profile, and an identity whose route qualifies nothing.
-        tx.profile = null
+        // An incumbent: no profile, and an identity whose route qualifies nothing. Built through
+        // the real constructor, so the incumbent kind is resolved the way production resolves it.
         tx.identity = { ...routeAtWriteback } as any
+        tx.currency = projectionCurrency({ from: "route", identity: tx.identity, profile: null })
         applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
         const basis = state.contextCountBasis
         assert.equal(basis?.origin, "overflow-projection", "PREMISE: O was written")
@@ -815,7 +831,8 @@ describe("CP-ctx-058 R9 — a continuation prices in the arithmetic that produce
 
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx, "a transaction is bound on the continuation step")
-        assert.equal(tx.carriedProjectionIdentity, "bytelen", "the stored kind travelled onto the step")
+        assert.equal(tx.currency.identity, "bytelen", "the stored kind travelled onto the step")
+        assert.equal(tx.currency.provenance, "continued-from-stored")
         const counter = resolveTransactionCounter(state, tx)
         assert.equal(counter.kind, "bytelen", "priced in the arithmetic that produced the number, not the route's")
 
@@ -848,7 +865,7 @@ describe("CP-ctx-058 R9 — a continuation prices in the arithmetic that produce
     })
 
     it("CONTROL — a FRESH binding still resolves its incumbent from the current route", async () => {
-        // The confusable negative. `carriedProjectionIdentity` is set only by a continuation, so a
+        // The confusable negative. `continued-from-stored` is set only by a continuation, so a
         // fresh binding must be untouched by R9 — otherwise the fix would freeze every session to
         // whatever arithmetic it first used.
         const counters = await registry()
@@ -857,7 +874,11 @@ describe("CP-ctx-058 R9 — a continuation prices in the arithmetic that produce
         updateContextUsage(state, testConfig(), noopLogger, [assistant(state, "a1", 100, 40_000)], new Set(), false)
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
-        assert.equal(tx.carriedProjectionIdentity ?? null, null, "PREMISE: nothing was carried — this is fresh")
+        assert.equal(
+            tx.currency.provenance,
+            "fresh-from-route",
+            "PREMISE: nothing was carried — this currency was built from the route",
+        )
     })
 })
 
@@ -978,5 +999,309 @@ describe("CP-ctx-058 L5b-ii — a stale transaction is refused by every consumer
             CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
             "and the counter falls to tier 2/3 rather than denominating this step in last step's P",
         )
+    })
+})
+
+// ================================================================================================
+// R11 - ONE TRANSACTION CURRENCY, ONE CONSTRUCTOR
+//
+// Three defects of ONE class. The transaction's currency was threaded as separate values through
+// roughly ten sites, and each fix round closed one site that re-derived it from the ROUTE while
+// another still did. Each case below drives its defect through the real producers.
+// ================================================================================================
+
+/** `overflow-protection.ts:64` - the growth walk's per-message overhead. */
+const R11_PER_MESSAGE_OVERHEAD = 4
+
+/** A route that qualifies o200k, so a route-derived currency is physically distinct from bytes. */
+const R11_GPT_ROUTE = { providerId: "openai", modelId: "gpt-6-astra" }
+/** A route that qualifies nothing and is not Claude-shaped: its declared incumbent is `bytelen`. */
+const R11_UNKNOWN_ROUTE = { providerId: "vendor-x", modelId: "vendor-x-model" }
+/** Claude-shaped but unqualified: its declared incumbent is `claude2x<factor>`. */
+const R11_SCALED_ROUTE = { providerId: "anthropic", modelId: "claude-audit-unqualified" }
+
+/**
+ * Exactly 24 UTF-8 bytes per copy - 16 ASCII, 3 for the CJK codepoint, 4 for the emoji, 1 space -
+ * so 100 copies is exactly 2,400 bytes and the expected growth is 2,404.
+ *
+ * The expectation is derived from the TEXT and the documented overhead constant, never from the
+ * counter under test: an expectation computed through the code it checks moves with the bug.
+ */
+const R11_TEXT = "UNICODE PAYLOAD \u6C34\u{1F600} ".repeat(100)
+
+/** A turn-boundary user message - what `resolveOverflowCounterIdentity` reads the route off. */
+function r11TurnBoundary(
+    state: SessionState,
+    id: string,
+    created: number,
+    route: { providerId: string; modelId: string },
+): WithParts {
+    return {
+        info: {
+            id,
+            sessionID: state.sessionId!,
+            role: "user",
+            agent: "test-agent",
+            time: { created },
+            model: { providerID: route.providerId, modelID: route.modelId },
+        },
+        parts: [{ type: "text", id: `${id}-t`, text: "go" }],
+    } as unknown as WithParts
+}
+
+function r11TextMessage(state: SessionState, id: string, created: number, text: string): WithParts {
+    return {
+        info: { id, sessionID: state.sessionId!, role: "assistant", time: { created } },
+        parts: [{ type: "text", id: `${id}-p`, text }],
+    } as unknown as WithParts
+}
+
+/**
+ * An O writeback denominated in a DECLARED INCUMBENT, produced end to end.
+ *
+ * Nothing is poked onto the transaction: the route travels on a real turn-boundary message (which
+ * is what `resolveOverflowCounterIdentity` actually reads) and `modelLimitsFor` names the same
+ * unqualified route, so `outgoingRequestProfile` legitimately returns null and the builder selects
+ * the incumbent itself. A fixture that assigned `tx.profile`/`tx.identity` would be asserting
+ * against a shape the producer never signed.
+ */
+async function r11IncumbentO(
+    route: { providerId: string; modelId: string },
+    options: { factor?: number } = {},
+) {
+    const counters = await registry()
+    const state = acceptedState(counters, 50_000)
+    const cfg = testConfig()
+    if (options.factor !== undefined) {
+        cfg.contextAwareness.overflowProtection.anthropicTokenFactor = options.factor
+    }
+    // E stays the session's Opus epoch; only the OUTGOING route moves.
+    assert.equal(
+        epochBodyDescriptor(state.ordinaryCounterEpoch)?.profileId,
+        CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
+        "PREMISE: E is Opus",
+    )
+    state.modelLimitsFor = { ...route, apiModelId: null } as any
+    const user = r11TurnBoundary(state, "u1", 50, route)
+    const tool = toolMessage(state, "t1", 200, "overflow output ".repeat(6_000))
+    const messages = [user, assistant(state, "a1", 100, 40_000), tool]
+    assert.equal(
+        resolveOverflowCounterIdentity(cfg, messages).modelId,
+        route.modelId,
+        "PREMISE: the view's turn-boundary message really does carry the route under test",
+    )
+
+    updateContextUsage(state, cfg, noopLogger, messages, new Set(), false)
+    const tx = state.overflowBoundEffects.transaction
+    assert.ok(tx, "PREMISE: a transaction is bound")
+    state.contextAwareness.lastTokenCount = 45_000
+    tx.base = 45_000
+    const result = applyOverflowProtection(state, noopLogger, cfg, messages, new Set())
+    assert.equal(result.triggered, true, "PREMISE: the floor acted and wrote O")
+    const basis = state.contextCountBasis
+    assert.equal(basis?.origin, "overflow-projection", "PREMISE: O is on the state")
+    assert.equal(basis?.projectionProfile, null, "PREMISE: O is an INCUMBENT - it carries no profile")
+    return { state, cfg, basis: basis!, user, tool }
+}
+
+describe("CP-ctx-058 R11 cb - a writeback records the transaction's currency, never the route", () => {
+    it("a SECOND O writeback keeps bytes, so the third transform prices 2,404 and not 605", async () => {
+        const { state, cfg, basis, user, tool } = await r11IncumbentO(R11_UNKNOWN_ROUTE)
+        assert.equal(basis.projectionIdentity, "bytelen", "PREMISE: the first O is denominated in BYTES")
+
+        // The session switches to a route that DOES qualify a different arithmetic. R9 already keeps
+        // EXECUTION in bytes; what this case is about is what the next writeback RECORDS.
+        state.modelLimitsFor = { ...R11_GPT_ROUTE, apiModelId: null } as any
+        ;(user.info as any).model = {
+            providerID: R11_GPT_ROUTE.providerId,
+            modelID: R11_GPT_ROUTE.modelId,
+        }
+        const view2 = [user, tool]
+        assert.equal(
+            resolveOverflowTokenCounter(resolveOverflowCounterIdentity(cfg, view2)).kind,
+            "o200k",
+            "PREMISE: the CURRENT route resolves a genuinely different arithmetic",
+        )
+
+        updateContextUsage(state, cfg, noopLogger, view2, new Set(), false)
+        const tx2 = state.overflowBoundEffects.transaction
+        assert.ok(tx2, "PREMISE: the continuation bound a transaction")
+        assert.equal(
+            resolveTransactionCounter(state, tx2).kind,
+            "bytelen",
+            "PREMISE: R9 - the step EXECUTES in the stored arithmetic",
+        )
+
+        const second = applyOverflowProtection(state, noopLogger, cfg, view2, new Set())
+        assert.equal(second.triggered, true, "PREMISE: the floor acted again, so a SECOND O was written")
+        const basis2 = state.contextCountBasis
+        assert.equal(basis2?.origin, "overflow-projection", "PREMISE: the second writeback landed")
+        assert.equal(
+            basis2?.projectionIdentity,
+            "bytelen",
+            "the writeback records the currency that PRICED the number - reconstructing it from the current route relabels the value",
+        )
+
+        // And the consequence the relabelling produces one transform later.
+        const growth = r11TextMessage(state, "m3", 400, R11_TEXT)
+        const view3 = [user, tool, growth]
+        updateContextUsage(state, cfg, noopLogger, view3, new Set(), false)
+        const projection = projectOverflow(state, cfg, view3, new Set())
+        assert.ok(projection, "PREMISE: the third transform projects")
+
+        const bytesPrice = Buffer.byteLength(R11_TEXT, "utf8") + R11_PER_MESSAGE_OVERHEAD
+        const routePrice =
+            resolveOverflowTokenCounter(resolveOverflowCounterIdentity(cfg, view3)).count(R11_TEXT) +
+            R11_PER_MESSAGE_OVERHEAD
+        assert.equal(bytesPrice, 2_404, "PREMISE: the payload is exactly 2,400 bytes")
+        assert.notEqual(bytesPrice, routePrice, "PREMISE: the two arithmetics price this text differently")
+        assert.equal(
+            projection.components.postReadingGrowth,
+            bytesPrice,
+            "growth is priced in the arithmetic the retained value is denominated in",
+        )
+    })
+
+    it("CONTROL - a QUALIFIED continuation already records its own profile, isolating the incumbent arm", async () => {
+        // The confusable negative that bounds the defect. `projectionArithmeticIdentity` returns
+        // `profile.profileId` when a profile is present, so the qualified arm was never
+        // route-derived - only the incumbent arm was. Without this the fix could be mistaken for a
+        // change to both.
+        const { state, messages } = await oUnderForeignP(true)
+        assert.equal(
+            state.contextCountBasis?.projectionIdentity,
+            O200K_BODY_COUNTER_DESCRIPTOR.profileId,
+            "a qualified O records its own profile id",
+        )
+
+        state.modelLimitsFor = { ...IDENTITY } as any
+        const view2 = [messages[1]!]
+        updateContextUsage(state, testConfig(), noopLogger, view2, new Set(), false)
+        const tx2 = state.overflowBoundEffects.transaction
+        assert.ok(tx2, "PREMISE: the qualified O continued")
+        applyOverflowProtection(state, noopLogger, testConfig(), view2, new Set())
+        assert.equal(
+            state.contextCountBasis?.projectionIdentity,
+            O200K_BODY_COUNTER_DESCRIPTOR.profileId,
+            "and its second writeback still records o200k, under an Opus route",
+        )
+    })
+})
+
+describe("CP-ctx-058 R11 cc/cd - what the writer stores, the reader accepts", () => {
+    it("a factor-1 incumbent O is PROVABLE and continues in unscaled legacy arithmetic", async () => {
+        const { state, cfg, basis, user, tool } = await r11IncumbentO(R11_SCALED_ROUTE, { factor: 1 })
+
+        assert.equal(basis.basisId, "claude2x1", "PREMISE: the EXECUTED counter's kind carries the factor")
+        assert.equal(
+            basis.projectionIdentity,
+            LEGACY_BODY_PROFILE_ID,
+            "PREMISE: B8 - a factor of exactly 1 IS unscaled legacy arithmetic, and is normalized to it",
+        )
+        assert.equal(
+            isProvableProjectionBasis(basis),
+            true,
+            "the identity this module EMITS must be one it can PARSE - a writer and reader that disagree refuse valid lineage",
+        )
+
+        // A fresh binding on this route would now answer `claude2x1.35`, so the two sources diverge.
+        cfg.contextAwareness.overflowProtection.anthropicTokenFactor = 1.35
+        const view2 = [user, tool]
+        updateContextUsage(state, cfg, noopLogger, view2, new Set(), false)
+        const tx2 = state.overflowBoundEffects.transaction
+        assert.ok(tx2, "a coherent factor-1 lineage CONTINUES rather than being refused")
+        assert.notEqual(
+            projectOverflow(state, cfg, view2, new Set()),
+            null,
+            "and the projection is produced, not declined",
+        )
+        assert.equal(
+            resolveTransactionCounter(state, tx2).kind,
+            "claude2",
+            "reconstructed as the unscaled legacy arithmetic it is, not as the current config's 1.35",
+        )
+    })
+
+    it("CONTROL - a scaled incumbent is NOT collapsed onto legacy", async () => {
+        // The other direction of the same rule. If normalization over-reached, `claude2x1.5` would
+        // also become unscaled legacy and the stored factor would be lost.
+        const { basis } = await r11IncumbentO(R11_SCALED_ROUTE, { factor: 1.5 })
+        assert.equal(basis.projectionIdentity, "claude2x1.5", "a real factor stays its own currency")
+        assert.equal(isProvableProjectionBasis(basis), true)
+    })
+})
+
+describe("CP-ctx-058 R11 ca - a refusal is THIS transform's decision, not a standing condition", () => {
+    /** Produces a refusal on the OVERFLOW-ONLY binder and leaves the session there. */
+    async function refusedOverflowOnly() {
+        const { state } = await oUnderForeignP(true)
+        const damaged: any = structuredClone(state.contextCountBasis)
+        assert.equal(damaged.origin, "overflow-projection", "PREMISE: a real O basis to damage")
+        delete damaged.projectionIdentity
+        setContextCount(state, {
+            count: 56_732,
+            usagePct: 10,
+            provenance: "derived",
+            basis: damaged,
+            counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
+        })
+        const cfg = testConfig(false)
+        preflightOverflowAccounting(state, cfg, noopLogger, [toolMessage(state, "t2", 300, "later")])
+        assert.equal(
+            state.overflowBoundEffects.projectionRefused,
+            true,
+            "PREMISE: this transform refused an unprovable lineage",
+        )
+        assert.equal(state.overflowBoundEffects.transaction, undefined, "PREMISE: and bound nothing")
+        return { state, cfg }
+    }
+
+    it("a genuine reading on the NEXT overflow-only transform binds and projects normally", async () => {
+        const { state, cfg } = await refusedOverflowOnly()
+        const withReading = [assistant(state, "a9", 900, 12_010)]
+        preflightOverflowAccounting(state, cfg, noopLogger, withReading)
+
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx, "a valid new transaction is bound")
+        assert.equal(tx.base, 12_010, "on the reading this transform actually took")
+        assert.notEqual(
+            state.overflowBoundEffects.projectionRefused,
+            true,
+            "the PREVIOUS transform's refusal is not this transform's decision",
+        )
+        assert.notEqual(
+            projectOverflow(state, cfg, withReading, new Set()),
+            null,
+            "so the transport floor projects again rather than staying blind",
+        )
+    })
+
+    it("an armed post-management baseline on the NEXT overflow-only transform likewise recovers", async () => {
+        const { state, cfg } = await refusedOverflowOnly()
+        const view = [toolMessage(state, "t3", 400, "later")]
+        armPostManagementBaseline(state, view, 45_000, 5, 45_000, "explicit-v3")
+        assert.equal(
+            state.contextAwareness.lastTokenCount,
+            45_000,
+            "PREMISE: the baseline replaced the value, ending the overflow lineage",
+        )
+
+        preflightOverflowAccounting(state, cfg, noopLogger, view)
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx, "a valid new transaction is bound")
+        assert.equal(tx.base, 45_000)
+        assert.notEqual(state.overflowBoundEffects.projectionRefused, true)
+        assert.notEqual(projectOverflow(state, cfg, view, new Set()), null)
+    })
+
+    it("CONTROL - a refusal that is STILL this transform's decision continues to refuse", async () => {
+        // The confusable negative: clearing the flag per transform must not make refusal inert. The
+        // same damaged lineage, re-presented with no new evidence, refuses again.
+        const { state, cfg } = await refusedOverflowOnly()
+        const view = [toolMessage(state, "t4", 500, "later still")]
+        preflightOverflowAccounting(state, cfg, noopLogger, view)
+        assert.equal(state.overflowBoundEffects.projectionRefused, true, "still unprovable, so still refused")
+        assert.equal(state.overflowBoundEffects.transaction, undefined)
+        assert.equal(projectOverflow(state, cfg, view, new Set()), null)
     })
 })
