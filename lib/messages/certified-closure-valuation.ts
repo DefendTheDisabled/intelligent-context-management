@@ -122,27 +122,51 @@ const TOOL_OVERHEAD = 65
 
 const EMPTY_CALL_IDS: ReadonlySet<string> = new Set<string>()
 
-interface SharedValuationContext {
+interface SharedPresentationContext {
     compression: CurrentCompressionSnapshot
     compactedCallIds: ReadonlySet<string>
-    counters: ReturnType<typeof pairedBodyCounter>
 }
 
 /**
- * Build the valuer for one queue application. The snapshot, the compaction view and the counter
- * pair are resolved ONCE and shared by every intent, so two intents in one batch cannot value the
- * same occurrence against different views.
+ * CP-ctx-058 §5.3 step 4 — ONE certified member's before- and after-form, resolved but NOT priced.
+ *
+ * The split mirrors `compress.ts`'s `collectRemovedMass`, and for the same reason: membership and
+ * presentation are facts about the RANGE, while pricing is a fact about a CURRENCY. Sharing the walk
+ * is what lets the overflow projection's P and the ordinary/legacy pair differ in arithmetic while
+ * being unable to differ in what they priced.
+ */
+export interface CertifiedSiblingPresentation {
+    readonly callId: string
+    /**
+     * The presented content blocks, as the seam returns them — a LIST, not one string. Both
+     * currencies count it as a batch, which is also what makes `tryCountBatch` the natural guarded
+     * form for P.
+     */
+    readonly beforeText: readonly string[]
+    /** `undefined` is a CONFIRMED whole-part absence — the `TOOL_OVERHEAD` case, not a failure. */
+    readonly afterText: readonly string[] | undefined
+    readonly wholePartRemoved: boolean
+}
+
+export type CertifiedSiblingPresenter = (
+    outputEffects: readonly CompressOutputEffect[],
+) => CertifiedSiblingPresentation[]
+
+/**
+ * Resolve the presented forms for one queue application. The snapshot and the compaction view are
+ * resolved ONCE and shared by every intent, so two intents in one batch cannot value the same
+ * occurrence against different views.
  *
  * Resolved lazily: a batch with no compress intent — or none with a surviving sibling — pays
  * nothing, which matters because both production callers construct this before they know whether
  * the batch has a closure at all.
  */
-export function createCertifiedSiblingValuer(
+export function createCertifiedSiblingPresenter(
     state: SessionState,
     messages: WithParts[],
-): CertifiedSiblingValuer {
-    let shared: SharedValuationContext | null = null
-    const resolveShared = (): SharedValuationContext => {
+): CertifiedSiblingPresenter {
+    let shared: SharedPresentationContext | null = null
+    const resolveShared = (): SharedPresentationContext => {
         if (shared) return shared
         const compression = certifiedCurrentCompressionSnapshot(state, messages)
         const compacted = new Set<string>()
@@ -150,7 +174,7 @@ export function createCertifiedSiblingValuer(
             const parent = compression.raw.messagesById.get(located.parentMessageId)
             if (parent && isNativelyCompacted(state, parent as WithParts)) compacted.add(callID)
         }
-        shared = { compression, compactedCallIds: compacted, counters: pairedBodyCounter(state) }
+        shared = { compression, compactedCallIds: compacted }
         return shared
     }
 
@@ -161,10 +185,10 @@ export function createCertifiedSiblingValuer(
         // `subsumed-by-parent-removal`". Re-filtering by disposition here would be a second
         // membership rule free to disagree with the one that writes the bytes.
         const induced = buildCompressInducedRevisionCandidates(outputEffects)
-        if (induced.size === 0) return { ordinary: 0, legacy: 0 }
+        if (induced.size === 0) return []
 
         try {
-            const { compression, compactedCallIds, counters } = resolveShared()
+            const { compression, compactedCallIds } = resolveShared()
             const targetCallIds = [...induced.keys()]
             const snapshot = {
                 raw: compression.raw,
@@ -201,8 +225,7 @@ export function createCertifiedSiblingValuer(
                 compression.commitSurvives,
             )
 
-            let ordinary = 0
-            let legacy = 0
+            const presented: CertifiedSiblingPresentation[] = []
             for (const callId of targetCallIds) {
                 const activeBefore = before.get(callId)
                 const activeAfter = after.get(callId)
@@ -235,22 +258,93 @@ export function createCertifiedSiblingValuer(
                           activeAfter.canonicalPart,
                           activeAfter,
                       )
-                const beforeCount = counters.count(beforeText)
-                const afterCount =
-                    afterText === undefined ? { ordinary: 0, legacy: 0 } : counters.count(afterText)
-                const structure = wholePartRemoved ? TOOL_OVERHEAD : 0
-                // SIGNED — no clamp. A stub larger than the body it replaces is growth this batch
-                // genuinely costs, and clamping it is the omission this module exists to close.
-                ordinary += beforeCount.ordinary - afterCount.ordinary + structure
-                legacy += beforeCount.legacy - afterCount.legacy + structure
+                presented.push({ callId, beforeText, afterText, wholePartRemoved })
             }
-            return { ordinary, legacy }
+            return presented
         } catch (error) {
             if (error instanceof CertifiedClosurePresentationError) throw error
             throw new CertifiedClosurePresentationError(
-                "the certified sibling closure could not be valued at its presented representation",
+                "the certified sibling closure could not be resolved at its presented representation",
                 error,
             )
         }
+    }
+}
+
+/**
+ * The ordinary/legacy pair, priced from the shared presentation. The exported signature is
+ * unchanged from the form `bind.ts`, `staged-queue.ts`, `hooks.ts` and `execute.ts` already consume.
+ *
+ * The counter pair is resolved lazily and only once a closure actually exists, which preserves the
+ * property the previous single-function form had: a batch with no surviving sibling pays nothing.
+ */
+export function createCertifiedSiblingValuer(
+    state: SessionState,
+    messages: WithParts[],
+): CertifiedSiblingValuer {
+    const present = createCertifiedSiblingPresenter(state, messages)
+    let counters: ReturnType<typeof pairedBodyCounter> | null = null
+    return (outputEffects) => {
+        const presentations = present(outputEffects)
+        if (presentations.length === 0) return { ordinary: 0, legacy: 0 }
+        counters ??= pairedBodyCounter(state)
+        let ordinary = 0
+        let legacy = 0
+        for (const presented of presentations) {
+            const beforeCount = counters.count(presented.beforeText)
+            const afterCount =
+                presented.afterText === undefined
+                    ? { ordinary: 0, legacy: 0 }
+                    : counters.count(presented.afterText)
+            const structure = presented.wholePartRemoved ? TOOL_OVERHEAD : 0
+            // SIGNED — no clamp. A stub larger than the body it replaces is growth this batch
+            // genuinely costs, and clamping it is the omission this module exists to close.
+            ordinary += beforeCount.ordinary - afterCount.ordinary + structure
+            legacy += beforeCount.legacy - afterCount.legacy + structure
+        }
+        return { ordinary, legacy }
+    }
+}
+
+/**
+ * CP-ctx-058 §5.3 step 4 — the SAME closure, priced in the overflow projection's P.
+ *
+ * ⚠ WHY A SINGLE COUNTER HERE IS THE PRODUCTION CONTRACT AND NOT THE HAZARD b2-ii REJECTED. That
+ * landing declined an *injectable* counter parameter on the paired valuer, because a caller free to
+ * pass any counter reopens "two counters that happen to agree": the unit fixture would price with
+ * `COUNT` while production priced with `pairedBodyCounter`, and the test could not see the
+ * difference. The hazard was arbitrary provenance, not arity.
+ *
+ * This entry's counter has exactly one legitimate source — `resolveTransactionCounter` over the
+ * step's bound `ProjectionCurrency` — and that is what makes it the contract rather than an
+ * injection point: the number it produces is denominated in the arithmetic the projection is
+ * actually spending, which is the whole of what step 4 asks for. Callers pass a `price` closure
+ * rather than the counter itself so this module stays free of `overflow-currency` imports and the
+ * §5.4 guarded surface (`tryCount`) stays single-homed where its degradation policy lives.
+ *
+ * MEMBERSHIP AND PRESENTATION ARE SHARED WITH THE PAIRED VALUER, by construction: both walk
+ * `presentCertifiedSiblings`. So P and E can differ in arithmetic and cannot differ in *what they
+ * priced* — the property that makes the two figures comparable instead of merely adjacent.
+ */
+export type CertifiedSiblingValuerInP = (
+    outputEffects: readonly CompressOutputEffect[],
+) => number
+
+export function createCertifiedSiblingValuerInP(
+    state: SessionState,
+    messages: WithParts[],
+    price: (texts: readonly string[]) => number,
+): CertifiedSiblingValuerInP {
+    const present = createCertifiedSiblingPresenter(state, messages)
+    return (outputEffects) => {
+        let total = 0
+        for (const presented of present(outputEffects)) {
+            const structure = presented.wholePartRemoved ? TOOL_OVERHEAD : 0
+            total +=
+                price(presented.beforeText) -
+                (presented.afterText === undefined ? 0 : price(presented.afterText)) +
+                structure
+        }
+        return total
     }
 }

@@ -997,6 +997,51 @@ export function sumRemovedMessages(
     counter: OrdinaryBodyCounter = activeOrdinaryCounter(state),
     unwithheldActive?: ActiveRepresentationTable,
 ): number {
+    const collected = collectRemovedMass(
+        state,
+        removedIds,
+        messages,
+        compressionOmittedMessageIds,
+        unwithheldActive,
+    )
+    return countBody(counter, collected.contents) + removedMassOverhead(collected)
+}
+
+/**
+ * CP-ctx-058 §5.3 step 4 — the removed mass this range contributes, COLLECTED but not yet priced.
+ *
+ * ⚠ THIS SPLIT EXISTS SO ONE MEMBERSHIP WALK CAN SERVE TWO CURRENCIES WITH DIFFERENT FAILURE
+ * POLICIES, which is a requirement rather than a tidiness. The ordinary/legacy pair counts through
+ * `countBody`, whose failure is an `OrdinaryAccountingError` naming a `profileId`. The overflow
+ * projection's P counts through §5.4's guarded surface (`tryCountBatch`), whose failure degrades to
+ * labelled bytes or drops a candidate. The two counters are also structurally incompatible —
+ * `OrdinaryBodyCounter` carries `{profileId, algorithmRevision, assetId}` and `OverflowTokenCounter`
+ * carries `{kind}` — so a shared *counter* parameter is not available and fabricating the missing
+ * descriptor fields would be exactly the false label §5.4 forbids ("no number from X reported
+ * solely as Y").
+ *
+ * What is shared is therefore the WALK, not the arithmetic: membership, the model-view exclusion,
+ * the presented-form resolution and the structural tallies are one decision, and each currency
+ * applies its own counting rule to the identical `contents`. That is what makes a P figure
+ * METHODOLOGICALLY COMPARABLE to the E figure rather than a second opinion about the same mass —
+ * the comparability §5.3 step 4 depends on when it asks for the queue's certified affected
+ * topology "in P".
+ */
+export interface CollectedRemovedMass {
+    /** Every presented text this range removes, in walk order. Priced by the caller's currency. */
+    readonly contents: string[]
+    readonly msgCount: number
+    readonly toolCount: number
+    readonly thinkingCount: number
+}
+
+export function collectRemovedMass(
+    state: SessionState,
+    removedIds: Set<string>,
+    messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
+    unwithheldActive?: ActiveRepresentationTable,
+): CollectedRemovedMass {
     const contents: string[] = []
     let msgCount = 0
     let toolCount = 0
@@ -1027,11 +1072,19 @@ export function sumRemovedMessages(
             }
         }
     }
+    return { contents, msgCount, toolCount, thinkingCount }
+}
+
+/**
+ * The per-view structural envelope (DD-6), which is CURRENCY-FREE by construction: these are
+ * counts of wrappers the API charges, not text any tokenizer reads. Both currencies add the same
+ * number, which is why it lives beside the walk rather than inside either pricing path.
+ */
+export function removedMassOverhead(collected: CollectedRemovedMass): number {
     return (
-        countBody(counter, contents) +
-        msgCount * MSG_OVERHEAD +
-        toolCount * TOOL_OVERHEAD +
-        thinkingCount * THINKING_OVERHEAD
+        collected.msgCount * MSG_OVERHEAD +
+        collected.toolCount * TOOL_OVERHEAD +
+        collected.thinkingCount * THINKING_OVERHEAD
     )
 }
 
@@ -1122,21 +1175,49 @@ export function measureMessageTokenPairFor(
  * (logger disabled so the estimate pass emits nothing — MED-a), discards it. Returns null on any
  * clone/transform failure (degradation rung DD-5: caller skips the estimate + baseline this op).
  */
-export function computeLiveRemoved(
+/**
+ * CP-ctx-058 §5.3 step 4 — THE SPECULATIVE REPRESENTATION, resolved once and priced N times.
+ *
+ * This is `computeLiveRemoved`'s entire failure surface, lifted verbatim so that more than one
+ * currency can be denominated against ONE representation decision. Nothing here is currency-aware:
+ * which blocks are creditable, which messages survive, and what presented form each removed output
+ * takes are all questions about the RANGE, and they are answered identically whatever counter
+ * eventually prices the answer.
+ *
+ * ⚠ WHY THIS SPLIT IS THE LOAD-BEARING ONE FOR STEP 4. E's per-intent `before` is not an apply-time
+ * measurement — it is the staged `liveRemoved` this function's caller produced at STAGING time by
+ * this exact speculative re-render (clone the removed messages, run the real `applyManagement` on
+ * the clone with a disabled logger, then `resolveUnwithheldActive()`). A P figure that priced the
+ * same mass by any OTHER method would not be comparable to E; it would be a second opinion, and
+ * this CP has corrected the two-methods-that-agree-until-they-don't hazard repeatedly. Exposing the
+ * representation lets P re-run the SAME method and differ from E only in arithmetic.
+ *
+ * `null` on any failure, exactly as before: a representation that cannot be resolved is not a zero.
+ */
+export interface RemovedMassRepresentation {
+    readonly estimateState: SessionState
+    readonly removedCopy: WithParts[]
+    readonly omittedMessageIds: ReadonlySet<string>
+    readonly unwithheldActive: ActiveRepresentationTable
+    /** The creditable consumed-block summaries, decided by representation and priced by currency. */
+    readonly consumedSummaries: string[]
+    readonly removedIds: Set<string>
+}
+
+export function resolveRemovedMassRepresentation(
     state: SessionState,
     config: PluginConfig,
     rawMessages: WithParts[],
     manageableMessageIds: string[],
     consumedBlockIds: number[],
     activeBlocks?: ReadonlyMap<number, CompressSummary>,
-): { liveRemoved: number; consumedSummaryTokens: number; legacyLiveRemoved: number; legacyConsumedSummaryTokens: number } | null {
-    const counters = pairedBodyCounter(state)
+): RemovedMassRepresentation | null {
     let removedCopy: WithParts[]
     let estimateState: SessionState
     let omittedMessageIds: ReadonlySet<string>
     let unwithheldActive: ActiveRepresentationTable
     // WHICH blocks are creditable is representation, so it is decided inside the try below; WHAT
-    // they weigh is currency, so it is counted after the catch with everything else. Splitting the
+    // they weigh is currency, so it is counted by the caller. Splitting the
     // two keeps both invariants: a representation failure returns null, and a counter failure is
     // never reported as a successful zero.
     let consumedSummaries: string[]
@@ -1223,7 +1304,36 @@ export function computeLiveRemoved(
     } catch {
         return null
     }
-    const removedIds = new Set(manageableMessageIds)
+    return {
+        estimateState,
+        removedCopy,
+        omittedMessageIds,
+        unwithheldActive,
+        consumedSummaries,
+        removedIds: new Set(manageableMessageIds),
+    }
+}
+
+export function computeLiveRemoved(
+    state: SessionState,
+    config: PluginConfig,
+    rawMessages: WithParts[],
+    manageableMessageIds: string[],
+    consumedBlockIds: number[],
+    activeBlocks?: ReadonlyMap<number, CompressSummary>,
+): { liveRemoved: number; consumedSummaryTokens: number; legacyLiveRemoved: number; legacyConsumedSummaryTokens: number } | null {
+    const counters = pairedBodyCounter(state)
+    const representation = resolveRemovedMassRepresentation(
+        state,
+        config,
+        rawMessages,
+        manageableMessageIds,
+        consumedBlockIds,
+        activeBlocks,
+    )
+    if (!representation) return null
+    const { estimateState, removedCopy, omittedMessageIds, unwithheldActive, consumedSummaries, removedIds } =
+        representation
     const consumedSummaryTokens = countBody(counters.ordinary, consumedSummaries)
     // UNWRAPPED identity (CP-ctx-058 L4 fixes 4): `counters.ordinary` is session-bound, so a bare
     // `===` against the raw legacy counter is permanently false and the legacy twin would be
