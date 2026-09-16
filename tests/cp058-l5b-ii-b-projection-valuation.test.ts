@@ -40,7 +40,7 @@ import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { blockGrantKey } from "../lib/messages/utils.js"
 import { updateContextUsage, applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { projectOverflow, PER_MESSAGE_OVERHEAD } from "../lib/messages/overflow-protection.js"
-import { productionFixture } from "./cp054-production-fixture.js"
+import { cold, message, observe, productionFixture, text } from "./cp054-production-fixture.js"
 import type { OverflowTokenCounter } from "../lib/token-utils.js"
 
 /** P (bytes) != E (unscaled legacy) — the population activation exists to serve. */
@@ -392,45 +392,181 @@ describe("CP-ctx-058 ii-b-1c gate (b) — COMPRESS yields post-install forms", (
  * premise. The repair is to stop seeding state and let a REAL compress mint the block — staging then
  * the real apply — which is the producer-driven route.
  */
-describe("CP-ctx-058 ii-b-1c gate (b) — BLOCK prune is NOT expressed by design C (measured)", () => {
-    it("a real block prune leaves the summary standing and credits zero", async () => {
-        const f = await stagedOverflowFixture(MATCHED)
-        // THE REAL APPLY — this is what mints the block, and it is why the block renders at all.
-        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-        assert.ok(applied, "fixture: the compress installed")
-        const blockIds = f.state.outputAuthority.records
-            .map((r: any) => r.createdBlockId)
-            .filter((id: any) => typeof id === "number")
-        assert.ok(blockIds.length > 0, "fixture: the apply minted a block")
-        const blockId = blockIds[0]
+/**
+ * Where "SUMMARY PROOF" is rendered, by message and part type. ONE definition, used by the step-0
+ * live census and by the projection census below, so the two sides of the comparison cannot drift.
+ */
+function summaryOccurrences(view: any[]): string[] {
+    const where: string[] = []
+    for (const m of view) {
+        for (const p of (m.parts ?? []) as any[]) {
+            const t = typeof p?.text === "string" ? p.text : String(p?.state?.output ?? "")
+            if (t.includes("SUMMARY PROOF")) where.push(`${m.info.id}/${p.type}`)
+        }
+    }
+    return where
+}
 
-        // Re-bind so the valuation has a transaction, and re-seed the trigger.
-        updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
-        const tx = f.state.overflowBoundEffects?.transaction
-        assert.ok(tx, "fixture: a transaction is bound for the block-prune step")
-        f.state.contextAwareness.lastTokenCount = 19_999
-        tx.base = 19_999
+/**
+ * Mint a REAL block: stage a compress, then let the REAL overflow preflight install it.
+ *
+ * Returns the live census on BOTH sides of the mint, which is what calibrates the instrument in both
+ * directions — see the step-0 case.
+ */
+async function mintedBlockFixture() {
+    const f = await stagedOverflowFixture(MATCHED)
+    const preMint = summaryOccurrences(observe(f, f.raw).model)
+    // THE REAL APPLY — this is what mints the block, and it is why the block renders at all.
+    const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+    assert.ok(applied, "fixture: the compress installed")
+    const blockIds = f.state.outputAuthority.records
+        .map((r: any) => r.createdBlockId)
+        .filter((id: any) => typeof id === "number")
+    assert.ok(blockIds.length > 0, "fixture: the apply minted a block")
+    const postMint = summaryOccurrences(observe(f, f.raw).model)
+    return { f, blockId: blockIds[0] as number, preMint, postMint }
+}
 
-        // THE REAL PRODUCER, not a hand-built draft. `executePruneOperation` routes a `bN` ref to
-        // `stageBlockPrune`, which resolves the block against the certifying `activeBlocks` snapshot
-        // and enforces the CP-038 RA-1 GRANT. A hand-staged `blocks: [...]` draft bypasses both —
-        // measured: it staged an operation the projected install then declined to express, which
-        // reads as a design-C failure and is actually a skipped guard.
-        f.state.promotedCallIds.add(blockGrantKey(blockId))
-        f.ready()
-        const staged = await executePruneOperation(
-            f.context,
-            { sessionID: f.state.sessionId!, messageID: "body-author" },
-            [`b${blockId}`],
-            "noise",
-            "Prune",
+/**
+ * Grant and stage a block prune through the REAL PRODUCER, not a hand-built draft.
+ *
+ * `executePruneOperation` routes a `bN` ref to `stageBlockPrune`, which resolves the block against
+ * the certifying `activeBlocks` snapshot and enforces the CP-038 RA-1 GRANT. A hand-staged
+ * `blocks: [...]` draft bypasses both — measured: it staged an operation the projected install then
+ * declined to express, which reads as a design-C failure and is actually a skipped guard.
+ */
+async function stageGrantedBlockPrune(f: any, blockId: number, advanceTail = false) {
+    if (advanceTail) {
+        // ⚠ A SECOND COMMIT NEEDS ITS OWN IDENTITY, and the fixture is what has to supply it.
+        //
+        // `commitIdentityKey` keys a `request-tail` commit on the RAW tail message, its tail part,
+        // that part's index and the ordered-part fingerprint. `applyQueueOnOverflowPreflight` never
+        // mutates `raw`, so two applies over an unadvanced transcript bind the SAME identity — and
+        // CJ-4.2 then re-validates the FIRST commit's exact record against the SECOND commit's
+        // pre-commit omit set, which by then already contains what that record newly omitted.
+        // Measured: `marginallyNewlyOmittedMessageIds is not omittedMessageIds minus the pre-commit
+        // derived omit set (CJ-4.2) (block b1)` — the validator naming b1, a record this queue does
+        // not touch. In production a second auto-apply cannot share a tail: the agent must author a
+        // new tool call to stage anything, which appends to `raw`. So the transcript advances here.
+        f.raw = [...f.raw, message("later-turn", 10, [text("later-text", "a subsequent turn")])]
+    }
+    // Re-bind so the valuation has a transaction, and re-seed the trigger.
+    updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
+    const tx = f.state.overflowBoundEffects?.transaction
+    assert.ok(tx, "fixture: a transaction is bound for the block-prune step")
+    f.state.contextAwareness.lastTokenCount = 19_999
+    tx.base = 19_999
+    f.state.promotedCallIds.add(blockGrantKey(blockId))
+    f.ready()
+    const staged = await executePruneOperation(
+        f.context,
+        { sessionID: f.state.sessionId!, messageID: "body-author" },
+        [`b${blockId}`],
+        "noise",
+        "Prune",
+    )
+    assert.equal(
+        f.state.stagedOps.length,
+        1,
+        `fixture: the real tool staged a block prune (${JSON.stringify(staged)?.slice(0, 220)})`,
+    )
+    assert.ok((f.state.stagedOps[0] as any).blocks, "fixture: the staged op carries `blocks`")
+}
+
+/**
+ * ⚠ STEP 0 — THE CONTROL THAT WAS NEVER RUN, AND IT DECIDES WHICH INVESTIGATION IS WORTH RUNNING.
+ *
+ * §7.45 measured that design C's PROJECTED after-view keeps the block's summary and attributed that
+ * to the projection. The attribution was never tested: nobody established that the LIVE install
+ * expresses the block prune either. If the live render also keeps the summary, this is not a
+ * design-C gap at all, and every projection-side hypothesis about it is mis-framed.
+ *
+ * The instrument is `observe` — the production-shaped live render: it clones `raw`, runs the real
+ * `applyManagement` over LIVE state, and asserts the raw evidence is unmutated. It is calibrated in
+ * BOTH directions, because an instrument shown only to report ABSENCE has not been shown to report
+ * PRESENCE (§7.45's rule, earned against a mojibake'd capture that read nine live names as missing).
+ */
+describe("CP-ctx-058 ii-b-1c STEP 0 — does the LIVE install express a block prune?", () => {
+    it("the live render expresses a live install at all (sync prune, both directions)", async () => {
+        const f = await stagedOverflowFixture(MATCHED, "prune")
+        const before = observe(f, f.raw)
+        assert.ok(
+            String(before.output("bodyBB") ?? "").includes("RAW bodyBB"),
+            "premise: the raw body renders live BEFORE the install",
+        )
+        const installed = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        assert.ok(installed, "premise: the sync prune installed live through the real preflight")
+        const after = observe(f, f.raw)
+        assert.ok(
+            !String(after.output("bodyBB") ?? "").includes("RAW bodyBB"),
+            "the live render EXPRESSES a live install — so a survival below is about the block domain, not this instrument",
+        )
+    })
+
+    it("MEASURED: the live census across mint and block-prune install", async () => {
+        const { f, blockId, preMint, postMint } = await mintedBlockFixture()
+        assert.deepEqual(
+            preMint,
+            [],
+            "NEGATIVE CONTROL: with no block minted the live render censuses ZERO summaries",
         )
         assert.equal(
-            f.state.stagedOps.length,
+            postMint.length,
             1,
-            `fixture: the real tool staged a block prune (${JSON.stringify(staged)?.slice(0, 220)})`,
+            `POSITIVE CONTROL: a real minted block renders its summary exactly once live (${JSON.stringify(postMint)})`,
         )
-        assert.ok((f.state.stagedOps[0] as any).blocks, "fixture: the staged op carries `blocks`")
+        await stageGrantedBlockPrune(f, blockId, true)
+        const installed = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        assert.ok(
+            installed,
+            "premise: the granted block prune installed on LIVE state through the real preflight",
+        )
+        assert.ok(installed.opCount > 0, "premise: the install applied the operation rather than voiding it")
+        const afterLive = summaryOccurrences(observe(f, f.raw).model)
+        // ⚠ THE RESULT THAT REFRAMES §7.45. The LIVE install DOES express the block prune: the
+        // summary is gone. So the projected after-view keeping it is a genuine projection/live
+        // DIVERGENCE, not a block-prune rendering property — and §7.45's attribution, which was
+        // never tested against this side, is confirmed in direction while its cause was not yet
+        // known. The cause is `bound`; see the block case below.
+        assert.deepEqual(
+            afterLive,
+            [],
+            `the LIVE install removes the block's summary (${JSON.stringify(afterLive)})`,
+        )
+    })
+
+    it("the EXPLICIT path expresses it too, and its PERSISTED projection agrees with live", async () => {
+        // THE BRANCH OBLIGATION, discharged with the REAL WRITER rather than by reading the call
+        // site. `projectPostInstallState` also builds explicit execute's persisted candidate, so if
+        // it could not apply block deletions the sidecar would retain a block the live install
+        // deleted — the persisted/live disagreement class measured at 19,485 vs 19,486. It does not
+        // arise: `execute.ts:363` hands that projection the SAME `bound` it hands the live install
+        // at `:371`, and a bound install installs the removal record (`staged-queue.ts:2656`).
+        // Asserted here by restoring from the persisted sidecar and rendering THAT.
+        const { f, blockId, postMint } = await mintedBlockFixture()
+        assert.equal(postMint.length, 1, "premise: the block's summary renders before the prune")
+        await stageGrantedBlockPrune(f, blockId, true)
+        const result: any = await f.execute()
+        assert.ok(
+            !result?.isError,
+            `premise: execute-management applied the block prune (${JSON.stringify(result)?.slice(0, 240)})`,
+        )
+        const live = summaryOccurrences(observe(f, f.raw).model)
+        assert.deepEqual(live, [], "the explicit live install expresses the block prune")
+        const restored = await cold(f, f.raw)
+        const persisted = summaryOccurrences(observe(restored, f.raw).model)
+        assert.deepEqual(
+            persisted,
+            live,
+            "the PERSISTED projection agrees with live — no persisted/live disagreement",
+        )
+    })
+})
+
+describe("CP-ctx-058 ii-b-1c gate (b) — BLOCK prune is NOT expressed by design C (measured, cause named)", () => {
+    it("the UNBOUND projection keeps the summary and credits zero; the BOUND install removes it and credits", async () => {
+        const { f, blockId } = await mintedBlockFixture()
+        await stageGrantedBlockPrune(f, blockId, true)
 
         const views = viewsOf(f)
         const rawText = (view: any[]) =>
@@ -448,38 +584,37 @@ describe("CP-ctx-058 ii-b-1c gate (b) — BLOCK prune is NOT expressed by design
             beforeText.includes("SUMMARY PROOF"),
             "premise: the before-view renders the real block's summary",
         )
-        // ⚠ MEASURED, AND RECORDED AS A FINDING RATHER THAN ASSERTED AS A SUCCESS.
+        // ⚠ MEASURED, RECORDED AS A FINDING, AND — SINCE STEP 0 — WITH ITS CAUSE NAMED.
         //
-        // The block prune here is REAL: `executePruneOperation` routed `b<N>` to `stageBlockPrune`,
-        // which resolved it against the certifying `activeBlocks` snapshot and enforced the CP-038
-        // RA-1 grant. Yet the after-view still renders the block's summary, and the P effect is
-        // exactly 0.
+        // §7.45 measured the survival below and could not say WHICH store retained the block;
+        // naming one on that evidence would have been a guess. Step 0 above supplies the missing
+        // half: the LIVE install of this same queue REMOVES the summary, on both application paths,
+        // and the persisted projection agrees with live. So this is a genuine projection/live
+        // divergence, and its cause is not a store at all — it is an ARGUMENT.
         //
-        // The summary occurs in EXACTLY ONE place in both views — a synthesized `msg_icm_summary_*`
-        // message — so this is not a stray match against the compress tool's own output, which was
-        // the obvious instrument explanation and is ruled out by the location census below.
+        // `renderProjectionValuationViews` calls `projectPostInstallState(..., bound = null, ...)`,
+        // which forwards that `null` to `installStagedQueue` (`execute.ts:740`). There
+        // (`staged-queue.ts:2617-2643`, CP-033 B-1) an UNBOUND install withholds block-removal and
+        // region operations WHOLE and by design — "with no bound commit there is no removal record,
+        // so a block prune must be a TRUE NO-OP rather than a silent non-effect ... it adds no
+        // removal record to the graph, contributes no applied line item, and earns no token
+        // credit." The withholding is one call, `withheldStagedEffectsOf(computed.blockRemovals,
+        // computed.regionApplications)` (`:2466`), so REGION prune and REGION extract-distill are
+        // withheld by the SAME rule — predicted from that shared call, not measured here.
         //
-        // WHAT THIS ESTABLISHES: design C's after-view does not express a BLOCK-domain removal.
-        // `applyManagement` synthesizes the summary message from the compression view's active
-        // blocks, and the projected install does not remove the block from whatever that replay
-        // reads. WHAT IT DOES NOT ESTABLISH: which store that is. Naming a resolver here would be a
-        // guess, and the audit is better served by the precise observation than by a plausible one.
+        // The two figures below are the diagnosis by DEMONSTRATION rather than by source reading:
+        // the same staged queue, valued by design C and then installed for real. R-C5's
+        // tracelessness is what makes taking both from one fixture sound.
         //
-        // The safety consequence is the conservative one and it is observed rather than argued: an
-        // unexpressed kind credits ZERO, so the base is under-adjusted, the projection stays HIGHER
-        // than reality, and overflow withholds more than strictly necessary.
-        const occurrences = (view: any[]) => {
-            const where: string[] = []
-            for (const m of view) {
-                for (const p of (m.parts ?? []) as any[]) {
-                    const t = typeof p?.text === "string" ? p.text : String(p?.state?.output ?? "")
-                    if (t.includes("SUMMARY PROOF")) where.push(`${m.info.id}/${p.type}`)
-                }
-            }
-            return where
-        }
-        const beforeAt = occurrences(views.beforeMessages)
-        const afterAt = occurrences(views.afterMessages)
+        // NOT A SAFETY DEFECT, and the direction is what says so: an unexpressed kind credits ZERO,
+        // so the base is under-adjusted, the projection stays HIGHER than reality, and overflow
+        // withholds more than strictly necessary. It IS a capability gap — queue-first is the
+        // floor's cheapest recovery tier — and it stands against the module's own clause that a
+        // valuation "must never credit zero by absence". Closing it is a ruling, not a repair: it
+        // means giving the valuation a bound commit, which touches R-C5's clone discipline and the
+        // preflight's ordering. Left OPEN deliberately rather than guessed at.
+        const beforeAt = summaryOccurrences(views.beforeMessages)
+        const afterAt = summaryOccurrences(views.afterMessages)
         assert.equal(beforeAt.length, 1, `premise: exactly one rendered summary before (${JSON.stringify(beforeAt)})`)
         assert.deepEqual(
             afterAt,
@@ -500,9 +635,24 @@ describe("CP-ctx-058 ii-b-1c gate (b) — BLOCK prune is NOT expressed by design
             0,
             "RECORDED: an unexpressed kind credits ZERO — never a fabricated saving",
         )
+        // THE CONTRAST, and it carries its own non-zero premise. A pair of zeros agreeing would
+        // establish nothing — the degeneracy this CP's record names four times — so the real
+        // install's figure must be non-zero before the comparison means anything.
+        const installed = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        assert.ok(installed, "premise: the same queue DOES install when bound")
+        assert.ok(
+            installed.preAnchorDelta > 0,
+            `premise: the bound install credits a non-zero figure (${installed.preAnchorDelta})`,
+        )
+        assert.deepEqual(
+            summaryOccurrences(observe(f, f.raw).model),
+            [],
+            "and the bound install removes the very summary the unbound projection kept",
+        )
         console.log(
             `[gate b block] staged through the REAL producer; summary at ${JSON.stringify(beforeAt)} ` +
-                `survives; P effect = ${valued.totalDelta} (zero-credit bound observed)`,
+                `survives the UNBOUND projection; P effect = ${valued.totalDelta}; ` +
+                `the BOUND install credits ${installed.preAnchorDelta} and removes it`,
         )
     })
 })
