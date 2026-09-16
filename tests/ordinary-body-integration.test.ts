@@ -157,6 +157,7 @@ function acceptedState(counters: Awaited<ReturnType<typeof registry>>["registry"
         count: 80_000,
         usagePct: 8,
         provenance: "measured",
+        basis: { kind: "establish" },
         counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     assert.equal(selectProviderReading([reading])?.info.id, "a1")
@@ -547,6 +548,7 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
             count: 999_000,
             usagePct: 100,
             provenance: "measured",
+            basis: { kind: "establish" },
             counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         const messages = queueMessages(preflightState)
@@ -795,6 +797,7 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
                 count: 80_000,
                 usagePct: 8,
                 provenance: origin === "measured" ? "measured" : "derived",
+                basis: { kind: "establish" },
                 counterpart: {
                     kind: "common",
                     source: origin === "overflow-common" ? "overflow" : "provider",
@@ -917,7 +920,13 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         state.contextAwareness.lastUsagePct = null
         state.ordinaryCounterpart = { current: null, baseline: null }
         assert.throws(
-            () => setContextCount(state, { count: 7, usagePct: 1, provenance: "derived" }),
+            () =>
+                setContextCount(state, {
+                    count: 7,
+                    usagePct: 1,
+                    provenance: "derived",
+                    basis: { kind: "establish" },
+                }),
             /paired legacy witness/,
         )
         assert.equal(state.contextAwareness.lastTokenCount, null)
@@ -926,6 +935,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             count: 100,
             usagePct: 1,
             provenance: "measured",
+            basis: { kind: "establish" },
             counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         const messages = [assistant(state, "owner", 200)]
@@ -937,6 +947,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             count: 75,
             usagePct: 1,
             provenance: "derived",
+            basis: { kind: "establish" },
             counterpart: {
                 kind: "common",
                 source: "overflow",
@@ -977,6 +988,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             count: 400_000,
             usagePct: 40,
             provenance: "derived",
+            basis: { kind: "establish" },
             counterpart: {
                 kind: "paired",
                 legacyCount: 410_000,
@@ -1072,6 +1084,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
                     count: 90_000,
                     usagePct: 9,
                     provenance: "derived",
+                    basis: { kind: "establish" },
                     counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
                 })
             } else {
@@ -1079,6 +1092,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
                     count: 75_000,
                     usagePct: 8,
                     provenance: "derived",
+                    basis: { kind: "establish" },
                     counterpart: {
                         kind: "paired",
                         legacyCount: 76_000,
@@ -1118,6 +1132,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             count: 999_000,
             usagePct: 100,
             provenance: "measured",
+            basis: { kind: "establish" },
             counterpart: { kind: "common", source: "provider", baseline: { kind: "retain" } },
         })
         const messages = queueMessages(state)

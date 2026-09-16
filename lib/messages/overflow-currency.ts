@@ -271,6 +271,56 @@ export function buildOverflowProjectionTransaction(input: {
 }
 
 /**
+ * R2 — §5.2 ROW 5 MADE EXECUTABLE: continue the value's own projection lineage.
+ *
+ * Applied by a binder once its step-1 decision is known to have adopted NO usable reading (and so,
+ * on that path, performed no HOLD recomputation — the applier never runs). A separate operation
+ * rather than a branch inside `buildOverflowProjectionTransaction`, because the builder runs before
+ * that decision exists: it is the same seam at which the bound `reading` is already settled.
+ *
+ * WHAT THE AUDIT MEASURED WITHOUT THIS: an o200k O value of 56,732 survived the step, and the
+ * enrolled successor bound P back to Opus / the ordinary epoch — the projection continued in an
+ * arithmetic that did not produce its own base. Both branches also rebuilt `degradation` clean, so
+ * a degraded projection presented itself as healthy for as long as the value lived.
+ *
+ * The descriptor is rebuilt from the retained COUNTED SCOPE, not from `basisId`: the scope is the
+ * epoch string and embeds profileId + algorithmRevision + assetId (§5.6), which is the full triple
+ * P needs, while `basisId` is deliberately only the bare id.
+ *
+ * Returns whether it applied, so the caller knows to re-resolve the executable counter — P has
+ * changed, and a counter resolved against the pre-continuation profile would denominate the terms
+ * in the arithmetic this function just corrected.
+ */
+export function applyRetainedOverflowContinuation(
+    transaction: OverflowProjectionTransaction,
+    retained: ContextCountBasis | null | undefined,
+): boolean {
+    if (!retained || retained.origin !== "overflow-projection") return false
+    // Captured BEFORE the scope is overwritten: E stays the session's ordinary epoch, and only P
+    // moves to O's profile. Comparing the post-continuation scope against itself would report
+    // "same arithmetic" unconditionally and silently disable the retain gate.
+    const epochAtBind = transaction.countedScope
+    const carriedDescriptor = epochBodyDescriptor(retained.countedScope)
+    const carriedProfile: OverflowProjectionProfile | null =
+        carriedDescriptor && carriedDescriptor.profileId !== LEGACY_BODY_PROFILE_ID
+            ? {
+                  profileId: carriedDescriptor.profileId,
+                  algorithmRevision: carriedDescriptor.algorithmRevision,
+                  assetId: carriedDescriptor.assetId,
+              }
+            : null
+    transaction.profile = carriedProfile
+    transaction.origin = "overflow-projection"
+    transaction.countedScope = retained.countedScope
+    transaction.degradation = retained.degradation
+    transaction.growthBoundaryMessageId = retained.growthBoundaryMessageId ?? null
+    transaction.requiresPValuation =
+        (epochBodyDescriptor(epochAtBind)?.profileId ?? LEGACY_BODY_PROFILE_ID) !==
+        projectionArithmeticIdentity(carriedProfile, transaction.identity)
+    return true
+}
+
+/**
  * The transaction's executable counter, resolved from the PROCESS registry.
  *
  * ⚠ USE IS MARKED ON THE COUNTER, NOT HERE — "who counts, not who calls", which is the rule L4
@@ -448,6 +498,11 @@ export function projectionWritebackBasis(
     transaction: OverflowProjectionTransaction | null | undefined,
     consumedReasoning: number,
     fallbackScope: string | null,
+    /**
+     * R2 — the newest message in the view this projection priced. Its growth term already covers
+     * everything up to here, so a successor anchors from it instead of re-walking the same content.
+     */
+    growthBoundaryMessageId: string | null,
 ): ContextCountBasis {
     return {
         origin: transaction?.origin ?? "overflow-projection",
@@ -455,6 +510,7 @@ export function projectionWritebackBasis(
         countedScope: transaction?.countedScope ?? fallbackScope,
         consumedReasoning,
         degradation: transaction?.degradation ?? null,
+        growthBoundaryMessageId,
     }
 }
 

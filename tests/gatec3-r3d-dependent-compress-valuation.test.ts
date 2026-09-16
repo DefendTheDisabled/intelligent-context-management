@@ -49,6 +49,7 @@ async function fixture() {
         count: BASE,
         usagePct: 10,
         provenance: "measured",
+        basis: { kind: "establish" },
         counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     return f

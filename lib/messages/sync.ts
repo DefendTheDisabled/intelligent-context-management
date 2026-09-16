@@ -854,6 +854,23 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
                 count,
                 usagePct: displayPct,
                 provenance,
+                // R1 — THIS PRODUCER ALWAYS ESTABLISHES, and `provenance` already selects which
+                // lineage it establishes: a genuine accepted reading → `provider-measured`, a HOLD
+                // recomputation → `ordinary-epoch`.
+                //
+                // ⚠ THE HOLD ARM IS FINDING B, AND IT IS WHY THERE IS NO DEFAULT. This branch
+                // re-derives its number as `baselineCount + estimatePostAnchorGrowth(...)` using the
+                // epoch's own counter — new arithmetic from an anchor, i.e. a DIFFERENT PRODUCER
+                // from whatever last wrote the scalar. Under the superseded "derived carries" rule
+                // it inherited a preceding overflow projection's label: measured, a HOLD of 73,151
+                // arriving after an O value of 77,312 was tagged `overflow-projection` and re-armed
+                // its 900 consumed reasoning. The value is anchored E, and it says so.
+                //
+                // Note what this does NOT do: when the observer finds no usable reading, this
+                // producer never runs (`readingUsable: false` returns above the applier), so nothing
+                // is written and the O value and its basis survive intact — which is exactly the
+                // state R2's binders read to continue the projection in O's own currency.
+                basis: { kind: "establish" },
                 counterpart:
                     nextBaseline?.active
                         ? {

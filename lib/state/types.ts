@@ -2137,6 +2137,26 @@ export interface ContextCountBasis {
      * step re-derived from it, and that is the precise failure this field exists to prevent.
      */
     degradation: OverflowCountDegradation | null
+    /**
+     * R2 — WHERE THIS VALUE'S GROWTH COVERAGE ENDS. Set only by an overflow writeback.
+     *
+     * An O value is a TOTAL for the view at the moment it was projected: its `postReadingGrowth`
+     * term already priced everything present then. A successor that re-walks the same messages
+     * therefore charges that content twice — measured by the audit as growth already inside the O
+     * value being priced again.
+     *
+     * The id of the newest message in the view O priced is what separates "already inside this
+     * number" from "new since it". Resolved by IDENTITY rather than position, exactly as a bound
+     * reading is (`resolveOverflowAnchorIndex` case 2), because management may remove messages
+     * after it.
+     *
+     * ⚠ THIS IS AN ANCHOR, NOT A LICENCE TO SKIP. It supplies the growth anchor PA-3 could not
+     * (no usable reading), but it does NOT override `requiresFullCurrentViewProjection`: restored
+     * content carries an OLD creation time while being genuinely new to the view relative to O, so
+     * the restoration guard is consulted first and still full-projects. Under-projecting on the
+     * transport floor is the failure that matters here; this only removes a duplicate charge.
+     */
+    growthBoundaryMessageId?: string | null
 }
 
 /**
@@ -2234,6 +2254,15 @@ export interface OverflowProjectionTransaction {
      * misdenomination C-4 and §5.3 step 3 exist to prevent.
      */
     stale?: boolean
+    /**
+     * R2 — this projection CONTINUES a prior overflow value, and its growth is anchored here.
+     *
+     * Set only by the O-continuation branch of `buildOverflowProjectionTransaction`, copied from
+     * the retained basis. Its presence is what distinguishes "this step continues O" from "this
+     * step's own writeback has just set `origin` to overflow-projection", which is why the anchor
+     * resolver keys on this field rather than on `origin`.
+     */
+    growthBoundaryMessageId?: string | null
 }
 
 /**

@@ -34,6 +34,7 @@ import {
     resolveQueueCurrencyIdentity,
 } from "./messages/overflow-protection"
 import {
+    applyRetainedOverflowContinuation,
     buildOverflowProjectionTransaction,
     resolveTransactionCounter,
 } from "./messages/overflow-currency"
@@ -619,6 +620,19 @@ export function applyQueueOnOverflowPreflight(
                     source: "preflight-v2",
                     baseline: { kind: "retain" },
                 },
+                // R1 — CARRY, and this is the one site where that is the honest answer.
+                //
+                // What must be unchanged for a carry is the PROVENANCE, not the magnitude: a basis
+                // records what produced the lineage, and removing applied content from a value does
+                // not change what counted it, its origin or its scope. This caller contributes no
+                // new arithmetic — it subtracts a delta it just applied, in that value's own
+                // currency.
+                //
+                // Contrast the HOLD recomputation, which RE-DERIVES `anchor + growth` with the
+                // epoch's counter: that is a different producer and establishes instead. Tagging
+                // this one `establish` would erase an overflow lineage the next transform's binder
+                // depends on (R2); tagging the HOLD one `carry` is the mislabel R1 exists to close.
+                basis: { kind: "carry" },
             })
         }
         // CP-ctx-058 L5b-ii — THE APPLIED QUEUE ADJUSTS THIS TRANSACTION'S OWN BASE.
@@ -1552,6 +1566,23 @@ export function updateContextUsage(
         ? (outcome.transition.providerReading?.identity ?? null)
         : null
 
+    // CP-ctx-058 R2 — §5.2 ROW 5: NO USABLE READING, SO CONTINUE THE VALUE'S OWN LINEAGE.
+    //
+    // Applied at this seam and not at the builder because the builder runs above, before the
+    // observer's decision exists — this is the same place the bound `reading` is settled for the
+    // same reason. `!readingUsable` is the whole condition: the applier is reached only below the
+    // early return underneath this block, so no HOLD recomputation can have run on this path.
+    //
+    // Without it the successor rebinds P from the ordinary epoch and projects a base it did not
+    // produce: the audit measured an o200k O value of 56,732 continuing under Opus.
+    if (!outcome.readingUsable && applyRetainedOverflowContinuation(projectionTransaction, state.contextCountBasis)) {
+        // P moved, so the executable counter is re-resolved: this call also refreshes
+        // `projectionBasisId`, which the first-use notice gate and §5.4's degraded labels read.
+        // Leaving the pre-continuation basis id there would disclose an arithmetic that did not
+        // denominate this projection.
+        resolveTransactionCounter(state, projectionTransaction)
+    }
+
     // §9.4 F2-FIRST-PROJECTION is NOT retired here, deliberately.
     //
     // A clear at this site was the first shape and it was wrong twice over. It sat below the
@@ -1935,6 +1966,10 @@ export function preflightOverflowAccounting(
             // Overflow-only mode has no ordinary HOLD path; do not retain an unusable baseline
             // witness merely because its display metadata remains available for diagnostics.
             counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+            // R1 — a raw provider measurement for the outgoing model. It establishes, which is also
+            // the boundary that ENDS a carried overflow lineage: this is the "genuine reading" half
+            // of §5.3 step 6's terminator, and it must not wear a previous projection's label.
+            basis: { kind: "establish" },
         })
         // CP-ctx-058 §5.3 step 1 — the raw-reading rewrite UPDATES the transaction's base; it does
         // not discard the bound basis. The distinction matters because this write is the only
@@ -1958,6 +1993,17 @@ export function preflightOverflowAccounting(
             reasoningInclusiveTokens: count + reasoning,
         })
         return
+    }
+
+    // CP-ctx-058 R2 — the overflow-only arm of §5.2 row 5, reached by FALLING OUT of the scan.
+    //
+    // The loop above returns as soon as it finds a tokenized assistant; arriving here means it
+    // found none, which on this path is exactly "no usable reading" — there is no ordinary
+    // transition to consult, and row 5 names this branch specifically ("especially overflow-only").
+    // Without it an overflow-only successor rebinds P from the epoch and re-prices growth already
+    // inside the O value, with no ordinary accounting anywhere to correct it.
+    if (applyRetainedOverflowContinuation(overflowOnlyTransaction, state.contextCountBasis)) {
+        resolveTransactionCounter(state, overflowOnlyTransaction)
     }
 }
 

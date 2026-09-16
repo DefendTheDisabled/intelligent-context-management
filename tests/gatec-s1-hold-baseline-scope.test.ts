@@ -118,6 +118,7 @@ async function acceptedState(): Promise<SessionState> {
         count: 900_000,
         usagePct: 90,
         provenance: "measured",
+        basis: { kind: "establish" },
         counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     assert.equal(selectProviderReading([reading])?.info.id, "a1", "fixture: a1 is the reading")

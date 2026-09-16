@@ -58,6 +58,7 @@ async function preflightRun(
         count: BASE,
         usagePct: 100,
         provenance: "measured",
+        basis: { kind: "establish" },
         counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     await f.compress([], "R1", "R2", false, summary)

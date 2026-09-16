@@ -58,6 +58,7 @@ function seeded(registry: Awaited<ReturnType<typeof counters>>) {
         count: BASE,
         usagePct: 100,
         provenance: "measured",
+        basis: { kind: "establish" },
         counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     return f

@@ -66,15 +66,20 @@ export const checkSession = async (
 }
 
 export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = LEGACY_ONLY_REGISTRY): SessionState {
-    const state = {
+    // CP-ctx-058 R5 — THE CAST IS GONE, so the compiler requires every field structurally.
+    //
+    // This literal used to end `as unknown as SessionState`, a double cast that erased
+    // missing-property checking entirely: ii-a added a REQUIRED field here and typecheck stayed at
+    // exit 0 while the field would have been `undefined` at runtime. The omission was caught by
+    // distrusting that green run, not by the instrument — which is precisely the wrong way round.
+    //
+    // `Omit<..., "ordinaryCounters">` is what makes the annotation possible: the registry is
+    // installed below by `Object.defineProperty` so it can be non-enumerable (deliberately absent
+    // from snapshots, JSON, equality/census tools and structuredClone), and therefore cannot appear
+    // in the literal. Omitting any OTHER required field now fails as TS2741 at compile time.
+    const state: Omit<SessionState, "ordinaryCounters"> = {
         ordinaryCounterpart: { current: null, baseline: null },
         // CP-ctx-058 §5.3 step 6 / EP-D-ii — initialized beside the witness it succeeds (§5.5).
-        //
-        // ⚠ ADDED BY HAND BECAUSE THE COMPILER CANNOT REQUIRE IT HERE. This literal is erased by
-        // `as unknown as SessionState` at the end of the function, so a missing required field
-        // type-checks clean — the omission would have surfaced only at runtime, as `undefined`
-        // under a field the type declares `ContextCountBasis | null`. A green typecheck is
-        // evidence about what the instrument can see, and through a double cast it sees nothing.
         contextCountBasis: null,
         sessionId: null,
         isSubAgent: false,
@@ -213,7 +218,7 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         managementPhaseEntryThisStep: false,
         managementPhaseActiveLastStep: false,
         managementStatusDueThisStep: false,
-    } as unknown as SessionState
+    }
     // Process capability is deliberately absent from snapshots, JSON, equality/census tools,
     // and structuredClone. Production projections that execute arithmetic copy it explicitly.
     Object.defineProperty(state, "ordinaryCounters", {
@@ -222,7 +227,9 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         configurable: true,
         enumerable: false,
     })
-    return state
+    // The ONE remaining assertion, and it is narrow by construction: everything except the
+    // non-enumerable registry has already been checked structurally above.
+    return state as SessionState
 }
 
 export function resetSessionState(state: SessionState): void {
@@ -308,6 +315,24 @@ export function resetSessionState(state: SessionState): void {
         lastManagementTimestamp: null,
         postManagementBaseline: null,
     }
+    // CP-ctx-058 R3 — ROUTE THE REINITIALIZATION THROUGH THE SOLE WRITER.
+    //
+    // The wholesale replacement above resets this session's phase and display fields, but it is
+    // invisible to the writer — so the retained basis and BOTH use ledgers survived a SID change
+    // holding the previous session's evidence. A reinitialized session could then answer a
+    // provenance question, or stay silent on a first-use notice, on the strength of a conversation
+    // it no longer is. The audit found this because an assignment-only census (`lastTokenCount =`)
+    // cannot see a whole-object replacement; the census now looks for those too.
+    //
+    // Clearing here rather than adding three more lines to the literal keeps "what this session has
+    // counted" a single fact with a single owner, and makes the null count/provenance pairing
+    // structural instead of a convention this literal has to restate correctly.
+    setContextCount(state, {
+        count: null,
+        usagePct: null,
+        provenance: null,
+        basis: { kind: "clear" },
+    })
     // === ICM v2.0 State Fields ===
     state.assessmentCheckpointActive = false
     state.checkpointEpoch = 0
@@ -660,6 +685,11 @@ export async function restoreFromPersistence(
                         anchorCreatedAt: pb.anchorCreatedAt,
                     },
                 },
+                // R1 — a restored persisted baseline is a BASELINE arm, so it establishes. There is
+                // nothing to carry across a process boundary in any case: the retained basis is
+                // process-only (EP-D-ii), so a cold resume starts with `null` and this is the write
+                // that gives the rehydrated §5.2 row-4 legacy HOLD its own honest lineage.
+                basis: { kind: "establish" },
             })
             // Seed the live carry from the baseline's field (present — including a 0 written by
             // this build), rehydrating the normal regime (lastTokenCount + carry = overflow base).

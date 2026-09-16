@@ -40,6 +40,7 @@ describe("Gate C B2b — installed statistics take the bound V1 credit", () => {
             count: 19_999,
             usagePct: 100,
             provenance: "measured",
+            basis: { kind: "establish" },
             counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
 
@@ -107,6 +108,7 @@ describe("Gate C B2b — installed statistics take the bound V1 credit", () => {
             count: 19_999,
             usagePct: 100,
             provenance: "measured",
+            basis: { kind: "establish" },
             counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
 

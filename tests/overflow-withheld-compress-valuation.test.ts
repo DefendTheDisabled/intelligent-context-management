@@ -50,6 +50,7 @@ async function stagedCase(registry: Awaited<ReturnType<typeof counters>>, withhe
         count: BASE,
         usagePct: 100,
         provenance: "measured",
+        basis: { kind: "establish" },
         counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     if (withheld) {

@@ -398,6 +398,11 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
             usagePct: displayCeiling > 0 ? Math.round((rawCount / displayCeiling) * 100) : 0,
             provenance: "measured",
             counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+            // R1 — the producer is a genuine provider measurement on sweep's detached state, so it
+            // establishes its own lineage. Never carry here: sweep can run as a session's FIRST
+            // use, and inheriting whatever a previous step left would attribute this reading's
+            // number to a producer that had no part in it.
+            basis: { kind: "establish" },
         })
         state.contextAwareness.postManagementBaseline = null
         state.postManagementBaselineNeedsValidation = false

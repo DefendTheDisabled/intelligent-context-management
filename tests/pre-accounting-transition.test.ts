@@ -400,6 +400,10 @@ describe("CP-038 §14 — full resulting-state equality", () => {
                 count: 500_000,
                 usagePct: 50,
                 provenance: "measured",
+                // R1 — the transition producer now STATES its provenance, so the datum it emits
+                // carries it. Superseded duty: this expectation previously pinned the pre-R1 shape,
+                // in which the disposition was inferred downstream from `provenance`.
+                basis: { kind: "establish" },
                 counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
             },
             overflowReasoningCarry: 0,
@@ -659,6 +663,8 @@ describe("CP-ctx-053 Phase A — accepted-reading currency boundary", () => {
             count: 80_000,
             usagePct: 8,
             provenance: "measured",
+            // R1 — as above: the emitted datum states its disposition.
+            basis: { kind: "establish" },
             counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         assert.equal(outcome.transition.resultingContextAwareness.postManagementBaseline, null)
@@ -897,7 +903,14 @@ describe("CP-038 PA-2 — applyContextUsageTransition writes verbatim", () => {
             },
             overflow: { fullProjectionRequired: false, growthCharge: 0 },
             resultingContextAwareness: {
-                count: { count: 123, usagePct: 45, provenance: "derived" },
+                // Models `sync.ts`'s transition datum, which under R1 always establishes — the HOLD
+                // arm included, since it re-derives from an anchor rather than carrying.
+                count: {
+                    count: 123,
+                    usagePct: 45,
+                    provenance: "derived",
+                    basis: { kind: "establish" as const },
+                },
                 overflowReasoningCarry: 9,
                 activated: true,
                 criticalActive: true,

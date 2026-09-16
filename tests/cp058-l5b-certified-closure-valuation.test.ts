@@ -63,6 +63,7 @@ async function fixture(prepare?: (f: any) => void) {
         count: 100_000,
         usagePct: 10,
         provenance: "measured",
+        basis: { kind: "establish" },
         counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     prepare?.(f)
@@ -255,6 +256,7 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
                 count: 49_999,
                 usagePct: 100,
                 provenance: "measured",
+                basis: { kind: "establish" },
                 counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
             })
 
@@ -335,6 +337,7 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
                 count: 100_000,
                 usagePct: 10,
                 provenance: "measured",
+                basis: { kind: "establish" },
                 counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
             })
             return f

@@ -33,27 +33,46 @@ export type ContextCountUpdate =
  * CP-ctx-058 §5.3 step 6 — how THIS write settles the value's retained provenance (EP-D-ii).
  *
  * Three dispositions, and the default is the one that is safe to forget. Omitting it means "an
- * ordinary write": a MEASURED count establishes fresh lineage, a DERIVED one carries its
- * predecessor's. That default is what makes §5.3 step 6's carry rule hold at the four derived
- * successors without any of them having to opt in — a rule each caller must remember is a rule
- * that gets dropped at the fifth call site.
+ * ordinary write".
+ *
+ * ⚠ R1 (L5b-ii-a fixes) — PROVENANCE FOLLOWS THE PRODUCER, AND THERE IS NO DEFAULT. This field is
+ * REQUIRED: a caller that omits it fails typecheck, which is what makes the enumeration the
+ * compiler's job rather than a reviewer's.
+ *
+ * The superseded design inferred the disposition from `provenance` — measured established, derived
+ * carried. It was wrong in a way a producer-driven audit caught and review had not: a HOLD growth
+ * recomputation writes `provenance: "derived"`, so an INDEPENDENTLY recomputed `anchor + growth`
+ * number inherited a preceding overflow projection's label. Measured: a HOLD of 73,151 arriving
+ * after an O value of 77,312 was tagged `overflow-projection` and re-armed its 900 consumed
+ * reasoning. The number's producer, not the number's predecessor, decides its provenance.
  *
  *   - a full `ContextCountBasis` — the OVERFLOW writebacks, which alone know P, the counted scope
  *     and the reasoning they consumed;
- *   - `{ kind: "establish" }` — §5.3 step 6's "or baseline replaces the value". Explicit rather
- *     than inferred from the `counterpart.baseline` disposition beside it: that would be a PROXY
- *     for the reason, and it silently answers "carry" for an anchorless baseline arm, which is a
- *     real (if rare) path that genuinely does replace the value.
- *   - `{ kind: "carry" }` — the default, stated where a reader would otherwise wonder.
+ *   - `{ kind: "establish" }` — a genuine accepted reading, a baseline arm, or a HOLD
+ *     recomputation: fresh lineage from the active epoch, degradation cleared. §5.3 step 6's "an
+ *     independently valid reading or baseline replaces the value". Explicit rather than inferred
+ *     from the `counterpart.baseline` disposition beside it: that would be a PROXY for the reason,
+ *     and it answers "carry" for an anchorless baseline arm, which genuinely does replace.
+ *   - `{ kind: "carry" }` — the SAME lineage, whose magnitude may have moved by an in-currency
+ *     adjustment the caller itself applied (preflight subtracting an applied queue delta). What
+ *     must be unchanged is the PROVENANCE, not the number: a basis records what produced the
+ *     lineage, so removing content from a value does not change what counted it. A caller that
+ *     contributes NEW arithmetic — a recomputation from an anchor — is a different producer and
+ *     must establish instead.
+ *   - `{ kind: "clear" }` — session reinitialization (R3). The basis goes null and both use
+ *     ledgers empty together, so a reinitialized session cannot answer a provenance question with
+ *     a previous session's evidence.
  */
 export type ContextCountBasisDisposition =
     | ContextCountBasis
     | { kind: "carry" }
     | { kind: "establish" }
+    | { kind: "clear" }
 
 export type ContextCountUpdateWithCounterpart = ContextCountUpdate & {
     counterpart?: CounterpartDisposition
-    basis?: ContextCountBasisDisposition
+    /** REQUIRED — see the disposition docblock above. There is deliberately no default. */
+    basis: ContextCountBasisDisposition
 }
 
 /**
@@ -78,9 +97,14 @@ function retainedBasisFor(
     // A full record: the OVERFLOW writebacks, which alone hold P, the counted scope and the
     // reasoning they consumed. Taken verbatim — this function must not second-guess a caller that
     // knows strictly more than it does.
-    if (requested && "origin" in requested) return requested
-    const carries = requested?.kind !== "establish" && update.provenance !== "measured"
-    if (carries && state.contextCountBasis) {
+    if ("origin" in requested) return requested
+    // R3 — session reinitialization. The ledgers are emptied by the writer alongside this.
+    if (requested.kind === "clear") return null
+    // ⚠ NO INFERENCE FROM `provenance`. The superseded form read "derived" as "carries", which is
+    // what let a HOLD recomputation wear a preceding overflow projection's label (see the
+    // disposition docblock). The caller states which producer made this number; this function only
+    // obeys.
+    if (requested.kind === "carry" && state.contextCountBasis) {
         // §5.2 row 5 / §5.3 step 6 — the successor keeps the predecessor's basis, origin, counted
         // scope, consumed reasoning and degradation, WHOLE.
         //
@@ -131,6 +155,18 @@ export function setContextCount(state: SessionState, update: ContextCountUpdateW
     // actual predecessor rather than something this call has already half-replaced, and so both
     // exits below settle from one decision instead of two that must be kept agreeing.
     const nextBasis = retainedBasisFor(state, update)
+    // R3 — SESSION REINITIALIZATION CLEARS THE LEDGERS WITH THE BASIS, in one place.
+    //
+    // A SID change replaces `contextAwareness` wholesale, which zeroes the count but leaves the
+    // retained basis and BOTH use ledgers holding the previous session's evidence — so a
+    // reinitialized session could answer a provenance question, or suppress a first-use notice,
+    // from a conversation it no longer is. The three are one fact about "what this session has
+    // counted", so they are cleared together by the writer that owns the first of them rather than
+    // by three statements a future reinit path must remember to repeat.
+    if ("kind" in update.basis && update.basis.kind === "clear") {
+        state.countedProfileIds.clear()
+        state.countedProjectionBasisIds.clear()
+    }
     if (update.count === null) {
         if (update.counterpart?.kind !== "omit") {
             state.ordinaryCounterpart = { current: null, baseline: null }

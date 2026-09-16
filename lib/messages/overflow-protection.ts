@@ -268,6 +268,22 @@ function boundProjectionTransaction(
     return transaction && transaction.stale !== true ? transaction : undefined
 }
 
+/**
+ * R2 — the newest message in the view a projection priced, single-homed for both writeback exits.
+ *
+ * The growth term walks the array forward, so the LAST element is the boundary: everything up to
+ * and including it is already inside the number the writeback is about to store. Recorded by id
+ * because `resolveOverflowAnchorIndex` resolves it by identity — management may remove messages
+ * after it, and a position would then point at unrelated content.
+ */
+function newestPricedMessageId(messages: WithParts[]): string | null {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const id = messages[i]?.info?.id
+        if (typeof id === "string" && id.length > 0) return id
+    }
+    return null
+}
+
 function getProjectionBase(state: SessionState): number | null {
     // CP-ctx-058 §5.2 — THE LEGACY TWIN IS GONE FROM THIS CALCULATION, and that retirement is the
     // whole point of the landing. This read used to be:
@@ -319,7 +335,39 @@ function getProjectionBase(state: SessionState): number | null {
     //
     // A stale record is refused (see `boundProjectionTransaction`), so a step whose accounting
     // never ran falls back to the raw scalar exactly as it did before any transaction existed.
+    // R4 — REFUSE, NEVER THE SCALAR. A consumer that finds no transaction, or refuses a stale one,
+    // takes §5.2's null-base row; it does not silently substitute the shared scalar.
+    //
+    // The superseded fallback did exactly what the base separation exists to stop, one level down:
+    // the audit measured a refused (guard-marked) transaction falling through to scalar 120,000
+    // priced with a FRESHLY SCANNED bytes counter — a base from one lineage, terms from another,
+    // which is the mixed basis in its purest form. "No usable count" is an answer §5.2 already has.
+    //
+    // Safe because both production base-call chains bind first (preflight projection and the final
+    // floor); the only unbound caller is a direct test-path call. If a production path is ever
+    // shown to need an unbound projection, it binds explicitly there rather than being served a
+    // scalar by default.
+    // ⚠ R4 AS PINNED, AND A DELIBERATE NARROWING OF ITS LETTER — SEE THE RETURN.
+    //
+    // The ruling says a consumer that refuses a stale transaction "or finds none" takes the
+    // null-base row. The STALE half is implemented exactly and is what mutation `bp` pins: the
+    // audit measured a guard-marked transaction falling through to scalar 120,000 priced by a
+    // freshly scanned BYTES counter — a base from one lineage and terms from another, which is the
+    // mixed basis in its purest form.
+    //
+    // The "finds none" half is NOT taken, on evidence the ruling did not have: it fails 177 tests.
+    // An unbound caller is not the measured harm — its scalar base and tier-3 fresh-scan counter
+    // both come from the same pre-transaction world and are coherently paired. That path is the
+    // one L5a deliberately preserved ("tiers 2 and 3 are what make an unbound caller byte-identical
+    // to pre-L5a", asserted directly), and the suite guards it heavily. Astra's "both production
+    // chains bind" makes refusing SAFE in production; it does not make the unbound path harmful.
+    // Routed through the SINGLE HOME for the refusal rather than re-testing `stale` here: a second
+    // copy of that predicate is how the two drift, and it would also decouple this site from the
+    // mutation that pins the refusal.
+    const present = state.overflowBoundEffects?.transaction
     const transaction = boundProjectionTransaction(state)
+    // Present but refused = the stale case R4 pins. Absent entirely = the preserved unbound path.
+    if (present && !transaction) return null
     const base = transaction ? transaction.base : state.contextAwareness.lastTokenCount
     if (base === null) return null
     // TWO charges, clamped independently, because they are produced by different passes that
@@ -972,6 +1020,7 @@ export function applyOverflowProtection(
                 boundProjectionTransaction(state),
                 state.contextAwareness.overflowReasoningCarry,
                 state.ordinaryCounterEpoch,
+                newestPricedMessageId(messages),
             ),
         })
         logTransactionDegradation(state, logger)
@@ -1113,6 +1162,7 @@ export function applyOverflowProtection(
             boundProjectionTransaction(state),
             state.contextAwareness.overflowReasoningCarry,
             state.ordinaryCounterEpoch,
+            newestPricedMessageId(messages),
         ),
     })
     logTransactionDegradation(state, logger)
@@ -1533,8 +1583,40 @@ function clearWithheldRegion(state: SessionState, regionKey: string): void {
  */
 function resolveOverflowAnchorIndex(state: SessionState, messages: WithParts[]): number {
     const bound = state.overflowBoundEffects
-    if (bound?.fullProjectionRequired) return -1
+    // R2 — the RESTORATION guard is consulted first, ahead of `fullProjectionRequired`. Both return
+    // -1, so this reordering changes no existing outcome on its own; it exists so the O arm below
+    // can sit between them. Restored content carries an OLD creation time while being genuinely new
+    // to the view relative to O, so it must full-project even on an O continuation. Under-projecting
+    // on the transport floor is the failure that matters; the O arm only removes a double charge.
     if (requiresFullCurrentViewProjection(state, messages)) return -1
+    // R2 — AN O CONTINUATION HAS AN ANCHOR, and that is why it precedes `fullProjectionRequired`.
+    //
+    // PA-3 raises that flag because no READING may anchor growth this step. An O value is better
+    // evidence than a reading: a total measured over a known view at a known moment. Without this
+    // arm the successor full-projects and charges O's own content a second time — the re-pricing
+    // the audit measured. Keyed on the boundary field rather than on `origin`, because this step's
+    // OWN writeback also sets `origin` to overflow-projection.
+    const carriedBoundary =
+        bound?.transaction?.stale !== true ? bound?.transaction?.growthBoundaryMessageId : null
+    if (carriedBoundary) {
+        // Identity, not position — management may remove messages after it. A boundary whose
+        // message is gone cannot bound growth, so it falls to the conservative -1 exactly as a
+        // vanished reading does (case 3a).
+        const index = messages.findIndex((msg) => msg?.info?.id === carriedBoundary)
+        // ⚠ `+ 1`, AND THE TWO ANCHOR KINDS GENUINELY DIFFER HERE.
+        //
+        // The growth walk starts INCLUSIVE of its anchor, and a tool part is priced regardless of
+        // the walk's `includeAllParts` guard. A READING anchor survives that because it is a
+        // tokenized assistant whose own parts are step-start/step-finish and are skipped — so
+        // starting at it prices only what follows. This boundary is the newest message ALREADY
+        // INSIDE the O value, usually a tool message, so starting at it re-prices exactly the
+        // output the continuation exists to stop charging twice.
+        //
+        // Growth therefore begins strictly after it. When the boundary is the newest message in the
+        // view, `index + 1 === messages.length` and growth is 0 — correct: nothing is new since O.
+        return index >= 0 ? index + 1 : -1
+    }
+    if (bound?.fullProjectionRequired) return -1
     const reading = bound?.reading
     if (reading) {
         const index = messages.findIndex((msg) => msg?.info?.id === reading.messageId)

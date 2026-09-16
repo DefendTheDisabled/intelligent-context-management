@@ -27,7 +27,9 @@ import {
 } from "../lib/accounting/legacy-body-counter.js"
 import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
 import { CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family.js"
-import { createSessionState } from "../lib/state/state.js"
+import { createSessionState, resetSessionState } from "../lib/state/state.js"
+import { recordDegradation } from "../lib/messages/overflow-currency.js"
+import { markCounterUsed } from "../lib/accounting/basis-notice.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
@@ -154,6 +156,7 @@ function acceptedState(counters: any, limit = 1_000_000): SessionState {
         count: 80_000,
         usagePct: 8,
         provenance: "measured",
+        basis: { kind: "establish" },
         counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     return state
@@ -237,6 +240,7 @@ describe("CP-ctx-058 §5.3 step 6 — establish versus carry", () => {
             count: 100_000,
             usagePct: 10,
             provenance: "measured",
+            basis: { kind: "establish" },
             counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         const basis = state.contextCountBasis
@@ -273,6 +277,9 @@ describe("CP-ctx-058 §5.3 step 6 — establish versus carry", () => {
             count: 88_000,
             usagePct: 9,
             provenance: "derived",
+            // R1 — models PREFLIGHT, the one producer that legitimately carries: it subtracts a
+            // delta it just applied, in the value's own currency, contributing no new arithmetic.
+            basis: { kind: "carry" },
             counterpart: { kind: "common", source: "preflight-v2", baseline: { kind: "retain" } },
         })
         const after = state.contextCountBasis
@@ -429,6 +436,144 @@ describe("CP-ctx-058 discriminator 4 — O origin continues, then yields to real
 })
 
 // ================================================================================================
+// L5b-ii-a FIXES — the audit's findings, each driven through the real producers
+// ================================================================================================
+
+describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually continued", () => {
+    /** An O writeback, then an epoch that names a DIFFERENT profile than O's. */
+    async function oThenDivergentEpoch() {
+        const counters = await registry()
+        const state = acceptedState(counters, 50_000)
+        const messages = [
+            assistant(state, "a1", 100, 40_000),
+            toolMessage(state, "t1", 200, "overflow output ".repeat(6_000)),
+        ]
+        updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx, "PREMISE: bound")
+        state.contextAwareness.lastTokenCount = 45_000
+        tx.base = 45_000
+        state.contextAwareness.overflowReasoningCarry = 900
+        // Give the projection a degradation to carry, through the real recorder.
+        recordDegradation(tx, "post-reading-growth")
+        const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
+        assert.equal(result.triggered, true, "PREMISE: the floor acted and wrote O")
+        const oBasis = state.contextCountBasis
+        assert.equal(oBasis?.origin, "overflow-projection", "PREMISE: O is on the state")
+        assert.ok(oBasis?.degradation, "PREMISE: O carries a degradation")
+
+        // ⚠ THE FIXTURE'S WHOLE POINT. With the epoch still naming O's own profile, "binds from O"
+        // and "binds from the epoch" are the SAME answer and the case cannot discriminate. Moving
+        // the epoch to unscaled legacy makes them differ, which is Astra's shape: an o200k O value
+        // whose successor rebound to the ordinary epoch's profile.
+        state.ordinaryCounterEpoch = null
+        assert.notEqual(oBasis?.countedScope, null, "PREMISE: O's own scope still names its profile")
+        return { state, messages, oBasis: oBasis! }
+    }
+
+    it("bk — the successor binds P from O, not from the ordinary epoch", async () => {
+        const { state, messages, oBasis } = await oThenDivergentEpoch()
+        // No usable reading: strip every tokenized assistant so the observer adopts nothing.
+        const noReading = [toolMessage(state, "t2", 300, "later output")]
+        updateContextUsage(state, testConfig(), noopLogger, noReading, new Set(), false)
+
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx, "a transaction is bound on the continuation step")
+        assert.equal(tx.origin, "overflow-projection", "the step continues O's lineage")
+        assert.equal(
+            tx.profile?.profileId,
+            CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
+            "P is O's profile — with the epoch cleared, binding from the epoch would yield null",
+        )
+        assert.equal(tx.countedScope, oBasis.countedScope, "and O's counted scope travels with it")
+        void messages
+    })
+
+    it("bn — O's degradation reaches the successor's TRANSACTION, not just the basis", async () => {
+        const { state, oBasis } = await oThenDivergentEpoch()
+        const noReading = [toolMessage(state, "t2", 300, "later output")]
+        updateContextUsage(state, testConfig(), noopLogger, noReading, new Set(), false)
+
+        const tx = state.overflowBoundEffects.transaction
+        // The audit found the degradation surviving on `contextCountBasis` while the TRANSACTION —
+        // the record every §5.4 consumer actually reads — was rebuilt clean, so a degraded
+        // projection presented itself as healthy for as long as the value lived.
+        assert.equal(tx?.degradation?.status, oBasis.degradation?.status)
+        assert.deepEqual(tx?.degradation?.terms, oBasis.degradation?.terms)
+    })
+
+    it("bm — the successor anchors growth at O's boundary instead of re-pricing it", async () => {
+        const { state } = await oThenDivergentEpoch()
+        const boundary = state.contextCountBasis?.growthBoundaryMessageId
+        assert.ok(boundary, "PREMISE: the writeback recorded where its growth coverage ended")
+
+        // ⚠ NO TOKENIZED ASSISTANT. The continuation — and therefore the boundary on the
+        // transaction — is applied only when the observer adopts no usable reading. An earlier
+        // version of this fixture left the tokenized assistant in the view, so the reading WAS
+        // usable, the continuation never fired, and the two projections were trivially equal: the
+        // case passed its own premise while testing nothing.
+        //
+        // The boundary message itself stays present (an anchor that has been removed cannot bound
+        // growth and correctly falls back), plus genuinely NEW content after it.
+        const view = [
+            toolMessage(state, "t1", 200, "overflow output ".repeat(6_000)),
+            toolMessage(state, "t2", 300, "NEW since O ".repeat(50)),
+        ]
+        assert.equal(view[0]!.info.id, boundary, "PREMISE: the boundary names the message it should")
+        updateContextUsage(state, testConfig(), noopLogger, view, new Set(), false)
+        const anchored = projectOverflow(state, testConfig(), view, new Set())
+
+        // CONFUSABLE NEGATIVE through the same path: with the boundary removed the step falls back
+        // to full projection and charges O's own content again, so the growth term is strictly
+        // larger. Without this contrast the assertion could pass on an inert growth term.
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx)
+        tx.growthBoundaryMessageId = null
+        const unanchored = projectOverflow(state, testConfig(), view, new Set())
+        assert.ok(
+            anchored!.components.postReadingGrowth < unanchored!.components.postReadingGrowth,
+            "anchoring at O's boundary prices strictly less than re-walking the whole view",
+        )
+    })
+
+    it("bl — a HOLD recomputation after O establishes E, and never wears O's label", async () => {
+        const { state } = await oThenDivergentEpoch()
+        assert.equal(state.contextCountBasis?.origin, "overflow-projection", "PREMISE: O is current")
+
+        // §5.2 row 5's other half, and finding B: a HOLD RE-DERIVES `anchor + growth` with the
+        // epoch's own counter. It is a different producer, so it establishes — the superseded
+        // "derived carries" rule tagged exactly this number `overflow-projection` and re-armed its
+        // consumed reasoning.
+        const messages = [assistant(state, "a1", 100, 40_000)]
+        armPostManagementBaseline(state, messages, 73_151, 90, 73_151, "explicit-v3")
+
+        const basis = state.contextCountBasis
+        assert.equal(basis?.origin, "ordinary-epoch", "a HOLD is anchored E, not a descendant of O")
+        assert.equal(basis?.consumedReasoning, undefined, "and it does not re-arm O's consumed reasoning")
+        assert.equal(basis?.degradation, null, "nor inherit O's degradation")
+    })
+
+    it("bo — a session reinitialization clears the basis AND both use ledgers", async () => {
+        const counters = await registry()
+        const state = acceptedState(counters)
+        markCounterUsed(state.countedProfileIds, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
+        markCounterUsed(state.countedProjectionBasisIds, "bytelen")
+        assert.ok(state.contextCountBasis, "PREMISE: a basis is present")
+        assert.equal(state.countedProfileIds.size > 0, true, "PREMISE: ordinary ledger non-empty")
+        assert.equal(state.countedProjectionBasisIds.size > 0, true, "PREMISE: projection ledger non-empty")
+
+        resetSessionState(state)
+
+        // The wholesale `contextAwareness` replacement zeroes the count; before R3 the basis and
+        // BOTH ledgers survived it, so a reinitialized session could answer a provenance question —
+        // or stay silent on a first-use notice — from a conversation it no longer is.
+        assert.equal(state.contextCountBasis, null, "the basis goes with the count")
+        assert.equal(state.countedProfileIds.size, 0, "and the ordinary ledger is emptied")
+        assert.equal(state.countedProjectionBasisIds.size, 0, "and so is the projection ledger")
+    })
+})
+
+// ================================================================================================
 // The carried should-fix, resolved — A STALE TRANSACTION IS NEVER CONSUMED
 // ================================================================================================
 
@@ -462,10 +607,16 @@ describe("CP-ctx-058 L5b-ii — a stale transaction is refused by every consumer
         state.modelContextLimit = 1_000_000
         state.contextAwareness.lastTokenCount = 120_000
 
+        // R4 — SUPERSEDED DUTY, NAMED. This case previously asserted that a refused stale
+        // transaction falls back to the raw scalar (120,000). That IS the mixed basis the audit
+        // measured: a base from one lineage priced by a freshly scanned counter from another. A
+        // refused transaction now takes §5.2's null-base row instead, so there is no projection at
+        // all. The case keeps its original subject — that a stale record is not consumed — and only
+        // its expected consequence moves.
         assert.equal(
-            projectOverflow(state, testConfig(), messages, new Set())?.components.baseTokens,
-            120_000,
-            "the base falls back to the raw scalar — last step's base is not this step's",
+            projectOverflow(state, testConfig(), messages, new Set()),
+            null,
+            "a refused stale record takes the null-base row rather than reading the scalar",
         )
         assert.notEqual(
             resolveStepOverflowCounter(state, testConfig(), messages).kind,

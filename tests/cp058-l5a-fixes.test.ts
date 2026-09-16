@@ -165,6 +165,7 @@ function measuredState(counters: any, reading: any, outgoing: any, count = 90_00
         count,
         usagePct: 9,
         provenance: "measured",
+        basis: { kind: "establish" },
         counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     return state
@@ -787,6 +788,7 @@ describe("CP-058 L5a fixes 2 B6 — legacy arithmetic is an E", () => {
             count: 90_000,
             usagePct: 9,
             provenance: "measured",
+            basis: { kind: "establish" },
             counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         const messages = [
@@ -1004,6 +1006,7 @@ describe("CP-058 L5a fixes 3 B8 - the queue gate keys on ACTUAL arithmetic ident
             count: 80_000,
             usagePct: 8,
             provenance: "measured",
+            basis: { kind: "establish" },
             counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         const anchor = assistant(state, "a1", 100, 900_000)
