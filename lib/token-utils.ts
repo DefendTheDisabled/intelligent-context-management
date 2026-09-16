@@ -413,6 +413,57 @@ export function resolveOverflowTokenCounter(params: {
     }
 }
 
+/**
+ * CP-ctx-058 R9 — reconstruct a DECLARED INCUMBENT counter from the kind a value carries.
+ *
+ * A qualified P is carried as a profile and resolved through the registry. An incumbent has no
+ * profile: its whole identity is its kind, so without this the only way back to a counter was to
+ * re-resolve the CURRENT route — which is the defect. Measured: a `bytelen` O of 57,238 continued
+ * under `o200k` after a switch to a qualified GPT route, pricing new growth at 605 instead of 2,404.
+ * The stored arithmetic, not the arithmetic the session happens to be speaking now, is what the
+ * retained number is denominated in.
+ *
+ * Returns `null` for a kind it cannot parse, and that is load-bearing beyond this call site: R10's
+ * coherence check uses the same function to decide whether an incumbent basis is *provable*. A kind
+ * that cannot be reconstructed cannot be honoured, and the answer to that is refusal — never a
+ * silent fall back to the route, which is exactly what this exists to stop.
+ */
+export function overflowCounterForKind(kind: string): OverflowTokenCounter | null {
+    if (kind === "claude2") {
+        return { count: countTokens, countBatch: estimateTokensBatch, kind: "claude2" }
+    }
+    if (kind === "o200k") {
+        return {
+            count: countO200k,
+            countBatch: (texts) => (texts.length === 0 ? 0 : countO200k(texts.join(" "))),
+            kind: "o200k",
+        }
+    }
+    if (kind === "bytelen") {
+        return {
+            count: byteLength,
+            countBatch: (texts) => (texts.length === 0 ? 0 : byteLength(texts.join(" "))),
+            kind: "bytelen",
+        }
+    }
+    const scaled = /^claude2x(.+)$/.exec(kind)
+    if (scaled) {
+        const factor = Number(scaled[1])
+        // The SAME normalization boundary `resolveOverflowTokenCounter` applies, for the same
+        // reason: a factor outside [1,4] would silently disable the overflow guard. Here an
+        // out-of-range value additionally means the stored identity is not reconstructible, so it
+        // refuses rather than substituting a default — a guessed factor is a guessed currency.
+        if (Number.isFinite(factor) && factor >= 1 && factor <= 4) {
+            return {
+                count: (text) => Math.ceil(countTokens(text) * factor),
+                countBatch: (texts) => Math.ceil(estimateTokensBatch(texts) * factor),
+                kind,
+            }
+        }
+    }
+    return null
+}
+
 export function extractToolContent(part: any): string[] {
     const contents: string[] = []
 

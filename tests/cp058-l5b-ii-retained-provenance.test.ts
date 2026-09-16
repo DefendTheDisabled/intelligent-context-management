@@ -29,13 +29,14 @@ import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registration
 import { CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family.js"
 import { O200K_BODY_COUNTER_DESCRIPTOR } from "../lib/accounting/o200k-body-counter.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
+import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import { createSessionState, resetSessionState } from "../lib/state/state.js"
-import { recordDegradation } from "../lib/messages/overflow-currency.js"
+import { recordDegradation, resolveTransactionCounter } from "../lib/messages/overflow-currency.js"
 import { markCounterUsed } from "../lib/accounting/basis-notice.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
-import { updateContextUsage } from "../lib/hooks.js"
+import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
 import {
     applyOverflowProtection,
     projectOverflow,
@@ -441,64 +442,69 @@ describe("CP-ctx-058 discriminator 4 — O origin continues, then yields to real
 // L5b-ii-a FIXES — the audit's findings, each driven through the real producers
 // ================================================================================================
 
-describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually continued", () => {
-    /**
-     * An O writeback whose P is a DIFFERENT arithmetic from the session's epoch — Astra's shape:
-     * an o200k O value over a retained Opus epoch.
-     *
-     * ⚠ THE PREVIOUS FORM OF THIS FIXTURE COULD NOT DISCRIMINATE, and that is the whole reason
-     * defect 1 survived my last round. It created O with **P = E** (both Opus) and then cleared the
-     * epoch to manufacture a difference. Under that shape "bind P from O's carried identity" and
-     * "rebuild P from the scope's descriptor" return the SAME answer, so the case passed under both
-     * the correct and the defective implementation. Clearing the epoch tested only that the scope
-     * was consulted — never that the currency was.
-     *
-     * The epoch is now RETAINED and P is moved instead, so the two rules give different answers and
-     * mutations `br`/`bs` can kill. `tx.profile` is set before the writeback rather than after,
-     * so the REAL `projectionWritebackBasis` records it and the REAL continuation reads it.
-     */
-    async function oUnderForeignP(foreignP = true) {
-        const counters = await registry()
-        const state = acceptedState(counters, 50_000)
-        const epochProfileId = epochBodyDescriptor(state.ordinaryCounterEpoch)?.profileId
-        assert.equal(epochProfileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "PREMISE: E is Opus")
-        const messages = [
-            assistant(state, "a1", 100, 40_000),
-            toolMessage(state, "t1", 200, "overflow output ".repeat(6_000)),
-        ]
-        updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
-        const tx = state.overflowBoundEffects.transaction
-        assert.ok(tx, "PREMISE: bound")
-        state.contextAwareness.lastTokenCount = 45_000
-        tx.base = 45_000
-        state.contextAwareness.overflowReasoningCarry = 900
-        // §5.2 row 1's shape: the projection is denominated in the OUTGOING model's profile while
-        // the session's epoch remains Opus. Set on the transaction so the real writeback records it.
-        if (foreignP) tx.profile = { ...O200K_BODY_COUNTER_DESCRIPTOR }
-        recordDegradation(tx, "post-reading-growth")
-        const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-        assert.equal(result.triggered, true, "PREMISE: the floor acted and wrote O")
-        const oBasis = state.contextCountBasis
-        assert.equal(oBasis?.origin, "overflow-projection", "PREMISE: O is on the state")
-        assert.ok(oBasis?.degradation, "PREMISE: O carries a degradation")
+/**
+ * An O writeback whose P is a DIFFERENT arithmetic from the session's epoch — Astra's shape:
+ * an o200k O value over a retained Opus epoch.
+ *
+ * ⚠ THE PREVIOUS FORM OF THIS FIXTURE COULD NOT DISCRIMINATE, and that is the whole reason
+ * defect 1 survived my last round. It created O with **P = E** (both Opus) and then cleared the
+ * epoch to manufacture a difference. Under that shape "bind P from O's carried identity" and
+ * "rebuild P from the scope's descriptor" return the SAME answer, so the case passed under both
+ * the correct and the defective implementation. Clearing the epoch tested only that the scope
+ * was consulted — never that the currency was.
+ *
+ * The epoch is now RETAINED and P is moved instead, so the two rules give different answers and
+ * mutations `br`/`bs` can kill. `tx.profile` is set before the writeback rather than after,
+ * so the REAL `projectionWritebackBasis` records it and the REAL continuation reads it.
+ *
+ * MODULE SCOPE, deliberately: the R1/R2/R3 and R10 suites both drive it. Scoping it inside one
+ * `describe` made it invisible to the other — a scope error, not a reason to duplicate a fixture
+ * whose premises are the load-bearing part.
+ */
+async function oUnderForeignP(foreignP = true) {
+    const counters = await registry()
+    const state = acceptedState(counters, 50_000)
+    const epochProfileId = epochBodyDescriptor(state.ordinaryCounterEpoch)?.profileId
+    assert.equal(epochProfileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "PREMISE: E is Opus")
+    const messages = [
+        assistant(state, "a1", 100, 40_000),
+        toolMessage(state, "t1", 200, "overflow output ".repeat(6_000)),
+    ]
+    updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
+    const tx = state.overflowBoundEffects.transaction
+    assert.ok(tx, "PREMISE: bound")
+    state.contextAwareness.lastTokenCount = 45_000
+    tx.base = 45_000
+    state.contextAwareness.overflowReasoningCarry = 900
+    // §5.2 row 1's shape: the projection is denominated in the OUTGOING model's profile while
+    // the session's epoch remains Opus. Set on the transaction so the real writeback records it.
+    if (foreignP) tx.profile = { ...O200K_BODY_COUNTER_DESCRIPTOR }
+    recordDegradation(tx, "post-reading-growth")
+    const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
+    assert.equal(result.triggered, true, "PREMISE: the floor acted and wrote O")
+    const oBasis = state.contextCountBasis
+    assert.equal(oBasis?.origin, "overflow-projection", "PREMISE: O is on the state")
+    assert.ok(oBasis?.degradation, "PREMISE: O carries a degradation")
 
-        // THE RULING'S REQUIRED PREMISE. Without it this fixture can silently regress to P = E and
-        // every continuation case below would pass for the wrong reason.
-        assert.equal(
-            oBasis?.projectionIdentity !== epochProfileId,
-            foreignP,
-            foreignP
-                ? "PREMISE: O.P differs from the epoch profile, so scope-derived and identity-derived binding DIVERGE"
-                : "CONTROL PREMISE: O.P equals the epoch profile",
-        )
-        assert.equal(
-            epochBodyDescriptor(oBasis?.countedScope ?? null)?.profileId,
-            epochProfileId,
-            "PREMISE: the counted SCOPE still names E — which is exactly why it cannot supply P",
-        )
-        return { state, messages, oBasis: oBasis!, epochProfileId: epochProfileId! }
-    }
-    const oThenDivergentEpoch = () => oUnderForeignP(true)
+    // THE RULING'S REQUIRED PREMISE. Without it this fixture can silently regress to P = E and
+    // every continuation case below would pass for the wrong reason.
+    assert.equal(
+        oBasis?.projectionIdentity !== epochProfileId,
+        foreignP,
+        foreignP
+            ? "PREMISE: O.P differs from the epoch profile, so scope-derived and identity-derived binding DIVERGE"
+            : "CONTROL PREMISE: O.P equals the epoch profile",
+    )
+    assert.equal(
+        epochBodyDescriptor(oBasis?.countedScope ?? null)?.profileId,
+        epochProfileId,
+        "PREMISE: the counted SCOPE still names E — which is exactly why it cannot supply P",
+    )
+    return { state, messages, oBasis: oBasis!, epochProfileId: epochProfileId! }
+}
+const oThenDivergentEpoch = () => oUnderForeignP(true)
+
+describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually continued", () => {
 
     it("br/bs — the successor binds P from O's carried IDENTITY, never from the scope", async () => {
         const { state, oBasis, epochProfileId } = await oUnderForeignP(true)
@@ -638,6 +644,247 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
         assert.equal(state.contextCountBasis, null, "the basis goes with the count")
         assert.equal(state.countedProfileIds.size, 0, "and the ordinary ledger is emptied")
         assert.equal(state.countedProjectionBasisIds.size, 0, "and so is the projection ledger")
+    })
+})
+
+// ================================================================================================
+// R10 — AN UNPROVABLE O LINEAGE IS REFUSED, NOT GUESSED AT
+// ================================================================================================
+
+describe("CP-ctx-058 R10 — a projection basis that cannot prove its currency gets no transaction", () => {
+    /**
+     * Writes a (possibly damaged) basis back through the REAL sole writer, then drives a successor
+     * with no usable reading. Hand-built process state is precisely what the runtime check defends
+     * against, so the damage is applied to a genuine O basis rather than to a fabricated one.
+     */
+    async function successorAfterDamage(damage: (b: any) => void) {
+        const { state } = await oUnderForeignP(true)
+        const basis: any = structuredClone(state.contextCountBasis)
+        assert.equal(basis.origin, "overflow-projection", "PREMISE: a real O basis to damage")
+        damage(basis)
+        setContextCount(state, {
+            count: 56_732,
+            usagePct: 10,
+            provenance: "derived",
+            basis,
+            counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
+        })
+        assert.equal(state.contextAwareness.lastTokenCount, 56_732, "PREMISE: the numeric base is on the state")
+        const view = [toolMessage(state, "t2", 300, "later output")]
+        updateContextUsage(state, testConfig(), noopLogger, view, new Set(), false)
+        return { state, view }
+    }
+
+    it("bv — a missing identity is refused: no transaction, and the numeric base is NOT continued", async () => {
+        const { state, view } = await successorAfterDamage((b) => delete b.projectionIdentity)
+        assert.equal(
+            state.overflowBoundEffects.transaction,
+            undefined,
+            "refusal means NO transaction — leaving a guessed one is what made the previous refusal inert",
+        )
+        assert.equal(
+            projectOverflow(state, testConfig(), view, new Set()),
+            null,
+            "the null-base row, never the retained 56,732 under an unproved currency",
+        )
+    })
+
+    it("bw — a missing profile on a qualified O is refused, not reinterpreted under the route", async () => {
+        // Astra measured this one continuing under `claude2x1.35` — the route's arithmetic silently
+        // adopted for a number it did not produce.
+        const { state, view } = await successorAfterDamage((b) => {
+            delete b.projectionProfile
+        })
+        assert.equal(state.overflowBoundEffects.transaction, undefined)
+        assert.equal(projectOverflow(state, testConfig(), view, new Set()), null)
+    })
+
+    it("bw — INCOHERENT evidence is refused even though both fields are present", async () => {
+        // The subtler shape: a profile AND an identity, disagreeing. Neither half is authoritative,
+        // so there is nothing to continue. A presence check alone would accept this.
+        const { state, view } = await successorAfterDamage((b) => {
+            b.projectionIdentity = "some-other-profile-id"
+        })
+        assert.equal(state.overflowBoundEffects.transaction, undefined)
+        assert.equal(projectOverflow(state, testConfig(), view, new Set()), null)
+    })
+
+    it("CONTROL — an UNDAMAGED qualified O still continues through the same path", async () => {
+        // The confusable negative. Without it every assertion above would pass equally if the
+        // continuation had simply stopped working.
+        const { state, view } = await successorAfterDamage(() => {})
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx, "a coherent O is continued, not refused")
+        assert.equal(tx.origin, "overflow-projection")
+        assert.equal(tx.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId)
+        assert.notEqual(projectOverflow(state, testConfig(), view, new Set()), null)
+    })
+
+    it("CONTROL — a coherent INCUMBENT O (no profile, parseable kind) continues", async () => {
+        // The other coherent shape, so the rule cannot degenerate into "a profile is required".
+        const { state, view } = await successorAfterDamage((b) => {
+            b.projectionProfile = null
+            b.projectionIdentity = "bytelen"
+        })
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx, "an incumbent whose kind reconstructs is provable")
+        assert.equal(tx.carriedProjectionIdentity, "bytelen")
+        assert.notEqual(projectOverflow(state, testConfig(), view, new Set()), null)
+    })
+})
+
+// ================================================================================================
+// R9 — THE STORED IDENTITY GOVERNS THE EXECUTABLE COUNTER
+// ================================================================================================
+
+describe("CP-ctx-058 R9 — a continuation prices in the arithmetic that produced its number", () => {
+    const GPT_ROUTE = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: "gpt-6-astra" }
+    const UNKNOWN_ROUTE = { providerId: "vendor-x", modelId: "vendor-x-model", apiModelId: null }
+
+    /** An O writeback whose P is a DECLARED INCUMBENT (no profile — its identity IS its kind). */
+    async function incumbentO(routeAtWriteback: any) {
+        const counters = await registry()
+        const state = acceptedState(counters, 50_000)
+        const messages = [
+            assistant(state, "a1", 100, 40_000),
+            toolMessage(state, "t1", 200, "overflow output ".repeat(6_000)),
+        ]
+        updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx, "PREMISE: bound")
+        state.contextAwareness.lastTokenCount = 45_000
+        tx.base = 45_000
+        // An incumbent: no profile, and an identity whose route qualifies nothing.
+        tx.profile = null
+        tx.identity = { ...routeAtWriteback } as any
+        applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
+        const basis = state.contextCountBasis
+        assert.equal(basis?.origin, "overflow-projection", "PREMISE: O was written")
+        assert.equal(basis?.projectionProfile, null, "PREMISE: O is an incumbent, carrying no profile")
+        return { state, basis: basis! }
+    }
+
+    it("by — a bytelen O keeps BYTES after a switch to a qualified GPT route", async () => {
+        const { state, basis } = await incumbentO(UNKNOWN_ROUTE)
+        assert.equal(basis.projectionIdentity, "bytelen", "PREMISE: the stored arithmetic is bytes")
+
+        // The session switches to a route that DOES qualify a profile. Resolving the counter from
+        // the route would now answer `o200k`; resolving it from the stored identity answers bytes.
+        state.modelLimitsFor = { ...GPT_ROUTE } as any
+        updateContextUsage(state, testConfig(), noopLogger, [toolMessage(state, "t2", 300, "later")], new Set(), false)
+
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx, "a transaction is bound on the continuation step")
+        assert.equal(tx.carriedProjectionIdentity, "bytelen", "the stored kind travelled onto the step")
+        const counter = resolveTransactionCounter(state, tx)
+        assert.equal(counter.kind, "bytelen", "priced in the arithmetic that produced the number, not the route's")
+
+        // THE INSTRUMENT RULE: the two counters must be physically distinct, or this establishes
+        // nothing. Bytes and o200k give materially different counts for the same text.
+        const sample = "GENUINELY NEW CONTENT ".repeat(50)
+        const routeCounter = resolveOverflowTokenCounter(GPT_ROUTE)
+        assert.equal(routeCounter.kind, "o200k", "PREMISE: the current route really does qualify o200k")
+        assert.notEqual(
+            counter.count(sample),
+            routeCounter.count(sample),
+            "PREMISE: the stored and route counters price the same text differently",
+        )
+    })
+
+    it("bz — a scaled-Claude incumbent keeps its STORED factor, not the current config's", async () => {
+        // `claude2x1.5` written, then a session whose configured factor is 1.35. Taking the factor
+        // from the current config would silently re-denominate the retained number.
+        const { state, basis } = await incumbentO({
+            providerId: "anthropic",
+            modelId: "claude-opus-5",
+            anthropicTokenFactor: 1.5,
+        })
+        assert.equal(basis.projectionIdentity, "claude2x1.5", "PREMISE: the stored arithmetic is x1.5")
+
+        updateContextUsage(state, testConfig(), noopLogger, [toolMessage(state, "t2", 300, "later")], new Set(), false)
+        const tx = state.overflowBoundEffects.transaction
+        const counter = resolveTransactionCounter(state, tx!)
+        assert.equal(counter.kind, "claude2x1.5", "the stored factor governs, not the config's 1.35")
+    })
+
+    it("CONTROL — a FRESH binding still resolves its incumbent from the current route", async () => {
+        // The confusable negative. `carriedProjectionIdentity` is set only by a continuation, so a
+        // fresh binding must be untouched by R9 — otherwise the fix would freeze every session to
+        // whatever arithmetic it first used.
+        const counters = await registry()
+        const state = acceptedState(counters, 50_000)
+        state.modelLimitsFor = { ...GPT_ROUTE } as any
+        updateContextUsage(state, testConfig(), noopLogger, [assistant(state, "a1", 100, 40_000)], new Set(), false)
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx)
+        assert.equal(tx.carriedProjectionIdentity ?? null, null, "PREMISE: nothing was carried — this is fresh")
+    })
+})
+
+// ================================================================================================
+// R8 — THE GATE COMPARES AGAINST ACTUAL E, ON BOTH BINDERS
+// ================================================================================================
+
+describe("CP-ctx-058 R8 — E for the gate is the retained ordinary epoch, never a synthetic one", () => {
+    /** Drives the OVERFLOW-ONLY binder, whose `contextAwareness.enabled` is false. */
+    function overflowOnly(state: SessionState, messages: WithParts[]) {
+        const cfg = testConfig(false)
+        preflightOverflowAccounting(state, cfg, noopLogger, messages)
+        return state.overflowBoundEffects.transaction
+    }
+
+    it("bx — the overflow-only binder resolves E from the RETAINED epoch, not from the outgoing model", async () => {
+        const counters = await registry()
+        const state = acceptedState(counters, 50_000)
+        const epochIdentity = epochBodyDescriptor(state.ordinaryCounterEpoch)?.profileId
+        assert.equal(epochIdentity, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "PREMISE: E is Opus")
+
+        // The outgoing route is a DIFFERENT model from the epoch. This binder builds a synthetic
+        // epoch from it — legitimately, since that is how a session with no ordinary accounting
+        // obtains a P at all — and the defect was reusing that synthetic value as E.
+        state.modelLimitsFor = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: "gpt-6-astra" } as any
+        const messages = [assistant(state, "a1", 100, 40_000)]
+        const tx = overflowOnly(state, messages)
+
+        assert.ok(tx, "PREMISE: the overflow-only binder bound a transaction")
+        assert.equal(
+            tx.gateEpochIdentity,
+            epochIdentity,
+            "E is the retained epoch's identity — deriving it from the outgoing model compared P with itself",
+        )
+    })
+
+    it("CONTROL — with the outgoing route ON the epoch's own model, E is unchanged", async () => {
+        // One variable moved. Fails if E is ever sourced from the outgoing route, since here the two
+        // coincide and the assertion above could pass for the wrong reason.
+        const counters = await registry()
+        const state = acceptedState(counters, 50_000)
+        const epochIdentity = epochBodyDescriptor(state.ordinaryCounterEpoch)?.profileId
+        const tx = overflowOnly(state, [assistant(state, "a1", 100, 40_000)])
+        assert.ok(tx)
+        assert.equal(tx.gateEpochIdentity, epochIdentity)
+    })
+
+    it("both binders resolve E by the same rule for the same session", async () => {
+        // The asymmetry F1 measured: identical session, identical E, two different answers. Asserted
+        // as EQUALITY of the resolved identity rather than of the gate's boolean, so the case stays
+        // about the resolution rule and does not silently depend on which profiles happen to differ.
+        const counters = await registry()
+        const a = acceptedState(counters, 50_000)
+        const b = acceptedState(counters, 50_000)
+        a.modelLimitsFor = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: "gpt-6-astra" } as any
+        b.modelLimitsFor = { ...a.modelLimitsFor } as any
+
+        updateContextUsage(a, testConfig(), noopLogger, [assistant(a, "a1", 100, 40_000)], new Set(), false)
+        const ordinaryTx = a.overflowBoundEffects.transaction
+        const overflowOnlyTx = overflowOnly(b, [assistant(b, "a1", 100, 40_000)])
+
+        assert.ok(ordinaryTx && overflowOnlyTx, "PREMISE: both binders bound")
+        assert.equal(
+            overflowOnlyTx.gateEpochIdentity,
+            ordinaryTx.gateEpochIdentity,
+            "the two binders must not disagree about what arithmetic valued the queue",
+        )
     })
 })
 

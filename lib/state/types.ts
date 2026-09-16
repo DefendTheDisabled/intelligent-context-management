@@ -1028,6 +1028,15 @@ export interface SessionState {
      */
     overflowBoundEffects: {
         fullProjectionRequired: boolean
+    /**
+     * R10 — this step REFUSED an unprovable projection lineage, as a decision rather than an absence.
+     *
+     * Distinct from "no transaction" because the two are different facts with different answers: an
+     * unbound caller legitimately reads the shared scalar (the pre-transaction path R4 preserves),
+     * while a refused lineage must take §5.2's null-base row. Clearing the transaction alone made
+     * them identical, so the retained number was handed back under no proved currency at all.
+     */
+    projectionRefused?: boolean
         growthCharge: number
         reading?: ProviderReadingIdentity | null
         /**
@@ -2286,6 +2295,31 @@ export interface OverflowProjectionTransaction {
      * `origin`. The growth walk charges every part outside this set exactly once.
      */
     coveredPartIds?: string[] | null
+    /**
+     * R8 — E FOR THE GATE: the arithmetic identity that VALUED THE QUEUE.
+     *
+     * Resolved from the session's **retained ordinary epoch** (unscaled legacy when it names none)
+     * by one helper used on both binders, and stored here so the gate never re-derives it from
+     * whatever epoch happened to be handed to the builder.
+     *
+     * ⚠ THE SEPARATION IS THE POINT. The overflow-only binder legitimately passes a SYNTHETIC epoch
+     * built from the outgoing model, because that is how a session with no ordinary accounting
+     * obtains a P at all. Reusing that value for the gate compared P against itself: the audit
+     * measured the ordinary binder reporting `requiresPValuation: true` while overflow-only reported
+     * **false** on the identical 56,732 case, with actual E still Opus (physically distinct — 1,799
+     * vs 901 on the same text). A queue valued in E was then admitted against a projection that was
+     * not in E, on the one path that has no ordinary accounting to correct it.
+     */
+    gateEpochIdentity?: string
+    /**
+     * R9 — the stored arithmetic identity a CONTINUATION carries, so the executable counter can be
+     * resolved from it rather than from the current route.
+     *
+     * Only a continuation sets this. For a qualified P the profile alone suffices, but a DECLARED
+     * INCUMBENT has no profile — its whole identity is its kind (`bytelen`, `claude2x1.35`), and
+     * without carrying that, resolution falls back to the outgoing route's configuration.
+     */
+    carriedProjectionIdentity?: string | null
 }
 
 /**

@@ -59,7 +59,11 @@ import { epochBodyDescriptor } from "../state/ordinary-accounting"
 // Leaf edge, safe against the cycle rule: `basis-notice`'s only import is type-only.
 import { markCounterUsed } from "../accounting/basis-notice"
 import { LEGACY_BODY_PROFILE_ID } from "../accounting/legacy-body-counter"
-import { resolveOverflowTokenCounter, type OverflowTokenCounter } from "../token-utils"
+import {
+    overflowCounterForKind,
+    resolveOverflowTokenCounter,
+    type OverflowTokenCounter,
+} from "../token-utils"
 
 /**
  * CP-ctx-058 L5a fixes — RECORD THAT THE PROJECTION COUNTER ACTUALLY COUNTED.
@@ -186,9 +190,32 @@ function degradedCounter(profileId: string | null): OverflowTokenCounter {
  * the header. `base` may be finalized later in the step (the ordinary path learns it only once the
  * transition has been applied), which is why it is nullable rather than required.
  */
+/**
+ * R8 — E FOR THE GATE, resolved one way for both binders.
+ *
+ * "E" in `requiresPValuation` means *the arithmetic the staged queue was valued in*, which is the
+ * session's retained ordinary epoch — unscaled legacy when it names none. It is emphatically NOT
+ * whatever epoch the builder was handed: the overflow-only binder legitimately passes a SYNTHETIC
+ * epoch derived from the outgoing model, because that is how a session with no ordinary accounting
+ * obtains a P at all. Deriving E from that compared P against itself, so the gate read `false` on
+ * exactly the path with no ordinary accounting to correct it.
+ *
+ * Exported and required below so both binders resolve E by the same call rather than by two
+ * expressions that agree until one is edited.
+ */
+export function retainedEpochArithmeticIdentity(ordinaryEpoch: string | null): string {
+    return epochBodyDescriptor(ordinaryEpoch)?.profileId ?? LEGACY_BODY_PROFILE_ID
+}
+
 export function buildOverflowProjectionTransaction(input: {
     identity: OverflowCounterIdentity
     epoch: string | null
+    /**
+     * R8 — the session's RETAINED ordinary epoch, for the gate only. Required rather than optional:
+     * a defaulted parameter is how the synthetic-epoch defect would quietly return at the next call
+     * site, and making it required puts the enumeration in the compiler's hands.
+     */
+    ordinaryEpoch: string | null
     heldLegacy: boolean
     reading?: ProviderReadingIdentity | null
     base?: number | null
@@ -236,6 +263,8 @@ export function buildOverflowProjectionTransaction(input: {
     // legacy* as a qualified Q, leaving the declared fallback to be applied here instead.
     const measured = input.measuredBase === true
     const profile = measured ? (input.outgoingProfile ?? null) : epochProfile
+    // R8 — resolved from the session's retained epoch, independently of `input.epoch` above.
+    const gateEpochIdentity = retainedEpochArithmeticIdentity(input.ordinaryEpoch)
     const origin: OverflowProjectionOrigin =
         input.origin ??
         (measured ? "provider-measured" : profile && isLegacy ? "legacy-hold" : "ordinary-epoch")
@@ -264,9 +293,17 @@ export function buildOverflowProjectionTransaction(input: {
         //   P — a qualified profile id, or the declared incumbent's own kind, EXCEPT that a plain
         //       `claude2` incumbent IS unscaled legacy and must compare equal to it, which is what
         //       lets §5.2 row 4's resumed HOLD keep auto-applying.
+        // R8 — E comes from the RETAINED ordinary epoch, never from `input.epoch`.
+        //
+        // `epochProfile` is derived from whatever epoch the builder was handed, and on the
+        // overflow-only path that is a SYNTHETIC epoch built from the outgoing model. Comparing
+        // against it compared P with itself: the audit measured this gate reporting `false` on the
+        // overflow-only binder for the identical case the ordinary binder reported `true`, with
+        // actual E still Opus. Stored below so the continuation reads the same value rather than
+        // re-deriving from `countedScope`, which carries the same synthetic epoch.
+        gateEpochIdentity,
         requiresPValuation:
-            (epochProfile?.profileId ?? LEGACY_BODY_PROFILE_ID) !==
-            projectionArithmeticIdentity(profile, input.identity),
+            gateEpochIdentity !== projectionArithmeticIdentity(profile, input.identity),
     }
 }
 
@@ -291,11 +328,49 @@ export function buildOverflowProjectionTransaction(input: {
  * changed, and a counter resolved against the pre-continuation profile would denominate the terms
  * in the arithmetic this function just corrected.
  */
+/**
+ * R10 — is a projection-origin basis PROVABLE?
+ *
+ * Coherence is what makes a retained O usable, and the two shapes are checked for what each one
+ * actually needs:
+ *   - QUALIFIED — a profile is present and the stored identity is that profile's id. A mismatch
+ *     means the two halves disagree about the currency, and neither is authoritative.
+ *   - INCUMBENT — no profile, and the identity reconstructs to a real counter. `overflowCounterForKind`
+ *     is the same function that later builds it, so "coherent" here means precisely "the thing that
+ *     will be asked for can be produced" rather than a separate, driftable opinion about it.
+ *
+ * Exported so the writeback constructor and this runtime check share one rule: a second copy is how
+ * a basis becomes representable through one path and refused through the other.
+ */
+export function isProvableProjectionBasis(basis: ContextCountBasis): boolean {
+    if (basis.origin !== "overflow-projection") return false
+    const identity = basis.projectionIdentity
+    if (typeof identity !== "string" || identity.length === 0) return false
+    const profile = basis.projectionProfile ?? null
+    if (profile) return identity === profile.profileId
+    return overflowCounterForKind(identity) !== null
+}
+
+/**
+ * R10 — the three answers a continuation can give, because two were never enough.
+ *
+ * `refused` is the one the boolean could not express. An unprovable O basis previously returned
+ * `false`, which the binder read as "not a continuation" and answered by leaving its freshly built
+ * transaction in place — so an unprovable lineage continued on a GUESSED currency instead of being
+ * declined. Measured: omitting the identity retained the numeric base 56,732, and omitting the
+ * profile as well reinterpreted it under `claude2x1.35`. Refusal must reach the binder.
+ */
+export type ContinuationOutcome = "continued" | "not-applicable" | "refused"
+
 export function applyRetainedOverflowContinuation(
     transaction: OverflowProjectionTransaction,
     retained: ContextCountBasis | null | undefined,
-): boolean {
-    if (!retained || retained.origin !== "overflow-projection") return false
+): ContinuationOutcome {
+    if (!retained || retained.origin !== "overflow-projection") return "not-applicable"
+    // R10 — a projection origin that cannot prove its own currency is REFUSED, not guessed at. The
+    // check runs here as well as in the constructor because process state can be hand-built or
+    // arrive from a producer outside `lib/`; the type closes the door for producers we compile.
+    if (!isProvableProjectionBasis(retained)) return "refused"
     // Captured BEFORE the scope is overwritten: E stays the session's ordinary epoch, and only P
     // moves to O's own currency.
     const epochAtBind = transaction.countedScope
@@ -317,14 +392,23 @@ export function applyRetainedOverflowContinuation(
     transaction.countedScope = retained.countedScope
     transaction.degradation = retained.degradation
     transaction.coveredPartIds = retained.coveredPartIds ?? null
+    // R9 — the arithmetic this value is denominated in travels onto the step's own record, so the
+    // executable counter can be resolved FROM IT rather than from whatever route is current now.
+    transaction.carriedProjectionIdentity = retained.projectionIdentity ?? null
     // Both sides are now genuinely independent: E from the epoch bound this step, P from the
     // identity the value itself carries. A missing identity falls back to deriving from the bound
     // profile, which is correct for a qualified P and never silently equal to E.
+    // R8 — E is the gate identity BOUND THIS STEP, not a re-derivation from `countedScope`.
+    //
+    // `countedScope` is now O's own scope, and before it was overwritten it was whatever epoch the
+    // builder was handed — the synthetic one on the overflow-only path. Either way it is the wrong
+    // source for E. `gateEpochIdentity` is resolved once per binding from the retained ordinary
+    // epoch by one shared helper, so both binders answer this question identically.
     transaction.requiresPValuation =
-        (epochBodyDescriptor(epochAtBind)?.profileId ?? LEGACY_BODY_PROFILE_ID) !==
-        (retained.projectionIdentity ??
-            projectionArithmeticIdentity(transaction.profile, transaction.identity))
-    return true
+        (transaction.gateEpochIdentity ?? LEGACY_BODY_PROFILE_ID) !==
+            (retained.projectionIdentity ??
+                projectionArithmeticIdentity(transaction.profile, transaction.identity))
+    return "continued"
 }
 
 /**
@@ -357,7 +441,23 @@ export function resolveTransactionCounter(
         // Claude one are the CP's explicit status quo until Phase B: a declared support status, not
         // a failure and not a degradation. Recording a degradation here would label every
         // unqualified session as broken and make the real failures below unfindable.
-        const incumbent = resolveOverflowTokenCounter(transaction.identity)
+        // ⚠ R9 — A CONTINUATION'S INCUMBENT IS RECONSTRUCTED FROM ITS STORED KIND.
+        //
+        // `transaction.identity` is the CURRENT route. For a fresh binding that is exactly right —
+        // the incumbent is whatever this route declares. For a CONTINUATION it is the defect: the
+        // audit measured a `bytelen` O of 57,238 continuing under `o200k` after a switch to a
+        // qualified GPT route, pricing new growth at 605 where the stored arithmetic gives 2,404.
+        // A retained number is denominated in the arithmetic that produced it, not in the one the
+        // session happens to be speaking now (CP §5.4: "Do not reinterpret a retained modern
+        // estimate").
+        //
+        // `carriedProjectionIdentity` is set only by the continuation, so the route remains the
+        // source for every fresh binding. An unparseable carried kind cannot reach here: R10's
+        // coherence check refuses such a basis before a transaction is ever constructed.
+        const carried = transaction.carriedProjectionIdentity
+        const incumbent =
+            (carried ? overflowCounterForKind(carried) : null) ??
+            resolveOverflowTokenCounter(transaction.identity)
         // The declared fallback's own status IS its basis — `bytelen`, `claude2x1.35` — because no
         // profile id names it. L4 discloses a declared fallback for ordinary; this is the same
         // disclosure for the projection job, and `projectionBasisId` is what the notice gate reads

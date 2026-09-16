@@ -844,6 +844,9 @@ describe("CP-058 L5a fixes 2 B7 + disclosure", () => {
         const built = buildOverflowProjectionTransaction({
             identity: {},
             epoch: state.ordinaryCounterEpoch,
+            // R8 — E for the gate. This case's E and its builder epoch genuinely coincide (an
+            // ordinary-binder shape), so they are supplied as the same value rather than elided.
+            ordinaryEpoch: state.ordinaryCounterEpoch,
             heldLegacy: false,
             outgoing: {
                 providerId: null,
@@ -923,6 +926,8 @@ describe("CP-058 L5a fixes 2 - the disclosure GATE itself", () => {
         const built = buildOverflowProjectionTransaction({
             identity: {},
             epoch: null,
+            // R8 — this fixture has no retained ordinary epoch, so E is unscaled legacy.
+            ordinaryEpoch: null,
             heldLegacy: false,
             outgoing: { providerId: null, modelId: null, apiModelId: null, inputLimit: null, contextLimit: null },
             measuredBase: true,

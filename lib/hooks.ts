@@ -1467,6 +1467,9 @@ export function updateContextUsage(
     const projectionTransaction = buildOverflowProjectionTransaction({
         identity: overflowCounterIdentity,
         epoch: ordinary.currency?.epoch ?? state.ordinaryCounterEpoch,
+        // R8 — E for the gate. On this binder it usually coincides with `epoch` above, but the two
+        // are supplied separately so both binders resolve E by the same rule.
+        ordinaryEpoch: state.ordinaryCounterEpoch,
         heldLegacy,
         measuredBase,
         outgoingProfile: outgoingRequestProfile(state),
@@ -1575,7 +1578,24 @@ export function updateContextUsage(
     //
     // Without it the successor rebinds P from the ordinary epoch and projects a base it did not
     // produce: the audit measured an o200k O value of 56,732 continuing under Opus.
-    if (!outcome.readingUsable && applyRetainedOverflowContinuation(projectionTransaction, state.contextCountBasis)) {
+    const continuation = !outcome.readingUsable
+        ? applyRetainedOverflowContinuation(projectionTransaction, state.contextCountBasis)
+        : "not-applicable"
+    if (continuation === "refused") {
+        // R10 — AN UNPROVABLE O IS DECLINED, AND DECLINING MEANS NO TRANSACTION.
+        //
+        // Leaving the freshly built transaction in place is what made the previous refusal
+        // ineffective: the binder simply continued on a guessed currency. With no transaction the
+        // consumers take §5.2's null-base row, which is the honest answer for a value whose lineage
+        // cannot be proved — a projection is not owed, and a wrong one is worse than none.
+        state.overflowBoundEffects.transaction = undefined
+        // R10 — and the FLAG, which is the load-bearing half. Clearing the transaction alone leaves
+        // the state indistinguishable from a caller that never bound one, and that path reads the
+        // shared scalar (R4's deliberately preserved unbound behaviour) — handing the unproved
+        // number straight back. Refusal is a DECISION, and this is what records it as one.
+        state.overflowBoundEffects.projectionRefused = true
+    }
+    if (continuation === "continued") {
         // P moved, so the executable counter is re-resolved: this call also refreshes
         // `projectionBasisId`, which the first-use notice gate and §5.4's degraded labels read.
         // Leaving the pre-continuation basis id there would disclose an arithmetic that did not
@@ -1929,7 +1949,15 @@ export function preflightOverflowAccounting(
             : null) ?? state.ordinaryCounterEpoch
     const overflowOnlyTransaction = buildOverflowProjectionTransaction({
         identity: state.overflowBoundEffects.counter,
+        // The SYNTHETIC epoch stays here, and legitimately: with no ordinary accounting on this
+        // branch it is the only way this session obtains a P at all.
         epoch: overflowOnlyEpoch,
+        // R8 — but E FOR THE GATE is the retained ordinary epoch, never the synthetic one. Supplying
+        // `overflowOnlyEpoch` for both compared P against itself, so this binder reported
+        // `requiresPValuation: false` on the identical case the ordinary binder reported `true` —
+        // admitting an E-valued queue against a projection in another arithmetic, on the one path
+        // with no ordinary accounting to catch it afterwards.
+        ordinaryEpoch: state.ordinaryCounterEpoch,
         // No ordinary HOLD path exists on this branch, so §5.2 row 4's held-legacy case cannot
         // arise here — asserted by construction rather than inferred from an absent baseline.
         heldLegacy: false,
@@ -2002,8 +2030,21 @@ export function preflightOverflowAccounting(
     // transition to consult, and row 5 names this branch specifically ("especially overflow-only").
     // Without it an overflow-only successor rebinds P from the epoch and re-prices growth already
     // inside the O value, with no ordinary accounting anywhere to correct it.
-    if (applyRetainedOverflowContinuation(overflowOnlyTransaction, state.contextCountBasis)) {
+    const overflowOnlyContinuation = applyRetainedOverflowContinuation(
+        overflowOnlyTransaction,
+        state.contextCountBasis,
+    )
+    if (overflowOnlyContinuation === "continued") {
         resolveTransactionCounter(state, overflowOnlyTransaction)
+    } else if (overflowOnlyContinuation === "refused") {
+        // R10 — same refusal on this branch, and it matters more here: with no ordinary accounting
+        // there is nothing downstream to notice that the projection continued on a guessed currency.
+        state.overflowBoundEffects.transaction = undefined
+        // R10 — and the FLAG, which is the load-bearing half. Clearing the transaction alone leaves
+        // the state indistinguishable from a caller that never bound one, and that path reads the
+        // shared scalar (R4's deliberately preserved unbound behaviour) — handing the unproved
+        // number straight back. Refusal is a DECISION, and this is what records it as one.
+        state.overflowBoundEffects.projectionRefused = true
     }
 }
 

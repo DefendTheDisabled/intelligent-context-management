@@ -400,6 +400,15 @@ function getProjectionBase(state: SessionState): number | null {
     const transaction = boundProjectionTransaction(state)
     // Present but refused = the stale case R4 pins. Absent entirely = the preserved unbound path.
     if (present && !transaction) return null
+    // R10 — A REFUSED LINEAGE IS NOT AN UNBOUND CALLER, and the two must not collapse.
+    //
+    // Refusing an unprovable O clears the transaction, which by itself makes the state look exactly
+    // like a caller that never bound one — and that path deliberately reads the scalar (R4's
+    // preserved behaviour). The retained 56,732 was therefore continued anyway, under no proved
+    // currency at all: the refusal cleared the record and the fallback handed the number straight
+    // back. The flag records that refusal was a DECISION rather than an absence, which is the same
+    // distinction R4 rests on and is why both can be right at once.
+    if (state.overflowBoundEffects?.projectionRefused === true) return null
     const base = transaction ? transaction.base : state.contextAwareness.lastTokenCount
     if (base === null) return null
     // TWO charges, clamped independently, because they are produced by different passes that
