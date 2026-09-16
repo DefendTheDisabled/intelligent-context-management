@@ -291,10 +291,36 @@ export function buildObservationSpine(input: {
      * Region FORMS, keyed by `asyncRegionKey` — the same map `AdmissionInputs.regionActive` judges.
      *
      * Optional, because its absence is a genuine state: host storage could not be read, so no
-     * region's form is known. Absent leaves every region `reRefinementGrantRequired: false`, which
-     * DECLINES to claim a protection this walk cannot establish — the same safe direction
-     * `grantKey` records one field down, and the direction §5.2 takes from the other side by
-     * routing an undecided region into `unknown` rather than into the column.
+     * region's form is known.
+     *
+     * WHAT ABSENCE ACTUALLY DOES, stated plainly because an earlier version of this comment claimed
+     * the opposite. Absent leaves every region `reRefinementGrantRequired: false`, so
+     * `regionAuthority` emits no `protected:` field — and `system.md:17` tells the agent that a row
+     * with no such field IS eligible. That is an affirmative eligibility claim, not a decline, and
+     * it is NOT the disposition §5.2 takes: the column routes an undecided region into `unknown`
+     * and renders `partial`, which the row grammar has no channel for. Do not read these two as
+     * parity; the row collapses *undecidable* into *decided-eligible*.
+     *
+     * THIS IS AN ACCEPTED DEFAULT, NOT A DESIGN (user ruling, 2026-09-15): *"don't report anything
+     * then … just let it fail and the failure surface what the actual issue/problem is."* No
+     * tri-state, no row token, no third state — a corner that cannot be shown to occur gets the
+     * default and no machinery. If it ever does occur, the body tool's own rejection is the
+     * intended surface: `distill.ts:275` and `prune-shared.ts:598` refuse an ungranted
+     * `journal-body` region through `regionAuthorityReject`, and an unresolvable one through the
+     * `regionAbsenceReject` family — visible, agent-legible refusals, not silence.
+     *
+     * REACHABILITY, ESTABLISHED RATHER THAN ASSUMED. The optionality is not vestigial: the sole
+     * production path is a `client.session.messages` throw (`hooks.ts:2207-2226`) while a
+     * management phase is open with a body tool enabled and a region candidate present, which
+     * leaves this input `undefined` at `:2256-2274` while the callback verdicts still reach the
+     * spine. But it has never been observed — its `Async region list evidence unavailable` warning
+     * has ZERO occurrences across 6,369 debug log files spanning 2026-06-11..2026-09-16 (control:
+     * 105 WARN lines in that corpus, including `hooks:`-component warns, so the channel is live;
+     * bounded to debug-enabled sessions, since `logger.ts:200` gates writes on that flag). An
+     * occurrence here is therefore a defect to diagnose, not a state to render.
+     *
+     * The shipped default also masks the direction: `task` is in `tools.settings.protectedTools`,
+     * so the name arm still protects such a region. Only a configuration omitting `task` exposes it.
      */
     regionActive?: ReadonlyMap<string, ActiveAsyncRegion>
     /**

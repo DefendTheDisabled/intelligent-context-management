@@ -24,10 +24,14 @@
 
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { createSessionState } from "../lib/state/state.js"
 import { buildObservationSpine } from "../lib/messages/observation-spine.js"
 import { censusComposition, decideObservationCounter } from "../lib/messages/context-observation.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
+import { bodyProtectedUnits } from "../lib/messages/body-protected.js"
 import { capturePresentationCoordinate } from "../lib/messages/utils.js"
 import {
     blockAuthority,
@@ -827,7 +831,88 @@ describe("CP-ctx-060 addendum §5.3 - a journal body states its re-refinement re
         assert.equal(formatProtected(toolAuthority(occ, msg, state, cfg, ALL_ON), ALL_ON), null)
     })
 
-    it("a REGION's form relation holds where its `task` name relation is configured away", () => {
+    it("KNOWN INCONSISTENCY, pinned: an S-PROTECTED spent stub — the row says protected, the column does not", () => {
+        // WHAT THIS PINS, and what it does NOT endorse. CP-ctx-060 §14.8 originally claimed the two
+        // surfaces AGREE on spent forms. That is true only at S=0 (the test above). With the tool
+        // IN the S list, `toolAuthority`'s SOURCE 1 fires on the NAME without consulting operability
+        // (`enumerate.ts:967`), while `bodyProtectedUnits` applies the form/reach gate FIRST and
+        // excludes the occurrence, because `journal-prune` is `idempotent` under prune and `reject`
+        // under extract-distill. So the row calls it protected — and implicitly promotable — while
+        // the ambient column does not count it, and no grant could reach it either way.
+        //
+        // PRE-EXISTING, not introduced by the re-refinement arm: the new arm is form-gated and does
+        // not fire here (`reRefinementGrantRequired` is false for a prune form). Found by
+        // Associate-GPT's audit of 43d96e1. Recorded AT-RISK in §14.5 and corrected in §14.8. This
+        // asserts CURRENT behaviour so the inconsistency is visible, and so a later fix fails here
+        // deliberately rather than silently changing an undocumented surface.
+        const state: any = createSessionState()
+        state.sessionId = SES
+        state.transformGeneration++
+        state.currentStep = 999
+        const presented = [
+            userMessage("m_user"),
+            assistantTool("m_tool", CALL_J, "bash", { command: "npm test" }),
+        ]
+        state.outputAuthority.outputs.revisions[CALL_J] = {
+            renderFrom: 0,
+            revisions: [{ representation: { kind: "prune" }, commit: { kind: "legacy-unanchored" }, source: "prune" }],
+        }
+        state.toolParameters.set(CALL_J, { tool: "bash", parameters: { command: "npm test" }, step: 0, tokenCount: 10 })
+        const activeTable: any = buildManagementActiveView(state, presented as any, [CALL_J])
+        assert.equal(activeTable.get(CALL_J).kind, "journal-prune", "FIXTURE GUARD: a spent stub")
+
+        const census = censusComposition({
+            messages: presented,
+            activeTable,
+            activeBlocks: new Map(),
+            callbacks: [],
+            managedRegionKeys: new Set<string>(),
+            withheldRegionKeys: new Set<string>(),
+        })
+        const spine: any = buildObservationSpine({
+            transformGeneration: state.transformGeneration,
+            presented,
+            census,
+            activeTable,
+            decision: decideObservationCounter(state),
+        })
+        const occ = spine.occurrences.find((o: any) => o.kind === "tool")
+        const msg = spine.messages.find((m: any) => m.messageId === occ.messageId)
+        assert.equal(occ.reRefinementGrantRequired, false, "FIXTURE GUARD: the NEW arm is silent here")
+
+        // `bash` is now IN the body list — the only change from the S=0 test above.
+        const S = ["bash", "task", "write", "edit"]
+        const cfg = makeConfig({ protectedTools: S, compressProtected: [] })
+
+        // THE AMBIENT COLUMN: excluded on the form gate, before any grant relation is consulted.
+        const column = bodyProtectedUnits(census.units, {
+            enabled: { prune: true, distill: true },
+            active: activeTable,
+            regionActive: new Map(),
+            protectedTools: S,
+            allPromoted: false,
+            grants: new Set<string>(),
+            regionGrants: new Set<string>(),
+            toolNameFor: (id: string) => state.toolParameters?.get(id)?.tool,
+        })
+        assert.equal(column.units.size, 0, "the column counts NOTHING for a spent stub")
+        assert.equal(column.unknown.size, 0, "and it is DECIDED, not undecidable")
+
+        // THE ROW: says protected, on the name alone.
+        assert.equal(
+            formatProtected(toolAuthority(occ, msg, state, cfg, ALL_ON), ALL_ON),
+            "protected: extract-distill/prune",
+            "the row claims a body protection the column does not count and no grant can release",
+        )
+    })
+
+    it("CONSUMER ONLY: a REGION's form relation holds where its `task` name relation is configured away", () => {
+        // SCOPE, stated because an audit found this test claiming more than it establishes: this
+        // hand-constructs the occurrence and calls `regionAuthority` directly, so it pins the
+        // CONSUMER arm and assumes the producer's output. Severing only the spine's region capture
+        // left this green. The producer is driven in section J below, which is what kills that
+        // mutation; this remains as the consumer-arm unit.
+        //
         // Masked in the shipped default (`task` is in `protectedTools`), which is exactly why it
         // needs a test: the lists REPLACE rather than union at each config layer, so a
         // configuration without `task` silences the name arm while the grant is still required.
@@ -846,5 +931,165 @@ describe("CP-ctx-060 addendum §5.3 - a journal body states its re-refinement re
 
         state.promotedCallIds.add("region:2:mm")
         assert.deepEqual([...regionAuthority(journal, state, cfg, ALL_ON).protectedOps], [], "the grant releases it")
+    })
+})
+
+// ============================================================================
+// J. CP-ctx-060 ADDENDUM - THE ASYNC REGION PRODUCER, DRIVEN.
+//
+// WHY THIS EXISTS. An independent audit severed ONLY the spine's region capture branch - forcing
+// `reRefinementGrantRequired: false` for every region while leaving the tool branch and both
+// authority consumers intact - and all 3,989 tests stayed green. Section I's region test
+// hand-constructs the occurrence and calls `regionAuthority` directly, so it validates the consumer
+// while ASSUMING the producer's output: the project's own guide entry #11, "DRIVE THE PRODUCER, NOT
+// A HAND-WRITTEN INPUT."
+//
+// So this section walks a REAL classified callback envelope through `censusComposition` and
+// `buildObservationSpine`, and asserts the flag the spine froze. The region-capture mutation dies
+// on I-J2.
+// ============================================================================
+
+describe("CP-ctx-060 addendum §5.3 - the async region form travels from the real producer", () => {
+    const HERE = dirname(fileURLToPath(import.meta.url))
+    const ENVELOPES = JSON.parse(
+        readFileSync(join(HERE, "fixtures", "opencode-task-return-envelopes.json"), "utf8"),
+    )
+    const CHILD: string = ENVELOPES.childSessionId
+    const REGION_KEY = "region-key-rows"
+    const REGION_TAG = "task_result"
+    const GRANT_KEY = "region:5:m_cb:6:m_cb_p:task_result"
+
+    const envelopeText = (name: string): string => {
+        const found = ENVELOPES.cases.find((c: any) => c.name === name)
+        assert.ok(found, `fixture case "${name}" is missing`)
+        return found.text
+    }
+
+    const callbackMessage = (id: string, text: string): any => ({
+        info: { id, sessionID: SES, role: "user", time: { created: 100 } },
+        parts: [{ id: `${id}_p`, type: "text", synthetic: true, text, messageID: id, sessionID: SES }],
+    })
+
+    const VERDICT: any = {
+        messageId: "m_cb",
+        partId: "m_cb_p",
+        regionKey: REGION_KEY,
+        regionTag: REGION_TAG,
+        childSessionId: CHILD,
+        state: "completed",
+    }
+
+    /** Drive the real census + spine over a genuine callback envelope. */
+    function regionSpine(regionActive: Map<string, any> | undefined) {
+        const state: any = createSessionState()
+        state.sessionId = SES
+        state.transformGeneration++
+        state.currentStep = 999
+        const presented = [
+            userMessage("m_user"),
+            callbackMessage("m_cb", envelopeText("completed.evidence_line")),
+        ]
+        const census = censusComposition({
+            messages: presented,
+            activeTable: new Map(),
+            activeBlocks: new Map(),
+            callbacks: [VERDICT],
+            managedRegionKeys: new Set<string>([REGION_KEY]),
+            withheldRegionKeys: new Set<string>(),
+        })
+        const spine: any = buildObservationSpine({
+            transformGeneration: state.transformGeneration,
+            presented,
+            census,
+            activeTable: new Map(),
+            regionActive,
+            decision: decideObservationCounter(state),
+            regionGrantKeys: new Map([[REGION_KEY, GRANT_KEY]]),
+            regionTags: new Map([[REGION_KEY, REGION_TAG]]),
+        })
+        assert.equal(spine.kind, "available", "FIXTURE GUARD: census complete and counter resolved")
+        const regions = spine.occurrences.filter((o: any) => o.kind === "region")
+        assert.equal(
+            regions.length,
+            1,
+            "FIXTURE GUARD: the walk minted EXACTLY ONE region occurrence. A mismatched envelope " +
+                "is reported as unattributed rather than as a region, which would leave every " +
+                "assertion below vacuously true",
+        )
+        assert.equal(regions[0].regionKey, REGION_KEY, "FIXTURE GUARD: and it carries the expected key")
+        return { state, spine, occ: regions[0] }
+    }
+
+    const asRegion = (kind: string): Map<string, any> =>
+        new Map([[REGION_KEY, { kind, body: "a region body of some length", canonicalPartText: "x" } as any]])
+
+    it("I-J1 FIXTURE GUARD: a real envelope produces one region, and a RAW form freezes false", () => {
+        const f = regionSpine(asRegion("raw"))
+        assert.equal(f.occ.reRefinementGrantRequired, false)
+        assert.ok(f.occ.managed > 0, "and it IS managed mass, so `managed` cannot be the signal")
+    })
+
+    it("I-J2 a known `journal-body` region freezes TRUE and the row states it", () => {
+        // THE DISCRIMINATOR. Severing the spine's region capture makes this false and this test
+        // fails; nothing else in the suite observed that path.
+        const f = regionSpine(asRegion("journal-body"))
+        assert.equal(f.occ.reRefinementGrantRequired, true, "the producer froze the FORM")
+
+        const cfg = makeConfig({ protectedTools: ["write", "edit"], compressProtected: [] })
+        assert.equal(
+            cfg.tools.settings.protectedTools.includes("task"),
+            false,
+            "FIXTURE GUARD: the NAME arm is silent, so only the FORM can speak here",
+        )
+        const auth = regionAuthority(f.occ, f.state, cfg, ALL_ON)
+        assert.equal(formatProtected(auth, ALL_ON), "protected: extract-distill/prune")
+    })
+
+    it("I-J3 CONFUSABLE CONTROL: the same envelope with a RAW form states eligibility", () => {
+        const f = regionSpine(asRegion("raw"))
+        const cfg = makeConfig({ protectedTools: ["write", "edit"], compressProtected: [] })
+        assert.equal(formatProtected(regionAuthority(f.occ, f.state, cfg, ALL_ON), ALL_ON), null)
+    })
+
+    it("I-J4 the live grant flips authority WITHOUT rebuilding the spine", () => {
+        // §4.4's frozen-fact / live-grant split, on the region side: one captured occurrence,
+        // two answers, because the grant is read at page time and the form is not.
+        const f = regionSpine(asRegion("journal-body"))
+        const cfg = makeConfig({ protectedTools: ["write", "edit"], compressProtected: [] })
+
+        assert.deepEqual(
+            [...regionAuthority(f.occ, f.state, cfg, ALL_ON).protectedOps],
+            ["extract-distill", "prune"],
+        )
+        f.state.promotedCallIds.add(GRANT_KEY)
+        assert.deepEqual(
+            [...regionAuthority(f.occ, f.state, cfg, ALL_ON).protectedOps],
+            [],
+            "the SAME frozen occurrence is now eligible - authority was never frozen into the spine",
+        )
+    })
+
+    it("I-J5 ACCEPTED DEFAULT: absent region evidence renders no `protected:` field", () => {
+        // NOT a parity claim with §5.2's `unknown`, and not a "safe direction" - the row grammar
+        // has no unknown channel, and `system.md:17` reads an absent field as eligible. This pins
+        // the ACCEPTED DEFAULT under the user's 2026-09-15 ruling: build no mechanism, let a body
+        // tool's own rejection surface the problem if this state is ever reached.
+        //
+        // Reachability, established: the only production path is a `client.session.messages`
+        // failure (`hooks.ts:2207-2226`), which logs `Async region list evidence unavailable` and
+        // has ZERO occurrences across 6,369 debug log files spanning 2026-06-11..2026-09-16.
+        const f = regionSpine(undefined)
+        assert.equal(f.occ.reRefinementGrantRequired, false, "no evidence, so no form fact")
+
+        const cfg = makeConfig({ protectedTools: ["write", "edit"], compressProtected: [] })
+        assert.equal(formatProtected(regionAuthority(f.occ, f.state, cfg, ALL_ON), ALL_ON), null)
+
+        // CONTROL: under the SHIPPED default (`task` ∈ S) the name arm still protects it, which is
+        // why this direction is masked in production rather than live.
+        const shipped = makeConfig({ protectedTools: ["task", "write", "edit"], compressProtected: [] })
+        assert.equal(
+            formatProtected(regionAuthority(f.occ, f.state, shipped, ALL_ON), ALL_ON),
+            "protected: extract-distill/prune",
+        )
     })
 })

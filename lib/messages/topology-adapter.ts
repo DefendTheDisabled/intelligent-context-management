@@ -306,13 +306,20 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
         presented,
         census,
         decision,
-        // THE SAME TWO BINDINGS `admission` ABOVE CARRIES, and passing them from one function body
-        // is what makes the two surfaces structurally unable to disagree. §5.2's column and §5.3's
-        // row ask one relation — journal-body re-refinement — over these exact tables, through the
-        // one predicate `body-protected.ts` exports. The row previously asked only source 1's
-        // tool-NAME half and reported ICM's own managed content as unprotected, which §5.3 line 679
-        // defines as a statement that it is eligible. Anything that makes these diverge from
-        // `admission.active`/`admission.regionActive` reopens exactly that.
+        // THE SAME TWO BINDINGS `admission` ABOVE CARRIES, passed from one function body. §5.2's
+        // column and §5.3's row ask one relation — journal-body re-refinement — over these exact
+        // tables, through the one predicate `body-protected.ts` exports. The row previously asked
+        // only source 1's tool-NAME half and reported ICM's own managed content as unprotected,
+        // which §5.3 line 679 defines as a statement that it is eligible. Anything that makes these
+        // diverge from `admission.active`/`admission.regionActive` reopens exactly that.
+        //
+        // WHAT THIS DOES AND DOES NOT GUARANTEE. Sharing the bindings rules out a POPULATED-table
+        // mismatch: neither surface can read a different form for the same occurrence. It does not
+        // make them "unable to disagree" — an earlier version of this comment said that, and it is
+        // too strong. When `regionActive` is absent the two take opposite epistemic dispositions by
+        // construction: the column reports `unknown`/`partial`, the row reports no exception, which
+        // reads as eligible. That gap is an accepted default under the user's 2026-09-15 ruling, not
+        // a property this line secures; see `buildObservationSpine`'s `regionActive` input.
         activeTable,
         regionActive,
         toolStepAtPart: input.toolStepAtPart,

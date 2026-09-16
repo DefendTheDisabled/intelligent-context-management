@@ -135,7 +135,15 @@ const blockGrantKeyOf = (blockId: number): string => `block:${blockId}`
  * records for step holds. The form is immutable history of that transform; authority is not frozen.
  *
  * `undefined` is NOT a journal body: no live representation is recorded, so this relation has
- * nothing to bar. What an ABSENT form means beyond that is each caller's own decision.
+ * nothing to bar. **But the two callers then diverge, and that divergence is accepted rather than
+ * designed.** Where the form is genuinely unavailable — only `regionActive`, and only on a host
+ * storage-read failure — this column routes the unit into `unknown` and renders `partial`
+ * (`bodyProtectedUnits`, the `regionActive === undefined` arm), while the `enumerate` row has no
+ * unknown channel: it emits no `protected:` field, which `system.md:17` defines as eligible. So the
+ * row states eligibility where the column states ignorance. Per the user's 2026-09-15 ruling that
+ * corner gets the default and no machinery — see `SpineOccurrence.reRefinementGrantRequired` and
+ * `buildObservationSpine`'s `regionActive` input for the reachability evidence and the intended
+ * failure surface. Do not "unify" these two by teaching this predicate a third state.
  */
 export function reRefinementGrantRequired(
     active: { readonly kind: ActiveOutput["kind"] | ActiveAsyncRegion["kind"] } | undefined,
