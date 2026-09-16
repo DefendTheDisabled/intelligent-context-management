@@ -7,6 +7,18 @@
   ],
   "mutations": [
     {
+      "id": "cr",
+      "description": "the per-message framing term is dropped, so a message removed whole credits only its text",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        totals[side] += PER_MESSAGE_OVERHEAD",
+      "replace": "        totals[side] += 0",
+      "type": "type-1",
+      "expectKills": [
+        "a PHYSICALLY DISTINCT counter moves the figure — the counter is genuinely consulted"
+      ],
+      "expectKillsNote": "Calibration (ii) REGRESSES to -29 under this mutation but cannot kill: it REPORTS the\nstaging-vs-apply divergence by name and deliberately does not gate it, because a gate there\ncould not separate 'design C is wrong' from 'the two methods differ as predicted'.\n\nThe discriminator is calibration (i), which decomposes the figure: with framing dropped,\nframingTerm collapses to 0 while PER_MESSAGE_OVERHEAD * removedMessages stays 4, and the\n'framing is currency-free so the figure cannot double' assertion also fails because the\nfigure becomes exactly 2x again. Two independent assertions in that case catch it."
+    },
+    {
       "id": "cg",
       "description": "the P valuation is never run, so an E-denominated figure adjusts a P-denominated base",
       "file": "lib/hooks.ts",

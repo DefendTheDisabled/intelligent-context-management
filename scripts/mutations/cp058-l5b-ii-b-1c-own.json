@@ -1,11 +1,23 @@
 {
-  "landing": "CP-ctx-058 L5b-ii-b-1c - P != E activation; whole-queue effect by projected before/after (OWN SEVEN)",
+  "landing": "CP-ctx-058 L5b-ii-b-1c - P != E activation; whole-queue effect by projected before/after (OWN EIGHT)",
   "note": "knownRed and the 28 prior mutations are transferred PROGRAMMATICALLY from cp058-l5b-ii-b-2.json, never retyped. This landing's own seven (cg/ch/ci/cj/cn/cp/cq) anchor on pure-ASCII CODE lines only - no comment prose, no dashes - so a transcription cannot turn a find string into a silent no-op that scores as survival.",
   "knownRed": [
     "is content-identical to `lib/prompts/reset.md` after newline normalization",
     "closes immediately after the body — no stray line inside the fence"
   ],
   "mutations": [
+    {
+      "id": "cr",
+      "description": "the per-message framing term is dropped, so a message removed whole credits only its text",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        totals[side] += PER_MESSAGE_OVERHEAD",
+      "replace": "        totals[side] += 0",
+      "type": "type-1",
+      "expectKills": [
+        "a PHYSICALLY DISTINCT counter moves the figure — the counter is genuinely consulted"
+      ],
+      "expectKillsNote": "Calibration (ii) REGRESSES to -29 under this mutation but cannot kill: it REPORTS the\nstaging-vs-apply divergence by name and deliberately does not gate it, because a gate there\ncould not separate 'design C is wrong' from 'the two methods differ as predicted'.\n\nThe discriminator is calibration (i), which decomposes the figure: with framing dropped,\nframingTerm collapses to 0 while PER_MESSAGE_OVERHEAD * removedMessages stays 4, and the\n'framing is currency-free so the figure cannot double' assertion also fails because the\nfigure becomes exactly 2x again. Two independent assertions in that case catch it."
+    },
     {
       "id": "cg",
       "description": "the P valuation is never run, so an E-denominated figure adjusts a P-denominated base",

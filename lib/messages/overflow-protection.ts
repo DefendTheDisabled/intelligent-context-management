@@ -69,7 +69,16 @@ import {
 import { markPersistPending } from "../state/persistence"
 
 const TOOL_RESULT_OVERHEAD = 65
-const PER_MESSAGE_OVERHEAD = 4
+/**
+ * The per-message framing allowance, and it is EXPORTED rather than copied.
+ *
+ * `estimatePostReadingGrowthForOverflow` adds `messageCount * PER_MESSAGE_OVERHEAD` outside its
+ * degradation branch, and CP §6 row 3 names the same quantity "genuine removed-part overhead". The
+ * design-C queue valuation (`projection-queue-valuation.ts`) needs exactly this number so that a
+ * message removed WHOLE credits its framing in P, and a second definition of a framing constant is
+ * the drift class this CP has closed at four separate addresses. One home, two readers.
+ */
+export const PER_MESSAGE_OVERHEAD = 4
 const FUTURE_ICM_INJECTION_BUDGET = 3_000
 const MESSAGE_ID_TAG_BUDGET = 10
 /**

@@ -8,6 +8,7 @@ import { resolveTransactionCounter, tryCountBatch } from "../messages/overflow-c
 import {
     findLastTokenizedAssistantIndex,
     presentedPartContribution,
+    PER_MESSAGE_OVERHEAD,
 } from "../messages/overflow-protection"
 import { applyManagement } from "../messages/apply-management"
 import { isMessageOutsideModelView } from "../shared-utils"
@@ -317,6 +318,25 @@ export function priceViewInProjectionCurrency(
     for (const msg of viewMessages) {
         if (isMessageOutsideModelView(viewState, msg, ALREADY_APPLIED_BY_RENDER)) continue
         const side: keyof ScopedViewTotals = preAnchorMessageIds.has(msg.info.id) ? "pre" : "post"
+        // ⚠ THE FRAMING TERM — per message PRESENT in this view, and it is why a message removed
+        // WHOLE credits more than its text.
+        //
+        // Measured before it existed: design C in E read 211 against E's own record of 240, a −29
+        // divergence. That gap was not a method difference to be reported — it was design C omitting
+        // the per-message framing of wholly removed messages, which E carries through
+        // `removedMassOverhead` and CP §6 row 3 names "genuine removed-part overhead". A compress
+        // removes messages from the after-view entirely, so without this term their envelopes were
+        // priced at zero on both sides and silently cancelled.
+        //
+        // Counted for every in-scope message rather than only for messages with priced parts:
+        // the allowance is the MESSAGE's framing, not its content's, which is exactly how
+        // `estimatePostReadingGrowthForOverflow` spends it (`messageCount * PER_MESSAGE_OVERHEAD`,
+        // added outside its degradation branch). Same constant, imported, never copied.
+        //
+        // It is CURRENCY-FREE: no counter prices it. That is what makes the before/after
+        // subtraction credit a removed message's envelope without any tokenizer seeing it — and it
+        // is why a doubling counter no longer doubles the whole figure. Mutation `cr` drops it.
+        totals[side] += PER_MESSAGE_OVERHEAD
         for (const part of msg.parts ?? []) {
             const contribution = presentedPartContribution(part as any)
             if (!contribution) continue

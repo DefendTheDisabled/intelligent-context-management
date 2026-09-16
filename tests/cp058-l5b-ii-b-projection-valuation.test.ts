@@ -36,8 +36,10 @@ import {
     valueStagedQueueInProjectionCurrency,
 } from "../lib/tools/projection-queue-valuation.js"
 import { pairedBodyCounter } from "../lib/state/ordinary-accounting.js"
+import { executePruneOperation } from "../lib/tools/prune-shared.js"
+import { blockGrantKey } from "../lib/messages/utils.js"
 import { updateContextUsage, applyQueueOnOverflowPreflight } from "../lib/hooks.js"
-import { projectOverflow } from "../lib/messages/overflow-protection.js"
+import { projectOverflow, PER_MESSAGE_OVERHEAD } from "../lib/messages/overflow-protection.js"
 import { productionFixture } from "./cp054-production-fixture.js"
 import type { OverflowTokenCounter } from "../lib/token-utils.js"
 
@@ -192,25 +194,43 @@ describe("CP-ctx-058 ii-b-1c R-C3 (i) — SAME-METHOD IDENTITY", () => {
         assert.ok(inE !== 0, `PREMISE: the E-priced figure is non-zero (was ${inE})`)
         assert.notEqual(doubled, inE, "a distinct counter must move the figure")
 
-        // ⚠ EXACTLY 2x, AND THAT IS A STRUCTURAL FACT ABOUT DESIGN C WORTH PINNING — not a weaker
-        // result than the superseded per-intent entry's "not exactly 2x", but a different figure.
+        // ⚠ CORRECTED CLAIM — "2x ON THE TEXT TERM", not 2x on the figure.
         //
-        // E's compress arithmetic adds `removedMassOverhead`, a CURRENCY-FREE structural envelope
-        // (wrapper counts, not text), so doubling its counter could never double its total. Design C
-        // has no such term by construction: it prices `presentedPartContribution`'s texts plus media
-        // allowances and nothing else, on both sides of a subtraction. A linear counter therefore
-        // scales the whole figure linearly, and this fixture carries no media.
+        // An earlier revision of this case asserted `doubled === inE * 2`, reasoning that design C
+        // "prices presented text + media only" and so must scale linearly. That reasoning was TRUE
+        // of the code as it then stood and is FALSE now, and the correction is the point rather than
+        // an embarrassment: design C now carries the per-message FRAMING term
+        // (`PER_MESSAGE_OVERHEAD`), which is currency-free — no counter prices it — so doubling the
+        // counter doubles the text term and leaves framing untouched.
         //
-        // The assertion earns its place by being FALSIFIABLE in two directions: a stray constant
-        // added to either side breaks it, and so does a media term that fails to scale. It is also
-        // half the explanation of the (ii) divergence measured below — E carries an envelope this
-        // figure does not.
+        //     figure   = (beforeText - afterText) + (beforeFraming - afterFraming)
+        //     doubled  = 2*(beforeText - afterText) + (beforeFraming - afterFraming)
+        //     => text  = doubled - figure,  framing = figure - text
+        //
+        // Design C now behaves the way E always did: E's `removedMassOverhead` is the same kind of
+        // allowance, which is exactly why omitting it produced the -29 divergence (ii) measured.
+        const textTerm = doubled - inE
+        const framingTerm = inE - textTerm
+        assert.ok(textTerm > 0, `PREMISE: a real text term (${textTerm})`)
+        assert.ok(doubled < inE * 2, "framing is currency-free, so the figure cannot double")
+        assert.equal(doubled, 2 * textTerm + framingTerm, "the decomposition is exact")
+
+        // THE STRONGEST FORM, and the one that pins the ruling rather than restating it: the framing
+        // term must equal the constant times the number of messages the queue removed from the view.
+        // A stray constant on either side, or a framing term charged per-part instead of per-message,
+        // breaks this. Mutation `cr` removes the term and this is what catches it.
+        const inScope = (msgs: any[]) => msgs.length
+        const removedMessages = inScope(views.beforeMessages) - inScope(views.afterMessages)
+        assert.ok(removedMessages > 0, `PREMISE: the compress removed messages (${removedMessages})`)
         assert.equal(
-            doubled,
-            inE * 2,
-            "design C prices presented text + media only; a linear counter must scale it linearly",
+            framingTerm,
+            PER_MESSAGE_OVERHEAD * removedMessages,
+            "the framing term is exactly the per-message allowance for the messages removed whole",
         )
-        console.log(`[R-C3 (i)] E=${inE} doubled=${doubled} (2xE = ${inE * 2})`)
+        console.log(
+            `[R-C3 (i)] E=${inE} doubled=${doubled} text=${textTerm} framing=${framingTerm} ` +
+                `removedMessages=${removedMessages}`,
+        )
     })
 })
 
@@ -360,6 +380,129 @@ describe("CP-ctx-058 ii-b-1c gate (b) — COMPRESS yields post-install forms", (
         assert.ok(
             beforeMass.pre + beforeMass.post > afterMass.pre + afterMass.post,
             "the compressed view must price below the uncompressed one",
+        )
+    })
+})
+
+/**
+ * GATE (b) — BLOCK PRUNE, through a REAL block.
+ *
+ * §7.44 recorded this kind as fixture-blocked: a block hand-seeded with `seedCurrentLegacyBlocks`
+ * and an empty compression floor stands in for nothing and never renders, so the case failed its own
+ * premise. The repair is to stop seeding state and let a REAL compress mint the block — staging then
+ * the real apply — which is the producer-driven route.
+ */
+describe("CP-ctx-058 ii-b-1c gate (b) — BLOCK prune is NOT expressed by design C (measured)", () => {
+    it("a real block prune leaves the summary standing and credits zero", async () => {
+        const f = await stagedOverflowFixture(MATCHED)
+        // THE REAL APPLY — this is what mints the block, and it is why the block renders at all.
+        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        assert.ok(applied, "fixture: the compress installed")
+        const blockIds = f.state.outputAuthority.records
+            .map((r: any) => r.createdBlockId)
+            .filter((id: any) => typeof id === "number")
+        assert.ok(blockIds.length > 0, "fixture: the apply minted a block")
+        const blockId = blockIds[0]
+
+        // Re-bind so the valuation has a transaction, and re-seed the trigger.
+        updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
+        const tx = f.state.overflowBoundEffects?.transaction
+        assert.ok(tx, "fixture: a transaction is bound for the block-prune step")
+        f.state.contextAwareness.lastTokenCount = 19_999
+        tx.base = 19_999
+
+        // THE REAL PRODUCER, not a hand-built draft. `executePruneOperation` routes a `bN` ref to
+        // `stageBlockPrune`, which resolves the block against the certifying `activeBlocks` snapshot
+        // and enforces the CP-038 RA-1 GRANT. A hand-staged `blocks: [...]` draft bypasses both —
+        // measured: it staged an operation the projected install then declined to express, which
+        // reads as a design-C failure and is actually a skipped guard.
+        f.state.promotedCallIds.add(blockGrantKey(blockId))
+        f.ready()
+        const staged = await executePruneOperation(
+            f.context,
+            { sessionID: f.state.sessionId!, messageID: "body-author" },
+            [`b${blockId}`],
+            "noise",
+            "Prune",
+        )
+        assert.equal(
+            f.state.stagedOps.length,
+            1,
+            `fixture: the real tool staged a block prune (${JSON.stringify(staged)?.slice(0, 220)})`,
+        )
+        assert.ok((f.state.stagedOps[0] as any).blocks, "fixture: the staged op carries `blocks`")
+
+        const views = viewsOf(f)
+        const rawText = (view: any[]) =>
+            view
+                .flatMap((m: any) => m.parts ?? [])
+                .map((p: any) => (typeof p?.text === "string" ? p.text : String(p?.state?.output ?? "")))
+                .join("\n")
+        const beforeText = rawText(views.beforeMessages)
+        const afterText = rawText(views.afterMessages)
+
+        // PREMISE: the block's summary is genuinely rendered before the prune. Without this the
+        // absence below is satisfied by a block that never appeared — the exact degeneracy that
+        // defeated the hand-seeded attempt.
+        assert.ok(
+            beforeText.includes("SUMMARY PROOF"),
+            "premise: the before-view renders the real block's summary",
+        )
+        // ⚠ MEASURED, AND RECORDED AS A FINDING RATHER THAN ASSERTED AS A SUCCESS.
+        //
+        // The block prune here is REAL: `executePruneOperation` routed `b<N>` to `stageBlockPrune`,
+        // which resolved it against the certifying `activeBlocks` snapshot and enforced the CP-038
+        // RA-1 grant. Yet the after-view still renders the block's summary, and the P effect is
+        // exactly 0.
+        //
+        // The summary occurs in EXACTLY ONE place in both views — a synthesized `msg_icm_summary_*`
+        // message — so this is not a stray match against the compress tool's own output, which was
+        // the obvious instrument explanation and is ruled out by the location census below.
+        //
+        // WHAT THIS ESTABLISHES: design C's after-view does not express a BLOCK-domain removal.
+        // `applyManagement` synthesizes the summary message from the compression view's active
+        // blocks, and the projected install does not remove the block from whatever that replay
+        // reads. WHAT IT DOES NOT ESTABLISH: which store that is. Naming a resolver here would be a
+        // guess, and the audit is better served by the precise observation than by a plausible one.
+        //
+        // The safety consequence is the conservative one and it is observed rather than argued: an
+        // unexpressed kind credits ZERO, so the base is under-adjusted, the projection stays HIGHER
+        // than reality, and overflow withholds more than strictly necessary.
+        const occurrences = (view: any[]) => {
+            const where: string[] = []
+            for (const m of view) {
+                for (const p of (m.parts ?? []) as any[]) {
+                    const t = typeof p?.text === "string" ? p.text : String(p?.state?.output ?? "")
+                    if (t.includes("SUMMARY PROOF")) where.push(`${m.info.id}/${p.type}`)
+                }
+            }
+            return where
+        }
+        const beforeAt = occurrences(views.beforeMessages)
+        const afterAt = occurrences(views.afterMessages)
+        assert.equal(beforeAt.length, 1, `premise: exactly one rendered summary before (${JSON.stringify(beforeAt)})`)
+        assert.deepEqual(
+            afterAt,
+            beforeAt,
+            "RECORDED: the block's summary survives the projected install unchanged",
+        )
+        void afterText
+
+        const valued = valueStagedQueueInProjectionCurrency({
+            state: f.state,
+            config: f.config,
+            logger: f.logger,
+            messages: f.raw,
+            compressionOmittedMessageIds: new Set<string>(),
+        })
+        assert.equal(
+            valued.totalDelta,
+            0,
+            "RECORDED: an unexpressed kind credits ZERO — never a fabricated saving",
+        )
+        console.log(
+            `[gate b block] staged through the REAL producer; summary at ${JSON.stringify(beforeAt)} ` +
+                `survives; P effect = ${valued.totalDelta} (zero-credit bound observed)`,
         )
     })
 })
