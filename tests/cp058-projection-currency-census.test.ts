@@ -65,32 +65,54 @@ const PROSE = /^(\*|\/\/|\/\*)/
  * ⚠ PER SITE, NOT PER FILE — the same discipline the ordinary-use census had to learn. Exempting a
  * FILE would pardon every future call added to it, which is precisely the bypass this exists to
  * catch, granted a blanket amnesty. A new call site is UNCLASSIFIED until someone justifies it here.
+ *
+ * ⚠ ii-b-2 — AND PER CALL, NOT PER REGION, WHICH IS THE STRONGER FORM THIS LACKED. A region
+ * sanction pardons whatever the sanctioned function is *currently written to do*, so it cannot
+ * distinguish the reason a site was sanctioned from what the site now says. Measured: mutation `by`
+ * rewrites `resolveTransactionCounter`'s one line from `overflowCounterForKind(currency.incumbentKind)`
+ * to `resolveOverflowTokenCounter(transaction.identity)` — the exact route-derivation this census
+ * exists to forbid, restored INSIDE a sanctioned region, and the census passed. The sanction is now
+ * the RELATIONSHIP: which primitive, reached with which argument.
+ *
+ * `call` is the required text of the call. `null` marks a genuine REGION sanction, and exactly one
+ * site earns it — the constructor, whose whole function is to derive a currency from a route, so
+ * pinning its internals would pin an implementation rather than a contract.
  */
-const SANCTIONED: ReadonlyArray<{ file: string; anchor: string; reason: string }> = [
+const SANCTIONED: ReadonlyArray<{
+    file: string
+    anchor: string
+    call: string | null
+    reason: string
+}> = [
     {
         file: "messages/overflow-currency.ts",
         anchor: "export function projectionCurrency",
-        reason: "THE CONSTRUCTOR. The one legitimate route read in the system: a fresh binding's incumbent is whatever the current route declares, which is what stops the rule freezing a session to its first arithmetic.",
+        call: null,
+        reason: "THE CONSTRUCTOR. The one legitimate route read in the system: a fresh binding's incumbent is whatever the current route declares, which is what stops the rule freezing a session to its first arithmetic. Region-sanctioned deliberately — route derivation IS its contract.",
     },
     {
         file: "messages/overflow-currency.ts",
         anchor: "function incumbentKindForIdentity",
-        reason: "the PARSE half of the constructor's normalization pair — it takes a stored identity, never a route, and lives beside the emit half so the two cannot disagree",
+        call: "overflowCounterForKind(kind)",
+        reason: "the PARSE half of the constructor's normalization pair. The argument is the STORED kind parsed out of an identity — never a route — and that is the whole reason it is allowed.",
     },
     {
         file: "messages/overflow-currency.ts",
         anchor: "export function resolveTransactionCounter",
-        reason: "reads `currency.incumbentKind` — the transaction's own currency, not the route. This is the site R9 fixed and R11 made structural.",
+        call: "overflowCounterForKind(currency.incumbentKind)",
+        reason: "reads `currency.incumbentKind` — the TRANSACTION'S OWN currency, not the route. This is the site R9 fixed and R11 made structural, and the argument is the fix: pinning the primitive without the argument sanctions the defect as readily as the repair.",
     },
     {
         file: "messages/overflow-protection.ts",
         anchor: "export function resolveOverflowCounter",
+        call: "resolveOverflowTokenCounter(resolveOverflowCounterIdentity(config, messages))",
         reason: "TIER 3, the unbound path R4 deliberately preserved. No transaction exists, so there is no currency to read and a fresh scan is the honest answer — byte-identical to pre-L5a.",
     },
     {
         file: "messages/overflow-protection.ts",
         anchor: "export function resolveStepOverflowCounter",
-        reason: "TIER 2, the bound IDENTITY path for a step that bound an identity but no transaction. Same reasoning as tier 3.",
+        call: "resolveOverflowTokenCounter(bound)",
+        reason: "TIER 2, the bound IDENTITY path for a step that bound an identity but no transaction. The argument is the BOUND identity; re-deriving one here would be tier 3 wearing tier 2's name.",
     },
 ]
 
@@ -105,6 +127,10 @@ function governingSanctionedSite(
     const normalizedFile = normalizePath(file)
     for (const site of SANCTIONED) {
         if (!normalizedFile.endsWith(normalizePath(site.file))) continue
+        // ii-b-2 — THE RELATIONSHIP IS CHECKED BEFORE THE REGION, not after. A call that does not
+        // say what the sanction sanctions is unclassified wherever it sits, so a region can never
+        // launder it.
+        if (site.call !== null && !lines[lineIndex]!.includes(site.call)) continue
         for (let i = lineIndex; i >= 0; i--) {
             const line = lines[i]!
             if (line.includes(site.anchor)) return site
@@ -124,21 +150,41 @@ function isCallSite(line: string): boolean {
 }
 
 describe("CP-ctx-058 R11 — a transaction's currency has exactly one producer", () => {
-    it("ce — no site in lib/ derives a projection currency from the route or config", () => {
-        const callSites: { file: string; line: number; text: string; sanctioned: boolean }[] = []
+    it("ce/cm — no site in lib/ derives a projection currency from the route or config", () => {
+        const callSites: {
+            file: string
+            line: number
+            text: string
+            sanctioned: boolean
+            anchor: string | null
+        }[] = []
 
         for (const file of sourceFiles(LIB)) {
             const lines = readFileSync(file, "utf8").split(/\r?\n/)
             lines.forEach((line, index) => {
                 if (!isCallSite(line)) return
+                const governing = governingSanctionedSite(file, lines, index)
                 callSites.push({
                     file: normalizePath(file),
                     line: index + 1,
                     text: line.trim(),
-                    sanctioned: governingSanctionedSite(file, lines, index) !== null,
+                    sanctioned: governing !== null,
+                    anchor: governing?.anchor ?? null,
                 })
             })
         }
+
+        // ── ii-b-2: EVERY SANCTION IS USED EXACTLY ONCE ──────────────────────────────────────
+        // A sanction that matches nothing is not harmless. It means either the site it was written
+        // for has moved — in which case that site is now unclassified and the census below says so —
+        // or the entry is stale and is sitting in the table pardoning nothing while reading as
+        // governance. Asserting the count makes an unused sanction fail as loudly as an
+        // unsanctioned call, which is what stops the table drifting out of contact with the source.
+        assert.deepEqual(
+            SANCTIONED.map((site) => callSites.filter((s) => s.anchor === site.anchor).length),
+            SANCTIONED.map(() => 1),
+            "each sanctioned relationship governs exactly one live call site",
+        )
 
         // ── POSITIVE CONTROL ON THE HARVEST ──────────────────────────────────────────────────
         // A census that reads nothing classifies nothing and passes. These assert that the scan

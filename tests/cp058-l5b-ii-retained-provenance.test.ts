@@ -31,14 +31,17 @@ import { O200K_BODY_COUNTER_DESCRIPTOR } from "../lib/accounting/o200k-body-coun
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import { createSessionState, resetSessionState } from "../lib/state/state.js"
+import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import {
     isProvableProjectionBasis,
     projectionCurrency,
+    projectionWritebackBasis,
     recordDegradation,
+    recordProjectionWriteback,
     resolveTransactionCounter,
 } from "../lib/messages/overflow-currency.js"
 import { markCounterUsed } from "../lib/accounting/basis-notice.js"
-import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
+import { buildOrdinaryCounterEpoch, hasStaleOrdinaryEpochOperation } from "../lib/state/ordinary-counter-epoch.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
@@ -611,28 +614,49 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
         // tokens), and a part appended to the boundary message was never visited at all (452).
         // Both are correct for a READING anchor, whose own parts are step-start/step-finish — which
         // is exactly why the two mechanisms must not share one.
-        const growthFor = async (build: (s: SessionState) => WithParts[]) => {
-            const { state } = await oThenDivergentEpoch()
-            const covered = state.contextCountBasis?.coveredPartIds
+        const growthFor = async (build: (s: SessionState, oView: WithParts[]) => WithParts[]) => {
+            const { state, messages: oView } = await oThenDivergentEpoch()
+            const covered = state.contextCountBasis?.coveredParts
             assert.ok(covered && covered.length > 0, "PREMISE: the writeback recorded per-part coverage")
-            const view = build(state)
+            // ⚠ ii-b-2 — THE FIXTURE'S OWN PREMISE, AND IT USED TO BE FALSE.
+            //
+            // This case rebuilt `t1` from its RAW body, but `applyOverflowProtection` withheld that
+            // output before the writeback, so O priced the short NOTICE. The view therefore
+            // presented 11,893 tokens of body where O had paid for a notice — a genuinely changed
+            // form asserted to be unchanged content. Identity-only coverage could not tell, so the
+            // defect sat here invisibly; form-aware coverage failed it on the first run.
+            //
+            // The view now reuses the array the floor actually left behind, and this assertion is
+            // what stops it drifting back: a raw 6,000-repeat body cannot price this small.
+            const pricedT1 = covered.find((c) => c.id === "t1-p")
+            assert.ok(
+                pricedT1 && pricedT1.tokens !== null && pricedT1.tokens < 1_000,
+                `PREMISE: O priced t1 at its WITHHELD form, not its raw body (got ${pricedT1?.tokens})`,
+            )
+            const view = build(state, oView)
             updateContextUsage(state, testConfig(), noopLogger, view, new Set(), false)
             assert.deepEqual(
-                state.overflowBoundEffects.transaction?.coveredPartIds,
+                state.overflowBoundEffects.transaction?.coveredParts,
                 covered,
                 "PREMISE: the continuation carried that coverage onto this step's transaction",
             )
             return projectOverflow(state, testConfig(), view, new Set())!.components.postReadingGrowth
         }
-        const oOwnOutput = (s: SessionState) => toolMessage(s, "t1", 200, "overflow output ".repeat(6_000))
+        // The tool message AS THE FLOOR LEFT IT — the same object `applyOverflowProtection`
+        // mutated, so the form the view presents is the form the writeback priced.
+        const oOwnOutput = (_s: SessionState, oView: WithParts[]) => oView[1]!
         const NEW_TEXT = "APPENDED AT THE BOUNDARY ".repeat(50)
 
         // O's own output, unchanged — every part covered. The original `bm` property.
-        assert.equal(await growthFor((s) => [oOwnOutput(s)]), 0, "O's own content is not charged twice")
+        assert.equal(
+            await growthFor((s, o) => [oOwnOutput(s, o)]),
+            0,
+            "O's own content is not charged twice",
+        )
 
         // A genuinely NEW message carrying TEXT. The index rule scored this 0.
-        const textAfter = await growthFor((s) => [
-            oOwnOutput(s),
+        const textAfter = await growthFor((s, o) => [
+            oOwnOutput(s, o),
             {
                 info: { id: "new-text", sessionID: s.sessionId!, role: "user", time: { created: 300 } },
                 parts: [{ id: "new-text-part", type: "text", text: NEW_TEXT }],
@@ -641,8 +665,8 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
         assert.ok(textAfter > 0, "the first new message's TEXT is charged, not skipped as an anchor")
 
         // A new part appended to a COVERED message. The index rule never visited it.
-        const partAtBoundary = await growthFor((s) => {
-            const msg = oOwnOutput(s)
+        const partAtBoundary = await growthFor((s, o) => {
+            const msg = oOwnOutput(s, o)
             ;(msg.parts as any[]).push({
                 id: "appended-part",
                 type: "tool",
@@ -657,7 +681,10 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
         // THE DISCRIMINATOR for the overhead rule: the SAME content as a wholly new message. Its
         // only difference is the per-message overhead, which a covered message has already paid.
         // Without this contrast both cases above could pass while the overhead rule was inverted.
-        const toolAfter = await growthFor((s) => [oOwnOutput(s), toolMessage(s, "t2", 300, NEW_TEXT)])
+        const toolAfter = await growthFor((s, o) => [
+            oOwnOutput(s, o),
+            toolMessage(s, "t2", 300, NEW_TEXT),
+        ])
         assert.ok(
             toolAfter > partAtBoundary,
             "a wholly new message additionally costs the overhead a covered message already paid",
@@ -1303,5 +1330,418 @@ describe("CP-ctx-058 R11 ca - a refusal is THIS transform's decision, not a stan
         assert.equal(state.overflowBoundEffects.projectionRefused, true, "still unprovable, so still refused")
         assert.equal(state.overflowBoundEffects.transaction, undefined)
         assert.equal(projectOverflow(state, cfg, view, new Set()), null)
+    })
+})
+
+/** `PER_MESSAGE_OVERHEAD` — `overflow-protection.ts:64`. Named here so the identity below reads. */
+const PER_MESSAGE_OVERHEAD = 4
+
+describe("CP-ctx-058 ii-b-2 — a covered part is charged for what its FORM has changed by", () => {
+    /**
+     * One message, ONE part, covered by O — which is what makes the identity below exact. With a
+     * single part the uncovered projection is `price(form) + PER_MESSAGE_OVERHEAD`, and the covered
+     * one is the change term alone, because a message holding a covered part has already paid its
+     * overhead. So the two runs differ by exactly the two quantities under test.
+     */
+    const coverageCase = async (mutate: (part: any) => void) => {
+        const { state, messages: oView } = await oThenDivergentEpoch()
+        const priced = state.contextCountBasis?.coveredParts?.find((c) => c.id === "t1-p")
+        assert.ok(
+            priced && priced.tokens !== null && priced.tokens > 0,
+            "PREMISE: the writeback PRICED this part, so a difference against it is meaningful",
+        )
+        const msg = oView[1]!
+        mutate((msg.parts as any[])[0])
+
+        updateContextUsage(state, testConfig(), noopLogger, [msg], new Set(), false)
+        const tx = state.overflowBoundEffects.transaction
+        assert.ok(tx?.coveredParts?.length, "PREMISE: the continuation carried coverage onto this step")
+
+        const growth = () =>
+            projectOverflow(state, testConfig(), [msg], new Set())!.components.postReadingGrowth
+        const covered = growth()
+        // The SAME view with coverage removed — the part charged in full, as a wholly new one.
+        tx.coveredParts = null
+        const uncovered = growth()
+        return { priced: priced.tokens!, covered, uncovered }
+    }
+
+    it("UNCHANGED — a covered part whose form is identical is still charged nothing", async () => {
+        const { priced, covered, uncovered } = await coverageCase(() => {})
+        assert.equal(covered, 0, "R7's property survives: O's own content is not charged twice")
+        // Cross-validates the RECORD against the WALK: the price the writeback stored is the same
+        // measurement the walk makes of that form. Without this the two could drift apart and every
+        // difference below would be measured against a number nothing else agrees with.
+        assert.equal(
+            priced,
+            uncovered - PER_MESSAGE_OVERHEAD,
+            "the stored price IS the walk's own price for this form",
+        )
+    })
+
+    it("ck — a covered part that GREW is charged `current − priced`, not zero and not its whole body", async () => {
+        // Astra's measured shape: a distill growing 2 → 30,011 left base and projection unchanged,
+        // omitting 30,009. Identity-only coverage skipped it; this charges exactly the difference.
+        const { priced, covered, uncovered } = await coverageCase((part) => {
+            part.state.output = `${part.state.output}${" GROWN BY DISTILLATION".repeat(4_000)}`
+        })
+        const expected = uncovered - PER_MESSAGE_OVERHEAD - priced
+        assert.ok(expected > 0, "PREMISE: the form genuinely grew")
+        assert.equal(covered, expected, "the charge is the DIFFERENCE against the priced form")
+        // THE DISCRIMINATOR between this rule and the conservative whole-after-body fallback: those
+        // two agree whenever `priced` is small, so without a large priced form the case cannot tell
+        // them apart. `priced` is the withheld notice here, so assert the gap is real and non-trivial.
+        assert.notEqual(
+            covered,
+            uncovered - PER_MESSAGE_OVERHEAD,
+            "and NOT the whole after-body, which is the failed-price fallback, not this path",
+        )
+        // And it is not the per-message overhead returning either: a covered message has paid it.
+        assert.ok(covered < uncovered, "a covered grown part costs strictly less than a new one")
+    })
+
+    it("ck — a covered part that SHRANK yields a NEGATIVE charge, because the base still holds its larger form", async () => {
+        // The signed half. Clamping here would keep projecting mass the request no longer carries
+        // and go on withholding against capacity that is genuinely free.
+        const { priced, covered, uncovered } = await coverageCase((part) => {
+            part.state.output = "x"
+        })
+        const expected = uncovered - PER_MESSAGE_OVERHEAD - priced
+        assert.ok(expected < 0, "PREMISE: the form genuinely shrank")
+        assert.equal(covered, expected, "the same identity, signed")
+        assert.ok(covered < 0, "a shrinking covered part REDUCES the projection")
+    })
+
+    it("a covered part whose price FAILED falls back to the whole presented after-body (§5.4)", async () => {
+        // §5.4's growth row: with no usable price on one side, charge the complete presented AFTER
+        // body rather than a difference that would be part measurement and part estimate.
+        const { state, messages: oView } = await oThenDivergentEpoch()
+        const basis: any = state.contextCountBasis
+        const record = basis.coveredParts.find((c: any) => c.id === "t1-p")
+        assert.ok(record.tokens !== null, "PREMISE: it priced successfully, so nulling it is the variable")
+        record.tokens = null
+        record.mediaTokens = null
+
+        const msg = oView[1]!
+        ;(msg.parts as any[])[0].state.output = "REWRITTEN ENTIRELY ".repeat(2_000)
+        updateContextUsage(state, testConfig(), noopLogger, [msg], new Set(), false)
+        const tx = state.overflowBoundEffects.transaction!
+        const covered = projectOverflow(state, testConfig(), [msg], new Set())!.components
+            .postReadingGrowth
+        tx.coveredParts = null
+        const uncovered = projectOverflow(state, testConfig(), [msg], new Set())!.components
+            .postReadingGrowth
+        assert.equal(
+            covered,
+            uncovered - PER_MESSAGE_OVERHEAD,
+            "the whole after-body, without the overhead a covered message already paid",
+        )
+        assert.ok(covered > 0, "PREMISE: the fallback charged something rather than degrading to zero")
+    })
+})
+
+describe("CP-ctx-058 ii-b-2 — the unbound rule refuses a BOUND-WRITTEN O, and only that", () => {
+    /**
+     * The unbound path: no transaction, no bound identity, a retained O scalar, tier 3's fresh scan.
+     * Reached in production by an enabled-but-UNENROLLED session — `updateContextUsage` returns at
+     * its enrolment guard without binding, `preflightOverflowAccounting` returns immediately because
+     * `contextAwareness.enabled` is true, and `projectOverflow` has no enrolment guard at all.
+     */
+    const unboundWithRetainedO = async (writtenByBoundTransform: boolean) => {
+        const counters = await registry()
+        const state = acceptedState(counters, 50_000)
+        const messages = [toolMessage(state, "t1", 200, "overflow output ".repeat(6_000))]
+
+        let transaction: any = undefined
+        if (writtenByBoundTransform) {
+            updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
+            transaction = state.overflowBoundEffects.transaction
+            assert.ok(transaction, "PREMISE: a transaction was bound to PRICE the O")
+            // As production does it, and the fixture's own premise assertion below caught its
+            // absence: a freshly bound transaction is still `ordinary-epoch`, and this call is the
+            // single authority that makes it an overflow writeback. Both real sites invoke it
+            // immediately before `setContextCount` for exactly that reason.
+            recordProjectionWriteback(transaction)
+        }
+        setContextCount(state, {
+            count: 45_000,
+            usagePct: 90,
+            provenance: "derived",
+            counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
+            basis: projectionWritebackBasis(transaction, 0, state.ordinaryCounterEpoch, null),
+        } as any)
+
+        // NOW make the successor unbound: no transaction, no bound identity, nothing marked stale.
+        state.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: 0 } as any
+        const basis = state.contextCountBasis
+        assert.equal(basis?.origin, "overflow-projection", "PREMISE: the retained scalar IS an O")
+        assert.equal(
+            basis?.projectionIdentity !== null && basis?.projectionIdentity !== undefined,
+            writtenByBoundTransform,
+            "PREMISE: the recorded identity is exactly what separates the two populations",
+        )
+        assert.equal(state.contextAwareness.lastTokenCount, 45_000, "PREMISE: the scalar is readable")
+        return { state, messages }
+    }
+
+    it("cl — an O a BOUND transform priced is REFUSED on the unbound path", async () => {
+        // Astra's measured harm: a 23,129 o200k value read back under a freshly scanned `bytelen`.
+        // The currency it was priced in is recorded and this step cannot prove it still resolves it.
+        const { state, messages } = await unboundWithRetainedO(true)
+        assert.equal(
+            projectOverflow(state, testConfig(), messages, new Set()),
+            null,
+            "a recorded currency the unbound path cannot honour refuses rather than mixes bases",
+        )
+    })
+
+    it("CONTROL — an O the UNBOUND world priced is ADMITTED, so overflow's own recovery still projects", async () => {
+        // The confusable negative, and the reason the projection-origin arm alone was over-reach:
+        // it cost 3 leaves, all of them overflow RE-WITHHOLDING after overflow's own writeback. This
+        // O carries no recorded identity because no transaction priced it — it came from the same
+        // freshly scanned world this step stands in, which is R4's preserved pre-L5a behaviour.
+        const { state, messages } = await unboundWithRetainedO(false)
+        const projection = projectOverflow(state, testConfig(), messages, new Set())
+        assert.ok(
+            projection !== null,
+            "refusing this would blind the transport floor on every unenrolled session",
+        )
+        assert.ok(projection.projected > 45_000, "and it projects from the retained O, not from nothing")
+    })
+
+    it("ii-b-2 — a continuation takes NO synchronous fallback (§7.35 NOT-BUILT 2)", async () => {
+        // R9's preparation source. The retained O basis's profile must be resolvable from what the
+        // registry already PREPARED; if the continuation reaches it through the synchronous bounded
+        // fallback instead, the counts are still right and the provenance is wrong — the exact L2b
+        // defect that made eleven green suites value against real artifact bytes. An empty
+        // fallback log is the guard that discriminates it, because the fallback path returns a
+        // usable counter rather than an error.
+        const { state } = await oThenDivergentEpoch()
+        const fallbacks = () => [...(state.ordinaryCounters as any).synchronousFallbacks()]
+        // THE DELTA, not the absolute log. Measuring absolutely would fold in whatever the FIXTURE's
+        // own setup did, so a clean result would be a statement about `acceptedState` rather than
+        // about the continuation. The delta isolates the claim to the path under test.
+        const before = fallbacks()
+        const view = [toolMessage(state, "t2", 300, "later output")]
+        updateContextUsage(state, testConfig(), noopLogger, view, new Set(), false)
+        const tx = state.overflowBoundEffects.transaction!
+        assert.equal(tx.origin, "overflow-projection", "PREMISE: this step actually continues O")
+        // Resolve the executable counter — the step that would take a fallback if one were needed.
+        assert.ok(resolveTransactionCounter(state, tx), "PREMISE: a counter was actually resolved")
+        const after = fallbacks()
+        assert.equal(
+            after.length,
+            before.length,
+            `the continuation resolved its profile from prepared state, never through the bounded fallback (new entries: ${JSON.stringify(after.slice(before.length))})`,
+        )
+    })
+
+    it("ii-b-2 — qualified O under a DIFFERENT qualified route keeps O's arithmetic (§7.35 NOT-BUILT 5)", async () => {
+        // R9 built bytelen→GPT and the scaled-Claude factor; qualified→qualified was the untested
+        // arm. Here O is o200k and the session's epoch/route is Opus — two QUALIFIED profiles, so
+        // neither side is an incumbent fallback and the continuation must still spend O's.
+        const { state, epochProfileId } = await oUnderForeignP(true)
+        const view = [toolMessage(state, "t2", 300, "later output")]
+        updateContextUsage(state, testConfig(), noopLogger, view, new Set(), false)
+        const tx = state.overflowBoundEffects.transaction!
+        assert.equal(
+            tx.currency.profile?.profileId,
+            O200K_BODY_COUNTER_DESCRIPTOR.profileId,
+            "P stays O's qualified profile",
+        )
+        assert.notEqual(tx.currency.profile?.profileId, epochProfileId, "PREMISE: the two differ")
+        const counter = resolveTransactionCounter(state, tx)
+        const opus = resolveTransactionCounter(state, {
+            ...tx,
+            currency: projectionCurrency({
+                from: "route",
+                identity: tx.identity,
+                profile: { ...CLAUDE_UTOK_V5_OPUS_DESCRIPTOR },
+            }),
+        } as any)
+        // PHYSICALLY DISTINCT, asserted rather than assumed: if the two qualified profiles happened
+        // to count identically, "it kept O's arithmetic" would be unfalsifiable here.
+        const probe = "qualified-vs-qualified ".repeat(200)
+        assert.notEqual(
+            counter.count(probe),
+            opus.count(probe),
+            "PREMISE: the two qualified arithmetics genuinely differ on this text",
+        )
+    })
+
+    it("ii-b-2 — an UNAVAILABLE engine degrades truthfully and carries (§7.35 NOT-BUILT 3)", async () => {
+        // §5.4's identity row: a degraded result says `bytelen-degraded-from-<profileId>` and does
+        // NOT rewrite the base or pretend P was something else. "Metadata readability is not
+        // executable availability" (§5.3 step 7) — the profile parses, the engine will not resolve.
+        const { state } = await oThenDivergentEpoch()
+        const basis: any = state.contextCountBasis
+        assert.ok(basis.projectionIdentity, "PREMISE: O names a qualified profile")
+        // Metadata intact, engine absent — which is the distinction §5.3 step 7 insists on. The
+        // descriptor is well formed and its id still matches the stored identity, so the lineage
+        // remains PROVABLE; what the registry cannot do is produce an executable counter for it.
+        // Fabricated rather than achieved by mutating the registry: it is frozen, and freezing is
+        // the correct design — a test that could reassign `resolveDescriptor` would also be a test
+        // that could silently reassign it somewhere it mattered.
+        const storedId = "unavailable-engine-profile"
+        // O's OWN recorded degradation, captured before the profile is swapped — the two are
+        // different facts and the case below turns on their staying different.
+        const carriedStatus = basis.degradation?.status
+        assert.ok(carriedStatus, "PREMISE: O already carries a degradation of its own")
+        basis.projectionProfile = { ...O200K_BODY_COUNTER_DESCRIPTOR, profileId: storedId }
+        basis.projectionIdentity = storedId
+        assert.equal(
+            (state.ordinaryCounters as any).resolveDescriptor(basis.projectionProfile),
+            null,
+            "PREMISE: the registry genuinely cannot resolve this descriptor to an engine",
+        )
+
+        const view = [toolMessage(state, "t2", 300, "later output")]
+        updateContextUsage(state, testConfig(), noopLogger, view, new Set(), false)
+        const tx = state.overflowBoundEffects.transaction!
+        const baseBefore = tx.base
+        const counter = resolveTransactionCounter(state, tx)
+        assert.equal(
+            counter.kind,
+            `bytelen-degraded-from-${storedId}`,
+            "the label names the profile it degraded FROM, so no number from X reports as Y",
+        )
+        assert.equal(tx.base, baseBefore, "the BASE is untouched — degradation is a term, not a rebase")
+        assert.equal(
+            tx.currency.profile?.profileId,
+            storedId,
+            "and P itself is unchanged: the label reports the calculation, not a new currency",
+        )
+        // CARRIED, and carried UNCHANGED. O's own degradation names the profile O was denominated
+        // in; the unavailable-engine degradation above names the profile this step could not
+        // execute. Recording either over the other would report a number from X as Y, which is
+        // exactly what §5.4's identity row forbids.
+        assert.equal(
+            tx.degradation?.status,
+            carriedStatus,
+            "O's recorded degradation travels onto the transaction every §5.4 consumer reads",
+        )
+        assert.notEqual(
+            carriedStatus,
+            counter.kind,
+            "PREMISE: the two degradations are distinct facts, so neither can be masking the other",
+        )
+    })
+})
+
+describe("CP-ctx-058 ii-b-2 — the staged queue's basis and the gate's E (§7.35 NOT-BUILT 4)", () => {
+    /**
+     * R8's unasserted premise. The gate compares P against `gateEpochIdentity` — E as resolved from
+     * the session's retained ordinary epoch — and then admits or retains the QUEUE. That comparison
+     * is only meaningful if the queue was itself valued in that same epoch, which nothing asserted.
+     *
+     * ⚠ SCOPE, STATED. This drives the real guard over `state.stagedOps`, and the ops carry the
+     * epoch the stager records. It does NOT re-prove that the stager records it — that is
+     * `stagedOps`' own contract, covered by the staging suites. What is proved here is the
+     * relationship the gate depends on, and its refusal when the two diverge.
+     */
+    const withQueueAt = async (opEpoch: (sessionEpoch: string | null) => string | null) => {
+        const counters = await registry()
+        const state = acceptedState(counters, 50_000)
+        const messages = [toolMessage(state, "t1", 200, "overflow output ".repeat(6_000))]
+        state.stagedOps = [{ counterEpoch: opEpoch(state.ordinaryCounterEpoch) }] as any
+        updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
+        return { state, tx: state.overflowBoundEffects.transaction! }
+    }
+
+    it("the queue's recorded basis IS the epoch the gate resolves E from", async () => {
+        const { state, tx } = await withQueueAt((e) => e)
+        assert.ok(state.ordinaryCounterEpoch, "PREMISE: the session has a retained epoch")
+        assert.equal(
+            hasStaleOrdinaryEpochOperation(state),
+            false,
+            "the staged op's basis agrees with the session epoch",
+        )
+        assert.equal(
+            tx.gateEpochIdentity,
+            epochBodyDescriptor(state.ordinaryCounterEpoch)?.profileId,
+            "and the gate's E is resolved from that same epoch, so P vs E compares like with like",
+        )
+    })
+
+    it("E1 → E2 is already REFUSED, so a queue valued in a retired epoch cannot install", async () => {
+        // The confusable negative, turning on one variable: the queue's recorded epoch alone.
+        const { state, tx } = await withQueueAt(() => "epoch-E1-retired")
+        assert.notEqual(state.ordinaryCounterEpoch, "epoch-E1-retired", "PREMISE: E1 != E2")
+        assert.equal(
+            hasStaleOrdinaryEpochOperation(state),
+            true,
+            "the guard `hooks.ts:401` consults declines auto-apply for a queue valued in another epoch",
+        )
+        // And the gate's own E is unaffected — the two mechanisms are independent refusals, which
+        // is why E1→E2 needed asserting separately rather than being read off `requiresPValuation`.
+        assert.equal(
+            tx.gateEpochIdentity,
+            epochBodyDescriptor(state.ordinaryCounterEpoch)?.profileId,
+            "E still names the CURRENT epoch; staleness is the queue's property, not E's",
+        )
+    })
+})
+
+describe("CP-ctx-058 ii-b-2 — T6: the basis and the transaction are PROCESS-ONLY, by the real writer", () => {
+    it("the real persistence writer emits neither coverage nor the bound transaction", async () => {
+        // Stronger than the source grep beside it, and deliberately so: a grep asserts a SYMBOL is
+        // absent from three files, while this drives the actual producer and asserts the VALUE is
+        // absent from what it emits. §5.6's obligation is about writer output ("Do not infer
+        // old-reader compatibility merely from an unchanged version; test actual writer output").
+        const { state } = await oThenDivergentEpoch()
+        assert.ok(
+            state.contextCountBasis?.coveredParts?.length,
+            "PREMISE: this state genuinely carries per-part coverage to lose",
+        )
+        assert.ok(state.overflowBoundEffects.transaction, "PREMISE: and a bound transaction")
+
+        const emitted = JSON.stringify(snapshotPersistedSessionState(state))
+        assert.equal(emitted.includes("coveredParts"), false, "coverage is process-only")
+        assert.equal(emitted.includes("contextCountBasis"), false, "the retained basis is process-only")
+        assert.equal(
+            emitted.includes("overflowBoundEffects"),
+            false,
+            "and so is the per-transform transaction — no sidecar-version increment is forced",
+        )
+        // POSITIVE CONTROL that fires on the SAME emitted bytes: without it, "absent" and "the
+        // writer emitted nothing" are the same result.
+        assert.ok(
+            emitted.includes("ordinaryCounterEpoch"),
+            "CONTROL: a genuinely persisted field IS present, so the scan could have found the others",
+        )
+    })
+
+    it("reinitialization clears both, so nothing survives into a reused session", async () => {
+        // The `{clear}` half. Fork is covered by construction rather than by a fixture: `remapForkedState`
+        // consumes a PERSISTED state, and the case above establishes these fields never reach one —
+        // so there is no fork input that could carry them, which is a stronger statement than a
+        // fork fixture asserting they came out empty.
+        const { state } = await oThenDivergentEpoch()
+        assert.ok(state.contextCountBasis && state.overflowBoundEffects.transaction, "PREMISE: both set")
+        resetSessionState(state)
+        assert.equal(state.contextCountBasis, null, "the retained basis is cleared, not carried")
+        assert.equal(state.overflowBoundEffects.transaction, undefined, "and the transaction with it")
+        assert.equal(
+            state.overflowBoundEffects.projectionRefused,
+            undefined,
+            "and no refusal decision outlives the session it was made in",
+        )
+    })
+})
+
+describe("CP-ctx-058 ii-b-2 — the unbound rule's scope", () => {
+    it("an ordinary-epoch scalar on the unbound path is untouched by this rule", async () => {
+        // Scope. The rule is about a PROJECTION origin; an ordinary scalar continuing under a fresh
+        // scan is pre-L5a behaviour L5a asserted byte-identical and this landing does not revisit.
+        const counters = await registry()
+        const state = acceptedState(counters, 50_000)
+        const messages = [toolMessage(state, "t1", 200, "overflow output ".repeat(6_000))]
+        state.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: 0 } as any
+        assert.notEqual(
+            state.contextCountBasis?.origin,
+            "overflow-projection",
+            "PREMISE: this scalar is ordinary, not an O",
+        )
+        assert.ok(projectOverflow(state, testConfig(), messages, new Set()) !== null)
     })
 })

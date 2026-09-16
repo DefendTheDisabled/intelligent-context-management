@@ -47,6 +47,7 @@
 
 import type {
     ContextCountBasis,
+    CoveredProjectionPart,
     OverflowCountDegradation,
     OverflowCounterIdentity,
     OverflowProjectionOrigin,
@@ -510,7 +511,7 @@ export function applyRetainedOverflowContinuation(
     transaction.origin = "overflow-projection"
     transaction.countedScope = retained.countedScope
     transaction.degradation = retained.degradation
-    transaction.coveredPartIds = retained.coveredPartIds ?? null
+    transaction.coveredParts = retained.coveredParts ?? null
     // R8 — E is the gate identity BOUND THIS STEP, not a re-derivation from `countedScope`.
     //
     // `countedScope` is now O's own scope, and before it was overwritten it was whatever epoch the
@@ -754,7 +755,7 @@ export function projectionWritebackBasis(
      * R7 — every part this projection's growth term priced, including any withholding notice the
      * same pass created. A successor charges what lies outside this set, exactly once.
      */
-    coveredPartIds: string[] | null,
+    coveredParts: CoveredProjectionPart[] | null,
 ): ContextCountBasis {
     return {
         origin: transaction?.origin ?? "overflow-projection",
@@ -780,7 +781,7 @@ export function projectionWritebackBasis(
         // helper — so this changes exactly the incumbent arm, which is what the control pins.
         projectionIdentity: transaction?.currency.identity ?? null,
         projectionProfile: transaction?.currency.profile ?? null,
-        coveredPartIds,
+        coveredParts,
     }
 }
 

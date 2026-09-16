@@ -94,7 +94,12 @@ function doublingCounter(state: any): OverflowTokenCounter {
     const base = counterEqualToOrdinary(state)
     return {
         count: (t: string) => base.count(t) * 2,
-        countBatch: (ts: readonly string[]) => base.countBatch(ts) * 2,
+        // `[...ts]` for the same reason line 87 does it: `OverflowTokenCounter.countBatch` takes a
+        // MUTABLE `string[]`, so a `readonly string[]` cannot be forwarded to it directly. Landed
+        // red at `71a086f` — see §7.40, the green line's typecheck term was measured with the BUILD
+        // config, which excludes `tests/`, rather than `tsconfig.typecheck.json`, which exists to
+        // include them and says so in its own comment.
+        countBatch: (ts: readonly string[]) => base.countBatch([...ts]) * 2,
         kind: "calibration-double-ordinary",
     }
 }

@@ -2248,8 +2248,40 @@ export interface ContextCountBasis {
      *
      * A message with NO covered part is new and carries the per-message overhead; a message with
      * some covered parts is already accounted and carries only its new parts' content.
+     *
+     * ⚠ ii-b-2 — IDENTITY ALONE WAS NOT ENOUGH, AND THE GAP WAS MEASURED. A part can stay in the
+     * view under a stable id while its PRESENTED FORM changes — management rewrites a body, a
+     * compress-induced revision replaces one. Identity-only coverage skipped such a part entirely,
+     * so its new mass never entered any projection: a distill growing 2 → 30,011 left base and
+     * projection unchanged, omitting 30,009, and a real automatic CI-1 omitted 8. Each covered
+     * part therefore carries the form it was priced AT and the price it was given, so a successor
+     * can charge `current − priced` for exactly what changed and nothing for what did not.
      */
-    coveredPartIds?: string[] | null
+    coveredParts?: CoveredProjectionPart[] | null
+}
+
+/**
+ * One part inside a written O value: what it was, and what it cost.
+ *
+ * `tokens` and `mediaTokens` are denominated in the TRANSACTION'S currency (P) at the writeback —
+ * including for parts that sit inside the opaque provider base, which were never individually
+ * priced by the provider. That is deliberate and is §5.2 row 1's rule rather than a shortcut: the
+ * successor uses these only to form a CHANGE term (`current − priced`) for material that actually
+ * changed, so the provider's total is never retokenized or multiplied. A P-denominated reference
+ * on both sides of that subtraction is precisely what makes the difference meaningful.
+ *
+ * `null` amounts mean the writeback's own count FAILED for this part (§5.4). They are not zero: a
+ * successor that cannot subtract a real price must charge the complete presented AFTER body
+ * instead, which §5.4's growth row already requires of a failed before/after calculation.
+ */
+export interface CoveredProjectionPart {
+    readonly id: string
+    /** `presentedFormIdentity(kind, texts)` — the same identity the informational basis uses. */
+    readonly formId: string
+    /** Counted tokens in P; `null` when the writeback's count failed. */
+    readonly tokens: number | null
+    /** The heuristic image-media allowance in P; `null` when the writeback's count failed. */
+    readonly mediaTokens: number | null
 }
 
 /**
@@ -2363,9 +2395,10 @@ export interface OverflowProjectionTransaction {
      * Set only by `applyRetainedOverflowContinuation`, copied from the retained basis. Its presence
      * is what distinguishes "this step continues O" from "this step's own writeback has just set
      * `origin` to overflow-projection", which is why consumers key on this field rather than on
-     * `origin`. The growth walk charges every part outside this set exactly once.
+     * `origin`. The growth walk charges every part outside this set exactly once, and charges a
+     * part INSIDE it only for what its form has changed by since it was priced (ii-b-2).
      */
-    coveredPartIds?: string[] | null
+    coveredParts?: CoveredProjectionPart[] | null
     /**
      * R8 — E FOR THE GATE: the arithmetic identity that VALUED THE QUEUE.
      *
