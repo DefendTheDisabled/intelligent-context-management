@@ -20,6 +20,13 @@
  *   T-3  identity grammar and the five exact diagnostic bodies, through BOTH consumers
  *   T-4  current-parent gates versus body form
  *   T-10 one sibling decode per reached parent, observed without production telemetry
+ *   T-1J CP-ctx-060 addendum — T-1's SIBLING POPULATION: an output absent from the body map
+ *        because it is ICM's OWN MANAGED CONTENT (`journal-body`, ungranted) rather than because
+ *        of its tool name. This is the population the field failure was drawn from, and T-1's
+ *        `skill` fixture does not cover it: `skill` is excluded by NAME, a journal body by FORM.
+ *        The resolver reads neither the map nor any authority, so it passes on this branch — the
+ *        point is to pin behaviour that is currently correct but untested, in the exact shape
+ *        that failed on canonical `54a33bc`.
  *
  * NOTE ON MUTATIONS. The restoring mutations this CP names (`manageableIdMap.get(ref)`;
  * removing `isMessageOutsideModelView`; dispatching on `classifyCompoundRefFragment` before the
@@ -40,6 +47,7 @@ import { assignMessageRefs } from "../lib/message-ids.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
+import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import { createToolOutputRefResolver } from "../lib/messages/tool-output-ref-resolution.js"
 import {
     mintCallIdFragment,
@@ -77,6 +85,8 @@ const SKILL = "call_skill0aaaaaa" // → msg0001-skill0 : S-protected, C-UNprote
 const SIB = "call_sib000bbbbbb" // → msg0001-sib000 : ordinary sibling in the same parent
 const GONE = "call_gone00cccccc" // → msg0002-gone00 : ordinary, in a removable message
 const SKILL_REF = "msg0001-skill0"
+const SIB_REF = "msg0001-sib000"
+const GONE_REF = "msg0002-gone00"
 
 const PROMPT_FIELDS = {
     agent: "build",
@@ -185,12 +195,20 @@ function makeClient(messages: any[]): any {
     }
 }
 
-/** Runs the REAL injection (which builds the body map) and returns the REAL compress tool. */
-function scene() {
+/**
+ * Runs the REAL injection (which builds the body map) and returns the REAL compress tool.
+ *
+ * `prepare` runs AFTER the state exists and BEFORE injection, which is the only window where a
+ * fixture can change what the body map will be built FROM. T-1J uses it to record a real
+ * extract-distill revision, so `buildManagementActiveView` inside injection materializes a
+ * `journal-body` and `bodyFormEligible` (`inject.ts:574`) declines to admit its ref.
+ */
+function scene(prepare?: (state: any) => void) {
     const raw = conversation()
     const presented = conversation()
     const state = stateFor(presented)
     const config = makeConfig()
+    prepare?.(state)
     assignMessageRefs(state, presented as any)
     insertManagementContext(state, config, noopLogger, presented as any)
     const tool = createCompressTool({
@@ -308,6 +326,117 @@ describe("CP-ctx-061 T-1 — an S-protected / C-unprotected output preserves by 
             staged.manageableMessageIds.includes("a2"),
             true,
             "but an unheld message in range still is",
+        )
+    })
+})
+
+// ===========================================================================
+// T-1J — CP-ctx-060 ADDENDUM: T-1's SIBLING POPULATION (ICM's OWN managed content)
+//
+// T-1's discriminating fixture is excluded from the body map by its tool NAME (`skill` ∈ S). This
+// block's is excluded by its FORM: an output ICM already extract-distilled is a `journal-body`,
+// and `bodyFormEligible` (`inject.ts:574`) declines to admit it without a re-refinement grant
+// whatever its name. Same absence from `manageableIdMap`, different relation — and it is the
+// population the CP-ctx-060 field failure was drawn from.
+//
+// The resolver consults neither the map nor any authority, so these pass on this branch already.
+// That is the point: the shape that failed on canonical `54a33bc` had no test of its own.
+// ===========================================================================
+
+describe("CP-ctx-060 addendum T-1J — a JOURNAL BODY preserves by identity, as T-1's skill does", () => {
+    /** Record a real extract-distill revision on SIB, the ordinary `read` output inside `a1`. */
+    const distillSib = (state: any): void => {
+        state.outputAuthority.outputs.revisions[SIB] = {
+            renderFrom: 0,
+            revisions: [
+                {
+                    representation: { kind: "extract-distill", text: "REFINED SIBLING BODY" },
+                    commit: { kind: "legacy-unanchored" },
+                    source: "extract-distill",
+                },
+            ],
+        }
+    }
+
+    it("FIXTURE GUARD: SIB is a real `journal-body`, ABSENT from the body map, and ungranted", () => {
+        const s = scene(distillSib)
+        const active: any = buildManagementActiveView(s.state, s.presented as any, [SIB, GONE])
+
+        assert.equal(
+            active.get(SIB).kind,
+            "journal-body",
+            "the PRODUCTION materializer decides the form — the fixture only records the revision, " +
+                "so this guard tests the premise against real code rather than against itself",
+        )
+        assert.equal(active.get(GONE).kind, "raw-terminal", "CONTROL: an untouched body stays raw")
+        assert.equal(
+            s.state.manageableIdMap.has(SIB_REF),
+            false,
+            `${SIB_REF} must be absent from the body map. Map held: ` +
+                `[${[...s.state.manageableIdMap.keys()].join(", ")}]`,
+        )
+        assert.equal(
+            s.state.manageableIdMap.has(GONE_REF),
+            true,
+            "an ordinary sibling must be admitted, or the map never got built and the assertion " +
+                "above would hold for the wrong reason",
+        )
+        assert.equal(s.state.promotedCallIds.size, 0, "no grant is in play")
+        assert.equal(
+            s.config.tools.settings.protectedTools.includes("read"),
+            false,
+            "and `read` is NOT body-protected by NAME — which is exactly what makes this a " +
+                "different population from T-1's `skill`, rather than the same test twice",
+        )
+    })
+
+    it("preserves ICM's own managed content without mutating the map or the grant store", async () => {
+        const s = scene(distillSib)
+        const mapBefore = JSON.stringify([...s.state.manageableIdMap.entries()])
+        const grantsBefore = JSON.stringify([...s.state.promotedCallIds])
+
+        const result = await compressWith(s, [SIB_REF])
+
+        assert.equal(result.ok, true, `preserve must resolve, but threw: ${result.error}`)
+        const staged: any = s.state.stagedOps[0]
+        assert.deepEqual(staged.preserveCallIds, [SIB])
+        assert.deepEqual(staged.preserveRefLabels, [{ ref: SIB_REF, callID: SIB }])
+        assert.equal(
+            staged.manageableMessageIds.includes("a1"),
+            false,
+            "the preserved output's parent is held OUT of the removal set — selection, not mere " +
+                "acceptance of a well-formed string",
+        )
+        assert.equal(
+            JSON.stringify([...s.state.manageableIdMap.entries()]),
+            mapBefore,
+            "RELATION SEPARATION: preserving a journal body writes no body admission",
+        )
+        assert.equal(
+            JSON.stringify([...s.state.promotedCallIds]),
+            grantsBefore,
+            "and mints no re-refinement grant — the output stays body-protected",
+        )
+    })
+
+    it("CONFUSABLE NEGATIVE CONTROL: the same ref, parent OUT of range, must still be refused", async () => {
+        // Same string, same form, same absence from the body map — only the RANGE differs. If
+        // `preserve` were acceptance-by-syntax rather than resolution, this would pass too and the
+        // success above would discriminate nothing.
+        const s = scene(distillSib)
+        const refused = await compressWith(s, [SIB_REF], "msg0002", "msg0002")
+        assert.equal(refused.ok, false, "a parent outside the range cannot be preserved")
+        assert.equal(s.state.stagedOps.length, 0, "and nothing is staged")
+
+        // INSTRUMENT CHECK: that same range, with no preserve, must SUCCEED — otherwise the
+        // refusal above would be about the range's shape and would prove nothing about the ref.
+        const control = scene(distillSib)
+        const accepted = await compressWith(control, [], "msg0002", "msg0002")
+        assert.equal(
+            accepted.ok,
+            true,
+            `the range itself must be compressible, or the refusal is not attributable to the ` +
+                `preserved ref: ${accepted.error}`,
         )
     })
 })

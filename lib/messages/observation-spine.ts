@@ -36,7 +36,10 @@
  */
 
 import type { WithParts } from "../state"
+import type { ActiveRepresentationTable } from "../state/types"
 import { countBody } from "../state/ordinary-accounting"
+import { reRefinementGrantRequired } from "./body-protected"
+import type { ActiveAsyncRegion } from "./async-task-return"
 import {
     CHANNEL_COLUMN,
     COUNTER_CAUSES,
@@ -98,6 +101,29 @@ export interface SpineOccurrence {
      * Absent on region and block occurrences, which have no tool part to age.
      */
     readonly step?: number
+    /**
+     * Does this occurrence's ACTIVE FORM require a journal-body re-refinement grant? (§5.2/§5.3)
+     *
+     * CAPTURED FOR THE SAME REASON `step` IS, and it is the same kind of fact. `enumerate` runs out
+     * of band with no representation table — `materializeActiveTable` needs the raw array and the
+     * authority graph, and §4.4 forecloses re-deriving a presentation the handler cannot recertify.
+     * So the FORM travels and the GRANT does not: `reRefinementGrantRequired` answers a question
+     * about what the transform observed, while `state.allPromoted`/`state.promotedCallIds` are read
+     * live at page time. Freezing the grant instead is what §4.4 forbids, and it is what would let a
+     * row promise an eligibility that had since lapsed.
+     *
+     * NOT `managed > 0`, which is the near-miss this field exists to avoid. `resultChannelManaged`
+     * (`context-observation.ts:311-333`) also returns true for a `journal-prune` whose representation
+     * is `ordinary-stub`, so `managed` is a strictly WIDER population than `journal-body` — and the
+     * two relations diverge: a journal body needs a grant that releases it, while a pruned stub has
+     * no live body for any grant to reach (`inject.ts:575`). Deriving protection from `managed`
+     * would report a spent stub as promotable.
+     *
+     * Its answer comes from `body-protected.ts#reRefinementGrantRequired`, the ONE predicate §5.2's
+     * column asks — never a local `kind === "journal-body"`. False on blocks: `utils.ts:567-569`
+     * records that a block has no extract-distill reach to grant at all.
+     */
+    readonly reRefinementGrantRequired: boolean
     /**
      * A region occurrence's PROMOTION-GRANT key — `regionGrantKey`'s domain, not this record's.
      *
@@ -230,6 +256,7 @@ interface OccurrenceAccumulator {
     total: number
     managed: number
     step?: number
+    reRefinementGrantRequired: boolean
     grantKey?: string
     regionTag?: string
     messageOrdinal: number
@@ -248,6 +275,28 @@ export function buildObservationSpine(input: {
     presented: readonly WithParts[]
     census: CensusComposition
     decision: CounterDecision
+    /**
+     * Tool-output FORMS — the same table the census valued and `AdmissionInputs.active` judges.
+     *
+     * REQUIRED, unlike every optional input below, and the asymmetry is deliberate. The others
+     * carry a real known-nothing: an absent chronology suppresses a `(step)` parenthetical, an
+     * absent region map means no region evidence. An absent form table has no such reading — it
+     * would silently answer `reRefinementGrantRequired: false` for every occurrence, which is
+     * precisely the false-eligibility statement this field was added to retire. Requiring it makes
+     * that omission unwritable rather than merely discouraged; every caller already holds the table,
+     * because the census it passes in was built from it.
+     */
+    activeTable: ActiveRepresentationTable
+    /**
+     * Region FORMS, keyed by `asyncRegionKey` — the same map `AdmissionInputs.regionActive` judges.
+     *
+     * Optional, because its absence is a genuine state: host storage could not be read, so no
+     * region's form is known. Absent leaves every region `reRefinementGrantRequired: false`, which
+     * DECLINES to claim a protection this walk cannot establish — the same safe direction
+     * `grantKey` records one field down, and the direction §5.2 takes from the other side by
+     * routing an undecided region into `unknown` rather than into the column.
+     */
+    regionActive?: ReadonlyMap<string, ActiveAsyncRegion>
     /**
      * `stepChronology(...).toolStepAtPart` — the ONE absolute chronology, passed in rather than
      * recomputed here.
@@ -285,6 +334,8 @@ export function buildObservationSpine(input: {
         presented,
         census,
         decision,
+        activeTable,
+        regionActive,
         toolStepAtPart,
         regionGrantKeys,
         regionTags,
@@ -392,6 +443,15 @@ export function buildObservationSpine(input: {
                     managed: 0,
                     step:
                         owner.callId !== undefined ? stepByCallId.get(owner.callId) : undefined,
+                    // ONE PREDICATE, asked here per occurrence class against the same two tables
+                    // §5.2's column judges. A block is false by construction rather than by
+                    // lookup: it has no extract-distill reach to grant (`utils.ts:567-569`).
+                    reRefinementGrantRequired:
+                        owner.callId !== undefined
+                            ? reRefinementGrantRequired(activeTable.get(owner.callId))
+                            : owner.regionKey !== undefined
+                              ? reRefinementGrantRequired(regionActive?.get(owner.regionKey))
+                              : false,
                     grantKey:
                         owner.regionKey !== undefined
                             ? regionGrantKeys?.get(owner.regionKey)
@@ -449,6 +509,7 @@ export function buildObservationSpine(input: {
             total: acc.total,
             managed: acc.managed,
             step: acc.step,
+            reRefinementGrantRequired: acc.reRefinementGrantRequired,
             grantKey: acc.grantKey,
             regionTag: acc.regionTag,
             messageOrdinal: acc.messageOrdinal,

@@ -306,6 +306,15 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
         presented,
         census,
         decision,
+        // THE SAME TWO BINDINGS `admission` ABOVE CARRIES, and passing them from one function body
+        // is what makes the two surfaces structurally unable to disagree. §5.2's column and §5.3's
+        // row ask one relation — journal-body re-refinement — over these exact tables, through the
+        // one predicate `body-protected.ts` exports. The row previously asked only source 1's
+        // tool-NAME half and reported ICM's own managed content as unprotected, which §5.3 line 679
+        // defines as a statement that it is eligible. Anything that makes these diverge from
+        // `admission.active`/`admission.regionActive` reopens exactly that.
+        activeTable,
+        regionActive,
         toolStepAtPart: input.toolStepAtPart,
         // Supplied only when the callback class was actually walked. Absent `callbacks` means no
         // `callback-region` unit exists for the spine to key anyway, so this is empty-vs-absent

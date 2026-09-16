@@ -326,9 +326,11 @@ function convergenceFixture(tokens: number) {
 
 /** The enumerate row, from its real producer, over a spine the real census walk minted. */
 function enumerateRowFor(state: any, messages: any[], tokens: number): string {
+    // ONE binding, given to BOTH the census and the spine (see `cp047-enumerate-acceptance.test.ts`).
+    const activeTable = new Map()
     const census = censusComposition({
         messages,
-        activeTable: new Map(),
+        activeTable,
         activeBlocks: new Map(),
         callbacks: [],
         managedRegionKeys: new Set<string>(),
@@ -338,6 +340,7 @@ function enumerateRowFor(state: any, messages: any[], tokens: number): string {
         transformGeneration: state.transformGeneration,
         presented: messages,
         census,
+        activeTable,
         decision: decideObservationCounter(state),
     })
     assert.equal(spine.kind, "available", "FIXTURE GUARD: census complete and counter resolved")

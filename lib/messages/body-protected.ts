@@ -112,6 +112,38 @@ export interface AdmissionInputs {
 const blockGrantKeyOf = (blockId: number): string => `block:${blockId}`
 
 /**
+ * §5.2 source 1's SECOND relation — journal-body RE-REFINEMENT — asked as a pure FORM question.
+ *
+ * ONE PREDICATE, TWO SURFACES, AND THAT IS WHY IT IS A FUNCTION RATHER THAN A LITERAL. §5.2's
+ * `body-protected` column (`toolGrantMissing`/`regionGrantMissing` below) and §5.3's `enumerate`
+ * row (`enumerate.ts#toolAuthority`/`#regionAuthority`) ask the SAME relation over the SAME forms.
+ * They did not: the row implemented only source 1's tool-NAME half, so ICM's own extract-distilled
+ * content — counted in `body-protected` and requiring a grant before any body tool will touch it
+ * (`inject.ts:574`) — rendered with no `protected:` field at all, which §5.3 line 679 defines as a
+ * positive statement of eligibility. Writing `kind === "journal-body"` in a third place is how that
+ * divergence returns; call this instead.
+ *
+ * IT DOES NOT CONSULT THE TOOL NAME, and that asymmetry is load-bearing rather than incidental.
+ * §5.1's Tool-cache row: FIFO eviction hides the name while "a journal body's re-refinement
+ * relation, which never consults the name, stays fully decidable. Eviction's effect is therefore
+ * FORM-DEPENDENT". That is why `toolGrantMissing` can answer `"unknown"` for one form and a decided
+ * boolean for another — and why `toolAuthority` asks this ABOVE its dead-address residual.
+ *
+ * FROZEN FACT, LIVE GRANT. `enumerate` runs out of band with no representation table, so the
+ * observation spine freezes this ANSWER per occurrence (`SpineOccurrence.reRefinementGrantRequired`)
+ * while the grant that releases it is read live at page time — the same split `SpineOccurrence.step`
+ * records for step holds. The form is immutable history of that transform; authority is not frozen.
+ *
+ * `undefined` is NOT a journal body: no live representation is recorded, so this relation has
+ * nothing to bar. What an ABSENT form means beyond that is each caller's own decision.
+ */
+export function reRefinementGrantRequired(
+    active: { readonly kind: ActiveOutput["kind"] | ActiveAsyncRegion["kind"] } | undefined,
+): boolean {
+    return active?.kind === "journal-body"
+}
+
+/**
  * Does `op` reach this unit, given the transform the classifier returned?
  *
  * Reads the transform rather than the form, so a future form that maps onto an existing
@@ -184,7 +216,7 @@ function toolGrantMissing(
     // The re-refinement relation does not consult the tool name, so it stays DECIDABLE even when
     // the tool cache has evicted the entry. This is the asymmetry that makes eviction's effect
     // form-dependent, and the reason membership has an `unknown` set at all.
-    if (active.kind === "journal-body") return true
+    if (reRefinementGrantRequired(active)) return true
     const tool = inputs.toolNameFor(callId)
     if (tool === undefined) return "unknown"
     return inputs.protectedTools.includes(tool)
@@ -220,7 +252,7 @@ function regionGrantMissing(
 ): boolean {
     if (inputs.allPromoted) return false
     if (inputs.regionGrants?.has(regionKey)) return false
-    if (active.kind === "journal-body") return true
+    if (reRefinementGrantRequired(active)) return true
     return inputs.protectedTools.includes("task")
 }
 

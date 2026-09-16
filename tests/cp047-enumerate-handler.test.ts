@@ -92,9 +92,12 @@ function readyState(): any {
     state.contextAwareness.managementPhaseActive = true
 
     const presented = [userMessage("m_user"), assistantTool("m_tool", CALL_A)]
+    // ONE binding, given to BOTH — see `cp047-enumerate-acceptance.test.ts` for why a second
+    // `new Map()` literal would let the fixture disagree with itself about one observation.
+    const activeTable = new Map()
     const census = censusComposition({
         messages: presented,
-        activeTable: new Map(),
+        activeTable,
         activeBlocks: new Map(),
         callbacks: [],
         managedRegionKeys: new Set<string>(),
@@ -104,6 +107,7 @@ function readyState(): any {
         transformGeneration: state.transformGeneration,
         presented,
         census,
+        activeTable,
         decision: decideObservationCounter(state),
     })
     assert.equal(

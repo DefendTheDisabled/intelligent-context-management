@@ -27,6 +27,7 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { buildObservationSpine } from "../lib/messages/observation-spine.js"
 import { censusComposition, decideObservationCounter } from "../lib/messages/context-observation.js"
+import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import { capturePresentationCoordinate } from "../lib/messages/utils.js"
 import {
     blockAuthority,
@@ -106,10 +107,13 @@ const assistantTool = (id: string, callID: string, tool: string, input: any, rol
 })
 
 /** Drive the real producer; guard that it actually minted the occurrence under test. */
-function spineOver(presented: any[], state: any) {
+function spineOver(presented: any[], state: any, activeTable: Map<string, any> = new Map()) {
+    // ONE binding, given to BOTH — the census that values the forms and the spine that freezes
+    // §5.2's re-refinement relation over them. Two `new Map()` literals would let a fixture
+    // disagree with itself about the same observation, and the divergence would be silent.
     const census = censusComposition({
         messages: presented,
-        activeTable: new Map(),
+        activeTable,
         activeBlocks: new Map(),
         callbacks: [],
         managedRegionKeys: new Set<string>(),
@@ -119,6 +123,7 @@ function spineOver(presented: any[], state: any) {
         transformGeneration: state.transformGeneration,
         presented,
         census,
+        activeTable,
         decision: decideObservationCounter(state),
     })
     assert.equal(spine.kind, "available", "FIXTURE GUARD: census complete and counter resolved")
@@ -595,5 +600,251 @@ describe("CP-ctx-047 3.6 - a row's position is the ONE coordinate, read continuo
 
         assert.doesNotMatch(rowFor(f, f.early), /pos ~/)
         assert.doesNotMatch(rowFor(f, f.late), /pos ~/)
+    })
+})
+
+// ============================================================================
+// I. CP-ctx-060 ADDENDUM - SOURCE 1'S SECOND RELATION: journal-body re-refinement.
+//
+// THE DEFECT. §5.3 line 685 states source 1 as TWO relations - "the S-list tool-name relation AND
+// journal-body re-refinement" - and `toolAuthority`/`regionAuthority` implemented only the first.
+// A journal body is ICM's own extract-distilled content: `inject.ts:574` keeps it out of
+// `manageableIdMap` until a grant re-admits it, and `body-protected.ts` counts it in the ambient
+// column. So `<context-topology>`'s `body-protected` total counted these occurrences while the row
+// that exists to help the agent FIND them rendered no `protected:` field at all - which line 679
+// defines as "currently eligible for every enabled operation that applies to its form".
+//
+// FIELD WITNESS (`ses_f5cfa4865ffeCME0Onmk7CRrWv`, canonical `54a33bc`): a row read
+// `msg0083  ~5.6K, 5 parts: ...; managed ~606; pos ~73%` with no `protected:` field. Its single
+// output had been extract-distilled in the previous cycle; targeting it returned "no matching tool
+// output". Nine refs left `manageableIdMap` between two `Manageable map refs` snapshots, and they
+// were exactly the nine callIDs of the extract-distill batch executed between them.
+//
+// WHY `managed` DOES NOT ALREADY CARRY THE SIGNAL, which is the obvious objection. `managed` and
+// protection are INDEPENDENT: a PROMOTED journal body still renders `managed ~N` and is genuinely
+// eligible (I-4 below), and `resultChannelManaged` also counts a pruned `ordinary-stub`, which no
+// grant can reach at all. A reader cannot recover protection from `managed`.
+//
+// THE FORMS ARE MATERIALIZED BY PRODUCTION CODE, never asserted into existence: the fixture seeds
+// the revision journal and lets `buildManagementActiveView` decide the form, so I-1's guard tests
+// the fixture's own premise against the real materializer rather than against itself.
+// ============================================================================
+
+describe("CP-ctx-060 addendum §5.3 - a journal body states its re-refinement relation", () => {
+    const CALL_J = "toolu_01JOURNALbb"
+
+    /** `bash` is deliberately OUTSIDE the default body list, so only the FORM can speak. */
+    function journalFixture(opts: { distilled?: boolean; cacheEntry?: boolean } = {}) {
+        const distilled = opts.distilled !== false
+        const cacheEntry = opts.cacheEntry !== false
+        const state: any = createSessionState()
+        state.sessionId = SES
+        state.transformGeneration++
+        state.currentStep = 999
+        const presented = [
+            userMessage("m_user"),
+            assistantTool("m_tool", CALL_J, "bash", { command: "npm test" }),
+        ]
+        if (distilled) {
+            state.outputAuthority.outputs.revisions[CALL_J] = {
+                renderFrom: 0,
+                revisions: [
+                    {
+                        representation: { kind: "extract-distill", text: "REFINED BODY" },
+                        commit: { kind: "legacy-unanchored" },
+                        source: "extract-distill",
+                    },
+                ],
+            }
+        }
+        if (cacheEntry) {
+            state.toolParameters.set(CALL_J, {
+                tool: "bash",
+                parameters: { command: "npm test" },
+                step: 0,
+                tokenCount: 10,
+            })
+        }
+        const activeTable: any = buildManagementActiveView(state, presented as any, [CALL_J])
+        const spine = spineOver(presented, state, activeTable)
+        const occ = spine.occurrences.find((o: any) => o.kind === "tool")
+        assert.ok(occ, "FIXTURE GUARD: the walk minted a tool occurrence")
+        const msg = spine.messages.find((m: any) => m.messageId === occ.messageId)
+        return { state, presented, spine, occ, msg, activeTable }
+    }
+
+    it("FIXTURE GUARD: the seeded journal really materializes `journal-body`, and raw does not", () => {
+        const distilled = journalFixture()
+        const raw = journalFixture({ distilled: false })
+
+        assert.equal(
+            distilled.activeTable.get(CALL_J).kind,
+            "journal-body",
+            "the PRODUCTION materializer decides the form; if it did not, every assertion below " +
+                "would be about a fixture literal rather than about ICM's managed content",
+        )
+        assert.equal(
+            raw.activeTable.get(CALL_J).kind,
+            "raw-terminal",
+            "CONTROL: without the revision the same fixture is an untransformed body, so the pair " +
+                "below differs in the FORM and in nothing else",
+        )
+        assert.equal(distilled.occ.reRefinementGrantRequired, true, "the spine froze the form")
+        assert.equal(raw.occ.reRefinementGrantRequired, false)
+        assert.equal(distilled.occ.step, undefined, "FIXTURE GUARD: no step hold is in play")
+    })
+
+    it("a journal body is protected against the BODY operations, with no tool-name relation", () => {
+        const f = journalFixture()
+        const cfg = makeConfig({ protectedTools: ["task", "write", "edit"], compressProtected: [] })
+        assert.equal(
+            cfg.tools.settings.protectedTools.includes("bash"),
+            false,
+            "FIXTURE GUARD: the NAME arm must be silent, or this passes for the old reason",
+        )
+
+        const auth = toolAuthority(f.occ, f.msg, f.state, cfg, ALL_ON)
+        assert.deepEqual([...auth.protectedOps], ["extract-distill", "prune"])
+        assert.equal(
+            formatProtected(auth, ALL_ON),
+            "protected: extract-distill/prune",
+            "BODY OPS ONLY - never `all`. Managed content stays an ordinary compress candidate, " +
+                "and claiming compress here would discourage the one tool that still reaches it",
+        )
+        assert.equal(auth.hold, null, "promotion CAN release it, so no hold is named")
+        assert.equal(auth.deadAddress, false, "the cache entry is live; nothing is residual here")
+    })
+
+    it("CONFUSABLE CONTROL: the same occurrence RAW states eligibility by saying nothing", () => {
+        // The discriminator for the whole section. Same tool, same config, same cache entry, same
+        // `managed`-free row - only the FORM differs. Without this, an implementation that marked
+        // every occurrence protected would satisfy the assertion above.
+        const f = journalFixture({ distilled: false })
+        const cfg = makeConfig({ protectedTools: ["task", "write", "edit"], compressProtected: [] })
+
+        const auth = toolAuthority(f.occ, f.msg, f.state, cfg, ALL_ON)
+        assert.deepEqual([...auth.protectedOps], [])
+        assert.equal(formatProtected(auth, ALL_ON), null, "absence states eligibility (line 679)")
+    })
+
+    it("the grant releases it - per occurrence, and through `allPromoted`", () => {
+        const cfg = makeConfig({ protectedTools: ["task", "write", "edit"], compressProtected: [] })
+
+        const granted = journalFixture()
+        granted.state.promotedCallIds.add(CALL_J)
+        assert.deepEqual([...toolAuthority(granted.occ, granted.msg, granted.state, cfg, ALL_ON).protectedOps], [])
+
+        const all = journalFixture()
+        all.state.allPromoted = true
+        assert.deepEqual([...toolAuthority(all.occ, all.msg, all.state, cfg, ALL_ON).protectedOps], [])
+    })
+
+    it("the ROW carries `managed` and `protected:` TOGETHER - neither substitutes for the other", () => {
+        const cfg = makeConfig({ protectedTools: ["task", "write", "edit"], compressProtected: [] })
+        const f = journalFixture()
+
+        const protectedRow = renderOccurrenceRow(f.occ, f.msg, f.state, cfg, ALL_ON)
+        assert.match(protectedRow, /managed ~/, "its current content IS an ICM transformation")
+        assert.match(protectedRow, /protected: extract-distill\/prune/)
+
+        // ...and the same occurrence, PROMOTED, still reports `managed` while being eligible. This
+        // is what proves `managed` cannot carry the protection signal: one row shows both fields,
+        // the other shows `managed` alone, and the agent's next action differs between them.
+        const g = journalFixture()
+        g.state.promotedCallIds.add(CALL_J)
+        const eligibleRow = renderOccurrenceRow(g.occ, g.msg, g.state, cfg, ALL_ON)
+        assert.match(eligibleRow, /managed ~/, "still managed content")
+        assert.doesNotMatch(eligibleRow, /protected:/, "but no longer protected")
+    })
+
+    it("§5.1's FORM-DEPENDENT eviction: a journal body stays decidable where a raw body does not", () => {
+        // The Tool-cache row's demand, in its own terms: eviction hides the NAME, so the name
+        // relation becomes undecidable while re-refinement - which never consults it - does not.
+        // Both rows report the dead address; only one carries a decided protection beside it.
+        const cfg = makeConfig({ protectedTools: ["task", "write", "edit"], compressProtected: [] })
+
+        const evictedJournal = journalFixture({ cacheEntry: false })
+        const journalAuth = toolAuthority(evictedJournal.occ, evictedJournal.msg, evictedJournal.state, cfg, ALL_ON)
+        assert.equal(journalAuth.deadAddress, true, "the address is still evicted")
+        assert.deepEqual(
+            [...journalAuth.protectedOps],
+            ["extract-distill", "prune"],
+            "and the relation eviction CANNOT hide is still reported",
+        )
+
+        const evictedRaw = journalFixture({ cacheEntry: false, distilled: false })
+        const rawAuth = toolAuthority(evictedRaw.occ, evictedRaw.msg, evictedRaw.state, cfg, ALL_ON)
+        assert.equal(rawAuth.deadAddress, true)
+        assert.deepEqual(
+            [...rawAuth.protectedOps],
+            [],
+            "CONTROL: the NAME relation is undecidable here, and the row declines to claim it - " +
+                "a single answer for both forms would be right for one by luck",
+        )
+    })
+
+    it("NOT `managed > 0`: a PRUNED stub is managed mass that no grant can reach", () => {
+        // THE NEAR-MISS THIS FIELD EXISTS TO AVOID. `resultChannelManaged`
+        // (`context-observation.ts:311-333`) is true for a `journal-prune` whose representation is
+        // `ordinary-stub`, so `managed` is a strictly WIDER population than `journal-body`. An
+        // implementation reading `occ.managed > 0` instead of the form would report this row as
+        // promotable, when `inject.ts:575` excludes a pruned stub permanently and NO grant lifts it.
+        //
+        // SCOPE NOTE, not a ruling. This pins the CURRENT boundary: `journal-prune` and
+        // `journal-part-removed` are unreported by the row, exactly as `body-protected.ts` does not
+        // count them, so the two surfaces AGREE today. Whether a spent stub should carry a marker
+        // of its own is an open question recorded in the CP; if it is answered yes, this assertion
+        // moves with it deliberately rather than failing by surprise.
+        const state: any = createSessionState()
+        state.sessionId = SES
+        state.transformGeneration++
+        state.currentStep = 999
+        const presented = [
+            userMessage("m_user"),
+            assistantTool("m_tool", CALL_J, "bash", { command: "npm test" }),
+        ]
+        state.outputAuthority.outputs.revisions[CALL_J] = {
+            renderFrom: 0,
+            revisions: [{ representation: { kind: "prune" }, commit: { kind: "legacy-unanchored" }, source: "prune" }],
+        }
+        state.toolParameters.set(CALL_J, { tool: "bash", parameters: { command: "npm test" }, step: 0, tokenCount: 10 })
+        const activeTable: any = buildManagementActiveView(state, presented as any, [CALL_J])
+        assert.equal(activeTable.get(CALL_J).kind, "journal-prune", "FIXTURE GUARD: really a prune")
+        assert.equal(
+            activeTable.get(CALL_J).representation.kind,
+            "ordinary-stub",
+            "FIXTURE GUARD: and the ONE prune representation that transforms the result, or " +
+                "`managed` would be 0 here and the contrast could not be observed at all",
+        )
+
+        const spine = spineOver(presented, state, activeTable)
+        const occ = spine.occurrences.find((o: any) => o.kind === "tool")
+        const msg = spine.messages.find((m: any) => m.messageId === occ.messageId)
+
+        assert.ok(occ.managed > 0, "FIXTURE GUARD: this IS managed mass — the proxy would fire")
+        assert.equal(occ.reRefinementGrantRequired, false, "but its relation is not re-refinement")
+        const cfg = makeConfig({ protectedTools: ["task", "write", "edit"], compressProtected: [] })
+        assert.equal(formatProtected(toolAuthority(occ, msg, state, cfg, ALL_ON), ALL_ON), null)
+    })
+
+    it("a REGION's form relation holds where its `task` name relation is configured away", () => {
+        // Masked in the shipped default (`task` is in `protectedTools`), which is exactly why it
+        // needs a test: the lists REPLACE rather than union at each config layer, so a
+        // configuration without `task` silences the name arm while the grant is still required.
+        const state: any = createSessionState()
+        const cfg = makeConfig({ protectedTools: ["write", "edit"], compressProtected: [] })
+        const base = { kind: "region", regionKey: "rk", grantKey: "region:2:mm", messageId: "m", channels: {}, total: 10, managed: 0, messageOrdinal: 0, partOrdinal: 0 }
+        const journal: any = { ...base, reRefinementGrantRequired: true }
+        const raw: any = { ...base, reRefinementGrantRequired: false }
+
+        assert.deepEqual([...regionAuthority(journal, state, cfg, ALL_ON).protectedOps], ["extract-distill", "prune"])
+        assert.deepEqual(
+            [...regionAuthority(raw, state, cfg, ALL_ON).protectedOps],
+            [],
+            "CONTROL: with `task` configured away a RAW region is genuinely unprotected",
+        )
+
+        state.promotedCallIds.add("region:2:mm")
+        assert.deepEqual([...regionAuthority(journal, state, cfg, ALL_ON).protectedOps], [], "the grant releases it")
     })
 })

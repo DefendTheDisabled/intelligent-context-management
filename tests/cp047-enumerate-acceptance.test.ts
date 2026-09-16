@@ -109,9 +109,13 @@ function stateOver(presented: any[]): any {
     state.currentStep = 999
     state.contextAwareness.managementPhaseActive = true
 
+    // ONE binding, given to BOTH — the census that values the forms and the spine that freezes
+    // §5.2's re-refinement relation over them. Two `new Map()` literals would let a fixture
+    // disagree with itself about the same observation.
+    const activeTable = new Map()
     const census = censusComposition({
         messages: presented,
-        activeTable: new Map(),
+        activeTable,
         activeBlocks: new Map(),
         callbacks: [],
         managedRegionKeys: new Set<string>(),
@@ -121,6 +125,7 @@ function stateOver(presented: any[]): any {
         transformGeneration: state.transformGeneration,
         presented,
         census,
+        activeTable,
         decision: decideObservationCounter(state),
     })
     assert.equal(

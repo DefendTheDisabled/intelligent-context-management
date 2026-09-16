@@ -866,11 +866,23 @@ const orderOps = (s: ReadonlySet<EnabledOp>): EnabledOp[] => OP_ORDER.filter((op
  *
  *   step            `occ.step` (frozen history) + `isStepProtected` (LIVE against currentStep)
  *   user container  the spine's `role`, which is the CONTAINER's and which the occurrence has none of
- *   file            the cache entry's parameters — needs the entry, so it is asked after the two above
+ *   re-refinement   `occ.reRefinementGrantRequired` (frozen FORM) + the live grant — §5.2's own
+ *                   second grant relation, which never consults the tool name
+ *   file            the cache entry's parameters — needs the entry, so it is asked after the three above
  *
  * and ONLY when none of them explains the absence is a missing entry read as eviction. That keeps
  * the two epistemic states distinct — one known-protected, the other undecidable — rather than
  * collapsing them into a single "not protected" answer that is right for one by luck.
+ *
+ * WHY RE-REFINEMENT IS ONE OF THEM. §5.3 line 685 states source 1 as TWO relations — "the S-list
+ * tool-name relation **and** journal-body re-refinement" — and this function implemented only the
+ * first. A journal body is ICM's own extract-distilled content: `inject.ts:574` keeps it out of
+ * `manageableIdMap` until a grant re-admits it, and `body-protected.ts` counts it in the ambient
+ * column. Omitting it here made the two surfaces contradict each other on the same occurrences —
+ * `<context-topology>` counting them as `body-protected` while the row that exists to help the agent
+ * FIND them rendered no `protected:` field, which line 679 defines as "currently eligible". The
+ * field-witnessed consequence was an agent targeting such a ref and receiving `no matching tool
+ * output` — false, since the output exists and merely wants promotion.
  *
  * WHY A STEP OR FILE HOLD PROTECTS `compress` TOO. Grounding §3.3: step protection "anchors either
  * class against compress", and a file pattern "hard-anchors its containing message". Neither is
@@ -919,21 +931,39 @@ export function toolAuthority(
         }
     }
 
+    // One grant answers BOTH of source 1's relations (§5.2: "honouring per-phase promotion and
+    // `allPromoted`"), read LIVE here while the form it releases was frozen at capture.
+    const granted = state.allPromoted === true || state.promotedCallIds?.has(callId) === true
+
+    // --- POSITIVE REASON 3: journal-body re-refinement — source 1's OTHER relation -------------
+    // ASKED ABOVE THE RESIDUAL, and the position is §5.1's ruling rather than a preference. Its
+    // Tool-cache row: eviction "removes the tool NAME as well as the address ... while a journal
+    // body's re-refinement relation, which never consults the name, stays fully decidable.
+    // Eviction's effect is therefore FORM-DEPENDENT, and any surface deriving protection from this
+    // input must distinguish 'decided out' from 'undecidable'". Asked BELOW, it would return `[]`
+    // for an evicted journal body and an evicted raw body alike — one answer right for one form by
+    // luck, the exact collapse the ruling exists to prevent. BODY OPS ONLY: the relation governs
+    // body reach, and managed content remains an ordinary compress candidate.
+    if (!granted && occ.reRefinementGrantRequired) bodyOps()
+
     const entry = state.toolParameters?.get(callId)
 
     // --- THE RESIDUAL: no positive reason accounts for the absent name -------------------------
+    // The dead address is reported whatever the form; what the form decides is whether a DECIDED
+    // protection travels beside it. An evicted RAW body carries none — its relation is undecidable
+    // and the row declines to claim it — while an evicted JOURNAL body carries the one relation
+    // eviction cannot hide. Returning a bare `[]` here would discard that.
     if (entry === undefined) {
-        return { protectedOps: [], hold: null, deadAddress: true, queued, withheld }
+        return { protectedOps: orderOps(protectedOps), hold: null, deadAddress: true, queued, withheld }
     }
 
-    // --- POSITIVE REASON 3: a protected file pattern, which promotion never lifts --------------
+    // --- POSITIVE REASON 4: a protected file pattern, which promotion never lifts --------------
     if (isProtected(getFilePathsFromParameters(entry.tool, entry.parameters), config.protectedFilePatterns)) {
         everyOp()
         return { protectedOps: orderOps(protectedOps), hold: "file", deadAddress: false, queued, withheld }
     }
 
-    // --- SOURCE 1: the grant relation (§5.2's column, asked per occurrence) ---------------------
-    const granted = state.allPromoted === true || state.promotedCallIds?.has(callId) === true
+    // --- SOURCE 1: the tool-NAME half of the grant relation (§5.2's column, per occurrence) -----
     if (!granted && config.tools.settings.protectedTools.includes(entry.tool)) bodyOps()
 
     // --- SOURCE 3: the compress relation, which `body-protected.ts` never reads -----------------
@@ -947,10 +977,12 @@ export function toolAuthority(
 /**
  * A region's exceptions.
  *
- * Its body relation is its source task's tool NAME, which for a callback region is always `task`
- * (`inject.ts:505` decides it with the same literal), and its grant is keyed by `regionGrantKey` —
- * the spine's `grantKey`, never its `regionKey`. Asking the grant store in the census domain
- * "misses every time while reading as a plain set lookup" (`body-protected.ts:92-101`).
+ * Its body relations are TWO, exactly as `regionGrantMissing` composes them: its source task's tool
+ * NAME, which for a callback region is always `task` (`inject.ts:505` decides it with the same
+ * literal), and the journal-body re-refinement its FORM may require regardless of that name. Its
+ * grant is keyed by `regionGrantKey` — the spine's `grantKey`, never its `regionKey`. Asking the
+ * grant store in the census domain "misses every time while reading as a plain set lookup"
+ * (`body-protected.ts:92-101`).
  *
  * An ABSENT `grantKey` makes the grant UNDECIDABLE rather than absent, so the row declines to
  * claim protection it cannot establish — the same safe direction the spine's own field records.
@@ -970,7 +1002,19 @@ export function regionAuthority(
         state.allPromoted === true ||
         (occ.grantKey !== undefined && state.promotedCallIds?.has(occ.grantKey) === true)
 
-    if (!granted && config.tools.settings.protectedTools.includes("task")) {
+    // EITHER relation protects, and neither substitutes for the other.
+    //
+    // MASKED IN THE SHIPPED DEFAULT, WHICH IS NOT THE SAME AS INERT. `task` is in the default
+    // `tools.settings.protectedTools`, so today a journal-body region reports protected through the
+    // NAME arm and the two surfaces happen to agree. That list is replaced, not unioned, at each
+    // config layer (grounding §3.3), so a configuration omitting `task` silences the name arm while
+    // a journal-body region still needs its grant (`inject.ts:574`; `body-protected.ts:223` counts
+    // it). The form arm is what keeps the row true under that configuration rather than true by
+    // coincidence of a default.
+    if (
+        !granted &&
+        (occ.reRefinementGrantRequired || config.tools.settings.protectedTools.includes("task"))
+    ) {
         if (enabled.distill) protectedOps.add("extract-distill")
         if (enabled.prune) protectedOps.add("prune")
     }

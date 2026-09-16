@@ -100,9 +100,13 @@ function presentedArray(): any[] {
  * fixture defect this helper exists to make unwritable.
  */
 function captureSpine(state: any, presented: any[] = presentedArray()): any {
+    // ONE binding, given to BOTH — the census that values the forms and the spine that freezes
+    // §5.2's re-refinement relation over them. Two `new Map()` literals would let a fixture
+    // disagree with itself about a single observation, silently.
+    const activeTable = new Map()
     const census = censusComposition({
         messages: presented,
-        activeTable: new Map(),
+        activeTable,
         activeBlocks: new Map(),
         callbacks: [],
         managedRegionKeys: new Set<string>(),
@@ -112,6 +116,7 @@ function captureSpine(state: any, presented: any[] = presentedArray()): any {
         transformGeneration: state.transformGeneration,
         presented,
         census,
+        activeTable,
         decision: decideObservationCounter(state),
     })
 }
@@ -269,6 +274,7 @@ describe("CP-ctx-047 §2.6/§4.4 — the spine withholds exactly what the map wi
             transformGeneration: 1,
             presented,
             census,
+            activeTable: new Map(),
             decision: decideObservationCounter(createSessionState()),
         })
         assert.equal(spine.kind, "unavailable", "§2.6 forbids totalling a visited prefix")
@@ -310,6 +316,7 @@ describe("CP-ctx-047 §2.6/§4.4 — the spine withholds exactly what the map wi
             transformGeneration: 1,
             presented,
             census,
+            activeTable: new Map(),
             decision: counter,
         })
         assert.equal(spine.kind, "unavailable")
@@ -460,9 +467,12 @@ function makePairMessage(): any {
 }
 
 function captureWith(state: any, presented: any[], extra: Record<string, unknown> = {}): any {
+    // ONE binding, given to BOTH (see `captureSpine`). Placed BEFORE the spread so a caller can
+    // still override it deliberately through `extra`.
+    const activeTable = new Map()
     const census = censusComposition({
         messages: presented,
-        activeTable: new Map(),
+        activeTable,
         activeBlocks: new Map(),
         callbacks: [],
         managedRegionKeys: new Set<string>(),
@@ -472,6 +482,7 @@ function captureWith(state: any, presented: any[], extra: Record<string, unknown
         transformGeneration: state.transformGeneration,
         presented,
         census,
+        activeTable,
         decision: decideObservationCounter(state),
         ...extra,
     })
@@ -671,9 +682,11 @@ function captureWithRegion(extra: Record<string, unknown> = {}): any {
         callbackMessage("m_cb", callbackEnvelopeText("completed.evidence_line")),
     ]
     const state: any = createSessionState()
+    // ONE binding, given to BOTH (see `captureSpine`), before the spread so `extra` can override.
+    const activeTable = new Map()
     const census = censusComposition({
         messages: presented,
-        activeTable: new Map(),
+        activeTable,
         activeBlocks: new Map(),
         callbacks: [REGION_VERDICT],
         managedRegionKeys: new Set<string>(),
@@ -683,6 +696,7 @@ function captureWithRegion(extra: Record<string, unknown> = {}): any {
         transformGeneration: state.transformGeneration,
         presented,
         census,
+        activeTable,
         decision: decideObservationCounter(state),
         ...extra,
     })
