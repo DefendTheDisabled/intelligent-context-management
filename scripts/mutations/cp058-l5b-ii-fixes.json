@@ -1,0 +1,121 @@
+{
+    "landing": "CP-ctx-058 L5b-ii-a FIXES - R1 provenance by producer, R2 O-row binding + growth anchor, R3 reinit clear, R4 refuse-not-scalar, R5 typed factory",
+    "note": "be's expected victim CHANGED under R4: the stale case now returns a null base from the refusal guard ABOVE the base read, so be can no longer reach it and is pinned by the disc-3 isolation case alone. bp pins the refusal itself. bq (R5) is compile-closed and not run here - removing contextCountBasis from the factory literal yields TS2741, demonstrated in-session and restored byte-identical.",
+    "knownRed": [
+        "is content-identical to `lib/prompts/reset.md` after newline normalization",
+        "closes immediately after the body — no stray line inside the fence"
+    ],
+    "mutations": [
+        {
+            "id": "bk",
+            "description": "the O continuation never applies, so the successor rebinds P from the ordinary epoch",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "    if (!retained || retained.origin !== \"overflow-projection\") return false",
+            "replace": "    if (true || !retained || retained.origin !== \"overflow-projection\") return false",
+            "type": "type-1",
+            "expectKills": ["bk — the successor binds P from O, not from the ordinary epoch"]
+        },
+        {
+            "id": "bl",
+            "description": "a HOLD recomputation CARRIES instead of establishing, so it wears a preceding projection's O label",
+            "file": "lib/state/post-management-baseline.ts",
+            "find": "        basis: { kind: \"establish\" },",
+            "replace": "        basis: { kind: \"carry\" },",
+            "type": "type-1",
+            "expectKills": ["bl — a HOLD recomputation after O establishes E, and never wears O's label"]
+        },
+        {
+            "id": "bm",
+            "description": "the growth anchor resolves AT the boundary instead of after it, re-pricing the output already inside the O value",
+            "file": "lib/messages/overflow-protection.ts",
+            "find": "        return index >= 0 ? index + 1 : -1",
+            "replace": "        return index >= 0 ? index : -1",
+            "type": "type-1",
+            "expectKills": ["bm — the successor anchors growth at O's boundary instead of re-pricing it"]
+        },
+        {
+            "id": "bn",
+            "description": "the continuation drops O's degradation, so a degraded projection presents itself as healthy",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "    transaction.degradation = retained.degradation",
+            "replace": "    transaction.degradation = null",
+            "type": "type-1",
+            "expectKills": ["bn — O's degradation reaches the successor's TRANSACTION, not just the basis"]
+        },
+        {
+            "id": "bo",
+            "description": "session reinitialization leaves both use ledgers holding the previous session's evidence",
+            "file": "lib/state/context-count.ts",
+            "find": "    if (\"kind\" in update.basis && update.basis.kind === \"clear\") {",
+            "replace": "    if (false && \"kind\" in update.basis && update.basis.kind === \"clear\") {",
+            "type": "type-1",
+            "expectKills": ["bo — a session reinitialization clears the basis AND both use ledgers"]
+        },
+        {
+            "id": "bp",
+            "description": "a refused stale transaction falls through to the shared scalar instead of the null-base row",
+            "file": "lib/messages/overflow-protection.ts",
+            "find": "    if (present && !transaction) return null",
+            "replace": "    if (false && present && !transaction) return null",
+            "type": "type-1",
+            "expectKills": ["the base and the counter both fall back once the record is marked stale"]
+        },
+        {
+            "id": "be",
+            "description": "RE-RUN (victim corrected under R4): the projection base is read from the shared scalar again",
+            "file": "lib/messages/overflow-protection.ts",
+            "find": "    const base = transaction ? transaction.base : state.contextAwareness.lastTokenCount",
+            "replace": "    const base = state.contextAwareness.lastTokenCount",
+            "type": "type-1",
+            "expectKills": ["a BARE shared-state write does not move the lineage-bound base (discriminator 3, L5b-ii half)"]
+        },
+        {
+            "id": "bf",
+            "description": "RE-RUN: the retained basis re-establishes on every derived write",
+            "file": "lib/state/context-count.ts",
+            "find": "    if (requested.kind === \"carry\" && state.contextCountBasis) {",
+            "replace": "    if (false && requested.kind === \"carry\" && state.contextCountBasis) {",
+            "type": "type-1",
+            "expectKills": ["a DERIVED successor carries its predecessor's basis WHOLE, scope included"]
+        },
+        {
+            "id": "bg",
+            "description": "RE-RUN: the O writeback records no consumed reasoning",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "        consumedReasoning,",
+            "replace": "        consumedReasoning: 0,",
+            "type": "type-1",
+            "expectKills": [
+                "an O writeback records overflow origin, P, counted scope and the reasoning it consumed",
+                "a derived successor with NO fresh reading keeps O's basis and does not re-consume reasoning"
+            ]
+        },
+        {
+            "id": "bh",
+            "description": "RE-RUN: a carried successor drops its predecessor's degradation",
+            "file": "lib/state/context-count.ts",
+            "find": "        return state.contextCountBasis",
+            "replace": "        return { ...state.contextCountBasis, degradation: null }",
+            "type": "type-1",
+            "expectKills": ["a DERIVED successor carries its predecessor's basis WHOLE, scope included"]
+        },
+        {
+            "id": "bi",
+            "description": "RE-RUN: the notice names a single job even when both ledgers hold evidence (the ak survivor)",
+            "file": "lib/hooks.ts",
+            "find": "    const alsoOverflow = ordinaryUsed && projectionUsed && primaryJob !== \"overflow\"",
+            "replace": "    const alsoOverflow = false",
+            "type": "type-1",
+            "expectKills": ["BOTH LEDGERS: one transform that counted for management AND transport names both jobs"]
+        },
+        {
+            "id": "bj",
+            "description": "RE-RUN: a stale transaction is consumed again by every consumer",
+            "file": "lib/messages/overflow-protection.ts",
+            "find": "    return transaction && transaction.stale !== true ? transaction : undefined",
+            "replace": "    return transaction",
+            "type": "type-1",
+            "expectKills": ["the base and the counter both fall back once the record is marked stale"]
+        }
+    ]
+}
