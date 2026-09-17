@@ -12,7 +12,7 @@ import {
     valueQueueApplication,
     type RealSummaryValuation,
 } from "../lib/state/staged-queue.js"
-import { measureMessageTokenPairFor } from "../lib/tools/compress.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
 import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
 import type { StagedCompressOperation } from "../lib/state/types.js"
@@ -90,7 +90,7 @@ function candidateOf(f: ReturnType<typeof productionFixture>) {
         f.state,
         f.raw,
         f.logger,
-        measureMessageTokenPairFor(f.state, new Set()),
+        measureMessageTokensFor(f.state, new Set()),
     ).candidate
 }
 
@@ -232,7 +232,7 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
             direct.state,
             direct.raw,
             direct.logger,
-            measureMessageTokenPairFor(direct.state, new Set()),
+            measureMessageTokensFor(direct.state, new Set()),
         )
         // CP-ctx-058 §5.3 step 4 — the valuation now reaches the installer as a RECORD. The duty
         // is unchanged and so is the independence: this is still a direct unbound install over a
@@ -361,7 +361,7 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
             f.state,
             f.raw,
             f.logger,
-            measureMessageTokenPairFor(f.state, new Set()),
+            measureMessageTokensFor(f.state, new Set()),
         )
         const candidate = prepared.candidate
         assert.ok(

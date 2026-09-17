@@ -93,7 +93,26 @@ import type {
 // A stored bound fingerprint remains write-once provenance: a v4-derived string and a v5-derived
 // one never meet. `PERSISTED_VERSION` is again UNCHANGED by this hop.
 // Phase C seals the paired V3 legacy-path effects into every new bound candidate.
-const BOUND_V6 = "icm-cp053-bound-v6"
+// CP-ctx-058 L6b — v6 → v7 REMOVES a payload key (`legacyPathEffects`), and it is the first hop
+// that removes rather than adds. The rule is unchanged and applies for the same reason: canonical
+// serialization sorts by key, so a key that is no longer there moves the digest bytes exactly as an
+// added one does. The tag therefore moves with it.
+//   · The standing property was re-tested at this hop rather than inherited, because it is the one
+//     that decides whether a removal is free: `computeBoundFingerprint` still has exactly ONE
+//     production call site (`bind.ts`), and every occurrence of `originBoundFingerprint` in `lib/`
+//     was enumerated — three WRITES in `bind.ts`, an `isNonEmptyString` SHAPE check in
+//     `migration.ts`, a second shape check in `output-authority-historical-v6.ts`, one type
+//     declaration, and comments. Nothing recomputes a bound fingerprint; nothing compares a stored
+//     one against a fresh one.
+//   · The same control still discriminates rather than being silent:
+//     `computeRecordIntegrityFingerprint` HAS the recompute shape at three sites, so the search
+//     that reports "no recompute" for the bound digest is answering a question it can answer.
+// A stored bound fingerprint remains write-once PROVENANCE: a v6-derived string and a v7-derived
+// one never meet, so no corpus is invalidated and no migration is owed. Historical ORIGIN digests
+// are never rehashed (`migration.ts`, `output-authority-historical-v6.ts`) — they are provenance,
+// not integrity. `PERSISTED_VERSION` is UNCHANGED by this hop, and record-integrity validation is
+// untouched.
+const BOUND_V7 = "icm-cp058-bound-v7"
 const RECORD_V1 = "icm-cp038-record-v1"
 const MIGRATION_ORIGIN_V1 = "icm-cp038-migration-origin-v1"
 const FORK_MAP_V1 = "icm-cp038-fork-map-v1"
@@ -297,16 +316,17 @@ export function computeBoundFingerprint(input: {
     regionEvidence: ReadonlyArray<{ key: string; witness: CooperativePluginWitness }>
     ordinaryEffects: unknown
     overflowEffects: unknown
-    legacyPathEffects: unknown
     /**
      * Gate C B2a — V2, the staged-placeholder arithmetic the overflow-preflight path APPLIES.
      *
      * NON-OPTIONAL for the reason `removals` states above, and the omission it closes was live:
      * the digest covered V1, the overflow arm and V3 only. For one counted pre-anchor compress
-     * with legacy removed mass `r`, placeholder summary `p` and real summary `s`, preflight
+     * with removed mass `r`, placeholder summary `p` and real summary `s`, preflight
      * applies `r - p` while bind hashed `(r - p) - (s - p) = r - s`. Perturbing `p` alone
-     * therefore moved the applied legacy base and left every hashed arm identical, so two
-     * candidates with different applied arithmetic shared one bound identity.
+     * therefore moved the applied base and left every hashed arm identical, so two
+     * candidates with different applied arithmetic shared one bound identity. (The defect was
+     * originally measured in the Claude-2 twin's arithmetic, which L6b retired; the mechanism is
+     * a property of the two representations, not of the currency, and survives unchanged.)
      *
      * Sealing it does not make V2 a second authority for what a commit COST — V3 remains that.
      * It records what this candidate will actually apply, which is the property a digest proving
@@ -314,7 +334,7 @@ export function computeBoundFingerprint(input: {
      */
     stagedApplicationEffects: unknown
 }): string {
-    return tagged(BOUND_V6, input)
+    return tagged(BOUND_V7, input)
 }
 
 /**

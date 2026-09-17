@@ -8,7 +8,8 @@ import { materializeCandidateActiveTable } from "../state/output-authority-candi
 import { certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } from "../state/current-compression"
 import { buildCompressInducedRevisionCandidates } from "../state/output-authority-graded-revisions"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
-import { pairedBodyCounter } from "../state/ordinary-accounting"
+import { countBody, selectedBodyCounter } from "../state/ordinary-accounting"
+import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import { isNativelyCompacted } from "../shared-utils"
 import { extractOverflowPresentedToolContent } from "./overflow-protection"
 
@@ -86,11 +87,14 @@ import { extractOverflowPresentedToolContent } from "./overflow-protection"
  * (fail closed), so splitting them would buy a distinction no caller can act on.
  */
 
-/** Signed, both currencies. Positive is a SAVING; negative is growth the batch must carry. */
-export interface CertifiedSiblingDelta {
-    readonly ordinary: number
-    readonly legacy: number
-}
+/**
+ * Signed. Positive is a SAVING; negative is growth the batch must carry.
+ *
+ * CP-ctx-058 L6b — WAS A `{ordinary, legacy}` PAIR. With the twin retired there is one currency,
+ * so the scalar IS the delta; an interface whose only member is `ordinary` would name a
+ * distinction that no longer exists.
+ */
+export type CertifiedSiblingDelta = number
 
 /**
  * Raised when a certified member's presented before- or after-form cannot be resolved. Distinct
@@ -275,7 +279,7 @@ export function createCertifiedSiblingPresenter(
  * The ordinary/legacy pair, priced from the shared presentation. The exported signature is
  * unchanged from the form `bind.ts`, `staged-queue.ts`, `hooks.ts` and `execute.ts` already consume.
  *
- * The counter pair is resolved lazily and only once a closure actually exists, which preserves the
+ * The counter is resolved lazily and only once a closure actually exists, which preserves the
  * property the previous single-function form had: a batch with no surviving sibling pays nothing.
  */
 export function createCertifiedSiblingValuer(
@@ -283,26 +287,24 @@ export function createCertifiedSiblingValuer(
     messages: WithParts[],
 ): CertifiedSiblingValuer {
     const present = createCertifiedSiblingPresenter(state, messages)
-    let counters: ReturnType<typeof pairedBodyCounter> | null = null
+    let counter: OrdinaryBodyCounter | null = null
     return (outputEffects) => {
         const presentations = present(outputEffects)
-        if (presentations.length === 0) return { ordinary: 0, legacy: 0 }
-        counters ??= pairedBodyCounter(state)
+        if (presentations.length === 0) return 0
+        // Resolved lazily and only once a closure actually exists, preserving the property the
+        // previous paired form had: a batch with no surviving sibling pays nothing.
+        counter ??= selectedBodyCounter(state)
         let ordinary = 0
-        let legacy = 0
         for (const presented of presentations) {
-            const beforeCount = counters.count(presented.beforeText)
+            const beforeCount = countBody(counter, presented.beforeText)
             const afterCount =
-                presented.afterText === undefined
-                    ? { ordinary: 0, legacy: 0 }
-                    : counters.count(presented.afterText)
+                presented.afterText === undefined ? 0 : countBody(counter, presented.afterText)
             const structure = presented.wholePartRemoved ? TOOL_OVERHEAD : 0
             // SIGNED — no clamp. A stub larger than the body it replaces is growth this batch
             // genuinely costs, and clamping it is the omission this module exists to close.
-            ordinary += beforeCount.ordinary - afterCount.ordinary + structure
-            legacy += beforeCount.legacy - afterCount.legacy + structure
+            ordinary += beforeCount - afterCount + structure
         }
-        return { ordinary, legacy }
+        return ordinary
     }
 }
 

@@ -1192,11 +1192,6 @@ export function applyOverflowProtection(
             count: projectedBefore,
             usagePct: Math.round((projectedBefore / getDisplayCeiling(state)) * 100),
             provenance: "derived",
-            counterpart: {
-                kind: "common",
-                source: "overflow",
-                baseline: { kind: "retain" },
-            },
             // CP-ctx-058 §5.3 step 6 / EP-D-ii — read BEFORE the carry is zeroed below. This is
             // the triggered no-candidate exit: nothing was withheld, so the projection stands as
             // written and its consumed reasoning is exactly the carry it folded in.
@@ -1332,11 +1327,6 @@ export function applyOverflowProtection(
         count: projectedAfter,
         usagePct: Math.round((projectedAfter / getDisplayCeiling(state)) * 100),
         provenance: "derived",
-        counterpart: {
-            kind: "common",
-            source: "overflow",
-            baseline: { kind: "retain" },
-        },
         // CP-ctx-058 §5.3 step 6 / EP-D-ii — the retained half of row 5.
         //
         // ⚠ THE CARRY IS READ HERE, BEFORE THE LINE BELOW ZEROES IT. The amount consumed is what

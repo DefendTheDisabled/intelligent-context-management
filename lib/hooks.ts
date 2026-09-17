@@ -109,7 +109,7 @@ import {
     resolveRequestTailBoundary,
 } from "./state/bind"
 import { buildUnrenderableBlocksWarning } from "./state/compress-journal"
-import { measureMessageTokenPairFor } from "./tools/compress"
+import { measureMessageTokensFor } from "./tools/compress"
 import {
     projectionBindInputsFor,
     requiresProjectionValuation,
@@ -119,7 +119,6 @@ import {
 import {
     activeOrdinaryCounter,
     countBody,
-    currentLegacyPathCount,
     prepareOrdinaryDependencies,
 } from "./state/ordinary-accounting"
 import { evaluateExitCondition } from "./state/phase-transitions"
@@ -555,21 +554,15 @@ export function applyQueueOnOverflowPreflight(
         evidencePolicy?.thresholds.managementPhase ?? 0,
         "overflow",
     )
-    // Capture both pre-apply values before installation changes the representation.
+    // Capture the pre-apply value before installation changes the representation.
     //
-    // ⚠ CP-ctx-058 L5a fixes — THE LEGACY LOOKUP IS NOW INSIDE THE CONTAINMENT, reversing the
-    // rule the previous comment stated ("keep it outside … an invalid modern pair must propagate
-    // as a transform failure"). That rule was written when the projection itself consumed the
-    // legacy counterpart; §5.2 removed that consumer, so the predicate no longer guards the
-    // arithmetic this function performs — it only throws.
-    //
-    // And where it throws matters: OUTSIDE the try it took down the whole preflight, so a defect
-    // in a counterpart L6 is about to delete could disable queue-first recovery and withholding
-    // on the transport floor. Inside, it degrades to the case the catch already handles well —
-    // the queue is retained and recovery continues. A predicate scheduled for retirement must not
-    // be able to stop the floor from running.
+    // ⚠ CP-ctx-058 L6b — THE COUNTERPART L5a CONTAINED IS NOW DELETED, and the containment it
+    // needed goes with it. L5a had moved `currentLegacyPathCount` inside the `try` because the
+    // predicate no longer guarded any arithmetic this function performs — it only threw, and
+    // outside the containment a defect in it could disable queue-first recovery and withholding on
+    // the transport floor. That hazard is now structurally absent rather than contained: there is
+    // no second base to look up, so nothing here can throw on the twin's behalf.
     const baseTokensBeforeApply = state.contextAwareness.lastTokenCount
-    let legacyBaseBeforeApply: number | null = null
 
     let applied: ApplyStagedQueueResult
     // CP-ctx-058 §5.3 step 4 — the hoisted `appliedRepresentation` that used to live here is
@@ -579,7 +572,6 @@ export function applyQueueOnOverflowPreflight(
     // plan when it does not, and only `installStagedQueue` knows which happened. The label now
     // travels on the result, so this path cannot report one arm while applying another.
     try {
-        legacyBaseBeforeApply = currentLegacyPathCount(state)
         // CP-037 B-1F — same apply-time valuation as the explicit path, from the one shared
         // definition. Overflow is the path where inherited accounting does its damage: it
         // reports a post-apply count from `preAnchorDelta`, so crediting a message that was
@@ -589,7 +581,7 @@ export function applyQueueOnOverflowPreflight(
             state,
             messages,
             logger,
-            measureMessageTokenPairFor(state, compressionOmittedMessageIds),
+            measureMessageTokensFor(state, compressionOmittedMessageIds),
         )
         // CP-ctx-058 §5.3 step 4 — the real-byte valuations this path supplies, built ONCE and
         // handed to both the binder and the installer. One object rather than two literals
@@ -600,7 +592,6 @@ export function applyQueueOnOverflowPreflight(
             // R-C6 — the counters HOISTED above the valuation, so the clone-bind and this bind are
             // denominated by one construction rather than by two that happen to agree.
             countSummaryTokens: bindInputs.countSummaryTokens,
-            countLegacySummaryTokens: bindInputs.countLegacySummaryTokens,
             // ONE valuer for this application, for the same reason the object itself is built
             // once: the binder and the degraded arm must price the certified closure against the
             // same snapshot and the same counter pair, not merely reach equal numbers.
@@ -620,7 +611,6 @@ export function applyQueueOnOverflowPreflight(
             currency: bindInputs.resolveCurrency(state),
             commitBoundary,
             countSummaryTokens: realSummaryValuation.countSummaryTokens,
-            countLegacySummaryTokens: realSummaryValuation.countLegacySummaryTokens,
             valueCertifiedSiblings: realSummaryValuation.valueCertifiedSiblings,
             path: "overflow-preflight",
             logger,
@@ -660,10 +650,6 @@ export function applyQueueOnOverflowPreflight(
     let postApplyTokens: number | null = null
     if (baseTokens !== null) {
         const adjusted = Math.max(0, baseTokens - applied.preAnchorDelta)
-        const legacyAdjusted = Math.max(
-            0,
-            (legacyBaseBeforeApply ?? baseTokens) - applied.legacyPreAnchorDelta,
-        )
         postApplyTokens = adjusted
         const displayCeiling = getDisplayCeiling(state)
         const adjustedPct =
@@ -681,17 +667,10 @@ export function applyQueueOnOverflowPreflight(
             // recaptures the LIVE `overflowReasoningCarry` into it, so the carry is carried
             // through untouched. Zeroing it — which every baseline-NULLING path correctly does
             // — would destroy the only provenance for R_prev, and this path is where that
-            // does its damage: the legacy-path count and reasoning carry are separate summed
+            // does its damage: the body count and reasoning carry are separate summed
             // contributions to the overflow projection, so a lost carry UNDER-projects the
             // next request, the one error direction the transport floor cannot absorb.
-            armPostManagementBaseline(
-                state,
-                messages,
-                adjusted,
-                adjustedPct,
-                legacyAdjusted,
-                "preflight-v2",
-            )
+            armPostManagementBaseline(state, messages, adjusted, adjustedPct)
             // §6.3's second half — the held baseline's validation flag goes with it. A fresh
             // baseline is not a restored one, so a pending "validate the restored baseline"
             // check has nothing left to mean.
@@ -701,12 +680,6 @@ export function applyQueueOnOverflowPreflight(
                 count: adjusted,
                 usagePct: adjustedPct,
                 provenance: "derived",
-                counterpart: {
-                    kind: "paired",
-                    legacyCount: legacyAdjusted,
-                    source: "preflight-v2",
-                    baseline: { kind: "retain" },
-                },
                 // R1 — CARRY, and this is the one site where that is the honest answer.
                 //
                 // What must be unchanged for a carry is the PROVENANCE, not the magnitude: a basis
@@ -2024,9 +1997,10 @@ function logContextUsage(
         ordinaryApiModelId: transition.ordinary.readingIdentity.apiModelId,
         ordinaryBodyProfileId: parseOrdinaryCounterEpoch(transition.ordinary.counterEpoch)
             ?.bodyProfileId,
-        legacyPathCurrentSource: state.ordinaryCounterpart.current?.source,
-        legacyPathCurrentCount: state.ordinaryCounterpart.current?.legacyCount,
-        legacyPathBaselineCount: state.ordinaryCounterpart.baseline?.legacyCount,
+        // CP-ctx-058 L6b — `legacyPathCurrentSource`, `legacyPathCurrentCount` and
+        // `legacyPathBaselineCount` are RETIRED here. They reported the twin's witness; §5.5 row 6
+        // retires twin-only telemetry while preserving the ordinary/planned/bound-real
+        // distinctions. `ordinaryBodyProfileId` above remains the truthful basis field.
     })
 }
 
@@ -2145,9 +2119,6 @@ export function preflightOverflowAccounting(
             count,
             usagePct: displayCeiling > 0 ? Math.round((count / displayCeiling) * 100) : null,
             provenance: "measured",
-            // Overflow-only mode has no ordinary HOLD path; do not retain an unusable baseline
-            // witness merely because its display metadata remains available for diagnostics.
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
             // R1 — a raw provider measurement for the outgoing model. It establishes, which is also
             // the boundary that ENDS a carried overflow lineage: this is the "genuine reading" half
             // of §5.3 step 6's terminator, and it must not wear a previous projection's label.

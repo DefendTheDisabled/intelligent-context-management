@@ -1,7 +1,7 @@
 import { Message, Part, ToolPart } from "@opencode-ai/sdk/v2"
 // Type-only, therefore erased — `context-count.ts` imports this module back, and a
 // type-only edge carries no runtime cycle.
-import type { ContextCountUpdateWithCounterpart } from "./context-count"
+import type { ContextCountUpdateWithBasis } from "./context-count"
 import type { OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
 // CP-040 §3.5.2 — the SAME type-only back-edge, for the same reason. The async-region domain is
 // single-homed in `messages/async-task-return.ts`, which imports this module for `CommitBoundary`
@@ -168,8 +168,6 @@ export interface Manage {
 export type StagedManagementTool = "prune" | "extract-distill" | "compress"
 
 export interface StagedOperationBase {
-    /** V2 uses incumbent BODY arithmetic over the staged-placeholder representation. */
-    legacyBasis?: import("./ordinary-accounting").CountBasis<"staged-placeholder">
     /** Queue order, monotonic within a management-phase staging queue. */
     seq: number
     tool: StagedManagementTool
@@ -197,7 +195,7 @@ export interface StagedPruneOperation extends StagedOperationBase {
     tool: "prune"
     /** Target call IDs. Editable by last-write-wins supersession. */
     callIDs: string[]
-    targetDeltas?: Readonly<Record<string, import("./ordinary-accounting").BodyCountPair>>
+    targetDeltas?: Readonly<Record<string, number>>
 }
 
 /** A block a `prune bN` removes, with the raw message that positions it. */
@@ -205,7 +203,7 @@ export interface PrunedBlockTarget {
     blockId: number
     /** The block's own `anchorMessageId` — its position in raw order. See below for why. */
     anchorMessageId: string
-    tokens?: import("./ordinary-accounting").BodyCountPair
+    tokens?: number
 }
 
 /**
@@ -286,7 +284,6 @@ export interface StagedRegionTarget {
     beforeTokens: number
     /** Complete canonical part tokens after it. Non-zero — the envelope survives (§4.5). */
     afterTokens: number
-    legacyTokens?: { readonly before: number; readonly after: number }
 }
 
 /**
@@ -316,7 +313,6 @@ export interface StagedExtractDistillOperation extends StagedOperationBase {
     replacementText: string
     originalTokens: number
     replacementTokens: number
-    legacyTokens?: { readonly before: number; readonly after: number }
 }
 
 /**
@@ -367,7 +363,6 @@ export interface StagedCompressOperation extends StagedOperationBase {
     outputAuthorityEvidence: StagedCompressOutputAuthorityEvidence
     newSummaryTokens: number
     liveRemoved: number | null
-    legacyTokens?: { readonly removed: number | null; readonly summary: number }
     /**
      * CP-037 B-1 — was `protectedUserMessages` in force when this operation was staged?
      *
@@ -663,21 +658,12 @@ export interface PresentationCoordinate {
 export interface SessionState {
     /** Immutable, initialized process capability; never persisted or inherited by a fork. */
     ordinaryCounters: import("../accounting/ordinary-body-counter").OrdinaryCounterRegistry
-    /** Process-only V1/V2/V3 witness; never persisted or transferred by fork. */
-    ordinaryCounterpart: {
-        current: OrdinaryCounterpartValue | null
-        baseline: (OrdinaryCounterpartValue & {
-            anchorMessageId: string
-            anchorCreatedAt: number
-        }) | null
-    }
     /**
      * CP-ctx-058 §5.3 step 6 / EP-D-ii — RETAINED SCALAR PROVENANCE, and the successor to the
-     * witness above.
+     * `ordinaryCounterpart` witness L6b retired.
      *
      * §5.5 retires `ordinaryCounterpart` and replaces it with "the sole-writer basis/origin
-     * invariant" — this is that field, sited beside the twin it outlives so the succession is
-     * visible rather than archaeological. The twin answers "what would the OLD counter have said?";
+     * invariant" — this is that field. The twin answered "what would the OLD counter have said?";
      * this answers "what produced the value that is actually here?", which is the question a
      * successor step needs and the one a numeric twin never could.
      *
@@ -2042,15 +2028,6 @@ export interface ProviderReadingIdentity {
     timeCreated: number
 }
 
-export interface OrdinaryCounterpartValue {
-    epoch: string | null
-    ordinaryCounterId: string
-    ordinaryCount: number
-    legacyCounterId: string
-    legacyCount: number
-    source: "provider" | "explicit-v3" | "preflight-v2" | "sweep" | "hold" | "overflow"
-}
-
 /** Message-level provenance does not fabricate the journal's required step-finish ID. */
 export interface AcceptedReadingBinding {
     readonly sessionId: string
@@ -2512,7 +2489,7 @@ export interface ContextUsageTransition {
          * The triple therefore travels as one `ContextCountUpdate`, which the applier hands
          * straight to the sole setter. Pinned by `tests/context-count-provenance.test.ts`.
          */
-        count: ContextCountUpdateWithCounterpart
+        count: ContextCountUpdateWithBasis
     } & Pick<
         ContextAwareness,
         | "overflowReasoningCarry"
@@ -2594,20 +2571,12 @@ export interface OverflowCurrencyEffects {
     perIntent: Record<string, { preReading: number; postReading: number; provenCredit: number }>
 }
 
-export interface LegacyPathEffects {
-    counterId: string
-    representation: "staged-placeholder" | "bound-real"
-    finalSignedDelta: number
-    nonnegativeManagedCredit: number
-    perIntent: Record<string, { before: number; after: number; credit: number }>
-}
-
 /**
- * The application arithmetic the OVERFLOW-PREFLIGHT path applies, in both currencies,
- * partitioned by the MANAGEMENT ANCHOR.
+ * The application arithmetic the OVERFLOW-PREFLIGHT path applies, partitioned by the
+ * MANAGEMENT ANCHOR.
  *
- * A distinct arm rather than a reading of `legacyPathEffects`, because the values answer
- * genuinely different questions. `legacyPathEffects` partitions nothing — it carries one
+ * A distinct arm rather than a reading of `ordinaryEffects`, because the values answer
+ * genuinely different questions. `ordinaryEffects` partitions nothing — it carries one
  * signed total — and bind's `overflowEffects` partitions by the provider READING, which is a
  * third question again (§6.1: pre/post-reading attribution). **The management-anchor split
  * lives only here**, which is why preflight cannot substitute either of the others.
@@ -2622,9 +2591,9 @@ export interface LegacyPathEffects {
  * correction, applied to the anchor side each intent belongs to, so `totalDelta` here equals
  * `ordinaryEffects.finalSignedDelta` by construction rather than by coincidence.
  *
- * The first two values match `LegacyPathEffects.representation` deliberately: same two words,
- * same meaning, so the codebase has one vocabulary for "plan" versus "committed bytes" rather
- * than two.
+ * The first two values are the codebase's one vocabulary for "plan" versus "committed bytes".
+ * They formerly also spelled `LegacyPathEffects.representation`; L6b retired that record with the
+ * twin, and the vocabulary is now single-homed here.
  *
  * ⚠ THE THIRD VALUE CORRECTS A CLAIM THIS DOCBLOCK USED TO MAKE. It read: "`staged-placeholder`
  * remains reachable and remains TRUTHFUL on the DEGRADED (unbound) route … a batch that never
@@ -2650,9 +2619,6 @@ export interface StagedApplicationEffects {
     readonly totalDelta: number
     readonly preAnchorDelta: number
     readonly postAnchorDelta: number
-    readonly legacyTotalDelta: number
-    readonly legacyPreAnchorDelta: number
-    readonly legacyPostAnchorDelta: number
 }
 
 /**
@@ -2685,13 +2651,14 @@ export interface StagedApplicationEffects {
  * it carried. It is keyed by `seq` for the same reason `preAnchorBySeq` is: the producer already
  * decided it, and a second derivation is free to disagree.
  *
- * NO LEGACY CREDIT, AND THE ASYMMETRY IS MEASURED RATHER THAN OVERLOOKED. The six deltas are
- * genuinely dual-currency — overflow preflight applies `legacyPreAnchorDelta` directly
- * (`hooks.ts`) — but credit has exactly ONE consumer in `lib/`, `state.stats.manageTokenCounter`,
- * and it is ordinary. `LegacyPathEffects.nonnegativeManagedCredit` (`bind.ts`,
- * `compileQueue`) and `OverflowCurrencyEffects.provenRemovalCredit` are both WRITTEN and never
- * READ; adding a third unread twin here would be a field no test could kill. It is omitted until
- * a reader exists, which is L6's question rather than this landing's.
+ * ⚠ THE DUAL-CURRENCY ASYMMETRY THIS DOCBLOCK USED TO RECORD IS GONE, RESOLVED RATHER THAN
+ * REBALANCED. It read that the deltas were "genuinely dual-currency — overflow preflight applies
+ * `legacyPreAnchorDelta` directly" while credit had one ordinary consumer, so a legacy credit
+ * would have been a third unread twin. L5b-i(b2-i) recorded that omission as reversing "if L6's
+ * twin retirement produces a legacy credit consumer". L6b retired the twin and produced none:
+ * preflight now applies the single-currency `preAnchorDelta`, so there are THREE deltas in ONE
+ * currency and `credit` is denominated the same way its one consumer
+ * (`state.stats.manageTokenCounter`) always was.
  */
 export interface AppliedEffectsRecord extends StagedApplicationEffects {
     /** Ordinary lifetime credit, under the ONE rule above. Never the placeholder plan. */
@@ -2709,10 +2676,10 @@ export interface AppliedEffectsRecord extends StagedApplicationEffects {
      * `before − after` remains its own `plannedDelta` and the rows still sum to the reported
      * total. Folding them would make a growth-heavy closure look like a larger summary.
      *
-     * ORDINARY ONLY, for `credit`'s reason: the six deltas are dual-currency because overflow
-     * preflight applies `legacyPreAnchorDelta` directly, but this map exists for the line items,
-     * which are ordinary. The legacy sibling term still reaches the legacy DELTAS; it simply has
-     * no per-intent reader, and a third unread twin would be a field no mutation could kill.
+     * ONE CURRENCY, since L6b. This map formerly said "ORDINARY ONLY", distinguishing itself from
+     * a legacy sibling term that reached the deltas without a per-intent reader. That term is
+     * retired with the twin: the deltas and this map are now denominated identically, so the
+     * qualifier names no remaining distinction.
      */
     readonly perIntentSiblingDelta: ReadonlyMap<number, number>
 }
@@ -2837,8 +2804,6 @@ export interface UnboundComposedQueuePlan {
     intents: IntentDisposition[]
     ordinaryEffects: OrdinaryCurrencyEffects
     overflowEffects: OverflowCurrencyEffects
-    /** V2: incumbent BODY counter over the exact staged-placeholder populations. */
-    legacyPathEffects: LegacyPathEffects
     displaySummaries: string[]
     commitDraft: BoundaryFreeCommitDraft
 }
@@ -2943,9 +2908,7 @@ export interface BoundCommitCandidate {
     regionEvidence: Array<{ key: AsyncRegionKey; evidence: AsyncRegionTargetEvidence }>
     ordinaryEffects: OrdinaryCurrencyEffects
     overflowEffects: OverflowCurrencyEffects
-    /** V3: incumbent BODY counter over exact bound-real bytes. */
-    legacyPathEffects: LegacyPathEffects
-    /** V2: the staged-placeholder arithmetic overflow preflight applies, sealed because applied. */
+    /** The anchor-partitioned arithmetic overflow preflight applies, sealed because applied. */
     stagedApplicationEffects: StagedApplicationEffects
     /** Over generation/raw identity/intents/real IDs/topology/bytes/effects (§2.15). */
     boundFingerprint: string

@@ -45,7 +45,7 @@ import {
 } from "../lib/state/staged-queue.js"
 import {
     collectRemovedMass,
-    measureMessageTokenPairFor,
+    measureMessageTokensFor,
     removedMassOverhead,
     resolveRemovedMassRepresentation,
 } from "../lib/tools/compress.js"
@@ -1245,7 +1245,7 @@ describe("CP-ctx-058 R-C7 — the withheld-effects trigger is live and discrimin
             clone,
             f.raw,
             f.logger,
-            measureMessageTokenPairFor(clone, new Set<string>()),
+            measureMessageTokensFor(clone, new Set<string>()),
         )
         const unbound = prepareDegradedCommitCandidate(clone, preparedClone, null)
 

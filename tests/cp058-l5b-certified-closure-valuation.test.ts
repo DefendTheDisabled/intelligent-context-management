@@ -21,7 +21,7 @@ import { deriveOutputAuthorityCandidate } from "../lib/state/exact-candidate-top
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind.js"
 import { prepareStagedQueue } from "../lib/state/staged-queue.js"
-import { measureMessageTokenPairFor } from "../lib/tools/compress.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
 import type { WithParts } from "../lib/state/types.js"
 
@@ -483,7 +483,7 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
                 f.state,
                 f.raw,
                 f.logger,
-                measureMessageTokenPairFor(f.state, new Set()),
+                measureMessageTokensFor(f.state, new Set()),
             )
             const commitBoundary = resolveRequestTailBoundary(f.raw)
             assert.ok(commitBoundary, "PREMISE: the fixture resolves a raw request-tail boundary")

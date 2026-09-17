@@ -1,21 +1,5 @@
 import type { ContextCountBasis, ContextUsageProvenance, SessionState } from "./types"
-import {
-    activeOrdinaryCounter,
-    bodyCounterId,
-    resolveEpochBodyCounter,
-    unwrapCounter,
-} from "./ordinary-accounting"
-
-type CounterpartDisposition =
-    | { kind: "omit" }
-    | {
-          kind: "common" | "paired"
-          legacyCount?: number
-          source: NonNullable<SessionState["ordinaryCounterpart"]["current"]>["source"]
-          baseline?:
-              | { kind: "retain" | "clear" }
-              | { kind: "set"; anchorMessageId: string; anchorCreatedAt: number }
-      }
+import { activeOrdinaryCounter, resolveEpochBodyCounter } from "./ordinary-accounting"
 
 export type ContextCountUpdate =
     | {
@@ -69,8 +53,12 @@ export type ContextCountBasisDisposition =
     | { kind: "establish" }
     | { kind: "clear" }
 
-export type ContextCountUpdateWithCounterpart = ContextCountUpdate & {
-    counterpart?: CounterpartDisposition
+/**
+ * CP-ctx-058 L6b — RENAMED FROM `ContextCountUpdateWithBasis`, because the counterpart it
+ * named is gone. `basis` is the only qualifier this update now carries, and it is the sole-writer
+ * invariant §5.5 row 2 substitutes for the retired legacy witness.
+ */
+export type ContextCountUpdateWithBasis = ContextCountUpdate & {
     /** REQUIRED — see the disposition docblock above. There is deliberately no default. */
     basis: ContextCountBasisDisposition
 }
@@ -88,7 +76,7 @@ export type ContextCountUpdateWithCounterpart = ContextCountUpdate & {
  */
 function retainedBasisFor(
     state: SessionState,
-    update: ContextCountUpdateWithCounterpart,
+    update: ContextCountUpdateWithBasis,
 ): ContextCountBasis | null {
     // `null` count means no value, so no provenance. Keeps the same structural pairing the header
     // below describes for the count/provenance triple.
@@ -150,7 +138,7 @@ function retainedBasisFor(
  * `lastTokenCount === null ⇔ lastTokenCountProvenance === null` structural rather than a convention
  * each accounting path must remember independently.
  */
-export function setContextCount(state: SessionState, update: ContextCountUpdateWithCounterpart): void {
+export function setContextCount(state: SessionState, update: ContextCountUpdateWithBasis): void {
     // CP-ctx-058 §5.3 step 6 — resolved BEFORE any mutation, so the carry arm reads the value's
     // actual predecessor rather than something this call has already half-replaced, and so both
     // exits below settle from one decision instead of two that must be kept agreeing.
@@ -167,82 +155,24 @@ export function setContextCount(state: SessionState, update: ContextCountUpdateW
         state.countedProfileIds.clear()
         state.countedProjectionBasisIds.clear()
     }
-    if (update.count === null) {
-        if (update.counterpart?.kind !== "omit") {
-            state.ordinaryCounterpart = { current: null, baseline: null }
-        }
-    } else if (update.counterpart?.kind !== "omit") {
-        // CP-ctx-058 L5a fixes B3 — AN UNAVAILABLE ENGINE MUST NOT TAKE DOWN THE WRITEBACK.
-        //
-        // `activeOrdinaryCounter` THROWS when the retained epoch names a profile whose engine did
-        // not initialize in this process. It is called here only to build the legacy COUNTERPART
-        // WITNESS below (`bodyCounterId(ordinary)`, and the modern/legacy classification) — the
-        // twin bookkeeping L6 retires. So an unresolvable engine aborted a writeback whose COUNT
-        // was perfectly well-formed, and it did so at the end of a projection that had already
-        // completed: measured as a `full-success` projection followed by a throw.
-        //
-        // §5.4 governs, and the ruling is explicit — record the degradation, do not throw. The
-        // degradation is already on the transaction by this point: `resolveTransactionCounter`
-        // records `profile-unavailable` when it first fails to resolve P, which is strictly
-        // earlier than any writeback it could reach. So the only thing owed here is to stop
-        // throwing and to decline to invent a witness that cannot be built.
-        //
-        // Resolvability is tested DIRECTLY rather than by catching, so this discriminates the one
-        // condition it means and leaves every other error propagating: matching on an exception
-        // message would silently widen the moment that message changed.
-        const epochResolvable =
-            state.ordinaryCounterEpoch === null ||
-            resolveEpochBodyCounter(state, state.ordinaryCounterEpoch) !== null
-        if (!epochResolvable) {
-            // The same "no witness" shape the `count === null` branch above writes. Honest: there
-            // is no counterpart because the engine that would produce it is gone — not a paired
-            // value, and not a fabricated one.
-            state.ordinaryCounterpart = { current: null, baseline: null }
-            // The basis is settled on THIS exit too. An unresolvable engine costs the numeric
-            // WITNESS (there is nothing to build it from); it does not cost the value's
-            // provenance, which is the record §5.3 step 7 relies on to avoid recasting a held
-            // modern number as old arithmetic. Dropping it here would make the degraded path the
-            // one path that forgets what it is denominated in.
-            state.contextCountBasis = nextBasis
-            state.contextAwareness.lastTokenCount = update.count
-            state.contextAwareness.lastUsagePct = update.usagePct
-            state.contextAwareness.lastTokenCountProvenance = update.provenance
-            return
-        }
-        const ordinary = activeOrdinaryCounter(state)
-        const legacy = state.ordinaryCounters.legacy
-        const explicit = update.counterpart
-        if (
-            explicit?.kind === "paired" &&
-            (!Number.isSafeInteger(explicit.legacyCount) || explicit.legacyCount! < 0)
-        ) {
-            throw new Error("Paired legacy context count must be a nonnegative safe integer")
-        }
-        // UNWRAPPED identity (CP-ctx-058 L4 fixes 4): `ordinary` is session-bound, so a bare `!==`
-        // against the raw registry counter is ALWAYS true and every legacy session would be
-        // misclassified as modern, demanding a witness it never had to supply.
-        if (!explicit && update.provenance === "derived" && unwrapCounter(ordinary) !== legacy) {
-            throw new Error("Modern derived context count requires a paired legacy witness")
-        }
-        const value = {
-            epoch: state.ordinaryCounterEpoch,
-            ordinaryCounterId: bodyCounterId(ordinary),
-            ordinaryCount: update.count,
-            legacyCounterId: bodyCounterId(legacy),
-            legacyCount: explicit?.kind === "paired" ? explicit.legacyCount! : update.count,
-            source: explicit?.source ?? (update.provenance === "measured" ? "provider" : "hold"),
-        }
-        const baseline = explicit?.baseline
-        state.ordinaryCounterpart.current = value
-        if (baseline?.kind === "clear") state.ordinaryCounterpart.baseline = null
-        else if (baseline?.kind === "set") {
-            state.ordinaryCounterpart.baseline = {
-                ...value,
-                anchorMessageId: baseline.anchorMessageId,
-                anchorCreatedAt: baseline.anchorCreatedAt,
-            }
-        }
-    }
+    // CP-ctx-058 L6b — THE WITNESS BLOCK THAT STOOD HERE IS GONE, AND WITH IT TWO THROWS AND A
+    // GUARD THAT ONLY EXISTED TO SURVIVE IT.
+    //
+    // It built `ordinaryCounterpart.current/baseline` — epoch, both counter ids, both counts, a
+    // source label — and enforced the twin's own preconditions: "Paired legacy context count must
+    // be a nonnegative safe integer" and "Modern derived context count requires a paired legacy
+    // witness". §5.5 row 2 replaces exactly those with the sole-writer basis/origin invariant,
+    // which `retainedBasisFor` above already enforces through a REQUIRED `basis` disposition the
+    // compiler checks at every call site — a stronger guard than a runtime demand for a second
+    // number, because it cannot be satisfied by accident.
+    //
+    // The L5a fixes-B3 `epochResolvable` guard goes with it, and that is a simplification rather
+    // than a loss. Its whole purpose was that `activeOrdinaryCounter` THROWS for an unresolvable
+    // epoch while the witness needed it — so a perfectly well-formed count was aborted after a
+    // completed projection. Nothing in this writer calls `activeOrdinaryCounter` unguarded any
+    // more: `retainedBasisFor`'s `basisId` is already gated by its own direct resolvability test,
+    // recording `null` rather than throwing. The B3 property (an unavailable engine costs the
+    // witness, never the value or its provenance) is now structural — there is no witness to cost.
     state.contextCountBasis = nextBasis
     state.contextAwareness.lastTokenCount = update.count
     state.contextAwareness.lastUsagePct = update.usagePct

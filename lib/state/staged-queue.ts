@@ -15,7 +15,6 @@ import type {
     BoundaryFreeRegionRevisionDraft,
     IntentDisposition,
     LegacyCompressRecord,
-    LegacyPathEffects,
     ManageOrigin,
     OrdinaryCurrencyEffects,
     OverflowCurrencyEffects,
@@ -47,9 +46,7 @@ import type { BoundCommit } from "./bind"
 import { markPersistPending } from "./persistence"
 import { restComposedPlan } from "./composed-plan"
 import { stayOpenManagementPhase } from "./phase-lifecycle"
-import { hasLegacyOrdinaryArithmetic, prepareStatsForPositiveCredit } from "./ordinary-counter-epoch"
-import { bodyCounterId, type BodyCountPair } from "./ordinary-accounting"
-import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
+import { prepareStatsForPositiveCredit } from "./ordinary-counter-epoch"
 // `allocateBlockId` is deliberately NOT imported: CJ-2 replaced its `max(active)+1`
 // allocation with the session high-water. It remains exported for the v3 compatibility
 // surface, but the queue must never call it again.
@@ -207,9 +204,6 @@ export interface ApplyStagedQueueResult {
     totalDelta: number
     preAnchorDelta: number
     postAnchorDelta: number
-    legacyTotalDelta: number
-    legacyPreAnchorDelta: number
-    legacyPostAnchorDelta: number
     perOpSummaries: AppliedStagedOperationSummary[]
 }
 
@@ -457,19 +451,16 @@ export function stageOperation(
     }
     const normalized = normalizeDraft(draft)
     const epoch = state.ordinaryCounterEpoch
-    const expectedLegacyCounter = bodyCounterId(
-        (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).legacy,
-    )
-    if (
-        normalized.legacyBasis &&
-        (normalized.legacyBasis.bodyCounterId !== expectedLegacyCounter ||
-            normalized.legacyBasis.representation !== "staged-placeholder")
-    ) {
-        throw new Error("Staged legacy valuation basis does not match the initialized registry")
-    }
+    // CP-ctx-058 L6b — THE STAGE-TIME LEGACY-BASIS CHECK IS GONE. It compared a draft's
+    // `legacyBasis.bodyCounterId` against the initialized registry's legacy counter and its
+    // `representation` against `"staged-placeholder"`, throwing "Staged legacy valuation basis does
+    // not match the initialized registry". Both operands are retired: `legacyBasis` left
+    // `StagedOperationBase` and the twin it identified no longer runs. The ordinary basis is
+    // carried by `counterEpoch` below, which every consumer already reads.
+    //
     // Validate and restate before supersession: a failed counter packet mutates no queue.
-    const valued = stagedDeltasOf(normalized, epoch)
-    const restated = { ...normalized, plannedDelta: valued.ordinary } as StagedOperationDraft
+    const valued = stagedDeltasOf(normalized)
+    const restated = { ...normalized, plannedDelta: valued } as StagedOperationDraft
     if (isExplicitQueueApplicationInFlight(state)) {
         throw new QueueApplicationInFlightError()
     }
@@ -551,9 +542,6 @@ export interface WithheldStagedEffects {
     totalDelta: number
     preAnchorDelta: number
     postAnchorDelta: number
-    legacyTotalDelta: number
-    legacyPreAnchorDelta: number
-    legacyPostAnchorDelta: number
     creditedTokens: number
 }
 
@@ -617,8 +605,6 @@ export interface WithheldStagedEffects {
 export interface CountedContribution {
     /** Counted signed ordinary delta, net of every subsumed target. */
     ordinary: number
-    /** The same in the legacy currency. */
-    legacy: number
     /** Nonnegative lifetime credit for the counted part only. */
     credit: number
     /** Synchronous targets that must still be drafted and rendered. */
@@ -680,10 +666,9 @@ export function countedContributions(
     const coversCallId = coveredSynchronousTargets(ops, messages)
 
     for (const op of ops) {
-        const staged = stagedDeltasOf(op, op.counterEpoch)
+        const staged = stagedDeltasOf(op)
         const regionPortion = regionPortions.get(op.seq)
-        let ordinary = staged.ordinary - (regionPortion?.ordinary ?? 0)
-        let legacy = staged.legacy - (regionPortion?.legacy ?? 0)
+        let ordinary = staged - (regionPortion ?? 0)
         let surviving = targetsOf(op)
         let fullySubsumed = false
 
@@ -696,20 +681,17 @@ export function countedContributions(
                 surviving = targets.filter((callId) => !covered.includes(callId))
                 if (covered.length === targets.length) {
                     ordinary = 0
-                    legacy = 0
                     fullySubsumed = true
                 } else if (covered.length > 0) {
-                    const perTarget = (op as { targetDeltas?: Readonly<Record<string, { ordinary: number; legacy: number }>> })
+                    const perTarget = (op as { targetDeltas?: Readonly<Record<string, number>> })
                         .targetDeltas
                     if (perTarget) {
                         for (const callId of covered) {
-                            ordinary -= perTarget[callId]?.ordinary ?? 0
-                            legacy -= perTarget[callId]?.legacy ?? 0
+                            ordinary -= perTarget[callId] ?? 0
                         }
                     } else {
                         // Split unavailable — withhold the whole counted delta, keep the drafts.
                         ordinary = 0
-                        legacy = 0
                     }
                 }
             }
@@ -717,7 +699,6 @@ export function countedContributions(
 
         contributions.set(op.seq, {
             ordinary,
-            legacy,
             credit: Math.max(0, ordinary),
             survivingCallIds: surviving,
             fullySubsumed,
@@ -726,28 +707,22 @@ export function countedContributions(
     return contributions
 }
 
-export function regionSubsumedPortion(
-    ops: readonly StagedOperation[],
-): Map<number, { ordinary: number; legacy: number }> {
+export function regionSubsumedPortion(ops: readonly StagedOperation[]): Map<number, number> {
     const removedMessageIds = new Set<string>()
     for (const op of ops) {
         if (op.tool !== "compress") continue
         for (const messageId of op.manageableMessageIds) removedMessageIds.add(messageId)
     }
 
-    const portions = new Map<number, { ordinary: number; legacy: number }>()
+    const portions = new Map<number, number>()
     if (removedMessageIds.size === 0) return portions
     for (const op of ops) {
         let ordinary = 0
-        let legacy = 0
         for (const target of regionTargetsOf(op)) {
             if (!removedMessageIds.has(target.parentMessageId)) continue
             ordinary += target.beforeTokens - target.afterTokens
-            legacy +=
-                (target.legacyTokens?.before ?? target.beforeTokens) -
-                (target.legacyTokens?.after ?? target.afterTokens)
         }
-        if (ordinary !== 0 || legacy !== 0) portions.set(op.seq, { ordinary, legacy })
+        if (ordinary !== 0) portions.set(op.seq, ordinary)
     }
     return portions
 }
@@ -758,9 +733,6 @@ function withheldStagedEffectsOf(...classes: WithheldStagedEffects[]): WithheldS
         totalDelta: 0,
         preAnchorDelta: 0,
         postAnchorDelta: 0,
-        legacyTotalDelta: 0,
-        legacyPreAnchorDelta: 0,
-        legacyPostAnchorDelta: 0,
         creditedTokens: 0,
     }
     for (const part of classes) {
@@ -768,9 +740,6 @@ function withheldStagedEffectsOf(...classes: WithheldStagedEffects[]): WithheldS
         total.totalDelta += part.totalDelta
         total.preAnchorDelta += part.preAnchorDelta
         total.postAnchorDelta += part.postAnchorDelta
-        total.legacyTotalDelta += part.legacyTotalDelta
-        total.legacyPreAnchorDelta += part.legacyPreAnchorDelta
-        total.legacyPostAnchorDelta += part.legacyPostAnchorDelta
         total.creditedTokens += part.creditedTokens
     }
     return total
@@ -781,9 +750,6 @@ export interface QueueApplicationCandidate {
     totalDelta: number
     preAnchorDelta: number
     postAnchorDelta: number
-    legacyTotalDelta: number
-    legacyPreAnchorDelta: number
-    legacyPostAnchorDelta: number
     /** Off-live queue scratch: certified starting blocks plus this batch's new stored bytes.
      * Bind/degrade read the newly allocated entries; this array never certifies public reach. */
     compressSummaries: CompressSummary[]
@@ -926,85 +892,67 @@ export interface CommitReadyQueueApplication extends PreparedQueueApplication {
  * route from here to a tokenizer closes a runtime cycle. (`state/post-management-baseline.ts`
  * imports `token-utils` safely precisely because the barrel does not re-export it.)
  *
- * `measureMessageTokenPairFor` in `tools/compress.ts` is the ONE production implementation, and
+ * `measureMessageTokensFor` in `tools/compress.ts` is the ONE production implementation, and
  * it is `sumRemovedMessages` over a single message — deliberately the very function whose sum
  * produced `liveRemoved` at stage time, so the subtraction below is dimensionally identical to
  * the addition it reverses rather than a second opinion about what a message weighs.
+ *
+ * CP-ctx-058 L6b — the return type was `number | BodyCountPair`, the union that let a caller
+ * supply either one currency or the twin's pair. One currency remains, so the union collapses.
  */
-export type MeasureMessageTokens = (message: WithParts) => number | BodyCountPair
+export type MeasureMessageTokens = (message: WithParts) => number
 
-/** Derive both V1 and V2 from the surviving primitive populations, never aggregate coincidence. */
-function stagedDeltasOf(
-    op: StagedOperation | StagedOperationDraft,
-    epoch: string,
-): BodyCountPair {
-    let pair: BodyCountPair | null = null
+/**
+ * Derive an intent's delta from the surviving primitive populations, never aggregate coincidence.
+ *
+ * ⚠ CP-ctx-058 L6b — WAS `BodyCountPair`, AND EVERY GUARD HERE WAS A LEGACY GUARD. Each arm tested
+ * the presence of the TWIN's witness — `target.legacyTokens !== undefined`, `op.region.legacyTokens`,
+ * `op.legacyTokens` — even though the ordinary terms it derived beside them (`beforeTokens`,
+ * `afterTokens`, `originalTokens`, `replacementTokens`, `liveRemoved`, `newSummaryTokens`) are
+ * REQUIRED fields that are always present. So the ordinary derivations are now unconditional, and
+ * that is a widening rather than a loosening: an operation whose legacy witness happened to be
+ * absent used to fall through to the aggregate `plannedDelta` even though its per-target ordinary
+ * populations were right there.
+ *
+ * THE FAIL-CLOSED THROW RETIRES WITH THE PAIR. "Modern ordinary operation lacks paired per-target
+ * legacy valuation" fired when a MODERN epoch could not produce a legacy counterpart for a
+ * `plannedDelta` denominated in modern arithmetic. There is one currency now, and `plannedDelta` is
+ * already in it at every stage site, so the aggregate fallback is simply correct rather than a
+ * mismatched pair — and the `epoch` parameter it tested goes with it.
+ *
+ * The per-target derivation still leads, because the two genuinely differ after partial
+ * supersession: `plannedDelta` was computed over the target set as it stood at staging, while the
+ * per-target populations are what actually survived.
+ */
+function stagedDeltasOf(op: StagedOperation | StagedOperationDraft): number {
     if (isBlockPrune(op) && op.blocks.every((target) => target.tokens !== undefined)) {
-        pair = op.blocks.reduce(
-            (sum, target) => ({
-                ordinary: sum.ordinary + target.tokens!.ordinary,
-                legacy: sum.legacy + target.tokens!.legacy,
-            }),
-            { ordinary: 0, legacy: 0 },
+        return op.blocks.reduce((sum, target) => sum + target.tokens!, 0)
+    }
+    if (isRegionPrune(op)) {
+        return op.regions.reduce(
+            (sum, target) => sum + target.beforeTokens - target.afterTokens,
+            0,
         )
-    } else if (
-        isRegionPrune(op) &&
-        op.regions.every((target) => target.legacyTokens !== undefined)
-    ) {
-        pair = op.regions.reduce(
-            (sum, target) => ({
-                ordinary: sum.ordinary + target.beforeTokens - target.afterTokens,
-                legacy:
-                    sum.legacy + target.legacyTokens!.before - target.legacyTokens!.after,
-            }),
-            { ordinary: 0, legacy: 0 },
-        )
-    } else if (isRegionExtractDistill(op) && op.region.legacyTokens) {
-        pair = {
-            ordinary: op.region.beforeTokens - op.region.afterTokens,
-            legacy: op.region.legacyTokens.before - op.region.legacyTokens.after,
-        }
-    } else if (
+    }
+    if (isRegionExtractDistill(op)) {
+        return op.region.beforeTokens - op.region.afterTokens
+    }
+    if (
         !isBlockPrune(op) &&
         !isRegionPrune(op) &&
         op.tool === "prune" &&
         op.targetDeltas &&
         op.callIDs.every((id) => op.targetDeltas![id] !== undefined)
     ) {
-        pair = op.callIDs.reduce(
-            (sum, id) => ({
-                ordinary: sum.ordinary + op.targetDeltas![id].ordinary,
-                legacy: sum.legacy + op.targetDeltas![id].legacy,
-            }),
-            { ordinary: 0, legacy: 0 },
-        )
-    } else if (
-        !isRegionExtractDistill(op) &&
-        op.tool === "extract-distill" &&
-        op.legacyTokens
-    ) {
-        pair = {
-            ordinary: op.originalTokens - op.replacementTokens,
-            legacy: op.legacyTokens.before - op.legacyTokens.after,
-        }
-    } else if (op.tool === "compress" && op.legacyTokens) {
-        pair = {
-            ordinary: op.liveRemoved === null ? 0 : op.liveRemoved - op.newSummaryTokens,
-            legacy:
-                op.legacyTokens.removed === null
-                    ? 0
-                    : op.legacyTokens.removed - op.legacyTokens.summary,
-        }
+        return op.callIDs.reduce((sum, id) => sum + op.targetDeltas![id], 0)
     }
-    if (pair) return pair
-    if (hasLegacyOrdinaryArithmetic(epoch)) {
-        return { ordinary: op.plannedDelta, legacy: op.plannedDelta }
+    if (!isRegionExtractDistill(op) && op.tool === "extract-distill") {
+        return op.originalTokens - op.replacementTokens
     }
-    throw new Error("Modern ordinary operation lacks paired per-target legacy valuation")
-}
-
-export function legacyDeltaOfStagedOperation(op: StagedOperation): number {
-    return stagedDeltasOf(op, op.counterEpoch).legacy
+    if (op.tool === "compress") {
+        return op.liveRemoved === null ? 0 : op.liveRemoved - op.newSummaryTokens
+    }
+    return op.plannedDelta
 }
 
 /**
@@ -1156,19 +1104,11 @@ export function deriveEffectiveOps(
         }
 
         let liveRemoved = op.liveRemoved
-        let legacyRemoved = op.legacyTokens?.removed
         if (liveRemoved !== null) {
             if (measureMessageTokens) {
-                const measured = measureMessageTokens(live)
-                const ordinary = typeof measured === "number" ? measured : measured.ordinary
-                const legacy = typeof measured === "number" ? measured : measured.legacy
-                liveRemoved = Math.max(0, liveRemoved - ordinary)
-                if (legacyRemoved !== undefined && legacyRemoved !== null) {
-                    legacyRemoved = Math.max(0, legacyRemoved - legacy)
-                }
+                liveRemoved = Math.max(0, liveRemoved - measureMessageTokens(live))
             } else {
                 liveRemoved = null
-                legacyRemoved = null
             }
         }
         // Signed, exactly as `compress.ts` computes it at stage time: growth must stay visible.
@@ -1187,9 +1127,6 @@ export function deriveEffectiveOps(
             manageableMessageIds: surviving,
             liveRemoved,
             plannedDelta,
-            ...(op.legacyTokens
-                ? { legacyTokens: { ...op.legacyTokens, removed: legacyRemoved ?? null } }
-                : {}),
         })
     }
     return effective
@@ -1255,9 +1192,6 @@ function computeQueueApplication(
         totalDelta: 0,
         preAnchorDelta: 0,
         postAnchorDelta: 0,
-        legacyTotalDelta: 0,
-        legacyPreAnchorDelta: 0,
-        legacyPostAnchorDelta: 0,
         creditedTokens: 0,
     }
     const regionApplications: QueueApplicationCandidate["regionApplications"] = {
@@ -1266,9 +1200,6 @@ function computeQueueApplication(
         totalDelta: 0,
         preAnchorDelta: 0,
         postAnchorDelta: 0,
-        legacyTotalDelta: 0,
-        legacyPreAnchorDelta: 0,
-        legacyPostAnchorDelta: 0,
         creditedTokens: 0,
     }
 
@@ -1284,18 +1215,14 @@ function computeQueueApplication(
         into: WithheldStagedEffects,
         seq: number,
         ordinaryDelta: number,
-        legacyDelta: number,
         preAnchor: boolean,
     ): void => {
         into.seqs.push(seq)
         into.totalDelta += ordinaryDelta
-        into.legacyTotalDelta += legacyDelta
         if (preAnchor) {
             into.preAnchorDelta += ordinaryDelta
-            into.legacyPreAnchorDelta += legacyDelta
         } else {
             into.postAnchorDelta += ordinaryDelta
-            into.legacyPostAnchorDelta += legacyDelta
         }
         into.creditedTokens += Math.max(0, ordinaryDelta)
     }
@@ -1345,9 +1272,6 @@ function computeQueueApplication(
     let preAnchorDelta = 0
     let postAnchorDelta = 0
     let creditedTokens = 0
-    let legacyTotalDelta = 0
-    let legacyPreAnchorDelta = 0
-    let legacyPostAnchorDelta = 0
     // CP-ctx-058 §5.3 step 5 — the anchor decision, recorded as it is made so bind can place
     // each real-summary correction on the side that intent's delta was counted into. See the
     // field's own note on `QueueApplicationCandidate` for why bind must not re-derive it.
@@ -1398,15 +1322,11 @@ function computeQueueApplication(
         preAnchorBySeq.set(op.seq, preAnchor)
         const contribution = contributions.get(op.seq)!
         const ordinaryDelta = contribution.ordinary
-        const legacyDelta = contribution.legacy
         totalDelta += ordinaryDelta
-        legacyTotalDelta += legacyDelta
         if (preAnchor) {
             preAnchorDelta += ordinaryDelta
-            legacyPreAnchorDelta += legacyDelta
         } else {
             postAnchorDelta += ordinaryDelta
-            legacyPostAnchorDelta += legacyDelta
         }
 
         if (isBlockPrune(op)) {
@@ -1426,7 +1346,7 @@ function computeQueueApplication(
             // because a block is a synthetic user message under no tool_call/tool_result
             // pairing constraint — it simply goes.
             for (const block of op.blocks) blockRemovals.blockIds.push(block.blockId)
-            accumulateWithholdable(blockRemovals, op.seq, ordinaryDelta, legacyDelta, preAnchor)
+            accumulateWithholdable(blockRemovals, op.seq, ordinaryDelta, preAnchor)
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
@@ -1455,7 +1375,7 @@ function computeQueueApplication(
             // The COUNTED delta, so a fully subsumed region withholds nothing: it already
             // contributes nothing to the totals, and withholding it again would subtract a
             // saving the batch never claimed.
-            accumulateWithholdable(regionApplications, op.seq, ordinaryDelta, legacyDelta, preAnchor)
+            accumulateWithholdable(regionApplications, op.seq, ordinaryDelta, preAnchor)
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
@@ -1577,9 +1497,6 @@ function computeQueueApplication(
         totalDelta,
         preAnchorDelta,
         postAnchorDelta,
-        legacyTotalDelta,
-        legacyPreAnchorDelta,
-        legacyPostAnchorDelta,
         compressSummaries,
         nextCompressBlockId: nextBlockId,
         removalBlockIdBySeq,
@@ -1976,6 +1893,12 @@ export function logQueueExecuted(logger: Logger, result: ApplyStagedQueueResult)
     // computed it from `bound ? … : …`, a proxy that can no longer answer the question (an
     // unbound application now reports committed bytes when its valuation succeeds). Reading the
     // label off the result makes a stale label unrepresentable.
+    // CP-ctx-058 L6b — `legacyPlannedTokens`, `legacyPreAnchorDelta` and `legacyPostAnchorDelta`
+    // are RETIRED from this record (§5.5 row 6). `ordinaryPath` and the planned/pre/post figures
+    // are preserved: they are the ordinary and bound-real distinctions the field-test corpus
+    // analysis discriminates the application paths by. `legacyPath` survives as the
+    // REPRESENTATION discriminator — V2 staged-placeholder vs V3 bound-real — which is a statement
+    // about which arithmetic was applied, not about the Claude-2 counter.
     const legacyPath = LEGACY_PATH_LABEL[result.representation]
     logger.debug("Queue executed", {
         count: result.opCount,
@@ -1984,9 +1907,6 @@ export function logQueueExecuted(logger: Logger, result: ApplyStagedQueueResult)
         postAnchorDelta: result.postAnchorDelta,
         ordinaryPath: "V1-selected",
         legacyPath,
-        legacyPlannedTokens: result.legacyTotalDelta,
-        legacyPreAnchorDelta: result.legacyPreAnchorDelta,
-        legacyPostAnchorDelta: result.legacyPostAnchorDelta,
     })
 }
 
@@ -2242,7 +2162,11 @@ export function settleFailedManagementAttempt(
  */
 export interface RealSummaryValuation {
     countSummaryTokens: (storedSummary: string) => number
-    countLegacySummaryTokens: (storedSummary: string) => number
+    /**
+     * CP-ctx-058 L6b — `countLegacySummaryTokens` IS GONE. It valued the stored summary a second
+     * time in the Claude-2 counter so the degraded route could report a legacy correction beside
+     * its ordinary one. One currency remains, so `countSummaryTokens` is the whole contract.
+     */
     valueCertifiedSiblings: CertifiedSiblingValuer
 }
 
@@ -2299,9 +2223,6 @@ function degradedApplicationEffects(
         totalDelta: candidate.totalDelta,
         preAnchorDelta: candidate.preAnchorDelta,
         postAnchorDelta: candidate.postAnchorDelta,
-        legacyTotalDelta: candidate.legacyTotalDelta,
-        legacyPreAnchorDelta: candidate.legacyPreAnchorDelta,
-        legacyPostAnchorDelta: candidate.legacyPostAnchorDelta,
         // §5.4 all-or-nothing: an uncorrected arm keeps the plan's own credit, so the deltas and
         // the credit stay denominated the same way. Before b2 these disagreed on this route.
         credit: candidate.creditedTokens,
@@ -2321,8 +2242,6 @@ function degradedApplicationEffects(
         )
         let preCorrection = 0
         let postCorrection = 0
-        let legacyPreCorrection = 0
-        let legacyPostCorrection = 0
         // CP-ctx-058 §5.3 step 4 — THE CERTIFIED-CLOSURE SIBLING TERM, kept in its own
         // accumulators rather than folded into the summary correction above. They move the same
         // numbers in OPPOSITE directions — a summary correction is subtracted from the deltas, a
@@ -2330,8 +2249,6 @@ function degradedApplicationEffects(
         // the other's presence, and the suite could not assert either alone.
         let preSibling = 0
         let postSibling = 0
-        let legacyPreSibling = 0
-        let legacyPostSibling = 0
         /** seq -> this intent's signed ordinary sibling delta, for the agent-visible line items. */
         const perIntentSiblingDelta = new Map<number, number>()
         // CP-ctx-058 §5.3 step 4 — the CREDIT arm, closing b1's recorded residual.
@@ -2370,9 +2287,6 @@ function degradedApplicationEffects(
             const committed = valuation.countSummaryTokens(storedSummary)
             perIntentSummaryAfter.set(row.seq, committed)
             const correction = committed - (op.newSummaryTokens ?? 0)
-            const legacyCorrection =
-                valuation.countLegacySummaryTokens(storedSummary) -
-                (op.legacyTokens?.summary ?? op.newSummaryTokens ?? 0)
             // The SAME rule bind applies when it rebuilds per-intent credit from committed bytes:
             // `max(0, before − committedAfter)`. Since this intent's counted contribution is
             // `before − placeholderAfter`, subtracting `correction` yields `before − committedAfter`
@@ -2391,25 +2305,21 @@ function degradedApplicationEffects(
             const derived = deriveOutputAuthorityCandidate(prepared.raw, op)
             if (!derived.valid) throw new Error(derived.error.message)
             const sibling = valuation.valueCertifiedSiblings(derived.topology.outputEffects)
-            perIntentSiblingDelta.set(row.seq, sibling.ordinary)
+            perIntentSiblingDelta.set(row.seq, sibling)
             // The SAME expression bind evaluates: `max(0, before + sibling − committedAfter)`.
             // `contribution.ordinary` is `before − placeholderAfter`, so subtracting `correction`
             // gives `before − committedAfter`; adding the signed sibling term then reaches the
             // identical value bind reaches by rebuilding `before`. Parity is therefore arithmetic,
             // not agreement.
             creditCorrection +=
-                Math.max(0, contribution.ordinary - correction + sibling.ordinary) -
+                Math.max(0, contribution.ordinary - correction + sibling) -
                 Math.max(0, contribution.ordinary)
             if (preAnchor) {
                 preCorrection += correction
-                legacyPreCorrection += legacyCorrection
-                preSibling += sibling.ordinary
-                legacyPreSibling += sibling.legacy
+                preSibling += sibling
             } else {
                 postCorrection += correction
-                legacyPostCorrection += legacyCorrection
-                postSibling += sibling.ordinary
-                legacyPostSibling += sibling.legacy
+                postSibling += sibling
             }
         }
 
@@ -2425,14 +2335,6 @@ function degradedApplicationEffects(
                 (preSibling + postSibling),
             preAnchorDelta: candidate.preAnchorDelta - preCorrection + preSibling,
             postAnchorDelta: candidate.postAnchorDelta - postCorrection + postSibling,
-            legacyTotalDelta:
-                candidate.legacyTotalDelta -
-                (legacyPreCorrection + legacyPostCorrection) +
-                (legacyPreSibling + legacyPostSibling),
-            legacyPreAnchorDelta:
-                candidate.legacyPreAnchorDelta - legacyPreCorrection + legacyPreSibling,
-            legacyPostAnchorDelta:
-                candidate.legacyPostAnchorDelta - legacyPostCorrection + legacyPostSibling,
             credit: candidate.creditedTokens + creditCorrection,
             perIntentSummaryAfter,
             perIntentSiblingDelta,
@@ -2492,10 +2394,6 @@ export function resolveAppliedCandidate(
             totalDelta: computed.totalDelta - withheld.totalDelta,
             preAnchorDelta: computed.preAnchorDelta - withheld.preAnchorDelta,
             postAnchorDelta: computed.postAnchorDelta - withheld.postAnchorDelta,
-            legacyTotalDelta: computed.legacyTotalDelta - withheld.legacyTotalDelta,
-            legacyPreAnchorDelta: computed.legacyPreAnchorDelta - withheld.legacyPreAnchorDelta,
-            legacyPostAnchorDelta:
-                computed.legacyPostAnchorDelta - withheld.legacyPostAnchorDelta,
             creditedTokens: computed.creditedTokens - withheld.creditedTokens,
             perOpSummaries: computed.perOpSummaries.filter(
                 (summary) => !withheld.seqs.includes(summary.seq),
@@ -2538,7 +2436,7 @@ export function valueQueueApplication(
         // `stagedApplicationEffects`; re-deriving it here would be a second authority over a
         // number the bound fingerprint's inputs already depend on.
         const sibling = bound.siblingDeltasBySeq.get(row.seq)
-        if (sibling !== undefined) perIntentSiblingDelta.set(row.seq, sibling.ordinary)
+        if (sibling !== undefined) perIntentSiblingDelta.set(row.seq, sibling)
     }
     return {
         ...bound.stagedApplicationEffects,
@@ -2697,7 +2595,7 @@ export function installStagedQueue(
     // (`prepareDegradedCommitCandidate` spreads `prepared` unchanged when bound, so bind built
     // this arm from the very object `candidate` aliases), and reading the bound one is what
     // keeps that an invariant instead of a coincidence: overflow preflight applies
-    // `legacyPreAnchorDelta` directly, so a future edit that let the two diverge would apply
+    // `preAnchorDelta` directly, so a future edit that let the two diverge would apply
     // arithmetic no digest covered.
     //
     // ⚠ CORRECTED CLAIM (CP-ctx-058 §5.3 step 4). This used to read: "The degraded path keeps the
@@ -2736,9 +2634,6 @@ export function installStagedQueue(
         totalDelta: applied.totalDelta,
         preAnchorDelta: applied.preAnchorDelta,
         postAnchorDelta: applied.postAnchorDelta,
-        legacyTotalDelta: applied.legacyTotalDelta,
-        legacyPreAnchorDelta: applied.legacyPreAnchorDelta,
-        legacyPostAnchorDelta: applied.legacyPostAnchorDelta,
         // CP-ctx-058 §5.3 step 4 — the AGENT-VISIBLE line items, corrected on BOTH routes.
         //
         // `withBoundEffects` used to do this for the bound route only, which is why a degraded
@@ -2881,13 +2776,10 @@ export function compileQueue(
         const blockRemovalDrafts: BoundaryFreeBlockRemovalDraft[] = []
         const regionRevisionDrafts: BoundaryFreeRegionRevisionDraft[] = []
         const ordinaryPerIntent: OrdinaryCurrencyEffects["perIntent"] = {}
-        const legacyPerIntent: LegacyPathEffects["perIntent"] = {}
         const overflowPerIntent: OverflowCurrencyEffects["perIntent"] = {}
 
         let finalSignedDelta = 0
         let nonnegativeManagedCredit = 0
-        let legacyFinalSignedDelta = 0
-        let legacyNonnegativeManagedCredit = 0
         // §9.3 Lane 3 item 1 — built lazily, at most once per `compileQueue` call, matching
         // `buildRawMessageIndex`'s own "one fresh index per reconcile/request" contract (never
         // per-target). `undefined` until the first counted compress is reached; most calls to
@@ -2906,26 +2798,17 @@ export function compileQueue(
             // surviving targets' deltas, and drafts only those targets below.
             const contribution = contributions.get(op.seq)!
             const counted = !contribution.fullySubsumed
-            const deltas = { ordinary: contribution.ordinary, legacy: contribution.legacy }
-            const credit = counted ? Math.max(0, deltas.ordinary) : 0
-            const legacyCredit = counted ? Math.max(0, deltas.legacy) : 0
+            const ordinaryDelta = contribution.ordinary
+            const credit = counted ? Math.max(0, ordinaryDelta) : 0
             if (counted) {
-                finalSignedDelta += deltas.ordinary
+                finalSignedDelta += ordinaryDelta
                 nonnegativeManagedCredit += credit
-                legacyFinalSignedDelta += deltas.legacy
-                legacyNonnegativeManagedCredit += legacyCredit
             }
 
             ordinaryPerIntent[String(op.seq)] = {
                 before: beforeTokensOf(op),
                 after: afterTokensOf(op),
                 credit,
-            }
-            const legacyTokens = legacyBeforeAfterOf(op, deltas.legacy)
-            legacyPerIntent[String(op.seq)] = {
-                before: legacyTokens.before,
-                after: legacyTokens.after,
-                credit: legacyCredit,
             }
             // Pre/post-reading attribution is a BIND-time property: it depends on the exact
             // provider reading the bound candidate anchors to, which an unbound plan has no
@@ -3143,13 +3026,6 @@ export function compileQueue(
                 provenRemovalCredit: nonnegativeManagedCredit,
                 perIntent: overflowPerIntent,
             },
-            legacyPathEffects: {
-                counterId: currency.legacyCounterId,
-                representation: "staged-placeholder",
-                finalSignedDelta: legacyFinalSignedDelta,
-                nonnegativeManagedCredit: legacyNonnegativeManagedCredit,
-                perIntent: legacyPerIntent,
-            },
             displaySummaries,
             commitDraft: {
                 outputRevisionDrafts,
@@ -3335,36 +3211,11 @@ function afterTokensOf(op: StagedOperation): number {
     return 0
 }
 
-function legacyBeforeAfterOf(op: StagedOperation, delta: number): { before: number; after: number } {
-    if (isRegionPrune(op)) {
-        return op.regions.reduce(
-            (sum, target) => ({
-                before: sum.before + (target.legacyTokens?.before ?? target.beforeTokens),
-                after: sum.after + (target.legacyTokens?.after ?? target.afterTokens),
-            }),
-            { before: 0, after: 0 },
-        )
-    }
-    if (isRegionExtractDistill(op)) {
-        return {
-            before: op.region.legacyTokens?.before ?? op.region.beforeTokens,
-            after: op.region.legacyTokens?.after ?? op.region.afterTokens,
-        }
-    }
-    if (!isRegionExtractDistill(op) && op.tool === "extract-distill") {
-        return {
-            before: op.legacyTokens?.before ?? op.originalTokens,
-            after: op.legacyTokens?.after ?? op.replacementTokens,
-        }
-    }
-    if (op.tool === "compress") {
-        return {
-            before: op.legacyTokens?.removed ?? op.liveRemoved ?? 0,
-            after: op.legacyTokens?.summary ?? op.newSummaryTokens,
-        }
-    }
-    return { before: Math.max(0, delta), after: 0 }
-}
+// CP-ctx-058 L6b — `legacyBeforeAfterOf` IS GONE. It mirrored `beforeTokensOf`/`afterTokensOf`
+// for the twin, falling back to the ordinary term wherever a `legacyTokens` witness was absent,
+// and its sole consumer was `legacyPerIntent` in `compileQueue`. That arm retired with
+// `LegacyPathEffects`, leaving this function with no caller; `beforeTokensOf`/`afterTokensOf`
+// above are the surviving per-intent rendering, in the one selected currency.
 
 function representationFor(op: StagedOperation): ToolRepresentation {
     return op.tool === "extract-distill"
@@ -3667,7 +3518,7 @@ function removeSupersededTarget(state: SessionState, callID: string): Superseded
                 const next = { ...op, callIDs: nextCallIDs, targetDeltas }
                 remaining.push({
                     ...next,
-                    plannedDelta: stagedDeltasOf(next, op.counterEpoch).ordinary,
+                    plannedDelta: stagedDeltasOf(next),
                 })
             }
             continue

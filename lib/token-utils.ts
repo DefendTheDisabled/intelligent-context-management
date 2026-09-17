@@ -7,7 +7,7 @@ import { SessionState, WithParts } from "./state"
 import { AssistantMessage, UserMessage } from "@opencode-ai/sdk/v2"
 import { Logger } from "./logger"
 import { countLegacyBody } from "./accounting/legacy-body-counter"
-import { pairedBodyCounter, type BodyCountPair } from "./state/ordinary-accounting"
+import { countBody, selectedBodyCounter } from "./state/ordinary-accounting"
 // CP-ICM-reasoning-token-overflow-accounting §8: o200k (GPT-4o/4.1/5.x + codex) tokenizer, used
 // ONLY on the overflow path (never in the shared countTokens/estimateTokensBatch). Static subpath
 // import; an import-time failure of this subpath is covered by a build + runtime smoke test (§8.4),
@@ -538,7 +538,7 @@ export const calculateToolTokenReductions = (
     managedToolIds: string[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     current?: { compression: CurrentCompressionSnapshot; active: ActiveRepresentationTable },
-): Readonly<Record<string, BodyCountPair>> => {
+): Readonly<Record<string, number>> => {
     // Structural overhead: API counts tool_use + tool_result wrappers, base64 IDs, and content
     // block markers not in text content. Recovered only where the successor view holds no
     // canonical part at all — the certified form of "the whole part is removed".
@@ -599,17 +599,21 @@ export const calculateToolTokenReductions = (
         // catch: a counter failure must not masquerade as a zero-valued successful operation.
         return Object.freeze({})
     }
-    const counters = pairedBodyCounter(state)
-    const result: Record<string, BodyCountPair> = Object.create(null)
+    // CP-ctx-058 L6b — ONE COUNTER, ONE PASS. This resolved `pairedBodyCounter` and accumulated
+    // `ordinary` and `legacy` side by side, each with its own `max(0, before - after)` clamp and
+    // its own copy of `term.structure`. The selected counter is the only basis now, so the second
+    // accumulator and its clamp are gone rather than folded — a clamp with one operand is the
+    // operand.
+    const counter = selectedBodyCounter(state)
+    const result: Record<string, number> = Object.create(null)
     for (const id of new Set(managedToolIds)) {
-        let ordinary = 0, legacy = 0
+        let ordinary = 0
         for (const term of terms.get(id) ?? []) {
-            const before = counters.count(term.before)
-            const after = term.after === undefined ? { ordinary: 0, legacy: 0 } : counters.count(term.after)
-            ordinary += Math.max(0, before.ordinary - after.ordinary) + (term.structure ?? 0)
-            legacy += Math.max(0, before.legacy - after.legacy) + (term.structure ?? 0)
+            const before = countBody(counter, term.before)
+            const after = term.after === undefined ? 0 : countBody(counter, term.after)
+            ordinary += Math.max(0, before - after) + (term.structure ?? 0)
         }
-        result[id] = Object.freeze({ ordinary, legacy })
+        result[id] = ordinary
     }
     return Object.freeze(result)
 }
@@ -618,4 +622,4 @@ export const calculateTokensSaved = (
     state: SessionState, messages: WithParts[], managedToolIds: string[],
     compressionOmittedMessageIds: ReadonlySet<string>,
 ): number => Object.values(calculateToolTokenReductions(state, messages, managedToolIds, compressionOmittedMessageIds))
-    .reduce((sum, value) => sum + value.ordinary, 0)
+    .reduce((sum, value) => sum + value, 0)

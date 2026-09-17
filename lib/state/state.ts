@@ -78,8 +78,8 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
     // from snapshots, JSON, equality/census tools and structuredClone), and therefore cannot appear
     // in the literal. Omitting any OTHER required field now fails as TS2741 at compile time.
     const state: Omit<SessionState, "ordinaryCounters"> = {
-        ordinaryCounterpart: { current: null, baseline: null },
-        // CP-ctx-058 §5.3 step 6 / EP-D-ii — initialized beside the witness it succeeds (§5.5).
+        // CP-ctx-058 §5.3 step 6 / EP-D-ii — the successor to the `ordinaryCounterpart` witness
+        // L6b retired (§5.5 row 2).
         contextCountBasis: null,
         sessionId: null,
         isSubAgent: false,
@@ -233,8 +233,8 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
 }
 
 export function resetSessionState(state: SessionState): void {
-    // Process capability survives reset; its per-session witness does not.
-    state.ordinaryCounterpart = { current: null, baseline: null }
+    // Process capability survives reset; the per-session retained basis does not — `setContextCount`
+    // clears it with both use ledgers under its `{kind:"clear"}` disposition (R3).
     state.sessionId = null
     state.isSubAgent = false
     state.agentName = undefined
@@ -675,16 +675,6 @@ export async function restoreFromPersistence(
                 count: pb.baselineCount,
                 usagePct: pb.baselineUsagePct,
                 provenance: "derived",
-                counterpart: {
-                    kind: "paired",
-                    legacyCount: pb.baselineCount,
-                    source: "hold",
-                    baseline: {
-                        kind: "set",
-                        anchorMessageId: pb.anchorMessageId,
-                        anchorCreatedAt: pb.anchorCreatedAt,
-                    },
-                },
                 // R1 — a restored persisted baseline is a BASELINE arm, so it establishes. There is
                 // nothing to carry across a process boundary in any case: the retained basis is
                 // process-only (EP-D-ii), so a cold resume starts with `null` and this is the write

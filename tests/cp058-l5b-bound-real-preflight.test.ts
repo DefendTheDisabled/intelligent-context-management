@@ -7,7 +7,7 @@ import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind
 import { prepareStagedQueue } from "../lib/state/staged-queue.js"
 import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
-import { measureMessageTokenPairFor } from "../lib/tools/compress.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
 import type { StagedCompressOperation } from "../lib/state/types.js"
 import { productionFixture } from "./cp054-production-fixture.js"
 
@@ -108,7 +108,7 @@ function prepareAndBind(f: ReturnType<typeof productionFixture>) {
         f.state,
         f.raw,
         f.logger,
-        measureMessageTokenPairFor(f.state, new Set()),
+        measureMessageTokensFor(f.state, new Set()),
     )
     const commitBoundary = resolveRequestTailBoundary(f.raw)
     assert.ok(commitBoundary, "PREMISE: the fixture resolves a raw request-tail boundary")

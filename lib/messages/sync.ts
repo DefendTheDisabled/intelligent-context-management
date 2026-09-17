@@ -25,7 +25,6 @@ import {
     resolvePostManagementUsage,
 } from "../state/post-management-baseline"
 import { OrdinaryAccountingError, resolveEpochBodyCounter } from "../state/ordinary-accounting"
-import { hasLegacyOrdinaryArithmetic } from "../state/ordinary-counter-epoch"
 import { evaluateExitCondition } from "../state/phase-transitions"
 import { selectLastStepFinishIdentity } from "./reading-identity"
 
@@ -236,7 +235,6 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // subtracted (PR #21047), so D matches the TUI and the thresholds. Reasoning is
     // captured separately below and added back ONLY in the overflow projection.
     let count = inputTokens + cacheRead + cacheWrite + outputTokens
-    let legacyCount = count
 
     const previousTokenCount = state.contextAwareness.lastTokenCount
     const contextLimit = state.modelContextLimit as number
@@ -259,38 +257,28 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     let nextCarry: number
     let ranCleanTotal = false
     let diagBaseline: ReconciliationDiagnostics["baseline"] = null
-    // Did the ORDINARY baseline itself get folded this step (R2)? Only then may the paired
-    // baseline be re-set from the current pair — see the counterpart disposition below.
-    let baselineReconciled = false
 
     if (baseline && baseline.active) {
         const ordinaryCounter = resolveEpochBodyCounter(state, ordinaryCurrency.epoch)
         if (!ordinaryCounter) {
             throw new Error("Accepted ordinary epoch has no initialized body counter")
         }
-        const baselinePair = state.ordinaryCounterpart.baseline
-        // Lineage AND numeric scope. Anchor + epoch alone proved insufficient: a pair whose
-        // ordinary member has drifted from `baseline.baselineCount` is describing a DIFFERENT
-        // view than the sticky baseline it is paired with, and consuming its legacy member as
-        // the L base re-adds post-anchor growth that the ordinary side never folded. Checking
-        // the ordinary member is what makes "same baseline" mean the same numbers, not merely
-        // the same anchor — and it fails closed rather than silently over-projecting.
-        const matchingPair =
-            baselinePair?.anchorMessageId === baseline.anchorMessageId &&
-            baselinePair.anchorCreatedAt === baseline.anchorCreatedAt &&
-            baselinePair.epoch === state.ordinaryCounterEpoch &&
-            baselinePair.ordinaryCount === baseline.baselineCount
-                ? baselinePair
-                : null
-        if (!matchingPair && !hasLegacyOrdinaryArithmetic(ordinaryCurrency.epoch)) {
-            throw new Error(
-                "Modern sticky baseline has no same-lineage, same-scope legacy counterpart",
-            )
-        }
+        // CP-ctx-058 L6b — THE PAIRED-BASELINE LINEAGE GATE IS GONE WITH THE SECOND WALK.
+        //
+        // It read `ordinaryCounterpart.baseline`, required it to match the sticky baseline on
+        // anchor, epoch AND ordinary count, and threw "Modern sticky baseline has no same-lineage,
+        // same-scope legacy counterpart" otherwise. Its whole duty was to decide whether the
+        // twin's stored `legacyCount` was a safe base for the SECOND growth walk. There is no
+        // second walk and no stored counterpart, so the gate guards nothing. §5.5 row 4's
+        // preserved properties are the ORDINARY ones, and they are untouched below: freshness
+        // (`resolvePostManagementUsage`'s held/released/reconciled), genuine model-change handling
+        // (`ordinaryCurrency.relation`, which still gates `baselineAllowed` above), retained E, and
+        // the separate reasoning carry.
+        //
         // CP-ctx-058 §5.4 REQUEST-BOUNDARY RULE.
         //
-        // These two walks count text BEFORE the transport floor runs — autonomous ordinary
-        // bookkeeping on the way to a projection. A counter failure inside them used to escape
+        // This walk counts text BEFORE the transport floor runs — autonomous ordinary
+        // bookkeeping on the way to a projection. A counter failure inside it used to escape
         // `updateContextUsage` entirely, which does not merely lose the estimate: it prevents
         // overflow from running at all, on the one path whose job is to keep the request sendable.
         // "Never let an uncaught counter error abort the request" is not satisfied by a policy at
@@ -303,12 +291,13 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         // established from that valid lineage before any queue or render mutation. No new state,
         // no rollback of earlier independent operations, and no publication of an unvalued count.
         //
-        // ⚠ NARROWED TO `OrdinaryAccountingError` ON PURPOSE. The two throws that bracket this
-        // block — the missing same-lineage counterpart above and the freshness divergence below —
-        // are DELIBERATE fail-closed structural invariants that L6 owns. Catching broadly would
-        // convert them into a silent conservative step and destroy the evidence they exist to
-        // produce. Only a count-time failure is a §5.4 failure.
-        const walked = ((): { growth: number; legacyGrowth: number } | null => {
+        // ⚠ NARROWED TO `OrdinaryAccountingError` ON PURPOSE, AND THE REASON OUTLIVES THE TWIN.
+        // This used to name "the two throws that bracket this block" — the missing same-lineage
+        // counterpart and the freshness divergence — both of which L6b retired with the second
+        // walk. The narrowing still matters: catching broadly here would convert ANY structural
+        // invariant that later brackets this block into a silent conservative step and destroy the
+        // evidence it exists to produce. Only a count-time failure is a §5.4 failure.
+        const walked = ((): { growth: number } | null => {
             try {
                 return {
                     growth: estimatePostAnchorGrowth(
@@ -317,13 +306,6 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
                         baseline,
                         compressionOmittedMessageIds,
                         ordinaryCounter,
-                    ),
-                    legacyGrowth: estimatePostAnchorGrowth(
-                        state,
-                        messages,
-                        baseline,
-                        compressionOmittedMessageIds,
-                        state.ordinaryCounters.legacy,
                     ),
                 }
             } catch (cause) {
@@ -337,7 +319,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
                 overflow: { fullProjectionRequired: true, growthCharge: 0 },
             }
         }
-        const { growth, legacyGrowth } = walked
+        const { growth } = walked
         const resolved = resolvePostManagementUsage({
             baseline,
             scanMsgId: assistantInfo.id,
@@ -348,23 +330,12 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             maxRealMessageCreatedAt: maxRealMessageCreatedAt(messages),
         })
         count = resolved.effectiveCount
-        const legacyResolved = resolvePostManagementUsage({
-            baseline: { ...baseline, baselineCount: matchingPair?.legacyCount ?? baseline.baselineCount },
-            scanMsgId: assistantInfo.id,
-            scanMsgCreatedAt: selectedCreatedAt,
-            rawReading: inputTokens + cacheRead + cacheWrite + outputTokens,
-            growth: legacyGrowth,
-            isNewTurn,
-            maxRealMessageCreatedAt: maxRealMessageCreatedAt(messages),
-        })
-        if (
-            legacyResolved.held !== resolved.held ||
-            legacyResolved.released !== resolved.released ||
-            legacyResolved.reconciled !== resolved.reconciled
-        ) {
-            throw new Error("Ordinary and legacy sticky-baseline freshness dispositions diverged")
-        }
-        legacyCount = legacyResolved.effectiveCount
+        // CP-ctx-058 L6b — THE SECOND `resolvePostManagementUsage` AND ITS DIVERGENCE THROW ARE
+        // GONE. The throw ("Ordinary and legacy sticky-baseline freshness dispositions diverged")
+        // compared the twin's held/released/reconciled disposition against the ordinary one; with
+        // one currency there is one disposition, so the comparison has no second operand rather
+        // than a weakened one. FRESHNESS ITSELF IS UNCHANGED and is §5.5 row 4's preserved
+        // property: `resolved` below still drives provenance, the next baseline and the carry.
         // Recompute both pcts from the effective count using the SAME denominators as the
         // clean-step path, so a held/reconciled step can never flip denominators.
         displayPct = Math.round((count / getDisplayCeiling(state)) * 100)
@@ -385,7 +356,6 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             // % is supplied here. CANDIDATE CONSTRUCTION, not a post-resolve mutation —
             // the producer writes nothing, including the resolver's own return value.
             nextBaseline = { ...resolved.newBaseline, baselineUsagePct: displayPct }
-            baselineReconciled = true
             durableReasons.push("baseline-turn-end-reconcile")
         } else if (resolved.released) {
             durableReasons.push("baseline-released")
@@ -871,28 +841,6 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
                 // is written and the O value and its basis survive intact — which is exactly the
                 // state R2's binders read to continue the projection in O's own currency.
                 basis: { kind: "establish" },
-                counterpart:
-                    nextBaseline?.active
-                        ? {
-                              kind: "paired",
-                              legacyCount,
-                              source: "hold",
-                              // The baseline PAIR follows the ordinary baseline's own fate.
-                              // `setContextCount` builds a `set` baseline by spreading the
-                              // CURRENT pair, so setting it on a plain HOLD stored `L + growth`
-                              // as the legacy BASELINE while the ordinary baseline stayed at B
-                              // — and the next HOLD then added the same post-anchor growth to L
-                              // a second time. Only R2, which folds the ordinary baseline, may
-                              // re-scope the pair; a plain HOLD retains it unchanged.
-                              baseline: baselineReconciled
-                                  ? {
-                                        kind: "set",
-                                        anchorMessageId: nextBaseline.anchorMessageId,
-                                        anchorCreatedAt: nextBaseline.anchorCreatedAt,
-                                    }
-                                  : { kind: "retain" },
-                          }
-                        : { kind: "common", source: "provider", baseline: { kind: "clear" } },
             },
             overflowReasoningCarry: nextCarry,
             activated: nextActivated,

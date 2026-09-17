@@ -8,7 +8,7 @@ import {
     prepareStagedQueue,
     valueQueueApplication,
 } from "../lib/state/staged-queue.js"
-import { measureMessageTokenPairFor } from "../lib/tools/compress.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
 import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
 import type { StagedCompressOperation } from "../lib/state/types.js"
@@ -86,7 +86,7 @@ function candidateOf(f: ReturnType<typeof productionFixture>) {
         f.state,
         f.raw,
         f.logger,
-        measureMessageTokenPairFor(f.state, new Set()),
+        measureMessageTokensFor(f.state, new Set()),
     ).candidate
 }
 
@@ -206,7 +206,7 @@ describe("CP-ctx-058 L5b(b2-i) — the applied effects are valued once and read 
             f.state,
             f.raw,
             f.logger,
-            measureMessageTokenPairFor(f.state, new Set()),
+            measureMessageTokensFor(f.state, new Set()),
         )
         const commit = prepareDegradedCommitCandidate(f.state, prepared, null)
         const record = valueQueueApplication(
@@ -290,7 +290,7 @@ describe("CP-ctx-058 L5b(b2-i) — the applied effects are valued once and read 
             f.state,
             f.raw,
             f.logger,
-            measureMessageTokenPairFor(f.state, new Set()),
+            measureMessageTokensFor(f.state, new Set()),
         )
         assert.ok(
             !prepared.effectiveOps.some((o) => o.tool === "compress"),

@@ -29,7 +29,7 @@ import {
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import { activeOrdinaryCounter, countBody } from "../state/ordinary-accounting"
 import { createCertifiedSiblingValuer } from "../messages/certified-closure-valuation"
-import { measureMessageTokenPairFor } from "./compress"
+import { measureMessageTokensFor } from "./compress"
 import { projectPostInstallState } from "./execute"
 
 /**
@@ -303,7 +303,6 @@ export interface ProjectionBindInputs {
      */
     readonly resolveCurrency: (state: SessionState) => QueueCurrencyIdentity
     readonly countSummaryTokens: (storedSummary: string) => number
-    readonly countLegacySummaryTokens: (storedSummary: string) => number
 }
 
 /**
@@ -325,7 +324,6 @@ export function projectionBindInputsFor(
         // still taken so callers keep one construction site per step.
         resolveCurrency: (subject) => resolveQueueCurrencyIdentity(subject, config, messages),
         countSummaryTokens: (summary) => countBody(activeOrdinaryCounter(state), summary),
-        countLegacySummaryTokens: (summary) => countBody(state.ordinaryCounters.legacy, summary),
     }
 }
 
@@ -424,14 +422,6 @@ export function cloneStateForValuation(state: SessionState): SessionState {
         outputAuthority: structuredClone(state.outputAuthority),
         stats: { ...state.stats },
         contextAwareness: { ...state.contextAwareness },
-        ordinaryCounterpart: {
-            current: state.ordinaryCounterpart.current
-                ? { ...state.ordinaryCounterpart.current }
-                : null,
-            baseline: state.ordinaryCounterpart.baseline
-                ? { ...state.ordinaryCounterpart.baseline }
-                : null,
-        },
         stagedOps: [...state.stagedOps],
         stagedPrimaryTargets: new Set(state.stagedPrimaryTargets),
         manageableIdMap: new Map(state.manageableIdMap),
@@ -679,7 +669,7 @@ export function renderProjectionValuationViews(
             valuationState,
             input.messages,
             input.logger,
-            measureMessageTokenPairFor(valuationState, input.compressionOmittedMessageIds),
+            measureMessageTokensFor(valuationState, input.compressionOmittedMessageIds),
         )
         // ⚠ THE CLONE-BIND — R-C6's whole point. `bound` is what turns the projected install into
         // the install the live path performs; see `ProjectionBindInputs` for why the sibling
@@ -693,7 +683,6 @@ export function renderProjectionValuationViews(
             currency: input.bind.resolveCurrency(valuationState),
             commitBoundary: input.bind.commitBoundary,
             countSummaryTokens: input.bind.countSummaryTokens,
-            countLegacySummaryTokens: input.bind.countLegacySummaryTokens,
             valueCertifiedSiblings: createCertifiedSiblingValuer(valuationState, input.messages),
             path: "overflow-preflight",
             logger: input.logger,
@@ -704,7 +693,6 @@ export function renderProjectionValuationViews(
             boundClone,
             {
                 countSummaryTokens: input.bind.countSummaryTokens,
-                countLegacySummaryTokens: input.bind.countLegacySummaryTokens,
                 valueCertifiedSiblings: createCertifiedSiblingValuer(
                     valuationState,
                     input.messages,

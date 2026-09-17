@@ -89,7 +89,6 @@ export function validateRestoredBaseline(state: SessionState, messages: WithPart
     let cleared = false
     if (pmb && pmb.active && findMessageIndex(messages, pmb.anchorMessageId) === -1) {
         state.contextAwareness.postManagementBaseline = null
-        state.ordinaryCounterpart.baseline = null
         // CP-ICM-reasoning-token-overflow-accounting (M3): clear the paired carry so it does not
         // orphan against the nulled baseline, and mark persist-pending so the flush writes the
         // nulled baseline + zeroed carry to disk — else a subsequent resume re-rehydrates the stale
@@ -120,37 +119,21 @@ export function armPostManagementBaseline(
     messages: WithParts[],
     approxNewTokens: number,
     approxNewPct: number,
-    legacyNewTokens?: number,
-    source: "explicit-v3" | "preflight-v2" | "sweep" = "explicit-v3",
 ): void {
     const anchor = findLastAssistantMessage(messages)
-    const active = activeOrdinaryCounter(state)
-    // UNWRAPPED identity: `activeOrdinaryCounter` returns a session-bound counter (CP-ctx-058 L4
-    // fixes 4), so a bare `!==` against the raw registry counter is ALWAYS true — every legacy
-    // session would be misclassified as modern and required to supply a legacy witness it never
-    // had to produce.
-    if (unwrapCounter(active) !== state.ordinaryCounters.legacy && legacyNewTokens === undefined) {
-        throw new Error("Modern management baseline requires an independent legacy-path count")
-    }
-    const pairedLegacy = legacyNewTokens ?? approxNewTokens
+    // CP-ctx-058 L6b — THE `legacyNewTokens` PARAMETER AND ITS GUARD ARE GONE, WITH THE `source`
+    // parameter that only ever labelled the twin's witness. The guard demanded "an independent
+    // legacy-path count" from any caller whose selected counter was not the Claude-2 object; with
+    // the twin retired there is no second count for a caller to supply, and `setContextCount`'s
+    // REQUIRED basis disposition below is the sole-writer invariant that replaces it (§5.5 row 2,
+    // EP-E) — a compiler-enforced demand for a resolvable basis rather than a runtime demand for a
+    // legacy witness.
+    //
     // Preserve the immediate post-op estimate (turn-lag compensation) regardless of anchor.
     setContextCount(state, {
         count: approxNewTokens,
         usagePct: approxNewPct,
         provenance: "derived",
-        counterpart: {
-            kind: "paired",
-            legacyCount: pairedLegacy,
-            source,
-            baseline:
-                anchor === null
-                    ? { kind: "clear" }
-                    : {
-                          kind: "set",
-                          anchorMessageId: anchor.info.id,
-                          anchorCreatedAt: anchor.info.time.created,
-                      },
-        },
         // CP-ctx-058 §5.3 step 6 — "...until an independently valid reading OR BASELINE replaces
         // the value." Arming a post-management baseline is that second clause, so the carried
         // provenance ends here: this estimate is freshly produced by management arithmetic in the

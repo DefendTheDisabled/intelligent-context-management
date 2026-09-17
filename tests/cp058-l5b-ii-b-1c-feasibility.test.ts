@@ -48,7 +48,7 @@ import {
 import { prepareStagedQueue, resolveAuthoredKey } from "../lib/state/staged-queue.js"
 import { bindPreparedQueue } from "../lib/state/bind.js"
 import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
-import { measureMessageTokenPairFor } from "../lib/tools/compress.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
 import type { SessionState } from "../lib/state/types.js"
 
 let seq = 0
@@ -808,7 +808,7 @@ describe("CP-ctx-058 R-C6 — the added clone-bind's cost, as a share of the uni
             clone,
             big,
             noopLogger,
-            measureMessageTokenPairFor(clone, new Set<string>()),
+            measureMessageTokensFor(clone, new Set<string>()),
         )
         const inputs = projectionBindInputsFor(forBind, config, big)
         assert.ok(inputs.commitBoundary, "premise: a request tail resolves, so the bind has work to do")

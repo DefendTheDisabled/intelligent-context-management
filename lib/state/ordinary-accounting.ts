@@ -14,8 +14,6 @@ import { markCounterUsed } from "../accounting/basis-notice"
 import type { SessionState } from "./types"
 import { parseOrdinaryCounterEpoch, LEGACY_STRUCTURE_REVISION, NO_BRIDGE_REVISION } from "./ordinary-counter-epoch"
 
-export interface BodyCountPair { readonly ordinary: number; readonly legacy: number }
-export interface CountBasis<R extends string> { readonly bodyCounterId: string; readonly representation: R }
 export function bodyCounterId(counter: OrdinaryBodyCounterDescriptor): string {
     return JSON.stringify([counter.profileId, counter.algorithmRevision, counter.assetId])
 }
@@ -59,28 +57,23 @@ export function countBody(counter: OrdinaryBodyCounter, text: string | readonly 
         throw new OrdinaryAccountingError(`Ordinary body count failed (${counter.profileId})`, cause)
     }
 }
-export function pairedBodyCounter(state: SessionState) {
-    const ordinary = activeOrdinaryCounter(state)
-    const legacy = (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).legacy
-    return Object.freeze({
-        ordinary, legacy,
-        legacyBasis: Object.freeze({ bodyCounterId: bodyCounterId(legacy), representation: "staged-placeholder" as const }),
-        count(text: string | readonly string[]): BodyCountPair {
-            // CP-ctx-058 L4 fixes 4 — NO EXPLICIT MARK HERE. `ordinary` is session-bound by
-            // `activeOrdinaryCounter`, so `countBody(ordinary, …)` marks by construction. Marking
-            // again here would mask the binding: this path would keep disclosing even if the
-            // wrapper's mark were removed, which is exactly what mutation `n` must be able to see.
-            //
-            // THE LEGACY TWIN IS DELIBERATELY UNBOUND. It is a discarded counterpart, not the
-            // operative basis — it still exists until L6 — so its arithmetic must not be disclosed
-            // as the basis that shaped the user's numbers. Only the SELECTED counter marks.
-            const first = countBody(ordinary, text)
-            return Object.freeze({
-                ordinary: first,
-                legacy: unwrapCounter(ordinary) === legacy ? first : countBody(legacy, text),
-            })
-        },
-    })
+/**
+ * The session's ONE body counter, resolved from the accepted epoch.
+ *
+ * ⚠ CP-ctx-058 L6b — THIS REPLACES `pairedBodyCounter`, AND THE SHAPE IS THE POINT. The superseded
+ * form returned `{ordinary, legacy, legacyBasis, count(): BodyCountPair}` and its `count` ran the
+ * Claude-2 twin on every qualified modern route. There is no second count and no second basis to
+ * return, so what remains is the selected counter itself — and a caller that wanted the discarded
+ * counterpart has no field to read it from rather than a comment telling it not to (SAMS
+ * `context-management:1285` technique 1: narrow the type rather than warn).
+ *
+ * `activeOrdinaryCounter` session-binds, so `countBody(counter, …)` marks use by construction at
+ * any call site — the L4 fixes-4 invariant, unchanged. The genuine legacy route (no accepted
+ * epoch) resolves the Claude-2 counter HERE, as its selection, and counts once through the same
+ * path as any other profile.
+ */
+export function selectedBodyCounter(state: SessionState): OrdinaryBodyCounter {
+    return activeOrdinaryCounter(state)
 }
 
 export function epochBodyDescriptor(epoch: unknown): OrdinaryBodyCounterDescriptor | null {
@@ -229,13 +222,20 @@ export function sessionBoundCounter(
 /**
  * The counter a binding wraps, or the counter itself.
  *
- * ⚠ EXISTING `===` COMPARISONS ENCODE AN INVARIANT, NOT AN IDENTITY SHORTCUT. `pairedBodyCounter`
- * skips the second count when ordinary and legacy are THE SAME OBJECT, because then one count
- * genuinely serves both. Relaxing that to descriptor equality is not equivalent: a retained epoch
- * whose descriptor IS legacy's resolves to a DISTINCT object, and skipping its count destroys the
- * independence the legacy witness exists to provide — which is precisely what
- * "requires an independent legacy-path count" reports. So the wrapper is unwrapped for comparison
- * and the original object-identity semantics are preserved exactly.
+ * ⚠ CP-ctx-058 L6b — THE FIVE TWIN COMPARISONS THIS EXISTED FOR ARE GONE, AND ONE DUTY REMAINS.
+ * Every superseded site asked the same question: *is the selected counter the same OBJECT as the
+ * Claude-2 twin?* — `pairedBodyCounter` skipping its second count, `currentLegacyPathCount`
+ * returning the count unchanged, `setContextCount` demanding a paired witness,
+ * `computePostManagementBaseline`'s second growth walk, and `compress`'s legacy consumed-summary
+ * term. With the twin retired there is no second object to compare against, so all five retire
+ * with it rather than being rewritten against a different right-hand side.
+ *
+ * WHAT SURVIVES IS THE WRAPPER PROBLEM, WHICH IS NOT ABOUT THE TWIN. `sessionBoundCounter` returns
+ * a distinct object per (session, counter), so any `===` against a counter taken straight from the
+ * registry is false for a bound selection regardless of arithmetic. A caller that must compare
+ * identity — `cp058-route-first-registry` checking that a declared fallback resolves to the
+ * registry's own counter — unwraps first. Descriptor comparisons should prefer descriptor equality;
+ * this is for the cases that genuinely mean object identity.
  */
 const underlyingCounters = new WeakMap<OrdinaryBodyCounter, OrdinaryBodyCounter>()
 
@@ -261,25 +261,10 @@ export function activeOrdinaryCounter(state: SessionState): OrdinaryBodyCounter 
     return counter
 }
 
-export function currentLegacyPathCount(state: SessionState): number | null {
-    const count = state.contextAwareness.lastTokenCount
-    if (count === null) return null
-    const current = state.ordinaryCounterpart.current
-    if (
-        current &&
-        current.ordinaryCount === count &&
-        current.epoch === state.ordinaryCounterEpoch &&
-        current.ordinaryCounterId === bodyCounterId(activeOrdinaryCounter(state)) &&
-        current.legacyCounterId === bodyCounterId(state.ordinaryCounters.legacy)
-    ) {
-        return current.legacyCount
-    }
-    // UNWRAPPED object identity, preserving the original semantics exactly: `activeOrdinaryCounter`
-    // now returns a SESSION-BOUND wrapper, so a bare `===` against the raw legacy counter would be
-    // permanently false and this common path (no epoch ⇒ legacy is the selection) would throw
-    // instead of returning its count.
-    if (unwrapCounter(activeOrdinaryCounter(state)) === state.ordinaryCounters.legacy) return count
-    throw new OrdinaryAccountingError(
-        "Modern derived context count has no matching legacy-path counterpart",
-    )
-}
+// CP-ctx-058 L6b — `currentLegacyPathCount` IS GONE. It answered "what would the Claude-2 counter
+// say the current context count is?", reading `ordinaryCounterpart.current` and falling back to the
+// count itself when the selection WAS legacy. Its three consumers — sweep's base, overflow
+// preflight's base (`hooks.ts`) and explicit execute's base — now denominate their bases in the one
+// selected currency, which is what §5.5 row 1 retires it for. The genuine legacy route reaches the
+// same number by the ordinary path: when no epoch is accepted, `activeOrdinaryCounter` RESOLVES the
+// Claude-2 counter as the selection, so its arithmetic is the selected arithmetic.

@@ -17,12 +17,8 @@ import {
 import type { BoundCommit } from "../state/bind"
 import { bindPreparedQueue, noteCommitDegraded, toolCallBoundaryFromKey } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
-import { measureMessageTokenPairFor } from "./compress"
-import {
-    activeOrdinaryCounter,
-    countBody,
-    currentLegacyPathCount,
-} from "../state/ordinary-accounting"
+import { measureMessageTokensFor } from "./compress"
+import { activeOrdinaryCounter, countBody } from "../state/ordinary-accounting"
 import { saveSessionState } from "../state/persistence"
 import { runDurableMutation } from "../state/mutation-lane"
 import { ensureEnrolledContextAwarenessPolicy } from "../config"
@@ -227,7 +223,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             state,
                             messages,
                             logger,
-                            measureMessageTokenPairFor(state, compressionOmittedMessageIds),
+                            measureMessageTokensFor(state, compressionOmittedMessageIds),
                         )
                         // RULING 2 — every bind-stage throw settles §4.7 obligation 3 before
                         // it propagates. The sources are `resolveAuthoredKey`,
@@ -305,10 +301,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             // the binder, the live install and the persisted projection share
                             // one denomination rather than three literals that happen to agree.
                             const valuation: RealSummaryValuation = {
-                                countSummaryTokens: (summary) =>
+                                countSummaryTokens: (summary: string) =>
                                     countBody(activeOrdinaryCounter(state), summary),
-                                countLegacySummaryTokens: (summary) =>
-                                    countBody(state.ordinaryCounters.legacy, summary),
                                 // ONE valuer for this application, shared by the binder and the
                                 // degraded arm. It resolves its snapshot and counter pair once,
                                 // so the two routes cannot price the same occurrence against
@@ -330,7 +324,6 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                       ),
                                       commitBoundary: toolCallBoundaryFromKey(authoredKey),
                                       countSummaryTokens: valuation.countSummaryTokens,
-                                      countLegacySummaryTokens: valuation.countLegacySummaryTokens,
                                       valueCertifiedSiblings: valuation.valueCertifiedSiblings,
                                       path: "execute-management",
                                       logger,
@@ -482,7 +475,6 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                       config,
                                       messages,
                                       applied.totalDelta,
-                                      applied.legacyTotalDelta,
                                   )
                                 : null
                         // §6.3 — never set for a completed reset. `exitManagementPhase` would
@@ -609,7 +601,7 @@ export function withBoundEffects(
         // a simplification. F-25 originally corrected the degraded total here because the
         // candidate summed every operation unconditionally. That was a LATE compensating
         // subtraction in a separate arithmetic home, and re-audit 4 measured exactly what such
-        // homes leave behind: it corrected `totalDelta`/`legacyTotalDelta` only, so the candidate's
+        // homes leave behind: it corrected `totalDelta` only, so the candidate's
         // pre/post-anchor partitions and its credit still carried the covered operation —
         // `applyQueueOnOverflowPreflight` consumed those unreduced V2 deltas (99,371 against a
         // correct 99,483) and the degraded install persisted 629 credit where 517 was owed.
@@ -623,7 +615,6 @@ export function withBoundEffects(
     return {
         ...applied,
         totalDelta: effects.totalDelta,
-        legacyTotalDelta: effects.legacyTotalDelta,
     }
 }
 
@@ -713,14 +704,6 @@ export function projectPostInstallState(
         outputAuthority: structuredClone(state.outputAuthority),
         stats: { ...state.stats },
         contextAwareness: { ...state.contextAwareness },
-        ordinaryCounterpart: {
-            current: state.ordinaryCounterpart.current
-                ? { ...state.ordinaryCounterpart.current }
-                : null,
-            baseline: state.ordinaryCounterpart.baseline
-                ? { ...state.ordinaryCounterpart.baseline }
-                : null,
-        },
         stagedOps: [...state.stagedOps],
         stagedPrimaryTargets: new Set(state.stagedPrimaryTargets),
     }
@@ -770,13 +753,7 @@ export function projectPostInstallState(
     // never armed (or omit one it did), which is precisely the divergence persist-before-install
     // exists to prevent.
     if (applied.opCount > 0) {
-        armCumulativeBaseline(
-            projected,
-            config,
-            messages,
-            applied.totalDelta,
-            applied.legacyTotalDelta,
-        )
+        armCumulativeBaseline(projected, config, messages, applied.totalDelta)
     }
     if (!completesReset) {
         projected.executeCompletedPendingExit = true
@@ -815,7 +792,6 @@ function armCumulativeBaseline(
     config: ManageToolContext["config"],
     messages: WithParts[],
     totalDelta: number,
-    legacyTotalDelta: number,
 ): { approxNewPct: number; remaining: number } | null {
     const approxNewTokens = postApplyTokenEstimate(state, totalDelta)
     const displayCeiling = getDisplayCeiling(state)
@@ -824,19 +800,12 @@ function armCumulativeBaseline(
     }
 
     const approxNewPct = Math.round((approxNewTokens / displayCeiling) * 100)
-    const legacyBase = currentLegacyPathCount(state)
-    if (legacyBase === null) {
-        throw new Error("Management baseline has no legacy-path base")
-    }
-    const legacyNewTokens = Math.max(0, legacyBase - legacyTotalDelta)
-    armPostManagementBaseline(
-        state,
-        messages,
-        approxNewTokens,
-        approxNewPct,
-        legacyNewTokens,
-        "explicit-v3",
-    )
+    // CP-ctx-058 L6b — THE SECOND BASE IS GONE. This computed `currentLegacyPathCount(state)`,
+    // threw "Management baseline has no legacy-path base" when the twin could not supply one, and
+    // handed `max(0, legacyBase - legacyTotalDelta)` to the baseline as an independent legacy
+    // count. The baseline is now armed in the one selected currency; `postApplyTokenEstimate`
+    // above is that base, applied to the same `totalDelta` the install committed.
+    armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
 
     const boundary = getEffectiveInputBoundary(state, config) ?? state.modelContextLimit ?? displayCeiling
     return { approxNewPct, remaining: Math.max(0, boundary - approxNewTokens) }
