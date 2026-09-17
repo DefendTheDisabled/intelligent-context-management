@@ -144,19 +144,33 @@ function step(state: SessionState, messages: WithParts[], isNewTurn: boolean): a
 }
 
 const M_BASE = 400_000
-const L_BASE = 410_000
 
-describe("Gate C S1 — plain HOLD must not advance the legacy baseline alone", () => {
-    it("two consecutive HOLDs do not accrue the same legacy growth twice", async () => {
+/**
+ * ⚠ CP-ctx-058 L6b — SUPERSEDED DUTY, and this file's SUBJECT is what retired. Read the narrowing
+ * rather than the diff.
+ *
+ * S1 was: a plain HOLD re-scoped the LEGACY baseline while leaving the ordinary one alone, so
+ * legacy drifted by exactly one growth per HOLD. The defect needed TWO baselines to exist — one
+ * folding while the other held. §5.5 rows 1 and 4 retire the legacy baseline and
+ * `armPostManagementBaseline`'s `legacyNewTokens` parameter, so S1 is not detected-and-refused but
+ * UNREPRESENTABLE: there is one baseline, and it cannot disagree with itself.
+ *
+ * What survives is what this file itself labelled "(control side)" — the ordinary half. That is a
+ * demotion from subject to sole content, stated plainly rather than dressed up. These cases now
+ * cover the surviving baseline's own lifecycle: a plain HOLD never folds it, repeated HOLDs are
+ * stable, and a turn-boundary R2 folds growth exactly once. That is §5.5 row 4's preserved
+ * freshness property; the legacy-scope regression this suite was written to catch cannot recur.
+ */
+describe("Gate C S1 — plain HOLD must not advance the baseline", () => {
+    it("two consecutive HOLDs do not accrue the same growth twice", async () => {
         const state = await acceptedState()
         const anchor = assistant(state, "a1", 100)
-        armPostManagementBaseline(state, [anchor], M_BASE, 40, L_BASE, "explicit-v3")
+        armPostManagementBaseline(state, [anchor], M_BASE, 40)
 
         const baseline = state.contextAwareness.postManagementBaseline!
         assert.equal(baseline.active, true, "fixture: baseline armed")
         assert.equal(baseline.baselineCount, M_BASE)
         assert.equal(baseline.anchorMessageId, "a1", "fixture: anchored on a1")
-        assert.equal(state.ordinaryCounterpart.baseline?.legacyCount, L_BASE)
 
         const grown = userGrowth(
             state,
@@ -166,8 +180,7 @@ describe("Gate C S1 — plain HOLD must not advance the legacy baseline alone", 
         )
         const messages = [anchor, grown]
 
-        // FIXTURE GUARD — the discriminator is vacuous unless growth is actually positive
-        // in BOTH currencies, and the two currencies must genuinely differ (M != L).
+        // FIXTURE GUARD — the case is vacuous unless growth is actually positive.
         const growthM = estimatePostAnchorGrowth(
             state,
             messages,
@@ -175,78 +188,49 @@ describe("Gate C S1 — plain HOLD must not advance the legacy baseline alone", 
             new Set<string>(),
             activeOrdinaryCounter(state),
         )
-        const growthL = estimatePostAnchorGrowth(
-            state,
-            messages,
-            baseline,
-            new Set<string>(),
-            state.ordinaryCounters.legacy,
-        )
-        assert.ok(growthL > 0, `fixture: legacy post-anchor growth must be positive (${growthL})`)
-        assert.notEqual(growthM, growthL, "fixture: M and L must genuinely differ")
+        assert.ok(growthM > 0, `fixture: post-anchor growth must be positive (${growthM})`)
 
         // HOLD #1 — the scan resurfaces the anchor a1 itself, so the reading is stale -> HOLD.
         const first = step(state, messages, false)
         assert.equal(first.transition.resultingContextAwareness.count.provenance, "derived")
         const m1 = state.contextAwareness.lastTokenCount
-        const l1 = state.ordinaryCounterpart.current!.legacyCount
-        assert.equal(m1, M_BASE + growthM, "HOLD #1 ordinary = B + growth")
-        assert.equal(l1, L_BASE + growthL, "HOLD #1 legacy = L + growth")
+        assert.equal(m1, M_BASE + growthM, "HOLD #1 = B + growth")
 
-        // HOLD #2 — identical input, identical growth. Nothing new has arrived, so BOTH
-        // currencies must report exactly what they reported on HOLD #1.
+        // HOLD #2 — identical input, identical growth. Nothing new has arrived, so the count
+        // must report exactly what it reported on HOLD #1.
         step(state, messages, false)
         const m2 = state.contextAwareness.lastTokenCount
-        const l2 = state.ordinaryCounterpart.current!.legacyCount
 
-        assert.equal(m2, m1, "ordinary is stable across identical HOLDs (control side)")
-        assert.equal(
-            l2,
-            l1,
-            `legacy must be stable too; drifting by exactly one growth (${growthL}) is S1`,
-        )
+        assert.equal(m2, m1, "the count is stable across identical HOLDs")
         assert.equal(
             state.contextAwareness.postManagementBaseline?.baselineCount,
             M_BASE,
-            "ordinary baseline never folded on a plain HOLD",
+            "the baseline never folded on a plain HOLD",
         )
-        assert.equal(
-            state.ordinaryCounterpart.baseline?.legacyCount,
-            L_BASE,
-            "legacy baseline must not fold on a plain HOLD either",
-        )
-
-        // THE MECHANISM: a plain HOLD did not fold the ordinary baseline, so it must not
-        // re-scope the legacy baseline either. Asserted last so a regression reports the
-        // token-level harm above before naming its cause.
-        assert.deepEqual(
-            first.transition.resultingContextAwareness.count.counterpart.baseline,
-            { kind: "retain" },
-            "a non-reconciling HOLD must RETAIN the baseline pair, not re-set it from the current pair",
-        )
+        // CP-ctx-058 L6b — the legacy half of each pair above retires, and with it the
+        // `counterpart.baseline === {kind:"retain"}` mechanism assertion: that directive addressed
+        // the twin's baseline MIRROR, which `setContextCount` no longer carries (source-verified:
+        // it holds zero `postManagementBaseline` references). The surviving mechanism is the
+        // assertion directly above — the real baseline did not fold — which is the thing the
+        // retain directive existed to cause.
     })
 
-    it("CONTROL zero growth: repeated HOLDs are stable in both currencies", async () => {
+    it("CONTROL zero growth: repeated HOLDs are stable", async () => {
         const state = await acceptedState()
         const anchor = assistant(state, "a1", 100)
-        armPostManagementBaseline(state, [anchor], M_BASE, 40, L_BASE, "explicit-v3")
+        armPostManagementBaseline(state, [anchor], M_BASE, 40)
 
         // No post-anchor content at all.
         for (let i = 0; i < 3; i++) {
             step(state, [anchor], false)
-            assert.equal(state.contextAwareness.lastTokenCount, M_BASE, `step ${i}: ordinary held`)
-            assert.equal(
-                state.ordinaryCounterpart.current!.legacyCount,
-                L_BASE,
-                `step ${i}: legacy held`,
-            )
+            assert.equal(state.contextAwareness.lastTokenCount, M_BASE, `step ${i}: held`)
         }
     })
 
-    it("CONTROL direct R2: a turn boundary folds growth ONCE in both currencies", async () => {
+    it("CONTROL direct R2: a turn boundary folds growth ONCE", async () => {
         const state = await acceptedState()
         const anchor = assistant(state, "a1", 100)
-        armPostManagementBaseline(state, [anchor], M_BASE, 40, L_BASE, "explicit-v3")
+        armPostManagementBaseline(state, [anchor], M_BASE, 40)
         const baseline = state.contextAwareness.postManagementBaseline!
 
         const grown = userGrowth(state, "u2", 200, "content added during the blind window")
@@ -258,34 +242,15 @@ describe("Gate C S1 — plain HOLD must not advance the legacy baseline alone", 
             new Set<string>(),
             activeOrdinaryCounter(state),
         )
-        const growthL = estimatePostAnchorGrowth(
-            state,
-            messages,
-            baseline,
-            new Set<string>(),
-            state.ordinaryCounters.legacy,
-        )
-        assert.ok(growthL > 0, `fixture: legacy growth must be positive (${growthL})`)
+        assert.ok(growthM > 0, `fixture: growth must be positive (${growthM})`)
 
-        // R2: still holding at a turn boundary -> fold growth into BOTH baselines, ONCE.
-        // Here `set` is correct: the ordinary baseline itself is being reconciled.
-        const r2 = step(state, messages, true)
-        assert.equal(
-            r2.transition.resultingContextAwareness.count.counterpart.baseline.kind,
-            "set",
-            "R2 reconciles the ordinary baseline, so the pair is legitimately re-set",
-        )
+        // R2: still holding at a turn boundary -> fold growth into the baseline, ONCE.
+        step(state, messages, true)
         assert.equal(
             state.contextAwareness.postManagementBaseline?.baselineCount,
             M_BASE + growthM,
-            "R2 folds ordinary growth into the ordinary baseline",
-        )
-        assert.equal(
-            state.ordinaryCounterpart.baseline?.legacyCount,
-            L_BASE + growthL,
-            "R2 folds legacy growth into the legacy baseline — the SAME reconciliation",
+            "R2 folds growth into the baseline",
         )
         assert.equal(state.contextAwareness.lastTokenCount, M_BASE + growthM)
-        assert.equal(state.ordinaryCounterpart.current!.legacyCount, L_BASE + growthL)
     })
 })

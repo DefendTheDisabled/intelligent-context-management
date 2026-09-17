@@ -64,19 +64,21 @@ function seeded(registry: Awaited<ReturnType<typeof counters>>) {
 }
 
 /**
- * Move the carried placeholders in both currencies, leaving the committed bytes untouched.
+ * Move the carried placeholder, leaving the committed bytes untouched.
  *
  * Deliberately ARTIFICIAL in one respect, stated so no reader mistakes it for a production shape:
  * the ordinary `plannedDelta` is a scalar frozen at staging from the unshifted placeholder, so
  * moving `newSummaryTokens` afterwards makes the two disagree in a way live staging never would.
- * It is the only lever that separates `s` from `p` on the ordinary side, and these cases' subject
- * is which of the two an apply reports.
+ * It is the only lever that separates `s` from `p`, and these cases' subject is which of the two
+ * an apply reports.
+ *
+ * CP-ctx-058 L6b — the legacy half of this lever retires with the carried pair (§5.5 row 3). As in
+ * the sibling bound-real suite, the ordinary half was already present and already load-bearing, so
+ * every case below keeps its discrimination.
  */
 function shift(f: ReturnType<typeof productionFixture>, by = SHIFT) {
     const op = f.state.stagedOps.find((o) => o.tool === "compress") as StagedCompressOperation
     assert.ok(op, "fixture: a compress reached the queue")
-    assert.ok(op.legacyTokens, "fixture: the staged compress carries a legacy pair")
-    op.legacyTokens = { ...op.legacyTokens!, summary: op.legacyTokens!.summary + by }
     op.newSummaryTokens = op.newSummaryTokens + by
 }
 
@@ -114,14 +116,9 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
         // FIXTURE GUARD — the perturbation must reach the staged-placeholder arithmetic, or
         // "the applied figures did not move" is vacuous.
         assert.equal(
-            baselineCandidate.legacyTotalDelta - perturbedCandidate.legacyTotalDelta,
-            SHIFT,
-            "the candidate's legacy total moves by exactly the placeholder shift",
-        )
-        assert.equal(
             baselineCandidate.totalDelta - perturbedCandidate.totalDelta,
             SHIFT,
-            "and so does the ordinary total, so the ordinary side is observable too",
+            "the candidate's total moves by exactly the placeholder shift",
         )
 
         const a = executed(baseline)
@@ -131,11 +128,6 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
             a.fields.plannedTokens,
             b.fields.plannedTokens,
             "the degraded arm is r − s and cannot contain the placeholder",
-        )
-        assert.equal(
-            a.fields.legacyPlannedTokens,
-            b.fields.legacyPlannedTokens,
-            "and likewise in the legacy currency",
         )
     })
 
@@ -163,25 +155,15 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
         assert.equal(b.fields.legacyPath, "V3-bound-real")
         assert.equal(d.fields.legacyPath, "V3-degraded-real-summary")
 
-        // PREMISE — the correction is genuinely non-zero in BOTH currencies, so the equalities
-        // below are not two placeholders agreeing with each other.
+        // PREMISE — the correction is genuinely non-zero, so the equalities below are not two
+        // placeholders agreeing with each other.
         assert.notEqual(
             boundCandidate.totalDelta,
             b.fields.plannedTokens,
-            "PREMISE: the ordinary correction is non-zero",
-        )
-        assert.notEqual(
-            boundCandidate.legacyTotalDelta,
-            b.fields.legacyPlannedTokens,
-            "PREMISE: the legacy correction is non-zero",
+            "PREMISE: the correction is non-zero",
         )
 
-        assert.equal(d.fields.plannedTokens, b.fields.plannedTokens, "one queue, one ordinary cost")
-        assert.equal(
-            d.fields.legacyPlannedTokens,
-            b.fields.legacyPlannedTokens,
-            "one queue, one legacy cost",
-        )
+        assert.equal(d.fields.plannedTokens, b.fields.plannedTokens, "one queue, one cost")
         assert.equal(
             d.fields.preAnchorDelta,
             b.fields.preAnchorDelta,
@@ -248,8 +230,6 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
                 {
                     countSummaryTokens: (s: string) =>
                         countBody(activeOrdinaryCounter(direct.state), s),
-                    countLegacySummaryTokens: (s: string) =>
-                        countBody(direct.state.ordinaryCounters.legacy, s),
                     // The REAL valuer, not a zero stub. This fixture has no certified sibling, so
                     // it short-circuits to a genuine zero — and would start counting if the
                     // fixture ever grew one, which a stub would silently hide.
@@ -268,20 +248,10 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
         assert.notEqual(
             applied.totalDelta,
             candidate.totalDelta,
-            "PREMISE: the ordinary correction is non-zero",
-        )
-        assert.notEqual(
-            applied.legacyTotalDelta,
-            candidate.legacyTotalDelta,
-            "PREMISE: the legacy correction is non-zero",
+            "PREMISE: the correction is non-zero",
         )
         assert.equal(applied.representation, "degraded-real-summary")
-        assert.equal(applied.totalDelta, event.fields.plannedTokens, "one queue, one ordinary cost")
-        assert.equal(
-            applied.legacyTotalDelta,
-            event.fields.legacyPlannedTokens,
-            "one queue, one legacy cost",
-        )
+        assert.equal(applied.totalDelta, event.fields.plannedTokens, "one queue, one cost")
         assert.equal(
             applied.preAnchorDelta,
             event.fields.preAnchorDelta,
@@ -312,13 +282,11 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
         // derived from the two, not recomputed from summary bytes, so the expectation does not
         // travel through the arithmetic it is checking.
         const ordinaryCorrection = candidate.totalDelta - event.fields.plannedTokens
-        const legacyCorrection = candidate.legacyTotalDelta - event.fields.legacyPlannedTokens
-        assert.notEqual(ordinaryCorrection, 0, "PREMISE: the ordinary correction is non-zero")
-        assert.notEqual(legacyCorrection, 0, "PREMISE: the legacy correction is non-zero")
+        assert.notEqual(ordinaryCorrection, 0, "PREMISE: the correction is non-zero")
         assert.equal(
             candidate.preAnchorDelta - event.fields.preAnchorDelta,
             ordinaryCorrection,
-            "the whole ordinary correction lands on the compress's own side of the anchor",
+            "the whole correction lands on the compress's own side of the anchor",
         )
         assert.ok(
             !observe(f, f.raw).output("bodyBB")?.includes("RAW bodyBB"),
@@ -341,7 +309,6 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
         assert.ok(event, "the degraded apply logged")
         assert.equal(event.fields.legacyPath, "V3-degraded-real-summary")
         assert.equal(event.fields.plannedTokens, candidate.totalDelta)
-        assert.equal(event.fields.legacyPlannedTokens, candidate.legacyTotalDelta)
         assert.equal(event.fields.preAnchorDelta, candidate.preAnchorDelta)
     })
 
@@ -370,7 +337,6 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
 
         const healthy: RealSummaryValuation = {
             countSummaryTokens: (s) => countBody(activeOrdinaryCounter(f.state), s),
-            countLegacySummaryTokens: (s) => countBody(f.state.ordinaryCounters.legacy, s),
             valueCertifiedSiblings: createCertifiedSiblingValuer(f.state, f.raw),
         }
         const healthyCommit = prepareDegradedCommitCandidate(f.state, prepared, null)
@@ -394,7 +360,6 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
             countSummaryTokens: () => {
                 throw new Error("injected count failure")
             },
-            countLegacySummaryTokens: (s) => countBody(f.state.ordinaryCounters.legacy, s),
             // The REAL valuer here too, so the injected failure is isolated to the SUMMARY term.
             // A throwing stub would make this case pass for either reason and stop
             // discriminating which one §5.4 caught.
@@ -414,8 +379,7 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
         )
 
         assert.equal(applied.representation, "staged-placeholder", "the honest label for no correction")
-        assert.equal(applied.totalDelta, candidate.totalDelta, "every ordinary term is the plan's")
-        assert.equal(applied.legacyTotalDelta, candidate.legacyTotalDelta, "and every legacy term")
+        assert.equal(applied.totalDelta, candidate.totalDelta, "every term is the plan's")
         assert.equal(applied.preAnchorDelta, candidate.preAnchorDelta)
         assert.equal(applied.postAnchorDelta, candidate.postAnchorDelta)
         assert.ok(applied.opCount > 0, "and the queue still applied")
