@@ -190,7 +190,6 @@ function acceptedState(counters: any, identity = IDENTITY): SessionState {
         usagePct: 8,
         provenance: "measured",
         basis: { kind: "establish" },
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     return state
 }
@@ -366,7 +365,6 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
             usagePct: 8,
             provenance: "measured",
             basis: { kind: "establish" },
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         const anchor = assistant(state, "a1", 100, 900_000)
         // `explicit-v3` is the arming source; the HOLD is established by the baseline being active
@@ -475,7 +473,6 @@ describe("CP-ctx-058 L5a §5.3 step 3 — P stays fixed through the step", () =>
             usagePct: 25,
             provenance: "derived",
             basis: { kind: "establish" },
-            counterpart: { kind: "common", source: "preflight-v2", baseline: { kind: "retain" } },
         })
         state.overflowBoundEffects.transaction!.base = 250_000
 
@@ -513,7 +510,6 @@ describe("CP-ctx-058 L5a §5.3 step 3 — P stays fixed through the step", () =>
             usagePct: 25,
             provenance: "derived",
             basis: { kind: "establish" },
-            counterpart: { kind: "common", source: "hold", baseline: { kind: "retain" } },
         })
 
         const projection = projectOverflow(state, testConfig(), messages, new Set())

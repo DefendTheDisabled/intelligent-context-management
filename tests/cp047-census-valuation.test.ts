@@ -597,7 +597,13 @@ describe("CP-ctx-047 §10.2: diagnostics do not move accounting", () => {
                 request: s.modelLimitsFor,
                 stats: s.stats ?? null,
                 staged: s.stagedOps.length,
-                counterpart: s.ordinaryCounterpart ?? null,
+                // CP-ctx-058 L6b — was `counterpart: s.ordinaryCounterpart`. The twin witness is
+                // retired, so that key would now read `null` in every variant: a snapshot term
+                // that cannot differ has stopped discriminating and would have gone on passing
+                // whatever the diagnostic did. Re-homed onto §5.5 row 2's successor — the
+                // retained basis is what `setContextCount` writes now, so it is the accounting
+                // state a diagnostic must still be shown not to move.
+                basis: s.contextCountBasis ?? null,
                 lastTokenCount: s.contextAwareness.lastTokenCount,
             })
 

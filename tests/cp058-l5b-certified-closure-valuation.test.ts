@@ -64,7 +64,6 @@ async function fixture(prepare?: (f: any) => void) {
         usagePct: 10,
         provenance: "measured",
         basis: { kind: "establish" },
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     prepare?.(f)
     return f
@@ -257,7 +256,6 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
                 usagePct: 100,
                 provenance: "measured",
                 basis: { kind: "establish" },
-                counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
             })
 
             // The REAL overflow producer selects and withholds — no hand-seeded registry.
@@ -338,7 +336,6 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
                 usagePct: 10,
                 provenance: "measured",
                 basis: { kind: "establish" },
-                counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
             })
             return f
         }

@@ -248,15 +248,15 @@ function changedFields(before: Record<string, string>, after: Record<string, str
  *  `updateContextUsage` carries. Anything outside this set escaping the transition is the
  *  regression §14 names. */
 const APPLIER_OWNED = new Set([
-    "ordinaryCounterpart",
-    // CP-ctx-058 §5.3 step 6 / EP-D-ii — the retained basis is applier-owned for exactly the same
-    // reason, and by exactly the same route, as the twin witness above it: both are written by
-    // `setContextCount`, which the applier reaches through `applyContextUsageTransition`. §5.5
-    // retires `ordinaryCounterpart` and names this its successor, so the two belong in this set
-    // together until that landing removes the first.
+    // CP-ctx-058 5.3 step 6 / EP-D-ii - the retained basis is applier-owned because
+    // `setContextCount` writes it, and the applier reaches that writer through
+    // `applyContextUsageTransition`.
     //
-    // Added rather than the guard relaxed: the escaped-field assertion is unchanged and still
-    // fails on anything outside this set, which is what kept its POSITIVE CONTROL meaningful.
+    // L6b REMOVED `ordinaryCounterpart` FROM THIS SET, as the entry that stood above this one
+    // said it would: 5.5 retires the twin witness and names this field its successor, and the two
+    // belonged here together only "until that landing removes the first". The set is now smaller
+    // rather than relaxed - the escaped-field assertion is unchanged and still fails on anything
+    // outside it, which is what keeps its POSITIVE CONTROL meaningful.
     "contextCountBasis",
     "ordinaryCounterEpoch",
     "ordinaryReadingIdentity",
@@ -404,7 +404,6 @@ describe("CP-038 §14 — full resulting-state equality", () => {
                 // carries it. Superseded duty: this expectation previously pinned the pre-R1 shape,
                 // in which the disposition was inferred downstream from `provenance`.
                 basis: { kind: "establish" },
-                counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
             },
             overflowReasoningCarry: 0,
             activated: true,
@@ -665,7 +664,6 @@ describe("CP-ctx-053 Phase A — accepted-reading currency boundary", () => {
             provenance: "measured",
             // R1 — as above: the emitted datum states its disposition.
             basis: { kind: "establish" },
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         assert.equal(outcome.transition.resultingContextAwareness.postManagementBaseline, null)
         assert.equal(outcome.transition.resultingContextAwareness.overflowReasoningCarry, 17)

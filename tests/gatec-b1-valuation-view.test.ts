@@ -54,7 +54,6 @@ async function scenario(registry: Awaited<ReturnType<typeof counters>>, mode: Mo
         usagePct: 100,
         provenance: "measured",
         basis: { kind: "establish" },
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
 
     if (mode !== "never-managed") {

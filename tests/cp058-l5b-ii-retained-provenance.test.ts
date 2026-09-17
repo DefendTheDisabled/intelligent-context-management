@@ -169,7 +169,6 @@ function acceptedState(counters: any, limit = 1_000_000): SessionState {
         usagePct: 8,
         provenance: "measured",
         basis: { kind: "establish" },
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     return state
 }
@@ -244,7 +243,6 @@ describe("CP-ctx-058 §5.3 step 6 — establish versus carry", () => {
             // The L6-owned twin guard still governs: a DERIVED write in a modern-epoch session
             // must present a counterpart or `setContextCount` throws. Supplying it keeps this
             // fixture about provenance rather than about the witness L6 will retire.
-            counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
         })
         assert.equal(state.contextCountBasis?.origin, "overflow-projection", "PREMISE: O is carried")
 
@@ -253,7 +251,6 @@ describe("CP-ctx-058 §5.3 step 6 — establish versus carry", () => {
             usagePct: 10,
             provenance: "measured",
             basis: { kind: "establish" },
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         const basis = state.contextCountBasis
         assert.equal(basis?.origin, "provider-measured", "a genuine reading establishes, not borrows")
@@ -281,7 +278,6 @@ describe("CP-ctx-058 §5.3 step 6 — establish versus carry", () => {
                     droppedCandidates: ["cand-1"],
                 },
             },
-            counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
         })
         const before = state.contextCountBasis
 
@@ -292,7 +288,6 @@ describe("CP-ctx-058 §5.3 step 6 — establish versus carry", () => {
             // R1 — models PREFLIGHT, the one producer that legitimately carries: it subtracts a
             // delta it just applied, in the value's own currency, contributing no new arithmetic.
             basis: { kind: "carry" },
-            counterpart: { kind: "common", source: "preflight-v2", baseline: { kind: "retain" } },
         })
         const after = state.contextCountBasis
         assert.equal(after?.origin, "overflow-projection")
@@ -325,7 +320,6 @@ describe("CP-ctx-058 §5.3 step 6 — establish versus carry", () => {
                     droppedCandidates: [],
                 },
             },
-            counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
         })
         assert.equal(state.contextCountBasis?.origin, "overflow-projection", "PREMISE: O is carried")
 
@@ -570,7 +564,6 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
             usagePct: 10,
             provenance: "derived",
             basis,
-            counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
         })
         updateContextUsage(state, testConfig(), noopLogger, [toolMessage(state, "t2", 300, "later")], new Set(), false)
 
@@ -748,7 +741,6 @@ describe("CP-ctx-058 R10 — a projection basis that cannot prove its currency g
             usagePct: 10,
             provenance: "derived",
             basis,
-            counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
         })
         assert.equal(state.contextAwareness.lastTokenCount, 56_732, "PREMISE: the numeric base is on the state")
         const view = [toolMessage(state, "t2", 300, "later output")]
@@ -1270,7 +1262,6 @@ describe("CP-ctx-058 R11 ca - a refusal is THIS transform's decision, not a stan
             usagePct: 10,
             provenance: "derived",
             basis: damaged,
-            counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
         })
         const cfg = testConfig(false)
         preflightOverflowAccounting(state, cfg, noopLogger, [toolMessage(state, "t2", 300, "later")])
@@ -1467,7 +1458,6 @@ describe("CP-ctx-058 ii-b-2 — the unbound rule refuses a BOUND-WRITTEN O, and 
             count: 45_000,
             usagePct: 90,
             provenance: "derived",
-            counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
             basis: projectionWritebackBasis(transaction, 0, state.ordinaryCounterEpoch, null),
         } as any)
 

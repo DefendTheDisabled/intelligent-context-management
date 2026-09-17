@@ -1489,7 +1489,6 @@ describe("CP-ctx-058 discriminator 3 — a profile-stable transaction, driven un
             usagePct: 12,
             provenance: "derived",
             basis: { kind: "establish" },
-            counterpart: { kind: "common", source: "preflight-v2", baseline: { kind: "retain" } },
         } as any)
 
         // ── SUPPRESSION + FINAL PROJECTION ────────────────────────────────────────────────────
@@ -1593,7 +1592,6 @@ describe("CP-ctx-058 discriminator 3 — a profile-stable transaction, driven un
             usagePct: 12,
             provenance: "derived",
             basis: { kind: "establish" },
-            counterpart: { kind: "common", source: "preflight-v2", baseline: { kind: "retain" } },
         } as any)
         const projection = projectOverflow(f.state, f.config, f.raw, new Set())
 

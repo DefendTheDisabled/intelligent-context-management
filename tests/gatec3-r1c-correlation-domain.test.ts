@@ -52,7 +52,6 @@ async function fixture() {
         usagePct: 100,
         provenance: "measured",
         basis: { kind: "establish" },
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     return f
 }
@@ -143,7 +142,6 @@ async function run(opts: { text: string; start: string; end: string; removed: st
         usagePct: 10,
         provenance: "measured",
         basis: { kind: "establish" },
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     await f.compress([], opts.start, opts.end)
     const op: any = f.state.stagedOps.at(-1)
@@ -214,7 +212,6 @@ describe("Gate C3 R1-C — committed region valuation is correlation-domain inde
             usagePct: 10,
             provenance: "measured",
             basis: { kind: "establish" },
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         await f.compress([], "callback", "R2")
         const op: any = f.state.stagedOps.at(-1)

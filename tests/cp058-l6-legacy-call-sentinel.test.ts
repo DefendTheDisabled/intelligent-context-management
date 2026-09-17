@@ -90,7 +90,6 @@ async function modernFixture(): Promise<Fixture> {
         usagePct: 100,
         provenance: "measured",
         basis: { kind: "establish" },
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     return f
 }

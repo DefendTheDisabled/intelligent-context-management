@@ -41,7 +41,6 @@ describe("Gate C B2b — installed statistics take the bound V1 credit", () => {
             usagePct: 100,
             provenance: "measured",
             basis: { kind: "establish" },
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
 
         // A prune of an output inside P, then a compress that removes P: the prune is subsumed.
@@ -109,7 +108,6 @@ describe("Gate C B2b — installed statistics take the bound V1 credit", () => {
             usagePct: 100,
             provenance: "measured",
             basis: { kind: "establish" },
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
 
         await f.compress()

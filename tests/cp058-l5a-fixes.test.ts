@@ -170,7 +170,6 @@ function measuredState(counters: any, reading: any, outgoing: any, count = 90_00
         usagePct: 9,
         provenance: "measured",
         basis: { kind: "establish" },
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
     })
     return state
 }
@@ -827,7 +826,6 @@ describe("CP-058 L5a fixes 2 B6 — legacy arithmetic is an E", () => {
             usagePct: 9,
             provenance: "measured",
             basis: { kind: "establish" },
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         const messages = [
             user(state, "u1", 50, { providerID: "acme", modelID: "acme-1" }),
@@ -1060,7 +1058,6 @@ describe("CP-058 L5a fixes 3 B8 - the queue gate keys on ACTUAL arithmetic ident
             usagePct: 8,
             provenance: "measured",
             basis: { kind: "establish" },
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         const anchor = assistant(state, "a1", 100, 900_000)
         armPostManagementBaseline(state, [anchor], 400_000, 40, 400_000, "explicit-v3")
