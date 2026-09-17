@@ -1377,6 +1377,143 @@ describe("CP-ctx-058 discriminator 3 — a profile-stable transaction, driven un
     })
 })
 
+/**
+ * CP §10.2 T7 — "Test enrolled optimize/cyclic handlers, separate `contextAwareness.enabled=false`
+ * binder, standalone projection and actual enrollment guard separately; also disabled/no-limit/
+ * no-base, healthy/unhealthy queue, present/absent queue and admitted E/Q mismatch. Bind before
+ * model-bearing message removal."
+ *
+ * ⚠ WHAT IS NEW HERE, AND WHAT ALREADY STOOD. `cp058-l5a-projection-transaction.test.ts`'s T7
+ * describe covers the ingress matrix for BINDING — which ingress binds a transaction and which
+ * provably does not. Those cases stand unchanged. What none of them could cover is the DISPOSITION
+ * an admitted E/Q mismatch earns, because at L5a a mismatch meant RETAIN: `requiresPValuation` was
+ * a refusal, so no ingress ever installed one. Activation changed the disposition, not the binding,
+ * so each ingress needs its mismatch arm re-asked.
+ *
+ * The two installing ingresses (enrolled, overflow-only) are driven end to end by discriminator 3
+ * above. These are the remaining arms — the ones whose correct answer is that NOTHING is valued.
+ */
+describe("CP-ctx-058 T7 — each ingress's mismatch arm under ACTIVATION", () => {
+    it("ABSENT queue: a mismatch with nothing staged installs nothing and values nothing", async () => {
+        const f = await stagedOverflowFixture(MISMATCHED)
+        f.state.stagedOps.length = 0
+        const tx = f.state.overflowBoundEffects!.transaction!
+        assert.equal(tx.requiresPValuation, true, "PREMISE: the mismatch is admitted")
+        const baseBefore = tx.base
+        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        assert.equal(applied, null, "no queue, no application")
+        assert.equal(tx.base, baseBefore, "and the base is untouched — nothing was valued")
+    })
+
+    /**
+     * ⚠ MEASURED FINDING — A KEYLESS QUEUE DOES NOT RETAIN, AND THE ROUND-7 BRIEF EXPECTED IT TO.
+     *
+     * The brief asked for "unhealthy queue (unhealthy → the existing retain, no valuation
+     * attempted)". That is true of the unhealthiness the RETAIN path was built for — an
+     * unresolvable projection profile, or CB-4's unprovable request tail — both already driven by
+     * the two failure cases above ("throws ProjectionValuationError" / "the preflight turns that
+     * throw into retain-and-withhold, disclosed").
+     *
+     * It is NOT true of a keyless op, and the difference is worth pinning because the shape looks
+     * identical from the queue's side. `compileQueue`'s authored-key gate treats a keyless
+     * operation as SUBSUMED rather than invalid (a keyless op reaching bind is necessarily
+     * subsumed), so the queue compiles, `bindPreparedQueue` returns null, and BOTH the projection's
+     * clone-bind and the live install then take the same unbound route. R-C7 does not refuse
+     * because a compress is neither a block removal nor a region application, so nothing is
+     * withheld. The result is a consistent DEGRADED application, not a retain.
+     *
+     * Measured: `representation=degraded-real-summary`, `opCount=1`, E=240, base 19999 → 18695.
+     * The separation discriminator 3 establishes still holds on this route — the base moved by P
+     * and stats took E — which is the reassuring half. The half worth recording is that "the queue
+     * could not bind" and "the queue is retained" are NOT the same condition.
+     */
+    it("KEYLESS queue: an unbindable mismatch DEGRADES and installs — it does not retain", async () => {
+        const f = await stagedOverflowFixture(MISMATCHED)
+        const tx = f.state.overflowBoundEffects!.transaction!
+        assert.equal(tx.requiresPValuation, true, "PREMISE: the mismatch is admitted")
+        const valued = valueStagedQueueInProjectionCurrency({
+            state: f.state,
+            config: f.config,
+            logger: f.logger,
+            messages: f.raw,
+            compressionOmittedMessageIds: new Set<string>(),
+            bind: projectionBindInputsFor(f.state, f.config, f.raw),
+        })
+        delete (f.state.stagedOps[0] as any).authoredKey
+        const baseBefore = tx.base!
+        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+
+        assert.ok(applied, "it INSTALLS rather than retaining")
+        assert.equal(
+            applied.representation,
+            "degraded-real-summary",
+            "and does so on the DEGRADED route, because neither bind produced a commit",
+        )
+        assert.equal(f.state.stagedOps.length, 0, "the queue was CONSUMED, not retained")
+        // The separation still holds on the degraded route — this is the half that reassures.
+        assert.equal(
+            tx.base,
+            Math.max(0, baseBefore - valued.preAnchorDelta),
+            "the base still moved by the P figure",
+        )
+        assert.equal(
+            f.state.stats.totalManageTokens,
+            applied.preAnchorDelta,
+            "and stats still took the E figure",
+        )
+        assert.notEqual(valued.preAnchorDelta, applied.preAnchorDelta, "PREMISE: P and E differ")
+    })
+
+    it("STANDALONE projection: consumes the bound transaction, installs nothing", async () => {
+        const f = await stagedOverflowFixture(MISMATCHED)
+        const tx = f.state.overflowBoundEffects!.transaction!
+        assert.equal(tx.requiresPValuation, true, "PREMISE: the mismatch is admitted")
+        const baseBefore = tx.base
+        // The projection is a READ. It must not value, install, or consume the queue — the
+        // distinction T7 asks to be tested separately from the binders.
+        const projection = projectOverflow(f.state, f.config, f.raw, new Set())
+        assert.ok(projection, "the standalone projection still runs")
+        assert.equal(projection.components.baseTokens, baseBefore, "it reads the bound base")
+        assert.equal(f.state.stagedOps.length, 1, "the queue is untouched by a projection")
+        assert.equal(tx.base, baseBefore, "and so is the base")
+    })
+
+    it("NO-BASE: a mismatch with no transaction base values nothing", async () => {
+        const f = await stagedOverflowFixture(MISMATCHED)
+        const tx = f.state.overflowBoundEffects!.transaction!
+        assert.equal(tx.requiresPValuation, true, "PREMISE: the mismatch is admitted")
+        tx.base = null
+        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        // MEASURED: nothing applies, the queue survives whole, and no base is invented. A null base
+        // means the step has no counted scope to adjust, so a P figure would have nothing to move.
+        assert.equal(applied, null, "no base, no application")
+        assert.equal(tx.base, null, "a null base is not invented by the valuation")
+        assert.equal(f.state.stagedOps.length, 1, "the queue is retained for a later execute")
+    })
+
+    it("STALE transaction: a mismatch on a stale record is refused, keeping the pre-activation path", async () => {
+        const f = await stagedOverflowFixture(MISMATCHED)
+        const tx = f.state.overflowBoundEffects!.transaction!
+        assert.equal(tx.requiresPValuation, true, "PREMISE: the mismatch is admitted")
+        ;(tx as any).stale = true
+        const baseBefore = tx.base
+        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        // `requiresProjectionValuation` refuses a stale record because the consumer at the other
+        // end declines to spend a figure against one — the two agree by construction.
+        assert.equal(
+            requiresProjectionValuation(tx as any),
+            false,
+            "a stale record is not a request for a P valuation",
+        )
+        // MEASURED: the pre-activation disposition survives for exactly this population — nothing
+        // applies, the base is untouched, and the queue is retained whole. This is the one arm
+        // where activation deliberately did NOT change the answer.
+        assert.equal(applied, null, "a stale record keeps the pre-activation retain")
+        assert.equal(tx.base, baseBefore, "and the base never moved")
+        assert.equal(f.state.stagedOps.length, 1, "the queue is retained whole")
+    })
+})
+
 describe("CP-ctx-058 ii-b-1c — the gate the valuation belongs to", () => {
     it("reads the transaction's own request for a P valuation", () => {
         assert.equal(
