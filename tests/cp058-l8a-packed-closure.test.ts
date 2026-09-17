@@ -10,7 +10,9 @@ import {
 } from "../lib/accounting/qualified-inventory.js"
 import {
     createPackageFixtureRoot,
-    PACKAGE_DEPENDENCY,
+    packageDependency,
+    PACKAGE_DEPENDENCIES,
+    PACKED_FILE_COUNT,
     runCopier,
 } from "./cp058-packed-assets.js"
 
@@ -46,8 +48,18 @@ const REAL_INVENTORY = JSON.parse(REAL_INVENTORY_TEXT) as {
     profiles: Record<string, any>[]
 }
 
-/** The packed closure BEFORE this suite adds anything: two artifacts, two manifests, six licences, the inventory. */
-const BASELINE_PACKED_FILE_COUNT = 11
+/** The packed closure BEFORE this suite adds anything — single-homed with the other consumers. */
+const BASELINE_PACKED_FILE_COUNT = PACKED_FILE_COUNT
+
+/**
+ * The loader this suite's demo vocabulary executes through — NAMED, and `gpt-tokenizer` specifically.
+ *
+ * Not "the first package asset": the `nested-loader-unpacked` case below turns on this loader also
+ * carrying a DIRECT profile, which is true of `gpt-tokenizer` and deliberately false of the Phase-B
+ * loaders, whose whole point is that liveness reaches them only through a vocabulary edge. Binding
+ * by position would silently change what that case proves the moment another package asset lands.
+ */
+const DEMO_LOADER = packageDependency("gpt-tokenizer")
 
 const DEMO_DIRECTORY = "demo-vocab"
 const DEMO_PRIMARY = `${DEMO_DIRECTORY}/vocabulary.json`
@@ -97,7 +109,7 @@ function demoVocabularyAsset(overrides: Record<string, unknown> = {}): Record<st
         bytes: primary.bytes,
         sha256: primary.sha256,
         dataFiles: [pin(DEMO_CONFIG, DEMO_CONFIG_BYTES)],
-        loaderAssetId: PACKAGE_DEPENDENCY.assetId,
+        loaderAssetId: DEMO_LOADER.assetId,
         manifestFile: DEMO_MANIFEST,
         manifestSchemaVersion: "cp-ctx-058:vocabulary-manifest-v1",
         source: {
@@ -492,8 +504,13 @@ describe("CP-ctx-058 L8a - the recursive packed closure, at the filesystem", () 
         const result = runCopier(demoFixtureRoot("nested-loader-unpacked", TEXT, FILES))
         assert.equal(result.status, 0, result.stderr)
         const report = JSON.parse(result.stdout)
-        assert.equal(report.dependencies.length, 1)
-        assert.equal(report.dependencies[0].packageName, PACKAGE_DEPENDENCY.packageName)
+        // EVERY declared dependency is reported and none packs a byte. Compared as a SET rather than
+        // by position: with several loaders, an assertion about `[0]` would be satisfied while a
+        // later dependency went unreported.
+        assert.deepEqual(
+            report.dependencies.map((entry: { packageName: string }) => entry.packageName).sort(),
+            PACKAGE_DEPENDENCIES.map((asset) => asset.packageName).sort(),
+        )
         for (const file of report.files) {
             assert.ok(
                 !file.path.includes("node_modules"),

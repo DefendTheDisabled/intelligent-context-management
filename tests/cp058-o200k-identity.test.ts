@@ -10,10 +10,12 @@ import {
 } from "../lib/accounting/o200k-body-counter.js"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
+import { qualifiedPackageAsset } from "../lib/accounting/qualified-inventory.js"
 import {
     createPackageFixtureRoot,
-    DEPENDENCY_STUB_FILES,
-    PACKAGE_DEPENDENCY,
+    dependencyStubFiles,
+    PACKAGE_DEPENDENCIES,
+    PACKED_FILE_COUNT,
     runCopier,
 } from "./cp058-packed-assets.js"
 
@@ -32,12 +34,23 @@ import {
  */
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
-const PACKAGE_SOURCE = join(ROOT, "node_modules", PACKAGE_DEPENDENCY.packageName)
+
+/**
+ * THE dependency this suite is about, resolved from the DESCRIPTOR it drives.
+ *
+ * Not "the first package asset in the inventory", which is what this read before Phase B declared
+ * three of them. Taking it from `O200K_BODY_COUNTER_DESCRIPTOR.assetId` means the tree this suite
+ * corrupts is necessarily the tree the counter under test loads: a fixture aiming at the wrong
+ * dependency cannot be written here, rather than being a mistake to avoid.
+ */
+const O200K_DEPENDENCY = qualifiedPackageAsset(O200K_BODY_COUNTER_DESCRIPTOR.assetId)
+const O200K_STUB_FILES = dependencyStubFiles(O200K_DEPENDENCY)
+const PACKAGE_SOURCE = join(ROOT, "node_modules", O200K_DEPENDENCY.packageName)
 
 /** A dependency root the preparation gate may legitimately be pointed at and corrupted. */
 function dependencyRootFixture(name: string): string {
     const root = mkdtempSync(join(tmpdir(), `cp058-dep-${name}-${process.pid}-`))
-    for (const file of DEPENDENCY_STUB_FILES) {
+    for (const file of O200K_STUB_FILES) {
         const destination = join(root, file)
         mkdirSync(dirname(destination), { recursive: true })
         copyFileSync(join(PACKAGE_SOURCE, file), destination)
@@ -66,7 +79,7 @@ describe("CP-ctx-058 L3 fixes — identity at the PREPARATION gate", () => {
 
     it("REFUSES a changed vocabulary byte — the case that passed everything in L3", () => {
         const root = dependencyRootFixture("vocabulary")
-        flipOneByte(join(root, PACKAGE_DEPENDENCY.file))
+        flipOneByte(join(root, O200K_DEPENDENCY.file))
         assert.throws(prepare(root), (error: any) => {
             assert.equal(error.code, "asset-integrity")
             assert.match(error.message, /does not match its qualified digest/)
@@ -103,7 +116,7 @@ describe("CP-ctx-058 L3 fixes — identity at the PREPARATION gate", () => {
 
     it("a refused dependency is DEPENDENCY-LOCAL: the Claude facades are unaffected", async () => {
         const root = dependencyRootFixture("isolation")
-        flipOneByte(join(root, PACKAGE_DEPENDENCY.file))
+        flipOneByte(join(root, O200K_DEPENDENCY.file))
         const registry = await createOrdinaryCounterRegistry({
             legacyCounter: LEGACY_BODY_COUNTER,
             logger: { warn() {} },
@@ -138,21 +151,25 @@ describe("CP-ctx-058 L3 fixes — identity at the BUILD gate", () => {
     }
 
     const stub = (root: string, file: string) =>
-        join(root, "node_modules", PACKAGE_DEPENDENCY.packageName, file)
+        join(root, "node_modules", O200K_DEPENDENCY.packageName, file)
 
     it("POSITIVE CONTROL: an untouched fixture builds", () => {
         const result = fixtureWith("build-clean", () => {})
         assert.equal(result.status, 0, result.stderr)
         const report = JSON.parse(result.stdout)
-        // The dependency is reported, attested, and NOT among the packed files.
-        assert.equal(report.dependencies.length, 1)
-        assert.equal(report.dependencies[0].attestation.state, "attested")
-        assert.equal(report.files.length, 11)
+        // EVERY declared dependency is reported, attested, and NOT among the packed files. Asserted
+        // over the whole set rather than `[0]`: the copier verifies every package asset, so a claim
+        // about the first one would pass while a later one went unattested.
+        assert.equal(report.dependencies.length, PACKAGE_DEPENDENCIES.length)
+        for (const dependency of report.dependencies) {
+            assert.equal(dependency.attestation.state, "attested", dependency.packageName)
+        }
+        assert.equal(report.files.length, PACKED_FILE_COUNT)
     })
 
     it("REFUSES a changed vocabulary byte", () => {
         const result = fixtureWith("build-vocabulary", (root) =>
-            flipOneByte(stub(root, PACKAGE_DEPENDENCY.file)),
+            flipOneByte(stub(root, O200K_DEPENDENCY.file)),
         )
         assert.notEqual(result.status, 0)
         assert.match(result.stderr, /Runtime asset mismatch/)
@@ -183,7 +200,7 @@ describe("CP-ctx-058 L3 fixes — identity at the BUILD gate", () => {
         const mismatched = fixtureWith("build-sri", (root) => {
             const path = join(root, "node_modules", ".package-lock.json")
             const lock = JSON.parse(readFileSync(path, "utf8"))
-            lock.packages[`node_modules/${PACKAGE_DEPENDENCY.packageName}`].integrity =
+            lock.packages[`node_modules/${O200K_DEPENDENCY.packageName}`].integrity =
                 "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
             writeFileSync(path, JSON.stringify(lock))
         })
@@ -203,7 +220,13 @@ describe("CP-ctx-058 L3 fixes — identity at the BUILD gate", () => {
         })
         assert.equal(removed.status, 0, removed.stderr)
         const report = JSON.parse(removed.stdout)
-        assert.equal(report.dependencies[0].attestation.state, "unattested")
-        assert.match(report.dependencies[0].attestation.reason, /no entry for/)
+        // The emptied lock names NO dependency, so every one of them reports unattested. Over the
+        // whole set for the same reason as the positive control: `[0]` would be satisfied by a
+        // build that still attested the others from somewhere.
+        assert.equal(report.dependencies.length, PACKAGE_DEPENDENCIES.length)
+        for (const dependency of report.dependencies) {
+            assert.equal(dependency.attestation.state, "unattested", dependency.packageName)
+            assert.match(dependency.attestation.reason, /no entry for/)
+        }
     })
 })

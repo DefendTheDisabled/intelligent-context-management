@@ -19,7 +19,7 @@ import { parseQualifiedInventory } from "../lib/accounting/qualified-inventory.j
 import {
     fixturePackageJson,
     installDependencyStub,
-    PACKAGE_DEPENDENCY,
+    PACKED_FILE_COUNT,
 } from "./cp058-packed-assets.js"
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -32,8 +32,6 @@ const ASSET_FILES = [
     "claude_utok_wasm_v5.wasm",
     "selected-ctok-v5-opus.json",
 ]
-/** two artifacts + two manifests + six licenses + the inventory the compiled loader reads. */
-const PACKED_FILE_COUNT = 11
 /** `assets[0]` in the inventory — the artifact current counting uses. */
 const ALL_FAMILY_MANIFEST = "claude-utok-all-family.json"
 const LICENSE_FILES = [

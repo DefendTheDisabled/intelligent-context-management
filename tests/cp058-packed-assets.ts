@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import {
     qualifiedPackageAsset,
     QUALIFIED_INVENTORY,
+    type QualifiedPackageAsset,
 } from "../lib/accounting/qualified-inventory.js"
 
 /**
@@ -43,8 +44,18 @@ export const PACKED_LICENSE_FILES = [
 ]
 
 /**
- * CP-ctx-058 A3 — the PACKAGE dependency, and the fixture scaffolding the copier now requires of any
- * package root it is pointed at.
+ * The size of the packed closure — a GOLDEN, and single-homed here because three suites asserted it.
+ *
+ * Deliberately a pinned number rather than one derived from the inventory. A derived count moves
+ * silently with the data and can only ever agree with it, so it could not notice a closure that grew
+ * by a file nobody intended; a golden makes that growth a review decision. Its composition today is
+ * PACKED_ASSET_FILES (4) + PACKED_LICENSE_FILES (6) + the inventory itself (1).
+ */
+export const PACKED_FILE_COUNT = 11
+
+/**
+ * CP-ctx-058 A3 — the PACKAGE dependencies, and the fixture scaffolding the copier now requires of
+ * any package root it is pointed at.
  *
  * SINGLE-HOMED HERE, and the reason is a defect this landing committed once already. The packaging
  * suite's own fixture was taught the dependency first; the THREE suites that build a packed root
@@ -52,61 +63,87 @@ export const PACKED_LICENSE_FILES = [
  * is the shape that rots as the set grows — so the scaffolding lives beside the helper every packed-root
  * consumer already calls, and a fourth consumer inherits it rather than rediscovering the failure.
  *
- * Derived from the inventory rather than hardcoded, so the stub cannot drift from the pins the copier
- * checks. Deliberately NOT the 2.2 MB vocabulary module: the copier does not re-hash it, because its
- * digest is verified against the real installed tree by the inventory test and proved functionally by
- * the 57 reference plans.
+ * ⚠ PLURAL, AND THE SINGULAR FORM WAS THE SAME DEFECT ONE SCALE LARGER. This read
+ * `assets.find(kind === "package")` — THE FIRST ONE — while `copy-runtime-assets.mjs` verifies
+ * EVERY package asset. With one dependency the two agreed by accident. Phase B declares three, so a
+ * fixture built from "the first" would present one dependency to a copier demanding three, and every
+ * packed-root consumer would fail at once. The set is taken WHOLE here so that agreement is
+ * structural rather than incidental.
+ *
+ * Derived from the inventory rather than hardcoded, so the stubs cannot drift from the pins the
+ * copier checks.
  */
-export const PACKAGE_DEPENDENCY = (() => {
-    const entry = QUALIFIED_INVENTORY.assets.find((asset) => asset.kind === "package")
-    assert.ok(entry, "fixture premise: the inventory must carry a package asset")
-    return qualifiedPackageAsset(entry.assetId)
+export const PACKAGE_DEPENDENCIES: readonly QualifiedPackageAsset[] = (() => {
+    const entries = QUALIFIED_INVENTORY.assets.filter((asset) => asset.kind === "package")
+    assert.ok(entries.length > 0, "fixture premise: the inventory must carry a package asset")
+    return Object.freeze(entries.map((entry) => qualifiedPackageAsset(entry.assetId)))
 })()
+
+/**
+ * ONE NAMED dependency — for a suite that is about a PARTICULAR backend rather than the set.
+ *
+ * A suite that means `gpt-tokenizer` must say so. Reaching for "the first package asset" is how a
+ * test comes to corrupt one dependency while asserting about another, and the failure would read as
+ * a product defect rather than as a fixture aiming at the wrong tree.
+ */
+export function packageDependency(packageName: string): QualifiedPackageAsset {
+    const asset = PACKAGE_DEPENDENCIES.find((entry) => entry.packageName === packageName)
+    assert.ok(asset, `fixture premise: the inventory must carry ${packageName}`)
+    return asset
+}
 
 /** The shipped manifest a fixture must present: the copier verifies the EXACT declared pin. */
 export function fixturePackageJson(): string {
     return JSON.stringify({
         name: "@defendthedisabled/intelligent-context-management",
-        dependencies: { [PACKAGE_DEPENDENCY.packageName]: PACKAGE_DEPENDENCY.packageVersion },
+        dependencies: Object.fromEntries(
+            PACKAGE_DEPENDENCIES.map((asset) => [asset.packageName, asset.packageVersion]),
+        ),
     })
 }
 
 /**
- * Every file a fixture root's `node_modules` must carry for the copier's package gate.
+ * Every file ONE dependency's fixture tree must carry for the copier's package gate.
  *
- * INCLUDES THE VOCABULARY as of the L3 fixes. L3 pinned it but verified it nowhere, on the argument
- * that the 57 reference plans establish it functionally; the audit falsified that with a one-byte
- * rank change that passed all 57. Both gates now hash it, so a fixture standing in for a package root
- * must carry it — about 2.2 MB per fixture, which is the price of the gate rather than an oversight.
+ * INCLUDES THE PRIMARY FILE as of the L3 fixes. L3 pinned `gpt-tokenizer`'s vocabulary but verified
+ * it nowhere, on the argument that the 57 reference plans establish it functionally; the audit
+ * falsified that with a one-byte rank change that passed all 57. Both gates now hash it, so a
+ * fixture standing in for a package root must carry it — which is the price of the gate rather than
+ * an oversight. For a Phase-B loader the same rule pins the module that EXECUTES a vocabulary.
  */
-export const DEPENDENCY_STUB_FILES: readonly string[] = Object.freeze([
-    ...PACKAGE_DEPENDENCY.pinnedFiles.map((pin) => pin.file),
-    PACKAGE_DEPENDENCY.file,
-])
+export function dependencyStubFiles(asset: QualifiedPackageAsset): readonly string[] {
+    return Object.freeze([...asset.pinnedFiles.map((pin) => pin.file), asset.file])
+}
 
-/** Install the dependency's verified files into a fixture root's `node_modules`. */
+/** Install every declared dependency's verified files into a fixture root's `node_modules`. */
 export function installDependencyStub(root: string): void {
-    const source = join(ROOT, "node_modules", PACKAGE_DEPENDENCY.packageName)
-    for (const file of DEPENDENCY_STUB_FILES) {
-        const destination = join(root, "node_modules", PACKAGE_DEPENDENCY.packageName, file)
-        mkdirSync(dirname(destination), { recursive: true })
-        copyFileSync(join(source, file), destination)
+    for (const asset of PACKAGE_DEPENDENCIES) {
+        const source = join(ROOT, "node_modules", asset.packageName)
+        for (const file of dependencyStubFiles(asset)) {
+            const destination = join(root, "node_modules", asset.packageName, file)
+            mkdirSync(dirname(destination), { recursive: true })
+            copyFileSync(join(source, file), destination)
+        }
     }
     // The installed tree's own attestation, which the copier compares against the inventory's npm
     // integrity. Written from the inventory so a fixture is attested by default; the acceptance
-    // suite mutates it to drive the refusal.
+    // suite mutates it to drive the refusal. EVERY dependency gets a row: the copier attests each
+    // one, so a lock naming only the first would report the rest as unattested.
     const lockPath = join(root, "node_modules", ".package-lock.json")
     mkdirSync(dirname(lockPath), { recursive: true })
     writeFileSync(
         lockPath,
         JSON.stringify({
-            packages: {
-                [`node_modules/${PACKAGE_DEPENDENCY.packageName}`]: {
-                    version: PACKAGE_DEPENDENCY.packageVersion,
-                    resolved: PACKAGE_DEPENDENCY.provenance.resolved,
-                    integrity: PACKAGE_DEPENDENCY.provenance.integrity,
-                },
-            },
+            packages: Object.fromEntries(
+                PACKAGE_DEPENDENCIES.map((asset) => [
+                    `node_modules/${asset.packageName}`,
+                    {
+                        version: asset.packageVersion,
+                        resolved: asset.provenance.resolved,
+                        integrity: asset.provenance.integrity,
+                    },
+                ]),
+            ),
         }),
     )
 }
