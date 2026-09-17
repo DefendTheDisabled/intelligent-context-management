@@ -1,7 +1,6 @@
 import type { ActiveRepresentationTable, MatrixOperation } from "../state/types"
 import { buildManagementActiveView } from "./target-classification"
 import { classifyOperation } from "./active-representation"
-import { countToolTokens } from "../token-utils"
 import type {
     SessionState,
     WithParts,

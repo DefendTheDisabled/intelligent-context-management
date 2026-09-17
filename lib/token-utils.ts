@@ -520,11 +520,6 @@ export function collectMessageContents(msg: WithParts): string[] {
     return contents
 }
 
-export function countToolTokens(part: any): number {
-    const contents = extractToolContent(part)
-    return estimateTokensBatch(contents)
-}
-
 /**
  * Value a prune's reduction from complete canonical before/after parts, not raw bytes behind
  * an unavailable form or a flat managed mark. The common renderer supplies output stubbing,

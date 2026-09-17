@@ -3,7 +3,13 @@ import assert from "node:assert/strict"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { applyQueueOnOverflowPreflight, updateContextUsage } from "../lib/hooks.js"
-import { activeOrdinaryCounter, bodyCounterId, countBody } from "../lib/state/ordinary-accounting.js"
+import {
+    activeOrdinaryCounter,
+    bodyCounterId,
+    countBody,
+    resolveEpochBodyCounter,
+} from "../lib/state/ordinary-accounting.js"
+import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { syncToolCache } from "../lib/state/tool-cache.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import { LEGACY_BODY_PROFILE_ID } from "../lib/accounting/legacy-body-counter.js"
@@ -108,21 +114,53 @@ class LegacyCounterInvoked extends Error {
  * positive event: the leaf can only pass by actually executing the producer to completion. The
  * calibration leaf below closes the remaining half by proving this instrument DOES fire when a
  * genuine legacy route reaches it.
+ *
+ * ⚠ L6 FIXES / AUDIT F-1 — IT NOW COVERS THE DESCRIPTOR ROUTE TOO, and the reason is a measured
+ * blind spot rather than symmetry for its own sake. The L6b form replaced `registry.legacy` ONLY,
+ * exactly as `recordLegacyCalls` does, so it shared that recorder's measured blind spot: a producer
+ * reaching Claude-2 arithmetic through `resolveDescriptor(legacy descriptor)` — `ordinary-accounting.ts:249`
+ * and `overflow-currency.ts:623` — passed straight through it. `recordLegacyArithmetic` below was
+ * written because that gap produced a confident ZERO on a route that was demonstrably counting;
+ * the THROWING form inherited the same gap and nothing said so. It is now wrapped the same way,
+ * so the four producer leaves are absences over BOTH registry routes rather than over one.
+ *
+ * `countBatch` also returns `number`, not `number[]` (`OrdinaryBodyCounter`). The old declaration
+ * typechecked only because the assignment target is `any`; a throwing body never returns, so the
+ * error was inert — but an untrue signature in an instrument is the kind of thing a later reader
+ * reasons from.
+ *
+ * ⚠ WHAT IT STILL CANNOT SEE, STATED RATHER THAN LEFT FOR A READER TO DISCOVER. Both routes above
+ * go through `state.ordinaryCounters`, which is the only thing a registry swap can reach. Claude-2
+ * is ALSO reachable with no registry at all — `token-utils.ts`'s module-level `countTokens` calls
+ * `countLegacyBody` directly (`:9`, `:266`) — and no instrument in this suite can observe that. It
+ * is guarded instead by the source census in `cp058-claude2-reach-census.test.ts`, which is a
+ * different KIND of evidence and is labelled as such in CP §11's row.
  */
 function forbidLegacyCalls(state: { ordinaryCounters: any }): void {
     const registry = state.ordinaryCounters
     const inner: OrdinaryBodyCounter = registry.legacy
+    const forbidding = {
+        ...inner,
+        count(_value: string): number {
+            throw new LegacyCounterInvoked("count")
+        },
+        countBatch(_values: readonly string[]): number {
+            throw new LegacyCounterInvoked("countBatch")
+        },
+    }
+    // Field-by-field, for the reason `recordLegacyArithmetic` gives below: the descriptor reaching
+    // `resolveDescriptor` is rebuilt from the epoch STRING, so it is never the same object as the
+    // counter it names.
+    const isLegacyDescriptor = (d: any) =>
+        !!d &&
+        d.profileId === inner.profileId &&
+        d.algorithmRevision === inner.algorithmRevision &&
+        d.assetId === inner.assetId
     state.ordinaryCounters = {
         ...registry,
-        legacy: {
-            ...inner,
-            count(_value: string): number {
-                throw new LegacyCounterInvoked("count")
-            },
-            countBatch(_values: readonly string[]): number[] {
-                throw new LegacyCounterInvoked("countBatch")
-            },
-        },
+        legacy: forbidding,
+        resolveDescriptor: (d: any) =>
+            isLegacyDescriptor(d) ? forbidding : registry.resolveDescriptor(d),
     }
 }
 
@@ -162,13 +200,37 @@ function assertModernSelection(f: Fixture) {
  * asserting an absence would have passed and established nothing.
  *
  * ⚠ AND IT BOUNDS WHAT THE SIBLING LEAVES ABOVE PROVE, which is worth stating rather than leaving
- * for a reader to discover. `recordLegacyCalls`/`forbidLegacyCalls` reach a producer that reads
+ * for a reader to discover. `recordLegacyCalls` reaches a producer that reads
  * `state.ordinaryCounters.legacy` DIRECTLY — which is what the retired twin did everywhere, and
- * what `dd`/`de2`/`de3` establish reachability for. They do NOT reach a producer that resolves
- * legacy by descriptor. On a MODERN route that gap is not a hole: `resolveEpochBodyCounter` there
- * resolves the modern descriptor, and every remaining legacy read in `lib/` is a direct `.legacy`
- * read (`reading-provenance.ts:289` builds the legacy epoch from `counters.legacy` itself). So the
- * sibling absences stand — but they stand on that reasoning, not on this instrument's reach.
+ * what `dd`/`de2`/`de3` establish reachability for. It does NOT reach a producer that resolves
+ * legacy by descriptor; this recorder and the throwing form both do.
+ *
+ * ⚠ CORRECTED BY THE L6 AUDIT (F-1). This docblock used to bound that gap with a negative claim —
+ * "on a MODERN route … every remaining legacy read in `lib/` is a direct `.legacy` read
+ * (`reading-provenance.ts:289` builds the legacy epoch from `counters.legacy` itself)" — and plan
+ * §7.57 finding 3 carried the same sentence. IT IS FALSE AS WRITTEN, and the audit measured the
+ * consequence rather than arguing it: a restoring mutation identical to `dd` in every respect but
+ * ONE — where the legacy counter comes from — killed 6 leaves through `state.ordinaryCounters` and
+ * **0 of 4,352** when it reached the same arithmetic registry-externally.
+ *
+ * `lib/` reaches Claude-2 by THREE routes, enumerated rather than sampled:
+ *
+ *   1. `registry.legacy` — 7 sites (`context-observation.ts:255,881,888`; `ordinary-accounting.ts:257`;
+ *      `reading-provenance.ts:289,299`; and, until the L6 fixes round removed it as write-only dead
+ *      code, `overflow-protection.ts:708`). Seen by all three instruments here.
+ *   2. `registry.resolveDescriptor(legacy descriptor)` — `ordinary-accounting.ts:249` and
+ *      `overflow-currency.ts:623`. Seen by this recorder and, since the L6 fixes round, by
+ *      `forbidLegacyCalls`. NOT seen by `recordLegacyCalls`.
+ *   3. module-level `countLegacyBody`, OUTSIDE the registry entirely — `token-utils.ts:9,266`
+ *      (`countTokens`) → `estimateTokensBatch:269`. **No instrument in this suite can see route 3**,
+ *      and no registry swap ever could: there is no registry in the path to swap.
+ *
+ * So the sibling absences stand over routes 1 and 2 on this instrument's reach, and route 3 is
+ * guarded by a different kind of evidence — the source census in
+ * `cp058-claude2-reach-census.test.ts`, which enumerates every reach in `lib/` and fails on an
+ * unsanctioned one. CP §11's row states that split rather than rounding it up to "the sentinel
+ * covers it": the forward risk F-1 names is a future producer pricing a body with `countTokens` on
+ * a qualified modern route, which would break §6's endpoint and leave every leaf here green.
  */
 function recordLegacyArithmetic(state: { ordinaryCounters: any }): () => number {
     const registry = state.ordinaryCounters
@@ -643,6 +705,74 @@ describe("CP-ctx-058 L6 — legacy-call sentinel: the twin is never invoked, per
             () => activeOrdinaryCounter(f.state).count("a body a legacy route would count"),
             (error: unknown) => error instanceof LegacyCounterInvoked,
             "the forbidding counter must raise ITS OWN named error, not merely fail somehow",
+        )
+    })
+
+    it("INSTRUMENT CALIBRATION (throwing form, DESCRIPTOR route): the forbidding counter fires through `resolveDescriptor`, and a genuine legacy route still counts ONCE", async () => {
+        // ⚠ THE SECOND HALF OF THE CALIBRATION ABOVE, added by the L6 fixes round for audit F-1.
+        //
+        // The leaf above establishes that the forbidding counter raises when legacy is reached as
+        // `registry.legacy` — route 1. The four producer leaves now also claim an absence over
+        // route 2, `registry.resolveDescriptor(legacy descriptor)`, and an absence is worth exactly
+        // what its instrument's reach is worth. Before the fixes round the throwing form did not
+        // wrap `resolveDescriptor` at all, so its route-2 absences were vacuous in the precise way
+        // `recordLegacyArithmetic`'s docblock describes: the swap was invisible to the path under
+        // test. This leaf is what stops that from silently recurring.
+        //
+        // ONE VARIABLE, and it is the instrument. Both arms take the identical genuine legacy
+        // route, build the identical epoch, resolve the identical descriptor, and invoke the
+        // resolved counter with the identical body. Only the wrapper installed on the registry
+        // differs, so the two answers can only differ because of it.
+        const BODY = "a body a descriptor-resolved legacy route would count"
+
+        // ── ARM 1 — THE POSITIVE, asserted as a COUNT ───────────────────────────────────────
+        // CP §10.3 discriminator 1: "A true legacy route must invoke legacy." The modern arms
+        // assert silence, and silence is what a broken instrument also produces — so the positive
+        // is asserted here as a number rather than inferred from the modern leaves passing.
+        const recorded = legacyHoldFixture()
+        const legacyEpoch = buildOrdinaryCounterEpoch(IDENTITY, recorded.state.ordinaryCounters.legacy)
+        assert.ok(legacyEpoch, "PREMISE: the legacy counter yields a well-formed epoch to resolve")
+        const calls = recordLegacyArithmetic(recorded.state)
+        const resolvedRecorder = resolveEpochBodyCounter(recorded.state, legacyEpoch)
+        assert.ok(
+            resolvedRecorder,
+            "PREMISE: the registry RESOLVES the legacy descriptor — route 2 exists on this fixture",
+        )
+        const counted = resolvedRecorder.count(BODY)
+        assert.ok(counted > 0, "PREMISE: the resolved counter produced a real count, not a zero")
+        assert.equal(
+            calls(),
+            1,
+            "a descriptor-resolved legacy route counts through legacy exactly once — never zero, never twice",
+        )
+
+        // ── ARM 2 — THE THROWING FORM, SAME PATH ───────────────────────────────────────────
+        // The epoch is built BEFORE the wrapper is installed, matching the after-construction
+        // scoping both instruments use, and then asserted EQUAL to arm 1's: without that, the two
+        // arms could be resolving different descriptors and the comparison would be void.
+        const forbidden = legacyHoldFixture()
+        const forbiddenEpoch = buildOrdinaryCounterEpoch(
+            IDENTITY,
+            forbidden.state.ordinaryCounters.legacy,
+        )
+        assert.equal(
+            forbiddenEpoch,
+            legacyEpoch,
+            "PREMISE: both arms resolve the IDENTICAL descriptor — the only variable is the instrument",
+        )
+        forbidLegacyCalls(forbidden.state)
+        const resolvedForbidder = resolveEpochBodyCounter(forbidden.state, forbiddenEpoch!)
+        assert.ok(
+            resolvedForbidder,
+            "PREMISE: the throwing form RESOLVES the descriptor rather than refusing it — a null here would make the throw below unreachable for the wrong reason",
+        )
+        // Invoked DIRECTLY, for the reason the leaf above gives: `countBody` wraps any counter
+        // failure into an `OrdinaryAccountingError`, so going through it would let an unrelated
+        // failure inside the bracket read as this one.
+        assert.throws(
+            () => resolvedForbidder.count(BODY),
+            (error: unknown) => error instanceof LegacyCounterInvoked,
+            "the forbidding counter must raise ITS OWN named error through the DESCRIPTOR seam, not merely fail somehow",
         )
     })
 
