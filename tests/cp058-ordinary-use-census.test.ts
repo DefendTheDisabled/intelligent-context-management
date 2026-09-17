@@ -46,10 +46,13 @@ const SESSION_BOUND = [
     "activeOrdinaryCounter(",
     "resolveEpochBodyCounter(",
     "sessionBoundCounter(",
+    "selectedBodyCounter(",
     "counters.ordinary",
-    "paired.ordinary",
-    "ordinary,", // the local `pairedBodyCounter` assigns from `activeOrdinaryCounter`
-    "active,", // `post-management-baseline`'s local, likewise
+    // CP-ctx-058 L6b — `paired.ordinary` and `ordinary,` REMOVED WITH `pairedBodyCounter`. Both
+    // named locals that only existed on the twin's helper. Their successor local is recognised
+    // structurally by `governingLocalBinding` rather than by name; see the note there for why
+    // adding the new name here instead would have blinded this census.
+    "active,", // `post-management-baseline`'s local, assigned from a binding call
     "decision.counter", // `CounterDecision.counter`, resolved through the same path
     "basis.counter",
 ]
@@ -150,6 +153,52 @@ function governingDelegatedSite(
     return null
 }
 
+/** The calls that RESOLVE a session-bound counter. A local assigned from one of these is bound. */
+const BINDING_CALLS = [
+    "activeOrdinaryCounter(",
+    "resolveEpochBodyCounter(",
+    "sessionBoundCounter(",
+    "selectedBodyCounter(",
+]
+
+/**
+ * CP-ctx-058 L6b — A LOCAL ASSIGNED FROM A BINDING CALL, RECOGNISED STRUCTURALLY.
+ *
+ * `pairedBodyCounter` retired, and with it the two comma-suffixed locals `SESSION_BOUND` recorded
+ * by name (`ordinary,`, `paired.ordinary`). Its successor `selectedBodyCounter(state)` is assigned
+ * to a local named `counter` at thirteen sites, which the classifier then read as UNCLASSIFIED.
+ *
+ * ⚠ THE OBVIOUS FIX IS THE WRONG ONE. Adding a bare `counter` to `SESSION_BOUND` would classify
+ * EVERY bare `counter` in `lib/` as bound, because `SESSION_BOUND` is tested first — short-
+ * circuiting the delegated-parameter rule immediately below, whose entire purpose is that a bare
+ * parameter named `counter` is pardoned ONLY where a recorded site's anchor governs. That is the
+ * blanket pardon L5a removed, and `counter` is precisely the name that bypassed the mark three
+ * times. It would have turned this census green by blinding it.
+ *
+ * So the binding is established the same way delegation is: walk back from the call to the
+ * nearest assignment TO THAT IDENTIFIER, and require it to come from a binding call. Walking
+ * stops at the first line opening a different function, and an assignment from anything else
+ * returns false rather than continuing — a local rebound from `registry.legacy` must NOT inherit
+ * a binding recorded further up. `??=` is matched beside `=` because the lazy resolution in
+ * `certified-closure-valuation` uses it.
+ */
+function governingLocalBinding(
+    lines: readonly string[],
+    lineIndex: number,
+    name: string,
+): boolean {
+    if (!/^[\w$]+$/.test(name)) return false
+    const assignment = new RegExp(`\\b${name}\\s*(?:\\?\\?=|=)[^=]`)
+    for (let i = lineIndex; i >= 0; i--) {
+        const line = lines[i]!
+        if (assignment.test(line)) {
+            return BINDING_CALLS.some((call) => line.includes(call))
+        }
+        if (i < lineIndex && FUNCTION_DECLARATION.test(line)) break
+    }
+    return false
+}
+
 /** Classify one `countBody(<expr>, …)` call by the counter expression it passes, at its own site. */
 export function classifyCounterArgument(
     argument: string,
@@ -184,6 +233,11 @@ export function classifyCounterArgument(
     if (DELIBERATELY_UNBOUND.some(([form]) => matchesForm(form))) {
         return "deliberately-unbound"
     }
+    // Checked AFTER the recorded forms and BEFORE the delegated-parameter rule: a local whose own
+    // assignment comes from a binding call is bound wherever it sits, but it must not pre-empt an
+    // explicitly recorded exemption, and it must not pardon a bare parameter that has no
+    // governing assignment at all.
+    if (governingLocalBinding(lines, lineIndex, arg)) return "session-bound"
     // A bare parameter named `counter` is a delegation ONLY where a RECORDED site's anchor still
     // governs. Anywhere else it is exactly the shape that bypassed the mark three times, and stays
     // unclassified.
@@ -334,10 +388,34 @@ describe("CP-058 L4 fixes 4 — ordinary-use source census", () => {
 
     it("records the census, so a later reader sees WHICH sites are unbound and why", () => {
         const unbound = sites.filter((s) => s.classification === "deliberately-unbound")
-        // The legacy twin is expected to appear; its exemption is the one that must stay visible.
-        assert.ok(
-            unbound.length >= 1,
-            "the legacy twin's unbound counts should be present and named, not absent",
+        // CP-ctx-058 L6b — THE CATEGORY IS NOW EMPTY, and the assertion inverts to say so.
+        //
+        // It previously required at least one: the twin's own unbound counts, whose exemption had
+        // to stay visible precisely because counting with a discarded counterpart must never be
+        // disclosed as the basis that shaped the user's numbers. §5.5 removes those call sites, so
+        // EVERY ordinary count in `lib/` now reaches its counter through the session binding. That
+        // is a strengthening, and pinning it at zero is what stops a future unbound count from
+        // being waved through by a category that no longer has a reason to be occupied.
+        //
+        // ⚠ ZERO IS ONLY A RESULT IF THE CLASSIFIER CAN STILL RETURN NON-ZERO. An empty category
+        // and a classifier that has forgotten the shape are the same observation from here, so the
+        // recorded forms stay in `DELIBERATELY_UNBOUND` and the control below feeds one through
+        // the real classifier and requires it to be named. Without that, this leaf would pass on a
+        // census that had stopped looking.
+        assert.deepEqual(
+            unbound.map((s) => `${s.file}:${s.line} countBody(${s.argument.trim()}`),
+            [],
+            "no lib/ site counts with a deliberately unbound counter after the twin's removal",
+        )
+        const control = censusOf(
+            "const n = countBody(counters.legacy, text)",
+            "state\\ordinary-accounting.ts",
+        )
+        assert.equal(control.length, 1, "PREMISE: the control's call is seen at all")
+        assert.equal(
+            control[0]!.classification,
+            "deliberately-unbound",
+            "the classifier must still RECOGNISE an unbound legacy count, or the zero above is vacuous",
         )
         for (const site of unbound) {
             const reason = DELIBERATELY_UNBOUND.find(([form]) =>

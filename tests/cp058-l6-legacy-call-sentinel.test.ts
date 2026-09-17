@@ -82,6 +82,48 @@ function recordLegacyCalls(state: { ordinaryCounters: any }): () => number {
     return () => calls
 }
 
+/** CP-ctx-058 L6b — the error the forbidding counter raises. A named class rather than a bare
+ *  `Error` so the calibration below can assert that the throw came from THIS instrument and not
+ *  from some unrelated failure on the same path, which would otherwise read as a pass. */
+class LegacyCounterInvoked extends Error {
+    constructor(method: string) {
+        super(`LEGACY COUNTER INVOKED via ${method}`)
+        this.name = "LegacyCounterInvoked"
+    }
+}
+
+/**
+ * CP-ctx-058 L6b — CP §10.3 discriminator 1: the recorder becomes a counter that THROWS.
+ *
+ * Installed exactly as `recordLegacyCalls` installs its wrapper — same registry spread, same two
+ * methods, same after-construction scoping — so the two instruments observe the identical surface
+ * and reachability established for one transfers to the other. The descriptor fields are spread
+ * through unchanged for the same reason given above: they are identity, not behaviour.
+ *
+ * WHY A THROW RATHER THAN A ZERO. A recorder asserting `calls() === 0` cannot distinguish "the
+ * twin was never invoked" from "my wrapper was never installed on the path that runs" — both
+ * report zero, and the second is a vacuous pass. A throw converts the negative claim into a
+ * positive event: the leaf can only pass by actually executing the producer to completion. The
+ * calibration leaf below closes the remaining half by proving this instrument DOES fire when a
+ * genuine legacy route reaches it.
+ */
+function forbidLegacyCalls(state: { ordinaryCounters: any }): void {
+    const registry = state.ordinaryCounters
+    const inner: OrdinaryBodyCounter = registry.legacy
+    state.ordinaryCounters = {
+        ...registry,
+        legacy: {
+            ...inner,
+            count(_value: string): number {
+                throw new LegacyCounterInvoked("count")
+            },
+            countBatch(_values: readonly string[]): number[] {
+                throw new LegacyCounterInvoked("countBatch")
+            },
+        },
+    }
+}
+
 async function modernFixture(): Promise<Fixture> {
     const { registry } = await injectedModernRegistry()
     const f = productionFixture({ identity: IDENTITY, ordinaryCounters: registry })
@@ -105,8 +147,8 @@ function assertModernSelection(f: Fixture) {
     )
 }
 
-describe("CP-ctx-058 L6 — legacy-call sentinel: the twin's live footprint, per producer", () => {
-    it("EXPLICIT EXECUTE (bound): stage→compile→bind→install invokes the legacy counter", async () => {
+describe("CP-ctx-058 L6 — legacy-call sentinel: the twin is never invoked, per producer", () => {
+    it("EXPLICIT EXECUTE (bound): stage→compile→bind→install NEVER invokes the legacy counter", async () => {
         // Producer: the bind callback (`hooks.ts`/`execute.ts` supply `countLegacySummaryTokens`,
         // guard site #7 at `bind.ts:565-572`) plus every per-target legacy valuation the staging
         // tools carried into the commit.
@@ -122,16 +164,15 @@ describe("CP-ctx-058 L6 — legacy-call sentinel: the twin's live footprint, per
             "PREMISE: a compress reached the queue",
         )
 
-        const calls = recordLegacyCalls(f.state)
+        forbidLegacyCalls(f.state)
         const applied = await f.execute(true)
+        // The claim is the ABSENCE of a throw: reaching this line means the whole
+        // stage→compile→bind→install path ran to completion without touching the twin. The
+        // premise guards the vacuous reading — a path that produced nothing would also not throw.
         assert.ok(applied, "PREMISE: the explicit execute produced a result")
-        assert.ok(
-            calls() > 0,
-            "TODAY: the bound explicit-execute path computes a Claude-2 counterpart; L6 takes it to zero",
-        )
     })
 
-    it("EXPLICIT EXECUTE (degraded): the unbound install invokes the legacy counter", async () => {
+    it("EXPLICIT EXECUTE (degraded): the unbound install NEVER invokes the legacy counter", async () => {
         // A DISTINCT PRODUCER, not a second sample of the one above. On the bound route `bind`
         // evaluates the summary valuation once in `prepare`; the degraded route values inside
         // `valueQueueApplication`'s own arm (`staged-queue.ts` degraded accumulator). Plan §7.29
@@ -142,15 +183,14 @@ describe("CP-ctx-058 L6 — legacy-call sentinel: the twin's live footprint, per
         assertModernSelection(f)
         await f.compress()
 
-        const calls = recordLegacyCalls(f.state)
-        await f.execute(false)
-        assert.ok(
-            calls() > 0,
-            "TODAY: the degraded explicit-execute path computes a Claude-2 counterpart; L6 takes it to zero",
-        )
+        forbidLegacyCalls(f.state)
+        const degraded = await f.execute(false)
+        // As above, the absence of a throw is the claim; the premise keeps a no-op from reading
+        // as a clean run. The degraded arm still returns a result — it is unbound, not inert.
+        assert.ok(degraded, "PREMISE: the degraded execute produced a result")
     })
 
-    it("AUTONOMOUS PREFLIGHT: the overflow queue-application path invokes the legacy counter", async () => {
+    it("AUTONOMOUS PREFLIGHT: the overflow queue-application path NEVER invokes the legacy counter", async () => {
         // Producer: `applyQueueOnOverflowPreflight` → `applyStagedQueue`. This is the path the
         // agent does not invoke, so it is the one a producer census by inspection is most likely to
         // miss — and it is the transport floor's own recovery tier.
@@ -161,16 +201,12 @@ describe("CP-ctx-058 L6 — legacy-call sentinel: the twin's live footprint, per
         assertModernSelection(f)
         await f.compress()
 
-        const calls = recordLegacyCalls(f.state)
+        forbidLegacyCalls(f.state)
         const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
         assert.ok(applied, "PREMISE: the preflight actually applied the staged queue")
-        assert.ok(
-            calls() > 0,
-            "TODAY: autonomous queue application computes a Claude-2 counterpart; L6 takes it to zero",
-        )
     })
 
-    it("HOLD GROWTH: the ordinary binder's post-management growth walk invokes the legacy counter", async () => {
+    it("HOLD GROWTH: the ordinary binder's post-management growth walk NEVER invokes the legacy counter", async () => {
         // Producer: the SECOND growth walk (`sync.ts:324-328`, guard site #5) and the counterpart
         // baseline arithmetic (`post-management-baseline.ts:128-129`, guard site #6). Neither is
         // reachable from `pairedBodyCounter`'s call sites — they resolve their own counters — which
@@ -188,16 +224,49 @@ describe("CP-ctx-058 L6 — legacy-call sentinel: the twin's live footprint, per
         )
 
         const grown = [...f.raw, message("growth", 10, [text("growth-text", "new content ".repeat(60))])]
-        const calls = recordLegacyCalls(f.state)
+        forbidLegacyCalls(f.state)
         updateContextUsage(f.state, f.config, f.logger, grown, new Set(), false)
+        // The `derived` provenance is the load-bearing premise here: it establishes that the step
+        // actually took the HOLD growth path. Without it a step that adopted a fresh reading would
+        // walk nothing, touch no counter, and pass this leaf while testing nothing at all.
         assert.equal(
             f.state.contextAwareness.lastTokenCountProvenance,
             "derived",
             "PREMISE: the step took the derived HOLD path rather than adopting a fresh reading",
         )
-        assert.ok(
-            calls() > 0,
-            "TODAY: HOLD growth walks the view twice, once per currency; L6 leaves one walk",
+    })
+
+    it("INSTRUMENT CALIBRATION (throwing form): the forbidding counter DOES fire when a legacy route reaches it", async () => {
+        // ⚠ THE LEAF THAT STOPS THE FOUR ABOVE FROM PASSING VACUOUSLY. Each of them asserts an
+        // ABSENCE — no throw escaped the producer. An absence is satisfied just as well by an
+        // instrument that was never reached as by a twin that is genuinely gone, and those two
+        // readings are indistinguishable from a green tree. This leaf discriminates them.
+        //
+        // WHAT THIS ESTABLISHES, EXACTLY, and what it leans on. It shows the forbidding counter
+        // raises when legacy resolution reaches it. It does NOT by itself show that the four
+        // producer paths resolve to an installed counter — that half is carried by the recorder
+        // calibration below, which drives a REAL production path (`syncToolCache` under a legacy
+        // basis) through the identical installation and observes the wrapper being hit. The two
+        // instruments install the same way, over the same two methods, at the same point in the
+        // fixture's life, so reachability shown for one transfers to the other and only the
+        // raising behaviour was left to demonstrate. Stated rather than assumed, because a
+        // calibration whose scope is overclaimed is worse than none.
+        //
+        // The counter is invoked DIRECTLY rather than through `countBody`, which wraps any
+        // counter failure into an `OrdinaryAccountingError`; going through it would test the
+        // wrapper's behaviour and let a different failure inside the bracket read as this one.
+        const f = await modernFixture()
+        f.state.ordinaryCounterEpoch = null
+        forbidLegacyCalls(f.state)
+        assert.equal(
+            activeOrdinaryCounter(f.state).profileId,
+            f.state.ordinaryCounters.legacy.profileId,
+            "PREMISE: with no accepted epoch the selected counter IS the declared legacy fallback",
+        )
+        assert.throws(
+            () => activeOrdinaryCounter(f.state).count("a body a legacy route would count"),
+            (error: unknown) => error instanceof LegacyCounterInvoked,
+            "the forbidding counter must raise ITS OWN named error, not merely fail somehow",
         )
     })
 
