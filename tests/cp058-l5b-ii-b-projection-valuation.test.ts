@@ -43,8 +43,13 @@ import {
     prepareStagedQueue,
     resolveAppliedCandidate,
 } from "../lib/state/staged-queue.js"
-import { measureMessageTokenPairFor } from "../lib/tools/compress.js"
-import { pairedBodyCounter } from "../lib/state/ordinary-accounting.js"
+import {
+    collectRemovedMass,
+    measureMessageTokenPairFor,
+    removedMassOverhead,
+    resolveRemovedMassRepresentation,
+} from "../lib/tools/compress.js"
+import { countBody, pairedBodyCounter } from "../lib/state/ordinary-accounting.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { blockGrantKey, generateStableId, isIcmGeneratedMessage } from "../lib/messages/utils.js"
 import { resolveRequestTailBoundary } from "../lib/state/bind.js"
@@ -278,6 +283,184 @@ describe("CP-ctx-058 ii-b-1c R-C3 (ii) — STAGING-vs-APPLY DIVERGENCE, measured
         console.log(
             `[R-C3 (ii)] staging-vs-apply divergence: β(E)=${beta} E-record total=${applied.totalDelta} ` +
                 `divergence=${divergence}`,
+        )
+    })
+})
+
+/**
+ * ⚠ ITEM 3 — THE −25 RESIDUAL, ITEMISED TERM BY TERM RATHER THAN NAMED.
+ *
+ * §7.45 measured the divergence at −29, ruled that design C was missing per-message framing, added
+ * the term, and measured −25 remaining. §7.45 and §7.48 both recorded "the staging-vs-apply method
+ * difference" as its explanation — which is a HYPOTHESIS until the terms are shown, and it was
+ * asked for twice. This shows them.
+ *
+ * E's arithmetic is `countBody(contents) + removedMassOverhead(collected)` over a membership walk
+ * (`compress.ts:992-1089`), plus consumed summaries, less the summary it mints. Design C's is a
+ * before/after view difference of `presentedPartContribution` texts plus a framing allowance per
+ * in-scope message present in each view. EVERY E TERM BELOW IS DERIVED FROM THE PRODUCTION
+ * FUNCTION, never from a re-typed constant: `MSG_OVERHEAD`/`TOOL_OVERHEAD`/`THINKING_OVERHEAD` are
+ * module-private in `compress.ts`, and a second copy here would be the drift class this CP has
+ * closed at four addresses. Each is extracted by asking `removedMassOverhead` for one count at a
+ * time — the production function, one term per call.
+ *
+ * Design C's split uses calibration (i)'s established identity rather than a second scope
+ * predicate: with a physically distinct doubling counter, `doubled = 2·text + framing` and
+ * `figure = text + framing`, so `text = doubled − figure` and `framing = figure − text`.
+ */
+describe("CP-ctx-058 ii-b-1c — the −25 residual, ITEMISED", () => {
+    it("reconstructs E from its own terms, then diffs each against design C's", async () => {
+        const f = await stagedOverflowFixture(MATCHED)
+        const op: any = f.state.stagedOps[0]
+        assert.equal(op.tool, "compress", "premise: the fixture's queue is the compress this measures")
+
+        // ---- E's SIDE, through E's own producers -------------------------------------------
+        //
+        // ⚠ THE OP MUST BE OUT OF `stagedOps` WHILE ITS OWN MASS IS RESOLVED, and discovering why
+        // cost a void instrument — recorded because it is `71a086f`'s defect class, reproduced.
+        // `resolveRemovedMassRepresentation` renders the removed subset through the real
+        // `applyManagement` under a speculative omission overlay built from `state.stagedOps`. With
+        // THIS compress staged, the overlay already omits R1/R2, so the subset renders EMPTY and
+        // every term reads 0 — measured `copyIds=[] directFilter=2`, i.e. the same filter over the
+        // same array finds both messages directly. E's own producer never meets this because it
+        // runs at STAGING time, before the op joins the queue. Removing it for the call reproduces
+        // that condition exactly; the premise below is what stops a silent empty from passing.
+        const savedOps = f.state.stagedOps
+        f.state.stagedOps = [] as any
+        const rep = resolveRemovedMassRepresentation(
+            f.state,
+            f.config,
+            f.raw,
+            op.manageableMessageIds,
+            op.consumedBlockIds,
+        )
+        f.state.stagedOps = savedOps
+        assert.equal(f.state.stagedOps.length, 1, "premise: the queue is restored after the resolve")
+        assert.ok(rep, "premise: E's removed-mass representation resolves")
+        // ⚠ THE NON-DEGENERATE PREMISE, AND IT IS WHAT CAUGHT THE VOID INSTRUMENT. An empty subset
+        // prices every term at 0, and a table of zeros reads exactly like "design C already carries
+        // what E carries" — a false agreement, in the direction that looks like good news.
+        assert.equal(
+            rep.removedCopy.length,
+            op.manageableMessageIds.length,
+            `premise: the removed subset rendered non-empty (${JSON.stringify(rep.removedCopy.map((m: any) => m.info.id))})`,
+        )
+        const collected = collectRemovedMass(
+            rep.estimateState,
+            rep.removedIds,
+            rep.removedCopy,
+            rep.omittedMessageIds,
+            rep.unwithheldActive,
+        )
+        const counters = pairedBodyCounter(f.state)
+        const only = (k: "msgCount" | "toolCount" | "thinkingCount") =>
+            removedMassOverhead({
+                contents: [],
+                msgCount: k === "msgCount" ? collected.msgCount : 0,
+                toolCount: k === "toolCount" ? collected.toolCount : 0,
+                thinkingCount: k === "thinkingCount" ? collected.thinkingCount : 0,
+            })
+        const eText = countBody(counters.ordinary, collected.contents)
+        const eMsgOverhead = only("msgCount")
+        const eToolOverhead = only("toolCount")
+        const eThinkOverhead = only("thinkingCount")
+        const eConsumedSummaries = countBody(counters.ordinary, rep.consumedSummaries)
+        // THE PRODUCER'S OWN SCALAR, not a re-count. The op carries `expandedSummary` (the text)
+        // and `newSummaryTokens` (its counted cost); there is no `op.summary`, and asking
+        // `countBody` for one returned 0 — a term that silently vanished from the first draft of
+        // this table and made the reconstruction miss by exactly the summary.
+        const eSummaryCost = op.newSummaryTokens as number
+        assert.ok(eSummaryCost > 0, "premise: the compress minted a summary with a counted cost")
+
+        // ⚠ THE E SIDE MUST RECONSTRUCT E'S OWN FIGURE BEFORE ANY DIFF MEANS ANYTHING. An
+        // itemisation that does not close is a list of plausible numbers, not an account.
+        const eRebuilt =
+            eText + eMsgOverhead + eToolOverhead + eThinkOverhead + eConsumedSummaries - eSummaryCost
+        assert.equal(
+            eRebuilt,
+            op.plannedDelta,
+            "CLOSES: E's staged figure is exactly the sum of the terms below",
+        )
+
+        // ---- DESIGN C's SIDE, split by calibration (i)'s identity ---------------------------
+        const views = viewsOf(f)
+        const inE = figureFromViews(views, counterEqualToOrdinary(f.state))
+        const doubled = figureFromViews(views, doublingCounter(f.state))
+        const cText = doubled - inE
+        const cFraming = inE - cText
+        assert.equal(cText + cFraming, inE, "premise: design C's split reconstructs its own figure")
+
+        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        assert.ok(applied, "premise: the queue installed, so an E record exists to compare against")
+
+        const rows = [
+            ["E text (countBody over removed contents)", eText, cText, "design C's text term"],
+            ["E per-message overhead", eMsgOverhead, cFraming, "design C's framing term"],
+            ["E per-tool overhead", eToolOverhead, 0, "design C carries NO per-tool envelope"],
+            ["E per-thinking overhead", eThinkOverhead, 0, "design C carries NO per-thinking envelope"],
+            ["E consumed summaries", eConsumedSummaries, 0, "folded into design C's text difference"],
+            ["E summary cost (subtracted)", -eSummaryCost, 0, "folded into design C's text difference"],
+        ] as const
+        console.log("[item 3] TERM-BY-TERM — E vs design C")
+        for (const [name, e, c, note] of rows) {
+            console.log(`[item 3]   ${name.padEnd(42)} E=${String(e).padStart(6)}  C=${String(c).padStart(6)}  Δ=${String(c - e).padStart(6)}  ${note}`)
+        }
+        console.log(
+            `[item 3] counts: msgs=${collected.msgCount} tools=${collected.toolCount} ` +
+                `thinking=${collected.thinkingCount}; consumedSummaries=${rep.consumedSummaries.length}`,
+        )
+        console.log(
+            `[item 3] E STAGED rebuilt from its terms=${eRebuilt} === op.plannedDelta=${op.plannedDelta}; ` +
+                `liveRemoved=${op.liveRemoved} newSummaryTokens=${eSummaryCost}`,
+        )
+        console.log(
+            `[item 3] design C β(E)=${inE} (text=${cText} framing=${cFraming}); ` +
+                `E APPLY-TIME record=${applied.totalDelta}; divergence β−E(apply)=${inE - applied.totalDelta}`,
+        )
+
+        // ⚠ FINDING A — §7.45's STANDING HYPOTHESIS IS FALSIFIED FOR THIS FIXTURE.
+        //
+        // §7.45 recorded: "The most likely residual is a per-TOOL envelope rather than a per-message
+        // one: E's removed-mass arithmetic carries `TOOL_OVERHEAD = 65` alongside the per-message 4,
+        // and the compressed range in this fixture carries tool parts. That is a hypothesis, not a
+        // measurement; it is recorded so the next session tests it rather than re-derives it."
+        //
+        // TESTED. The compressed range carries NO tool parts at all — `toolCount` is 0 — so the
+        // per-tool envelope contributes EXACTLY ZERO to this fixture's residual and cannot be any
+        // part of it. Asserted rather than printed, so the falsification cannot quietly rot back
+        // into a hypothesis: if a later fixture change introduces tool parts, this fails and the
+        // question is reopened deliberately.
+        assert.equal(collected.toolCount, 0, "FALSIFIED: the compressed range carries no tool parts, so TOOL_OVERHEAD cannot explain the residual")
+        assert.equal(eToolOverhead, 0, "FALSIFIED: the per-tool envelope contributes zero here")
+
+        // ⚠ FINDING B — "THE STAGING-vs-APPLY METHOD DIFFERENCE" DOES NOT NAME THE −25.
+        //
+        // §7.45 and §7.48 both explained the residual as design C's apply-time view difference
+        // against E's staging-time speculative render. Measured, that account does not hold: E's
+        // STAGING figure is `plannedDelta` (128 here), while the divergence is taken against E's
+        // APPLY-TIME record (240). β(E)=215 sits BETWEEN them, and much nearer the apply-time
+        // figure. So the −25 is a difference between two APPLY-TIME valuations, not between a
+        // staged estimate and an applied one — and the staged/applied gap is itself far larger
+        // (112 here) and a separate question.
+        //
+        // Pinned by ordering rather than by the exact figures, so the finding survives a fixture
+        // whose masses differ while still failing if the three collapse together.
+        assert.ok(
+            op.plannedDelta < inE && inE < applied.totalDelta,
+            `FINDING: staged E (${op.plannedDelta}) < design C β(E) (${inE}) < apply-time E (${applied.totalDelta}) — ` +
+                `the residual is an apply-vs-apply difference, not staging-vs-apply`,
+        )
+        console.log(
+            `[item 3] CLASSIFICATION — per-message envelope: E charges MSG_OVERHEAD per removed ` +
+                `message (${eMsgOverhead} over ${collected.msgCount}), design C charges ` +
+                `PER_MESSAGE_OVERHEAD per in-scope message present in each view (${cFraming} net). ` +
+                `Per-tool and per-thinking envelopes: E carries them, design C does not — both are ` +
+                `ZERO in this fixture, so neither is in the residual. Consumed summaries: none here. ` +
+                `UNRESOLVED and named: E's APPLY-TIME total (${applied.totalDelta}) is produced by ` +
+                `valueQueueApplication's compress arm over the BOUND commit, not by computeLiveRemoved, ` +
+                `so its own terms are NOT itemised here; and op.manageableToolIds=` +
+                `${JSON.stringify(op.manageableToolIds)} names body mass that design C's view ` +
+                `difference captures and sumRemovedMessages does not.`,
         )
     })
 })
