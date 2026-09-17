@@ -203,6 +203,18 @@
       "expectKills": [
         "(a) MODERN session: the real writer omits the LIVE HOLD"
       ]
+    },
+    {
+      "id": "dv",
+      "description": "THE DEGRADED-IDENTITY GUARD IN `withBoundEffects` IS REMOVED, so the bound-real substitution becomes unconditional. This row exists because the disposition it settles was carried UNDECIDED through 7.29, 7.54, 7.55, 7.56, 7.57 and 7.58: the function is numerically redundant since L5b-i-b2-i (the bound route's `finalSignedDelta` and the record's anchor-partitioned `totalDelta` are equal by construction), and was retained only for a degraded-identity guard whose coverage nobody had measured. Measured: it kills TWO named leaves in different duties, so the guard is genuinely covered and the function is RETAINED - not retired, and owed no new test. The second victim was not predicted, which is the useful part: `F-25` asserts the degraded total excludes subsumed intents, a duty distinct from the identity branch's. Note why the sibling cases at `commit-degrade-observability.test.ts:553,579` stay GREEN and are not listed - they pass a record whose totals EQUAL `applied`'s (1000/1000), so a substitution is invisible to them; only the deliberately-disagreeing 900-against-12,345 case can discriminate, exactly as its own comment says.",
+      "file": "lib/tools/execute.ts",
+      "find": "    if (effects.representation !== \"bound-real\") {",
+      "replace": "    if (false) {",
+      "type": "type-1",
+      "expectKills": [
+        "the identity branch reports the INSTALL's numbers, not the record's",
+        "F-25: the degraded total excludes subsumed intents, as the bound total does"
+      ]
     }
   ],
   "reserved": {
