@@ -55,7 +55,11 @@ import { createPruneTool } from "../lib/tools/prune.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { blockGrantKey, generateStableId, isIcmGeneratedMessage } from "../lib/messages/utils.js"
 import { resolveRequestTailBoundary } from "../lib/state/bind.js"
-import { updateContextUsage, applyQueueOnOverflowPreflight } from "../lib/hooks.js"
+import {
+    updateContextUsage,
+    applyQueueOnOverflowPreflight,
+    preflightOverflowAccounting,
+} from "../lib/hooks.js"
 import {
     projectOverflow,
     resolveStepOverflowCounter,
@@ -127,8 +131,16 @@ async function stagedOverflowFixture(
     stage: "compress" | "prune" | "distill" = "compress",
     factor = 1,
     outgoing: { providerId: string; modelId: string } | null = null,
+    // ⚠ SET BEFORE THE BIND, AND THAT ORDERING IS THE WHOLE POINT. `contextAwareness.enabled`
+    // selects WHICH BINDER runs, so flipping it after `updateContextUsage` has already bound a
+    // transaction does not produce the overflow-only path — it produces an enrolled binding that a
+    // later flag change cannot retract. Measured: both discriminator-3 arms returned byte-identical
+    // figures while the flag was flipped after the fixture, which is exactly what a mislabelled
+    // second enrolled run looks like.
+    enabled = true,
 ) {
     const f = productionFixture({ identity })
+    ;(f.config as any).contextAwareness.enabled = enabled
     // ⚠ THE OUTGOING ROUTE IS CARRIED BY THE LAST USER MESSAGE, and it is the ONLY way to move P
     // without moving E. `productionFixture` stamps `identity` onto every raw message AND establishes
     // the ordinary epoch from it, so passing a GPT identity would qualify an o200k epoch and E would
@@ -156,8 +168,19 @@ async function stagedOverflowFixture(
     assert.ok(!staged?.isError, `fixture: ${stage} staged (${JSON.stringify(staged)?.slice(0, 160)})`)
     assert.equal(f.state.stagedOps.length, 1, "fixture: exactly one queued operation")
     updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
+    // ⚠ TWO BINDERS, GATED FROM OPPOSITE SIDES OF THE SAME FLAG, AND EXACTLY ONE BINDS.
+    // `updateContextUsage` is the ENROLLED binder and returns early when awareness is disabled
+    // (`hooks.ts:1473`); `preflightOverflowAccounting` is the OVERFLOW-ONLY binder and returns
+    // early when it is enabled (`hooks.ts:1998`). Production runs both per transform. Calling only
+    // the first and flipping the flag afterwards does NOT produce the overflow-only path — it
+    // produces an enrolled binding a later flag change cannot retract, which is what this fixture
+    // did until measurement caught it.
+    if (!enabled) preflightOverflowAccounting(f.state, f.config, f.logger, f.raw)
     const bound = f.state.overflowBoundEffects?.transaction
-    assert.ok(bound, "fixture: updateContextUsage bound a transaction to seed")
+    assert.ok(
+        bound,
+        `fixture: the ${enabled ? "ENROLLED" : "OVERFLOW-ONLY"} binder bound a transaction to seed`,
+    )
     f.state.contextAwareness.lastTokenCount = 19_999
     bound.base = 19_999
     const projection = projectOverflow(f.state, f.config, f.raw, new Set())
@@ -1423,14 +1446,16 @@ describe("CP-ctx-058 ii-b-1c B8 OUTCOME — a P != E queue is valued in P, then 
  */
 describe("CP-ctx-058 discriminator 3 — a profile-stable transaction, driven under ACTIVATION", () => {
     async function driveTheSequence(name: string, enrolled: boolean) {
-        const f = await stagedOverflowFixture(MISMATCHED, "compress", 1)
-        if (!enrolled) {
-            // THE OVERFLOW-ONLY BINDER. `contextAwareness.enabled=false` disables ordinary
-            // awareness while the transport floor still runs, and T7 requires it tested SEPARATELY
-            // from the enrolled handlers rather than by a blanket guarantee.
-            ;(f.config as any).contextAwareness.enabled = false
-        }
+        // THE BINDER IS SELECTED BEFORE THE BIND. `contextAwareness.enabled=false` disables
+        // ordinary awareness while the transport floor still runs, and T7 requires that binder
+        // tested SEPARATELY from the enrolled handlers rather than by a blanket guarantee.
+        const f = await stagedOverflowFixture(MISMATCHED, "compress", 1, null, enrolled)
         const tx = f.state.overflowBoundEffects!.transaction!
+        assert.equal(
+            (f.config as any).contextAwareness.enabled,
+            enrolled,
+            `${name}: PREMISE — the intended binder is the one that bound this transaction`,
+        )
         assert.equal(tx.requiresPValuation, true, `${name}: PREMISE — P != E`)
 
         // P's identity, its currency OBJECT and its counter, captured before anything mutates.
