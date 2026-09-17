@@ -5,6 +5,8 @@ import { setContextCount } from "../lib/state/context-count.js"
 import { applyQueueOnOverflowPreflight, updateContextUsage } from "../lib/hooks.js"
 import { activeOrdinaryCounter, bodyCounterId, countBody } from "../lib/state/ordinary-accounting.js"
 import { syncToolCache } from "../lib/state/tool-cache.js"
+import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
+import { LEGACY_BODY_PROFILE_ID } from "../lib/accounting/legacy-body-counter.js"
 import type { OrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
 import { message, productionFixture, text } from "./cp054-production-fixture.js"
 
@@ -145,6 +147,131 @@ function assertModernSelection(f: Fixture) {
         f.state.ordinaryCounters.legacy.profileId,
         "PREMISE: this session's selected ordinary counter is a distinct modern profile",
     )
+}
+
+/**
+ * CP-ctx-058 L6c — a recorder that also observes DESCRIPTOR-RESOLVED legacy counting.
+ *
+ * ⚠ THIS EXISTS BECAUSE `recordLegacyCalls` MEASURED A CONFIDENT ZERO ON A ROUTE THAT WAS
+ * DEMONSTRABLY COUNTING. On the genuine legacy route the HOLD growth walk takes its counter from
+ * `resolveEpochBodyCounter(state, ordinaryCurrency.epoch)` (`sync.ts:262`), and that function
+ * resolves through `state.ordinaryCounters.resolveDescriptor(descriptor)` — NOT through the
+ * registry's `.legacy` property, which is the only thing `recordLegacyCalls` replaces. The swap was
+ * therefore invisible to the path under test, and the zero was an artifact of the instrument rather
+ * than a fact about the code. It was caught because the leaf demanded a POSITIVE count; a leaf
+ * asserting an absence would have passed and established nothing.
+ *
+ * ⚠ AND IT BOUNDS WHAT THE SIBLING LEAVES ABOVE PROVE, which is worth stating rather than leaving
+ * for a reader to discover. `recordLegacyCalls`/`forbidLegacyCalls` reach a producer that reads
+ * `state.ordinaryCounters.legacy` DIRECTLY — which is what the retired twin did everywhere, and
+ * what `dd`/`de2`/`de3` establish reachability for. They do NOT reach a producer that resolves
+ * legacy by descriptor. On a MODERN route that gap is not a hole: `resolveEpochBodyCounter` there
+ * resolves the modern descriptor, and every remaining legacy read in `lib/` is a direct `.legacy`
+ * read (`reading-provenance.ts:289` builds the legacy epoch from `counters.legacy` itself). So the
+ * sibling absences stand — but they stand on that reasoning, not on this instrument's reach.
+ */
+function recordLegacyArithmetic(state: { ordinaryCounters: any }): () => number {
+    const registry = state.ordinaryCounters
+    const inner: OrdinaryBodyCounter = registry.legacy
+    let calls = 0
+    const wrapped: OrdinaryBodyCounter = {
+        ...inner,
+        count(value: string) {
+            calls++
+            return inner.count(value)
+        },
+        countBatch(values: readonly string[]) {
+            calls++
+            return inner.countBatch(values)
+        },
+    } as OrdinaryBodyCounter
+    // The identity triple `bodyCounterId` uses, compared field-by-field rather than by object
+    // identity: the descriptor reaching `resolveDescriptor` is rebuilt from the epoch STRING, so it
+    // is never the same object as the counter it names.
+    const isLegacyDescriptor = (d: any) =>
+        !!d &&
+        d.profileId === inner.profileId &&
+        d.algorithmRevision === inner.algorithmRevision &&
+        d.assetId === inner.assetId
+    state.ordinaryCounters = {
+        ...registry,
+        legacy: wrapped,
+        resolveDescriptor: (d: any) =>
+            isLegacyDescriptor(d) ? wrapped : registry.resolveDescriptor(d),
+    }
+    return () => calls
+}
+
+/** The held estimate a legacy HOLD carries. Distinctive, so it can be traced rather than matched. */
+const HOLD_BASELINE = 15_000
+
+/**
+ * CP-ctx-058 L6c — the legacy calls ONE HOLD growth walk makes on the genuine legacy route.
+ *
+ * MEASURED, not predicted, then pinned. ONE — the walk batches the post-anchor bodies into a single
+ * `countBatch`, and nothing else in the step reaches legacy arithmetic: the projection's own
+ * counter is resolved from the overflow registry, not from the ordinary one, so a legacy-HOLD
+ * transaction does not add a second observation here. Its value is not the interesting part; its
+ * STABILITY is —
+ * restoring mutation `de2` adds one legacy call inside `estimatePostAnchorGrowth` and moves it,
+ * which is what shows the assertion discriminates rather than merely reporting that legacy was
+ * reached at all. A `> 0` assertion here would survive `de2` and establish nothing about "once".
+ */
+const LEGACY_GROWTH_CALLS = 1
+
+/**
+ * A post-anchor assistant message in the fixture's own identity.
+ *
+ * The identity rewrite matters: `productionFixture` rewrites every message it authors to the
+ * fixture identity, but a message appended by a test is not rewritten, and a provider/model
+ * mismatch would send the currency observer down a different branch than the one under test.
+ */
+function postAnchorMessage(id: string, created: number, body: string) {
+    const m = message(id, created, [text(`${id}-text`, body)])
+    ;(m.info as any).providerID = IDENTITY.providerId
+    ;(m.info as any).modelID = IDENTITY.modelId
+    ;(m.info as any).model = { providerID: IDENTITY.providerId, modelID: IDENTITY.modelId }
+    return m
+}
+
+/**
+ * The genuine legacy route carrying a live HOLD.
+ *
+ * ⚠ WHY THIS ROUTE IS LEGACY, STATED EXACTLY. "No accepted epoch" is the whole of it:
+ * `activeOrdinaryCounter` falls back to the declared legacy counter when
+ * `ordinaryCounterEpoch === null`, and `observeReadingCurrency` then reports
+ * `relation: "unestablished"` with `preserveLegacyBaseline: true` once `canPreserveLegacyBaseline`
+ * admits the baseline (`reading-provenance.ts:320-324`). That admission is exactly what
+ * `sync.ts:251-253` consults to let a baseline survive an unestablished currency — the mechanism
+ * restoring mutation `di` breaks — and what `hooks.ts:1540-1543` reads as `heldLegacy` to give the
+ * projection §5.2 row 4's unscaled P.
+ *
+ * Both clearings are required, not belt-and-braces: a retained epoch would make the relation
+ * `same`/`refinement` instead of `unestablished`, and a retained binding sends
+ * `canPreserveLegacyBaseline` down its saved-binding arm, which demands a legacy
+ * `state.ordinaryCounterEpoch` this route does not have.
+ */
+function legacyHoldFixture() {
+    const f = productionFixture({ identity: IDENTITY })
+    f.state.ordinaryCounterEpoch = null
+    f.state.acceptedReadingBinding = null
+    f.state.ordinaryReadingIdentity = null
+    assert.equal(
+        activeOrdinaryCounter(f.state).profileId,
+        f.state.ordinaryCounters.legacy.profileId,
+        "PREMISE: with no accepted epoch the selected counter IS the declared legacy fallback",
+    )
+    // The REAL management-op producer — `hooks.ts:673`, `execute.ts:808` and `sweep.ts:498` are its
+    // only production callers — anchored on the fixture's last assistant, which is also the message
+    // carrying its provider reading. That coincidence is deliberate: it puts the selected reading
+    // AT the anchor, so the HOLD is held rather than released, which is the state under test.
+    armPostManagementBaseline(f.state, f.raw, HOLD_BASELINE, 60)
+    assert.equal(
+        f.state.contextAwareness.postManagementBaseline?.active,
+        true,
+        "PREMISE: the real producer armed a live baseline on the legacy route",
+    )
+    return f
 }
 
 describe("CP-ctx-058 L6 — legacy-call sentinel: the twin is never invoked, per producer", () => {
@@ -298,6 +425,190 @@ describe("CP-ctx-058 L6 — legacy-call sentinel: the twin is never invoked, per
             activeOrdinaryCounter(f.state).profileId,
             pricedBefore,
             "the HOLD's growth continues in the counter that produced its baseline (EP-7)",
+        )
+    })
+
+    it("LEGACY HOLD: growth is counted in legacy EXACTLY ONCE, and transport prices the held estimate UNSCALED", async () => {
+        // CP-ctx-058 L6c — CP §5.6 row 1 / §5.2 row 4, the LIVE half of the legacy persisted HOLD.
+        //
+        // ⚠ SCOPE, STATED SO IT IS NOT OVERCLAIMED. The ADMISSION half — a sidecar written by the
+        // REAL `54a33bc` writer being admitted by this build's reader, with its carry, and
+        // re-persisted byte-identically — is measured in `cp058-persisted-populations.test.ts`
+        // leaf (b). This leaf exercises what happens to such a HOLD once it is live: growth, and
+        // the currency the transport floor prices it in. Splitting them keeps each instrument
+        // simple; neither leaf claims the other's result.
+        //
+        // ⚠ THE THROWING FORM WOULD BE WRONG HERE, AND THAT IS THE POINT. Every sibling leaf in
+        // this file asserts that the twin is NOT invoked on a modern route. This route is genuinely
+        // legacy — §7.52's census records it as the one producer that must keep calling legacy, and
+        // §6's endpoint is "no routine Claude-2 computation on a QUALIFIED MODERN route", not "no
+        // Claude-2 computation anywhere". So the instrument is the RECORDER, and the claim is a
+        // count rather than an absence.
+        const f = legacyHoldFixture()
+        // Distinguishable on purpose: with the factor at 1.35 an unqualified Claude route's
+        // declared incumbent is `claude2x1.35`, which is NOT unscaled legacy. At a factor of 1 the
+        // two spellings are numerically identical and `normalizedIncumbentIdentity` maps them
+        // together (B8) — so a 1 here would make the arm below pass for the wrong reason.
+        f.config.contextAwareness.overflowProtection.anthropicTokenFactor = 1.35
+
+        const growth = postAnchorMessage("growth", 10, "new content ".repeat(60))
+        // ⚠ THE DESCRIPTOR-AWARE RECORDER, AND THE REASON IS MEASURED RATHER THAN STYLISTIC. The
+        // plain `recordLegacyCalls` reports ZERO here while the walk is demonstrably counting,
+        // because this route's counter arrives via `resolveDescriptor` and not via `.legacy`. The
+        // INSTRUMENT SCOPE leaf below drives both instruments over this identical path and measures
+        // them disagreeing, so that claim is a measurement rather than an argument.
+        const calls = recordLegacyArithmetic(f.state)
+        updateContextUsage(f.state, f.config, f.logger, [...f.raw, growth], new Set(), false)
+
+        // PREMISE: the step actually took the derived HOLD path. Without this a step that adopted a
+        // fresh reading would walk nothing and every count below would describe a different event.
+        assert.equal(
+            f.state.contextAwareness.lastTokenCountProvenance,
+            "derived",
+            "PREMISE: the HOLD was admitted and held — this is the growth path, not a fresh reading",
+        )
+        assert.equal(
+            f.state.contextAwareness.postManagementBaseline?.active,
+            true,
+            "PREMISE: the baseline is still active, so the growth walk had a HOLD to grow",
+        )
+        // THE COUNT. Measured, then pinned — not predicted. `de2` (one extra legacy call inside
+        // `estimatePostAnchorGrowth`) is the restoring mutation that proves this number
+        // discriminates: it moves it by exactly one. An assertion of `> 0` would survive `de2` and
+        // would therefore establish only that legacy was reached, never that it was reached ONCE.
+        assert.equal(
+            calls(),
+            LEGACY_GROWTH_CALLS,
+            "a genuine legacy route counts its HOLD growth through legacy exactly once per walk — never twice, which is what the retired second walk did",
+        )
+
+        // ── TRANSPORT: §5.2 ROW 4's UNSCALED P ─────────────────────────────────────────────────
+        const transaction = f.state.overflowBoundEffects.transaction
+        assert.ok(transaction, "PREMISE: the ordinary binder bound a projection transaction")
+        assert.equal(
+            transaction.currency.identity,
+            LEGACY_BODY_PROFILE_ID,
+            "a resumed legacy HOLD is priced in its UNSCALED legacy descriptor",
+        )
+        assert.notEqual(
+            transaction.currency.identity,
+            "claude2x1.35",
+            "the ×1.35 addition/removal policy is retired for this held estimate — it already IS the old value",
+        )
+        assert.equal(transaction.origin, "legacy-hold")
+
+        // ⚠ THE CONFUSABLE NEGATIVE, ONE VARIABLE CHANGED: the same route, the same factor, the
+        // same binder — but no HOLD. `heldLegacy` is then false, the legacy descriptor stops being
+        // a qualified E and means "no qualified profile applies", and the declared incumbent IS the
+        // scaled kind. Without this, an implementation that returned unscaled legacy for EVERY
+        // Claude route would satisfy every assertion above.
+        const noHold = legacyHoldFixture()
+        noHold.config.contextAwareness.overflowProtection.anthropicTokenFactor = 1.35
+        noHold.state.contextAwareness.postManagementBaseline = null
+        updateContextUsage(
+            noHold.state,
+            noHold.config,
+            noHold.logger,
+            [...noHold.raw, postAnchorMessage("growth", 10, "new content ".repeat(60))],
+            new Set(),
+            false,
+        )
+        const fresh = noHold.state.overflowBoundEffects.transaction
+        assert.ok(fresh, "PREMISE: the control bound a transaction too, so it differs only in the HOLD")
+        assert.equal(
+            fresh.currency.identity,
+            "claude2x1.35",
+            "CONTROL: with no HOLD the same route's declared incumbent IS the scaled kind — so the unscaled answer above is the HOLD doing work",
+        )
+    })
+
+    it("INSTRUMENT SCOPE: swapping `.legacy` alone CANNOT observe a descriptor-resolved legacy count", async () => {
+        // ⚠ A MEASURED BOUND ON THIS FILE'S OTHER INSTRUMENT, recorded because an unstated
+        // instrument scope is how an absence comes to mean more than it should. SAMS
+        // `context-management:1048` technique 8: a negative is bounded by what its signature can
+        // express, and here the signature is "a producer that reads `state.ordinaryCounters.legacy`
+        // directly". A producer that resolves the same arithmetic through
+        // `resolveDescriptor` is outside it.
+        //
+        // Two instruments, ONE path, one variable. Both fixtures are the identical legacy route
+        // with the identical growth; only the wrapper differs. They must disagree — and the
+        // disagreement is the result, not a defect in either.
+        const blind = legacyHoldFixture()
+        const blindCalls = recordLegacyCalls(blind.state)
+        updateContextUsage(
+            blind.state,
+            blind.config,
+            blind.logger,
+            [...blind.raw, postAnchorMessage("growth", 10, "new content ".repeat(60))],
+            new Set(),
+            false,
+        )
+        assert.equal(
+            blind.state.contextAwareness.lastTokenCountProvenance,
+            "derived",
+            "PREMISE: the blind arm really did run the HOLD growth walk — it is not reporting zero because nothing happened",
+        )
+
+        const aware = legacyHoldFixture()
+        const awareCalls = recordLegacyArithmetic(aware.state)
+        updateContextUsage(
+            aware.state,
+            aware.config,
+            aware.logger,
+            [...aware.raw, postAnchorMessage("growth", 10, "new content ".repeat(60))],
+            new Set(),
+            false,
+        )
+        assert.equal(
+            aware.state.contextAwareness.lastTokenCountProvenance,
+            "derived",
+            "PREMISE: the aware arm ran the same walk, so the two arms differ only in instrument",
+        )
+
+        assert.ok(
+            awareCalls() > 0,
+            "the descriptor-aware recorder DOES observe this route's legacy counting",
+        )
+        assert.equal(
+            blindCalls(),
+            0,
+            "and the `.legacy`-only recorder observes NONE of it — which is exactly why an absence measured with that instrument cannot speak for a descriptor-resolved producer",
+        )
+    })
+
+    it("LEGACY HOLD: a genuine strictly-post-anchor reading RELEASES it, and the release is measured", async () => {
+        // CP §5.6 row 1's "freshness release", and CP §11's row requires it by name. The rule is
+        // `resolvePostManagementUsage`'s R1: a reading strictly after the anchor is adopted
+        // unconditionally. Driven through the real producer rather than by clearing the baseline.
+        const f = legacyHoldFixture()
+        assert.equal(
+            f.state.contextAwareness.postManagementBaseline?.active,
+            true,
+            "PREMISE: a HOLD exists to release",
+        )
+        // A genuine provider reading, strictly after the anchor, in the same identity — the shape
+        // `productionFixture` uses for its own accepted reading.
+        const released = postAnchorMessage("fresh", 11, "a genuinely newer measured step")
+        ;(released.info as any).tokens = {
+            input: 14_000, output: 5, reasoning: 0, cache: { read: 0, write: 0 },
+        }
+
+        updateContextUsage(f.state, f.config, f.logger, [...f.raw, released], new Set(), false)
+
+        assert.equal(
+            f.state.contextAwareness.lastTokenCountProvenance,
+            "measured",
+            "a strictly-post-anchor reading is adopted, so the count is measured rather than derived",
+        )
+        assert.equal(
+            f.state.contextAwareness.postManagementBaseline,
+            null,
+            "the HOLD is released rather than held alongside the newer reading",
+        )
+        assert.equal(
+            f.state.contextAwareness.lastTokenCount,
+            14_005,
+            "the adopted base is the new reading's own raw total (input + output + cache), not the held estimate",
         )
     })
 

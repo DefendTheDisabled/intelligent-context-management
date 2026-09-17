@@ -99,25 +99,44 @@
       "replace": "            return true",
       "type": "type-1",
       "expectKills": ["POSITIVE CONTROL 3: a bare `counter` OUTSIDE the anchor's region is flagged"]
+    },
+    {
+      "id": "di",
+      "description": "CP 5.6 ROW 1 - THE LIVE LEGACY HOLD'S ADMISSION IS WITHDRAWN. `sync.ts`'s `baselineAllowed` loses the `preserveLegacyBaseline` disjunct, so on a genuine legacy route - where the currency is necessarily `unestablished`, there being no accepted epoch - the restored baseline is dropped instead of held, and the step adopts a raw reading rather than continuing the held estimate. This is the observer-side half of the admission; the reader-side half (`mayRestoreBaseline`, `state.ts:577-581`) is a DIFFERENT mechanism and is not what this row targets, which is why leaf (b) in `cp058-persisted-populations.test.ts` is not named below: that leaf never calls `updateContextUsage`. The two leaves it does kill both assert `derived` provenance as a PREMISE, so the mutation surfaces as a premise failure - the admission gone means the HOLD path was never taken.",
+      "file": "lib/messages/sync.ts",
+      "find": "        (!establishingCurrency || ordinaryCurrency.preserveLegacyBaseline)",
+      "replace": "        (!establishingCurrency)",
+      "type": "type-1",
+      "expectKills": [
+        "LEGACY HOLD: growth is counted in legacy EXACTLY ONCE",
+        "INSTRUMENT SCOPE: swapping"
+      ]
+    },
+    {
+      "id": "dj",
+      "description": "CP 5.6 ROW 1 - THE ADMITTED LEGACY BASELINE IS DROPPED ON THE NEXT SAVE. The writer's baseline spread is made unreachable, so a session that legitimately restored a legacy HOLD does not re-persist it and the hold is lost at the first coalesced save after resume. DISTINCT FROM `dh` ON THE SAME LINE AND DELIBERATELY SO: `dh` removes the `!modernArithmetic` GATE so a modern baseline IS written, `dj` keeps the gate and makes the whole spread never fire so NO baseline is written. They are inverse failures of one expression and each kills a different half of the evidence. Note what this row can and cannot reach: leaf (b)'s OLD-writer sidecar is bundled from Git-object bytes at `54a33bc` and is untouched by a working-tree mutation, so the baseline still arrives on disk and is still admitted - only the RE-PERSIST assertion fails. That is the row doing exactly its job.",
+      "file": "lib/state/persistence.ts",
+      "find": "            ...(!modernArithmetic && sessionState.contextAwareness.postManagementBaseline?.active",
+      "replace": "            ...(!modernArithmetic && false && sessionState.contextAwareness.postManagementBaseline?.active",
+      "type": "type-1",
+      "expectKills": [
+        "(a) MODERN session: the real writer omits the LIVE HOLD, and adds no key the pre-CP-058 writer would not have written",
+        "(b) LEGACY persisted HOLD: the REAL pre-CP-058 writer's baseline and carry survive"
+      ]
     }
   ],
   "reserved": {
-    "note": "L6c's T6 rows. Held OUT of `mutations` deliberately: the harness runs every row and fails closed on a `find` it cannot locate, so a placeholder row would abort the whole run rather than be skipped. Fill in `find`/`replace`/`expectKills` and move the row up when L6c lands its populations.",
-    "rows": [
+    "note": "EMPTY OF ROWS, AND THE TWO DISPLACED INTENTS ARE RECORDED RATHER THAN DELETED. `dh`/`di`/`dj` were reserved against one reading of 5.6's populations; the controlling L6c brief re-aimed all three onto the writer/reader pair the populations actually exercise (`dh` = the writer emits a modern baseline, LANDED at 21e7991; `di` = the live admission is withdrawn; `dj` = the admitted baseline is not re-persisted). Re-aiming a reserved id is legitimate - an intent is not a commitment to a particular expression - but it silently orphans whatever duty the old intent named, and an orphan nobody writes down is an orphan nobody finds. Both are listed below with their disposition.",
+    "displacedIntents": [
       {
-        "id": "dh",
-        "intent": "5.6 population 1 - the legacy persisted HOLD's admission (`preserveLegacyBaseline`) stops being honoured, so a legacy-era sidecar's baseline is silently discarded on resume.",
-        "expectKills": null
+        "formerId": "di",
+        "intent": "A legacy-grade compression record (no bound commit boundary) is treated as bound, so `legacyOmitFloor` stops governing what it may omit.",
+        "disposition": "LIVE DUTY, WRONG SUITE. `legacyOmitFloor` survives L6b unchanged at `lib/state/compress-journal.ts:666` and is consumed at `bind.ts:682`, `apply-management.ts:552` and `journal-reconciliation.ts:398,414`. It is a compression-record concern and has no business in a 5.6 persisted-population manifest, which is why re-aiming was right and simply deleting the row would have been wrong. Its home is the compress-journal/bind suite; see the L6c record for the disposition reached there."
       },
       {
-        "id": "di",
-        "intent": "5.6 population 2 - a legacy-grade compression record (no bound commit boundary) is treated as bound, so `legacyOmitFloor` stops governing what it may omit.",
-        "expectKills": null
-      },
-      {
-        "id": "dj",
-        "intent": "5.6 population 3 - `hasLegacyOrdinaryArithmetic` stops discriminating the legacy EPOCH, so a modern session takes the legacy-epoch fallback path (the one `stageOperation`'s retired gate used to reach).",
-        "expectKills": null
+        "formerId": "dj",
+        "intent": "`hasLegacyOrdinaryArithmetic` stops discriminating the legacy EPOCH, so a modern session takes the legacy-epoch fallback path.",
+        "disposition": "DUTY COVERED, NO MUTATION NAMES IT - stated rather than rounded up to 'covered'. The discrimination is load-bearing in four L6c assertions that would each invert if it stopped discriminating: population (a)'s modern/legacy byte-presence pair and leaf (b)'s legacy route plus its modern control, all of which turn on that predicate through the writer's `modernArithmetic`. So a mutation would kill leaves rather than survive; what is missing is a row NAMING the duty, not coverage of it. Left unfilled here deliberately: a row added purely to have one would be the count-over-merit error, and the L6 audit is better served by the honest statement."
       }
     ]
   }

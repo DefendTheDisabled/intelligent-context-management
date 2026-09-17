@@ -148,6 +148,19 @@ async function loadWriterAt(commit: string): Promise<any> {
     return loadModuleAt(commit, "lib/state/persistence.ts")
 }
 
+/**
+ * The post-management baseline ARMING producer at `commit`.
+ *
+ * This is the real management-op producer, not a state assignment: every production path that ends
+ * a management operation calls it (`hooks.ts:673` autonomous preflight, `execute.ts:808` explicit
+ * execute, `sweep.ts:498`). Population (b) needs the OLD one specifically, because its signature
+ * carried the twin — `legacyNewTokens` plus a `counterpart` written through `setContextCount` — and
+ * whether that twin ever reached disk is exactly what a rollback claim turns on.
+ */
+async function loadArmerAt(commit: string): Promise<any> {
+    return loadModuleAt(commit, "lib/state/post-management-baseline.ts")
+}
+
 async function loadModuleAt(commit: string, entry: string): Promise<any> {
     // INSIDE the tree, deliberately. The bundle leaves its third-party imports external, so Node
     // must be able to resolve them by ordinary package lookup — which only works if the emitted
@@ -717,5 +730,210 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
                 `${label}: no sidecar-version increment is forced (§5.5)`,
             )
         }
+    })
+
+    it("(b) LEGACY persisted HOLD: the REAL pre-CP-058 writer's baseline and carry survive into this build's reader, and re-persist byte-identically", async () => {
+        // CP §5.6 row 1 / CP §11's "Legacy persisted HOLD survives truthful transition", whose
+        // required evidence is an "actual old-writer/new-reader round trip, carry and fresh-reading
+        // release". §12.1 names it one of exactly two cases STILL OWED at release. So the sidecar
+        // here is produced by the `54a33bc` WRITER over a state the `54a33bc` ARMING PRODUCER
+        // armed — not by this build writing a shape it imagines the old one wrote.
+        //
+        // ⚠ THE ROUTE, NAMED, AND WHY IT IS LEGACY AT `54a33bc`. The route is "no accepted epoch".
+        // At that commit `activeOrdinaryCounter` returns `state.ordinaryCounters.legacy` ITSELF
+        // when `ordinaryCounterEpoch === null` (this build wraps it in `sessionBoundCounter`, which
+        // is why the sentinel compares `profileId` rather than identity). The old arming producer's
+        // own first statement is `if (active !== state.ordinaryCounters.legacy && legacyNewTokens
+        // === undefined) throw new Error("Modern management baseline requires an independent
+        // legacy-path count")`. So the OLD BUILD ITSELF classifies this route as legacy, by a guard
+        // that passes here and — measured in the control below — REFUSES the modern route through
+        // the identical call. That is stronger than a fixture flag asserting the same thing.
+        const registry = await currentRegistry()
+        const oldState = await loadReaderAt(PRE_L2_COMMIT)
+        const oldArmer = await loadArmerAt(PRE_L2_COMMIT)
+        const oldWriter = await loadWriterAt(PRE_L2_COMMIT)
+
+        const BASELINE = 12_345
+        const PCT = 50
+        const CARRY = 777
+        const ANCHOR_AT = 8_100
+
+        const sessionId = `ses_cp058_l6c_b_${Math.random().toString(36).slice(2)}`
+        const messages = [assistantMessage("a1", 100, "anchor body")]
+        const legacy: any = oldState.createSessionState(preL2Registry())
+        legacy.sessionId = sessionId
+        legacy.modelContextLimit = 1_000_000
+        legacy.contextAwareness.usableCapacity = 1_000_000
+        // R_prev, distinctive so the carry can be traced rather than matched by coincidence. The
+        // old producer captures it FROM the live carry onto the baseline, which is the only
+        // provenance R_prev has across a restart (`state.ts:638-646`).
+        legacy.contextAwareness.overflowReasoningCarry = CARRY
+        // The accumulation anchor rides the SAME `!modernArithmetic` gate as the baseline
+        // (`persistence.ts:570` and `:596`), so carrying one field under that gate and not the
+        // other would leave half the rule unmeasured.
+        legacy.accumulationAnchor = ANCHOR_AT
+        assert.equal(
+            legacy.ordinaryCounterEpoch,
+            null,
+            "PREMISE: no accepted epoch — this IS the genuine legacy route",
+        )
+        oldArmer.armPostManagementBaseline(legacy, messages, BASELINE, PCT)
+        assert.equal(
+            legacy.contextAwareness.postManagementBaseline?.active,
+            true,
+            "PREMISE: the OLD arming producer armed a live baseline on the legacy route",
+        )
+        // ⚠ MEASURED, AND IT IS THE FINDING THIS LEAF CONTRIBUTES TO §12.1. The twin was LIVE on
+        // the old state — `setContextCount` wrote `ordinaryCounterpart` with a paired legacy count
+        // and a `{kind:"set"}` baseline. Whether it also reached DISK decides whether retiring it
+        // can strand a field sidecar, and the bytes below answer that.
+        assert.ok(
+            legacy.ordinaryCounterpart?.baseline,
+            "PREMISE: the retired twin was genuinely live on the old build's state",
+        )
+
+        const oldSidecar = await saveAndRead(oldWriter, sessionId, legacy, messages)
+        assert.ok(
+            oldSidecar.raw.includes("postManagementBaseline"),
+            "the OLD writer persists a legacy HOLD — the population exists on disk at all",
+        )
+        assert.equal(
+            oldSidecar.parsed.session.contextAwareness.postManagementBaseline.baselineCount,
+            BASELINE,
+        )
+        assert.equal(
+            oldSidecar.parsed.session.contextAwareness.postManagementBaseline.overflowReasoningCarry,
+            CARRY,
+        )
+        // The accumulation anchor rides the SAME `!modernArithmetic` WRITE gate as the baseline
+        // (`persistence.ts:570` and `:596`), so the old writer emits both. Whether the READER
+        // treats them alike is a separate question, and the measurement below answers it NO.
+        assert.equal(oldSidecar.parsed.session.accumulationAnchor, ANCHOR_AT)
+        // ⚠ THE TWIN NEVER REACHED DISK. Asserted on the raw bytes, and the premise above is what
+        // makes it mean something: the counterpart was live on the state the writer was handed and
+        // is absent from the bytes the writer produced. So §5.5's removal of `ordinaryCounterpart`
+        // cannot orphan a persisted field — there is no persisted field. Note the direction of the
+        // evidence: this is measured from the OLD writer, so it is a fact about what the field
+        // population actually contains, not a property this build arranged.
+        assert.ok(
+            !oldSidecar.raw.includes("ordinaryCounterpart"),
+            "the old writer never persisted the twin, so retiring it strands nothing on disk",
+        )
+        // Production rule, restated as an assertion rather than trusted: `epochTotals` is only ever
+        // keyed by a NON-legacy epoch (`persistence.ts:509-518`), so a legacy session carries its
+        // totals in the untagged scalars and no tagged map at all.
+        assert.equal(oldSidecar.parsed.session.stats.epochTotals, undefined)
+
+        // ── THIS BUILD'S READER ────────────────────────────────────────────────────────────────
+        const restored: any = createSessionState(registry)
+        restored.sessionId = sessionId
+        const decoded = await restoreFromPersistence(restored, sessionId, noopLogger, messages)
+        assert.ok(decoded, "this build must admit a pre-CP-058 legacy-HOLD sidecar")
+        // ADMISSION — `mayRestoreBaseline`'s second disjunct (`state.ts:577-581`): no persisted
+        // binding and no persisted epoch. `di` breaks this.
+        assert.equal(restored.contextAwareness.postManagementBaseline?.active, true)
+        assert.equal(restored.contextAwareness.postManagementBaseline?.baselineCount, BASELINE)
+        assert.equal(restored.contextAwareness.postManagementBaseline?.anchorMessageId, "a1")
+        // CARRY — admitted onto the baseline AND seeded live, which is the pair that rehydrates
+        // `lastTokenCount + carry = overflow base`. A restore that kept one and dropped the other
+        // would under-project by R_prev on the first held request.
+        assert.equal(restored.contextAwareness.postManagementBaseline?.overflowReasoningCarry, CARRY)
+        assert.equal(restored.contextAwareness.overflowReasoningCarry, CARRY)
+        // ⚠ MEASURED, AND IT CORRECTS THE OBVIOUS PREDICTION — the two fields ride the same WRITE
+        // gate and DIFFERENT READ gates, so "persisted together" does not mean "restored together".
+        //
+        // The baseline's admission is `mayRestoreBaseline` (`state.ts:577-581`), whose second
+        // disjunct is satisfied by exactly this sidecar: no persisted binding and no persisted
+        // epoch. The anchor's is `state.ts:745-748` — `boundCurrentArithmetic &&
+        // hasLegacyOrdinaryArithmetic(state.ordinaryCounterEpoch) && persisted.accumulationAnchor
+        // != null` — and a no-binding/no-epoch legacy sidecar can satisfy NEITHER of the first two:
+        // `boundCurrentArithmetic` is `bindingArithmeticMatches`, false with no binding to match,
+        // and the restored epoch is `null`. So the `else` branch at `:752-757` takes it: the anchor
+        // is DROPPED, the counter is zeroed, and a reset is flagged, on the stated ground that "an
+        // old-v6 anchor has no proved currency. Preserve no numeric derivation from it."
+        //
+        // This is DELIBERATE, not a transition defect: the drop is conservative (the counter
+        // re-seeds at session start) and it predates CP-058. Recorded here because §5.6 row 1 asks
+        // what the new reader preserves, drops or refuses, and the honest answer for this
+        // population is "preserves the baseline and its carry; drops the anchor, with a flag".
+        assert.equal(
+            restored.accumulationAnchor,
+            undefined,
+            "the anchor is NOT restored alongside the baseline — its own currency gate refuses it",
+        )
+        assert.equal(restored.accumulationAnchorNeedsReset, true)
+        assert.equal(restored.accumulationCounter, 0)
+        // The restore's own `setContextCount` gives the rehydrated §5.2 row-4 HOLD its lineage.
+        assert.equal(restored.contextAwareness.lastTokenCount, BASELINE)
+        assert.equal(restored.contextAwareness.lastTokenCountProvenance, "derived")
+
+        // ── RE-PERSIST, BYTE-EQUAL ─────────────────────────────────────────────────────────────
+        // A held scalar with legacy provenance cannot be recomputed: there is no arithmetic this
+        // build could re-derive it from. So the only safe behaviours are to carry it unchanged or
+        // to drop it, and dropping it is `dj`. `JSON.stringify` rather than `deepEqual` because
+        // key ORDER is part of the claim — a re-emitted object with the same members in a different
+        // order is not the same bytes, and this population's whole risk is byte-level drift.
+        const rePersisted = await saveAndRead(THIS_BUILD_WRITER, sessionId, restored, messages)
+        assert.equal(
+            JSON.stringify(rePersisted.parsed.session.contextAwareness.postManagementBaseline),
+            JSON.stringify(oldSidecar.parsed.session.contextAwareness.postManagementBaseline),
+            "this build re-persists the admitted legacy baseline byte-identically",
+        )
+        // …and the dropped anchor's consequence, carried through to the bytes rather than left at
+        // the state: having refused to restore it, this build cannot re-emit it, so one
+        // old-build → new-build resume RETIRES the persisted anchor. Bounded and conservative (the
+        // counter re-seeds from the next session-start anchor), and stated here because it is a
+        // real, measured difference between what the old sidecar held and what the next save holds.
+        assert.equal(rePersisted.parsed.session.accumulationAnchor, undefined)
+
+        // ── CONTROL, THROUGH THE IDENTICAL PATH, ONE VARIABLE CHANGED ──────────────────────────
+        // The variable is the epoch's ARITHMETIC. Everything else — the old state module, the old
+        // arming producer, the old writer, the anchor, the counts — is held fixed. It must reach
+        // the OPPOSITE outcome twice: the old producer refuses, and the old writer omits.
+        const modern: any = oldState.createSessionState(preL2Registry())
+        modern.sessionId = `${sessionId}_modern`
+        modern.modelContextLimit = 1_000_000
+        modern.contextAwareness.usableCapacity = 1_000_000
+        modern.contextAwareness.overflowReasoningCarry = CARRY
+        modern.accumulationAnchor = ANCHOR_AT
+        // The retained profile: modern arithmetic that a PRE-L2 registry can still resolve, so the
+        // control turns on the arithmetic and not on an unresolvable descriptor.
+        modern.ordinaryCounterEpoch = buildOrdinaryCounterEpoch(
+            IDENTITY,
+            counterFor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR),
+        )!
+        assert.equal(
+            hasLegacyOrdinaryArithmetic(modern.ordinaryCounterEpoch),
+            false,
+            "PREMISE: the control's epoch is MODERN arithmetic",
+        )
+        // THE OLD BUILD'S OWN CLASSIFICATION, firing in the opposite direction on the same call.
+        assert.throws(
+            () => oldArmer.armPostManagementBaseline(modern, messages, BASELINE, PCT),
+            /independent legacy-path count/,
+            "the OLD producer refuses to arm a modern baseline without the twin's paired count",
+        )
+        // Supply it exactly as the old build did, so the control reaches a genuinely armed state
+        // rather than failing earlier for a different reason.
+        oldArmer.armPostManagementBaseline(modern, messages, BASELINE, PCT, BASELINE - 300)
+        assert.equal(
+            modern.contextAwareness.postManagementBaseline?.active,
+            true,
+            "PREMISE: the control's baseline IS live on the state the writer is handed",
+        )
+        const modernSidecar = await saveAndRead(oldWriter, modern.sessionId, modern, messages)
+        assert.ok(
+            !modernSidecar.raw.includes("postManagementBaseline"),
+            "CONTROL: the OLD writer's own `!modernArithmetic` gate omits a modern baseline — there was never a modern persisted HOLD to preserve",
+        )
+        assert.equal(modernSidecar.parsed.session.accumulationAnchor, undefined)
+        const modernRestored: any = createSessionState(registry)
+        modernRestored.sessionId = modern.sessionId
+        await restoreFromPersistence(modernRestored, modern.sessionId, noopLogger, messages)
+        assert.equal(
+            modernRestored.contextAwareness.postManagementBaseline,
+            null,
+            "CONTROL: and this build's reader therefore restores no baseline — the instrument reports absence too",
+        )
     })
 })
