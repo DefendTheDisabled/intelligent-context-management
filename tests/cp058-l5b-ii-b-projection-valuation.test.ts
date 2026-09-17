@@ -114,8 +114,25 @@ async function stagedOverflowFixture(
     identity: any,
     stage: "compress" | "prune" | "distill" = "compress",
     factor = 1,
+    outgoing: { providerId: string; modelId: string } | null = null,
 ) {
     const f = productionFixture({ identity })
+    // ⚠ THE OUTGOING ROUTE IS CARRIED BY THE LAST USER MESSAGE, and it is the ONLY way to move P
+    // without moving E. `productionFixture` stamps `identity` onto every raw message AND establishes
+    // the ordinary epoch from it, so passing a GPT identity would qualify an o200k epoch and E would
+    // follow P to the same arithmetic — `requiresPValuation:false`, and the row would silently test
+    // the agreeing case. `resolveOverflowCounterIdentity` reads `getLastUserMessage(messages).info.model`
+    // (`overflow-protection.ts:615`), so rewriting that one message moves the outgoing route alone.
+    // This is the same separation `cp058-l5a-fixes.test.ts`'s `legacyEUnder` makes for the flag rows.
+    if (outgoing) {
+        const lastUser = [...f.raw].reverse().find((m: any) => m.info.role === "user")
+        assert.ok(lastUser, "fixture: a user message carries the outgoing route")
+        Object.assign(lastUser.info as any, {
+            providerID: outgoing.providerId,
+            modelID: outgoing.modelId,
+            model: { providerID: outgoing.providerId, modelID: outgoing.modelId },
+        })
+    }
     // The factor lives on the overflow sub-config, not the root. Pinned to 1 by default so it can
     // never be the thing that differs between the matched and mismatched arms; the B8 outcome matrix
     // raises it deliberately for the `claude2x1.35` cell, where the factor IS the variable.
@@ -1084,10 +1101,21 @@ describe("CP-ctx-058 R-C6 — clone-bind then live-bind over the SAME request ta
  * two figures coincide cannot tell which one the base consumed, and would pass under mutation `ci`.
  */
 describe("CP-ctx-058 ii-b-1c B8 OUTCOME — a P != E queue is valued in P, then installed", () => {
-    async function installsByPFigure(name: string, identity: any, factor: number) {
-        const f = await stagedOverflowFixture(identity, "compress", factor)
+    async function installsByPFigure(
+        name: string,
+        identity: any,
+        factor: number,
+        outgoing: { providerId: string; modelId: string } | null = null,
+    ) {
+        const f = await stagedOverflowFixture(identity, "compress", factor, outgoing)
         const tx = f.state.overflowBoundEffects!.transaction!
         assert.equal(tx.requiresPValuation, true, `${name}: PREMISE — P != E`)
+        // ⚠ THE ROW MUST PROVE IT EXERCISED THE CURRENCY IT NAMES. Each row's title asserts a
+        // specific P arithmetic, and `name` is exactly the `counterKind` that arithmetic reports.
+        // Without this a route change would silently redirect a row to `bytelen` — every other
+        // assertion here would still pass, and the matrix would claim coverage it no longer had.
+        // That is the B8 half §7.44 could only cover by flag: the o200k row asserted how
+        // `requiresPValuation` is CONSTRUCTED and never which counter an install actually spent.
         const baseBefore = tx.base
         assert.ok(baseBefore !== null, `${name}: fixture carries a base`)
 
@@ -1099,6 +1127,11 @@ describe("CP-ctx-058 ii-b-1c B8 OUTCOME — a P != E queue is valued in P, then 
             compressionOmittedMessageIds: new Set<string>(),
             bind: projectionBindInputsFor(f.state, f.config, f.raw),
         })
+        assert.equal(
+            valued.counterKind,
+            name,
+            `${name}: PREMISE — the row spent the P arithmetic its title names`,
+        )
         const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
         assert.ok(applied, `${name}: the queue installs`)
         assert.equal(f.state.stagedOps.length, 0, `${name}: the queue was consumed`)
@@ -1114,7 +1147,8 @@ describe("CP-ctx-058 ii-b-1c B8 OUTCOME — a P != E queue is valued in P, then 
             `${name}: the base moved by the P figure`,
         )
         console.log(
-            `[B8 outcome] ${name}: counter=${valued.counterKind} P=${valued.preAnchorDelta} E=${applied.preAnchorDelta}`,
+            `[B8 outcome] ${name}: counter=${valued.counterKind} P=${valued.preAnchorDelta} ` +
+                `E=${applied.preAnchorDelta} Ptotal=${valued.totalDelta} Ppost=${valued.postAnchorDelta}`,
         )
     }
 
@@ -1126,6 +1160,20 @@ describe("CP-ctx-058 ii-b-1c B8 OUTCOME — a P != E queue is valued in P, then 
         // The factor is the single variable: an unregistered Anthropic route's declared incumbent is
         // `claude2x<factor>`, and at 1.35 it is NOT unscaled legacy, so E and P genuinely differ.
         await installsByPFigure("claude2x1.35", MATCHED, 1.35)
+    })
+
+    it("legacy-E x O200K P installs, base adjusted in P", async () => {
+        // ⚠ THE THIRD B8 CELL, DRIVEN THROUGH THE OUTCOME PATH AT LAST. §7.44, §7.45, §7.48 and
+        // §7.49 each recorded this row as "flag-only": `cp058-l5a-fixes.test.ts` proved an OpenAI
+        // route makes `requiresPValuation` true, but nothing established which counter an install
+        // then SPENT, or that the base moved by it. Bytes and a scaled Claude count were both driven;
+        // the one genuinely modern, genuinely non-Claude arithmetic was not.
+        //
+        // E stays unscaled legacy because the fixture's identity is unchanged; only the outgoing
+        // route moves. Measured here: P = 220 (o200k) against E = 240 (unscaled legacy), so the two
+        // are close enough that a base taking the WRONG one still lands near the right answer —
+        // which is precisely why the `notEqual` premise and the exact-base assertion both matter.
+        await installsByPFigure("o200k", MISMATCHED, 1, { providerId: "openai", modelId: "gpt-5.6" })
     })
 
     it("CONTROL: P == E installs UNCHANGED — no P valuation runs, the E figure adjusts the base", async () => {
