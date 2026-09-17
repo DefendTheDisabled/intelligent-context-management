@@ -214,7 +214,10 @@ describe("CP-ctx-058 L3 — the PACKAGE-MODULE asset kind", () => {
         // installed tree by the o200k suite, and proved functionally by the 57 reference plans.
         assert.ok(!asset.pinnedFiles.some((pin) => pin.file === asset.file))
         // No WASM field borrowed. `in` rather than a value check, so an explicit `undefined` fails too.
-        for (const field of ["manifestFile", "requiredExports", "imports", "licenses"]) {
+        // `licenses` LEFT THIS LIST DELIBERATELY at L8a: a package whose published tarball ships no
+        // licence file (measured for `tiktoken@1.0.22`) must pin the copy ICM ships, so the field is
+        // legal on all three kinds and is no longer foreign to a package.
+        for (const field of ["manifestFile", "requiredExports", "imports"]) {
             assert.equal(field in asset, false, `package asset must not carry ${field}`)
         }
     })
@@ -314,7 +317,7 @@ describe("CP-ctx-058 L3 — the PACKAGE-MODULE asset kind", () => {
                             `tarball-sha256:${i.assets[PACKAGE_INDEX].sha256}`
                     }),
                 ),
-            /kind must be "wasm" or "package"/,
+            /kind must be "wasm", "package" or "vocabulary"/,
         )
     })
 

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 
 /**
@@ -28,7 +29,7 @@ import { readFileSync } from "node:fs"
  * The duplication this file removes is the DATA, not the reading of it.
  */
 
-export const QUALIFIED_INVENTORY_SCHEMA_VERSION = "cp-ctx-058:qualified-inventory-v1"
+export const QUALIFIED_INVENTORY_SCHEMA_VERSION = "cp-ctx-058:qualified-inventory-v2"
 
 const INVENTORY_FILE = "qualified-inventory.json"
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
@@ -125,12 +126,103 @@ export interface QualifiedPackageAsset {
     readonly sha256: string
     /** The small files the build gate verifies in place: entry, rule, encoder, manifest, license. */
     readonly pinnedFiles: readonly QualifiedFilePin[]
-    /** Names which pinned file carries the licence; its digest is single-homed in `pinnedFiles`. */
-    readonly license: { readonly spdxId: string; readonly file: string }
+    /**
+     * The dependency's SPDX id, and which pinned file carries its licence text.
+     *
+     * `file` is NULL when the published tarball ships no licence file at all — measured for
+     * `tiktoken@1.0.22`, whose npm artifact carries none. That case is not licence-less: the text
+     * must then be shipped by ICM and pinned in `licenses` below, so `null` names a real obligation
+     * rather than waiving one. When `file` is a string it must name a member of `pinnedFiles`, so
+     * the digest stays single-homed there.
+     */
+    readonly license: { readonly spdxId: string; readonly file: string | null }
+    /**
+     * Licence texts ICM SHIPS for this dependency from `lib/accounting/licenses/`, packed by the
+     * copier.
+     *
+     * MAY be empty when the installed tree carries its own licence file, and MUST be non-empty when
+     * it does not — that single implication is the whole constraint. Both together is legitimate and
+     * expected: `@huggingface/tokenizers` ships an in-tree LICENSE yet still warrants a retained
+     * local copy and attribution, because its package publishes no NOTICE file.
+     */
+    readonly licenses: readonly QualifiedLicensePin[]
     readonly provenance: QualifiedPackageProvenance
 }
 
-export type QualifiedAsset = QualifiedWasmAsset | QualifiedPackageAsset
+/**
+ * Where a vendored vocabulary came from upstream. Provenance for review and the licence record —
+ * never a runtime dereference, and never the thing that verifies the bytes (the digests do that).
+ */
+export interface QualifiedVocabularySource {
+    readonly repository: string
+    readonly revision: string
+    readonly evidenceRef: string
+}
+
+/**
+ * A VENDORED VOCABULARY: checked-in bytes this package ships and verifies, whose counting rule is
+ * executed by a npm loader named through `loaderAssetId`.
+ *
+ * WHY A THIRD KIND RATHER THAN EITHER EXISTING ONE (CP-ctx-058 L8a). A Phase-B profile needs both
+ * halves at once and each existing kind supplies exactly one: `wasm` ships bytes but has no npm
+ * dependency; `package` is verified in its installed tree and deliberately packs nothing
+ * (`scripts/copy-runtime-assets.mjs` partitions on exactly that, and reports dependencies apart
+ * from packed files so the build never claims to have published bytes it did not copy).
+ *
+ * WHY THE LOADER IS A REFERENCE RATHER THAN NESTED PINS. Three profiles — GLM-5.3, DeepSeek V4 Pro
+ * and Gemma-4 — share ONE loader and differ only in vocabulary. Nesting the loader's pins inside
+ * each would put three hand-kept copies of one dependency's digests in this file, which is the
+ * drift this inventory exists to remove. The edge single-homes them.
+ *
+ * ⚠ THE EDGE IS ONLY HALF THE GUARANTEE, AND THE OTHER HALF LIVES IN THE ADAPTER. A validated
+ * reference proves the named package is VERIFIED; it does not by itself prove the adapter EXECUTES
+ * that package. The adapter must therefore import `loaderAsset.entry` — never a source literal —
+ * so verification and import derive from this one field and cannot name different packages. The
+ * o200k precedent shows the failure it prevents: it hard-codes its import at module scope and uses
+ * `entry` only for diagnostics, so its verification and its execution are two independent claims.
+ */
+export interface QualifiedVocabularyAsset {
+    readonly assetId: string
+    readonly kind: "vocabulary"
+    /**
+     * The ADAPTER rule this vocabulary is counted by, shared across profiles on one loader.
+     *
+     * Part of the identity closure, and not redundant with a profile's `algorithmRevision`: that is
+     * per-profile and already inside the descriptor triple, so it alone would let a changed shared
+     * preprocessing rule move three profiles' revisions while leaving three `assetId`s — hence
+     * three DEPENDENCY KEYS — unchanged, and two profiles could then share a stale engine.
+     */
+    readonly ruleId: string
+    /** The governing vocabulary; ships, is packed, and keeps its own independent digest. */
+    readonly file: string
+    readonly bytes: number
+    readonly sha256: string
+    /** Further checked-in bytes the rule loads (tokenizer configuration); ship and are packed. */
+    readonly dataFiles: readonly QualifiedFilePin[]
+    /** The `kind: "package"` asset whose module executes this vocabulary. */
+    readonly loaderAssetId: string
+    /** Ships beside the vocabulary as data CHECKED against this inventory, never as authority. */
+    readonly manifestFile: string
+    readonly manifestSchemaVersion: string
+    /**
+     * The digest `assetId` is minted from, over the WHOLE count-determining closure — and it is
+     * RECOMPUTED by both readers rather than trusted, which is what makes reuse unwritable.
+     *
+     * ⚠ WHY NOT THE PRIMARY FILE'S DIGEST, as `wasm` and `package` use. It was, in the first draft,
+     * and an adversarial review falsified the property that draft claimed. Minting from
+     * `tokenizer.json` alone leaves `loaderAssetId`, every `dataFiles` pin and `ruleId` outside the
+     * identity, so an author could point the vocabulary at a different loader, or change the
+     * tokenizer configuration, while `{profileId, algorithmRevision, assetId}` stayed byte-identical
+     * — a different counting rule admitted under the old descriptor, and a persisted epoch carried
+     * onto it. Every individual byte still passed its own digest check. That is an IDENTITY ALIAS,
+     * not a missing hash, and no amount of per-file hashing closes it.
+     */
+    readonly closureSha256: string
+    readonly source: QualifiedVocabularySource
+    readonly licenses: readonly QualifiedLicensePin[]
+}
+
+export type QualifiedAsset = QualifiedWasmAsset | QualifiedPackageAsset | QualifiedVocabularyAsset
 
 interface QualifiedProfileBase {
     readonly profileId: string
@@ -141,12 +233,16 @@ interface QualifiedProfileBase {
 
 export interface QualifiedWasmProfile extends QualifiedProfileBase {
     readonly kind: "wasm"
-    /** The `count(ptr, len, family)` rule selector. Meaningless for a package. */
+    /** The `count(ptr, len, family)` rule selector. Meaningless for a package or a vocabulary. */
     readonly family: number
 }
 
 export interface QualifiedPackageProfile extends QualifiedProfileBase {
     readonly kind: "package"
+}
+
+export interface QualifiedVocabularyProfile extends QualifiedProfileBase {
+    readonly kind: "vocabulary"
 }
 
 /**
@@ -156,7 +252,10 @@ export interface QualifiedPackageProfile extends QualifiedProfileBase {
  * its own kind could disagree with the asset it names; deriving it makes that disagreement
  * unrepresentable, and gives consumers a discriminant that cannot drift from the thing it discriminates.
  */
-export type QualifiedProfile = QualifiedWasmProfile | QualifiedPackageProfile
+export type QualifiedProfile =
+    | QualifiedWasmProfile
+    | QualifiedPackageProfile
+    | QualifiedVocabularyProfile
 
 export interface QualifiedInventory {
     readonly schemaVersion: string
@@ -278,30 +377,41 @@ function readPackageProvenance(value: unknown, label: string): QualifiedPackageP
 /** Exactly one version, never a range: a range lets a consumer install a different counting rule. */
 const EXACT_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/
 
-/** Fields that belong to exactly one asset kind, so borrowing one is caught rather than ignored. */
-const WASM_ONLY_FIELDS = [
-    "manifestFile",
-    "manifestSchemaVersion",
-    "imports",
-    "requiredExports",
-    "conformanceOnlyExports",
-    "licenses",
-] as const
-const PACKAGE_ONLY_FIELDS = [
-    "packageName",
-    "packageVersion",
-    "entry",
-    "pinnedFiles",
-    "license",
-] as const
+/**
+ * WHICH KINDS MAY CARRY WHICH FIELD — declared ONCE, with the per-kind foreign set derived.
+ *
+ * Two of these fields are legitimately shared (`manifestFile`/`manifestSchemaVersion` by `wasm` and
+ * `vocabulary`; `provenance` by `wasm` and `package`) and `licenses` is now carried by all three,
+ * so the former two flat "X_ONLY" lists could no longer express membership without a third list
+ * that has to agree with them. Three hand-kept lists of one relation is the drift this file exists
+ * to remove — so the relation is stated once and `rejectForeignFields` derives from it.
+ */
+const FIELD_OWNERS: Readonly<Record<string, readonly QualifiedAsset["kind"][]>> = Object.freeze({
+    manifestFile: Object.freeze(["wasm", "vocabulary"] as const),
+    manifestSchemaVersion: Object.freeze(["wasm", "vocabulary"] as const),
+    imports: Object.freeze(["wasm"] as const),
+    requiredExports: Object.freeze(["wasm"] as const),
+    conformanceOnlyExports: Object.freeze(["wasm"] as const),
+    provenance: Object.freeze(["wasm", "package"] as const),
+    packageName: Object.freeze(["package"] as const),
+    packageVersion: Object.freeze(["package"] as const),
+    entry: Object.freeze(["package"] as const),
+    pinnedFiles: Object.freeze(["package"] as const),
+    license: Object.freeze(["package"] as const),
+    ruleId: Object.freeze(["vocabulary"] as const),
+    dataFiles: Object.freeze(["vocabulary"] as const),
+    loaderAssetId: Object.freeze(["vocabulary"] as const),
+    closureSha256: Object.freeze(["vocabulary"] as const),
+    source: Object.freeze(["vocabulary"] as const),
+})
 
 function rejectForeignFields(
     record: Record<string, unknown>,
     label: string,
-    kind: string,
-    foreign: readonly string[],
+    kind: QualifiedAsset["kind"],
 ): void {
-    for (const field of foreign) {
+    for (const [field, owners] of Object.entries(FIELD_OWNERS)) {
+        if (owners.includes(kind)) continue
         // A field with nothing to describe is worse than a missing one: it reads as a verified pin
         // while pinning nothing. `manifestFile` on a package would name a file that never ships.
         if (record[field] !== undefined) {
@@ -310,13 +420,47 @@ function rejectForeignFields(
     }
 }
 
+/**
+ * The count-determining closure of a vocabulary asset, as a digest.
+ *
+ * Serialized through the SAME `canonicalJson` the copier carries, so the two independent readers
+ * cannot disagree about what was hashed — key order, and therefore the digest, is fixed by
+ * construction rather than by both authors happening to write keys in one order.
+ *
+ * `dataFiles` is hashed IN DECLARED ORDER and is not sorted: reordering them is a change to the
+ * inventory a reviewer should see as a new identity, not one the digest silently absorbs.
+ */
+export function vocabularyClosureDigest(closure: {
+    readonly ruleId: string
+    readonly file: string
+    readonly bytes: number
+    readonly sha256: string
+    readonly dataFiles: readonly QualifiedFilePin[]
+    readonly loaderAssetId: string
+}): string {
+    return createHash("sha256")
+        .update(
+            canonicalJson({
+                ruleId: closure.ruleId,
+                primary: { file: closure.file, bytes: closure.bytes, sha256: closure.sha256 },
+                dataFiles: closure.dataFiles.map((pin) => ({
+                    file: pin.file,
+                    bytes: pin.bytes,
+                    sha256: pin.sha256,
+                })),
+                loaderAssetId: closure.loaderAssetId,
+            }),
+        )
+        .digest("hex")
+}
+
 function readWasmAsset(
     record: Record<string, unknown>,
     label: string,
     assetId: string,
     sha256: string,
 ): QualifiedWasmAsset {
-    rejectForeignFields(record, label, "wasm", PACKAGE_ONLY_FIELDS)
+    rejectForeignFields(record, label, "wasm")
     return Object.freeze({
         assetId,
         kind: "wasm" as const,
@@ -346,17 +490,31 @@ function readPackageAsset(
     assetId: string,
     sha256: string,
 ): QualifiedPackageAsset {
-    rejectForeignFields(record, label, "package", WASM_ONLY_FIELDS)
+    rejectForeignFields(record, label, "package")
     const packageVersion = requireText(record.packageVersion, `${label}.packageVersion`)
     if (!EXACT_VERSION_PATTERN.test(packageVersion)) {
         invalid(`${label}.packageVersion must be an exact version, got ${JSON.stringify(packageVersion)}`)
     }
     const pinnedFiles = readFilePins(record.pinnedFiles, `${label}.pinnedFiles`)
     const license = requireRecord(record.license, `${label}.license`)
-    const licenseFile = requireText(license.file, `${label}.license.file`)
+    // NULL IS A REAL STATE, not an omission. `tiktoken@1.0.22` publishes no licence file in its
+    // tarball at all (measured in a clean `npm ci` tree), so there is no pinned file to name. The
+    // obligation MOVES rather than lapsing: `licenses` below must then pin the text ICM ships.
+    const licenseFile =
+        license.file === null ? null : requireText(license.file, `${label}.license.file`)
     // The licence names a pinned file rather than repeating its digest, so the two cannot disagree.
-    if (!pinnedFiles.some((pin) => pin.file === licenseFile)) {
+    if (licenseFile !== null && !pinnedFiles.some((pin) => pin.file === licenseFile)) {
         invalid(`${label}.license.file ${JSON.stringify(licenseFile)} names no pinned file`)
+    }
+    // Allowed to be empty, unlike a WebAssembly asset's: a dependency whose own tree carries its
+    // licence needs no shipped copy. What is NOT allowed is neither.
+    const licenseEntries = requireArray(record.licenses, `${label}.licenses`)
+    const licenses =
+        licenseEntries.length === 0 ? [] : readFilePins(record.licenses, `${label}.licenses`)
+    if (licenseFile === null && licenses.length === 0) {
+        invalid(
+            `${label} pins no licence text: its installed tree carries none, so ${label}.licenses must pin the copy ICM ships`,
+        )
     }
     const vocabularyFile = requireText(record.file, `${label}.file`)
     if (pinnedFiles.some((pin) => pin.file === vocabularyFile)) {
@@ -379,7 +537,73 @@ function readPackageAsset(
             spdxId: requireText(license.spdxId, `${label}.license.spdxId`),
             file: licenseFile,
         }),
+        licenses: Object.freeze(licenses),
         provenance: readPackageProvenance(record.provenance, `${label}.provenance`),
+    })
+}
+
+function readVocabularyAsset(
+    record: Record<string, unknown>,
+    label: string,
+    assetId: string,
+    sha256: string,
+): QualifiedVocabularyAsset {
+    rejectForeignFields(record, label, "vocabulary")
+    const file = requireText(record.file, `${label}.file`)
+    const bytes = requireByteCount(record.bytes, `${label}.bytes`)
+    const ruleId = requireText(record.ruleId, `${label}.ruleId`)
+    const loaderAssetId = requireText(record.loaderAssetId, `${label}.loaderAssetId`)
+    // Allowed to be empty: a rule whose whole vocabulary is one file has no auxiliary bytes. The
+    // four Phase-B profiles all carry a tokenizer configuration, so none exercises that today.
+    const dataFileEntries = requireArray(record.dataFiles, `${label}.dataFiles`)
+    const dataFiles =
+        dataFileEntries.length === 0 ? [] : readFilePins(record.dataFiles, `${label}.dataFiles`)
+    // The primary vocabulary is the asset's own pin; repeating it in `dataFiles` would be a second
+    // home for one digest — the duplication this inventory exists to remove.
+    if (dataFiles.some((pin) => pin.file === file)) {
+        invalid(`${label}.file ${JSON.stringify(file)} must not repeat in dataFiles`)
+    }
+    const declaredClosure = requireDigest(record.closureSha256, `${label}.closureSha256`)
+    const computedClosure = vocabularyClosureDigest({
+        ruleId,
+        file,
+        bytes,
+        sha256,
+        dataFiles,
+        loaderAssetId,
+    })
+    // RECOMPUTED, NOT COMPARED TO ITSELF. The declared digest is checked against one derived here
+    // from the inventory's own fields, so an author who edits `loaderAssetId`, a `dataFiles` pin or
+    // `ruleId` without recomputing fails HERE rather than silently keeping the old identity. An
+    // inventory whose `closureSha256` and `assetId` merely agree with each other still fails: the
+    // recompute is the gate, not their agreement.
+    if (declaredClosure !== computedClosure) {
+        invalid(
+            `${label}.closureSha256 does not match the closure it describes: declared ${declaredClosure}, computed ${computedClosure}`,
+        )
+    }
+    const source = requireRecord(record.source, `${label}.source`)
+    return Object.freeze({
+        assetId,
+        kind: "vocabulary" as const,
+        ruleId,
+        file,
+        bytes,
+        sha256,
+        dataFiles: Object.freeze(dataFiles),
+        loaderAssetId,
+        manifestFile: requireText(record.manifestFile, `${label}.manifestFile`),
+        manifestSchemaVersion: requireText(
+            record.manifestSchemaVersion,
+            `${label}.manifestSchemaVersion`,
+        ),
+        closureSha256: computedClosure,
+        source: Object.freeze({
+            repository: requireText(source.repository, `${label}.source.repository`),
+            revision: requireText(source.revision, `${label}.source.revision`),
+            evidenceRef: requireText(source.evidenceRef, `${label}.source.evidenceRef`),
+        }),
+        licenses: Object.freeze(readFilePins(record.licenses, `${label}.licenses`)),
     })
 }
 
@@ -389,22 +613,40 @@ function readAsset(value: unknown, index: number): QualifiedAsset {
     const kind = requireText(record.kind, `${label}.kind`)
     const sha256 = requireDigest(record.sha256, `${label}.sha256`)
     const assetId = requireText(record.assetId, `${label}.assetId`)
-    // THE MINTING RULE, MADE MECHANICAL (EP-D-ii). A dependency id that encodes its own artifact
-    // digest cannot name one artifact while pinning another: changing the bytes necessarily changes
+    // THE MINTING RULE, MADE MECHANICAL (EP-D-ii). A dependency id that encodes its own governing
+    // digest cannot name one thing while pinning another: changing the bytes necessarily changes
     // the id, so a mutated asset under a reused dependency key is unwritable rather than discouraged.
     //
-    // It holds UNCHANGED for a package, because the digest it mints from is the VOCABULARY module —
-    // the bytes that determine the rule. A changed vocabulary mints a new dependency id for a
-    // package exactly as changed artifact bytes do for WebAssembly.
-    if (assetId !== `${kind}-sha256:${sha256}`) {
-        invalid(`${label}.assetId must be ${JSON.stringify(`${kind}-sha256:${sha256}`)}`)
+    // For `wasm` and `package` the governing digest is the asset's own primary bytes — the artifact,
+    // and the vocabulary module whose bytes determine the rule, respectively.
+    //
+    // A `vocabulary` mints from its CLOSURE instead, and checks that inside its own reader, because
+    // its rule is determined by more than one file: the loader it executes through and its auxiliary
+    // configuration are as count-determining as the vocabulary itself. Minting from the primary
+    // digest alone would leave those outside the identity and admit a different rule under an
+    // unchanged descriptor.
+    if (kind === "wasm" || kind === "package") {
+        if (assetId !== `${kind}-sha256:${sha256}`) {
+            invalid(`${label}.assetId must be ${JSON.stringify(`${kind}-sha256:${sha256}`)}`)
+        }
     }
     // CLOSED, not open. An unrecognized kind previously produced an asset with every WASM field
     // missing-but-required, so it failed with a misleading message about `manifestFile` instead of
     // naming the real defect.
     if (kind === "wasm") return readWasmAsset(record, label, assetId, sha256)
     if (kind === "package") return readPackageAsset(record, label, assetId, sha256)
-    return invalid(`${label}.kind must be "wasm" or "package", got ${JSON.stringify(kind)}`)
+    if (kind === "vocabulary") {
+        const asset = readVocabularyAsset(record, label, assetId, sha256)
+        if (assetId !== `vocabulary-sha256:${asset.closureSha256}`) {
+            invalid(
+                `${label}.assetId must be ${JSON.stringify(`vocabulary-sha256:${asset.closureSha256}`)}`,
+            )
+        }
+        return asset
+    }
+    return invalid(
+        `${label}.kind must be "wasm", "package" or "vocabulary", got ${JSON.stringify(kind)}`,
+    )
 }
 
 function readProfile(
@@ -423,14 +665,16 @@ function readProfile(
         assetId,
         evidenceRef: requireText(record.evidenceRef, `${label}.evidenceRef`),
     }
-    if (kind === "package") {
-        // A package profile carrying `family` is the invented-WASM-field defect in its other
-        // direction: `family` selects a rule inside a WebAssembly `count` export, so on a package it
-        // would be a number nothing reads — and a later reader could mistake it for a live selector.
+    if (kind === "package" || kind === "vocabulary") {
+        // A non-WebAssembly profile carrying `family` is the invented-field defect in its other
+        // direction: `family` selects a rule inside a WebAssembly `count` export, so here it would
+        // be a number nothing reads — and a later reader could mistake it for a live selector.
         if (record.family !== undefined) {
-            invalid(`${label} counts through a package asset and must not carry family`)
+            invalid(`${label} counts through a ${kind} asset and must not carry family`)
         }
-        return Object.freeze({ ...base, kind: "package" as const })
+        return kind === "package"
+            ? Object.freeze({ ...base, kind: "package" as const })
+            : Object.freeze({ ...base, kind: "vocabulary" as const })
     }
     const family = record.family
     if (!Number.isSafeInteger(family) || (family as number) < 0) {
@@ -475,6 +719,44 @@ export function parseQualifiedInventory(text: string): QualifiedInventory {
         profileIds.add(profile.profileId)
         return profile
     })
+    // THE LOADER EDGE, RESOLVED HERE rather than at preparation. A vocabulary names the package
+    // whose module executes it; a dangling or wrong-kind reference is a registration defect that
+    // should fail the build and construction, not surface as a puzzling runtime condition later.
+    for (const asset of assets) {
+        if (asset.kind !== "vocabulary") continue
+        const loaderKind = assetKinds.get(asset.loaderAssetId)
+        if (loaderKind === undefined) {
+            invalid(
+                `asset ${asset.assetId} names loaderAssetId ${JSON.stringify(asset.loaderAssetId)}, which is not a registered asset`,
+            )
+        }
+        if (loaderKind !== "package") {
+            invalid(
+                `asset ${asset.assetId} names loaderAssetId ${JSON.stringify(asset.loaderAssetId)}, which is kind ${JSON.stringify(loaderKind)} rather than a package dependency`,
+            )
+        }
+    }
+    // LIVENESS. An asset earns its place by being counted through: DIRECTLY by a profile, or as the
+    // loader a live vocabulary executes through. The second arm is what makes a loader-only package
+    // asset legal at all — no profile references `tiktoken` or `@huggingface/tokenizers` directly,
+    // because profiles reference the vocabulary whose rule those modules run.
+    //
+    // Anything else is unverifiable weight whose failure no admission outcome could report, which is
+    // why the build gate refuses an unprofiled asset for the same reason.
+    const profiledAssets = new Set(profiles.map((profile) => profile.assetId))
+    const liveAssets = new Set(profiledAssets)
+    for (const asset of assets) {
+        if (asset.kind === "vocabulary" && profiledAssets.has(asset.assetId)) {
+            liveAssets.add(asset.loaderAssetId)
+        }
+    }
+    for (const asset of assets) {
+        if (!liveAssets.has(asset.assetId)) {
+            invalid(
+                `asset ${asset.assetId} carries no profile and is no live vocabulary's loader; an asset nothing counts through must not ship`,
+            )
+        }
+    }
     return Object.freeze({
         schemaVersion: QUALIFIED_INVENTORY_SCHEMA_VERSION,
         assets: Object.freeze(assets),
@@ -571,6 +853,43 @@ export function qualifiedPackageProfile(profileId: string): QualifiedPackageProf
     return profile
 }
 
+export function qualifiedVocabularyAsset(assetId: string): QualifiedVocabularyAsset {
+    const asset = qualifiedAsset(assetId)
+    if (asset.kind !== "vocabulary") {
+        throw new QualifiedInventoryError(
+            `Qualified inventory asset ${JSON.stringify(assetId)} is kind ${JSON.stringify(asset.kind)}, not a vendored vocabulary`,
+        )
+    }
+    return asset
+}
+
+export function qualifiedVocabularyProfile(profileId: string): QualifiedVocabularyProfile {
+    const profile = qualifiedProfile(profileId)
+    if (profile.kind !== "vocabulary") {
+        throw new QualifiedInventoryError(
+            `Qualified inventory profile ${JSON.stringify(profileId)} counts through a ${profile.kind} asset, not a vendored vocabulary`,
+        )
+    }
+    return profile
+}
+
+/**
+ * The package dependency a vocabulary executes through.
+ *
+ * THE POINT OF THIS ACCESSOR IS THAT AN ADAPTER CANNOT HAND-ROLL THE LOOKUP. A Phase-B adapter must
+ * verify AND import the same package, so it takes both from this one resolved asset — never from a
+ * module specifier written as a source literal beside it. Two independent expressions of "which
+ * backend" is exactly how an inventory comes to verify one package while the count is produced by
+ * another; the o200k precedent has that shape today, hard-coding its import at module scope while
+ * `entry` serves only diagnostics.
+ *
+ * Total by construction: `parseQualifiedInventory` has already established that every vocabulary's
+ * `loaderAssetId` resolves to a registered `package` asset, so this cannot fail on a parsed inventory.
+ */
+export function qualifiedVocabularyLoader(assetId: string): QualifiedPackageAsset {
+    return qualifiedPackageAsset(qualifiedVocabularyAsset(assetId).loaderAssetId)
+}
+
 /**
  * The immutable descriptor triple a profile is registered and admitted under.
  *
@@ -634,6 +953,54 @@ export function expectedRuntimeManifest(assetId: string): unknown {
             family: profile.family,
         })),
         provenance: asset.provenance,
+        licenses: asset.licenses,
+    }
+}
+
+/**
+ * The runtime manifest a VOCABULARY asset's shipped `<manifestFile>` must equal.
+ *
+ * Separate from `expectedRuntimeManifest` rather than generalized with it, because the two describe
+ * different things and a merged shape would carry fields that are empty for one kind: a WebAssembly
+ * artifact's manifest is about an ABI (imports, required exports, a family selector), and a
+ * vocabulary's is about a CLOSURE (the rule, the auxiliary bytes, the loader it executes through).
+ * Folding them together would reintroduce exactly the invented-field defect `rejectForeignFields`
+ * exists to catch, one level up.
+ *
+ * It restates the closure so the shipped manifest is self-describing to a reviewer — and it remains
+ * data CHECKED against this inventory, never authority: the inventory mints `assetId` from a digest
+ * it recomputes itself, so a shipped manifest can never nominate the identity that verifies it.
+ */
+export function expectedVocabularyManifest(assetId: string): unknown {
+    const asset = qualifiedVocabularyAsset(assetId)
+    const profiles = qualifiedProfilesForAsset(assetId).filter(
+        // Total by derivation: `kind` comes FROM this asset, so every profile on a vocabulary asset
+        // is a vocabulary profile. The filter narrows the type; it is not a guard against a real case.
+        (entry): entry is QualifiedVocabularyProfile => entry.kind === "vocabulary",
+    )
+    if (profiles.length === 0) {
+        throw new QualifiedInventoryError(
+            `Qualified inventory asset ${assetId} carries no profile; a vocabulary nothing counts through must not ship`,
+        )
+    }
+    return {
+        schemaVersion: asset.manifestSchemaVersion,
+        asset: {
+            assetId: asset.assetId,
+            kind: asset.kind,
+            ruleId: asset.ruleId,
+            vocabulary: asset.file,
+            bytes: asset.bytes,
+            sha256: asset.sha256,
+            dataFiles: asset.dataFiles,
+            loaderAssetId: asset.loaderAssetId,
+            closureSha256: asset.closureSha256,
+        },
+        profiles: profiles.map((profile) => ({
+            profileId: profile.profileId,
+            algorithmRevision: profile.algorithmRevision,
+        })),
+        source: asset.source,
         licenses: asset.licenses,
     }
 }

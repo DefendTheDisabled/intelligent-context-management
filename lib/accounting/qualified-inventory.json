@@ -1,5 +1,5 @@
 {
-    "schemaVersion": "cp-ctx-058:qualified-inventory-v1",
+    "schemaVersion": "cp-ctx-058:qualified-inventory-v2",
     "assets": [
         {
             "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33",
@@ -150,6 +150,7 @@
                 }
             ],
             "license": { "spdxId": "MIT", "file": "LICENSE" },
+            "licenses": [],
             "provenance": {
                 "registry": "https://registry.npmjs.org",
                 "resolved": "https://registry.npmjs.org/gpt-tokenizer/-/gpt-tokenizer-3.4.0.tgz",

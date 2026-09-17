@@ -20,7 +20,7 @@ const PACKAGE_NAME = "@defendthedisabled/intelligent-context-management"
  * file and the loader each used to hard-code.
  */
 const INVENTORY_FILE = "qualified-inventory.json"
-const INVENTORY_SCHEMA_VERSION = "cp-ctx-058:qualified-inventory-v1"
+const INVENTORY_SCHEMA_VERSION = "cp-ctx-058:qualified-inventory-v2"
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
 
 function sha256(bytes) {
@@ -163,24 +163,58 @@ function inventoryProvenance(value, label) {
 /** Exactly one version, never a range: a range lets a consumer install a different counting rule. */
 const EXACT_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/
 
-const WASM_ONLY_FIELDS = [
-    "manifestFile",
-    "manifestSchemaVersion",
-    "imports",
-    "requiredExports",
-    "conformanceOnlyExports",
-    "licenses",
-]
-const PACKAGE_ONLY_FIELDS = ["packageName", "packageVersion", "entry", "pinnedFiles", "license"]
+/**
+ * Mirrors `qualified-inventory.ts`: which kinds may carry which field, declared ONCE with the
+ * per-kind foreign set derived. Two fields are legitimately shared and `licenses` is carried by all
+ * three, which the former flat "X_ONLY" pair could no longer express without a third list that has
+ * to agree with the other two.
+ */
+const FIELD_OWNERS = Object.freeze({
+    manifestFile: ["wasm", "vocabulary"],
+    manifestSchemaVersion: ["wasm", "vocabulary"],
+    imports: ["wasm"],
+    requiredExports: ["wasm"],
+    conformanceOnlyExports: ["wasm"],
+    provenance: ["wasm", "package"],
+    packageName: ["package"],
+    packageVersion: ["package"],
+    entry: ["package"],
+    pinnedFiles: ["package"],
+    license: ["package"],
+    ruleId: ["vocabulary"],
+    dataFiles: ["vocabulary"],
+    loaderAssetId: ["vocabulary"],
+    closureSha256: ["vocabulary"],
+    source: ["vocabulary"],
+})
 
-/** Mirrors `qualified-inventory.ts`: a field belonging to the other kind is a registration defect. */
 function rejectForeignFields(entry, label, kind) {
-    const foreign = kind === "package" ? WASM_ONLY_FIELDS : PACKAGE_ONLY_FIELDS
-    for (const field of foreign) {
+    for (const [field, owners] of Object.entries(FIELD_OWNERS)) {
+        if (owners.includes(kind)) continue
         if (entry[field] !== undefined) {
             inventoryInvalid(`${label} is kind ${JSON.stringify(kind)} and must not carry ${field}`)
         }
     }
+}
+
+/**
+ * The count-determining closure of a vocabulary asset, as a digest — the SAME derivation the
+ * compiled reader performs, over the same `canonicalJson`, so the two cannot disagree about what
+ * was hashed. `dataFiles` is hashed in declared order and is deliberately not sorted.
+ */
+function vocabularyClosureDigest(closure) {
+    return sha256(
+        canonicalJson({
+            ruleId: closure.ruleId,
+            primary: { file: closure.file, bytes: closure.bytes, sha256: closure.sha256 },
+            dataFiles: closure.dataFiles.map((pin) => ({
+                file: pin.file,
+                bytes: pin.bytes,
+                sha256: pin.sha256,
+            })),
+            loaderAssetId: closure.loaderAssetId,
+        }),
+    )
 }
 
 function inventoryPackageProvenance(value, label) {
@@ -239,10 +273,17 @@ async function readAndValidateInventory(path) {
         // The minting rule: a dependency id encodes its own artifact digest, so it cannot name one
         // artifact while pinning another. It holds unchanged for a package, where the digest is over
         // the VOCABULARY MODULE — the bytes that determine the counting rule.
-        if (assetId !== `${kind}-sha256:${sha256}`) {
-            inventoryInvalid(
-                `${label}.assetId must be ${JSON.stringify(`${kind}-sha256:${sha256}`)}`,
-            )
+        // For `wasm` and `package` the governing digest is the asset's own primary bytes. A
+        // `vocabulary` mints from its CLOSURE instead — checked in its own branch below — because
+        // its rule is determined by the loader it executes through and its auxiliary configuration
+        // as much as by the vocabulary file, and minting from the primary digest alone would leave
+        // those outside the identity.
+        if (kind === "wasm" || kind === "package") {
+            if (assetId !== `${kind}-sha256:${sha256}`) {
+                inventoryInvalid(
+                    `${label}.assetId must be ${JSON.stringify(`${kind}-sha256:${sha256}`)}`,
+                )
+            }
         }
         // CP-ctx-058 A3 — the SAME kind discrimination the compiled reader applies
         // (`qualified-inventory.ts`). F-G's lesson generalized: when this gate and its consumer
@@ -264,10 +305,28 @@ async function readAndValidateInventory(path) {
                 Array.isArray(entry.license)
                     ? inventoryInvalid(`${label}.license must be an object`)
                     : entry.license
-            const licenseFile = inventoryText(license.file, `${label}.license.file`)
-            if (!pinnedFiles.some((pin) => pin.file === licenseFile)) {
+            // NULL is a real state: a published tarball may ship no licence file at all (measured
+            // for `tiktoken@1.0.22`). The obligation then MOVES to `licenses` rather than lapsing.
+            const licenseFile =
+                license.file === null
+                    ? null
+                    : inventoryText(license.file, `${label}.license.file`)
+            if (licenseFile !== null && !pinnedFiles.some((pin) => pin.file === licenseFile)) {
                 inventoryInvalid(
                     `${label}.license.file ${JSON.stringify(licenseFile)} names no pinned file`,
+                )
+            }
+            const licenseEntries = entry.licenses
+            if (!Array.isArray(licenseEntries)) {
+                inventoryInvalid(`${label}.licenses must be an array`)
+            }
+            const licenses =
+                licenseEntries.length === 0
+                    ? []
+                    : inventoryLicenses(entry.licenses, `${label}.licenses`)
+            if (licenseFile === null && licenses.length === 0) {
+                inventoryInvalid(
+                    `${label} pins no licence text: its installed tree carries none, so ${label}.licenses must pin the copy ICM ships`,
                 )
             }
             const vocabularyFile = inventoryText(entry.file, `${label}.file`)
@@ -290,11 +349,80 @@ async function readAndValidateInventory(path) {
                     spdxId: inventoryText(license.spdxId, `${label}.license.spdxId`),
                     file: licenseFile,
                 },
+                licenses,
                 provenance: inventoryPackageProvenance(entry.provenance, `${label}.provenance`),
             }
         }
+        if (kind === "vocabulary") {
+            const file = inventoryText(entry.file, `${label}.file`)
+            const bytes = inventoryByteCount(entry.bytes, `${label}.bytes`)
+            const ruleId = inventoryText(entry.ruleId, `${label}.ruleId`)
+            const loaderAssetId = inventoryText(entry.loaderAssetId, `${label}.loaderAssetId`)
+            const dataFileEntries = entry.dataFiles
+            if (!Array.isArray(dataFileEntries)) {
+                inventoryInvalid(`${label}.dataFiles must be an array`)
+            }
+            const dataFiles =
+                dataFileEntries.length === 0
+                    ? []
+                    : inventoryLicenses(entry.dataFiles, `${label}.dataFiles`)
+            if (dataFiles.some((pin) => pin.file === file)) {
+                inventoryInvalid(`${label}.file ${JSON.stringify(file)} must not repeat in dataFiles`)
+            }
+            const declaredClosure = inventoryDigest(entry.closureSha256, `${label}.closureSha256`)
+            const computedClosure = vocabularyClosureDigest({
+                ruleId,
+                file,
+                bytes,
+                sha256,
+                dataFiles,
+                loaderAssetId,
+            })
+            // RECOMPUTED, not compared to itself: an author who edits `loaderAssetId`, a `dataFiles`
+            // pin or `ruleId` without recomputing fails here rather than silently keeping the old
+            // identity. An inventory whose declared digest and `assetId` merely agree with each
+            // other still fails, because the recompute is the gate and not their agreement.
+            if (declaredClosure !== computedClosure) {
+                inventoryInvalid(
+                    `${label}.closureSha256 does not match the closure it describes: declared ${declaredClosure}, computed ${computedClosure}`,
+                )
+            }
+            if (assetId !== `vocabulary-sha256:${computedClosure}`) {
+                inventoryInvalid(
+                    `${label}.assetId must be ${JSON.stringify(`vocabulary-sha256:${computedClosure}`)}`,
+                )
+            }
+            const source = entry.source
+            if (source === null || typeof source !== "object" || Array.isArray(source)) {
+                inventoryInvalid(`${label}.source must be an object`)
+            }
+            return {
+                assetId,
+                kind,
+                ruleId,
+                file,
+                bytes,
+                sha256,
+                dataFiles,
+                loaderAssetId,
+                manifestFile: inventoryText(entry.manifestFile, `${label}.manifestFile`),
+                manifestSchemaVersion: inventoryText(
+                    entry.manifestSchemaVersion,
+                    `${label}.manifestSchemaVersion`,
+                ),
+                closureSha256: computedClosure,
+                source: {
+                    repository: inventoryText(source.repository, `${label}.source.repository`),
+                    revision: inventoryText(source.revision, `${label}.source.revision`),
+                    evidenceRef: inventoryText(source.evidenceRef, `${label}.source.evidenceRef`),
+                },
+                licenses: inventoryLicenses(entry.licenses, `${label}.licenses`),
+            }
+        }
         if (kind !== "wasm") {
-            inventoryInvalid(`${label}.kind must be "wasm" or "package", got ${JSON.stringify(kind)}`)
+            inventoryInvalid(
+                `${label}.kind must be "wasm", "package" or "vocabulary", got ${JSON.stringify(kind)}`,
+            )
         }
         return {
             assetId,
@@ -352,9 +480,9 @@ async function readAndValidateInventory(path) {
         // `family` selects a rule inside a WebAssembly `count` export, so it is required for a wasm
         // profile and must be ABSENT on a package one — where it would be a number nothing reads that
         // a later reader could mistake for a live selector.
-        if (kind === "package") {
+        if (kind === "package" || kind === "vocabulary") {
             if (profile.family !== undefined) {
-                inventoryInvalid(`${label} counts through a package asset and must not carry family`)
+                inventoryInvalid(`${label} counts through a ${kind} asset and must not carry family`)
             }
         } else if (!Number.isSafeInteger(profile.family) || profile.family < 0) {
             inventoryInvalid(`${label}.family must be a non-negative safe integer`)
@@ -372,7 +500,7 @@ async function readAndValidateInventory(path) {
             ),
             assetId,
             kind,
-            ...(kind === "package" ? {} : { family: profile.family }),
+            ...(kind === "wasm" ? { family: profile.family } : {}),
             evidenceRef: inventoryText(profile.evidenceRef, `${label}.evidenceRef`),
         }
     })
@@ -380,15 +508,72 @@ async function readAndValidateInventory(path) {
     // CP-ctx-058 A2 — ONE manifest per asset, describing the N profiles that count through it.
     // An artifact nothing counts through must not ship: it would be unverifiable weight whose
     // failure no admission outcome could report.
+    // THE LOADER EDGE, RESOLVED — mirrors the compiled reader. A vocabulary names the package whose
+    // module executes it; a dangling or wrong-kind reference is a registration defect that must fail
+    // the build rather than surface as a puzzling runtime condition later.
+    for (const asset of assets) {
+        if (asset.kind !== "vocabulary") continue
+        const loaderKind = known.get(asset.loaderAssetId)
+        if (loaderKind === undefined) {
+            inventoryInvalid(
+                `asset ${asset.assetId} names loaderAssetId ${JSON.stringify(asset.loaderAssetId)}, which is not a registered asset`,
+            )
+        }
+        if (loaderKind !== "package") {
+            inventoryInvalid(
+                `asset ${asset.assetId} names loaderAssetId ${JSON.stringify(asset.loaderAssetId)}, which is kind ${JSON.stringify(loaderKind)} rather than a package dependency`,
+            )
+        }
+    }
+    // LIVENESS. An asset earns its place by being counted through: DIRECTLY by a profile, or as the
+    // loader a live vocabulary executes through. The second arm is what makes a loader-only package
+    // asset legal at all — no profile references `tiktoken` or `@huggingface/tokenizers` directly,
+    // because profiles reference the vocabulary whose rule those modules run. Before it, this gate
+    // required every asset to carry a direct profile, which no intended Phase-B inventory could pass.
+    const profiledAssets = new Set(profiles.map((profile) => profile.assetId))
+    const liveAssets = new Set(profiledAssets)
+    for (const asset of assets) {
+        if (asset.kind === "vocabulary" && profiledAssets.has(asset.assetId)) {
+            liveAssets.add(asset.loaderAssetId)
+        }
+    }
     return assets.map((asset) => {
         const own = profiles.filter((profile) => profile.assetId === asset.assetId)
-        if (own.length === 0) {
-            inventoryInvalid(`asset ${asset.assetId} carries no profile`)
+        if (!liveAssets.has(asset.assetId)) {
+            inventoryInvalid(
+                `asset ${asset.assetId} carries no profile and is no live vocabulary's loader; an asset nothing counts through must not ship`,
+            )
         }
         // A package dependency ships no manifest beside itself — its own `package.json` IS its
         // manifest and is verified by digest among `pinnedFiles` — so there is no expectation to
         // derive. Emitting an empty one would be a shape describing a file that never exists.
         if (asset.kind === "package") return { ...asset, profiles: own }
+        if (asset.kind === "vocabulary") {
+            return {
+                ...asset,
+                profiles: own,
+                expectedManifest: {
+                    schemaVersion: asset.manifestSchemaVersion,
+                    asset: {
+                        assetId: asset.assetId,
+                        kind: asset.kind,
+                        ruleId: asset.ruleId,
+                        vocabulary: asset.file,
+                        bytes: asset.bytes,
+                        sha256: asset.sha256,
+                        dataFiles: asset.dataFiles,
+                        loaderAssetId: asset.loaderAssetId,
+                        closureSha256: asset.closureSha256,
+                    },
+                    profiles: own.map((profile) => ({
+                        profileId: profile.profileId,
+                        algorithmRevision: profile.algorithmRevision,
+                    })),
+                    source: asset.source,
+                    licenses: asset.licenses,
+                },
+            }
+        }
         return {
             ...asset,
             profiles: own,
