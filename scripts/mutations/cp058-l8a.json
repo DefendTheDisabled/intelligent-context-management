@@ -105,6 +105,78 @@
         "refuses a manifest that collides with the governing file only in case",
         "refuses two ASSETS whose shipped closures collide, which neither could see alone"
       ]
+    },
+    {
+      "id": "l8a-i",
+      "description": "THE CLOSURE RECOMPUTE, REMOVED IN THE COMPILED READER. The declared `closureSha256` is then trusted instead of derived, so an author who edits `loaderAssetId`, a `dataFiles` digest or `ruleId` WITHOUT recomputing keeps the old identity - a different counting rule admitted under an unchanged `{profileId, algorithmRevision, assetId}` triple, onto which a persisted epoch carries. Every individual byte still passes its own digest check, which is why per-file hashing cannot close this and the recompute must.",
+      "file": "lib/accounting/qualified-inventory.ts",
+      "find": "    if (declaredClosure !== computedClosure) {",
+      "replace": "    if (false) {",
+      "type": "type-1",
+      "expectKills": [
+        "refuses a swapped loader under the original identity, in both readers",
+        "refuses a changed rule id under the original identity, in both readers",
+        "refuses a changed data-file digest under the original identity, in both readers",
+        "refuses a closureSha256 that is stale but AGREES with its own assetId"
+      ]
+    },
+    {
+      "id": "l8a-j",
+      "description": "THE SAME RECOMPUTE, REMOVED IN THE BUILD GATE. Paired with l8a-i for the parity reason a/b and g/h exist: each row can only be killed by the half of `assertBothRefuse` that drives its own reader, so the pair is what shows both readers carry the identity guarantee rather than one covering for the other.",
+      "file": "scripts/copy-runtime-assets.mjs",
+      "find": "            if (declaredClosure !== computedClosure) {",
+      "replace": "            if (false) {",
+      "type": "type-1",
+      "expectKills": [
+        "refuses a swapped loader under the original identity, in both readers",
+        "refuses a changed rule id under the original identity, in both readers",
+        "refuses a changed data-file digest under the original identity, in both readers",
+        "refuses a closureSha256 that is stale but AGREES with its own assetId"
+      ]
+    },
+    {
+      "id": "l8a-k",
+      "description": "THE LOADER-EDGE KIND CHECK, REMOVED. A vocabulary may then name a WebAssembly artifact as the module that executes it. The reference resolves, so nothing downstream reports a registration defect; the adapter would import something that is not a module at all, and the failure would surface at first count rather than at the build.",
+      "file": "lib/accounting/qualified-inventory.ts",
+      "find": "        if (loaderKind !== \"package\") {",
+      "replace": "        if (false) {",
+      "type": "type-1",
+      "expectKills": [
+        "refuses a loaderAssetId that names a NON-package asset, in both readers"
+      ]
+    },
+    {
+      "id": "l8a-l",
+      "description": "THE ORPHAN REFUSAL, REMOVED. An asset nothing counts through - neither carrying a profile nor serving as a live vocabulary's loader - is then admitted and shipped. That is unverifiable weight whose failure no admission outcome could ever report, which is the whole reason liveness is checked rather than assumed.",
+      "file": "lib/accounting/qualified-inventory.ts",
+      "find": "        if (!liveAssets.has(asset.assetId)) {",
+      "replace": "        if (false) {",
+      "type": "type-1",
+      "expectKills": [
+        "refuses a vocabulary nothing counts through, in both readers"
+      ]
+    },
+    {
+      "id": "l8a-m",
+      "description": "THE INSTALLED-ATTESTATION SRI COMPARISON, REMOVED. npm's own record of WHICH TARBALL it wrote stops being checked against the inventory, so a dependency swapped wholesale under an unchanged declared version is admitted. The file digests still cover the pinned files, so this row isolates the one claim only the attestation makes: that the tree npm wrote is the tree the inventory qualified.",
+      "file": "scripts/copy-runtime-assets.mjs",
+      "find": "    if (entry.integrity !== asset.provenance.integrity) {",
+      "replace": "    if (false) {",
+      "type": "type-1",
+      "expectKills": [
+        "refuses an installed attestation whose SRI does not match the inventory"
+      ]
+    },
+    {
+      "id": "l8a-n",
+      "description": "THE DIGEST HALF OF `verifyFile`, REMOVED - byte length still checked. This is deliberately the asymmetric break: a corruption that CHANGES LENGTH is still caught, so only a length-preserving edit gets through. That is exactly the shape of the defect L3's audit measured, where one changed rank byte moved a count while all 57 reference plans passed. A row that broke both halves would be killed by the missing-file cases too and would not show the digest specifically carrying weight.",
+      "file": "scripts/copy-runtime-assets.mjs",
+      "find": "        digest !== expected.sha256",
+      "replace": "        false",
+      "type": "type-1",
+      "expectKills": [
+        "refuses a ONE-BYTE change to a shipped vocabulary data file"
+      ]
     }
   ]
 }

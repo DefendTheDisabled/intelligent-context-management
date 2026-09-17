@@ -1,0 +1,15 @@
+# CP-ctx-058 — the BYTE-PINNED runtime trees. Their SHA-256 digests are the root of trust recorded
+# in lib/accounting/qualified-inventory.json, and `.gitattributes` already marks both `-text` for
+# exactly this reason: nothing may rewrite these bytes.
+#
+# This became load-bearing when Phase B vendored the first PRETTIER-PARSEABLE pinned files. A
+# `npm run format` would reformat ~60 MB of upstream `tokenizer.json`, changing every digest the
+# build and the runtime verify against — a silent trust-root failure that would surface only as a
+# confusing asset-mismatch refusal far from its cause. The `.wasm` artifacts were never exposed to
+# this because prettier cannot parse them.
+#
+# The shipped `selected-profile.json` / manifest files live here too and are deliberately covered:
+# they are derived from the inventory by `expectedRuntimeManifest` / `expectedVocabularyManifest`,
+# so the product decides their content, not a formatter.
+/lib/accounting/assets/
+/lib/accounting/licenses/

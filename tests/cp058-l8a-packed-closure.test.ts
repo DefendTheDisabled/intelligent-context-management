@@ -519,3 +519,267 @@ describe("CP-ctx-058 L8a - the recursive packed closure, at the filesystem", () 
         }
     })
 })
+
+/**
+ * CP-ctx-058 L8a — THE IDENTITY CLOSURE AND THE LOADER EDGE.
+ *
+ * Separate from the path contract above because it answers a different question. Those cases ask
+ * "can this inventory name a file it should not reach?"; these ask "can a DIFFERENT COUNTING RULE be
+ * admitted under an UNCHANGED descriptor?" — the identity-alias defect an adversarial review found
+ * in the first draft of this design, where minting from the primary vocabulary alone left
+ * `loaderAssetId`, every `dataFiles` pin and `ruleId` outside the identity while every individual
+ * byte still passed its own digest check.
+ *
+ * These rules existed at `3c2160f` but nothing exercised them, because no vocabulary existed to
+ * exercise them with. The data half is what makes them load-bearing.
+ */
+describe("CP-ctx-058 L8a - the identity closure, the loader edge, and liveness", () => {
+    const HEALTHY = demoVocabularyAsset()
+    const PROFILE = demoProfile(HEALTHY.assetId)
+
+    it("PREMISE: the real inventory ships four vocabularies whose loaders carry no direct profile", () => {
+        // The positive control for the liveness cases below. Without it, "the loader is live" is
+        // consistent with an inventory where every package also happens to carry its own profile —
+        // which is true of `gpt-tokenizer` and deliberately false of both Phase-B loaders, and is
+        // exactly the arm that makes a loader-only package asset legal at all.
+        const vocabularies = REAL_INVENTORY.assets.filter((asset) => asset.kind === "vocabulary")
+        assert.equal(vocabularies.length, 4)
+        const profiledAssetIds = new Set(REAL_INVENTORY.profiles.map((entry) => entry.assetId))
+        const loaders = new Set(vocabularies.map((asset) => asset.loaderAssetId))
+        assert.equal(loaders.size, 2, "the four vocabularies share exactly two loaders")
+        for (const loaderAssetId of loaders) {
+            const loader = REAL_INVENTORY.assets.find((asset) => asset.assetId === loaderAssetId)
+            assert.ok(loader, `loader ${loaderAssetId} must be a registered asset`)
+            assert.equal(loader.kind, "package")
+            assert.ok(
+                !profiledAssetIds.has(loaderAssetId),
+                `${loader.packageName} must be live ONLY through a vocabulary edge, not a direct profile`,
+            )
+        }
+    })
+
+    it("refuses a loaderAssetId that names no registered asset, in both readers", () => {
+        const asset = demoVocabularyAsset({
+            loaderAssetId: "package-sha256:" + "0".repeat(64),
+        })
+        const profile = demoProfile(asset.assetId)
+        assertBothRefuse(
+            "a dangling loader edge",
+            inventoryWith([asset], [profile]),
+            "which is not a registered asset",
+            demoFiles(asset, [profile]),
+        )
+    })
+
+    it("refuses a loaderAssetId that names a NON-package asset, in both readers", () => {
+        // A WebAssembly artifact cannot execute a vocabulary. Without the kind check the reference
+        // would resolve and the adapter would import something that is not a module at all.
+        const wasm = REAL_INVENTORY.assets.find((entry) => entry.kind === "wasm")
+        assert.ok(wasm, "fixture premise: the real inventory must carry a WebAssembly asset")
+        const asset = demoVocabularyAsset({ loaderAssetId: wasm.assetId })
+        const profile = demoProfile(asset.assetId)
+        assertBothRefuse(
+            "a wrong-kind loader edge",
+            inventoryWith([asset], [profile]),
+            "rather than a package dependency",
+            demoFiles(asset, [profile]),
+        )
+    })
+
+    it("refuses a vocabulary nothing counts through, in both readers", () => {
+        // Liveness' first arm. An orphan is unverifiable weight whose failure no admission outcome
+        // could ever report, so it must not ship.
+        assertBothRefuse(
+            "an orphan vocabulary",
+            inventoryWith([HEALTHY], []),
+            "carries no profile and is no live vocabulary's loader",
+            demoFiles(HEALTHY, [PROFILE]),
+        )
+    })
+
+    /**
+     * THE MINT, PERTURBED ONE FIELD AT A TIME.
+     *
+     * Each case changes exactly one count-determining field and leaves `assetId`/`closureSha256` at
+     * the ORIGINAL values, which is precisely the edit a careless author makes. The recompute must
+     * catch every one. Asserting the rule name matters here more than anywhere else in this file: a
+     * perturbation that tripped a path or licence rule instead would report as coverage of an
+     * identity guarantee it never reached.
+     */
+    const MINT_PERTURBATIONS: { name: string; overrides: Record<string, unknown> }[] = [
+        {
+            // A DIFFERENT package asset than DEMO_LOADER, deliberately: swapping to the loader the
+            // demo already names would change nothing and the case would pass for the wrong reason.
+            // This is the review's own exhibit — a vocabulary pointed at another backend's package
+            // while its descriptor stays byte-identical.
+            name: "a swapped loader",
+            overrides: { loaderAssetId: packageDependency("tiktoken").assetId },
+        },
+        { name: "a changed rule id", overrides: { ruleId: "demo-literal-r2" } },
+    ]
+
+    for (const perturbation of MINT_PERTURBATIONS) {
+        it(`refuses ${perturbation.name} under the original identity, in both readers`, () => {
+            const honest = demoVocabularyAsset(perturbation.overrides)
+            // Re-attach the ORIGINAL identity to the perturbed closure: the defect is a changed rule
+            // wearing an unchanged descriptor, not a malformed digest.
+            const aliased = {
+                ...honest,
+                assetId: HEALTHY.assetId,
+                closureSha256: HEALTHY.closureSha256,
+            }
+            if (aliased.closureSha256 === honest.closureSha256) {
+                assert.fail(`${perturbation.name} did not change the closure digest at all`)
+            }
+            const profile = demoProfile(aliased.assetId)
+            assertBothRefuse(
+                perturbation.name,
+                inventoryWith([aliased], [profile]),
+                "does not match the closure it describes",
+                demoFiles(aliased, [profile]),
+            )
+        })
+    }
+
+    it("refuses a changed data-file digest under the original identity, in both readers", () => {
+        const honest = demoVocabularyAsset({
+            dataFiles: [{ ...pin(DEMO_CONFIG, DEMO_CONFIG_BYTES), sha256: "a".repeat(64) }],
+        })
+        const aliased = {
+            ...honest,
+            assetId: HEALTHY.assetId,
+            closureSha256: HEALTHY.closureSha256,
+        }
+        const profile = demoProfile(aliased.assetId)
+        assertBothRefuse(
+            "a changed data-file digest",
+            inventoryWith([aliased], [profile]),
+            "does not match the closure it describes",
+            demoFiles(aliased, [profile]),
+        )
+    })
+
+    it("treats a REORDERED dataFiles list as a new identity, in both readers", () => {
+        // Order is hashed deliberately and not sorted: reordering is a change a reviewer should see
+        // as a new identity rather than one the digest silently absorbs.
+        const second = `${DEMO_DIRECTORY}/nested/second.json`
+        const secondBytes = '{"demo":"second"}\n'
+        const forward = demoVocabularyAsset({
+            dataFiles: [pin(DEMO_CONFIG, DEMO_CONFIG_BYTES), pin(second, secondBytes)],
+        })
+        const reversed = demoVocabularyAsset({
+            dataFiles: [pin(second, secondBytes), pin(DEMO_CONFIG, DEMO_CONFIG_BYTES)],
+        })
+        assert.notEqual(
+            forward.assetId,
+            reversed.assetId,
+            "reordering dataFiles must mint a different identity",
+        )
+    })
+
+    it("refuses a closureSha256 that is stale but AGREES with its own assetId", () => {
+        // The confusable negative Rev 2 names: the RECOMPUTE is the gate, not the pair's agreement.
+        // An inventory whose two identity fields merely match each other still fails, because both
+        // were minted from a closure the inventory no longer describes.
+        const stale = demoVocabularyAsset()
+        const moved = demoVocabularyAsset({ ruleId: "demo-literal-r3" })
+        const aliased = {
+            ...moved,
+            assetId: stale.assetId,
+            closureSha256: stale.closureSha256,
+        }
+        assert.equal(
+            aliased.assetId,
+            `vocabulary-sha256:${aliased.closureSha256}`,
+            "fixture premise: the two identity fields must AGREE with each other",
+        )
+        const profile = demoProfile(aliased.assetId)
+        assertBothRefuse(
+            "a self-consistent but stale closure digest",
+            inventoryWith([aliased], [profile]),
+            "does not match the closure it describes",
+            demoFiles(aliased, [profile]),
+        )
+    })
+})
+
+/**
+ * CP-ctx-058 L8a — THE BUILD GATE, DRIVEN AT REAL SHIPPED BYTES.
+ *
+ * The cases above drive fixtures. These drive the REAL vocabulary and the REAL dependency
+ * attestation, because the claim being protected is about what this package publishes: L3's audit
+ * established that a one-byte rank change moves a count while every functional test still passes, so
+ * the digest gate is the only thing standing between a drifted asset and a session counting by a
+ * different rule.
+ */
+describe("CP-ctx-058 L8a - the build refuses drifted Phase-B bytes", () => {
+    it("refuses a ONE-BYTE change to a shipped vocabulary data file", () => {
+        const root = createPackageFixtureRoot("vocab-one-byte")
+        const target = join(
+            root,
+            "lib",
+            "accounting",
+            "assets",
+            "glm-5-3",
+            "tokenizer_config.json",
+        )
+        const original = readFileSync(target)
+        // A single byte, inside a 761-byte configuration the identity closure commits to.
+        const mutated = Buffer.from(original)
+        mutated[mutated.length - 2] = mutated[mutated.length - 2] === 0x20 ? 0x09 : 0x20
+        assert.notDeepEqual(mutated, original, "fixture premise: the byte must actually change")
+        writeFileSync(target, mutated)
+        const result = runCopier(root)
+        assert.equal(result.status, 1, "the build accepted a drifted vocabulary data file")
+        assert.match(result.stderr, /Runtime asset mismatch/)
+        assert.match(result.stderr, /tokenizer_config\.json/)
+    })
+
+    it("POSITIVE CONTROL: the same fixture builds when that byte is left alone", () => {
+        // Without this the refusal above is consistent with a fixture that could never build at all.
+        const result = runCopier(createPackageFixtureRoot("vocab-one-byte-control"))
+        assert.equal(result.status, 0, result.stderr)
+        assert.equal(JSON.parse(result.stdout).files.length, PACKED_FILE_COUNT)
+    })
+
+    it("refuses an installed attestation whose SRI does not match the inventory", () => {
+        const root = createPackageFixtureRoot("sri-mismatch")
+        const lockPath = join(root, "node_modules", ".package-lock.json")
+        const lock = JSON.parse(readFileSync(lockPath, "utf8"))
+        const key = `node_modules/${packageDependency("tiktoken").packageName}`
+        assert.ok(lock.packages[key], "fixture premise: the lock must carry the tiktoken row")
+        lock.packages[key].integrity = "sha512-" + "A".repeat(86) + "=="
+        writeFileSync(lockPath, JSON.stringify(lock))
+        const result = runCopier(root)
+        assert.equal(result.status, 1, "the build accepted a mismatched dependency attestation")
+        assert.match(result.stderr, /Installed attestation integrity/)
+        assert.match(result.stderr, /tiktoken/)
+    })
+
+    it("pins the module `tiktoken/lite` actually resolves to under this runtime", () => {
+        // THE TRUST-ROOT CLAIM, MADE CHECKABLE. The inventory pins what the `./lite` export
+        // condition resolves to plus the files that entry executes; getting that wrong produces NO
+        // test failure, only a silently weaker root of trust. `tiktoken`'s export map offers a
+        // `node` branch (`lite/tiktoken.cjs`) and an `edge-light`/`default` branch
+        // (`lite/tiktoken.js`) that pull in DIFFERENT files, so which branch this runtime takes is
+        // the whole question — and `package.json` is itself pinned, so the map cannot move silently.
+        const loader = packageDependency("tiktoken")
+        const resolved = fileURLToPath(import.meta.resolve(loader.entry))
+        const pinned = loader.pinnedFiles.map((entry) => entry.file)
+        assert.ok(
+            resolved.endsWith(join("lite", "tiktoken.cjs")),
+            `tiktoken/lite resolved to ${resolved}, which is not the pinned entry`,
+        )
+        assert.ok(
+            pinned.includes("lite/tiktoken.cjs"),
+            "the resolved entry must be a pinned file of its own asset",
+        )
+        // Its require chain and the bytes it reads at runtime, both pinned: the binding glue as a
+        // pinned file, and the WebAssembly engine as the asset's own identity-bearing primary.
+        assert.ok(pinned.includes("lite/tiktoken_bg.cjs"))
+        assert.equal(loader.file, "lite/tiktoken_bg.wasm")
+        // The UNUSED full-size engine must NOT be pinned: pinning a sibling the selected condition
+        // cannot reach would claim coverage the runtime never exercises.
+        assert.ok(!pinned.includes("tiktoken_bg.wasm"))
+    })
+})

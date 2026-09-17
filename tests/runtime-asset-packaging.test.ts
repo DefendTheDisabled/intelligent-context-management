@@ -6,11 +6,12 @@ import {
     readFileSync,
     readdirSync,
     rmSync,
+    statSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { describe, it } from "node:test"
@@ -19,32 +20,43 @@ import { parseQualifiedInventory } from "../lib/accounting/qualified-inventory.j
 import {
     fixturePackageJson,
     installDependencyStub,
+    PACKED_ASSET_FILES,
     PACKED_FILE_COUNT,
+    PACKED_LICENSE_FILES,
 } from "./cp058-packed-assets.js"
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const SCRIPT = join(ROOT, "scripts", "copy-runtime-assets.mjs")
 const SOURCE_ACCOUNTING = join(ROOT, "lib", "accounting")
 const INVENTORY_FILE = "qualified-inventory.json"
-const ASSET_FILES = [
-    "claude_utok_wasm_all_family.wasm",
-    "claude-utok-all-family.json",
-    "claude_utok_wasm_v5.wasm",
-    "selected-ctok-v5-opus.json",
-]
+// DERIVED from the inventory, single-homed in the fixture module. Hand-listing was tractable while
+// the closure was four flat files; Phase B makes it fifteen across four subdirectories, and a second
+// hand-kept copy of a list the copier derives independently is precisely the drift the checked-in
+// inventory exists to remove. `PACKED_FILE_COUNT` remains a pinned golden so the closure cannot grow
+// unnoticed.
+const ASSET_FILES = PACKED_ASSET_FILES
 /** `assets[0]` in the inventory — the artifact current counting uses. */
 const ALL_FAMILY_MANIFEST = "claude-utok-all-family.json"
-const LICENSE_FILES = [
-    "NOTICES.md",
-    "Unicode-License.txt",
-    "ctok-MIT.txt",
-    "oh-my-pi-MIT.txt",
-    "ruzstd-MIT.txt",
-    "xutf-MIT.txt",
-]
+const LICENSE_FILES = PACKED_LICENSE_FILES
 
 function sha256(path: string): string {
     return createHash("sha256").update(readFileSync(path)).digest("hex")
+}
+
+/**
+ * Every FILE beneath a shipped directory, as forward-slash paths relative to it.
+ *
+ * Recursive as of Phase B, which puts each vocabulary in its own subdirectory. A flat `readdirSync`
+ * would return the directory NAMES (`kimi-k3`) and compare them against declared paths
+ * (`kimi-k3/tiktoken.model`), so the exact-set assertion would fail for a reason that has nothing to
+ * do with the closure being wrong. Directories are filtered out rather than compared, because the
+ * inventory declares files; an empty directory is the copier's own check, not this one's.
+ */
+function shippedFiles(directory: string): string[] {
+    return readdirSync(directory, { recursive: true })
+        .map((entry) => String(entry).split(sep).join("/"))
+        .filter((entry) => statSync(join(directory, entry)).isFile())
+        .sort()
 }
 
 
@@ -72,17 +84,19 @@ function freshRetainedPackageFixture(name: string, accountingDirectory = true): 
         join(SOURCE_ACCOUNTING, INVENTORY_FILE),
         join(root, "lib", "accounting", INVENTORY_FILE),
     )
+    // Phase B gives each vocabulary its own subdirectory, so a fixture must CREATE those directories
+    // rather than assuming one flat level. Split on "/" deliberately: the inventory declares
+    // forward-slash relative paths, and `join` would accept the raw string on Windows but name a
+    // single file on a POSIX host.
     for (const file of ASSET_FILES) {
-        copyFileSync(
-            join(SOURCE_ACCOUNTING, "assets", file),
-            join(root, "lib", "accounting", "assets", file),
-        )
+        const destination = join(root, "lib", "accounting", "assets", ...file.split("/"))
+        mkdirSync(dirname(destination), { recursive: true })
+        copyFileSync(join(SOURCE_ACCOUNTING, "assets", ...file.split("/")), destination)
     }
     for (const file of LICENSE_FILES) {
-        copyFileSync(
-            join(SOURCE_ACCOUNTING, "licenses", file),
-            join(root, "lib", "accounting", "licenses", file),
-        )
+        const destination = join(root, "lib", "accounting", "licenses", ...file.split("/"))
+        mkdirSync(dirname(destination), { recursive: true })
+        copyFileSync(join(SOURCE_ACCOUNTING, "licenses", ...file.split("/")), destination)
     }
     return root
 }
@@ -103,12 +117,9 @@ function runFixture(root: string, args: string[] = []) {
 
 describe("CP-ctx-053 C1 — source runtime asset closure", () => {
     it("contains only the exact product assets and required notice/license allowlist", () => {
+        assert.deepEqual(shippedFiles(join(SOURCE_ACCOUNTING, "assets")), [...ASSET_FILES].sort())
         assert.deepEqual(
-            readdirSync(join(SOURCE_ACCOUNTING, "assets")).sort(),
-            [...ASSET_FILES].sort(),
-        )
-        assert.deepEqual(
-            readdirSync(join(SOURCE_ACCOUNTING, "licenses")).sort(),
+            shippedFiles(join(SOURCE_ACCOUNTING, "licenses")),
             [...LICENSE_FILES].sort(),
         )
 
@@ -230,12 +241,15 @@ describe("CP-ctx-053 C1 — bounded build copier", () => {
             report.files.some((file: any) => file.path === `dist/lib/accounting/${INVENTORY_FILE}`),
             "the packed report must name the inventory it shipped",
         )
+        // Recursive at the DESTINATION for the same reason as at the source: the packed closure is
+        // nested as of Phase B, and a flat listing would compare directory names against declared
+        // file paths. Exact set equality at both ends is the property being asserted.
         assert.deepEqual(
-            readdirSync(join(root, "dist", "lib", "accounting", "assets")).sort(),
+            shippedFiles(join(root, "dist", "lib", "accounting", "assets")),
             [...ASSET_FILES].sort(),
         )
         assert.deepEqual(
-            readdirSync(join(root, "dist", "lib", "accounting", "licenses")).sort(),
+            shippedFiles(join(root, "dist", "lib", "accounting", "licenses")),
             [...LICENSE_FILES].sort(),
         )
     })

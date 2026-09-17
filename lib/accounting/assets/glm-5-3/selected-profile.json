@@ -1,0 +1,43 @@
+{
+    "schemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
+    "asset": {
+        "assetId": "vocabulary-sha256:4323f524fcaa71c53a6e3baff4d14748f554942be60d6a044f9c0c274190f6be",
+        "kind": "vocabulary",
+        "ruleId": "hf-json-literal-r1",
+        "vocabulary": "glm-5-3/tokenizer.json",
+        "bytes": 20217442,
+        "sha256": "19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d",
+        "dataFiles": [
+            {
+                "file": "glm-5-3/tokenizer_config.json",
+                "bytes": 761,
+                "sha256": "98b1271574f41abf89427ae2dda030d94dc9478f0edc5a8bd240db213c6fd5fc"
+            }
+        ],
+        "loaderAssetId": "package-sha256:1c4a848f86156201c033d6cd08c4cf81ae1088552acec3367f31ef086edf5af0",
+        "closureSha256": "4323f524fcaa71c53a6e3baff4d14748f554942be60d6a044f9c0c274190f6be"
+    },
+    "profiles": [
+        {
+            "profileId": "glm53Literal",
+            "algorithmRevision": "glm-5-3-hf-0.2.0-raw-literal-added-cleared-r1"
+        }
+    ],
+    "source": {
+        "repository": "zai-org/GLM-5.3",
+        "revision": "aca966e4e02791568aa6a4ced368624b3d897f42",
+        "evidenceRef": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md"
+    },
+    "licenses": [
+        {
+            "file": "NOTICES.md",
+            "bytes": 8649,
+            "sha256": "b30020a3f3e6f3ab824f0d737a581d869081fc91780888218e9a62da048e2cba"
+        },
+        {
+            "file": "glm-5-3-License.txt",
+            "bytes": 4263,
+            "sha256": "96e1622099fc9d6b70c9760f007d99e66d7497eec636b63c60fe208401e9170c"
+        }
+    ]
+}

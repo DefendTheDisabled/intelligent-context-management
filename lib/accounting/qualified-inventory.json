@@ -27,8 +27,8 @@
             "licenses": [
                 {
                     "file": "NOTICES.md",
-                    "bytes": 1423,
-                    "sha256": "ad811df2dce4aefcbfe85ef1d4a413b03decca73894bf1467900b2a790adf5a8"
+                    "bytes": 8649,
+                    "sha256": "b30020a3f3e6f3ab824f0d737a581d869081fc91780888218e9a62da048e2cba"
                 },
                 {
                     "file": "oh-my-pi-MIT.txt",
@@ -83,8 +83,8 @@
             "licenses": [
                 {
                     "file": "NOTICES.md",
-                    "bytes": 1423,
-                    "sha256": "ad811df2dce4aefcbfe85ef1d4a413b03decca73894bf1467900b2a790adf5a8"
+                    "bytes": 8649,
+                    "sha256": "b30020a3f3e6f3ab824f0d737a581d869081fc91780888218e9a62da048e2cba"
                 },
                 {
                     "file": "oh-my-pi-MIT.txt",
@@ -157,6 +157,231 @@
                 "integrity": "sha512-wxFLnhIXTDjYebd9A9pGl3e31ZpSypbpIJSOswbgop5jLte/AsZVDvjlbEuVFlsqZixVKqbcoNmRlFDf6pz/UQ==",
                 "evidenceRef": "tests/cp058-o200k-reference-plans.test.ts"
             }
+        },
+        {
+            "assetId": "package-sha256:870fa4e0d8fe30a02b4703b2c4e24e7a8d99dcf6a1e8416c14b239f52a2eed55",
+            "kind": "package",
+            "packageName": "tiktoken",
+            "packageVersion": "1.0.22",
+            "entry": "tiktoken/lite",
+            "file": "lite/tiktoken_bg.wasm",
+            "bytes": 1073364,
+            "sha256": "870fa4e0d8fe30a02b4703b2c4e24e7a8d99dcf6a1e8416c14b239f52a2eed55",
+            "pinnedFiles": [
+                {
+                    "file": "package.json",
+                    "bytes": 3616,
+                    "sha256": "aa9ac5822add55718d3f6cff328c2b06e9226db770947575fd4e10868caad02d"
+                },
+                {
+                    "file": "lite/tiktoken.cjs",
+                    "bytes": 1033,
+                    "sha256": "7fbe9fcd5d252b676bdd028fc0854b43a684957a49666cc576c24b9aee695cbe"
+                },
+                {
+                    "file": "lite/tiktoken_bg.cjs",
+                    "bytes": 13469,
+                    "sha256": "9112b2ae11d7cedd23915bfbf234269f21596fcdd8b73f5b2756bc6a63f02616"
+                }
+            ],
+            "license": { "spdxId": "MIT", "file": null },
+            "licenses": [
+                {
+                    "file": "NOTICES.md",
+                    "bytes": 8649,
+                    "sha256": "b30020a3f3e6f3ab824f0d737a581d869081fc91780888218e9a62da048e2cba"
+                },
+                {
+                    "file": "tiktoken-MIT.txt",
+                    "bytes": 1078,
+                    "sha256": "418cb499b436128d653d79941333a5437b7be2ea9213dcc2f04d15d5d2c51d86"
+                }
+            ],
+            "provenance": {
+                "registry": "https://registry.npmjs.org",
+                "resolved": "https://registry.npmjs.org/tiktoken/-/tiktoken-1.0.22.tgz",
+                "integrity": "sha512-PKvy1rVF1RibfF3JlXBSP0Jrcw2uq3yXdgcEXtKTYn3QJ/cBRBHDnrJ5jHky+MENZ6DIPwNUGWpkVx+7joCpNA==",
+                "evidenceRef": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md"
+            }
+        },
+        {
+            "assetId": "package-sha256:1c4a848f86156201c033d6cd08c4cf81ae1088552acec3367f31ef086edf5af0",
+            "kind": "package",
+            "packageName": "@huggingface/tokenizers",
+            "packageVersion": "0.2.0",
+            "entry": "@huggingface/tokenizers",
+            "file": "dist/tokenizers.mjs",
+            "bytes": 98937,
+            "sha256": "1c4a848f86156201c033d6cd08c4cf81ae1088552acec3367f31ef086edf5af0",
+            "pinnedFiles": [
+                {
+                    "file": "package.json",
+                    "bytes": 1965,
+                    "sha256": "f6b9849b58de625c4fd79583242dd4506914b92082f9af17719d39416658ef24"
+                },
+                {
+                    "file": "LICENSE",
+                    "bytes": 11357,
+                    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+                }
+            ],
+            "license": { "spdxId": "Apache-2.0", "file": "LICENSE" },
+            "licenses": [
+                {
+                    "file": "NOTICES.md",
+                    "bytes": 8649,
+                    "sha256": "b30020a3f3e6f3ab824f0d737a581d869081fc91780888218e9a62da048e2cba"
+                },
+                {
+                    "file": "Apache-2.0.txt",
+                    "bytes": 11357,
+                    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+                }
+            ],
+            "provenance": {
+                "registry": "https://registry.npmjs.org",
+                "resolved": "https://registry.npmjs.org/@huggingface/tokenizers/-/tokenizers-0.2.0.tgz",
+                "integrity": "sha512-LidMHe1FpcSYH4vcSjXooda34pC0M8m1gmDOv7SQi6Iv+ib1zX7J3sHBCC9/3FPCkn2k1b55FneVqMRxrr99pg==",
+                "evidenceRef": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md"
+            }
+        },
+        {
+            "assetId": "vocabulary-sha256:cee36342daca26ee3480fee21ecfbd6a9b4c158fd43546c7100f46af1b8afb7e",
+            "kind": "vocabulary",
+            "ruleId": "kimi-tiktoken-literal-r1",
+            "file": "kimi-k3/tiktoken.model",
+            "bytes": 2795286,
+            "sha256": "b6c497a7469b33ced9c38afb1ad6e47f03f5e5dc05f15930799210ec050c5103",
+            "dataFiles": [],
+            "loaderAssetId": "package-sha256:870fa4e0d8fe30a02b4703b2c4e24e7a8d99dcf6a1e8416c14b239f52a2eed55",
+            "manifestFile": "kimi-k3/selected-profile.json",
+            "manifestSchemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
+            "closureSha256": "cee36342daca26ee3480fee21ecfbd6a9b4c158fd43546c7100f46af1b8afb7e",
+            "source": {
+                "repository": "moonshotai/Kimi-K3",
+                "revision": "f831ab66814297da540d832a5235f8e904f29d06",
+                "evidenceRef": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md"
+            },
+            "licenses": [
+                {
+                    "file": "NOTICES.md",
+                    "bytes": 8649,
+                    "sha256": "b30020a3f3e6f3ab824f0d737a581d869081fc91780888218e9a62da048e2cba"
+                },
+                {
+                    "file": "kimi-k3-License.txt",
+                    "bytes": 3065,
+                    "sha256": "20c797ce19af0c17de52c6afb144644768a591c521655f5ebf5712c9850f2887"
+                }
+            ]
+        },
+        {
+            "assetId": "vocabulary-sha256:4323f524fcaa71c53a6e3baff4d14748f554942be60d6a044f9c0c274190f6be",
+            "kind": "vocabulary",
+            "ruleId": "hf-json-literal-r1",
+            "file": "glm-5-3/tokenizer.json",
+            "bytes": 20217442,
+            "sha256": "19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d",
+            "dataFiles": [
+                {
+                    "file": "glm-5-3/tokenizer_config.json",
+                    "bytes": 761,
+                    "sha256": "98b1271574f41abf89427ae2dda030d94dc9478f0edc5a8bd240db213c6fd5fc"
+                }
+            ],
+            "loaderAssetId": "package-sha256:1c4a848f86156201c033d6cd08c4cf81ae1088552acec3367f31ef086edf5af0",
+            "manifestFile": "glm-5-3/selected-profile.json",
+            "manifestSchemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
+            "closureSha256": "4323f524fcaa71c53a6e3baff4d14748f554942be60d6a044f9c0c274190f6be",
+            "source": {
+                "repository": "zai-org/GLM-5.3",
+                "revision": "aca966e4e02791568aa6a4ced368624b3d897f42",
+                "evidenceRef": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md"
+            },
+            "licenses": [
+                {
+                    "file": "NOTICES.md",
+                    "bytes": 8649,
+                    "sha256": "b30020a3f3e6f3ab824f0d737a581d869081fc91780888218e9a62da048e2cba"
+                },
+                {
+                    "file": "glm-5-3-License.txt",
+                    "bytes": 4263,
+                    "sha256": "96e1622099fc9d6b70c9760f007d99e66d7497eec636b63c60fe208401e9170c"
+                }
+            ]
+        },
+        {
+            "assetId": "vocabulary-sha256:4b253daf12e6fb173f0bb21f0bf1c087dc9f7f65fe800411c3817c5ae21f110d",
+            "kind": "vocabulary",
+            "ruleId": "hf-json-literal-r1",
+            "file": "deepseek-v4-pro/tokenizer.json",
+            "bytes": 6367146,
+            "sha256": "8f9f37ca37fdc4f5fd36d5cf4d3b0e8392edb4e894fd10cc0d70b4957c8633cf",
+            "dataFiles": [
+                {
+                    "file": "deepseek-v4-pro/tokenizer_config.json",
+                    "bytes": 801,
+                    "sha256": "6ac8c8dc065ed118161d02dd532749ae3f52c243deac27872134fae2f50d8547"
+                }
+            ],
+            "loaderAssetId": "package-sha256:1c4a848f86156201c033d6cd08c4cf81ae1088552acec3367f31ef086edf5af0",
+            "manifestFile": "deepseek-v4-pro/selected-profile.json",
+            "manifestSchemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
+            "closureSha256": "4b253daf12e6fb173f0bb21f0bf1c087dc9f7f65fe800411c3817c5ae21f110d",
+            "source": {
+                "repository": "deepseek-ai/DeepSeek-V4-Pro",
+                "revision": "b5968e9190ef611bbf34a7229255be88a0e937c1",
+                "evidenceRef": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md"
+            },
+            "licenses": [
+                {
+                    "file": "NOTICES.md",
+                    "bytes": 8649,
+                    "sha256": "b30020a3f3e6f3ab824f0d737a581d869081fc91780888218e9a62da048e2cba"
+                },
+                {
+                    "file": "deepseek-v4-pro-MIT.txt",
+                    "bytes": 1084,
+                    "sha256": "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040"
+                }
+            ]
+        },
+        {
+            "assetId": "vocabulary-sha256:244facde61fe549d441cb7e459ab8878266ed38968d8407654d9c61468fa5d64",
+            "kind": "vocabulary",
+            "ruleId": "hf-json-literal-r1",
+            "file": "gemma-4-e4b-it/tokenizer.json",
+            "bytes": 32169626,
+            "sha256": "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f",
+            "dataFiles": [
+                {
+                    "file": "gemma-4-e4b-it/tokenizer_config.json",
+                    "bytes": 3082,
+                    "sha256": "9f4fec4b1dc6ecddf8f4a92e9caea5971c0e67d81309f3f9066a2bee8c362633"
+                }
+            ],
+            "loaderAssetId": "package-sha256:1c4a848f86156201c033d6cd08c4cf81ae1088552acec3367f31ef086edf5af0",
+            "manifestFile": "gemma-4-e4b-it/selected-profile.json",
+            "manifestSchemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
+            "closureSha256": "244facde61fe549d441cb7e459ab8878266ed38968d8407654d9c61468fa5d64",
+            "source": {
+                "repository": "google/gemma-4-E4B-it",
+                "revision": "ee0ef6023621cff504d758262d4e04895a5af4a2",
+                "evidenceRef": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md"
+            },
+            "licenses": [
+                {
+                    "file": "NOTICES.md",
+                    "bytes": 8649,
+                    "sha256": "b30020a3f3e6f3ab824f0d737a581d869081fc91780888218e9a62da048e2cba"
+                },
+                {
+                    "file": "Apache-2.0.txt",
+                    "bytes": 11357,
+                    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+                }
+            ]
         }
     ],
     "profiles": [
@@ -186,6 +411,30 @@
             "algorithmRevision": "o200k-base-literal-v1",
             "assetId": "package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e",
             "evidenceRef": "tests/cp058-o200k-reference-plans.test.ts"
+        },
+        {
+            "profileId": "kimiK3Literal",
+            "algorithmRevision": "kimi-k3-tiktoken-1.0.22-raw-literal-r1",
+            "assetId": "vocabulary-sha256:cee36342daca26ee3480fee21ecfbd6a9b4c158fd43546c7100f46af1b8afb7e",
+            "evidenceRef": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md"
+        },
+        {
+            "profileId": "glm53Literal",
+            "algorithmRevision": "glm-5-3-hf-0.2.0-raw-literal-added-cleared-r1",
+            "assetId": "vocabulary-sha256:4323f524fcaa71c53a6e3baff4d14748f554942be60d6a044f9c0c274190f6be",
+            "evidenceRef": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md"
+        },
+        {
+            "profileId": "deepseekV4ProLiteral",
+            "algorithmRevision": "deepseek-v4-pro-hf-0.2.0-raw-literal-added-cleared-r1",
+            "assetId": "vocabulary-sha256:4b253daf12e6fb173f0bb21f0bf1c087dc9f7f65fe800411c3817c5ae21f110d",
+            "evidenceRef": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md"
+        },
+        {
+            "profileId": "gemma4E4bItLiteral",
+            "algorithmRevision": "gemma-4-e4b-it-hf-0.2.0-raw-literal-added-cleared-r1",
+            "assetId": "vocabulary-sha256:244facde61fe549d441cb7e459ab8878266ed38968d8407654d9c61468fa5d64",
+            "evidenceRef": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md"
         }
     ]
 }

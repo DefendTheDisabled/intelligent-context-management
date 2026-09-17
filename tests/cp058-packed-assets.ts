@@ -27,31 +27,44 @@ import {
 const ROOT = fileURLToPath(new URL("..", import.meta.url))
 const SOURCE_ACCOUNTING = join(ROOT, "lib", "accounting")
 
-export const PACKED_ASSET_FILES = [
-    "claude_utok_wasm_all_family.wasm",
-    "claude_utok_wasm_v5.wasm",
-    "claude-utok-all-family.json",
-    "selected-ctok-v5-opus.json",
-]
+/**
+ * Every file the packed closure SHIPS, DERIVED from the inventory rather than hand-listed.
+ *
+ * Hand-listing was tractable while the closure was four flat files; Phase B makes it fifteen across
+ * four subdirectories, and a hand-kept copy of a list the copier derives independently is the drift
+ * this inventory exists to remove. A package dependency contributes nothing: it is verified in its
+ * installed tree and packs no byte.
+ */
+export const PACKED_ASSET_FILES: readonly string[] = Object.freeze(
+    QUALIFIED_INVENTORY.assets.flatMap((asset) =>
+        asset.kind === "package"
+            ? []
+            : [
+                  asset.file,
+                  ...(asset.kind === "vocabulary" ? asset.dataFiles.map((pin) => pin.file) : []),
+                  asset.manifestFile,
+              ],
+    ),
+)
 
-export const PACKED_LICENSE_FILES = [
-    "NOTICES.md",
-    "oh-my-pi-MIT.txt",
-    "ctok-MIT.txt",
-    "xutf-MIT.txt",
-    "ruzstd-MIT.txt",
-    "Unicode-License.txt",
-]
+/** The licence UNION across every kind — a shared text is named once, as the copier reads it. */
+export const PACKED_LICENSE_FILES: readonly string[] = Object.freeze([
+    ...new Set(QUALIFIED_INVENTORY.assets.flatMap((asset) => asset.licenses.map((pin) => pin.file))),
+])
 
 /**
  * The size of the packed closure — a GOLDEN, and single-homed here because three suites asserted it.
  *
- * Deliberately a pinned number rather than one derived from the inventory. A derived count moves
- * silently with the data and can only ever agree with it, so it could not notice a closure that grew
- * by a file nobody intended; a golden makes that growth a review decision. Its composition today is
- * PACKED_ASSET_FILES (4) + PACKED_LICENSE_FILES (6) + the inventory itself (1).
+ * Deliberately a pinned number while the two lists above are derived, and that split is the point.
+ * Derived lists keep the fixtures from drifting from the pins both gates check; a derived COUNT
+ * could only ever agree with the data it came from, so it could not notice a closure that grew by a
+ * file nobody intended. The golden is what makes such growth a review decision.
+ *
+ * Composition today: 15 asset files (2 WebAssembly artifacts + their 2 manifests + 4 vocabulary
+ * primaries + 3 tokenizer configurations + 4 vocabulary manifests) + 11 licence texts + the
+ * inventory itself.
  */
-export const PACKED_FILE_COUNT = 11
+export const PACKED_FILE_COUNT = 27
 
 /**
  * CP-ctx-058 A3 — the PACKAGE dependencies, and the fixture scaffolding the copier now requires of
@@ -189,17 +202,19 @@ function buildFixtureRoot(name: string): string {
         join(SOURCE_ACCOUNTING, "qualified-inventory.json"),
         join(root, "lib", "accounting", "qualified-inventory.json"),
     )
+    // The inventory declares forward-slash RELATIVE paths and Phase B puts each vocabulary in its
+    // own subdirectory, so a fixture must create those directories rather than assuming one flat
+    // level. Split on "/" deliberately: `join` would accept the raw string on Windows but not on a
+    // POSIX host, where `a/b` and `a\b` are different names.
     for (const file of PACKED_ASSET_FILES) {
-        copyFileSync(
-            join(SOURCE_ACCOUNTING, "assets", file),
-            join(root, "lib", "accounting", "assets", file),
-        )
+        const destination = join(root, "lib", "accounting", "assets", ...file.split("/"))
+        mkdirSync(dirname(destination), { recursive: true })
+        copyFileSync(join(SOURCE_ACCOUNTING, "assets", ...file.split("/")), destination)
     }
     for (const file of PACKED_LICENSE_FILES) {
-        copyFileSync(
-            join(SOURCE_ACCOUNTING, "licenses", file),
-            join(root, "lib", "accounting", "licenses", file),
-        )
+        const destination = join(root, "lib", "accounting", "licenses", ...file.split("/"))
+        mkdirSync(dirname(destination), { recursive: true })
+        copyFileSync(join(SOURCE_ACCOUNTING, "licenses", ...file.split("/")), destination)
     }
     return root
 }

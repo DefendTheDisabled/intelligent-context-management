@@ -632,8 +632,12 @@ function readVocabularyAsset(
     const bytes = requireByteCount(record.bytes, `${label}.bytes`)
     const ruleId = requireText(record.ruleId, `${label}.ruleId`)
     const loaderAssetId = requireText(record.loaderAssetId, `${label}.loaderAssetId`)
-    // Allowed to be empty: a rule whose whole vocabulary is one file has no auxiliary bytes. The
-    // four Phase-B profiles all carry a tokenizer configuration, so none exercises that today.
+    // Allowed to be empty: a rule whose whole vocabulary is one file has no auxiliary bytes, and
+    // Kimi K3 is exactly that case — its adapter reads the ranks alone, while its pattern and the
+    // official 256-special map are transcribed into the adapter and bound by `ruleId`. Pinning its
+    // `tokenizer_config.json` here would declare a file nothing reads, which is the invented-field
+    // defect `rejectForeignFields` exists to catch one level up. The three JSON profiles each carry
+    // a tokenizer configuration their loader genuinely loads.
     const dataFileEntries = requireArray(record.dataFiles, `${label}.dataFiles`)
     const dataFiles =
         dataFileEntries.length === 0 ? [] : readFilePins(record.dataFiles, `${label}.dataFiles`)
