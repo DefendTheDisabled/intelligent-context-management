@@ -2671,11 +2671,19 @@ export function installStagedQueue(
  * message, `counter.kind` as the tokenizer), so passing the RESOLVED identity keeps the
  * compiler pure and avoids importing overflow machinery into the queue module. The compiler
  * never re-derives it, which is also what makes a plan's counters auditable.
+ *
+ * CP-ctx-058 L6 fixes — `legacyCounterId: string` IS GONE, as write-only dead code rather than as
+ * part of §5.5's twin retirement. It had exactly one writer (`resolveQueueCurrencyIdentity`) and no
+ * reader anywhere in `lib/`: every other member of this interface is consumed where the plan
+ * records its ordinary and overflow currencies, and that one was not. It is also absent from the
+ * bound fingerprint's hashed payload — `computeBoundFingerprint` names its inputs explicitly and
+ * this interface is not among them — so removing it moves no digest and no persisted byte. The
+ * L6b twin removal left it standing because it names the retained Claude-2 fallback rather than
+ * the retired twin; what retires it is that nothing reads it.
  */
 export interface QueueCurrencyIdentity {
     ordinaryCounterId: string
     ordinaryCounterEpoch: string | null
-    legacyCounterId: string
     reading: ProviderReadingIdentity
     overflowCounterId: string
     provider: string

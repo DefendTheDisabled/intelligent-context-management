@@ -25,7 +25,6 @@ import { setContextCount } from "../state"
 // `currentLegacyPathCount` is NO LONGER IMPORTED: CP-ctx-058 L5a removed this module's only call,
 // in `getProjectionBase`. The predicate itself survives for the consumers L6 owns (`execute.ts`'s
 // explicit path, `sweep.ts`'s detached base) — it left the projection, not the codebase.
-import { bodyCounterId } from "../state/ordinary-accounting"
 import { applyRequestPresentation } from "./request-presentation"
 import { TASK_FOLD_LINE } from "./task-fold-line"
 import {
@@ -705,7 +704,6 @@ export function resolveQueueCurrencyIdentity(
                 ? "provider-usage"
                 : "icm-estimate",
         ordinaryCounterEpoch: state.ordinaryCounterEpoch,
-        legacyCounterId: bodyCounterId(state.ordinaryCounters.legacy),
         reading:
             state.overflowBoundEffects?.reading ?? {
                 messageId: "",

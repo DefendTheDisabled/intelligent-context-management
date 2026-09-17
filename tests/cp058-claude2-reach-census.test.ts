@@ -278,13 +278,6 @@ const SANCTIONED: ReadonlyArray<Sanction> = [
         text: 'return countTokens(distillation.join("\\n"))',
         reason: "the dormant call itself. If it ever becomes live it prices a body in Claude-2 regardless of the session's selected profile, so it stays visible here rather than being exempted by file.",
     },
-    // ── PENDING REMOVAL IN THIS ROUND ───────────────────────────────────────────────────────
-    {
-        id: "route1/queue-currency-legacy-id",
-        file: "messages/overflow-protection.ts",
-        text: "legacyCounterId: bodyCounterId(state.ordinaryCounters.legacy),",
-        reason: "WRITE-ONLY DEAD CODE, removed later in this same fixes round (`QueueCurrencyIdentity.legacyCounterId` has no reader in `lib/`). Listed here only so the census passes at the commit that introduces it; the entry is deleted in the commit that removes the write, and the one-live-site assertion is what forces that.",
-    },
 ]
 
 function isReach(line: string): boolean {

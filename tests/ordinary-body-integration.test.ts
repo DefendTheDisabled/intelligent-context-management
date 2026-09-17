@@ -14,7 +14,6 @@ import { CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-al
 import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import {
     activeOrdinaryCounter,
-    bodyCounterId,
     countBody,
     selectedBodyCounter,
 } from "../lib/state/ordinary-accounting.js"
@@ -214,7 +213,6 @@ function queueMessages(state: SessionState): WithParts[] {
 function currency(state: SessionState) {
     return {
         ordinaryCounterId: "icm-estimate",
-        legacyCounterId: bodyCounterId(state.ordinaryCounters.legacy),
         ordinaryCounterEpoch: state.ordinaryCounterEpoch!,
         reading: { messageId: "m1", stepFinishPartId: "m1-finish", timeCreated: 200 },
         overflowCounterId: "overflow-test",

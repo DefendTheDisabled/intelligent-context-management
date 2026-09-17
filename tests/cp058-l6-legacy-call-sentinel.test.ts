@@ -65,9 +65,10 @@ type Fixture = ReturnType<typeof productionFixture>
  * measurement about the ARM rather than about fixture setup.
  *
  * The descriptor fields are spread through unchanged, because they are identity rather than
- * behaviour: `bodyCounterId(legacy)` and the `legacyCounterId` witness must keep naming the same
- * arithmetic, or the counterpart guards would reject the state for a reason this instrument
- * introduced.
+ * behaviour: `bodyCounterId(legacy)` and every descriptor-equality check must keep naming the same
+ * arithmetic, or a guard would reject the state for a reason this instrument introduced rather
+ * than for one the code has. (This note used to cite a `legacyCounterId` witness alongside
+ * `bodyCounterId`; that member was removed later in the L6 fixes round as write-only dead code.)
  */
 function recordLegacyCalls(state: { ordinaryCounters: any }): () => number {
     const registry = state.ordinaryCounters

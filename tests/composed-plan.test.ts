@@ -16,7 +16,6 @@ import { exitManagementPhase, stayOpenManagementPhase } from "../lib/state/phase
 
 const CURRENCY: any = {
     ordinaryCounterId: "c",
-    legacyCounterId: "legacy-test",
     ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
     reading: { messageId: "a1", stepPartId: "sf1", createdAt: 200 },
     overflowCounterId: "o",

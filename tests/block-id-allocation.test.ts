@@ -83,7 +83,7 @@ describe("CJ-2: the high-water never reuses an ID after undo", () => {
         stageCompress(state)
         const raw = messages()
         const prepared = prepareStagedQueue(state, raw, noopLogger)
-        const compiled = compileQueue(raw, new Map(), prepared.ops, { ordinaryCounterId: "test", ordinaryCounterEpoch: state.ordinaryCounterEpoch, legacyCounterId: "test-legacy", reading: { messageId: "a1", stepFinishPartId: "sf1", timeCreated: 200 }, overflowCounterId: "test", provider: "test", model: "test", tokenizer: "test" })
+        const compiled = compileQueue(raw, new Map(), prepared.ops, { ordinaryCounterId: "test", ordinaryCounterEpoch: state.ordinaryCounterEpoch, reading: { messageId: "a1", stepFinishPartId: "sf1", timeCreated: 200 }, overflowCounterId: "test", provider: "test", model: "test", tokenizer: "test" })
         assert.ok(compiled.valid && !compiled.empty)
         if (!compiled.valid || compiled.empty) throw new Error("fixture must compile")
         const bound = bindCommitCandidate({ state, raw: buildRawMessageIndex(raw), prepared, plan: compiled.plan,

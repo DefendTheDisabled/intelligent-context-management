@@ -49,7 +49,6 @@ export function testQueueCurrency(reading: ProviderReadingIdentity): QueueCurren
     return {
         ordinaryCounterId: "provider-usage",
         ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
-        legacyCounterId: "legacy-test",
         reading,
         overflowCounterId: "overflow-o200k",
         provider: "openai",
