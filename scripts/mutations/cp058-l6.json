@@ -123,6 +123,42 @@
         "(a) MODERN session: the real writer omits the LIVE HOLD, and adds no key the pre-CP-058 writer would not have written",
         "(b) LEGACY persisted HOLD: the REAL pre-CP-058 writer's baseline and carry survive"
       ]
+    },
+    {
+      "id": "dm",
+      "description": "CP 5.6 POPULATION (e) - THE READER TREATS THE BOUND ORIGIN DIGEST AS INTEGRITY RATHER THAN PROVENANCE. 5.5's whole warrant for moving the bound domain tag from BOUND_V6 to BOUND_V7 is that a stored bound fingerprint is write-once PROVENANCE: 'a v6-derived string and a v7-derived one never meet', so no corpus is invalidated and no migration is owed. 7.56 de-risked that by CENSUS - every `originBoundFingerprint` occurrence in `lib/` is a write or a shape check and nothing recomputes or compares a stored one - but a census establishes that no code path rehashes TODAY, not that a real pre-L6b sidecar survives this build's reader. This row restores the coupling the rule denies: the migration validator recomputes a digest over the record and refuses the record when the stored proof does not match it. `computeRecordIntegrityFingerprint` is already imported in `migration.ts`, so the mutation needs no new import and cannot fail as a compile error scoring a false kill. BLUNT BY DESIGN, and stated rather than hidden: a recomputation over the record cannot reproduce a digest taken over the bind PAYLOAD, so this refuses bound records generally rather than v6 ones selectively - the defect class is 'the reader compares at all', and expectKills names the population (e) leaves it is aimed at.",
+      "file": "lib/state/migration.ts",
+      "find": "        if (!isNonEmptyString(originProof.originBoundFingerprint)) {\n            return fail(\"has an empty bound origin proof\")\n        }",
+      "replace": "        if (!isNonEmptyString(originProof.originBoundFingerprint)) {\n            return fail(\"has an empty bound origin proof\")\n        }\n        if (originProof.originBoundFingerprint !== computeRecordIntegrityFingerprint(r as any)) {\n            return fail(\"bound origin proof does not match a recomputation\")\n        }",
+      "type": "type-1",
+      "expectKills": [
+        "this build ADMITS a BOUND_V6 sidecar, CARRIES its origin digest unrehashed, and renders it identically",
+        "a subsequent save by THIS build leaves the v6 record's stored digests untouched"
+      ]
+    },
+    {
+      "id": "dn",
+      "description": "CP 5.6 POPULATION (d) - THE REDUCED-CARRY FORK ARMS NOTHING. `reducedForkContextAwareness` keeps dropping the compression and the baseline but no longer records the identity of the reading the child INHERITED, so F2-FIRST-PROJECTION is disarmed. This is exactly the shape `fork.ts:824-840` argues against: dropping the baseline is necessary and NOT sufficient, because the baseline governs only a CARRIED estimate while the backward scan will happily find the inherited reading for itself and denominate against a view the child no longer renders. Under this mutation the child's first projection anchors at a stale reading instead of full-projecting, which is the stale-LOW direction the transport floor cannot absorb. PAIRED WITH `dp` DELIBERATELY: `dn` breaks the ARMING while leaving the reduced route reachable, `dp` breaks the ROUTE while leaving the arming intact, so each kills a different half of the same leaf's evidence.",
+      "file": "lib/fork.ts",
+      "find": "    const armed = cutoff === undefined ? {} : { inheritedReadingCutoff: cutoff }",
+      "replace": "    const armed = {}\n    void cutoff",
+      "type": "type-1",
+      "expectKills": [
+        "REDUCED CARRY: a reverted anchor drives the real handler down `fork.ts:136`, and the child arms full projection",
+        "RELEASE: the same child earning its own reading stands the correction down, and the projection FALLS"
+      ]
+    },
+    {
+      "id": "dp",
+      "description": "CP 5.6 POPULATION (d) - THE REDUCED-CARRY ROUTE IS UNREACHABLE. The candidate exact arm stops raising `CompressionMappingUnavailableError` when a carried record's anchor was not copied, so a fork whose source had its anchor reverted out of host history takes the ORDINARY path and projects a record whose anchor the child does not contain. The reduced-carry machinery then never runs at all. THE REACHABILITY HALF, and it is the half that needed proving: plan 7.51 item 4 recorded that `forkAndCold` arms nothing, which was true of a whole-copy fork and left the entire reduced path unexercised by any test. This row is what establishes the landed leaf actually drives that route rather than asserting properties of a path it never entered - if the leaf passed with this mutation applied, it would be measuring an ordinary fork.",
+      "file": "lib/state/output-authority-graph-fork.ts",
+      "find": "            if (remapCommitBoundary(outer.commit, input, target) && !input.messageIDMap[outer.anchorMessageId]) throw new CompressionMappingUnavailableError(\"exact compression anchor message was not copied\")",
+      "replace": "            if (false) throw new CompressionMappingUnavailableError(\"exact compression anchor message was not copied\")",
+      "type": "type-1",
+      "expectKills": [
+        "REDUCED CARRY: a reverted anchor drives the real handler down `fork.ts:136`, and the child arms full projection",
+        "RELEASE: the same child earning its own reading stands the correction down, and the projection FALLS"
+      ]
     }
   ],
   "reserved": {

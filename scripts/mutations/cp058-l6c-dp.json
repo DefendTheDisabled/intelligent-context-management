@@ -1,0 +1,22 @@
+{
+  "landing": "CP-ctx-058 L6b - the twin is out of lib/: does anything DETECT its return? — single-row re-run: dp",
+  "note": "Generated programmatically from cp058-l6.json. knownRed is carried verbatim through JSON, never retyped, and verified ordinally equal to the parent's before writing.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "dp",
+      "description": "CP 5.6 POPULATION (d) - THE REDUCED-CARRY ROUTE IS UNREACHABLE. The candidate exact arm stops raising `CompressionMappingUnavailableError` when a carried record's anchor was not copied, so a fork whose source had its anchor reverted out of host history takes the ORDINARY path and projects a record whose anchor the child does not contain. The reduced-carry machinery then never runs at all. THE REACHABILITY HALF, and it is the half that needed proving: plan 7.51 item 4 recorded that `forkAndCold` arms nothing, which was true of a whole-copy fork and left the entire reduced path unexercised by any test. This row is what establishes the landed leaf actually drives that route rather than asserting properties of a path it never entered - if the leaf passed with this mutation applied, it would be measuring an ordinary fork.",
+      "file": "lib/state/output-authority-graph-fork.ts",
+      "find": "            if (remapCommitBoundary(outer.commit, input, target) && !input.messageIDMap[outer.anchorMessageId]) throw new CompressionMappingUnavailableError(\"exact compression anchor message was not copied\")",
+      "replace": "            if (false) throw new CompressionMappingUnavailableError(\"exact compression anchor message was not copied\")",
+      "type": "type-1",
+      "expectKills": [
+        "REDUCED CARRY: a reverted anchor drives the real handler down `fork.ts:136`, and the child arms full projection",
+        "RELEASE: the same child earning its own reading stands the correction down, and the projection FALLS"
+      ]
+    }
+  ]
+}

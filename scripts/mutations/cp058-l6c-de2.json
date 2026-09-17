@@ -1,6 +1,6 @@
 {
-  "landing": "CP-ctx-058 L6c - de2 re-measure: does the model-switch HOLD leaf sit on the growth producer path?",
-  "note": "One row lifted PROGRAMMATICALLY from cp058-l6.json; knownRed carried verbatim through JSON, never retyped.",
+  "landing": "CP-ctx-058 L6b - the twin is out of lib/: does anything DETECT its return? — single-row re-run: de2",
+  "note": "Generated programmatically from cp058-l6.json. knownRed is carried verbatim through JSON, never retyped, and verified ordinally equal to the parent's before writing.",
   "knownRed": [
     "is content-identical to `lib/prompts/reset.md` after newline normalization",
     "closes immediately after the body — no stray line inside the fence"
