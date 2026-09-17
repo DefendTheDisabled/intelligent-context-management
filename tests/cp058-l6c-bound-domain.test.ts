@@ -39,6 +39,17 @@ import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-autho
 
 const PIN = "aa4b993957c07a62a20b4212595a21808f4e6a87"
 
+/**
+ * The `originBoundFingerprint` the PIN produces — pinned code reading PINNED DATA.
+ *
+ * Anchored as a literal at L8a, when the overlay was found to pin `lib/**.ts` but not the inventory
+ * JSON those modules read from disk. Before that fix the pinned reader loaded the WORKING TREE's
+ * inventory; once the trust root's schema moved, the producer failed outright. A pair of runs that
+ * merely agree with each other cannot distinguish "pinned build" from "two identical chimeras", so
+ * the historical digest is asserted directly.
+ */
+const PINNED_BOUND_DIGEST = "623dfc85071440b4839e9f746f69d9e1f5794c0e49c3ef8025e41caaa85010c6"
+
 type Produced = {
     sessionId: string
     raw: any[]
@@ -122,6 +133,51 @@ describe("CP-ctx-058 L6c — §5.6 population (e): the bound-fingerprint domain 
         // inferred from an unchanged constant, which §5.5 explicitly forbids relying on.
         assert.equal(old.sidecar.persistedVersion, 7)
         assert.equal(newA.sidecar.persistedVersion, 7)
+        // THE WITNESS. This exact digest is what the pin produces when pinned code reads PINNED DATA.
+        // Anchored as a literal so a future re-pin, or a silent loss of the overlay's data
+        // substitution, cannot leave the pair merely self-consistent and still look correct.
+        assert.equal(
+            old.records[0].originProof.originBoundFingerprint,
+            PINNED_BOUND_DIGEST,
+            "the pinned digest is the witness that pinned code ran on pinned data",
+        )
+    })
+
+    it("PERTURBATION: a working-tree inventory edit leaves the pinned producer's output unchanged", async () => {
+        // CP-ctx-058 L8a, R-G1's perturbation control. The overlay serves
+        // `lib/accounting/qualified-inventory.json` from Git at the pin, so a pinned producer must be
+        // INDIFFERENT to whatever the working tree currently holds.
+        //
+        // WHAT THIS ADDS, AND WHAT SUPPLIES THE DISCRIMINATION. The negative arm was measured before
+        // the fix: with the overlay pinning modules but NOT this data, the pinned reader threw
+        // `schemaVersion must be "…-v1", got "…-v2"` at module scope — after reporting 80 pinned
+        // modules and 0 new-at-pin — and the producer exited 1. That is what discriminates. This case
+        // is its complement: a live working-tree edit does not reach the pinned run at all.
+        //
+        // The edit is deliberately PARSE-PRESERVING. `node --test` runs test FILES concurrently, so a
+        // structurally invalid inventory would break any file reading it during this window. A
+        // stronger corruption would not buy more here anyway: an unsubstituted read fails on the
+        // SCHEMA before it could ever reach a byte-level difference.
+        const inventoryUrl = new URL("../lib/accounting/qualified-inventory.json", import.meta.url)
+        const original = await readFile(inventoryUrl)
+        const baseline = produce(true, "perturb-baseline")
+        try {
+            await writeFile(inventoryUrl, Buffer.concat([original, Buffer.from("\n")]))
+            const perturbed = produce(true, "perturb-run")
+            assert.equal(
+                perturbed.records[0].originProof.originBoundFingerprint,
+                baseline.records[0].originProof.originBoundFingerprint,
+                "a working-tree inventory edit must not reach a pinned producer",
+            )
+            assert.equal(
+                perturbed.records[0].originProof.originBoundFingerprint,
+                PINNED_BOUND_DIGEST,
+                "and the unchanged output is still the pin's own digest, not merely self-consistent",
+            )
+            assert.equal(perturbed.sidecar.persistedVersion, baseline.sidecar.persistedVersion)
+        } finally {
+            await writeFile(inventoryUrl, original)
+        }
     })
 
     it("no twin field ever reached DISK at the pin, so removing it cannot orphan persisted data", async () => {
