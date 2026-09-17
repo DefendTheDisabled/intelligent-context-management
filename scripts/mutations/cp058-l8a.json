@@ -177,6 +177,78 @@
       "expectKills": [
         "refuses a ONE-BYTE change to a shipped vocabulary data file"
       ]
+    },
+    {
+      "id": "l8a-o",
+      "description": "KIMI'S SPECIAL TOKENS TREATED STRUCTURALLY INSTEAD OF LITERALLY - `allowed_special` becomes \"all\". This is the single most consequential Phase-B mutation: a body quoting `[BOS]` collapses from the 3 ordinary tokens it is to 1 structural id, a 3x undercount on marker text, and the transport floor cannot tolerate an undercount. It must kill the literal/structural contrast AND the conformance population, because the oracle counts raw bodies.",
+      "file": "lib/accounting/kimi-k3-body-counter.ts",
+      "find": "                total += encoder.encode(piece.join(\"\"), [], []).length",
+      "replace": "                total += encoder.encode(piece.join(\"\"), \"all\", []).length",
+      "type": "type-1",
+      "expectKills": [
+        "as 3 ordinary tokens, where structural handling gives 1",
+        "kimiK3Literal counts every B1 row exactly (210)",
+        "count-inert under the literal call"
+      ]
+    },
+    {
+      "id": "l8a-p",
+      "description": "THE HAN-AWARE ALTERNATIVE DROPPED FROM THE PINNED PATTERN, leaving the `&&[^\\p{Han}]` exclusions in place. Deliberately the HALF edit rather than a wholesale naive pattern: measured, removing BOTH halves changes no count on B1's Kimi population, while removing only this one moves 81 of 205 rows and collapses Han text to ZERO tokens, because no remaining alternative may match Han. The dangerous edit is the plausible-looking one.",
+      "file": "lib/accounting/kimi-k3-body-counter.ts",
+      "find": "    \"[\\\\p{Han}]+|\" +",
+      "replace": "    \"\" +",
+      "type": "type-1",
+      "expectKills": [
+        "match B1's pinned profile byte-for-byte",
+        "kimiK3Literal counts every B1 row exactly (210)",
+        "is catastrophic"
+      ]
+    },
+    {
+      "id": "l8a-q",
+      "description": "SERIALIZED ADDED TOKENS LEFT INSTALLED - the `added_tokens = []` clearing becomes a no-op. B1 5.2 measured that `add_special_tokens: false` suppresses post-processor additions but NOT added-token matching inside body text, so GLM's 18 and DeepSeek's 53 `special: false` entries - ordinary strings like `<think>` and `<|User|>` - would each collapse to one id. This row is why clearing is described as the rule's defining act rather than a precaution.",
+      "file": "lib/accounting/hf-json-body-counter.ts",
+      "find": "    ;(tokenizerJson as JsonRecord).added_tokens = []",
+      "replace": "    ;(tokenizerJson as JsonRecord).added_tokens = (tokenizerJson as JsonRecord).added_tokens",
+      "type": "type-1",
+      "expectKills": [
+        "as 7 ordinary tokens, where serialized added tokens give 1",
+        "glm53Literal counts every B1 row exactly (229)",
+        "deepseekV4ProLiteral counts every B1 row exactly (1476)"
+      ]
+    },
+    {
+      "id": "l8a-r",
+      "description": "THE PINNED-PIPELINE PREVALIDATION SKIPPED for any profile that declares one - a wrong asset that keeps counts PLAUSIBLE. The digest gate already refuses a swapped vocabulary, so this row isolates the second, weaker guard: the fail-closed statement of what the shared `hf-json-literal-r1` rule covers, which is what stops a FOURTH vocabulary being admitted under the rule's name without its pipeline being declared.",
+      "file": "lib/accounting/hf-json-body-counter.ts",
+      "find": "    const expected = PINNED_PIPELINES[profileId]",
+      "replace": "    const expected = PINNED_PIPELINES[profileId]; if (expected) return",
+      "type": "type-1",
+      "expectKills": [
+        "expectation is refused, naming the field"
+      ]
+    },
+    {
+      "id": "l8a-s",
+      "description": "THE BUILT-PRIMITIVE CACHE BYPASSED, so one dependency constructs a SECOND engine. The cost is not abstract: Gemma-4 alone is 32,169,626 bytes of vocabulary and B1 measured 257.0 MiB (Node) / 406.5 MiB (Bun) of expanded RSS per construction. The `builds` telemetry counter exists precisely so `one dependency, one engine` is an assertion rather than an argument.",
+      "file": "lib/accounting/vocabulary-asset-engine.ts",
+      "find": "    const ready = primitives.get(key)",
+      "replace": "    const ready = undefined as ((text: string) => number) | undefined",
+      "type": "type-1",
+      "expectKills": [
+        "preparation builds ONCE per dependency — across SEPARATE REGISTRIES, which is the real case"
+      ]
+    },
+    {
+      "id": "l8a-t",
+      "description": "PREPARATION WIDENED FROM ONE DEPENDENCY TO EVERY REGISTERED PROFILE - i.e. eager Phase-B loading. A Claude-only or GPT-only session would then read 61.5 MB of vocabularies and construct four tokenizers it can never select, which is exactly the runtime cost CP 10.1 bounds and the reason A1 forbids eagerly initializing all profiles. The per-dependency blast radius of a failure collapses at the same time.",
+      "file": "lib/accounting/registry.ts",
+      "find": "                for (const profile of profilesByDependency.get(dependencyId) ?? []) {",
+      "replace": "                for (const profile of registered) {",
+      "type": "type-1",
+      "expectKills": [
+        "preparation construct NO Phase-B engine"
+      ]
     }
   ]
 }

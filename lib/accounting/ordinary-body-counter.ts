@@ -196,6 +196,28 @@ export type OrdinaryBodyCounterInitializationErrorCode =
     | "wasm-compile"
     | "wasm-abi"
     | "wasm-instantiate"
+    /**
+     * CP-ctx-058 L8a (design Rev 2 §8) — the LOADER package could not be established: it did not
+     * resolve, its declared version disagreed with the qualified pin, one of its pinned files or
+     * its primary module failed its digest, or importing it threw.
+     *
+     * Distinct from `asset-integrity`, which is about the VENDORED VOCABULARY's bytes. A Phase-B
+     * profile has two independently mutable halves — the checked-in vocabulary and the installed npm
+     * module that executes it — and an operator's action differs: reinstall dependencies versus
+     * investigate a corrupted checked-in asset. Collapsing them would send every diagnosis to the
+     * wrong half half the time.
+     */
+    | "loader-identity"
+    /**
+     * CP-ctx-058 L8a (design Rev 2 §8) — the vendored vocabulary declares a component operator or
+     * pattern SHAPE this adapter's rule does not cover, or names a counting rule this adapter does
+     * not implement.
+     *
+     * It exists because constructor acceptance is not a fail-closed guarantee: B1 §5.2 measured that
+     * `@huggingface/tokenizers` WARNS rather than throws on some unknown pattern types, so an
+     * unvalidated asset could construct successfully and then count by a rule nobody qualified.
+     */
+    | "tokenizer-schema"
 
 export type OrdinaryBodyCounterRuntimeErrorCode =
     | "input-too-large"

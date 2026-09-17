@@ -13,3 +13,13 @@
 # so the product decides their content, not a formatter.
 /lib/accounting/assets/
 /lib/accounting/licenses/
+
+# CP-ctx-058 L8a — the Phase-B conformance corpus: 1,553 raw body rows carried verbatim from B1's
+# frozen fixture set, plus the four per-profile expectation files.
+#
+# A WEAKER REASON THAN THE TREES ABOVE, and stated as such rather than borrowed from them. The
+# per-row digests here are over the TEXT VALUES, not the file bytes, so a reformat would not break
+# the fixture premise the way it would break an asset's trust root. What it would do is rewrite a
+# 1.8 MB single-line document into a vastly larger indented one and churn the diff of pinned
+# upstream-derived evidence that no formatter has an opinion worth having about.
+/tests/fixtures/cp058-phase-b/

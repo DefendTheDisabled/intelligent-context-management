@@ -29,6 +29,18 @@ import {
     loadO200kBodyCounterSync,
     O200K_BODY_COUNTER_DESCRIPTOR,
 } from "./o200k-body-counter.js"
+import {
+    KIMI_K3_BODY_COUNTER_DESCRIPTOR,
+    loadKimiK3BodyCounter,
+} from "./kimi-k3-body-counter.js"
+import {
+    DEEPSEEK_V4_PRO_BODY_COUNTER_DESCRIPTOR,
+    GEMMA_4_E4B_IT_BODY_COUNTER_DESCRIPTOR,
+    GLM_5_3_BODY_COUNTER_DESCRIPTOR,
+    loadDeepseekV4ProBodyCounter,
+    loadGemma4E4bItBodyCounter,
+    loadGlm53BodyCounter,
+} from "./hf-json-body-counter.js"
 import { isEnginePendingElsewhere } from "./wasm-asset-engine.js"
 
 import {
@@ -138,6 +150,38 @@ export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegis
             descriptor: O200K_BODY_COUNTER_DESCRIPTOR,
             load: loadO200kBodyCounter,
             loadSync: loadO200kBodyCounterSync,
+        }),
+        // CP-ctx-058 L8a — the four Phase-B vendored-vocabulary profiles. FOUR PROFILES, FOUR
+        // DEPENDENCIES: the dependency key is the vocabulary's `assetId`, and each of these has its
+        // own, so a corrupt GLM vocabulary disables exactly GLM. The three Hugging-Face profiles
+        // share one RULE and one LOADER but not one dependency, which is the asymmetry T8 turns on
+        // — contrast the two Claude facades, which legitimately share a dependency because they
+        // share one artifact.
+        //
+        // ⚠ NONE CARRIES `loadSync`, deliberately (design Rev 2 §3). The only honest way to load a
+        // package under the export conditions that govern it is `await import`, and
+        // `@huggingface/tokenizers`' CJS entry is a DIFFERENT unpinned artifact. Because
+        // `prepareDependencySync` readies a dependency only when EVERY profile on it has a sync
+        // path, and each of these is alone on its dependency, the synchronous bounded fallback is
+        // structurally unavailable here: a synchronous consumer reaching an unprepared Phase-B
+        // dependency gets `engine-not-prepared` and a truthful declared fallback to legacy
+        // arithmetic, never a silently different number. The price is that these must be prepared
+        // at an ingress, which A1's four-ingress preparation already does.
+        Object.freeze({
+            descriptor: KIMI_K3_BODY_COUNTER_DESCRIPTOR,
+            load: loadKimiK3BodyCounter,
+        }),
+        Object.freeze({
+            descriptor: GLM_5_3_BODY_COUNTER_DESCRIPTOR,
+            load: loadGlm53BodyCounter,
+        }),
+        Object.freeze({
+            descriptor: DEEPSEEK_V4_PRO_BODY_COUNTER_DESCRIPTOR,
+            load: loadDeepseekV4ProBodyCounter,
+        }),
+        Object.freeze({
+            descriptor: GEMMA_4_E4B_IT_BODY_COUNTER_DESCRIPTOR,
+            load: loadGemma4E4bItBodyCounter,
         }),
     ])
 
