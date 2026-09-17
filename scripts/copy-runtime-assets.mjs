@@ -68,17 +68,96 @@ async function requireAbsent(path, label) {
     throw new Error(`${label} already exists; refusing a stale or mismatched destination: ${path}`)
 }
 
-async function requireExactPlainFiles(path, expected, label) {
-    const entries = await readdir(path, { withFileTypes: true })
-    const names = entries.map((entry) => entry.name).sort()
+/**
+ * The packed closure, RECURSIVE, with the path contract the flat check used to provide incidentally.
+ *
+ * WHY THIS REPLACED A FLAT `readdir`. CP-ctx-058 §9 gives each Phase-B vocabulary its own
+ * subdirectory, and the flat check rejected every subdirectory outright — so no intended Phase-B
+ * inventory could have built. What that check ALSO did, without meaning to, was close `..`,
+ * absolute, duplicate-destination, case-collision, symlink and cross-asset-overwrite paths, simply
+ * by refusing anything that was not an immediate plain file. Opening it to subdirectories reopens
+ * every one of those unless each is closed deliberately. Each clause below closes one:
+ *
+ *   - every entry is `lstat`ed, never `stat`ed — a `stat` check FOLLOWS the link it is meant to
+ *     refuse, and would report a junction as the directory it points at;
+ *   - a symlink, junction or reparse point at ANY depth is refused, so no ancestor can redirect the
+ *     walk outside this root and no `realpath` escape survives it;
+ *   - anything that is neither a real directory nor a plain file is refused;
+ *   - a directory yielding no file anywhere beneath it is a stray, refused for the reason a stray
+ *     file is: the closure is EXACTLY the inventory's, never a superset;
+ *   - the comparison is over forward-slash relative paths, so one spelling answers on every platform.
+ *
+ * The DECLARED half of the contract — no absolute, drive-letter, `..`, `.`, empty-segment or
+ * backslash path, and no case-collision — is enforced in the inventory reader above and mirrored in
+ * `qualified-inventory.ts`, so a defective inventory fails before any filesystem is touched.
+ */
+async function requireExactPlainClosure(root, expected, label) {
+    const found = []
+    const walk = async (directory, prefix) => {
+        let produced = 0
+        for (const name of await readdir(directory)) {
+            const child = join(directory, name)
+            const relativePath = prefix === "" ? name : `${prefix}/${name}`
+            const stat = await lstat(child)
+            if (stat.isSymbolicLink()) {
+                throw new Error(`${label} must not contain a link: ${relativePath}`)
+            }
+            if (stat.isDirectory()) {
+                const beneath = await walk(child, relativePath)
+                if (beneath === 0) {
+                    throw new Error(`${label} contains an empty directory: ${relativePath}`)
+                }
+                produced += beneath
+                continue
+            }
+            if (!stat.isFile()) {
+                throw new Error(`${label} must contain only plain files: ${relativePath}`)
+            }
+            found.push(relativePath)
+            produced += 1
+        }
+        return produced
+    }
+    await walk(root, "")
+    const names = [...found].sort()
     const expectedNames = [...expected].sort()
-    if (
-        entries.some((entry) => !entry.isFile() || entry.isSymbolicLink()) ||
-        canonicalJson(names) !== canonicalJson(expectedNames)
-    ) {
+    if (canonicalJson(names) !== canonicalJson(expectedNames)) {
         throw new Error(
             `${label} must contain exactly ${expectedNames.join(", ")}; found ${names.join(", ") || "nothing"}`,
         )
+    }
+}
+
+/**
+ * Create the subdirectories a packed closure needs, ONE LEVEL AT A TIME.
+ *
+ * `mkdir`'s recursive option would be a single call, and this script deliberately does not use it:
+ * the packaging suite asserts that NO recursive or removing filesystem operation appears anywhere in
+ * this source — as source TEXT, so the option may not even be named here — and that guard is worth
+ * more than the convenience of one call. Creating each level explicitly also buys something the
+ * recursive form cannot: a plain `mkdir` FAILS when the name already exists, so a directory already
+ * standing beneath a destination `requireAbsent` just proved absent is a refusal, not a silent reuse.
+ *
+ * Sorting is what makes plain `mkdir` sufficient: a parent's relative path is a strict prefix of its
+ * child's, so lexicographic order necessarily creates the parent first.
+ */
+async function createClosureDirectories(root, realDist, files) {
+    const directories = new Set()
+    for (const file of files) {
+        const segments = file.split("/")
+        for (let depth = 1; depth < segments.length; depth += 1) {
+            directories.add(segments.slice(0, depth).join("/"))
+        }
+    }
+    for (const directory of [...directories].sort()) {
+        const path = join(root, ...directory.split("/"))
+        await mkdir(path)
+        // Created by us inside a root proved absent, so this cannot be a pre-existing junction.
+        // Checked anyway: a guard that cannot fail today is the one a later refactor removes, and
+        // the cost is one `realpath` per subdirectory.
+        if (!isContained(realDist, await realpath(path))) {
+            throw new Error("Runtime asset destination escapes the package-root dist directory")
+        }
     }
 }
 
@@ -106,6 +185,57 @@ function inventoryByteCount(value, label) {
     return value
 }
 
+/**
+ * A path a pin NAMES: relative to its own root, and structurally unable to leave it.
+ *
+ * Mirrors `qualified-inventory.ts` exactly, including the two choices that look like omissions and
+ * are not: a backslash is REFUSED rather than normalized, because `a\b` is one file name on POSIX
+ * and a subdirectory on Windows; and `isAbsolute` is not consulted, because it answers for the HOST
+ * platform while one checked-in file read everywhere must get one answer.
+ *
+ * Subdirectories ARE permitted — CP-ctx-058 §9 gives each Phase-B vocabulary its own directory.
+ * What is refused is leaving the root, and any segment whose meaning depends on resolution.
+ */
+function inventoryRelativePath(value, label) {
+    const text = inventoryText(value, label)
+    if (text.includes("\0")) inventoryInvalid(`${label} must not contain a NUL byte`)
+    if (text.includes("\\")) {
+        inventoryInvalid(`${label} must use forward slashes, got ${JSON.stringify(text)}`)
+    }
+    if (text.startsWith("/") || /^[A-Za-z]:/.test(text)) {
+        inventoryInvalid(`${label} must be relative to its own root, got ${JSON.stringify(text)}`)
+    }
+    for (const segment of text.split("/")) {
+        if (segment.length === 0) {
+            inventoryInvalid(
+                `${label} must not contain an empty path segment, got ${JSON.stringify(text)}`,
+            )
+        }
+        if (segment === "." || segment === "..") {
+            inventoryInvalid(
+                `${label} must not contain a ${JSON.stringify(segment)} segment, got ${JSON.stringify(text)}`,
+            )
+        }
+    }
+    return text
+}
+
+/** Refuse two paths naming one destination where the filesystem does not distinguish their case. */
+function inventoryDistinctPaths(files, label) {
+    const seen = new Map()
+    for (const file of files) {
+        const existing = seen.get(file.toLowerCase())
+        if (existing !== undefined) {
+            inventoryInvalid(
+                existing === file
+                    ? `${label} repeats ${JSON.stringify(file)}`
+                    : `${label} names both ${JSON.stringify(existing)} and ${JSON.stringify(file)}, which collide on a case-insensitive filesystem`,
+            )
+        }
+        seen.set(file.toLowerCase(), file)
+    }
+}
+
 function inventoryExports(value, label, allowEmpty) {
     if (!Array.isArray(value)) inventoryInvalid(`${label} must be an array`)
     if (!allowEmpty && value.length === 0) inventoryInvalid(`${label} must not be empty`)
@@ -125,20 +255,21 @@ function inventoryLicenses(value, label) {
     if (!Array.isArray(value) || value.length === 0) {
         inventoryInvalid(`${label} must be a non-empty array`)
     }
-    const files = new Set()
-    return value.map((entry, index) => {
+    const pins = value.map((entry, index) => {
         if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
             inventoryInvalid(`${label}[${index}] must be an object`)
         }
-        const file = inventoryText(entry.file, `${label}[${index}].file`)
-        if (files.has(file)) inventoryInvalid(`${label} repeats ${JSON.stringify(file)}`)
-        files.add(file)
         return {
-            file,
+            file: inventoryRelativePath(entry.file, `${label}[${index}].file`),
             bytes: inventoryByteCount(entry.bytes, `${label}[${index}].bytes`),
             sha256: inventoryDigest(entry.sha256, `${label}[${index}].sha256`),
         }
     })
+    inventoryDistinctPaths(
+        pins.map((pin) => pin.file),
+        label,
+    )
+    return pins
 }
 
 function inventoryProvenance(value, label) {
@@ -329,12 +460,19 @@ async function readAndValidateInventory(path) {
                     `${label} pins no licence text: its installed tree carries none, so ${label}.licenses must pin the copy ICM ships`,
                 )
             }
-            const vocabularyFile = inventoryText(entry.file, `${label}.file`)
+            const vocabularyFile = inventoryRelativePath(entry.file, `${label}.file`)
             if (pinnedFiles.some((pin) => pin.file === vocabularyFile)) {
                 inventoryInvalid(
                     `${label}.file ${JSON.stringify(vocabularyFile)} must not repeat in pinnedFiles`,
                 )
             }
+            // Every path this asset resolves inside ONE installed tree, as a set. The exact repeat
+            // above names its own defect; this catches the case-only pair, which on a filesystem
+            // that does not distinguish them is one file verified twice under two identities.
+            inventoryDistinctPaths(
+                [...pinnedFiles.map((pin) => pin.file), vocabularyFile],
+                `${label} installed files`,
+            )
             return {
                 assetId,
                 kind,
@@ -354,7 +492,7 @@ async function readAndValidateInventory(path) {
             }
         }
         if (kind === "vocabulary") {
-            const file = inventoryText(entry.file, `${label}.file`)
+            const file = inventoryRelativePath(entry.file, `${label}.file`)
             const bytes = inventoryByteCount(entry.bytes, `${label}.bytes`)
             const ruleId = inventoryText(entry.ruleId, `${label}.ruleId`)
             const loaderAssetId = inventoryText(entry.loaderAssetId, `${label}.loaderAssetId`)
@@ -369,6 +507,14 @@ async function readAndValidateInventory(path) {
             if (dataFiles.some((pin) => pin.file === file)) {
                 inventoryInvalid(`${label}.file ${JSON.stringify(file)} must not repeat in dataFiles`)
             }
+            // DELIBERATELY OUTSIDE THE CLOSURE DIGEST BELOW: the manifest is DERIVED from the
+            // closure, so hashing it into the identity it describes would be circular. It is still a
+            // path this asset ships, so it belongs to the destination-collision set.
+            const manifestFile = inventoryRelativePath(entry.manifestFile, `${label}.manifestFile`)
+            inventoryDistinctPaths(
+                [file, ...dataFiles.map((pin) => pin.file), manifestFile],
+                `${label} shipped files`,
+            )
             const declaredClosure = inventoryDigest(entry.closureSha256, `${label}.closureSha256`)
             const computedClosure = vocabularyClosureDigest({
                 ruleId,
@@ -405,7 +551,7 @@ async function readAndValidateInventory(path) {
                 sha256,
                 dataFiles,
                 loaderAssetId,
-                manifestFile: inventoryText(entry.manifestFile, `${label}.manifestFile`),
+                manifestFile,
                 manifestSchemaVersion: inventoryText(
                     entry.manifestSchemaVersion,
                     `${label}.manifestSchemaVersion`,
@@ -424,13 +570,19 @@ async function readAndValidateInventory(path) {
                 `${label}.kind must be "wasm", "package" or "vocabulary", got ${JSON.stringify(kind)}`,
             )
         }
+        const wasmFile = inventoryRelativePath(entry.file, `${label}.file`)
+        const wasmManifestFile = inventoryRelativePath(entry.manifestFile, `${label}.manifestFile`)
+        // The two bytes this asset SHIPS, checked against each other: both are copied into one
+        // destination directory, so a collision between them is a destination this build cannot
+        // satisfy.
+        inventoryDistinctPaths([wasmFile, wasmManifestFile], `${label} shipped files`)
         return {
             assetId,
             kind,
-            file: inventoryText(entry.file, `${label}.file`),
+            file: wasmFile,
             bytes: inventoryByteCount(entry.bytes, `${label}.bytes`),
             sha256,
-            manifestFile: inventoryText(entry.manifestFile, `${label}.manifestFile`),
+            manifestFile: wasmManifestFile,
             manifestSchemaVersion: inventoryText(
                 entry.manifestSchemaVersion,
                 `${label}.manifestSchemaVersion`,
@@ -535,6 +687,45 @@ async function readAndValidateInventory(path) {
     for (const asset of assets) {
         if (asset.kind === "vocabulary" && profiledAssets.has(asset.assetId)) {
             liveAssets.add(asset.loaderAssetId)
+        }
+    }
+    // THE SHIPPED CLOSURE, AS A SET. Every packed path lands in ONE `assets/` directory, so two
+    // assets naming one destination is a build that publishes whichever byte arrived last. A package
+    // dependency contributes nothing here: it is verified in its installed tree and packs nothing.
+    inventoryDistinctPaths(
+        assets.flatMap((asset) => {
+            if (asset.kind === "package") return []
+            if (asset.kind === "vocabulary") {
+                return [asset.file, ...asset.dataFiles.map((pin) => pin.file), asset.manifestFile]
+            }
+            return [asset.file, asset.manifestFile]
+        }),
+        "the shipped asset closure",
+    )
+    // THE LICENCE UNION is a union on purpose: two artifacts built from one vendored crate set SHARE
+    // those files rather than each owning a private copy, so an exact repeat is expected and must
+    // agree on its pins. What is refused is a second SPELLING of one destination, and one name
+    // pinned two ways. It spans EVERY kind — a package dependency whose tarball ships no licence
+    // discharges that obligation by shipping the text from `lib/accounting/licenses/`.
+    const licenseSpellings = new Map()
+    const declaredLicensePins = new Map()
+    for (const asset of assets) {
+        for (const pin of asset.licenses) {
+            const spelled = licenseSpellings.get(pin.file.toLowerCase())
+            if (spelled !== undefined && spelled !== pin.file) {
+                inventoryInvalid(
+                    `assets name both ${JSON.stringify(spelled)} and ${JSON.stringify(pin.file)} as licence files, which collide on a case-insensitive filesystem`,
+                )
+            }
+            licenseSpellings.set(pin.file.toLowerCase(), pin.file)
+            const existing = declaredLicensePins.get(pin.file)
+            if (
+                existing !== undefined &&
+                (existing.bytes !== pin.bytes || existing.sha256 !== pin.sha256)
+            ) {
+                inventoryInvalid(`assets disagree about license ${JSON.stringify(pin.file)}`)
+            }
+            declaredLicensePins.set(pin.file, pin)
         }
     }
     return assets.map((asset) => {
@@ -763,15 +954,31 @@ export async function copyRuntimeAssets(packageRootInput) {
     // obligations. Only a WebAssembly artifact enters the packed closure below; a package dependency
     // is verified IN PLACE and packs nothing, so it must not reach the exact-file, license-union or
     // copy-specification logic — where it would demand an artifact and a manifest that never ship.
-    const assets = inventoryAssets.filter((asset) => asset.kind === "wasm")
+    // THREE-WAY as of L8a, and the third arm is why: a vendored VOCABULARY ships bytes exactly as a
+    // WebAssembly artifact does, while the npm loader that executes it is resolved from
+    // `node_modules` exactly as `gpt-tokenizer` is. The partition is on what an asset OBLIGES the
+    // build to do, not on what it is for.
+    const packedAssets = inventoryAssets.filter(
+        (asset) => asset.kind === "wasm" || asset.kind === "vocabulary",
+    )
     const packageAssets = inventoryAssets.filter((asset) => asset.kind === "package")
     // Every asset ships its artifact and its own manifest. The LICENSE closure is the union across
     // assets, because two artifacts built from one vendored crate set share those files rather than
     // each owning a private copy — and two assets disagreeing about a shared file's pins is a
     // registration defect, not something to resolve by last-write-wins.
-    const assetFiles = assets.flatMap((asset) => [asset.manifestFile, asset.file])
+    const assetFiles = packedAssets.flatMap((asset) => [
+        asset.manifestFile,
+        asset.file,
+        // A vocabulary's auxiliary bytes are as shipped as its governing file: the rule LOADS them,
+        // and the identity closure already commits to their digests.
+        ...(asset.dataFiles ?? []).map((pin) => pin.file),
+    ])
+    // ACROSS EVERY KIND, not only the packed ones. A package dependency whose published tarball
+    // carries no licence file discharges that obligation by shipping the text from
+    // `lib/accounting/licenses/` and pinning it in `licenses` — measured for `tiktoken@1.0.22`. A
+    // union restricted to packed assets would silently drop exactly the text the schema requires.
     const licensePins = new Map()
-    for (const asset of assets) {
+    for (const asset of inventoryAssets) {
         for (const entry of asset.licenses) {
             const existing = licensePins.get(entry.file)
             if (existing && (existing.bytes !== entry.bytes || existing.sha256 !== entry.sha256)) {
@@ -810,9 +1017,13 @@ export async function copyRuntimeAssets(packageRootInput) {
         throw new Error("Compiled accounting output escapes the package-root dist directory")
     }
 
-    await requireExactPlainFiles(sourceAssets, assetFiles, "Runtime source assets")
-    await requireExactPlainFiles(sourceLicenses, [...licensePins.keys()], "Runtime source licenses")
-    for (const asset of assets) {
+    await requireExactPlainClosure(sourceAssets, assetFiles, "Runtime source assets")
+    await requireExactPlainClosure(
+        sourceLicenses,
+        [...licensePins.keys()],
+        "Runtime source licenses",
+    )
+    for (const asset of packedAssets) {
         await readAndValidateManifest(
             join(sourceAssets, asset.manifestFile),
             asset.expectedManifest,
@@ -826,12 +1037,23 @@ export async function copyRuntimeAssets(packageRootInput) {
     }
 
     const specifications = [
-        ...assets.map((asset) => ({
-            source: join(sourceAssets, asset.file),
-            destination: join(destinationAssets, asset.file),
-            bytes: asset.bytes,
-            sha256: asset.sha256,
-        })),
+        ...packedAssets.flatMap((asset) => [
+            {
+                source: join(sourceAssets, asset.file),
+                destination: join(destinationAssets, asset.file),
+                bytes: asset.bytes,
+                sha256: asset.sha256,
+            },
+            // A vocabulary's auxiliary bytes are verified and copied on the SAME terms as its
+            // governing file, at source and at destination. They are not a lesser tier: the rule
+            // reads them, and the identity closure commits to their digests.
+            ...(asset.dataFiles ?? []).map((pin) => ({
+                source: join(sourceAssets, pin.file),
+                destination: join(destinationAssets, pin.file),
+                bytes: pin.bytes,
+                sha256: pin.sha256,
+            })),
+        ]),
         ...[...licensePins.values()].map((entry) => ({
             source: join(sourceLicenses, entry.file),
             destination: join(destinationLicenses, entry.file),
@@ -839,7 +1061,7 @@ export async function copyRuntimeAssets(packageRootInput) {
             sha256: entry.sha256,
         })),
     ]
-    for (const asset of assets) {
+    for (const asset of packedAssets) {
         const manifestBytes = await readFile(join(sourceAssets, asset.manifestFile))
         specifications.push({
             source: join(sourceAssets, asset.manifestFile),
@@ -877,12 +1099,18 @@ export async function copyRuntimeAssets(packageRootInput) {
         throw new Error("Runtime asset destination escapes the package-root dist directory")
     }
 
+    await createClosureDirectories(destinationAssets, realDist, assetFiles)
+    await createClosureDirectories(destinationLicenses, realDist, [...licensePins.keys()])
+
     for (const specification of specifications) {
+        // COPYFILE_EXCL is the backstop for the destination-uniqueness rule the inventory readers
+        // enforce in the data: two paths that collide only by case pass `join` and arrive here, and
+        // this refuses the second rather than overwriting the first.
         await copyFile(specification.source, specification.destination, constants.COPYFILE_EXCL)
         await verifyFile(specification.destination, specification)
     }
-    await requireExactPlainFiles(destinationAssets, assetFiles, "Runtime destination assets")
-    await requireExactPlainFiles(
+    await requireExactPlainClosure(destinationAssets, assetFiles, "Runtime destination assets")
+    await requireExactPlainClosure(
         destinationLicenses,
         [...licensePins.keys()],
         "Runtime destination licenses",

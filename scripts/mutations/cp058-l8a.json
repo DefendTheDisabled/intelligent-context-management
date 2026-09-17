@@ -1,0 +1,110 @@
+{
+  "landing": "CP-ctx-058 L8a item 1 - the packed closure becomes recursive, with a path contract. Does anything DETECT each clause's removal?",
+  "note": "knownRed is spliced verbatim from cp058-l6c-dj.json by the landing command, never retyped: it carries a backtick and an em-dash, and PowerShell consumes backticks inside double-quoted strings (plan 7.55). PAIRED BY DESIGN: rows a/b and g/h are the same clause removed in each of the two independent readers. A-4's named risk is that the readers DRIFT - the copier accepting what the compiled loader refuses moves the failure from the build to the first session - so a parity assertion that only one reader can break is not parity evidence.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "l8a-a",
+      "description": "THE NO-ESCAPE CLAUSE, REMOVED IN THE BUILD GATE. A declared `..` or `.` segment is admitted, so an inventory can name bytes outside the root it claims to describe and the copier will read and publish them. This is the clause the flat `requireExactPlainFiles` used to provide incidentally by refusing every path that was not an immediate plain file.",
+      "file": "scripts/copy-runtime-assets.mjs",
+      "find": "        if (segment === \".\" || segment === \"..\") {",
+      "replace": "        if (false) {",
+      "type": "type-1",
+      "expectKills": [
+        "refuses a parent-directory escape as a vocabulary's governing file, in both readers",
+        "refuses a current-directory segment as a vocabulary's governing file, in both readers",
+        "applies the same rule to a data file and to a package's pinned files"
+      ]
+    },
+    {
+      "id": "l8a-b",
+      "description": "THE SAME CLAUSE, REMOVED IN THE COMPILED READER. Paired with l8a-a deliberately: each row can only be killed by the half of `assertBothRefuse` that drives its own reader, so the pair is what establishes the parity assertions are real on both sides rather than one reader carrying both verdicts.",
+      "file": "lib/accounting/qualified-inventory.ts",
+      "find": "        if (segment === \".\" || segment === \"..\") {",
+      "replace": "        if (false) {",
+      "type": "type-1",
+      "expectKills": [
+        "refuses a parent-directory escape as a vocabulary's governing file, in both readers",
+        "refuses a current-directory segment as a vocabulary's governing file, in both readers",
+        "applies the same rule to a data file and to a package's pinned files"
+      ]
+    },
+    {
+      "id": "l8a-c",
+      "description": "LSTAT BECOMES STAT, in one import. The closure walk then FOLLOWS every link it is meant to refuse: a junction inside the asset tree reports as the real directory it points at, the walk descends into it, and bytes from outside the source tree are packed while every digest still matches. This is the exact reason the walk uses `lstat` and the reason a comment saying so would not have been enough.",
+      "file": "scripts/copy-runtime-assets.mjs",
+      "find": "import { copyFile, lstat, mkdir, readFile, readdir, realpath } from \"node:fs/promises\"",
+      "replace": "import { copyFile, stat as lstat, mkdir, readFile, readdir, realpath } from \"node:fs/promises\"",
+      "type": "type-1",
+      "expectKills": [
+        "refuses a LINK inside the asset tree, by lstat rather than stat"
+      ]
+    },
+    {
+      "id": "l8a-d",
+      "description": "THE EMPTY-DIRECTORY REFUSAL, REMOVED. A directory contributes no NAME to the file set, so a stray empty one passes exact set equality unnoticed - the one way recursion could quietly weaken exactness without any file-level assertion detecting it.",
+      "file": "scripts/copy-runtime-assets.mjs",
+      "find": "                    throw new Error(`${label} contains an empty directory: ${relativePath}`)",
+      "replace": "                    void relativePath",
+      "type": "type-1",
+      "expectKills": [
+        "refuses an empty directory, which set equality alone would not notice"
+      ]
+    },
+    {
+      "id": "l8a-e",
+      "description": "THE THREE-WAY PARTITION REVERTED TO WASM-ONLY - the pre-L8a shape. A vendored vocabulary stops being packed at all, so the Phase-B bytes never reach `dist/` while the build still reports success for the artifacts it does copy. The nested fixture's files become strays against a closure that no longer expects them.",
+      "file": "scripts/copy-runtime-assets.mjs",
+      "find": "        (asset) => asset.kind === \"wasm\" || asset.kind === \"vocabulary\",",
+      "replace": "        (asset) => asset.kind === \"wasm\",",
+      "type": "type-1",
+      "expectKills": [
+        "packs a nested closure: subdirectories created, every byte verified, set exact",
+        "PREMISE: the healthy fixture really is nested, and both readers accept it",
+        "keeps a package dependency OUT of the packed closure while serving as a loader"
+      ]
+    },
+    {
+      "id": "l8a-f",
+      "description": "THE AUXILIARY BYTES DROPPED FROM THE PACKED CLOSURE. The governing vocabulary ships and its tokenizer configuration does not, so the identity closure commits to a digest for a file the build never publishes - the rule would load bytes that are not there, or silently fall back.",
+      "file": "scripts/copy-runtime-assets.mjs",
+      "find": "        ...(asset.dataFiles ?? []).map((pin) => pin.file),",
+      "replace": "        ...[],",
+      "type": "type-1",
+      "expectKills": [
+        "packs a nested closure: subdirectories created, every byte verified, set exact",
+        "PREMISE: the healthy fixture really is nested, and both readers accept it",
+        "keeps a package dependency OUT of the packed closure while serving as a loader"
+      ]
+    },
+    {
+      "id": "l8a-g",
+      "description": "CASE-INSENSITIVITY DROPPED FROM THE COLLISION CHECK, in the compiled reader. The lookup key stops being folded while the stored key still is, so an EXACT repeat is still refused and a case-only pair is admitted. That asymmetry is the point: a row that broke both would be killed by the duplicate tests too, and would not show that the case clause specifically is carrying weight.",
+      "file": "lib/accounting/qualified-inventory.ts",
+      "find": "        const existing = seen.get(file.toLowerCase())",
+      "replace": "        const existing = seen.get(file)",
+      "type": "type-1",
+      "expectKills": [
+        "refuses two data files that differ only in case",
+        "refuses a manifest that collides with the governing file only in case",
+        "refuses two ASSETS whose shipped closures collide, which neither could see alone"
+      ]
+    },
+    {
+      "id": "l8a-h",
+      "description": "THE SAME ASYMMETRIC BREAK IN THE BUILD GATE. Paired with l8a-g for the same parity reason as a/b.",
+      "file": "scripts/copy-runtime-assets.mjs",
+      "find": "        const existing = seen.get(file.toLowerCase())",
+      "replace": "        const existing = seen.get(file)",
+      "type": "type-1",
+      "expectKills": [
+        "refuses two data files that differ only in case",
+        "refuses a manifest that collides with the governing file only in case",
+        "refuses two ASSETS whose shipped closures collide, which neither could see alone"
+      ]
+    }
+  ]
+}

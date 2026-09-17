@@ -286,6 +286,72 @@ function requireDigest(value: unknown, label: string): string {
     return text
 }
 
+/**
+ * A path a pin NAMES: relative to its own root, and structurally unable to leave it.
+ *
+ * WHY THE SHAPE IS CHECKED HERE RATHER THAN WHERE THE PATH IS JOINED. Every one of these strings
+ * becomes a filesystem read — `join(node_modules/<package>, pin.file)` at the build gate,
+ * `new URL(file, assetDirectory)` at runtime — so a declared `../../` or `C:/…` is an inventory that
+ * reads bytes outside the root it claims to describe. Checking it at the join sites would put one
+ * rule in five places and let the next join site forget it.
+ *
+ * ONE SPELLING, deliberately: a backslash is REFUSED rather than normalized. This is one checked-in
+ * file read on every platform, and `a\b` is a legal single FILE NAME on POSIX while naming a
+ * subdirectory on Windows — a path whose identity depends on who reads it is the drift this file
+ * exists to remove. `isAbsolute` is likewise not used: it answers for the HOST platform, and this
+ * rule must give the same answer everywhere.
+ *
+ * SUBDIRECTORIES ARE PERMITTED — CP-ctx-058 §9 gives each Phase-B vocabulary its own directory.
+ * What is refused is leaving the root, and any segment whose meaning depends on resolution.
+ */
+function requireRelativePath(value: unknown, label: string): string {
+    const text = requireText(value, label)
+    if (text.includes("\0")) invalid(`${label} must not contain a NUL byte`)
+    if (text.includes("\\")) {
+        invalid(`${label} must use forward slashes, got ${JSON.stringify(text)}`)
+    }
+    // Absolute in any spelling: POSIX root, Windows UNC (a second leading slash is caught as an
+    // empty segment below), or a drive-letter prefix — including the drive-RELATIVE `C:file`, whose
+    // resolution depends on a per-drive working directory.
+    if (text.startsWith("/") || /^[A-Za-z]:/.test(text)) {
+        invalid(`${label} must be relative to its own root, got ${JSON.stringify(text)}`)
+    }
+    for (const segment of text.split("/")) {
+        if (segment.length === 0) {
+            invalid(`${label} must not contain an empty path segment, got ${JSON.stringify(text)}`)
+        }
+        if (segment === "." || segment === "..") {
+            invalid(
+                `${label} must not contain a ${JSON.stringify(segment)} segment, got ${JSON.stringify(text)}`,
+            )
+        }
+    }
+    return text
+}
+
+/**
+ * Refuse two paths that name one destination on a filesystem that does not distinguish their case.
+ *
+ * Exact repetition is a duplicate pin; a case-only difference is worse, because it reads as two
+ * distinct files to a reviewer and to this process, while the destination it is copied to may hold
+ * only one. Refusing the pair makes it a reviewable inventory defect rather than a build that
+ * publishes whichever byte arrived last.
+ */
+function requireDistinctPaths(files: readonly string[], label: string): void {
+    const seen = new Map<string, string>()
+    for (const file of files) {
+        const existing = seen.get(file.toLowerCase())
+        if (existing !== undefined) {
+            invalid(
+                existing === file
+                    ? `${label} repeats ${JSON.stringify(file)}`
+                    : `${label} names both ${JSON.stringify(existing)} and ${JSON.stringify(file)}, which collide on a case-insensitive filesystem`,
+            )
+        }
+        seen.set(file.toLowerCase(), file)
+    }
+}
+
 function requireByteCount(value: unknown, label: string): number {
     if (!Number.isSafeInteger(value) || (value as number) <= 0) {
         invalid(`${label} must be a positive safe integer`)
@@ -324,18 +390,19 @@ function readExportPins(value: unknown, label: string, allowEmpty: boolean): Qua
 function readFilePins(value: unknown, label: string): QualifiedFilePin[] {
     const entries = requireArray(value, label)
     if (entries.length === 0) invalid(`${label} must not be empty`)
-    const files = new Set<string>()
-    return entries.map((entry, index) => {
+    const pins = entries.map((entry, index) => {
         const record = requireRecord(entry, `${label}[${index}]`)
-        const file = requireText(record.file, `${label}[${index}].file`)
-        if (files.has(file)) invalid(`${label} repeats ${JSON.stringify(file)}`)
-        files.add(file)
         return Object.freeze({
-            file,
+            file: requireRelativePath(record.file, `${label}[${index}].file`),
             bytes: requireByteCount(record.bytes, `${label}[${index}].bytes`),
             sha256: requireDigest(record.sha256, `${label}[${index}].sha256`),
         })
     })
+    requireDistinctPaths(
+        pins.map((pin) => pin.file),
+        label,
+    )
+    return pins
 }
 
 function readProvenance(value: unknown, label: string): QualifiedProvenance {
@@ -461,13 +528,18 @@ function readWasmAsset(
     sha256: string,
 ): QualifiedWasmAsset {
     rejectForeignFields(record, label, "wasm")
+    const file = requireRelativePath(record.file, `${label}.file`)
+    const manifestFile = requireRelativePath(record.manifestFile, `${label}.manifestFile`)
+    // The two bytes this asset SHIPS, checked against each other: they are copied into one
+    // destination directory, so a collision between them is a destination this build cannot satisfy.
+    requireDistinctPaths([file, manifestFile], `${label} shipped files`)
     return Object.freeze({
         assetId,
         kind: "wasm" as const,
-        file: requireText(record.file, `${label}.file`),
+        file,
         bytes: requireByteCount(record.bytes, `${label}.bytes`),
         sha256,
-        manifestFile: requireText(record.manifestFile, `${label}.manifestFile`),
+        manifestFile,
         manifestSchemaVersion: requireText(
             record.manifestSchemaVersion,
             `${label}.manifestSchemaVersion`,
@@ -516,13 +588,20 @@ function readPackageAsset(
             `${label} pins no licence text: its installed tree carries none, so ${label}.licenses must pin the copy ICM ships`,
         )
     }
-    const vocabularyFile = requireText(record.file, `${label}.file`)
+    const vocabularyFile = requireRelativePath(record.file, `${label}.file`)
     if (pinnedFiles.some((pin) => pin.file === vocabularyFile)) {
         // Kept apart deliberately: the vocabulary is verified once against the installed tree and
         // proved functionally by the reference plans, so a second home for its digest is the exact
         // duplication this inventory exists to remove.
         invalid(`${label}.file ${JSON.stringify(vocabularyFile)} must not repeat in pinnedFiles`)
     }
+    // Every path this asset resolves inside ONE installed tree, checked as a set. The exact repeat
+    // above names its own defect precisely; this catches the case-only pair, which on a filesystem
+    // that does not distinguish them is the same file verified twice under two identities.
+    requireDistinctPaths(
+        [...pinnedFiles.map((pin) => pin.file), vocabularyFile],
+        `${label} installed files`,
+    )
     return Object.freeze({
         assetId,
         kind: "package" as const,
@@ -549,7 +628,7 @@ function readVocabularyAsset(
     sha256: string,
 ): QualifiedVocabularyAsset {
     rejectForeignFields(record, label, "vocabulary")
-    const file = requireText(record.file, `${label}.file`)
+    const file = requireRelativePath(record.file, `${label}.file`)
     const bytes = requireByteCount(record.bytes, `${label}.bytes`)
     const ruleId = requireText(record.ruleId, `${label}.ruleId`)
     const loaderAssetId = requireText(record.loaderAssetId, `${label}.loaderAssetId`)
@@ -563,6 +642,14 @@ function readVocabularyAsset(
     if (dataFiles.some((pin) => pin.file === file)) {
         invalid(`${label}.file ${JSON.stringify(file)} must not repeat in dataFiles`)
     }
+    // DELIBERATELY OUTSIDE THE CLOSURE DIGEST BELOW. The manifest is DERIVED from the closure, so
+    // hashing it into the identity the manifest describes would be circular. It is still a path this
+    // asset ships, so it belongs to the destination-collision set.
+    const manifestFile = requireRelativePath(record.manifestFile, `${label}.manifestFile`)
+    requireDistinctPaths(
+        [file, ...dataFiles.map((pin) => pin.file), manifestFile],
+        `${label} shipped files`,
+    )
     const declaredClosure = requireDigest(record.closureSha256, `${label}.closureSha256`)
     const computedClosure = vocabularyClosureDigest({
         ruleId,
@@ -592,7 +679,7 @@ function readVocabularyAsset(
         sha256,
         dataFiles: Object.freeze(dataFiles),
         loaderAssetId,
-        manifestFile: requireText(record.manifestFile, `${label}.manifestFile`),
+        manifestFile,
         manifestSchemaVersion: requireText(
             record.manifestSchemaVersion,
             `${label}.manifestSchemaVersion`,
@@ -755,6 +842,45 @@ export function parseQualifiedInventory(text: string): QualifiedInventory {
             invalid(
                 `asset ${asset.assetId} carries no profile and is no live vocabulary's loader; an asset nothing counts through must not ship`,
             )
+        }
+    }
+    // THE SHIPPED CLOSURE, AS A SET. Every packed path lands in ONE `assets/` directory, so two
+    // assets naming one destination is a build that publishes whichever byte arrived last. A package
+    // dependency contributes nothing here: it is verified in its installed tree and packs nothing.
+    requireDistinctPaths(
+        assets.flatMap((asset) => {
+            if (asset.kind === "package") return []
+            if (asset.kind === "vocabulary") {
+                return [asset.file, ...asset.dataFiles.map((pin) => pin.file), asset.manifestFile]
+            }
+            return [asset.file, asset.manifestFile]
+        }),
+        "the shipped asset closure",
+    )
+    // THE LICENCE UNION is a union on purpose: two artifacts built from one vendored crate set SHARE
+    // those files rather than each owning a private copy, so an exact repeat is expected and must
+    // agree on its pins. What is refused is a second SPELLING of one destination, and one name
+    // pinned two ways — the copier refuses both, and a gate that admits what its consumer rejects
+    // moves the failure from the build to the first session.
+    const licensePins = new Map<string, QualifiedFilePin>()
+    const licenseSpellings = new Map<string, string>()
+    for (const asset of assets) {
+        for (const pin of asset.licenses) {
+            const spelled = licenseSpellings.get(pin.file.toLowerCase())
+            if (spelled !== undefined && spelled !== pin.file) {
+                invalid(
+                    `assets name both ${JSON.stringify(spelled)} and ${JSON.stringify(pin.file)} as licence files, which collide on a case-insensitive filesystem`,
+                )
+            }
+            licenseSpellings.set(pin.file.toLowerCase(), pin.file)
+            const existing = licensePins.get(pin.file)
+            if (
+                existing !== undefined &&
+                (existing.bytes !== pin.bytes || existing.sha256 !== pin.sha256)
+            ) {
+                invalid(`assets disagree about license ${JSON.stringify(pin.file)}`)
+            }
+            licensePins.set(pin.file, pin)
         }
     }
     return Object.freeze({
