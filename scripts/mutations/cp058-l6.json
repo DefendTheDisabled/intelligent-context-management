@@ -215,6 +215,17 @@
         "the identity branch reports the INSTALL's numbers, not the record's",
         "F-25: the degraded total excludes subsumed intents, as the bound total does"
       ]
+    },
+    {
+      "id": "du",
+      "description": "THE DURABLE OMIT FLOOR STOPS GOVERNING - `legacyOmitFloor` returns empty at its single definition, so a legacy-grade compression record's omission has no authority left to come from. THE ORPHANED RESERVED INTENT, FINALLY CARRIED: the `reserved.displacedIntents` block below records this duty as live-but-homeless after 7.57 re-aimed the row that used to name it, and 7.58 left it owed. Aimed at the CONSUMER-level leaf added in this round, which drives `degradedCompressRecords` (the real producer of a `legacy-unanchored` record) into `replayCompressionJournal` (the real consumer of the floor) - not at the four pure-function cases beside it, which it also kills. That distinction is the point: the unit cases establish what the function RETURNS and nothing about whether anything READS it, so a floor that governed nothing would satisfy all four. Only the consumer leaf can tell those apart, and its own empty-floor control is what makes its omission assertion discriminate rather than pass because something else omits the message.",
+      "file": "lib/state/compress-journal.ts",
+      "find": "    return [...new Set(state.outputAuthority.legacyCompressedMessageIds)]",
+      "replace": "    return []",
+      "type": "type-1",
+      "expectKills": [
+        "GOVERNANCE: the durable floor is what a legacy-grade record's omission comes from"
+      ]
     }
   ],
   "reserved": {

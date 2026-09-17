@@ -4,6 +4,7 @@ import {
     assignLegacyBlockIds,
     degradedCompressRecords,
     legacyOmitFloor,
+    replayCompressionJournal,
 } from "../lib/state/compress-journal.js"
 import { computeStoredSummaryFingerprint } from "../lib/state/fingerprints.js"
 import {
@@ -70,6 +71,83 @@ describe("legacyOmitFloor", () => {
 
     it("tolerates the durable floor being absent", () => {
         assert.deepEqual(legacyOmitFloor({ outputAuthority: {}, manage: {} } as any), [])
+    })
+
+    it("GOVERNANCE: the durable floor is what a legacy-grade record's omission comes from", () => {
+        // ⚠ CP-ctx-058 L6 FIXES — THE ORPHANED RESERVED INTENT, GIVEN ITS HOME. The L6 manifest
+        // carried a displaced intent with no test anywhere: "a legacy-grade compression record (no
+        // bound commit boundary) is treated as bound, so `legacyOmitFloor` stops governing what it
+        // may omit." §7.57 re-aimed the row that used to carry it and recorded the duty as LIVE but
+        // homeless. This is the home.
+        //
+        // ⚠ WHY THE FOUR CASES ABOVE DO NOT ALREADY COVER IT, which is technique 11 exactly: they
+        // hand-write a state and call the function, so they establish what `legacyOmitFloor`
+        // RETURNS and nothing whatever about whether a consumer reads it. A floor that governed
+        // nothing would satisfy all four. This drives the REAL producer of a legacy-grade record
+        // and the REAL replay that consumes the floor.
+        //
+        // The duty, stated exactly: a legacy-grade record carries no record-local omission array,
+        // so the durable floor is its SOLE authority for what it may omit.
+        const [record] = degradedCompressRecords({
+            journal: [] as unknown as CompressJournal,
+            created: [
+                {
+                    blockId: 9,
+                    anchorMessageId: "m-legacy-anchor",
+                    storedSummary: "LEGACY BODY",
+                    consumedBlockIds: [],
+                },
+            ],
+        })
+        // PREMISES, not decoration. If the record carried a bound commit boundary it would not be
+        // legacy-grade, and if it carried its own omission set the floor would not be its sole
+        // authority — either way the assertion below would pass for the wrong reason.
+        assert.equal(record.kind, "legacy-compress", "PREMISE: the producer emitted a LEGACY-grade record")
+        assert.deepEqual(
+            record.commit,
+            { kind: "legacy-unanchored" },
+            "PREMISE: it carries no bound commit boundary — which is what makes it legacy-grade",
+        )
+        assert.ok(
+            !("omittedMessageIds" in record),
+            "PREMISE: a legacy-grade record carries NO record-local omission set, so the floor is the only authority there is",
+        )
+
+        const replay = (floor: readonly string[]) =>
+            replayCompressionJournal({
+                journal: [record] as unknown as CompressJournal,
+                legacyCompressedMessageIds: floor,
+                commitSurvives: () => true,
+            })
+
+        const governed = replay(
+            legacyOmitFloor({
+                outputAuthority: { legacyCompressedMessageIds: ["omitted-by-floor"] },
+            } as any),
+        )
+        assert.ok(
+            governed.activeBlocks.has(9),
+            "PREMISE: the legacy record survived replay, so there was a record for the floor to govern",
+        )
+        assert.equal(
+            governed.omittedMessageIds.has("omitted-by-floor"),
+            true,
+            "the durable floor governs what a legacy-grade record omits",
+        )
+
+        // ⚠ THE CONFUSABLE NEGATIVE, ONE VARIABLE CHANGED: the identical record through the
+        // identical replay, with the floor carrying nothing. Without it, a replay that omitted the
+        // message for some unrelated reason — or one that omitted everything — would satisfy the
+        // assertion above just as well.
+        const ungoverned = replay(
+            legacyOmitFloor({ outputAuthority: { legacyCompressedMessageIds: [] } } as any),
+        )
+        assert.ok(ungoverned.activeBlocks.has(9), "PREMISE: the control replayed the same record")
+        assert.equal(
+            ungoverned.omittedMessageIds.has("omitted-by-floor"),
+            false,
+            "CONTROL: with an empty floor nothing else omits it — so the omission above IS the floor doing work",
+        )
     })
 })
 
