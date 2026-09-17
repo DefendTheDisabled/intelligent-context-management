@@ -4,7 +4,10 @@ import { isMessageOutsideModelView } from "../shared-utils"
 import { isVisibleHostUserMessage, findMessageIndex } from "../messages/utils"
 import { collectMessageContents } from "../token-utils"
 import { setContextCount } from "./context-count"
-import { activeOrdinaryCounter, countBody, unwrapCounter } from "./ordinary-accounting"
+// CP-ctx-058 L6b — `unwrapCounter` dropped from this import. Its use here was the second growth
+// walk's twin comparison ("is the selected counter the same OBJECT as the Claude-2 twin?"), which
+// retired with §5.5 row 4; the import outlived the call site and was dead.
+import { activeOrdinaryCounter, countBody } from "./ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 
 /**
