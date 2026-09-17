@@ -31,12 +31,14 @@
     },
     {
       "id": "de",
-      "description": "A SINGLE LEGACY CALL REINSTATED AT SWEEP ONLY. Aimed exactly where the brief and 7.54 name it. MEASUREMENT, not a claim: the sentinel has no sweep producer and no sweep test installs a legacy wrapper, so a survival here is a fact about the census's REACH, not about the removal. Recorded with expectKills empty so the harness scores it honestly either way.",
+      "description": "A SINGLE LEGACY CALL REINSTATED AT SWEEP ONLY. Aimed exactly where the brief and 7.54 name it. ⚠ THIS ROW CHANGED ANSWER IN THE L6 FIXES ROUND, AND THE CHANGE IS A REAL GAIN RATHER THAN A RE-AIM. Through L6b and the L6 audit it killed ZERO and was recorded as a deliberate survivor: the sentinel has no sweep producer and no test in the suite installs a legacy wrapper there, so §6 row 9's retirement rested on source and typecheck alone, never on producer-driven evidence. The Claude-2 reach census added in this round is not producer-driven either, but it IS a live instrument that covers sweep: the planted call is a new unsanctioned `.legacy` read in a function no sanction governs, so it now kills the census leaf and the census's own removal control. BOUND EXACTLY: this is SOURCE-level coverage of sweep, not the producer-witnessed invocation evidence §6 row 9 still lacks - a legacy call reinstated at sweep is now DETECTED, while what sweep actually does at runtime remains outside every instrument in the suite.",
       "file": "lib/commands/sweep.ts",
       "find": "    const tokensSaved = Object.values(reductions).reduce((sum, value) => sum + value, 0)",
       "replace": "    const tokensSaved = Object.values(reductions).reduce((sum, value) => sum + value, 0)\n    void (state as any).ordinaryCounters?.legacy?.count(\"mutation-de legacy witness\")",
-      "type": "measurement",
-      "expectKills": []
+      "type": "type-1",
+      "expectKills": [
+        "no site in lib/ reaches Claude-2 arithmetic outside the sanctioned set"
+      ]
     },
     {
       "id": "de2",
@@ -184,7 +186,7 @@
     },
     {
       "id": "ds",
-      "description": "CP 5.6 POPULATION (e) - A SESSION-IDENTIFYING VALUE ENTERS THE BOUND PAYLOAD. 7.58 audit item 1 asked what would have to break for (e)'s DETERMINISM CONTROL to go red, and this is the answer: the control exists to exclude exactly this class. The fixture mints a random session id per run, so if identity reached the hashed payload every pair of runs would differ, `old != new` would be true for a reason having nothing to do with the domain hop, and the whole population-(e) comparison would be void. Under this mutation the two same-build runs produce different digests and the control fails. It also moves the L6b golden, which is expected and reported rather than aimed at - `expectKills` names only the leaf this row is for.",
+      "description": "CP 5.6 POPULATION (e) - A SESSION-IDENTIFYING VALUE ENTERS THE BOUND PAYLOAD. 7.58 audit item 1 asked what would have to break for (e)'s DETERMINISM CONTROL to go red, and this is the answer: the control exists to exclude exactly this class. The fixture mints a random session id per run, so if identity reached the hashed payload every pair of runs would differ, `old != new` would be true for a reason having nothing to do with the domain hop, and the whole population-(e) comparison would be void. Under this mutation the two same-build runs produce different digests and the control fails. ⚠ A PREDICTION THIS ROW GOT WRONG, KEPT RATHER THAN QUIETLY EDITED OUT: it was written expecting to move the L6b bound-v7 golden as well. It does NOT. The golden calls `computeBoundFingerprint` DIRECTLY with its own literal payload, so a change to the payload `bindCommitCandidate` assembles never reaches it - which is worth knowing about that golden's reach, and is the kind of thing only a measurement tells you. Its three real victims are the determinism control it is aimed at plus two population-(e) neighbours that carry a digest across a save.",
       "file": "lib/state/bind.ts",
       "find": "    const boundFingerprint = computeBoundFingerprint({\n        managementActivityGeneration: state.managementActivityGeneration,",
       "replace": "    const boundFingerprint = computeBoundFingerprint({\n        sessionId: state.sessionId,\n        managementActivityGeneration: state.managementActivityGeneration,",
@@ -206,14 +208,13 @@
     },
     {
       "id": "dv",
-      "description": "THE DEGRADED-IDENTITY GUARD IN `withBoundEffects` IS REMOVED, so the bound-real substitution becomes unconditional. This row exists because the disposition it settles was carried UNDECIDED through 7.29, 7.54, 7.55, 7.56, 7.57 and 7.58: the function is numerically redundant since L5b-i-b2-i (the bound route's `finalSignedDelta` and the record's anchor-partitioned `totalDelta` are equal by construction), and was retained only for a degraded-identity guard whose coverage nobody had measured. Measured: it kills TWO named leaves in different duties, so the guard is genuinely covered and the function is RETAINED - not retired, and owed no new test. The second victim was not predicted, which is the useful part: `F-25` asserts the degraded total excludes subsumed intents, a duty distinct from the identity branch's. Note why the sibling cases at `commit-degrade-observability.test.ts:553,579` stay GREEN and are not listed - they pass a record whose totals EQUAL `applied`'s (1000/1000), so a substitution is invisible to them; only the deliberately-disagreeing 900-against-12,345 case can discriminate, exactly as its own comment says.",
+      "description": "THE DEGRADED-IDENTITY GUARD IN `withBoundEffects` IS REMOVED, so the bound-real substitution becomes unconditional. This row exists because the disposition it settles was carried UNDECIDED through 7.29, 7.54, 7.55, 7.56, 7.57 and 7.58: the function is numerically redundant since L5b-i-b2-i (the bound route's `finalSignedDelta` and the record's anchor-partitioned `totalDelta` are equal by construction), and was retained only for a degraded-identity guard whose coverage nobody had measured. Measured: it kills EXACTLY ONE leaf, so the guard is covered and the function is RETAINED - not retired, and owed no new test. ⚠ CORRECTED FIGURE, AND THE CORRECTION IS THE INSTRUMENT LESSON THIS ROW SHOULD CARRY. The item-4 probe that first measured this reported TWO victims, having filtered `^not ok` WITHOUT the TAP record-type check - so it counted `F-25: the degraded total excludes subsumed intents, as the bound total does`, which is the DESCRIBE WRAPPER of the real leaf, as a second leaf. The same output's `# fail 1` cross-check contradicted it and was read past. This is exactly the leafhood defect the harness header documents and exists to prevent (7.52's ledger records the identical wrapper confusion), reproduced by hand-rolling the parse the harness already got right. The conclusion did not change; the evidence for it did. Note also why the sibling cases at `commit-degrade-observability.test.ts:553,579` stay GREEN - they pass a record whose totals EQUAL `applied`'s (1000/1000), so a substitution is invisible to them; only the deliberately-disagreeing 900-against-12,345 case can discriminate, exactly as its own comment says.",
       "file": "lib/tools/execute.ts",
       "find": "    if (effects.representation !== \"bound-real\") {",
       "replace": "    if (false) {",
       "type": "type-1",
       "expectKills": [
-        "the identity branch reports the INSTALL's numbers, not the record's",
-        "F-25: the degraded total excludes subsumed intents, as the bound total does"
+        "the identity branch reports the INSTALL's numbers, not the record's"
       ]
     },
     {
