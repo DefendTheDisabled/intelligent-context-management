@@ -54,7 +54,12 @@ import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { blockGrantKey, generateStableId, isIcmGeneratedMessage } from "../lib/messages/utils.js"
 import { resolveRequestTailBoundary } from "../lib/state/bind.js"
 import { updateContextUsage, applyQueueOnOverflowPreflight } from "../lib/hooks.js"
-import { projectOverflow, PER_MESSAGE_OVERHEAD } from "../lib/messages/overflow-protection.js"
+import {
+    projectOverflow,
+    resolveStepOverflowCounter,
+    PER_MESSAGE_OVERHEAD,
+} from "../lib/messages/overflow-protection.js"
+import { setContextCount } from "../lib/state/context-count.js"
 import { cold, message, observe, productionFixture, text } from "./cp054-production-fixture.js"
 import type { OverflowTokenCounter } from "../lib/token-utils.js"
 
@@ -1189,6 +1194,186 @@ describe("CP-ctx-058 ii-b-1c B8 OUTCOME — a P != E queue is valued in P, then 
             Math.max(0, baseBefore - applied.preAnchorDelta),
             "unchanged: with no P valuation the E-denominated figure is the base's own currency",
         )
+    })
+})
+
+/**
+ * CP §10.3 DISCRIMINATOR 3 — "Profile-stable transaction (T4/T7): provider-base Q → auto-applied E
+ * queue → ordinary-derived shared-state write → suppression → final projection. Use deliberately
+ * different P/E values and different placeholder/real-summary sizes; assert both the consumed
+ * bound-real partition and unchanged P."
+ *
+ * ⚠ WHY THIS EXISTS BESIDE `cp058-l5a-projection-transaction.test.ts`'s TWO HALVES, WHICH ALREADY
+ * CARRY THE DISCRIMINATOR'S NAME. Both of those SIMULATE the middle of the sequence: the L5a half
+ * writes the derived count and then hand-assigns `transaction.base = 250_000` to stand in for what
+ * preflight does, and the L5b-ii half performs a bare write with no queue at all. Neither drives
+ * `applyQueueOnOverflowPreflight`, so neither could observe the property activation introduced —
+ * that a P figure and an E figure are produced in the same step and spent by DIFFERENT readers.
+ * Before activation there was nothing to observe: `requiresPValuation` retained every P != E queue,
+ * so no step ever carried both numbers at once.
+ *
+ * The sequence below is driven end to end through the real hook, on both binders.
+ */
+describe("CP-ctx-058 discriminator 3 — a profile-stable transaction, driven under ACTIVATION", () => {
+    async function driveTheSequence(name: string, enrolled: boolean) {
+        const f = await stagedOverflowFixture(MISMATCHED, "compress", 1)
+        if (!enrolled) {
+            // THE OVERFLOW-ONLY BINDER. `contextAwareness.enabled=false` disables ordinary
+            // awareness while the transport floor still runs, and T7 requires it tested SEPARATELY
+            // from the enrolled handlers rather than by a blanket guarantee.
+            ;(f.config as any).contextAwareness.enabled = false
+        }
+        const tx = f.state.overflowBoundEffects!.transaction!
+        assert.equal(tx.requiresPValuation, true, `${name}: PREMISE — P != E`)
+
+        // P's identity, its currency OBJECT and its counter, captured before anything mutates.
+        const pProfile = tx.currency.profile?.profileId ?? null
+        const pCurrency = tx.currency
+        const pOrigin = tx.origin
+        const pCounterKind = resolveStepOverflowCounter(f.state, f.config, f.raw).kind
+        const baseBefore = tx.base!
+        const stagedPlan = (f.state.stagedOps[0] as any).plannedDelta
+
+        const valued = valueStagedQueueInProjectionCurrency({
+            state: f.state,
+            config: f.config,
+            logger: f.logger,
+            messages: f.raw,
+            compressionOmittedMessageIds: new Set<string>(),
+            bind: projectionBindInputsFor(f.state, f.config, f.raw),
+        })
+
+        // ── AUTO-APPLIED E QUEUE, through the real hook ───────────────────────────────────────
+        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        assert.ok(applied, `${name}: the queue auto-applied`)
+        const creditAfterApply = f.state.stats.manageTokenCounter
+        const totalAfterApply = f.state.stats.totalManageTokens
+
+        // ── ORDINARY-DERIVED SHARED-STATE WRITE ───────────────────────────────────────────────
+        // §5.3 step 3's named hazard: "a provider/Q transaction must not become an E transaction
+        // merely because preflight subsequently writes an ordinary-derived count."
+        setContextCount(f.state, {
+            count: 12_345,
+            usagePct: 12,
+            provenance: "derived",
+            basis: { kind: "establish" },
+            counterpart: { kind: "common", source: "preflight-v2", baseline: { kind: "retain" } },
+        } as any)
+
+        // ── SUPPRESSION + FINAL PROJECTION ────────────────────────────────────────────────────
+        const projection = projectOverflow(f.state, f.config, f.raw, new Set())
+
+        // ── PREMISES — three figures, all genuinely distinct ──────────────────────────────────
+        // Without these the identities below are satisfiable by coincidence, which is the
+        // degeneracy this CP's record names repeatedly.
+        assert.notEqual(
+            valued.preAnchorDelta,
+            applied.preAnchorDelta,
+            `${name}: PREMISE — P (${valued.preAnchorDelta}) and E (${applied.preAnchorDelta}) differ`,
+        )
+        assert.notEqual(
+            stagedPlan,
+            applied.preAnchorDelta,
+            `${name}: PREMISE — the staged PLACEHOLDER (${stagedPlan}) and the REAL summary differ`,
+        )
+        assert.equal(
+            applied.postAnchorDelta,
+            0,
+            `${name}: PREMISE — E is wholly pre-anchor, so the credit identity below is exact`,
+        )
+
+        // ── (a) THE CONSUMED BOUND-REAL PARTITION ─────────────────────────────────────────────
+        assert.equal(applied.representation, "bound-real", `${name}: the applied arm is bound-real`)
+        assert.equal(
+            totalAfterApply,
+            applied.preAnchorDelta,
+            `${name}: credit/stats consumed the E-valued record`,
+        )
+        // THE DISCRIMINATING HALF. An equality alone would be satisfied by a stats sink that took
+        // the P figure if the two ever coincided; these say WHICH numbers it refused.
+        assert.notEqual(totalAfterApply, valued.preAnchorDelta, `${name}: stats did NOT take P`)
+        assert.notEqual(totalAfterApply, stagedPlan, `${name}: stats did NOT take the placeholder`)
+        assert.equal(creditAfterApply, 0, `${name}: the per-cycle counter rolled up and reset`)
+
+        // ── (b) THE BASE MOVED BY THE P EFFECT'S PRE-ANCHOR PART ──────────────────────────────
+        assert.equal(
+            tx.base,
+            Math.max(0, baseBefore - valued.preAnchorDelta),
+            `${name}: the transaction base moved by P, not by E`,
+        )
+        assert.equal(
+            projection?.components.baseTokens,
+            tx.base,
+            `${name}: the FINAL projection reads the P-adjusted base`,
+        )
+
+        // ── (c) P IS UNCHANGED THROUGH THE WHOLE SEQUENCE ─────────────────────────────────────
+        // Identity, currency and the counter object — all three, because a change that preserved
+        // the profile id while re-resolving the counter would satisfy a test that checked only the
+        // id. Mutation `cz` re-resolves P after the E-derived write and must break this.
+        assert.equal(tx.currency.profile?.profileId ?? null, pProfile, `${name}: P's profile is fixed`)
+        assert.equal(tx.currency, pCurrency, `${name}: the SAME currency object, not an equal copy`)
+        assert.equal(tx.origin, pOrigin, `${name}: P's origin is fixed`)
+        assert.equal(
+            resolveStepOverflowCounter(f.state, f.config, f.raw).kind,
+            pCounterKind,
+            `${name}: the step counter still resolves to P after the E-derived write`,
+        )
+
+        console.log(
+            `[disc3 ${name}] P=${valued.preAnchorDelta} E=${applied.preAnchorDelta} ` +
+                `rep=${applied.representation} plan=${stagedPlan} statsTotal=${totalAfterApply} ` +
+                `base ${baseBefore}->${tx.base} projBase=${projection?.components.baseTokens} ` +
+                `counter=${pCounterKind}`,
+        )
+        return { f, tx, valued, applied, projection }
+    }
+
+    it("ENROLLED binder: E credits, P adjusts the base, and P survives the whole sequence", async () => {
+        const r = await driveTheSequence("enrolled", true)
+        assert.ok(r.projection, "the final projection still runs")
+    })
+
+    it("OVERFLOW-ONLY binder (contextAwareness.enabled=false): the same separation holds", async () => {
+        const r = await driveTheSequence("overflow-only", false)
+        assert.ok(r.projection, "the final projection still runs")
+    })
+
+    it("CONTROL: with P == E there is ONE figure, and both readers take it", async () => {
+        // ⚠ THE CONFUSABLE NEGATIVE. The cases above assert a SEPARATION — base takes P, stats take
+        // E. That separation is only observable while the currencies differ; when they agree there
+        // is a single number and both readers take it, which is what most sessions do. Without this
+        // control the pair above could not distinguish "the readers are correctly separated" from
+        // "the readers happen to disagree because something is wrong", and a regression that
+        // collapsed the P path entirely would still leave them green.
+        const f = await stagedOverflowFixture(MATCHED)
+        const tx = f.state.overflowBoundEffects!.transaction!
+        assert.equal(tx.requiresPValuation, false, "PREMISE: the currencies agree, so no P valuation")
+        const pCurrency = tx.currency
+        const baseBefore = tx.base!
+
+        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        assert.ok(applied, "the agreeing path must keep working")
+        assert.ok(applied.preAnchorDelta !== 0, "PREMISE: the E figure is non-zero")
+
+        setContextCount(f.state, {
+            count: 12_345,
+            usagePct: 12,
+            provenance: "derived",
+            basis: { kind: "establish" },
+            counterpart: { kind: "common", source: "preflight-v2", baseline: { kind: "retain" } },
+        } as any)
+        const projection = projectOverflow(f.state, f.config, f.raw, new Set())
+
+        // ONE figure, both readers.
+        assert.equal(
+            tx.base,
+            Math.max(0, baseBefore - applied.preAnchorDelta),
+            "the base took the E figure, because here it IS the P figure",
+        )
+        assert.equal(f.state.stats.totalManageTokens, applied.preAnchorDelta, "and so did stats")
+        assert.equal(projection?.components.baseTokens, tx.base, "the final projection follows")
+        assert.equal(tx.currency, pCurrency, "and P is still fixed across the derived write")
     })
 })
 
