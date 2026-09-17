@@ -28,11 +28,16 @@ import { productionFixture } from "./cp054-production-fixture.js"
  * counts" rather than merely a matching number.
  *
  * So discrimination needs `s != p`, and the only lever that separates them is perturbing the
- * carried placeholder `p` while holding the committed bytes `s` fixed. That works in the LEGACY
- * currency specifically: `legacyTotalDelta` is derived on the fly from the carried pair, so moving
- * `legacyTokens.summary` moves the candidate — whereas the ordinary `plannedDelta` is a scalar
- * frozen at staging and would not respond, making an ordinary-side perturbation an artifact rather
- * than a representative one.
+ * carried placeholder `p` while holding the committed bytes `s` fixed.
+ *
+ * ⚠ CP-ctx-058 L6b — THIS PARAGRAPH USED TO SAY THE LEVER WORKED "IN THE LEGACY CURRENCY
+ * SPECIFICALLY", because `legacyTotalDelta` was derived on the fly from the carried pair while the
+ * ordinary `plannedDelta` is a scalar frozen at staging. §5.5 row 3 retires that pair, so the
+ * legacy lever is gone — and the suite keeps its discriminating power because THE ORDINARY LEVER
+ * WAS ALREADY HERE AND ALREADY LOAD-BEARING. `shiftPlaceholders` moves `newSummaryTokens` as well,
+ * and the docblock below records why: shifting only legacy left the ordinary correction at zero
+ * and let mutation (aj) survive undetected. The currency this suite lost is the one that was
+ * covering for the weaker half; what remains is the half a mutation had to earn.
  *
  * Everything runs through the REAL producer chain — the compress tool stages, `prepareStagedQueue`
  * computes the candidate, `bindPreparedQueue` binds it — never a hand-written queue shape
@@ -59,35 +64,29 @@ function seeded(registry: Awaited<ReturnType<typeof counters>>) {
 }
 
 /**
- * Move the carried placeholders `p` in BOTH currencies without touching the committed bytes `s`.
+ * Move the carried placeholder `p` without touching the committed bytes `s`.
  *
- * ⚠ BOTH CURRENCIES, and the second one was earned by a surviving mutation. An earlier version
- * shifted only `legacyTokens.summary`, which left the ORDINARY correction at zero — and mutation
- * (aj), which moves the entire correction to the wrong side of the anchor by rewriting the two
- * ordinary lines, was therefore a numeric no-op and survived undetected. The ordinary-side
- * assertions were satisfied trivially: `arm.postAnchorDelta === candidate.postAnchorDelta` holds
- * for free when there is nothing to misplace. Shifting `newSummaryTokens` too makes the ordinary
- * correction non-zero, so where it lands becomes observable.
+ * ⚠ THIS LEVER WAS EARNED BY A SURVIVING MUTATION, and CP-ctx-058 L6b is why that matters. An
+ * earlier version shifted only `legacyTokens.summary`, which left the ORDINARY correction at zero
+ * — and mutation (aj), which moves the entire correction to the wrong side of the anchor by
+ * rewriting the two ordinary lines, was therefore a numeric no-op and survived undetected. The
+ * ordinary-side assertions were satisfied trivially: `arm.postAnchorDelta ===
+ * candidate.postAnchorDelta` holds for free when there is nothing to misplace. Shifting
+ * `newSummaryTokens` makes the ordinary correction non-zero, so where it lands becomes observable.
+ *
+ * §5.5 row 3 has now retired the legacy half, which is precisely the half that was covering for
+ * the weaker one. What remains is the lever a mutation forced into existence.
  *
  * The ordinary shift is deliberately ARTIFICIAL in one respect, stated so no reader mistakes it
  * for a production shape: `plannedDelta` is a scalar frozen at staging from the unshifted
  * placeholder, so moving `newSummaryTokens` afterwards makes the two disagree in a way live
  * staging never would. That is sound for these cases, whose subject is WHERE the correction is
- * applied rather than what staging computed, and it is the only lever that separates `s` from `p`
- * on the ordinary side.
+ * applied rather than what staging computed.
  */
 function shiftPlaceholders(f: ReturnType<typeof productionFixture>, shift: number) {
     const op = f.state.stagedOps[0] as StagedCompressOperation
-    assert.ok(op.legacyTokens, "the staged compress carries a legacy pair")
-    const legacyBefore = op.legacyTokens!.summary
     const ordinaryBefore = op.newSummaryTokens
-    op.legacyTokens = { ...op.legacyTokens!, summary: legacyBefore + shift }
     op.newSummaryTokens = ordinaryBefore + shift
-    assert.equal(
-        op.legacyTokens!.summary,
-        legacyBefore + shift,
-        "PERTURBATION GUARD: the legacy shift is present on the staged operation",
-    )
     assert.equal(
         op.newSummaryTokens,
         ordinaryBefore + shift,
@@ -118,8 +117,6 @@ function prepareAndBind(f: ReturnType<typeof productionFixture>) {
         currency: resolveQueueCurrencyIdentity(f.state, f.config, f.raw),
         commitBoundary,
         countSummaryTokens: (summary: string) => countBody(activeOrdinaryCounter(f.state), summary),
-        countLegacySummaryTokens: (summary: string) =>
-            countBody(f.state.ordinaryCounters.legacy, summary),
         path: "overflow-preflight",
         logger: f.logger,
     })
@@ -146,20 +143,20 @@ describe("CP-ctx-058 L5b — preflight consumes the bound-real transport effect"
         // FIXTURE GUARD — the perturbation must actually reach the staged-placeholder arithmetic,
         // or "the applied arm did not move" is vacuous rather than meaningful.
         assert.equal(
-            unshifted.prepared.candidate.legacyTotalDelta - shifted.prepared.candidate.legacyTotalDelta,
+            unshifted.prepared.candidate.totalDelta - shifted.prepared.candidate.totalDelta,
             PLACEHOLDER_SHIFT,
-            "the candidate's legacy total must move by exactly the placeholder shift",
+            "the candidate's total must move by exactly the placeholder shift",
         )
         // THE PROPERTY: committed bytes are unchanged between the runs, so the applied arm must
         // report the identical committed cost.
         assert.equal(
-            unshifted.bound.stagedApplicationEffects.legacyTotalDelta,
-            shifted.bound.stagedApplicationEffects.legacyTotalDelta,
+            unshifted.bound.stagedApplicationEffects.totalDelta,
+            shifted.bound.stagedApplicationEffects.totalDelta,
             "the applied arm is r - s and cannot contain the placeholder",
         )
         assert.equal(
-            unshifted.bound.stagedApplicationEffects.legacyPreAnchorDelta,
-            shifted.bound.stagedApplicationEffects.legacyPreAnchorDelta,
+            unshifted.bound.stagedApplicationEffects.preAnchorDelta,
+            shifted.bound.stagedApplicationEffects.preAnchorDelta,
             "and the anchor partition is bound-real for the same reason",
         )
     })
@@ -181,8 +178,8 @@ describe("CP-ctx-058 L5b — preflight consumes the bound-real transport effect"
         const arm = bound.stagedApplicationEffects
 
         assert.notEqual(
-            prepared.candidate.legacyTotalDelta,
-            arm.legacyTotalDelta,
+            prepared.candidate.totalDelta,
+            arm.totalDelta,
             "PREMISE: the correction is non-zero, so the two arms are distinguishable",
         )
         assert.equal(arm.representation, "bound-real")
@@ -191,16 +188,9 @@ describe("CP-ctx-058 L5b — preflight consumes the bound-real transport effect"
             bound.ordinaryEffects.finalSignedDelta,
             "the applied ordinary total is the committed one",
         )
-        assert.equal(
-            arm.legacyTotalDelta,
-            bound.legacyPathEffects.finalSignedDelta,
-            "the applied legacy total is the committed one",
-        )
-        // Internal coherence: the split must reconstitute its own total, in both currencies. A
-        // correction applied to one side but not counted into the total would pass the two
-        // assertions above and fail here.
+        // Internal coherence: the split must reconstitute its own total. A correction applied to
+        // one side but not counted into the total would pass the assertion above and fail here.
         assert.equal(arm.preAnchorDelta + arm.postAnchorDelta, arm.totalDelta)
-        assert.equal(arm.legacyPreAnchorDelta + arm.legacyPostAnchorDelta, arm.legacyTotalDelta)
     })
 
     it("the correction lands on the intent's own side of the management anchor", async () => {
@@ -222,18 +212,15 @@ describe("CP-ctx-058 L5b — preflight consumes the bound-real transport effect"
             [...candidate.preAnchorBySeq.values()].every((preAnchor) => preAnchor),
             "PREMISE: every staged intent in this fixture is pre-anchor",
         )
-        assert.notEqual(
-            candidate.legacyPreAnchorDelta,
-            arm.legacyPreAnchorDelta,
-            "PREMISE: the legacy correction is non-zero on the side it should land",
-        )
-        // ⚠ THE ORDINARY PREMISE, ADDED BECAUSE A MUTATION SURVIVED WITHOUT IT.
+        // ⚠ THE ORDINARY PREMISE, ADDED BECAUSE A MUTATION SURVIVED WITHOUT IT — AND NOW THE ONLY
+        // PREMISE, WHICH IS WHY THIS CASE STILL DISCRIMINATES AFTER CP-ctx-058 L6b.
         //
-        // The ordinary `postAnchorDelta` assertion below is satisfied trivially when the ordinary
-        // correction is zero — there is nothing to misplace, so misplacing it changes no number.
-        // Mutation (aj) moves the ENTIRE correction to the post-anchor side and initially killed
-        // nothing for exactly this reason, while the legacy assertions passed and made the case
-        // look covered. Pinning both currencies is what makes the pair discriminate.
+        // The `postAnchorDelta` assertion below is satisfied trivially when the ordinary correction
+        // is zero — there is nothing to misplace, so misplacing it changes no number. Mutation (aj)
+        // moves the ENTIRE correction to the post-anchor side and initially killed nothing for
+        // exactly this reason, while the legacy assertions passed and made the case LOOK covered.
+        // §5.5 row 3 has now retired those legacy assertions; had the ordinary premise not been
+        // earned back then, this landing would have left the case vacuous and green.
         assert.notEqual(
             candidate.preAnchorDelta,
             arm.preAnchorDelta,
@@ -245,18 +232,13 @@ describe("CP-ctx-058 L5b — preflight consumes the bound-real transport effect"
             candidate.postAnchorDelta,
             "no intent is post-anchor here, so that side must be untouched by the correction",
         )
-        assert.equal(
-            arm.legacyPostAnchorDelta,
-            candidate.legacyPostAnchorDelta,
-            "and likewise in the legacy currency",
-        )
         // The whole correction is therefore on the pre-anchor side. Derived from the candidate and
         // the arm rather than recomputed from summary bytes, so the expectation does not travel
         // through the same arithmetic it is checking.
         assert.equal(
-            candidate.legacyPreAnchorDelta - arm.legacyPreAnchorDelta,
-            candidate.legacyTotalDelta - arm.legacyTotalDelta,
-            "the pre-anchor side carries the entire legacy correction",
+            candidate.preAnchorDelta - arm.preAnchorDelta,
+            candidate.totalDelta - arm.totalDelta,
+            "the pre-anchor side carries the entire correction",
         )
     })
 
@@ -275,9 +257,6 @@ describe("CP-ctx-058 L5b — preflight consumes the bound-real transport effect"
         assert.equal(arm.totalDelta, candidate.totalDelta)
         assert.equal(arm.preAnchorDelta, candidate.preAnchorDelta)
         assert.equal(arm.postAnchorDelta, candidate.postAnchorDelta)
-        assert.equal(arm.legacyTotalDelta, candidate.legacyTotalDelta)
-        assert.equal(arm.legacyPreAnchorDelta, candidate.legacyPreAnchorDelta)
-        assert.equal(arm.legacyPostAnchorDelta, candidate.legacyPostAnchorDelta)
     })
 
     it("both application paths report the same representation for the same queue", async () => {
@@ -309,14 +288,15 @@ describe("CP-ctx-058 L5b — preflight consumes the bound-real transport effect"
         const executeEvent = viaExecute.events.findLast((e) => e.message === "Queue executed")
 
         assert.ok(preflightEvent && executeEvent, "both paths logged an application")
+        // CP-ctx-058 L6b — `legacyPath` is KEPT, name unchanged (R-E2). It is not the twin: it is
+        // the REPRESENTATION discriminator (V2-staged-placeholder vs V3-bound-real), a statement
+        // about which arithmetic was applied rather than about the Claude-2 counter, and the
+        // field-test corpus analysis keys on it. Only `legacyPlannedTokens` — a genuine twin
+        // diagnostic — retires from this pair of assertions.
         assert.equal(preflightEvent.fields.legacyPath, "V3-bound-real")
         assert.equal(executeEvent.fields.legacyPath, "V3-bound-real")
         // The same staged work through two callers must cost the same committed amount. This is
         // the assertion that fails while one path applies `r - p` and the other `r - s`.
         assert.equal(preflightEvent.fields.plannedTokens, executeEvent.fields.plannedTokens)
-        assert.equal(
-            preflightEvent.fields.legacyPlannedTokens,
-            executeEvent.fields.legacyPlannedTokens,
-        )
     })
 })
