@@ -2,7 +2,7 @@
   "landing": "CP-ctx-058 L6b - L5-era re-run against the post-removal tree",
   "note": "Built, not hand-written. One row per distinct (file, find, replace) triple across every cp058-l5*, cp058-transferred-rerun and cp058-r7-csv-rerun manifest whose find still applies; sources carries every manifest::id that shared the triple. Rows whose find was already NOTFOUND at 033d5cc are EXCLUDED and listed in the build log - they were re-pointed by later rounds before L6b existed, and the harness would abort the whole run at the first of them. expectKills carries only names that still exist in tests/; any name the L6b test wave retired is recorded in lostKills on the row rather than dropped. THREE ROWS WERE RE-AIMED BY THIS LANDING and appended at the end, marked '(L6b re-aim)': cp058-l5b-b2ii's am/ao/ax were the only mutations in the whole corpus whose find string was broken BY L6b (established by running the same find test against the 033d5cc blob and the WIP tip - every other NOTFOUND was already broken before L6b existed). All three were pure twin-term breakages with surviving ordinary duties, so all three are re-aimed rather than retired.",
   "knownRed": [
-    "is content-identical to lib/prompts/reset.md after newline normalization",
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
     "closes immediately after the body — no stray line inside the fence"
   ],
   "mutations": [
