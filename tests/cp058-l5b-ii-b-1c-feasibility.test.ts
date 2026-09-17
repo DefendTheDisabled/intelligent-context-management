@@ -98,6 +98,49 @@ function toolPart(callID: string, output = "OUTPUT ".repeat(60)): any {
     }
 }
 
+/**
+ * AN AUTHORING TURN — the message whose tool calls a staged operation is authored BY.
+ *
+ * ⚠ WHY EVERY FIXTURE IN THIS FILE NEEDS ONE (§7.49 item 4, and the correction this round lands).
+ * `stageOperation` writes the intent directly, so an op staged that way carries NO `authoredKey`;
+ * `compileQueue`'s fail-closed authored-key gate then empties the queue and `bindPreparedQueue`
+ * returns null (`bind.ts:1543`). Measured by probe at `a08e578`: `stagedOps=2,
+ * commitBoundary=present, prepared.ops=2, authoredKeys=[null,null], bound=NULL`.
+ *
+ * That made every case here exercise an UNBOUND install — a path design C NO LONGER TAKES since
+ * R-C6, which binds on the clone precisely so the projected install is the install the live path
+ * performs. The gate was therefore asserting against a pipeline production had stopped running:
+ * the premise-mismatch class that hid a total compound-ref preserve failure for nine days inside a
+ * 2,300-test suite. Keys are minted by the PRODUCTION resolver `resolveAuthoredKey`, which scans
+ * authoritative raw part order and fails closed on an absent, empty or ambiguous candidate set
+ * (CB-3), so the bind is given the shape production gives it.
+ *
+ * `tokenized` is the one thing a caller must choose deliberately. An authoring turn carrying
+ * provider tokens becomes the LAST TOKENIZED ASSISTANT, i.e. the anchor — which is correct where
+ * the whole view should be pre-anchor, and WRONG for the partition case, whose entire point is
+ * mass sitting after the anchor. So that case passes `tokenized: false` and keeps `a1` as its
+ * anchor.
+ */
+function authoringTurn(id: string, created: number, tokenized = true): any {
+    return {
+        info: {
+            id,
+            role: "assistant",
+            providerID: TEST_ORDINARY_READING.providerId,
+            modelID: TEST_ORDINARY_READING.modelId,
+            time: { created },
+            ...(tokenized
+                ? { tokens: { input: 1000, output: 200, reasoning: 0, cache: { read: 0, write: 0 } } }
+                : {}),
+        },
+        parts: [
+            { id: nextPartId(), type: "tool", callID: "authorP", tool: "prune", state: { status: "completed", input: {}, output: "staged" } },
+            { id: nextPartId(), type: "tool", callID: "authorD", tool: "extract-distill", state: { status: "completed", input: {}, output: "staged" } },
+            { id: nextPartId(), type: "step-finish" },
+        ],
+    }
+}
+
 function messages(): any[] {
     return [
         { info: { id: "u1", role: "user", time: { created: 100 } }, parts: [{ id: nextPartId(), type: "text", text: "do it" }] },
@@ -112,6 +155,7 @@ function messages(): any[] {
             },
             parts: [toolPart("c1"), toolPart("c2"), { id: nextPartId(), type: "step-finish" }],
         },
+        authoringTurn("a-author", 300),
     ]
 }
 
@@ -151,14 +195,24 @@ function baseState(): SessionState {
     return state
 }
 
-/** A session with a sync prune (`c1`) and a sync extract-distill (`c2`) staged. */
-function seeded(): SessionState {
+/**
+ * A session with a sync prune (`c1`) and a sync extract-distill (`c2`) staged — AND BINDABLE.
+ *
+ * The view is a PARAMETER rather than rebuilt here, because the authored keys are resolved against
+ * the very array the valuation will walk: `resolveAuthoredKey` reads that array's part order, so a
+ * key minted against a different instance would name a part the bind cannot find.
+ */
+function seeded(view: any[], authorId = "a-author"): SessionState {
     const state = baseState()
+    const pruneKey = resolveAuthoredKey(view, authorId, "prune", "authorP")
+    const distillKey = resolveAuthoredKey(view, authorId, "extract-distill", "authorD")
+    assert.ok(pruneKey && distillKey, "fixture: the production resolver minted both authored keys")
     stageOperation(state, {
         tool: "prune",
         callIDs: ["c1"],
         plannedDelta: 400,
         origins: new Map(),
+        authoredKey: pruneKey,
     } as any)
     stageOperation(state, {
         tool: "extract-distill",
@@ -168,6 +222,7 @@ function seeded(): SessionState {
         replacementTokens: 20,
         plannedDelta: 480,
         origins: new Map(),
+        authoredKey: distillKey,
     } as any)
     return state
 }
@@ -264,16 +319,25 @@ function changedAddresses(before: Map<string, string>, after: Map<string, string
  */
 describe("CP-ctx-058 ii-b-1c gate (a) — R-C5: the valuation phase never touches live state", () => {
     it("live SessionState and output.messages are byte-identical across a SUCCESSFUL valuation", () => {
-        const live = seeded()
         const msgs = messages()
+        const live = seeded(msgs)
         const liveBefore = snapshot(live)
         const msgsBefore = snapshot(msgs)
 
-        const { before, after } = viewsOf(live, msgs)
+        const { views, before, after } = viewsOf(live, msgs)
 
         // PREMISE: the valuation did real work, so byte-identity is not a no-op's truth.
         assert.ok(before.size > 0, "premise: the before-view rendered addressable forms")
         assert.ok(after.size > 0, "premise: the after-view rendered addressable forms")
+        // ⚠ AND THAT THE WINDOW REACHES THE CLONE-BIND — a claim §7.48 made for this control that
+        // its own fixture could not support. The prose said "this control now covers R-C6's
+        // CLONE-BIND, and it earned that claim", justified by HISTORY (the `projectionBasisId`
+        // incident). But no fixture in this file could bind, so every run of this case valued a
+        // queue that compiled to nothing: the bind was never inside the window being digested.
+        // History remains real evidence — the incident happened — but it is evidence about an
+        // earlier tree, not about this assertion. Now the fixture binds, so the claim is the
+        // fixture's own. Mutation `cv` (skip the clone-bind) must be visible from here.
+        assert.ok(views.bound, "premise: the digested window CONTAINS a real clone-bind")
 
         // The digest says "something moved"; `diffPaths` says WHAT, folded into the failure message
         // rather than printed, so a regression names its own path. R-C6 needed exactly this: the
@@ -292,8 +356,8 @@ describe("CP-ctx-058 ii-b-1c gate (a) — R-C5: the valuation phase never touche
     })
 
     it("and across a DECLINED one — a failed valuation leaves no trace either", () => {
-        const live = seeded()
         const msgs = messages()
+        const live = seeded(msgs)
         // EP-E: a registered-looking profile the registry cannot resolve yields `unavailableCounter`,
         // whose every count throws. This is the production failure shape, not a stubbed throw.
         ;(live.overflowBoundEffects.transaction!.currency as any).profile = {
@@ -334,8 +398,8 @@ describe("CP-ctx-058 ii-b-1c gate (a) — R-C5: the valuation phase never touche
     })
 
     it("POSITIVE CONTROL — the digest detects the mutations it is meant to catch", () => {
-        const live = seeded()
         const msgs = messages()
+        const live = seeded(msgs)
         const liveBefore = snapshot(live)
         const msgsBefore = snapshot(msgs)
 
@@ -353,7 +417,16 @@ describe("CP-ctx-058 ii-b-1c gate (a) — R-C5: the valuation phase never touche
 
 describe("CP-ctx-058 ii-b-1c gate (b) — SYNC kinds", () => {
     it("sync prune + sync extract-distill: the after-view differs exactly where the queue acts", () => {
-        const { before, after } = viewsOf(seeded(), messages())
+        const msgs = messages()
+        const { views, before, after } = viewsOf(seeded(msgs), msgs)
+
+        // ⚠ PREMISE — THE PROJECTION ACTUALLY BOUND. Before this round every fixture here staged
+        // without an `authoredKey`, so the queue compiled empty and this case was measuring an
+        // UNBOUND install: the path R-C6 replaced. The sync kinds happen to survive that (only
+        // block-removal and region effects are withheld when unbound), so the case passed while
+        // asserting against a pipeline production no longer runs. Asserting the bind is what keeps
+        // the result about the real path rather than about a coincidence of kind.
+        assert.ok(views.bound, "premise: the production entry BOUND the queue on its clone")
 
         // PREMISE: both views carry the same addresses, so a difference is a FORM difference rather
         // than a membership difference. (Compress is the kind where membership moves; it has its own
@@ -402,12 +475,25 @@ describe("CP-ctx-058 ii-b-1c — an unrendered queue credits ZERO, never a fabri
         // A queue whose target is absent from the conversation: prepare and install have nothing to
         // act on, so the after-view is the before-view. This models the shape an UNCOVERED kind
         // would take — a staged operation the render does not express.
+        //
+        // ⚠ AUTHORED, so the zero is the RENDER's answer rather than an empty compile's. Staged
+        // without a key this op never reached an install at all, and "credits zero" was then true
+        // for a reason that has nothing to do with the property being established.
         stageOperation(state, {
             tool: "prune",
             callIDs: ["call-that-is-not-in-this-conversation"],
             plannedDelta: 9_999,
             origins: new Map(),
+            authoredKey: resolveAuthoredKey(msgs, "a-author", "prune", "authorP"),
         } as any)
+        // MEASURED: the queue BINDS, and the zero below is therefore the projected install's own
+        // answer about a target it could not find — not the silence of a queue that never compiled.
+        // R-C7 makes the distinction load-bearing: a genuinely WITHHELD effect now REFUSES rather
+        // than crediting zero, so this case is the only remaining route to a legitimate zero.
+        assert.ok(
+            viewsOf(state, msgs).views.bound,
+            "premise: the unresolvable-target queue still binds, so the zero is the render's answer",
+        )
 
         const valued = valueStagedQueueInProjectionCurrency({
             state,
@@ -472,13 +558,27 @@ describe("CP-ctx-058 ii-b-1c — the P effect is PARTITIONED at the anchor", () 
                 info: { id: "a2", role: "assistant", time: { created: 300 } },
                 parts: [toolPart("post1"), { id: nextPartId(), type: "step-finish" }],
             },
+            // ⚠ UNTOKENIZED DELIBERATELY. The authoring turn is what lets this queue BIND, but a
+            // tokenized one would become the last tokenized assistant — i.e. the anchor — and the
+            // whole conversation would collapse to pre-anchor, silently destroying the one property
+            // this case exists to measure. `tokenized: false` keeps `a1` the anchor, so `post1`
+            // stays on the growth side. The `postAnchorDelta > 0` premise below is what fails if
+            // this ever drifts back.
+            authoringTurn("a-author", 400, false),
         ]
         stageOperation(state, {
             tool: "prune",
             callIDs: ["pre1", "post1"],
             plannedDelta: 800,
             origins: new Map(),
+            authoredKey: resolveAuthoredKey(msgs, "a-author", "prune", "authorP"),
         } as any)
+
+        // PREMISE: the partition is measured over a BOUND projection, like every other case here.
+        assert.ok(
+            viewsOf(state, msgs).views.bound,
+            "premise: the partitioned queue binds, so both halves describe a real install",
+        )
 
         const valued = valueStagedQueueInProjectionCurrency({
             state,
@@ -618,23 +718,38 @@ function seededForScaledView(view: any[]): SessionState {
 }
 
 describe("CP-ctx-058 ii-b-1c gate (c) — the cost unit, measured", () => {
-    it("three clones + two renders + two counts on a scaled view", () => {
-        const big = scaledView()
+    it("three clones + two renders + prepare + bind on a scaled view", () => {
+        // ⚠ RE-MEASURED THIS ROUND, AND THE PRIOR FIGURE IS SUPERSEDED RATHER THAN AMENDED.
+        //
+        // §7.49 recorded gate (c) honestly as containing NO prepare/bind work whatever: its queue
+        // carried no `authoredKey`, so `compileQueue` emptied it and the timed unit was 3 clones +
+        // 2 renders over a queue that compiled to nothing. That made the figure a render bound, not
+        // a valuation bound — and it is why the bind's share had to be measured separately below.
+        //
+        // The fixture now stages through authored keys against a view that carries an authoring
+        // turn, so the timed unit is the WHOLE production entry on the P != E path: clone,
+        // before-render, prepare, BIND, project, after-render, price both sides. That is the unit
+        // overflow actually pays.
+        const big = scaledViewWithAuthor()
+        const live = seededForScaledView(big)
 
-        const live = seeded()
-
-        // PREMISE: the view is the size claimed, so the timing describes that workload.
+        // PREMISE: the view is the size claimed, so the timing describes that workload. 480
+        // manageable outputs plus the authoring turn's own two staging records — stated as the sum
+        // rather than rounded to 480, because the bind walks the author's parts too.
         const outputCount = big.reduce(
             (n, msg) => n + (msg.parts ?? []).filter((x: any) => x?.type === "tool").length,
             0,
         )
-        assert.equal(outputCount, 480, "premise: the scaled view carries the stated output count")
+        assert.equal(outputCount, 482, "premise: 480 scaled outputs + the authoring turn's 2")
 
         const started = process.hrtime.bigint()
-        const { before } = viewsOf(live, big)
+        const { views, before } = viewsOf(live, big)
         const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6
 
         assert.ok(before.size >= 480, "premise: the before-view rendered the whole view")
+        // ⚠ AND THE UNIT CONTAINS THE BIND. Without this the case could silently regress to timing
+        // an empty compile again, reporting a smaller number that reads as an improvement.
+        assert.ok(views.bound, "premise: the timed unit INCLUDES a real prepare + clone-bind")
 
         // The GATE is that the unit is bounded and attributable, not a fixed millisecond budget — a
         // threshold here would be a machine-speed assertion, which is not a property of the design.
@@ -642,7 +757,10 @@ describe("CP-ctx-058 ii-b-1c gate (c) — the cost unit, measured", () => {
             elapsedMs < 60_000,
             `cost unit must be bounded; measured ${elapsedMs.toFixed(1)} ms over ${outputCount} outputs`,
         )
-        console.log(`[gate c] ${elapsedMs.toFixed(1)} ms — 3 clones + 2 renders, ${outputCount} outputs`)
+        console.log(
+            `[gate c] ${elapsedMs.toFixed(1)} ms — 3 clones + 2 renders + prepare + BIND, ` +
+                `${outputCount} outputs (supersedes §7.49's render-only unit)`,
+        )
     })
 })
 
