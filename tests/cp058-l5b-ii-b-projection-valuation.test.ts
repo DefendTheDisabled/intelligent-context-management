@@ -51,6 +51,8 @@ import {
 } from "../lib/tools/compress.js"
 import { countBody, pairedBodyCounter } from "../lib/state/ordinary-accounting.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
+import { createPruneTool } from "../lib/tools/prune.js"
+import { createDistillTool } from "../lib/tools/distill.js"
 import { blockGrantKey, generateStableId, isIcmGeneratedMessage } from "../lib/messages/utils.js"
 import { resolveRequestTailBoundary } from "../lib/state/bind.js"
 import { updateContextUsage, applyQueueOnOverflowPreflight } from "../lib/hooks.js"
@@ -60,6 +62,11 @@ import {
     PER_MESSAGE_OVERHEAD,
 } from "../lib/messages/overflow-protection.js"
 import { setContextCount } from "../lib/state/context-count.js"
+import {
+    callbackEnvelopePrefix,
+    callbackEnvelopeSuffix,
+    classifyAsyncCallbacks,
+} from "../lib/messages/async-task-return.js"
 import { cold, message, observe, productionFixture, text } from "./cp054-production-fixture.js"
 import type { OverflowTokenCounter } from "../lib/token-utils.js"
 
@@ -162,6 +169,110 @@ async function stagedOverflowFixture(
     )
     return f
 }
+
+/**
+ * A staged REGION operation over a real async callback, on an overflow-triggering fixture.
+ *
+ * ⚠ THE CALLBACK IS BUILT BY THE PRODUCER SHAPE, NOT HAND-ASSEMBLED. §7.44 tried a hand-built
+ * callback conversation and the region ref would not resolve (`no message with that ref`); the
+ * repair is the construction `gatec2-r3-degraded-region-withholding.test.ts` already drives — a
+ * Task-start stub in `R1` plus a synthetic callback message carrying the real envelope — with
+ * `classifyAsyncCallbacks` asserted as the fixture's own premise so a mis-shaped callback fails
+ * AS a fixture rather than as a design-C result.
+ */
+async function stagedRegionOverflowFixture(identity: any, kind: "prune" | "distill") {
+    const f = productionFixture({ identity })
+    // ⚠ PIN THE FACTOR, for the reason `stagedOverflowFixture` states: left at the config default
+    // of 1.35 an Anthropic route's declared incumbent is `claude2x1.35`, which is NOT unscaled
+    // legacy, so a fixture meant to be MATCHED silently becomes a mismatch. Measured exactly that
+    // while building this — `requiresPValuation` came back true under `MATCHED`.
+    ;(f.config as any).contextAwareness.overflowProtection.anthropicTokenFactor = 1
+    const CHILD = "ses_child00000000000000000000000000"
+    const start: any = {
+        id: "p-startCC",
+        type: "tool",
+        callID: "startCC",
+        tool: "task",
+        state: {
+            status: "completed",
+            input: {},
+            output:
+                `<task id="${CHILD}" state="running">\n<summary>Async task started</summary>\n` +
+                `<task_status>\nThe task is running asynchronously. Follow the Async Task Protocol.\n</task_status>\n</task>`,
+            title: "task",
+            metadata: { background: true, sessionId: CHILD, jobId: CHILD, parentSessionId: f.state.sessionId },
+            time: { start: 1, end: 2 },
+        },
+    }
+    ;(f.raw.find((m: any) => m.info.id === "R1") as any).parts.push(start)
+    const cb: any = message(
+        "callback",
+        3,
+        [
+            {
+                id: "prt_callback",
+                type: "text",
+                synthetic: true,
+                text:
+                    callbackEnvelopePrefix(CHILD, "completed") +
+                    "RAW REGION BODY ".repeat(2000) +
+                    callbackEnvelopeSuffix("completed"),
+            },
+        ],
+        "user",
+    )
+    Object.assign(cb.info, {
+        sessionID: f.state.sessionId,
+        providerID: identity.providerId,
+        modelID: identity.modelId,
+        model: { providerID: identity.providerId, modelID: identity.modelId },
+    })
+    f.raw.splice(3, 0, cb)
+    f.ready()
+    f.state.messageRefs.byRef.set("msg9000", "callback")
+    f.state.messageRefs.byRawId.set("callback", "msg9000")
+    assert.equal(
+        classifyAsyncCallbacks(f.raw).get("callback")?.kind,
+        "classified",
+        "fixture: the producer shape really classifies as an async callback",
+    )
+
+    const ref = "msg9000-task_result"
+    // ⚠ THE REAL TOOLS, NOT `f.body()`. That fixture helper resolves its target through
+    // `outputRef`, which addresses raw tool CALL IDs — a region ref is not one, so it asserts
+    // `raw call msg9000-task_result exists` and fails as a fixture. Calling the tool's own
+    // `execute` IS the production staging path for a region, and it is what mints the authored key.
+    f.ready()
+    await f.own("body-author")
+    const staged: any =
+        kind === "prune"
+            ? await createPruneTool(f.context).execute(
+                  { ids: [ref] },
+                  f.callContext("body-author", "prune-call"),
+              )
+            : await createDistillTool(f.context).execute(
+                  { targets: [{ id: ref, distillation: "SMALL REGION" }] },
+                  f.callContext("body-author", "distill-call"),
+              )
+    assert.ok(!staged?.isError, `fixture: region ${kind} staged (${JSON.stringify(staged)?.slice(0, 200)})`)
+    assert.equal(f.state.stagedOps.length, 1, "fixture: exactly one queued region operation")
+
+    updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
+    const tx = f.state.overflowBoundEffects?.transaction
+    assert.ok(tx, "fixture: a transaction is bound")
+    f.state.contextAwareness.lastTokenCount = 19_999
+    tx.base = 19_999
+    const projection = projectOverflow(f.state, f.config, f.raw, new Set())
+    assert.ok(
+        projection && projection.projected > projection.triggerThreshold,
+        "fixture: overflow genuinely triggers",
+    )
+    return { f, ref }
+}
+
+/** The callback's rendered text in a view — where a REGION actually lives. */
+const regionTextIn = (view: any[]): string =>
+    ((view.find((m: any) => m.info.id === "callback")?.parts?.[0] as any)?.text ?? "") as string
 
 /** Design C's figure, computed from the views PRODUCTION rendered, priced with `counter`. */
 function figureFromViews(views: any, counter: OverflowTokenCounter): number {
@@ -1005,6 +1116,102 @@ describe("CP-ctx-058 R-C6 gate (b) — BLOCK prune IS expressed, now that the pr
  * mutation which cannot fail is not coverage. So the trigger is driven directly instead, in BOTH
  * directions: live when unbound, silent when bound.
  */
+/**
+ * GATE (b) — THE TWO REGION KINDS, the last of the six, driven through their own fixtures.
+ *
+ * ⚠ WHY THESE COULD NOT BE DRIVEN BEFORE, AND WHAT CHANGED. §7.47 established by DEMONSTRATION
+ * that region prune and region extract-distill could not reach a non-zero P effect while design C
+ * passed `bound = null`: an unbound `installStagedQueue` withholds block-removal AND region
+ * operations whole and by design (CP-033 B-1, `staged-queue.ts:2617-2643`), through the single call
+ * `withheldStagedEffectsOf(blockRemovals, regionApplications)` at `:2466`. That was a property of
+ * the mechanism, not a fixture difficulty — which is exactly why §7.47 declined to build the
+ * fixtures and recorded the kinds as structurally withheld instead.
+ *
+ * R-C6 removed that cause for all three kinds at once by binding on the clone. §7.48 drove the
+ * block kind and left the two region kinds as "expressible by construction, unmeasured here" —
+ * the honest status, and the one this closes.
+ *
+ * P = E here, so the two figures are directly comparable. A region changes a callback's TEXT and
+ * removes no message, so design C's per-message framing allowance appears identically in both
+ * views and cancels in the subtraction — unlike the block case, where a whole carrier leaves and
+ * the framing term is exactly the pinned P − E difference.
+ */
+describe("CP-ctx-058 R-C6 gate (b) — the REGION kinds ARE expressed by the bound projection", () => {
+    async function drive(kind: "prune" | "distill") {
+        const { f } = await stagedRegionOverflowFixture(MATCHED, kind)
+        const tx = f.state.overflowBoundEffects!.transaction!
+        assert.equal(tx.requiresPValuation, false, "PREMISE: P == E, so the figures are comparable")
+        const stagedPlan = (f.state.stagedOps[0] as any).plannedDelta
+
+        const views = viewsOf(f)
+        assert.ok(views.bound, "premise: the projection BOUND its clone (R-C6)")
+        const before = regionTextIn(views.beforeMessages)
+        const after = regionTextIn(views.afterMessages)
+
+        const valued = valueStagedQueueInProjectionCurrency({
+            state: f.state,
+            config: f.config,
+            logger: f.logger,
+            messages: f.raw,
+            compressionOmittedMessageIds: new Set<string>(),
+            bind: projectionBindInputsFor(f.state, f.config, f.raw),
+        })
+        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        assert.ok(applied, "premise: the same queue installs live through the real preflight")
+
+        // ⚠ THE EQUALITY IS THE POINT, SO IT IS ASSERTED RATHER THAN PRINTED. Non-zero first: two
+        // zeros agreeing would establish nothing.
+        assert.ok(valued.totalDelta > 0, `premise: the P figure is non-zero (${valued.totalDelta})`)
+        assert.equal(applied.representation, "bound-real", "the live install bound its commit")
+        assert.equal(
+            valued.totalDelta,
+            applied.totalDelta,
+            "under P == E the projection's figure EQUALS what the live install credits",
+        )
+        // And the framing term genuinely cancels here, which is what makes the equality EXACT
+        // rather than approximate. The block case is the contrast: there a whole carrier leaves the
+        // view, so P exceeds E by exactly `PER_MESSAGE_OVERHEAD × removedCarriers` (§7.49 finding 1).
+        // A region rewrites a callback's text and removes no message, so both views carry the same
+        // message count and the allowance subtracts to zero. If a future change made a region
+        // remove its carrier, this equality breaks and says so.
+        assert.equal(
+            valued.postAnchorDelta,
+            0,
+            "the whole region saving is pre-anchor, so the base actually moves",
+        )
+
+        console.log(
+            `[gate b region ${kind}] beforeLen=${before.length} afterLen=${after.length} ` +
+                `P=${valued.totalDelta} (pre=${valued.preAnchorDelta} post=${valued.postAnchorDelta}) ` +
+                `E=${applied.preAnchorDelta}/${applied.totalDelta} rep=${applied.representation} ` +
+                `plan=${stagedPlan} counter=${valued.counterKind}`,
+        )
+        return { f, views, before, after, valued, applied, stagedPlan }
+    }
+
+    it("region EXTRACT-DISTILL: the after-view carries the replacement, and P is non-zero", async () => {
+        const r = await drive("distill")
+        // PREMISE FIRST — the raw body is genuinely there before, or the change below is vacuous.
+        assert.ok(r.before.includes("RAW REGION BODY"), "premise: the raw region renders before")
+        assert.ok(
+            r.before.length > r.after.length,
+            `the bound projection EXPRESSES the region distill (${r.before.length} -> ${r.after.length})`,
+        )
+        assert.ok(!r.after.includes("RAW REGION BODY"), "the raw body is gone from the after-view")
+        assert.ok(r.valued.totalDelta > 0, `premise: the P figure is non-zero (${r.valued.totalDelta})`)
+    })
+
+    it("region PRUNE: the same expression, by the other kind", async () => {
+        const r = await drive("prune")
+        assert.ok(r.before.includes("RAW REGION BODY"), "premise: the raw region renders before")
+        assert.ok(
+            r.before.length > r.after.length,
+            `the bound projection EXPRESSES the region prune (${r.before.length} -> ${r.after.length})`,
+        )
+        assert.ok(r.valued.totalDelta > 0, `premise: the P figure is non-zero (${r.valued.totalDelta})`)
+    })
+})
+
 describe("CP-ctx-058 R-C7 — the withheld-effects trigger is live and discriminating", () => {
     it("the production predicate reports withheld seqs unbound, and none bound", async () => {
         const { f, blockId } = await mintedBlockFixture()
