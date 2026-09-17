@@ -1,0 +1,37 @@
+{
+  "landing": "CP-ctx-058 round 7 - cs/cv RE-RUN on the landing tree (scratch probe removed)",
+  "note": "cs and cv were the only mutations whose kill lists named scratch-probe leaves (cs: 1, cv: 2). Re-measured rather than arithmetically corrected.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "cs",
+      "description": "the withholding rule is extended to the BOUND route, so a bound install stops crediting a block prune",
+      "file": "lib/state/staged-queue.ts",
+      "find": "    const withheld = bound",
+      "replace": "    const withheld = (bound && false)",
+      "type": "type-1",
+      "expectKills": [
+        "MEASURED: the live census across mint and block-prune install"
+      ],
+      "expectKillsNote": "⚠ CORRECTED AFTER RUNNING IT, with the reasoning recorded so a later reader can tell a correction from drift - the `cj` precedent. It was first aimed at all three of step 0's block assertions and reported OFF TARGET with two missing. Run down rather than waved through, and the miss is a real finding about what this line does and does not govern.\n\nThis line governs `resolveAppliedCandidate`'s CANDIDATE TOTALS only - deltas, credit, `perOpSummaries`, and therefore `opCount`. It does NOT govern two neighbouring things: (1) `installBoundCommit(state, bound)` at `:2656` is gated on `bound` directly, so the removal RECORD still installs and the summary still disappears from the render; (2) `valueQueueApplication`'s bound arm is a READ-THROUGH of `bound.stagedApplicationEffects` (`:2509`), so `preAnchorDelta` is unaffected.\n\nSo it kills exactly the step-0 assertion that reads the applied line items - `installed.opCount > 0` - and correctly cannot reach the two render-absence assertions, which `cu` reaches instead.\n\nIts two collateral kills are both pre-existing and both ON the mechanism: `compressed-block-management`'s *POSITIVE CONTROL: with a bound commit the block leaves BOTH stores* and `gatec2-r3-degraded-region-withholding`'s *CONFUSABLE CONTROL exact route*. That those two move together is itself corroboration that block and region share one withholding rule."
+    },
+    {
+      "id": "cv",
+      "description": "the clone-bind is skipped, restoring the unbound projection R-C6 replaced",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        const boundClone = bindPreparedQueue({",
+      "replace": "        const boundClone: any = false && bindPreparedQueue({",
+      "type": "type-1",
+      "expectKills": [
+        "the bound projection removes the summary and credits what the live install credits",
+        "the P != E production sequence binds twice on one tail and still installs",
+        "legacy-E x BYTELEN P installs, base adjusted in P",
+        "legacy-E x CLAUDE2x1.35 P installs, base adjusted in P"
+      ],
+      "expectKillsNote": "`false && bindPreparedQueue({...})` evaluates to a falsy value without removing the call's syntax, so the projection installs UNBOUND exactly as it did before R-C6. Two things must then break, and they break for different reasons - which is why both are named.\n\nThe block case fails because the summary survives the projected install again and the figure collapses to 0 (measured before R-C6: P total 0 against a live 25). The P != E rows and the same-tail case fail because R-C7 now REFUSES an unbound projection rather than crediting it by absence, so `valueStagedQueueInProjectionCurrency` throws `ProjectionValuationError` and the preflight retains instead of installing.\n\nThat second half is the important one: it is `cv` that makes R-C7 observable at all, because R-C7 only has work to do when the bind is absent."
+    }
+  ]
+}
