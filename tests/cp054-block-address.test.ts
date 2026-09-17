@@ -53,8 +53,11 @@ for (const restart of [false, true]) test(`public block promote/prune after ${re
     const op = f.state.stagedOps[0]
     assert.ok("blocks" in op)
     const blockTokens = countTokens(block.summary)
+    // CP-ctx-058 L6b — `PrunedBlockTarget.tokens` was a {ordinary, legacy} pair and is now a
+    // scalar. A SILENT site: an object literal inside a `deepEqual`, so neither tsc nor an
+    // access-pattern census sweep reaches it.
     assert.deepEqual(op.blocks, [{ blockId: 1, anchorMessageId: block.anchorMessageId,
-        tokens: { ordinary: blockTokens, legacy: blockTokens } }])
+        tokens: blockTokens }])
     assert.equal(op.plannedDelta, countTokens(block.summary))
     await execute(f)
     assert.equal(f.state.outputAuthority.nextCompressBlockId, 3)

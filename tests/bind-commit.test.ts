@@ -427,16 +427,18 @@ describe("§6.1 step 9 — recomputed sets", () => {
         // mean the valuer silently declined the occurrence, and none of the dispositional
         // assertions below could tell that apart from a correct run.
         //
-        // BOTH CURRENCIES COINCIDE, and that is correct rather than a collapse:
-        // `createTestSessionState` resolves an UNREGISTERED identity, so the ordinary counter IS
-        // the legacy counter (`ordinary-epoch-fixture.ts`) and `pairedBodyCounter` returns one
-        // number for both by construction. A modern-registry fixture separates them.
+        // CP-ctx-058 L6b — this used to assert `{ordinary: -8, legacy: -8}` and carried a note
+        // explaining that BOTH CURRENCIES COINCIDE here without that being a collapse:
+        // `createTestSessionState` resolves an UNREGISTERED identity, so the ordinary counter WAS
+        // the legacy counter and `pairedBodyCounter` returned one number for both by construction.
+        // §5.5 row 3 retires the pair and `CertifiedSiblingDelta` is now a scalar, so the
+        // coincidence has nothing left to explain.
+        //
+        // A SILENT SITE, and one neither instrument caught: `assert.deepEqual` accepts `unknown`
+        // so tsc reported nothing, and the pair appeared as object-literal PROPERTY DEFINITIONS
+        // rather than accesses, so a `\.ordinary\b|\.legacy\b` sweep missed it too.
         const measured = [...bound.siblingDeltasBySeq.values()][0]
-        assert.deepEqual(
-            measured,
-            { ordinary: -8, legacy: -8 },
-            "the certified sibling is valued, and valued as GROWTH",
-        )
+        assert.equal(measured, -8, "the certified sibling is valued, and valued as GROWTH")
         const record = bound.compressRecords[0]
         assert.deepEqual(record.retainedMessageIds, ["m0"])
         assert.deepEqual(record.outputEffects.filter((effect) => effect.disposition === "surviving-revision").map((effect) => effect.callId), ["sibling"], "only the retained parent's eligible sibling")

@@ -138,23 +138,17 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
             )
 
             const value = createCertifiedSiblingValuer(f.state, f.raw)(derived.topology.outputEffects)
-            // A 48,000-character body replaced by a short stub is a large SAVING, and both
-            // currencies must carry it independently rather than one being relabelled.
-            assert.ok(
-                value.ordinary > 5_000,
-                `a large sibling must price as a large saving, got ${value.ordinary}`,
-            )
-            assert.ok(
-                value.legacy > 5_000,
-                `and the legacy currency is counted by the legacy counter, got ${value.legacy}`,
-            )
+            // CP-ctx-058 L6b — `CertifiedSiblingDelta` was a {ordinary, legacy} pair with one real
+            // member and is now a scalar, so the paired restatement retires. A 48,000-character
+            // body replaced by a short stub is a large SAVING.
+            assert.ok(value > 5_000, `a large sibling must price as a large saving, got ${value}`)
         })
 
         it("returns a genuine zero — never a silent one — when there is no certified sibling", async () => {
             const f = await fixture()
             f.ready()
             const value = createCertifiedSiblingValuer(f.state, f.raw)([])
-            assert.deepEqual(value, { ordinary: 0, legacy: 0 })
+            assert.equal(value, 0)
         })
 
         it("FAILS CLOSED when a certified member's presented form cannot be resolved", async () => {
@@ -221,14 +215,7 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
                 "fixture premise: the short output is the certified sibling",
             )
             const value = createCertifiedSiblingValuer(f.state, f.raw)(derived.topology.outputEffects)
-            assert.ok(
-                value.ordinary < 0,
-                `a one-character body replaced by a stub is GROWTH, got ${value.ordinary}`,
-            )
-            assert.ok(
-                value.legacy < 0,
-                `and the legacy currency carries the same sign, got ${value.legacy}`,
-            )
+            assert.ok(value < 0, `a one-character body replaced by a stub is GROWTH, got ${value}`)
 
             // Parity still holds in this direction, through both real application routes.
             const routes = await bothRoutes(async (g) => {
@@ -293,16 +280,13 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
             // The presented form is a short notice. If this priced the hidden raw body, the
             // saving would be in the thousands; priced at the notice it is small.
             assert.ok(
-                value.ordinary < 1_000,
+                value < 1_000,
                 `a withheld sibling must price at its NOTICE, not its hidden raw body ` +
-                    `(got ${value.ordinary}; the raw body is worth thousands)`,
+                    `(got ${value}; the raw body is worth thousands)`,
             )
             // And it is genuinely valued rather than skipped: the notice still costs more than
             // the stub that replaces it, so the term is a real, non-zero saving.
-            assert.ok(
-                value.ordinary > 0,
-                `the notice is still larger than the induced stub, got ${value.ordinary}`,
-            )
+            assert.ok(value > 0, `the notice is still larger than the induced stub, got ${value}`)
         })
     })
 
@@ -316,17 +300,35 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
          * genuinely resolves to legacy (`unknown-provider/unknown-model/null`), which is why -8/-8
          * is correct there rather than a collapse, but equal-by-construction cannot discriminate.
          *
-         * THE FIX IS A SCALING RULE, NOT A LARGER OFFSET. Ordinary is pinned to exactly TWICE
-         * legacy on every body, so the relationship survives subtraction:
-         * `ΔE = 2 · Δlegacy` for any sibling, whatever its size. That is asserted as a
-         * RELATIONSHIP rather than a pair of magic numbers, so the case keeps discriminating if the
-         * fixture's bodies ever change — and any mutation that copies one currency over the other
-         * collapses `ΔE = 2 · Δlegacy` into `ΔE = Δlegacy` and dies.
+         * THE FIX IS A SCALING RULE, NOT A LARGER OFFSET. The relationship must survive
+         * subtraction: `Δ_double = 2 · Δ_plusone` for any sibling, whatever its size. That is
+         * asserted as a RELATIONSHIP rather than a pair of magic numbers, so the case keeps
+         * discriminating if the fixture's bodies ever change — and any mutation that reads a
+         * counter other than the selected one collapses the ratio to 1:1 and dies.
+         *
+         * ⚠ CP-ctx-058 L6b — THE SECOND CURRENCY IS NOW A SECOND MODERN COUNTER, and the duty is
+         * unchanged. This describe was built on ordinary-vs-legacy within ONE run: ordinary pinned
+         * to twice legacy, `ΔE = 2 · Δlegacy`. §5.5 row 3 retires the legacy arm of the valuation
+         * (and `CertifiedSiblingDelta` collapses to a scalar), so the comparison moves from two
+         * currencies in one run to ONE currency across TWO RUNS whose injected modern primitives
+         * differ:
+         *
+         *   `DOUBLE_LEGACY`   prices a body at `2n`      → a single-body delta of `2Δ`
+         *   `PLUS_ONE_LEGACY` prices a body at `n + 1`   → a single-body delta of `Δ`
+         *                                                  (the +1 cancels in `before − after`)
+         *
+         * so `value_double === 2 · value_plusone` holds for any sibling, exactly as before. The
+         * discrimination is preserved rather than deleted with the observation: a valuer that
+         * priced with anything OTHER than the session's selected counter — the legacy object, a
+         * hard-coded counter, a copied term — returns the SAME number under both registries and
+         * collapses the ratio. That is the mutation class this describe exists to kill, and it is
+         * still killed.
          */
         const DOUBLE_LEGACY = (text: string): number => 2 * LEGACY_BODY_COUNTER.count(text)
+        const PLUS_ONE_LEGACY = (text: string): number => LEGACY_BODY_COUNTER.count(text) + 1
 
-        async function doubledFixture() {
-            const { registry } = await injectedModernRegistry({ primitive: DOUBLE_LEGACY })
+        async function scaledFixture(primitive: (text: string) => number) {
+            const { registry } = await injectedModernRegistry({ primitive })
             const f = productionFixture({
                 identity: INJECTED_OPUS_ALIAS_IDENTITY,
                 ordinaryCounters: registry,
@@ -340,8 +342,10 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
             return f
         }
 
-        it("values a sibling in TWO currencies whose deltas are unequal by construction", async () => {
-            const f = await doubledFixture()
+        const doubledFixture = () => scaledFixture(DOUBLE_LEGACY)
+
+        async function valueOneSibling(primitive: (text: string) => number) {
+            const f = await scaledFixture(primitive)
             setBody(f, "bodyBB", LARGE_BODY)
             f.ready()
             const staged: any = await f.compress([f.outputRef("keepAA")], "P", "P")
@@ -352,57 +356,76 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
                 ["bodyBB"],
                 "fixture premise: exactly one certified sibling",
             )
-
             const derived = await certifyFor(f, op)
-            const value = createCertifiedSiblingValuer(f.state, f.raw)(derived.topology.outputEffects)
+            return createCertifiedSiblingValuer(f.state, f.raw)(derived.topology.outputEffects)
+        }
+
+        it("values a sibling with the SELECTED counter, so two modern counters scale apart", async () => {
+            const doubled = await valueOneSibling(DOUBLE_LEGACY)
+            const plusOne = await valueOneSibling(PLUS_ONE_LEGACY)
 
             // THE DISCRIMINATING PREMISE, asserted before anything downstream is believed.
             assert.notEqual(
-                value.ordinary,
-                value.legacy,
-                "the fixture must make the two currencies genuinely distinguishable",
+                doubled,
+                plusOne,
+                "the two injected modern counters must make the valuations genuinely distinguishable",
             )
-            assert.ok(value.legacy > 0, `legacy must be a real saving, got ${value.legacy}`)
+            assert.ok(plusOne > 0, `the plus-one valuation must be a real saving, got ${plusOne}`)
             assert.equal(
-                value.ordinary,
-                2 * value.legacy,
-                "ordinary is pinned to exactly twice legacy, so a copied currency cannot pass",
+                doubled,
+                2 * plusOne,
+                "the doubling counter is pinned to exactly twice the plus-one counter, " +
+                    "so a valuer reading any counter but the selected one cannot pass",
             )
         })
 
-        it("carries BOTH currencies through to the applied arm, still unequal", async () => {
-            const f = await doubledFixture()
-            setBody(f, "bodyBB", LARGE_BODY)
-            f.ready()
-            const staged: any = await f.compress([f.outputRef("keepAA")], "P", "P")
-            assert.ok(!staged?.isError, "fixture: compress staged")
-            assert.deepEqual(
-                await siblingsOf(f, f.state.stagedOps.at(-1)),
-                ["bodyBB"],
-                "fixture premise: exactly one certified sibling",
-            )
-            await f.execute(true)
+        it("carries the SELECTED counter through to the applied arm", async () => {
+            // CP-ctx-058 L6b — the same move as above, one level further down the chain. This
+            // compared `preAnchorDelta` against `legacyPreAnchorDelta` WITHIN one run (§5.4: "no
+            // number from X is reported solely as Y"); that pair is retired by §5.5 row 3. The
+            // applied arm is now driven under the two injected modern primitives and compared
+            // ACROSS runs, so an applied figure that did not come from the session's selected
+            // counter reports the same number twice and fails here.
+            async function appliedPreAnchor(primitive: (text: string) => number) {
+                const f = await scaledFixture(primitive)
+                setBody(f, "bodyBB", LARGE_BODY)
+                f.ready()
+                const staged: any = await f.compress([f.outputRef("keepAA")], "P", "P")
+                assert.ok(!staged?.isError, "fixture: compress staged")
+                assert.deepEqual(
+                    await siblingsOf(f, f.state.stagedOps.at(-1)),
+                    ["bodyBB"],
+                    "fixture premise: exactly one certified sibling",
+                )
+                await f.execute(true)
+                const executed = f.events.find((e: any) => e.message === "Queue executed")
+                assert.ok(executed, "fixture: the queue executed")
+                return (executed.fields as any).preAnchorDelta as number
+            }
 
-            const executed = f.events.find((e: any) => e.message === "Queue executed")
-            assert.ok(executed, "fixture: the queue executed")
-            const fields = executed.fields as any
-            // The legacy arm is counted by the legacy counter, never the ordinary number under a
-            // legacy label (§5.4: "no number from X is reported solely as Y").
+            const doubled = await appliedPreAnchor(DOUBLE_LEGACY)
+            const plusOne = await appliedPreAnchor(PLUS_ONE_LEGACY)
             assert.notEqual(
-                fields.preAnchorDelta,
-                fields.legacyPreAnchorDelta,
-                "the applied arm must report two genuinely separate currencies",
+                doubled,
+                plusOne,
+                "the applied arm must be denominated in the counter this session selected",
             )
             assert.ok(
-                fields.preAnchorDelta > fields.legacyPreAnchorDelta,
-                `the doubled ordinary counter must exceed legacy, got ` +
-                    `${fields.preAnchorDelta} vs ${fields.legacyPreAnchorDelta}`,
+                doubled > plusOne,
+                `the doubling counter must price the applied arm above the plus-one counter, ` +
+                    `got ${doubled} vs ${plusOne}`,
             )
         })
 
-        it("parity holds in both currencies across the two routes", async () => {
+        it("parity holds across the two routes", async () => {
+            // CP-ctx-058 L6b — the LEGACY half retires with `legacyPlannedTokens` (a retired
+            // diagnostic field, §5.5 row 3). Its premise is kept in spirit and re-aimed onto the
+            // surviving figure: `plannedTokens` is asserted finite and non-zero BEFORE the two
+            // routes are compared, because the original defect this guarded against was
+            // `undefined === undefined` passing as agreement. A parity assertion between two
+            // absent fields agrees vacuously whatever the routes did.
             const credits: Record<string, number> = {}
-            const legacyDeltas: Record<string, number> = {}
+            const planned: Record<string, number> = {}
             for (const exact of [true, false]) {
                 const f = await doubledFixture()
                 setBody(f, "bodyBB", LARGE_BODY)
@@ -414,26 +437,19 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
                 const key = exact ? "bound" : "degraded"
                 credits[key] = (f.state.stats.totalManageTokens as number) - before
                 const executed = f.events.find((e: any) => e.message === "Queue executed")
-                // `legacyPlannedTokens`, NOT `legacyTotalDelta` — the latter does not exist on this
-                // log line, and the premise assertion below is what caught the wrong name rather
-                // than letting `undefined === undefined` pass as agreement.
-                legacyDeltas[key] = (executed?.fields as any)?.legacyPlannedTokens
+                planned[key] = (executed?.fields as any)?.plannedTokens
             }
-            assert.equal(credits.degraded, credits.bound, "ordinary credit agrees across routes")
-            assert.equal(
-                legacyDeltas.degraded,
-                legacyDeltas.bound,
-                "and so does the LEGACY total, which is the currency the committed tests could not see",
-            )
             assert.ok(
-                Number.isFinite(legacyDeltas.bound) && legacyDeltas.bound !== 0,
-                `premise: the legacy delta is non-zero, got ${legacyDeltas.bound}`,
+                Number.isFinite(planned.bound) && planned.bound !== 0,
+                `premise: the planned delta is present and non-zero, got ${planned.bound}`,
             )
+            assert.equal(credits.degraded, credits.bound, "ordinary credit agrees across routes")
+            assert.equal(planned.degraded, planned.bound, "and so does the planned total")
         })
     })
 
     describe("the anchor partition actually consumed", () => {
-        it("lands the closure on the intent's OWN side, in both currencies", async () => {
+        it("lands the closure on the intent's OWN side", async () => {
             const f = await fixture()
             setBody(f, "bodyBB", LARGE_BODY)
             f.ready()
@@ -450,8 +466,7 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
             // reconstructed value — these are the fields `hooks.ts` consumes directly.
             const executed = f.events.find((e: any) => e.message === "Queue executed")
             assert.ok(executed, "fixture: the queue executed")
-            const { preAnchorDelta, postAnchorDelta, legacyPreAnchorDelta, legacyPostAnchorDelta } =
-                executed.fields as any
+            const { preAnchorDelta, postAnchorDelta } = executed.fields as any
 
             // THE SPLIT AND THE TOTAL CANNOT DISAGREE — bind derives the total as the sum of the
             // two partitioned accumulators precisely so this holds by construction.
@@ -466,10 +481,10 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
                 preAnchorDelta > 5_000,
                 `the closure belongs on the pre-anchor side, got pre=${preAnchorDelta} post=${postAnchorDelta}`,
             )
-            assert.ok(
-                legacyPreAnchorDelta > 5_000,
-                `and the legacy currency carries its own term, got ${legacyPreAnchorDelta} / ${legacyPostAnchorDelta}`,
-            )
+            // CP-ctx-058 L6b — the legacy restatement retires with `legacyPreAnchorDelta` /
+            // `legacyPostAnchorDelta` (retired diagnostic fields, §5.5 row 3). A SILENT site: both
+            // were destructured off `executed.fields as any`, so tsc reported nothing and the
+            // assertion simply read `undefined > 5_000` as false at run time.
         })
     })
 
@@ -491,10 +506,8 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
                     prepared,
                     currency: resolveQueueCurrencyIdentity(f.state, f.config, f.raw),
                     commitBoundary,
-                    countSummaryTokens: (s: string) => countBody(activeOrdinaryCounter(f.state), s),
-                    countLegacySummaryTokens: (s: string) =>
-                        countBody(f.state.ordinaryCounters.legacy, s),
-                    valueCertifiedSiblings,
+            countSummaryTokens: (s: string) => countBody(activeOrdinaryCounter(f.state), s),
+            valueCertifiedSiblings,
                     path: "overflow-preflight",
                     logger: f.logger,
                 })
@@ -542,8 +555,8 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
             // And the closure reached the sealed arm rather than merely not throwing.
             const delta = [...bound.siblingDeltasBySeq.values()][0]
             assert.ok(
-                delta && delta.ordinary > 5_000,
-                `the committed arm carries the closure, got ${JSON.stringify(delta)}`,
+            delta !== undefined && delta > 5_000,
+            `the committed arm carries the closure, got ${JSON.stringify(delta)}`,
             )
         })
     })
@@ -565,7 +578,7 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
                 "fixture premise: a whole-message removal certifies no surviving sibling",
             )
             const value = createCertifiedSiblingValuer(f.state, f.raw)(derived.topology.outputEffects)
-            assert.deepEqual(value, { ordinary: 0, legacy: 0 })
+            assert.equal(value, 0)
         })
     })
 })
