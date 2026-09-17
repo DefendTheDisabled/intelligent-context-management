@@ -1,6 +1,9 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
+import {
+    DISCRIMINATING_PRIMITIVE,
+    injectedModernRegistry,
+} from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import {
     installStagedQueue,
@@ -75,8 +78,8 @@ function seeded(registry: Awaited<ReturnType<typeof counters>>) {
 function shift(f: ReturnType<typeof productionFixture>, by = SHIFT) {
     const op = f.state.stagedOps.find((o) => o.tool === "compress") as StagedCompressOperation
     assert.ok(op, "fixture: a compress reached the queue")
-    assert.ok(op.legacyTokens, "fixture: the staged compress carries a legacy pair")
-    op.legacyTokens = { ...op.legacyTokens!, summary: op.legacyTokens!.summary + by }
+    // CP-ctx-058 L6b — the legacy half of the lever retires with the carried pair (§5.5 row 3);
+    // `newSummaryTokens` is the surviving ordinary placeholder and was already moved here.
     op.newSummaryTokens = op.newSummaryTokens + by
 }
 
@@ -90,31 +93,31 @@ function candidateOf(f: ReturnType<typeof productionFixture>) {
 }
 
 /**
- * Count how many times the LEGACY summary valuation is actually invoked.
+ * Count how many times the SUMMARY valuation is actually invoked.
  *
- * `countLegacySummaryTokens` reads `state.ordinaryCounters.legacy` directly (unlike the ordinary
- * half, which resolves through the epoch registry), so wrapping `count` here is an exact
- * invocation counter for the valuation rather than a proxy for it. The wrapper delegates, so every
- * number the run produces is the real counter's.
+ * ⚠ CP-ctx-058 L6b — THE INSTRUMENT MOVED, AND ITS OLD CAVEAT IS HANDLED RATHER THAN INHERITED.
+ *
+ * This wrapped the registry's LEGACY counter, and the choice was deliberate:
+ * `countLegacySummaryTokens` read `state.ordinaryCounters.legacy` DIRECTLY, unlike the ordinary
+ * half which resolves through the epoch registry, so wrapping it counted the summary valuation
+ * exactly rather than by proxy. §5.5 row 3 retires that hook, and the only surviving valuation
+ * hook is `countSummaryTokens` — which resolves through `activeOrdinaryCounter`, i.e. exactly the
+ * counter the whole application uses for everything else.
+ *
+ * So a bare invocation count on the selected counter WOULD be the proxy the old docblock warned
+ * about. It is made exact again by filtering: this records the text of every call and counts only
+ * those whose text is a compress SUMMARY body, which is what the valuation hook is passed. The
+ * wrapper delegates, so every number the run produces is the real counter's.
  */
-function countingLegacy(f: ReturnType<typeof productionFixture>) {
-    const registry: any = f.state.ordinaryCounters
-    const inner = registry.legacy
-    let calls = 0
-    f.state.ordinaryCounters = {
-        ...registry,
-        legacy: {
-            ...inner,
-            count(text: string) {
-                calls++
-                return inner.count(text)
-            },
-            countBatch(texts: readonly string[]) {
-                return inner.countBatch(texts)
-            },
+async function countingSummary() {
+    const seen: string[] = []
+    const { registry } = await injectedModernRegistry({
+        primitive: (text: string) => {
+            seen.push(text)
+            return DISCRIMINATING_PRIMITIVE(text)
         },
-    }
-    return () => calls
+    })
+    return { registry, seen }
 }
 
 describe("CP-ctx-058 L5b(b2-i) — the applied effects are valued once and read by every consumer", () => {
@@ -128,7 +131,8 @@ describe("CP-ctx-058 L5b(b2-i) — the applied effects are valued once and read 
         // The DEGRADED route is the one that discriminates: on the bound route `bind` evaluates the
         // valuation once in `prepare` and the installer reads its sealed arm without calling it, so
         // the double evaluation never existed there.
-        const f = seeded(await counters())
+        const { registry, seen } = await countingSummary()
+        const f = seeded(registry)
         await f.compress()
         shift(f)
 
@@ -136,11 +140,31 @@ describe("CP-ctx-058 L5b(b2-i) — the applied effects are valued once and read 
         const compressCount = candidate.perOpSummaries.filter((r) => r.tool === "compress").length
         assert.ok(compressCount > 0, "PREMISE: a compress reached the applied candidate")
 
-        const calls = countingLegacy(f)
+        const op = f.state.stagedOps.find((o) => o.tool === "compress") as StagedCompressOperation
+        const body = op.expandedSummary
+        const before = seen.filter((text) => text.includes(body)).length
         await f.execute(false)
+        const valuations = seen.filter((text) => text.includes(body)).length - before
 
+        // ⚠ INSTRUMENT CALIBRATION, both directions, because this instrument had to be REBUILT for
+        // L6b and the first rebuild silently observed NOTHING. Swapping `state.ordinaryCounters`
+        // after the fixture was constructed does not reach the counter the ordinary hook resolves
+        // — which is exactly what the retired docblock warned: `countLegacySummaryTokens` read
+        // `state.ordinaryCounters.legacy` DIRECTLY, and that is why the legacy hook was chosen as
+        // the instrument in the first place. The count now wraps the injected PRIMITIVE, which is
+        // inside the counter object and therefore in the path however resolution happens.
+        //
+        // A count is only evidence if it can also come back wrong, so both cases are pinned here:
+        // the positive is `valuations` below; the negative proves the filter discriminates rather
+        // than matching every text the selected counter ever sees.
+        assert.ok(valuations > 0, "PREMISE: the instrument observed the summary valuation at all")
         assert.equal(
-            calls(),
+            seen.filter((text) => text.includes("NO-SUCH-SUMMARY-BODY")).length,
+            0,
+            "CONTROL: the filter matches the summary specifically, not every counted text",
+        )
+        assert.equal(
+            valuations,
             compressCount,
             `the summary valuation must run ONCE per compress (${compressCount}), not once per ` +
                 `install — a count of ${compressCount * 2} is the pre-b2 double evaluation`,
@@ -213,8 +237,6 @@ describe("CP-ctx-058 L5b(b2-i) — the applied effects are valued once and read 
             null,
             {
                 countSummaryTokens: (s: string) => countBody(activeOrdinaryCounter(f.state), s),
-                countLegacySummaryTokens: (s: string) =>
-                    countBody(f.state.ordinaryCounters.legacy, s),
                 valueCertifiedSiblings: createCertifiedSiblingValuer(f.state, f.raw),
             },
             f.logger,
@@ -301,9 +323,6 @@ describe("CP-ctx-058 L5b(b2-i) — the applied effects are valued once and read 
             null,
             {
                 countSummaryTokens: () => {
-                    throw new Error("must not be called: there is no summary to value")
-                },
-                countLegacySummaryTokens: () => {
                     throw new Error("must not be called: there is no summary to value")
                 },
                 // Held to the same standard, and it widens the control: with no compress in the

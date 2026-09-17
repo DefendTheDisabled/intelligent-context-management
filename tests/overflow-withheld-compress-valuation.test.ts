@@ -101,9 +101,16 @@ async function stagedCase(registry: Awaited<ReturnType<typeof counters>>, withhe
     )
     await f.compress([], "P", "P", false, "D2b presented-form summary")
     const op = f.state.stagedOps[0] as StagedCompressOperation
-    assert.ok(op.legacyTokens)
     assert.equal(op.liveRemoved, expectedOrdinary)
-    assert.equal(op.legacyTokens.removed, expectedLegacy)
+    // CP-ctx-058 L6b — SUPERSEDED OBSERVATION, duty preserved as a foil.
+    //
+    // `op.legacyTokens.removed === expectedLegacy` retired with §5.5 row 3: the op no longer
+    // carries a second per-target valuation, and a comparison with one operand is no comparison.
+    // The L figure remains COMPUTABLE, because the registry's Claude-2 counter is a sanctioned
+    // survivor, so it is kept here as a confusable foil rather than deleted with the observation.
+    // This guard is what still discriminates `liveRemoved` as priced by the SELECTED counter and
+    // not the discarded one: a valuer reaching for `ordinaryCounters.legacy` would satisfy the
+    // equality above and fail this line.
     assert.notEqual(expectedOrdinary, expectedLegacy, "ordinary M and legacy L stay discriminating")
     assert.equal(op.plannedDelta, expectedOrdinary - op.newSummaryTokens)
 
@@ -112,13 +119,12 @@ async function stagedCase(registry: Awaited<ReturnType<typeof counters>>, withhe
     assert.equal((compiled as any).empty, false)
     const plan = (compiled as { plan: UnboundComposedQueuePlan }).plan
     assert.equal(plan.ordinaryEffects.finalSignedDelta, op.plannedDelta, "V1 selected path")
-    assert.equal(plan.legacyPathEffects.representation, "staged-placeholder", "V2 representation")
-    assert.equal(
-        plan.legacyPathEffects.finalSignedDelta,
-        expectedLegacy - op.legacyTokens!.summary,
-        "V2 values the same presented form in L",
-    )
-    return { f, op, expectedOrdinary, expectedLegacy }
+    // CP-ctx-058 L6b — RETIRED with `LegacyPathEffects` (§5.5 row 3). The plan's second arm
+    // valued this same presented form in L; with one currency the ordinary assertion above is
+    // the whole claim. The `"staged-placeholder"` representation these lines appeared to pin was
+    // never this suite's duty — see the non-discrimination note in the case below, which names
+    // the file that does carry it.
+    return { f, op, expectedOrdinary }
 }
 
 describe("D2b overflow-withheld compress valuation", () => {
@@ -128,10 +134,8 @@ describe("D2b overflow-withheld compress valuation", () => {
             const withheld = await stagedCase(registry, true)
             const control = await stagedCase(registry, false)
             assert.ok(control.expectedOrdinary > withheld.expectedOrdinary + 1_000)
-            assert.ok(control.expectedLegacy > withheld.expectedLegacy + 1_000)
 
             const expectedMDelta = withheld.expectedOrdinary - withheld.op.newSummaryTokens
-            const expectedLDelta = withheld.expectedLegacy - withheld.op.legacyTokens!.summary
             if (path === "explicit") {
                 await withheld.f.execute()
             } else {
@@ -165,12 +169,22 @@ describe("D2b overflow-withheld compress valuation", () => {
             // `tests/cp058-l5b-bound-real-preflight.test.ts`, which sets the two sizes apart on
             // purpose. This suite's own duty is the M/L notice valuation below, which is unaffected.
             assert.equal(event.fields.plannedTokens, expectedMDelta)
-            assert.equal(event.fields.legacyPlannedTokens, expectedLDelta)
-
-            const current = withheld.f.state.ordinaryCounterpart.current
-            assert.equal(current?.source, path === "explicit" ? "explicit-v3" : "preflight-v2")
-            assert.equal(current?.ordinaryCount, BASE - expectedMDelta)
-            assert.equal(current?.legacyCount, BASE - expectedLDelta)
+            // CP-ctx-058 L6b — `legacyPlannedTokens` retired (§5.5 row 3 diagnostics). Note that
+            // `legacyPath` above is NOT retired: it is the V2/V3 representation discriminator the
+            // field-test corpus analysis keys on, and it keeps its name.
+            //
+            // The `ordinaryCounterpart.current` block retired with §5.5 rows 1-2, and each of its
+            // three assertions has a different disposition worth recording:
+            //   - `ordinaryCount` was ALREADY REDUNDANT here — the surviving `lastTokenCount`
+            //     assertion below names the same figure, so nothing is lost.
+            //   - `legacyCount` retires with the second currency.
+            //   - `source` named the WRITER, and has NO SUCCESSOR. Do not re-home it onto
+            //     `representation`: that field names WHICH ARITHMETIC was applied, not who wrote
+            //     the count, and both paths now legitimately report `V3-bound-real` because
+            //     preflight consumes the bound-real arm. Pinning `"staged-placeholder"` for the
+            //     preflight path would re-assert the latent proxy defect §6 row 8 closed.
+            //     `contextCountBasis.origin` is not a substitute either — its vocabulary is
+            //     provider-measured | ordinary-epoch | legacy-hold | overflow-projection.
             assert.equal(withheld.f.state.contextAwareness.lastTokenCount, BASE - expectedMDelta)
             assert.equal(
                 withheld.f.state.contextAwareness.postManagementBaseline?.baselineCount,
@@ -184,7 +198,12 @@ describe("D2b overflow-withheld compress valuation", () => {
                 new Set(),
             )
             assert.ok(projection)
-            assert.equal(projection.components.baseTokens, BASE - expectedLDelta)
+            // CP-ctx-058 L6b — BASE RE-AIMED from L to M. §5.5 row 1 retires
+            // `currentLegacyPathCount`, which denominated this projection base in the twin; every
+            // base is now the one selected currency. The re-aim is DISCRIMINATING here rather
+            // than cosmetic: the foil above pins `expectedOrdinary !== expectedLegacy`, so a base
+            // still priced in the discarded currency fails this line.
+            assert.equal(projection.components.baseTokens, BASE - expectedMDelta)
         })
     }
 })
