@@ -11,6 +11,7 @@ import {
     PER_MESSAGE_OVERHEAD,
 } from "../messages/overflow-protection"
 import { applyManagement } from "../messages/apply-management"
+import { generateStableId } from "../messages/utils"
 import { isMessageOutsideModelView } from "../shared-utils"
 import {
     prepareDegradedCommitCandidate,
@@ -155,6 +156,72 @@ export interface ScopedViewTotals {
 }
 
 /**
+ * Which side of the measured reading each message in a rendered view sits on.
+ *
+ * TWO SETS, ONE RULE, BOTH VIEWS. A rendered view holds two populations, and only one of them
+ * exists in the raw array the sides are derived from:
+ *
+ *  - RAW messages, classified by `preAnchorMessageIdsOf` below.
+ *  - SYNTHESIZED compress-summary CARRIERS, which the renderer mints (`apply-management.ts:637`)
+ *    and which are therefore in NEITHER view's raw ancestry.
+ */
+export interface ViewSidePartition {
+    /** The raw messages the projection base's measured reading covers. */
+    readonly preAnchorMessageIds: ReadonlySet<string>
+    /**
+     * The carrier IDs that stand at a PRE-anchor block anchor.
+     *
+     * ⚠ §7.48 FINDING 2, AND WHY THIS SET EXISTS. A carrier can never be in
+     * `preAnchorMessageIds` — it is not a raw message — so every carrier was classified
+     * post-anchor, always. `hooks.ts` adjusts the transaction base by the PRE-anchor half only, so
+     * a block-only queue restored its credit into `totalDelta` and still moved the base by ZERO.
+     * Conservative in direction (base under-adjusted → the projection stays HIGHER than reality →
+     * overflow withholds more than strictly necessary) but it defeats the point of activation for
+     * block-heavy queues: the queue applies and the withholding decision does not see it.
+     *
+     * A CARRIER TAKES THE ANCHOR SIDE OF THE RANGE IT REPLACES, which is not a new rule — it is the
+     * one `targetMessageIndexes` already applies to a block prune itself: *"a block is positioned
+     * by its ANCHOR, which is why the staged operation carries one per block"*
+     * (`staged-queue.ts:3714-3719`). That is precisely why E called a pre-anchor block's saving
+     * pre-anchor while design C called it post; the two currencies now agree on WHERE the saving
+     * sits, and differ only by design C's per-message framing allowance (§7.49, pinned as an
+     * identity rather than gated).
+     *
+     * ⚠ DERIVED FROM THE PRE-ANCHOR RAW IDS, NOT FROM A COMPRESSION SNAPSHOT, and the difference is
+     * load-bearing. The carrier's identity is a PURE FUNCTION of its anchor —
+     * `generateStableId("msg_icm_summary", anchorMessageId)`, the single definition both producers
+     * call (`apply-management.ts:637`, `context-observation.ts:647`) — and `assertRenderable`
+     * fails closed unless every active block's anchor is present in post-cleanup raw
+     * (`compress-journal.ts:1050`). So minting the carrier ID for each pre-anchor raw message
+     * yields a set that is COMPLETE over both views by construction, with no second derivation and
+     * no snapshot side effects. Deriving per view from `deriveCurrentCompressionSnapshot` would
+     * need TWO derivations that disagree by design — the before-view's snapshot holds a block the
+     * queue prunes, the after-view's holds one a queued compress mints — and a rule that reads a
+     * different input per view is the two-descriptions drift class this CP has closed at four
+     * addresses. One set answers both.
+     *
+     * A carrier whose anchor is POST-anchor is simply absent here and falls through to "post",
+     * which is the same answer the anchor gets. The prefix is shared with U1/U2
+     * (`utils.ts:242-248`), but those are built by `inject.ts` per transform and never appear in a
+     * view `applyManagement` renders; were one to, it is a tail injection and "post" is correct.
+     */
+    readonly preAnchorSummaryCarrierIds: ReadonlySet<string>
+}
+
+/**
+ * THE side rule. One function, so the two views cannot answer it differently and a test can ask it
+ * of a single ID rather than inferring it from a priced total.
+ */
+export function viewSideOf(
+    messageId: string,
+    partition: ViewSidePartition,
+): keyof ScopedViewTotals {
+    if (partition.preAnchorMessageIds.has(messageId)) return "pre"
+    if (partition.preAnchorSummaryCarrierIds.has(messageId)) return "pre"
+    return "post"
+}
+
+/**
  * The two rendered views, the counter that must price them, and the partition that splits them.
  *
  * Exported as its own step so the gate suite asserts against the views PRODUCTION renders rather
@@ -165,7 +232,7 @@ export interface ScopedViewTotals {
  */
 export interface ProjectionValuationViews {
     readonly counter: OverflowTokenCounter
-    readonly preAnchorMessageIds: ReadonlySet<string>
+    readonly partition: ViewSidePartition
     /**
      * R-C6 — the commit the after-view's install was bound with. Exposed so a test asserts against
      * the producer's own bind rather than reconstructing one beside it (the premise-mismatch class
@@ -425,13 +492,13 @@ export function priceViewInProjectionCurrency(
     viewState: SessionState,
     viewMessages: WithParts[],
     counter: OverflowTokenCounter,
-    preAnchorMessageIds: ReadonlySet<string>,
+    partition: ViewSidePartition,
     view: "before" | "after",
 ): ScopedViewTotals {
     const totals: ScopedViewTotals = { pre: 0, post: 0 }
     for (const msg of viewMessages) {
         if (isMessageOutsideModelView(viewState, msg, ALREADY_APPLIED_BY_RENDER)) continue
-        const side: keyof ScopedViewTotals = preAnchorMessageIds.has(msg.info.id) ? "pre" : "post"
+        const side: keyof ScopedViewTotals = viewSideOf(msg.info.id, partition)
         // ⚠ THE FRAMING TERM — per message PRESENT in this view, and it is why a message removed
         // WHOLE credits more than its text.
         //
@@ -482,6 +549,21 @@ function preAnchorMessageIdsOf(messages: WithParts[]): ReadonlySet<string> {
 }
 
 /**
+ * Build the side partition once, from the LIVE raw array, for BOTH views.
+ *
+ * See `ViewSidePartition.preAnchorSummaryCarrierIds` for why the carrier half is minted from the
+ * pre-anchor raw IDs rather than read off a per-view compression snapshot.
+ */
+function viewSidePartitionOf(messages: WithParts[]): ViewSidePartition {
+    const preAnchorMessageIds = preAnchorMessageIdsOf(messages)
+    const preAnchorSummaryCarrierIds = new Set<string>()
+    for (const anchorMessageId of preAnchorMessageIds) {
+        preAnchorSummaryCarrierIds.add(generateStableId("msg_icm_summary", anchorMessageId))
+    }
+    return { preAnchorMessageIds, preAnchorSummaryCarrierIds }
+}
+
+/**
  * §5.3 step 4 — value the staged queue in this step's projection currency.
  *
  * Throws `ProjectionValuationError` for every failure, including one escaping from prepare, from the
@@ -498,14 +580,14 @@ export function valueStagedQueueInProjectionCurrency(
             views.beforeState,
             views.beforeMessages,
             views.counter,
-            views.preAnchorMessageIds,
+            views.partition,
             "before",
         )
         const after = priceViewInProjectionCurrency(
             views.afterState,
             views.afterMessages,
             views.counter,
-            views.preAnchorMessageIds,
+            views.partition,
             "after",
         )
         // SIGNED on both sides, and deliberately unclamped. A queue whose summary exceeds what it
@@ -549,7 +631,7 @@ function asProjectionValuationError(error: unknown): ProjectionValuationError {
 export function renderProjectionValuationViews(
     input: ProjectionValuationInput,
 ): ProjectionValuationViews {
-    const preAnchorMessageIds = preAnchorMessageIdsOf(input.messages)
+    const partition = viewSidePartitionOf(input.messages)
     try {
         const valuationState = cloneStateForValuation(input.state)
         const transaction = valuationState.overflowBoundEffects?.transaction
@@ -644,7 +726,7 @@ export function renderProjectionValuationViews(
 
         return {
             counter,
-            preAnchorMessageIds,
+            partition,
             bound: boundClone,
             beforeState: valuationState,
             beforeMessages,

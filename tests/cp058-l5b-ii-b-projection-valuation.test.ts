@@ -36,6 +36,7 @@ import {
     renderProjectionValuationViews,
     requiresProjectionValuation,
     valueStagedQueueInProjectionCurrency,
+    viewSideOf,
 } from "../lib/tools/projection-queue-valuation.js"
 import {
     prepareDegradedCommitCandidate,
@@ -45,7 +46,7 @@ import {
 import { measureMessageTokenPairFor } from "../lib/tools/compress.js"
 import { pairedBodyCounter } from "../lib/state/ordinary-accounting.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
-import { blockGrantKey } from "../lib/messages/utils.js"
+import { blockGrantKey, generateStableId, isIcmGeneratedMessage } from "../lib/messages/utils.js"
 import { resolveRequestTailBoundary } from "../lib/state/bind.js"
 import { updateContextUsage, applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { projectOverflow, PER_MESSAGE_OVERHEAD } from "../lib/messages/overflow-protection.js"
@@ -141,14 +142,14 @@ function figureFromViews(views: any, counter: OverflowTokenCounter): number {
         views.beforeState,
         views.beforeMessages,
         counter,
-        views.preAnchorMessageIds,
+        views.partition,
         "before",
     )
     const after = priceViewInProjectionCurrency(
         views.afterState,
         views.afterMessages,
         counter,
-        views.preAnchorMessageIds,
+        views.partition,
         "after",
     )
     return before.pre + before.post - (after.pre + after.post)
@@ -262,7 +263,7 @@ describe("CP-ctx-058 ii-b-1c R-C3 (ii) — STAGING-vs-APPLY DIVERGENCE, measured
             stillPresent.beforeState,
             stillPresent.beforeMessages,
             counterEqualToOrdinary(f.state),
-            stillPresent.preAnchorMessageIds,
+            stillPresent.partition,
             "before",
         )
         assert.ok(
@@ -379,19 +380,56 @@ describe("CP-ctx-058 ii-b-1c gate (b) — COMPRESS yields post-install forms", (
             views.beforeState,
             views.beforeMessages,
             counter,
-            views.preAnchorMessageIds,
+            views.partition,
             "before",
         )
         const afterMass = priceViewInProjectionCurrency(
             views.afterState,
             views.afterMessages,
             counter,
-            views.preAnchorMessageIds,
+            views.partition,
             "after",
         )
         assert.ok(
             beforeMass.pre + beforeMass.post > afterMass.pre + afterMass.post,
             "the compressed view must price below the uncompressed one",
+        )
+
+        // ⚠ THE PARTITION RULE'S OTHER DIRECTION — a carrier this queue MINTS, present in the
+        // after-view only. The block case covers a carrier that LEAVES; this covers one that
+        // ARRIVES, and both must take the side of the range they stand for. One rule, both views.
+        //
+        // The anchor is recovered by INVERTING THE MINT over raw — `generateStableId` is the single
+        // definition both producers call (`apply-management.ts:637`, `context-observation.ts:647`),
+        // so this asks the real identity rather than a lookalike derived here.
+        const minted = [...after].filter((id: string) => !before.has(id))
+        assert.equal(
+            minted.length,
+            1,
+            `PREMISE: the compress minted exactly one carrier (${JSON.stringify(minted)})`,
+        )
+        const carrierId = minted[0]!
+        const anchor = (f.raw as any[]).find(
+            (m: any) => generateStableId("msg_icm_summary", m.info.id) === carrierId,
+        )
+        assert.ok(anchor, `PREMISE: the carrier's anchor is a raw message (${carrierId})`)
+        // ⚠ THE PREMISE THAT MAKES THE EQUALITY DISCRIMINATE. If the anchor were itself post-anchor
+        // both sides would read "post" under the mutation too, and `cx` would survive against a
+        // green assertion — the "an assertion a mutation cannot break is not coverage" class.
+        assert.equal(
+            viewSideOf(anchor.info.id, views.partition),
+            "pre",
+            "PREMISE: the compressed range sits PRE-anchor, so the equality below can fail",
+        )
+        assert.equal(
+            viewSideOf(carrierId, views.partition),
+            viewSideOf(anchor.info.id, views.partition),
+            "a minted carrier takes the anchor side of the range it replaces",
+        )
+        console.log(
+            `[gate b compress] minted carrier ${carrierId} at anchor ${anchor.info.id}: side=` +
+                `${viewSideOf(carrierId, views.partition)}; before(pre=${beforeMass.pre} ` +
+                `post=${beforeMass.post}) after(pre=${afterMass.pre} post=${afterMass.post})`,
         )
     })
 })
@@ -580,6 +618,20 @@ describe("CP-ctx-058 R-C6 gate (b) — BLOCK prune IS expressed, now that the pr
         const { f, blockId } = await mintedBlockFixture()
         await stageGrantedBlockPrune(f, blockId, true)
 
+        // E'S OWN SIDE OF THE IDENTITY, READ FROM THE PRODUCER AND CAPTURED BEFORE THE INSTALL
+        // CONSUMES THE QUEUE. `stageBlockPrune` stores the block's summary mass on the staged op
+        // (`prune-shared.ts:749`), and that stored scalar IS E's block-prune delta (CP §6 row 5).
+        // Without this the framing identity below would compare a measured P against an
+        // unestablished E — an equality between two unestablished figures is satisfiable by
+        // coincidence, which is the degeneracy this CP's record names repeatedly.
+        // `.ordinary` is the half the producer itself spends: `plannedTokens += tokens.ordinary`
+        // (`prune-shared.ts:750`), the pair's other half being the legacy twin L6 retires.
+        const stagedSummaryMass = ((f.state.stagedOps[0] as any).blocks as any[]).reduce(
+            (n: number, b: any) => n + (b.tokens?.ordinary ?? 0),
+            0,
+        )
+        assert.ok(stagedSummaryMass > 0, "premise: the staged block carries a non-zero summary mass")
+
         const views = viewsOf(f)
         const rawText = (view: any[]) =>
             view
@@ -646,41 +698,78 @@ describe("CP-ctx-058 R-C6 gate (b) — BLOCK prune IS expressed, now that the pr
         const installed = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
         assert.ok(installed, "premise: the same queue installs live")
 
-        // ⚠ TWO DIVERGENCES AGAINST E, BOTH MEASURED AND BOTH REPORTED BY NAME RATHER THAN GATED.
+        // How many summary CARRIERS the queue removes from the view, asked of the production
+        // ownership predicate rather than of a text match: `isIcmGeneratedMessage` reads `info.id`,
+        // which is what the renderer actually sets, and a content probe would conflate a carrier
+        // with any message quoting the summary.
+        const carriersIn = (view: any[]): Set<string> =>
+            new Set(view.filter((m: any) => isIcmGeneratedMessage(m)).map((m: any) => m.info.id))
+        const beforeCarriers = carriersIn(views.beforeMessages)
+        const afterCarriers = carriersIn(views.afterMessages)
+        const removedSummaryMessages = beforeCarriers.size - afterCarriers.size
+
+        // ⚠ FINDING 1 (§7.48) — PINNED, NOT FIXED, AND NOW SETTLED AS A METHOD DIFFERENCE (§7.49).
         //
-        // 1. MAGNITUDE — P totals 29 against E's 25, and the 4 is exactly
-        //    `PER_MESSAGE_OVERHEAD × 1`: design C credits the vanished summary MESSAGE's framing
-        //    envelope as well as its text, while E's removed-mass arithmetic credits the text
-        //    alone. This is §7.45's framing finding mirrored — there design C was MISSING framing
-        //    that E carried (−29); here it carries framing E omits (+4). Arguably design C's is
-        //    the truer figure, since the whole message really does leave the request. Reported,
-        //    not gated: it is the staging-vs-apply method difference calibration (ii) exists to
-        //    measure, and a gate could not tell "wrong" from "legitimately different".
+        // P totals 29 against E's 25, and the 4 is exactly `PER_MESSAGE_OVERHEAD × 1`. Design C
+        // charges a framing allowance per in-scope message PRESENT in each view — its rule since
+        // §7.45, and the growth walk's own rule (`messageCount * PER_MESSAGE_OVERHEAD`) — so a
+        // message that leaves WHOLE credits its envelope on the before side and nothing on the
+        // after side. E's block-prune delta is the stored summary MASS alone (CP §6 row 5).
         //
-        // 2. ⚠ PARTITION — and this one is the consequential finding R-C6 EXPOSED. The entire
-        //    saving lands POST-anchor (`pre=0 post=29`), because `preAnchorMessageIdsOf` derives
-        //    the pre-anchor set from the LIVE RAW array, and a synthesized `msg_icm_summary_*`
-        //    message cannot be in it — measured: `inPreAnchorSet=false` with the set covering 9 of
-        //    10 raw messages. So a summary standing where a PRE-anchor range was is nonetheless
-        //    classified post-anchor, always. Since `hooks.ts` adjusts the transaction base by the
-        //    PRE-anchor half only, a block-only queue still moves the base by 0 — R-C6 restores
-        //    the credit into `totalDelta` while the base adjustment stays blind to it.
+        // §7.45's framing finding MIRRORED: there design C was MISSING framing E carried (−29);
+        // here it carries framing E omits (+4). Design C's is the transport-truthful figure for a
+        // message that genuinely leaves the request; E's is the ordinary ledger's. Settled as a
+        // method difference rather than a defect — L6 may revisit the E side, not this landing —
+        // and pinned as an identity so the difference cannot drift silently. Mutation `cr` drops
+        // the framing term and this identity collapses.
         //
-        //    Direction is conservative (base under-adjusted → projection stays HIGHER), so it is a
-        //    capability gap rather than a safety defect — the same shape as the gap R-C6 just
-        //    closed, one layer down. It could not appear before R-C6, because a withheld kind
-        //    moved no synthesized message at all. NOT fixed here: classifying a synthesized
-        //    message is a partition design decision, and the current code resolves the anchor once
-        //    BY ID precisely because index alignment does not survive a compress.
+        // BOTH SIDES' PREMISES FIRST. An identity between two unestablished figures is satisfiable
+        // by coincidence.
+        assert.equal(
+            installed.preAnchorDelta,
+            stagedSummaryMass,
+            "premise (E side): E credits the stored summary mass alone",
+        )
+        assert.equal(
+            beforeCarriers.size,
+            1,
+            `premise (P side): exactly one summary carrier stands in the before-view (${JSON.stringify([...beforeCarriers])})`,
+        )
+        assert.equal(
+            afterCarriers.size,
+            0,
+            `premise (P side): the carrier is absent from the after-view (${JSON.stringify([...afterCarriers])})`,
+        )
         assert.equal(
             valued.totalDelta - installed.preAnchorDelta,
-            PER_MESSAGE_OVERHEAD,
-            "RECORDED: P exceeds E by exactly one message's framing envelope",
+            PER_MESSAGE_OVERHEAD * removedSummaryMessages,
+            "PINNED: P exceeds E by exactly the framing envelope of the carriers removed",
+        )
+
+        // ⚠ FINDING 2 (§7.48) — THE PARTITION, CLOSED. This case measured the inverse before the fix.
+        //
+        // The whole saving landed POST-anchor (`pre=0 post=29`), because `preAnchorMessageIdsOf`
+        // derives its set from the LIVE RAW array and a synthesized `msg_icm_summary_*` carrier can
+        // never be in it (measured: `inPreAnchorSet=false`, the set covering 9 of 10 raw messages).
+        // Since `hooks.ts` adjusts the transaction base by the PRE-anchor half ONLY, a block-only
+        // queue moved the base by 0: R-C6 restored the credit into `totalDelta` while the base
+        // adjustment stayed blind to it — a capability gap of the same shape, one layer down.
+        //
+        // A carrier now takes the anchor side of THE RANGE IT REPLACES. That is not a new rule: it
+        // is the one `targetMessageIndexes` already applies to the block prune itself — "a block is
+        // positioned by its ANCHOR, which is why the staged operation carries one per block"
+        // (`staged-queue.ts:3714-3719`) — which is exactly why E called this saving pre-anchor all
+        // along. The two currencies now agree about WHERE the saving sits and differ only by the
+        // framing term pinned above. Mutation `cx` drops the carrier rule; the base moves 0 again.
+        assert.equal(
+            valued.postAnchorDelta,
+            0,
+            `PARTITION: none of the saving lands post-anchor (post=${valued.postAnchorDelta})`,
         )
         assert.equal(
             valued.preAnchorDelta,
-            0,
-            "RECORDED: the synthesized summary is classified POST-anchor, so the base sees 0",
+            valued.totalDelta,
+            "PARTITION: the whole saving is pre-anchor, so the transaction base actually moves",
         )
         assert.deepEqual(
             summaryOccurrences(observe(f, f.raw).model),
@@ -690,7 +779,10 @@ describe("CP-ctx-058 R-C6 gate (b) — BLOCK prune IS expressed, now that the pr
         console.log(
             `[gate b block] R-C6: summary at ${JSON.stringify(beforeAt)} is GONE from the bound ` +
                 `projection; P total=${valued.totalDelta} (pre=${valued.preAnchorDelta} ` +
-                `post=${valued.postAnchorDelta}); live install credits ${installed.preAnchorDelta}`,
+                `post=${valued.postAnchorDelta}); live install credits ${installed.preAnchorDelta}; ` +
+                `carriers removed=${removedSummaryMessages}; carrier side=` +
+                `${viewSideOf([...beforeCarriers][0]!, views.partition)} ` +
+                `(E mass=${stagedSummaryMass}, framing=${PER_MESSAGE_OVERHEAD})`,
         )
     })
 })
