@@ -40,7 +40,7 @@
       "expectKills": [
         "MEASURED: the live census across mint and block-prune install",
         "the EXPLICIT path expresses it too, and its PERSISTED projection agrees with live",
-        "the UNBOUND projection keeps the summary and credits zero; the BOUND install removes it and credits"
+        "the bound projection removes the summary and credits what the live install credits"
       ],
       "expectKillsNote": "The blunt one, and it is here for a precise reason: step 0's whole result is that a BOUND install expresses a block prune while an UNBOUND one does not, and `installBoundCommit` is the single writer that makes the bound half true (`staged-queue.ts:2632` says so for regions: *\"installBoundCommit is the only installer of the region journal the sibling materializer renders from\"*). Disabling it collapses the bound route onto the unbound one, so all three render-absence assertions must fail.\n\nIt kills far more than the three named - every exact-record and block-store test depends on this line - and the extra kills are expected rather than off-target. What matters is that the three named ones are among them: if any survived, it would be passing in a world where NOTHING expresses a block prune, which is the degenerate agreement these cases exist to exclude."
     }

@@ -30,14 +30,23 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
     ProjectionValuationError,
+    cloneStateForValuation,
     priceViewInProjectionCurrency,
+    projectionBindInputsFor,
     renderProjectionValuationViews,
     requiresProjectionValuation,
     valueStagedQueueInProjectionCurrency,
 } from "../lib/tools/projection-queue-valuation.js"
+import {
+    prepareDegradedCommitCandidate,
+    prepareStagedQueue,
+    resolveAppliedCandidate,
+} from "../lib/state/staged-queue.js"
+import { measureMessageTokenPairFor } from "../lib/tools/compress.js"
 import { pairedBodyCounter } from "../lib/state/ordinary-accounting.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { blockGrantKey } from "../lib/messages/utils.js"
+import { resolveRequestTailBoundary } from "../lib/state/bind.js"
 import { updateContextUsage, applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { projectOverflow, PER_MESSAGE_OVERHEAD } from "../lib/messages/overflow-protection.js"
 import { cold, message, observe, productionFixture, text } from "./cp054-production-fixture.js"
@@ -152,6 +161,7 @@ function viewsOf(f: any) {
         logger: f.logger,
         messages: f.raw,
         compressionOmittedMessageIds: new Set<string>(),
+        bind: projectionBindInputsFor(f.state, f.config, f.raw),
     })
 }
 
@@ -169,6 +179,7 @@ describe("CP-ctx-058 ii-b-1c R-C3 (i) — SAME-METHOD IDENTITY", () => {
             logger: f.logger,
             messages: f.raw,
             compressionOmittedMessageIds: new Set<string>(),
+            bind: projectionBindInputsFor(f.state, f.config, f.raw),
         })
 
         // PREMISE: the queue genuinely moves the view. A zero figure would make every comparison
@@ -286,6 +297,7 @@ describe("CP-ctx-058 ii-b-1c — the failure disposition is RETAIN, never an app
                     logger: f.logger,
                     messages: f.raw,
                     compressionOmittedMessageIds: new Set<string>(),
+                    bind: projectionBindInputsFor(f.state, f.config, f.raw),
                 }),
             ProjectionValuationError,
             "a counting failure must throw, never degrade to an approximation",
@@ -563,8 +575,8 @@ describe("CP-ctx-058 ii-b-1c STEP 0 — does the LIVE install express a block pr
     })
 })
 
-describe("CP-ctx-058 ii-b-1c gate (b) — BLOCK prune is NOT expressed by design C (measured, cause named)", () => {
-    it("the UNBOUND projection keeps the summary and credits zero; the BOUND install removes it and credits", async () => {
+describe("CP-ctx-058 R-C6 gate (b) — BLOCK prune IS expressed, now that the projection binds", () => {
+    it("the bound projection removes the summary and credits what the live install credits", async () => {
         const { f, blockId } = await mintedBlockFixture()
         await stageGrantedBlockPrune(f, blockId, true)
 
@@ -584,42 +596,32 @@ describe("CP-ctx-058 ii-b-1c gate (b) — BLOCK prune is NOT expressed by design
             beforeText.includes("SUMMARY PROOF"),
             "premise: the before-view renders the real block's summary",
         )
-        // ⚠ MEASURED, RECORDED AS A FINDING, AND — SINCE STEP 0 — WITH ITS CAUSE NAMED.
+        // ⚠ R-C6 CLOSED THIS, SO THE CASE NOW ASSERTS THE INVERSE OF WHAT IT ONCE RECORDED.
         //
-        // §7.45 measured the survival below and could not say WHICH store retained the block;
-        // naming one on that evidence would have been a guess. Step 0 above supplies the missing
-        // half: the LIVE install of this same queue REMOVES the summary, on both application paths,
-        // and the persisted projection agrees with live. So this is a genuine projection/live
-        // divergence, and its cause is not a store at all — it is an ARGUMENT.
+        // §7.45 measured the summary SURVIVING the projected install with a P effect of exactly 0;
+        // §7.47 diagnosed the cause, which was an ARGUMENT rather than a store:
+        // `renderProjectionValuationViews` passed `bound = null` to `projectPostInstallState`
+        // (`execute.ts:740`), and an UNBOUND `installStagedQueue` withholds block-removal and
+        // region operations WHOLE and by design — "with no bound commit there is no removal
+        // record, so a block prune must be a TRUE NO-OP rather than a silent non-effect"
+        // (CP-033 B-1, `staged-queue.ts:2617-2643`) — through the single call
+        // `withheldStagedEffectsOf(blockRemovals, regionApplications)` at `:2466`.
         //
-        // `renderProjectionValuationViews` calls `projectPostInstallState(..., bound = null, ...)`,
-        // which forwards that `null` to `installStagedQueue` (`execute.ts:740`). There
-        // (`staged-queue.ts:2617-2643`, CP-033 B-1) an UNBOUND install withholds block-removal and
-        // region operations WHOLE and by design — "with no bound commit there is no removal record,
-        // so a block prune must be a TRUE NO-OP rather than a silent non-effect ... it adds no
-        // removal record to the graph, contributes no applied line item, and earns no token
-        // credit." The withholding is one call, `withheldStagedEffectsOf(computed.blockRemovals,
-        // computed.regionApplications)` (`:2466`), so REGION prune and REGION extract-distill are
-        // withheld by the SAME rule — predicted from that shared call, not measured here.
+        // The valuation now BINDS on its clone with the caller's inputs, so the projected install
+        // IS the install the live path performs. Hence the inversion: the summary is GONE from the
+        // after-view, and under P = E the figure EQUALS what the live bound install credits rather
+        // than the 0 it used to report.
         //
-        // The two figures below are the diagnosis by DEMONSTRATION rather than by source reading:
-        // the same staged queue, valued by design C and then installed for real. R-C5's
-        // tracelessness is what makes taking both from one fixture sound.
-        //
-        // NOT A SAFETY DEFECT, and the direction is what says so: an unexpressed kind credits ZERO,
-        // so the base is under-adjusted, the projection stays HIGHER than reality, and overflow
-        // withholds more than strictly necessary. It IS a capability gap — queue-first is the
-        // floor's cheapest recovery tier — and it stands against the module's own clause that a
-        // valuation "must never credit zero by absence". Closing it is a ruling, not a repair: it
-        // means giving the valuation a bound commit, which touches R-C5's clone discipline and the
-        // preflight's ordering. Left OPEN deliberately rather than guessed at.
+        // R-C7 stands behind that equality independently of R-C6: were anything the queue staged
+        // still withheld from the projected install, the valuation would REFUSE rather than credit
+        // it by absence. Mutation `cv` restores `bound = null`; `cw` removes the R-C7 check.
         const beforeAt = summaryOccurrences(views.beforeMessages)
         const afterAt = summaryOccurrences(views.afterMessages)
         assert.equal(beforeAt.length, 1, `premise: exactly one rendered summary before (${JSON.stringify(beforeAt)})`)
         assert.deepEqual(
             afterAt,
-            beforeAt,
-            "RECORDED: the block's summary survives the projected install unchanged",
+            [],
+            `R-C6: the BOUND projection EXPRESSES the block prune — the summary is gone (${JSON.stringify(afterAt)})`,
         )
         void afterText
 
@@ -629,30 +631,171 @@ describe("CP-ctx-058 ii-b-1c gate (b) — BLOCK prune is NOT expressed by design
             logger: f.logger,
             messages: f.raw,
             compressionOmittedMessageIds: new Set<string>(),
+            bind: projectionBindInputsFor(f.state, f.config, f.raw),
         })
-        assert.equal(
-            valued.totalDelta,
-            0,
-            "RECORDED: an unexpressed kind credits ZERO — never a fabricated saving",
-        )
-        // THE CONTRAST, and it carries its own non-zero premise. A pair of zeros agreeing would
-        // establish nothing — the degeneracy this CP's record names four times — so the real
-        // install's figure must be non-zero before the comparison means anything.
-        const installed = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-        assert.ok(installed, "premise: the same queue DOES install when bound")
+        // ⚠ NON-ZERO FIRST. Two zeros agreeing would establish nothing — the degeneracy this CP's
+        // record names four times — so the P figure must be real before any equality means
+        // anything.
+        // ⚠ NON-ZERO FIRST. Two zeros agreeing would establish nothing — the degeneracy this CP's
+        // record names four times — so the P figure must be real before any comparison means
+        // anything. It is the TOTAL that R-C6 restored: 0 before this landing, 29 now.
         assert.ok(
-            installed.preAnchorDelta > 0,
-            `premise: the bound install credits a non-zero figure (${installed.preAnchorDelta})`,
+            valued.totalDelta > 0,
+            `premise: the P figure is non-zero (${valued.totalDelta})`,
+        )
+        const installed = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        assert.ok(installed, "premise: the same queue installs live")
+
+        // ⚠ TWO DIVERGENCES AGAINST E, BOTH MEASURED AND BOTH REPORTED BY NAME RATHER THAN GATED.
+        //
+        // 1. MAGNITUDE — P totals 29 against E's 25, and the 4 is exactly
+        //    `PER_MESSAGE_OVERHEAD × 1`: design C credits the vanished summary MESSAGE's framing
+        //    envelope as well as its text, while E's removed-mass arithmetic credits the text
+        //    alone. This is §7.45's framing finding mirrored — there design C was MISSING framing
+        //    that E carried (−29); here it carries framing E omits (+4). Arguably design C's is
+        //    the truer figure, since the whole message really does leave the request. Reported,
+        //    not gated: it is the staging-vs-apply method difference calibration (ii) exists to
+        //    measure, and a gate could not tell "wrong" from "legitimately different".
+        //
+        // 2. ⚠ PARTITION — and this one is the consequential finding R-C6 EXPOSED. The entire
+        //    saving lands POST-anchor (`pre=0 post=29`), because `preAnchorMessageIdsOf` derives
+        //    the pre-anchor set from the LIVE RAW array, and a synthesized `msg_icm_summary_*`
+        //    message cannot be in it — measured: `inPreAnchorSet=false` with the set covering 9 of
+        //    10 raw messages. So a summary standing where a PRE-anchor range was is nonetheless
+        //    classified post-anchor, always. Since `hooks.ts` adjusts the transaction base by the
+        //    PRE-anchor half only, a block-only queue still moves the base by 0 — R-C6 restores
+        //    the credit into `totalDelta` while the base adjustment stays blind to it.
+        //
+        //    Direction is conservative (base under-adjusted → projection stays HIGHER), so it is a
+        //    capability gap rather than a safety defect — the same shape as the gap R-C6 just
+        //    closed, one layer down. It could not appear before R-C6, because a withheld kind
+        //    moved no synthesized message at all. NOT fixed here: classifying a synthesized
+        //    message is a partition design decision, and the current code resolves the anchor once
+        //    BY ID precisely because index alignment does not survive a compress.
+        assert.equal(
+            valued.totalDelta - installed.preAnchorDelta,
+            PER_MESSAGE_OVERHEAD,
+            "RECORDED: P exceeds E by exactly one message's framing envelope",
+        )
+        assert.equal(
+            valued.preAnchorDelta,
+            0,
+            "RECORDED: the synthesized summary is classified POST-anchor, so the base sees 0",
         )
         assert.deepEqual(
             summaryOccurrences(observe(f, f.raw).model),
             [],
-            "and the bound install removes the very summary the unbound projection kept",
+            "and live agrees with the projection that the summary is gone",
         )
         console.log(
-            `[gate b block] staged through the REAL producer; summary at ${JSON.stringify(beforeAt)} ` +
-                `survives the UNBOUND projection; P effect = ${valued.totalDelta}; ` +
-                `the BOUND install credits ${installed.preAnchorDelta} and removes it`,
+            `[gate b block] R-C6: summary at ${JSON.stringify(beforeAt)} is GONE from the bound ` +
+                `projection; P total=${valued.totalDelta} (pre=${valued.preAnchorDelta} ` +
+                `post=${valued.postAnchorDelta}); live install credits ${installed.preAnchorDelta}`,
+        )
+    })
+})
+
+/**
+ * ⚠ R-C7's TRIGGER, EVIDENCED DIRECTLY — because no mutation can reach it while R-C6 holds.
+ *
+ * R-C7 refuses to value a queue whose staged effects the projected install would withhold, and it
+ * asks the install's OWN rule to decide: `resolveAppliedCandidate`, the same function
+ * `installStagedQueue` consults at `staged-queue.ts:2643`, rather than a second predicate spelling
+ * the rule again here.
+ *
+ * While R-C6's clone-bind succeeds there is nothing to withhold, so a mutation that removes the
+ * refusal changes no observable — that is what defence in depth means, not dead code, and a
+ * mutation which cannot fail is not coverage. So the trigger is driven directly instead, in BOTH
+ * directions: live when unbound, silent when bound.
+ */
+describe("CP-ctx-058 R-C7 — the withheld-effects trigger is live and discriminating", () => {
+    it("the production predicate reports withheld seqs unbound, and none bound", async () => {
+        const { f, blockId } = await mintedBlockFixture()
+        await stageGrantedBlockPrune(f, blockId, true)
+
+        const clone = cloneStateForValuation(f.state)
+        const preparedClone = prepareStagedQueue(
+            clone,
+            f.raw,
+            f.logger,
+            measureMessageTokenPairFor(clone, new Set<string>()),
+        )
+        const unbound = prepareDegradedCommitCandidate(clone, preparedClone, null)
+
+        // POSITIVE — unbound, the block removal IS withheld, so R-C7 has something to refuse.
+        const withheldUnbound = resolveAppliedCandidate(unbound, null).withheldSeqs
+        assert.ok(
+            withheldUnbound.length > 0,
+            `R-C7's trigger is LIVE: an unbound install withholds this queue (${JSON.stringify(withheldUnbound)})`,
+        )
+
+        // ⚠ CONFUSABLE NEGATIVE — a predicate that ALWAYS reported withholding would satisfy the
+        // assertion above vacuously. Given a bound commit it must report nothing withheld.
+        assert.deepEqual(
+            [...resolveAppliedCandidate(unbound, {} as any).withheldSeqs],
+            [],
+            "and it DISCRIMINATES: given a bound commit it withholds nothing",
+        )
+    })
+})
+
+/**
+ * ⚠ THE MANDATORY SAME-TAIL TEST (R-C6), and the digest control cannot stand in for it.
+ *
+ * Round 4 measured that two commits binding the SAME `request-tail` identity make CJ-4.2 reject the
+ * whole queue: the validator re-checks the FIRST commit's exact record against the SECOND commit's
+ * pre-commit omit set and fails closed, naming a block the queue never touched
+ * (`compress-journal.ts:432`). R-C6 now performs TWO binds per preflight step over exactly one
+ * request tail — the clone-bind inside the valuation, then the live bind.
+ *
+ * If the clone-bind wrote through any bind-side store the selective spread shares, the live bind
+ * would hit precisely that rejection. The digest control would NOT catch it: the digest asserts
+ * live state is UNCHANGED, whereas the hazard here is that the live bind still SUCCEEDS. And it is
+ * reachable only on the P != E path, because that is the only path that clone-binds at all.
+ */
+describe("CP-ctx-058 R-C6 — clone-bind then live-bind over the SAME request tail", () => {
+    it("the P != E production sequence binds twice on one tail and still installs", async () => {
+        const f = await stagedOverflowFixture(MISMATCHED, "compress", 1)
+        const tx = f.state.overflowBoundEffects!.transaction!
+        assert.equal(
+            tx.requiresPValuation,
+            true,
+            "PREMISE: P != E, so the preflight genuinely clone-binds before it live-binds",
+        )
+        const tailBefore = resolveRequestTailBoundary(f.raw)
+        assert.ok(tailBefore, "PREMISE: the request tail is provable")
+
+        const marker = f.events.length
+        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
+        const events = f.events.slice(marker) as any[]
+
+        // POSITIVE CONTROL — the clone-bind actually ran. Without it this case would pass equally
+        // well on a step where no valuation happened, and would prove nothing whatever.
+        assert.ok(
+            events.some((e) => e.message === "Overflow queue valued in projection currency"),
+            `control: the P valuation ran (${JSON.stringify(events.map((e) => e.message)).slice(0, 300)})`,
+        )
+        assert.ok(applied, "the LIVE bind over the SAME tail still installs")
+        assert.ok(applied.opCount > 0, "and it applied the operation rather than voiding it")
+        assert.equal(f.state.stagedOps.length, 0, "the queue was consumed")
+
+        // THE DISCRIMINATOR — a shared bind-side store surfaces as a FAIL-CLOSED COMMIT, not as a
+        // state diff. CJ-4.2 arrives through exactly this warning.
+        assert.deepEqual(
+            events
+                .filter(
+                    (e) =>
+                        typeof e.message === "string" &&
+                        e.message.includes("Overflow queue auto-apply failed"),
+                )
+                .map((e) => String(e.fields?.error ?? "").slice(0, 200)),
+            [],
+            "no fail-closed commit on the second bind",
+        )
+        assert.deepEqual(
+            resolveRequestTailBoundary(f.raw),
+            tailBefore,
+            "and both binds saw ONE tail — the premise that makes this a collision test",
         )
     })
 })
@@ -679,6 +822,7 @@ describe("CP-ctx-058 ii-b-1c B8 OUTCOME — a P != E queue is valued in P, then 
             logger: f.logger,
             messages: f.raw,
             compressionOmittedMessageIds: new Set<string>(),
+            bind: projectionBindInputsFor(f.state, f.config, f.raw),
         })
         const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
         assert.ok(applied, `${name}: the queue installs`)

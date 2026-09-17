@@ -2456,19 +2456,37 @@ function degradedApplicationEffects(
  * twice is a repetition of arithmetic rather than a second evaluation of a counter — the
  * distinction that makes this shareable where a `RealSummaryValuation` was not.
  */
-function resolveAppliedCandidate(
+/**
+ * CP-ctx-058 R-C7 — EXPORTED so a caller can ask THE INSTALL'S OWN TRUTH about withholding.
+ *
+ * ⚠ Exported rather than re-derived, and the distinction is the whole point. The projection
+ * valuation must fail closed when a staged operation would not be expressed in the install it
+ * prices ("never credit zero by absence"), and the only sound way to ask that question is to ask
+ * the function that ANSWERS it for the install itself. A second predicate spelling the same rule
+ * is the two-descriptions drift class this CP has closed at four addresses — and it would be
+ * invisible here, because both copies would agree until the day the rule changed.
+ *
+ * `withheldSeqs` is additive: `withheldSeqCount` is retained for `installStagedQueue`'s
+ * `opCount` arithmetic, and the seqs let a refusal NAME what it refused rather than count it.
+ */
+export function resolveAppliedCandidate(
     prepared: Pick<PreparedQueueApplication, "candidate">,
     bound: BoundCommit | null | undefined,
-): { candidate: QueueApplicationCandidate; withheldSeqCount: number } {
+): {
+    candidate: QueueApplicationCandidate
+    withheldSeqCount: number
+    withheldSeqs: readonly number[]
+} {
     const computed = prepared.candidate
     const withheld = bound
         ? null
         : withheldStagedEffectsOf(computed.blockRemovals, computed.regionApplications)
     if (withheld === null || withheld.seqs.length === 0) {
-        return { candidate: computed, withheldSeqCount: 0 }
+        return { candidate: computed, withheldSeqCount: 0, withheldSeqs: [] }
     }
     return {
         withheldSeqCount: withheld.seqs.length,
+        withheldSeqs: withheld.seqs,
         candidate: {
             ...computed,
             totalDelta: computed.totalDelta - withheld.totalDelta,

@@ -28,7 +28,10 @@ import {
     applyQueueOnOverflowPreflight,
 } from "../lib/hooks.js"
 import { productionFixture } from "./cp054-production-fixture.js"
-import { valueStagedQueueInProjectionCurrency } from "../lib/tools/projection-queue-valuation.js"
+import {
+    projectionBindInputsFor,
+    valueStagedQueueInProjectionCurrency,
+} from "../lib/tools/projection-queue-valuation.js"
 import {
     applyOverflowProtection,
     projectOverflow,
@@ -423,6 +426,7 @@ describe("CP-058 L5b-i(b2-ii) fixes — the P != E retain gate is ENFORCED, not 
             logger: f.logger,
             messages: f.raw,
             compressionOmittedMessageIds: new Set<string>(),
+            bind: projectionBindInputsFor(f.state, f.config, f.raw),
         })
 
         const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())

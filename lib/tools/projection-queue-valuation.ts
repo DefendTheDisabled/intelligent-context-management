@@ -15,8 +15,19 @@ import { isMessageOutsideModelView } from "../shared-utils"
 import {
     prepareDegradedCommitCandidate,
     prepareStagedQueue,
+    resolveAppliedCandidate,
     valueQueueApplication,
+    type QueueCurrencyIdentity,
 } from "../state/staged-queue"
+import type { CommitBoundary } from "../state/types"
+import {
+    bindPreparedQueue,
+    resolveRequestTailBoundary,
+    type BoundCommit,
+} from "../state/bind"
+import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
+import { activeOrdinaryCounter, countBody } from "../state/ordinary-accounting"
+import { createCertifiedSiblingValuer } from "../messages/certified-closure-valuation"
 import { measureMessageTokenPairFor } from "./compress"
 import { projectPostInstallState } from "./execute"
 
@@ -155,11 +166,114 @@ export interface ScopedViewTotals {
 export interface ProjectionValuationViews {
     readonly counter: OverflowTokenCounter
     readonly preAnchorMessageIds: ReadonlySet<string>
+    /**
+     * R-C6 — the commit the after-view's install was bound with. Exposed so a test asserts against
+     * the producer's own bind rather than reconstructing one beside it (the premise-mismatch class
+     * that hid a total compound-ref preserve failure for nine days).
+     */
+    readonly bound: BoundCommit | null
     /** The state each view was rendered over — the walk's model-view predicate reads it. */
     readonly beforeState: SessionState
     readonly beforeMessages: WithParts[]
     readonly afterState: SessionState
     readonly afterMessages: WithParts[]
+}
+
+/**
+ * CP-ctx-058 R-C6 — THE BIND INPUTS, BUILT ONCE BY THE CALLER AND SPENT ON BOTH BINDS.
+ *
+ * ## Why the valuation must bind at all
+ *
+ * The projected after-view has to be **the same install the live path performs**, or the valuation
+ * prices a different event than the one that happens. Measured (§7.47): an UNBOUND
+ * `installStagedQueue` withholds block-removal and region operations WHOLE and by design (CP-033
+ * B-1, `staged-queue.ts:2617-2643`), so a `bound = null` projection silently priced three of six
+ * staged kinds at zero while the live install expressed all six.
+ *
+ * ## Why these four travel from the caller, and `valueCertifiedSiblings` does NOT
+ *
+ * ⚠ MEASURED, NOT STYLISTIC. `commitBoundary`, `currency` and the two counters are **state-free or
+ * identity-stable**: the counters read `ordinaryCounters`, whose object identity
+ * `cloneStateForValuation` deliberately preserves BY REFERENCE, so a counter built from live state
+ * *is* the clone's counter. Building them once is what makes P and E denominated by the same
+ * arithmetic rather than by two call sites that happen to agree.
+ *
+ * `valueCertifiedSiblings` is the exception, and sharing one instance would be a silent defect.
+ * `createCertifiedSiblingPresenter` captures its `state` BY REFERENCE and **memoizes** a
+ * compression snapshot on first use (`certified-closure-valuation.ts:168-179`), then reads
+ * `state.outputAuthority.outputs` and `.revisions` at call time (`:206`, `:214`, `:223`) — and
+ * `outputAuthority` is precisely what the clone deep-copies. One shared instance would therefore
+ * value the CLONE's bind against LIVE authority, and then hand the LIVE bind a snapshot cached
+ * during the clone's. So each bind builds its own over the state it is valuing: one definition,
+ * one counter pair, applied to its own subject. The equality that matters is asserted rather than
+ * assumed — the clone-bind and the live bind must agree under P = E.
+ *
+ * A count performed during the clone-bind is a count that really happened, and any use-mark it
+ * leaves lands on the CLONE, so a declined valuation still leaves no live trace.
+ */
+export interface ProjectionBindInputs {
+    /**
+     * `null` when the raw request tail cannot be proven (CB-4). The valuation then REFUSES rather
+     * than falling back to an unbound projection, because an unbound projection is exactly the
+     * partial-credit defect R-C7 closes.
+     */
+    readonly commitBoundary: CommitBoundary | null
+    /**
+     * ⚠ A RESOLVER, NOT A RESOLVED VALUE — and the difference is R-C5, measured.
+     *
+     * Resolving the currency MARKS the transaction it resolves: `resolveQueueCurrencyIdentity`
+     * calls `resolveStepOverflowCounter` (`overflow-protection.ts:701`), which writes
+     * `projectionBasisId` onto the bound transaction. Before R-C6 that call sat at the LIVE bind,
+     * after the valuation, so a declined valuation never reached it. Hoisting a resolved VALUE
+     * moved the write above the decline point, and the R-C5 digest control caught it immediately:
+     * `overflowBoundEffects.transaction.projectionBasisId: undefined -> "claude2"` on live state,
+     * on the declined outcome as well as the successful one.
+     *
+     * So the construction is hoisted while the MARK stays where each bind puts it: the clone-bind
+     * resolves against the clone, the live bind against live, exactly as it always did. One
+     * definition, two subjects — the same resolution the sibling valuer needs for the same reason.
+     * That the two agree is asserted rather than assumed.
+     */
+    readonly resolveCurrency: (state: SessionState) => QueueCurrencyIdentity
+    readonly countSummaryTokens: (storedSummary: string) => number
+    readonly countLegacySummaryTokens: (storedSummary: string) => number
+}
+
+/**
+ * THE ONE CONSTRUCTION of R-C6's bind inputs, so the preflight and every test build them alike.
+ *
+ * `commitBoundary` is returned rather than thrown on, because the caller owns the disposition: the
+ * preflight has its own CB-4 disclosure (`COMMIT_BOUNDARY_UNRESOLVED`) and returns null before
+ * valuing, while the valuation refuses with a `ProjectionValuationError`. Two dispositions, one
+ * resolution.
+ */
+export function projectionBindInputsFor(
+    state: SessionState,
+    config: PluginConfig,
+    messages: WithParts[],
+): ProjectionBindInputs {
+    return {
+        commitBoundary: resolveRequestTailBoundary(messages),
+        // Deliberately NOT resolved here — see `ProjectionBindInputs.resolveCurrency`. `state` is
+        // still taken so callers keep one construction site per step.
+        resolveCurrency: (subject) => resolveQueueCurrencyIdentity(subject, config, messages),
+        countSummaryTokens: (summary) => countBody(activeOrdinaryCounter(state), summary),
+        countLegacySummaryTokens: (summary) => countBody(state.ordinaryCounters.legacy, summary),
+    }
+}
+
+/**
+ * ONE input shape for both entry points, so the view producer and the arithmetic layer above it
+ * cannot drift apart in what they require.
+ */
+export interface ProjectionValuationInput {
+    state: SessionState
+    config: PluginConfig
+    logger: Logger
+    messages: WithParts[]
+    compressionOmittedMessageIds: ReadonlySet<string>
+    /** R-C6 — built ONCE by the caller and spent on this bind and on the live one alike. */
+    bind: ProjectionBindInputs
 }
 
 /**
@@ -375,13 +489,9 @@ function preAnchorMessageIdsOf(messages: WithParts[]): ReadonlySet<string> {
  * later explicit execute that can bind it with exact records, and withholding recovers the capacity
  * in the meantime.
  */
-export function valueStagedQueueInProjectionCurrency(input: {
-    state: SessionState
-    config: PluginConfig
-    logger: Logger
-    messages: WithParts[]
-    compressionOmittedMessageIds: ReadonlySet<string>
-}): ProjectionQueueEffect {
+export function valueStagedQueueInProjectionCurrency(
+    input: ProjectionValuationInput,
+): ProjectionQueueEffect {
     const views = renderProjectionValuationViews(input)
     try {
         const before = priceViewInProjectionCurrency(
@@ -436,13 +546,9 @@ function asProjectionValuationError(error: unknown): ProjectionValuationError {
  * §7.43 measured that neither view is perturbed relative to an unshared run. Budget: one state clone
  * + two message clones.
  */
-export function renderProjectionValuationViews(input: {
-    state: SessionState
-    config: PluginConfig
-    logger: Logger
-    messages: WithParts[]
-    compressionOmittedMessageIds: ReadonlySet<string>
-}): ProjectionValuationViews {
+export function renderProjectionValuationViews(
+    input: ProjectionValuationInput,
+): ProjectionValuationViews {
     const preAnchorMessageIds = preAnchorMessageIdsOf(input.messages)
     try {
         const valuationState = cloneStateForValuation(input.state)
@@ -458,27 +564,80 @@ export function renderProjectionValuationViews(input: {
         const beforeMessages = cloneMessagesForValuation(input.messages)
         renderValuationView(valuationState, beforeMessages, input.config, input.logger)
 
-        const prepared = prepareDegradedCommitCandidate(
+        // R-C6 — CB-4 FIRST. An unprovable request tail cannot bind, and an unbound projection is
+        // the partial-credit defect itself, so this refuses rather than degrading into it. The
+        // live path's own CB-4 gate gives the identical disposition: retain and withhold.
+        if (!input.bind.commitBoundary) {
+            throw new ProjectionValuationError(
+                "no provable raw request-tail sequence (CB-4), so the queue cannot be bound for " +
+                    "projection; it is unvalued in P and must be retained",
+            )
+        }
+
+        const preparedClone = prepareStagedQueue(
             valuationState,
-            prepareStagedQueue(
-                valuationState,
-                input.messages,
-                input.logger,
-                measureMessageTokenPairFor(valuationState, input.compressionOmittedMessageIds),
-            ),
-            null,
+            input.messages,
+            input.logger,
+            measureMessageTokenPairFor(valuationState, input.compressionOmittedMessageIds),
         )
-        // THE AFTER-VIEW RENDERS OVER A REAL POST-INSTALL PROJECTION. That is what makes one
-        // observable out of six intent kinds, and it is the line mutation `cn` removes.
+        // ⚠ THE CLONE-BIND — R-C6's whole point. `bound` is what turns the projected install into
+        // the install the live path performs; see `ProjectionBindInputs` for why the sibling
+        // valuer is built HERE, over the clone, while the counters travel from the caller.
+        const boundClone = bindPreparedQueue({
+            state: valuationState,
+            messages: input.messages,
+            prepared: preparedClone,
+            // R-C5 — resolved against the CLONE, so the basis mark lands there and a declined
+            // valuation leaves live state byte-identical.
+            currency: input.bind.resolveCurrency(valuationState),
+            commitBoundary: input.bind.commitBoundary,
+            countSummaryTokens: input.bind.countSummaryTokens,
+            countLegacySummaryTokens: input.bind.countLegacySummaryTokens,
+            valueCertifiedSiblings: createCertifiedSiblingValuer(valuationState, input.messages),
+            path: "overflow-preflight",
+            logger: input.logger,
+        })
+        const prepared = prepareDegradedCommitCandidate(valuationState, preparedClone, boundClone)
+        const effects = valueQueueApplication(
+            prepared,
+            boundClone,
+            {
+                countSummaryTokens: input.bind.countSummaryTokens,
+                countLegacySummaryTokens: input.bind.countLegacySummaryTokens,
+                valueCertifiedSiblings: createCertifiedSiblingValuer(
+                    valuationState,
+                    input.messages,
+                ),
+            },
+            input.logger,
+        )
+
+        // ⚠ R-C7 — NO SILENT PARTIAL CREDIT, asked of the install's own rule rather than of a
+        // second predicate that spells it here. `resolveAppliedCandidate` is the function
+        // `installStagedQueue` itself consults (`staged-queue.ts:2643`), so this cannot drift from
+        // what the projection will actually express. A queue that compiled empty or invalid binds
+        // to `null`, and every block-removal/region effect is then withheld — which would credit
+        // zero by absence, the one thing this module's contract forbids.
+        const { withheldSeqs } = resolveAppliedCandidate(prepared, boundClone)
+        if (withheldSeqs.length > 0) {
+            throw new ProjectionValuationError(
+                `the projected install would withhold staged effects (seq ` +
+                    `${[...withheldSeqs].sort((a, b) => a - b).join(", ")}), so a P figure would ` +
+                    `credit zero by absence for them; the queue is unvalued in P and must be retained`,
+            )
+        }
+
+        // THE AFTER-VIEW RENDERS OVER A REAL POST-INSTALL PROJECTION, now a BOUND one. That is what
+        // makes one observable out of six intent kinds, and it is the line mutation `cn` removes.
         const projected = projectPostInstallState(
             valuationState,
             prepared,
-            null,
+            boundClone,
             Date.now(),
             VALUATION_EVIDENCE,
             input.config,
             input.messages,
-            valueQueueApplication(prepared, null),
+            effects,
         )
         const afterMessages = cloneMessagesForValuation(input.messages)
         renderValuationView(projected, afterMessages, input.config, input.logger)
@@ -486,6 +645,7 @@ export function renderProjectionValuationViews(input: {
         return {
             counter,
             preAnchorMessageIds,
+            bound: boundClone,
             beforeState: valuationState,
             beforeMessages,
             afterState: projected,

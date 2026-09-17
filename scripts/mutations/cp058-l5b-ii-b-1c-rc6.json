@@ -1,0 +1,25 @@
+{
+  "landing": "CP-ctx-058 R-C6/R-C7 - bind on the clone; no silent partial credit",
+  "note": "knownRed is transferred PROGRAMMATICALLY from cp058-l5b-ii-b-1c-step0.json, never retyped. `cv` anchors on a pure-ASCII CODE line.\n\n⚠ WHY THERE IS NO `cw` ROW, STATED RATHER THAN QUIETLY OMITTED. `cw` was specified as 'the withheld-effects check removed', whose consequence was described in combination with `cv` ('with cv the block case credits 0'). This harness applies exactly ONE find/replace per mutation (`cp058-mutations.ps1:211`), so `cw` cannot be combined with `cv`, and STANDALONE it kills nothing: while R-C6's clone-bind succeeds, `resolveAppliedCandidate` withholds nothing, so removing R-C7's refusal changes no observable. That is not a defect in R-C7 - it is what DEFENCE IN DEPTH means. R-C7 guards a state R-C6 prevents, so no test can distinguish its presence while R-C6 holds, and a mutation that cannot fail is not coverage. Recording it as a survivor would be false; recording it as a kill would be worse.\n\nR-C7 is therefore evidenced DIRECTLY instead, which is stronger than a mutation: `tests/cp058-l5b-ii-b-projection-valuation.test.ts` drives the production predicate `resolveAppliedCandidate(prepared, null)` on the real block queue and asserts it reports withheld seqs - i.e. that R-C7's trigger is live and non-degenerate - and `cv` below exercises the unbound path end to end.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "cv",
+      "description": "the clone-bind is skipped, restoring the unbound projection R-C6 replaced",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        const boundClone = bindPreparedQueue({",
+      "replace": "        const boundClone: any = false && bindPreparedQueue({",
+      "type": "type-1",
+      "expectKills": [
+        "the bound projection removes the summary and credits what the live install credits",
+        "the P != E production sequence binds twice on one tail and still installs",
+        "legacy-E x BYTELEN P installs, base adjusted in P",
+        "legacy-E x CLAUDE2x1.35 P installs, base adjusted in P"
+      ],
+      "expectKillsNote": "`false && bindPreparedQueue({...})` evaluates to a falsy value without removing the call's syntax, so the projection installs UNBOUND exactly as it did before R-C6. Two things must then break, and they break for different reasons - which is why both are named.\n\nThe block case fails because the summary survives the projected install again and the figure collapses to 0 (measured before R-C6: P total 0 against a live 25). The P != E rows and the same-tail case fail because R-C7 now REFUSES an unbound projection rather than crediting it by absence, so `valueStagedQueueInProjectionCurrency` throws `ProjectionValuationError` and the preflight retains instead of installing.\n\nThat second half is the important one: it is `cv` that makes R-C7 observable at all, because R-C7 only has work to do when the bind is absent."
+    }
+  ]
+}

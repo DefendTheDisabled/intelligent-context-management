@@ -40,6 +40,7 @@ import { stageOperation } from "../lib/state/staged-queue.js"
 import { buildOverflowProjectionTransaction } from "../lib/messages/overflow-currency.js"
 import {
     ProjectionValuationError,
+    projectionBindInputsFor,
     renderProjectionValuationViews,
     valueStagedQueueInProjectionCurrency,
 } from "../lib/tools/projection-queue-valuation.js"
@@ -171,6 +172,31 @@ function snapshot(value: unknown): unknown {
     return structuredClone(value)
 }
 
+/** Which PATHS differ — the digest says "something moved"; this says what. */
+function diffPaths(a: any, b: any, path = "", out: string[] = [], depth = 0): string[] {
+    if (depth > 7 || out.length > 30 || a === b) return out
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object") {
+        out.push(`${path}: ${String(JSON.stringify(a)).slice(0, 70)} -> ${String(JSON.stringify(b)).slice(0, 70)}`)
+        return out
+    }
+    if (a instanceof Map || b instanceof Map) {
+        const as = a instanceof Map ? a.size : -1
+        const bs = b instanceof Map ? b.size : -1
+        if (as !== bs) out.push(`${path}: Map size ${as} -> ${bs}`)
+        return out
+    }
+    if (a instanceof Set || b instanceof Set) {
+        const as = a instanceof Set ? a.size : -1
+        const bs = b instanceof Set ? b.size : -1
+        if (as !== bs) out.push(`${path}: Set size ${as} -> ${bs}`)
+        return out
+    }
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+        diffPaths(a[k], b[k], path ? `${path}.${k}` : k, out, depth + 1)
+    }
+    return out
+}
+
 /**
  * Every ADDRESSABLE form in a rendered view: tool outputs by callID, text/reasoning by part id.
  *
@@ -203,6 +229,7 @@ function viewsOf(state: SessionState, msgs: any[], config = makeConfig()) {
         logger: noopLogger,
         messages: msgs,
         compressionOmittedMessageIds: new Set<string>(),
+        bind: projectionBindInputsFor(state, config, msgs),
     })
     return {
         views,
@@ -220,6 +247,16 @@ function changedAddresses(before: Map<string, string>, after: Map<string, string
 // Gate (a) — isolation
 // ================================================================================================
 
+/**
+ * ⚠ R-C5 EXTENDED — this control now covers R-C6's CLONE-BIND, and it earned that claim.
+ *
+ * The valuation no longer only renders: it prepares AND BINDS on its clone. So prepare, bind, the
+ * counter resolution and both renders all run inside this window, on both outcomes. That the window
+ * genuinely reaches the clone-bind is not asserted here but DEMONSTRATED by history: when R-C6 first
+ * hoisted a resolved currency, this control failed immediately on both cases with
+ * `overflowBoundEffects.transaction.projectionBasisId: undefined -> "claude2"` — a write no earlier
+ * landing could produce. The L5a hazard runs both ways, and this is the instrument that says which.
+ */
 describe("CP-ctx-058 ii-b-1c gate (a) — R-C5: the valuation phase never touches live state", () => {
     it("live SessionState and output.messages are byte-identical across a SUCCESSFUL valuation", () => {
         const live = seeded()
@@ -233,8 +270,20 @@ describe("CP-ctx-058 ii-b-1c gate (a) — R-C5: the valuation phase never touche
         assert.ok(before.size > 0, "premise: the before-view rendered addressable forms")
         assert.ok(after.size > 0, "premise: the after-view rendered addressable forms")
 
-        assert.deepStrictEqual(live, liveBefore, "live SessionState must be byte-identical")
-        assert.deepStrictEqual(msgs, msgsBefore, "output.messages must be byte-identical")
+        // The digest says "something moved"; `diffPaths` says WHAT, folded into the failure message
+        // rather than printed, so a regression names its own path. R-C6 needed exactly this: the
+        // control fired with `overflowBoundEffects.transaction.projectionBasisId: undefined ->
+        // "claude2"`, which located the hoisted currency resolution in one step instead of a hunt.
+        assert.deepStrictEqual(
+            live,
+            liveBefore,
+            `live SessionState must be byte-identical — moved: ${JSON.stringify(diffPaths(liveBefore, live))}`,
+        )
+        assert.deepStrictEqual(
+            msgs,
+            msgsBefore,
+            `output.messages must be byte-identical — moved: ${JSON.stringify(diffPaths(msgsBefore, msgs))}`,
+        )
     })
 
     it("and across a DECLINED one — a failed valuation leaves no trace either", () => {
@@ -261,13 +310,22 @@ describe("CP-ctx-058 ii-b-1c gate (a) — R-C5: the valuation phase never touche
                     logger: noopLogger,
                     messages: msgs,
                     compressionOmittedMessageIds: new Set<string>(),
+                    bind: projectionBindInputsFor(live, makeConfig(), msgs),
                 }),
             ProjectionValuationError,
             "premise: it declines",
         )
 
-        assert.deepStrictEqual(live, liveBefore, "a DECLINE must leave live SessionState untouched")
-        assert.deepStrictEqual(msgs, msgsBefore, "a DECLINE must leave output.messages untouched")
+        assert.deepStrictEqual(
+            live,
+            liveBefore,
+            `a DECLINE must leave live SessionState untouched — moved: ${JSON.stringify(diffPaths(liveBefore, live))}`,
+        )
+        assert.deepStrictEqual(
+            msgs,
+            msgsBefore,
+            `a DECLINE must leave output.messages untouched — moved: ${JSON.stringify(diffPaths(msgsBefore, msgs))}`,
+        )
     })
 
     it("POSITIVE CONTROL — the digest detects the mutations it is meant to catch", () => {
@@ -352,6 +410,7 @@ describe("CP-ctx-058 ii-b-1c — an unrendered queue credits ZERO, never a fabri
             logger: noopLogger,
             messages: msgs,
             compressionOmittedMessageIds: new Set<string>(),
+            bind: projectionBindInputsFor(state, makeConfig(), msgs),
         })
 
         // PREMISE: the views are non-degenerate — real mass was priced on both sides. Two empty
@@ -422,6 +481,7 @@ describe("CP-ctx-058 ii-b-1c — the P effect is PARTITIONED at the anchor", () 
             logger: noopLogger,
             messages: msgs,
             compressionOmittedMessageIds: new Set<string>(),
+            bind: projectionBindInputsFor(state, makeConfig(), msgs),
         })
 
         // PREMISE: BOTH sides carry real mass. If either were zero the partition claim below would

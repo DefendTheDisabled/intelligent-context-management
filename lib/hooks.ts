@@ -110,6 +110,7 @@ import {
 import { buildUnrenderableBlocksWarning } from "./state/compress-journal"
 import { measureMessageTokenPairFor } from "./tools/compress"
 import {
+    projectionBindInputsFor,
     requiresProjectionValuation,
     valueStagedQueueInProjectionCurrency,
     type ProjectionQueueEffect,
@@ -376,6 +377,51 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
 
+    // CB-4 — the exact raw request-tail boundary, HOISTED ABOVE THE VALUATION (R-C6).
+    //
+    // It moved because the valuation now BINDS on its clone, and a bind needs this boundary. The
+    // gate keeps its disposition exactly: `null` means the tail sequence cannot be proven, and
+    // CJ-5/§2.4/§4.2/§9 rule 2 all give one answer — do not autoapply, retain the queue and
+    // withhold. Resolving it here also means a queue that cannot commit is never valued, and the
+    // `COMMIT_BOUNDARY_UNRESOLVED` disclosure still fires for exactly the population it described.
+    //
+    // It does NOT degrade the way CB-3 does, and the asymmetry is the point. Overflow's autoapply
+    // is ICM's own convenience, not something the agent asked for: declining it costs nothing the
+    // agent chose, the queue survives intact for a later *explicit* execute that can bind it with
+    // exact records, and withholding is overflow's native, always transport-safe recovery.
+    // Applying here without records would spend the queue's one chance at an exact commit to save
+    // a step ICM was going to protect anyway.
+    //
+    // Resolving before `prepareStagedQueue` remains deliberate: preparing first would advance
+    // `managementActivityGeneration` (CP-042 obligation 1) for an attempt that never mutates
+    // anything.
+    const bindInputs = projectionBindInputsFor(state, config, messages)
+    const commitBoundary = bindInputs.commitBoundary
+    if (!commitBoundary) {
+        // The shared signature, with the disposition that distinguishes this site from the
+        // two degrade entrances: nothing is applied here, so `noteCommitDegraded` is
+        // deliberately NOT called — there is no capability loss for an operator warning to
+        // report, and raising one would be a false positive.
+        logger.warn(COMMIT_BOUNDARY_UNRESOLVED, {
+            path: "overflow-preflight",
+            disposition: "retained-and-withheld",
+            reason: "no provable raw request-tail sequence (CB-4) — queue retained, withholding instead",
+            opCount: state.stagedOps.length,
+        })
+        return null
+    }
+
+    // CP-ctx-058 R-C6 — THE BIND INPUTS, BUILT ONCE AND SPENT ON BOTH BINDS.
+    //
+    // The clone-bind inside the valuation and the live bind below must be denominated by the same
+    // arithmetic, and building them once is what guarantees that rather than leaving two call
+    // sites to happen to agree. The counters are safe to share because `ordinaryCounters`' object
+    // identity is preserved BY REFERENCE through `cloneStateForValuation`, so a counter built here
+    // IS the clone's counter. `valueCertifiedSiblings` is deliberately NOT built here: it captures
+    // its state by reference and memoizes a compression snapshot, so each bind builds its own over
+    // the state it values (see `ProjectionBindInputs`).
+    // Built above by `projectionBindInputsFor`, the single construction the tests drive too.
+
     // CP-ctx-058 §5.3 step 4 — ACTIVATED. P != E NO LONGER MEANS "RETAIN"; IT MEANS "VALUE IN P".
     //
     // Staged effects are valued in E, the ordinary epoch's arithmetic. When an admitted
@@ -418,6 +464,8 @@ export function applyQueueOnOverflowPreflight(
                 logger,
                 messages,
                 compressionOmittedMessageIds,
+                // R-C6 — the SAME object the live bind below spends.
+                bind: bindInputs,
             })
         } catch (error) {
             logger.warn(
@@ -448,37 +496,6 @@ export function applyQueueOnOverflowPreflight(
             disposition: "retained-and-withheld",
             opCount: state.stagedOps.length,
             ordinaryCounterEpoch: state.ordinaryCounterEpoch,
-        })
-        return null
-    }
-
-    // CB-4 — the exact raw request-tail boundary, resolved BEFORE anything is prepared.
-    //
-    // `null` means the tail sequence cannot be proven, and CJ-5/§2.4/§4.2/§9 rule 2 all give
-    // one disposition for that: **do not autoapply — retain the queue and withhold.** This is
-    // the realization of those clauses, not a deferral of them.
-    //
-    // It does NOT degrade the way CB-3 does, and the asymmetry is the point. Overflow's
-    // autoapply is ICM's own convenience, not something the agent asked for: declining it
-    // costs nothing the agent chose, the queue survives intact for a later *explicit*
-    // execute that can bind it with exact records, and withholding is overflow's native,
-    // always transport-safe recovery. Applying here without records would spend the queue's
-    // one chance at an exact commit to save a step ICM was going to protect anyway.
-    //
-    // Resolving before `prepareStagedQueue` is deliberate: preparing first would advance
-    // `managementActivityGeneration` (CP-042 obligation 1) for an attempt that never
-    // mutates anything.
-    const commitBoundary = resolveRequestTailBoundary(messages)
-    if (!commitBoundary) {
-        // The shared signature, with the disposition that distinguishes this site from the
-        // two degrade entrances: nothing is applied here, so `noteCommitDegraded` is
-        // deliberately NOT called — there is no capability loss for an operator warning to
-        // report, and raising one would be a false positive.
-        logger.warn(COMMIT_BOUNDARY_UNRESOLVED, {
-            path: "overflow-preflight",
-            disposition: "retained-and-withheld",
-            reason: "no provable raw request-tail sequence (CB-4) — queue retained, withholding instead",
-            opCount: state.stagedOps.length,
         })
         return null
     }
@@ -563,19 +580,27 @@ export function applyQueueOnOverflowPreflight(
         // were constructed separately, the only thing keeping a bound apply and a degraded apply
         // on the same currency would be that two call sites happened to agree.
         const realSummaryValuation: RealSummaryValuation = {
-            countSummaryTokens: (summary) => countBody(activeOrdinaryCounter(state), summary),
-            countLegacySummaryTokens: (summary) =>
-                countBody(state.ordinaryCounters.legacy, summary),
+            // R-C6 — the counters HOISTED above the valuation, so the clone-bind and this bind are
+            // denominated by one construction rather than by two that happen to agree.
+            countSummaryTokens: bindInputs.countSummaryTokens,
+            countLegacySummaryTokens: bindInputs.countLegacySummaryTokens,
             // ONE valuer for this application, for the same reason the object itself is built
             // once: the binder and the degraded arm must price the certified closure against the
             // same snapshot and the same counter pair, not merely reach equal numbers.
+            //
+            // ⚠ Built HERE rather than hoisted, and that is R-C6's one deliberate exception. This
+            // valuer captures its state by reference and memoizes a compression snapshot on first
+            // use, so a single instance shared with the clone-bind would value this bind against a
+            // snapshot cached over the CLONE. Each bind builds its own over the state it values.
             valueCertifiedSiblings: createCertifiedSiblingValuer(state, messages),
         }
         const bound = bindPreparedQueue({
             state,
             messages,
             prepared,
-            currency: resolveQueueCurrencyIdentity(state, config, messages),
+            // R-C5 — resolved against LIVE here, exactly as it was before R-C6 hoisted the
+            // construction. The mark lands where it always did: on a step that actually binds.
+            currency: bindInputs.resolveCurrency(state),
             commitBoundary,
             countSummaryTokens: realSummaryValuation.countSummaryTokens,
             countLegacySummaryTokens: realSummaryValuation.countLegacySummaryTokens,
