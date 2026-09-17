@@ -324,7 +324,7 @@ describe("CP-ctx-058 §5.3 step 6 — establish versus carry", () => {
         assert.equal(state.contextCountBasis?.origin, "overflow-projection", "PREMISE: O is carried")
 
         const messages = [assistant(state, "a1", 100, 80_000)]
-        armPostManagementBaseline(state, messages, 40_000, 4, 40_000, "explicit-v3")
+        armPostManagementBaseline(state, messages, 40_000, 4)
 
         const basis = state.contextCountBasis
         assert.equal(basis?.origin, "ordinary-epoch", "a baseline replaces the value, so it re-establishes")
@@ -693,7 +693,7 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
         // "derived carries" rule tagged exactly this number `overflow-projection` and re-armed its
         // consumed reasoning.
         const messages = [assistant(state, "a1", 100, 40_000)]
-        armPostManagementBaseline(state, messages, 73_151, 90, 73_151, "explicit-v3")
+        armPostManagementBaseline(state, messages, 73_151, 90)
 
         const basis = state.contextCountBasis
         assert.equal(basis?.origin, "ordinary-epoch", "a HOLD is anchored E, not a descendant of O")
@@ -1297,7 +1297,7 @@ describe("CP-ctx-058 R11 ca - a refusal is THIS transform's decision, not a stan
     it("an armed post-management baseline on the NEXT overflow-only transform likewise recovers", async () => {
         const { state, cfg } = await refusedOverflowOnly()
         const view = [toolMessage(state, "t3", 400, "later")]
-        armPostManagementBaseline(state, view, 45_000, 5, 45_000, "explicit-v3")
+        armPostManagementBaseline(state, view, 45_000, 5)
         assert.equal(
             state.contextAwareness.lastTokenCount,
             45_000,

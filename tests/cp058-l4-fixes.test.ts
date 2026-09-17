@@ -31,7 +31,7 @@ import {
     countInformational,
     resolveInformationalBasis,
 } from "../lib/messages/informational-basis.js"
-import { pairedBodyCounter } from "../lib/state/ordinary-accounting.js"
+import { countBody, selectedBodyCounter } from "../lib/state/ordinary-accounting.js"
 import { estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
@@ -848,7 +848,7 @@ describe("CP-058 L4 fix — the disclosure waits for THIS session's counting (R3
         // and disclosed nothing — its log deferring "basis selected but not yet used" while
         // informational valuation was unavailable at that ingress.
         const state = sessionWithRequest("ses_ord")
-        pairedBodyCounter(state).count("some body text")
+        countBody(selectedBodyCounter(state), "some body text")
         assert.equal(
             hasCounterBeenUsed(state.countedProfileIds, legacyProfile(state)),
             true,
@@ -856,18 +856,18 @@ describe("CP-058 L4 fix — the disclosure waits for THIS session's counting (R3
         )
     })
 
-    it("CONTROL: obtaining the paired counter without counting marks nothing", async () => {
+    it("CONTROL: obtaining the selected counter without counting marks nothing", async () => {
         // Selection is not use — the distinction R3's predecessor got wrong. Building the counter
         // must not mark; only `.count()` does.
         const state = sessionWithRequest("ses_ord_ctl")
-        pairedBodyCounter(state)
+        selectedBodyCounter(state)
         assert.equal(hasCounterBeenUsed(state.countedProfileIds, legacyProfile(state)), false)
     })
 
     it("⚠ ORDINARY-only use produces exactly ONE notice at the ingress", async () => {
         // The user-visible consequence, which is what the should-fix is actually about.
         const state = sessionWithRequest("ses_ord_notice")
-        pairedBodyCounter(state).count("some body text")
+        countBody(selectedBodyCounter(state), "some body text")
         await noteBasisUseAtIngress(
             clientFor("ses_ord_notice"),
             state,
@@ -881,7 +881,7 @@ describe("CP-058 L4 fix — the disclosure waits for THIS session's counting (R3
     it("CONTROL: a session with ordinary counting elsewhere still discloses only for itself", async () => {
         const counted = sessionWithRequest("ses_ord_a")
         const silent = sessionWithRequest("ses_ord_b")
-        pairedBodyCounter(counted).count("body")
+        countBody(selectedBodyCounter(counted), "body")
         await noteBasisUseAtIngress(clientFor("ses_ord_b"), silent, "ses_ord_b", noopLogger, "probe")
         assert.equal(
             takeUnattemptedBasisNotices().length,
@@ -986,7 +986,9 @@ describe("CP-058 L4 fix — the disclosure waits for THIS session's counting (R3
     it("⚠ PRODUCER: HOLD growth alone discloses (L4 fixes 4)", async () => {
         // Astra's reproduction. `estimatePostAnchorGrowth` resolves its own counter and calls
         // `countBody` directly — bypassing the mark that L4 fixes 3 put inside
-        // `pairedBodyCounter().count()`. Before the binding, a restored legacy HOLD plus
+        // the paired counter's `.count()` (`pairedBodyCounter`, retired by L6b; its successor
+        // `selectedBodyCounter` returns the session-bound counter itself, and `countBody` marks
+        // through it). Before the binding, a restored legacy HOLD plus
         // post-anchor text counted twice and disclosed NOTHING with `countedProfileIds` empty.
         //
         // It now marks because the counter it resolves is SESSION-BOUND, which is the same reason

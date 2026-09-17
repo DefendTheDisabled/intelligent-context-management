@@ -821,7 +821,6 @@ describe("CP-ctx-058 R-C6 — the added clone-bind's cost, as a share of the uni
             currency: inputs.resolveCurrency(clone),
             commitBoundary: inputs.commitBoundary,
             countSummaryTokens: inputs.countSummaryTokens,
-            countLegacySummaryTokens: inputs.countLegacySummaryTokens,
             valueCertifiedSiblings: createCertifiedSiblingValuer(clone, big),
             path: "overflow-preflight",
             logger: noopLogger,

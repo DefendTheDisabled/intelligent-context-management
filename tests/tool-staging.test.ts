@@ -920,10 +920,6 @@ describe("execute-management tool", () => {
             guardCurrentTurn: true,
             newSummaryTokens: ordinarySummaryTokens,
             liveRemoved: ordinarySummaryTokens + EXECUTE_FIXTURE_COMPRESS_DELTA,
-            legacyTokens: {
-                removed: legacySummaryTokens + EXECUTE_FIXTURE_COMPRESS_DELTA,
-                summary: legacySummaryTokens,
-            },
             plannedDelta: EXECUTE_FIXTURE_COMPRESS_DELTA,
             origins: new Map(),
         })

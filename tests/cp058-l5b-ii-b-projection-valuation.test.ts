@@ -49,7 +49,7 @@ import {
     removedMassOverhead,
     resolveRemovedMassRepresentation,
 } from "../lib/tools/compress.js"
-import { countBody, pairedBodyCounter } from "../lib/state/ordinary-accounting.js"
+import { countBody, selectedBodyCounter } from "../lib/state/ordinary-accounting.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { createDistillTool } from "../lib/tools/distill.js"
@@ -95,10 +95,10 @@ const MATCHED = {
  * it is enforced at the seam rather than here.
  */
 function counterEqualToOrdinary(state: any): OverflowTokenCounter {
-    const counters = pairedBodyCounter(state)
+    const counter = selectedBodyCounter(state)
     return {
-        count: (t: string) => counters.ordinary.count(t),
-        countBatch: (ts: readonly string[]) => counters.ordinary.countBatch([...ts]),
+        count: (t: string) => counter.count(t),
+        countBatch: (ts: readonly string[]) => counter.countBatch([...ts]),
         kind: "calibration-equal-to-ordinary",
     }
 }
@@ -508,7 +508,7 @@ describe("CP-ctx-058 ii-b-1c — the −25 residual, ITEMISED", () => {
             rep.omittedMessageIds,
             rep.unwithheldActive,
         )
-        const counters = pairedBodyCounter(f.state)
+        const counter = selectedBodyCounter(f.state)
         const only = (k: "msgCount" | "toolCount" | "thinkingCount") =>
             removedMassOverhead({
                 contents: [],
@@ -516,11 +516,11 @@ describe("CP-ctx-058 ii-b-1c — the −25 residual, ITEMISED", () => {
                 toolCount: k === "toolCount" ? collected.toolCount : 0,
                 thinkingCount: k === "thinkingCount" ? collected.thinkingCount : 0,
             })
-        const eText = countBody(counters.ordinary, collected.contents)
+        const eText = countBody(counter, collected.contents)
         const eMsgOverhead = only("msgCount")
         const eToolOverhead = only("toolCount")
         const eThinkOverhead = only("thinkingCount")
-        const eConsumedSummaries = countBody(counters.ordinary, rep.consumedSummaries)
+        const eConsumedSummaries = countBody(counter, rep.consumedSummaries)
         // THE PRODUCER'S OWN SCALAR, not a re-count. The op carries `expandedSummary` (the text)
         // and `newSummaryTokens` (its counted cost); there is no `op.summary`, and asking
         // `countBody` for one returned 0 — a term that silently vanished from the first draft of
@@ -963,10 +963,13 @@ describe("CP-ctx-058 R-C6 gate (b) — BLOCK prune IS expressed, now that the pr
         // Without this the framing identity below would compare a measured P against an
         // unestablished E — an equality between two unestablished figures is satisfiable by
         // coincidence, which is the degeneracy this CP's record names repeatedly.
-        // `.ordinary` is the half the producer itself spends: `plannedTokens += tokens.ordinary`
-        // (`prune-shared.ts:750`), the pair's other half being the legacy twin L6 retires.
+        // ⚠ CP-ctx-058 L6b — `tokens` IS THE SCALAR THE PRODUCER SPENDS. This read was
+        // `b.tokens?.ordinary`, the ordinary half of the retired `BodyCountPair`; L6b collapsed
+        // that pair to a number, so the half-selector now yields `undefined` and the premise
+        // measures zero. `blocks` is `any` here, so the compiler saw nothing — the PREMISE
+        // ASSERTION is what caught it, which is exactly why this file states its premises.
         const stagedSummaryMass = ((f.state.stagedOps[0] as any).blocks as any[]).reduce(
-            (n: number, b: any) => n + (b.tokens?.ordinary ?? 0),
+            (n: number, b: any) => n + (b.tokens ?? 0),
             0,
         )
         assert.ok(stagedSummaryMass > 0, "premise: the staged block carries a non-zero summary mass")

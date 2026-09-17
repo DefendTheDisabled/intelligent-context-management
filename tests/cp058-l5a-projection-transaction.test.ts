@@ -309,7 +309,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         const { registry: counters } = await registry()
         const state = acceptedState(counters)
         const anchor = assistant(state, "a1", 100, 900_000)
-        armPostManagementBaseline(state, [anchor], 400_000, 40, 410_000, "explicit-v3")
+        armPostManagementBaseline(state, [anchor], 400_000, 40)
         updateContextUsage(state, testConfig(), noopLogger, [anchor], new Set(), false)
 
         const tx = state.overflowBoundEffects.transaction
@@ -330,7 +330,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         // §5.2 is explicit that E must NOT be relabelled Q here.
         state.modelLimitsFor = { ...HAIKU } as any
         const anchor = assistant(state, "a1", 100, 900_000)
-        armPostManagementBaseline(state, [anchor], 400_000, 40, 410_000, "explicit-v3")
+        armPostManagementBaseline(state, [anchor], 400_000, 40)
         updateContextUsage(state, testConfig(), noopLogger, [anchor], new Set(), false)
 
         const tx = state.overflowBoundEffects.transaction
@@ -370,7 +370,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         // `explicit-v3` is the arming source; the HOLD is established by the baseline being active
         // under a derived count, which is what the binder reads. ("hold" is a `current` source, not
         // an arming source — the two vocabularies are separate.)
-        armPostManagementBaseline(state, [anchor], 400_000, 40, 400_000, "explicit-v3")
+        armPostManagementBaseline(state, [anchor], 400_000, 40)
         updateContextUsage(state, testConfig(), noopLogger, [anchor], new Set(), false)
 
         const tx = state.overflowBoundEffects.transaction
@@ -714,7 +714,7 @@ describe("CP-ctx-058 L5a §5.4 — a counter failure never aborts the request", 
         const { registry: counters } = await registry(failingPrimitive)
         const state = acceptedState(counters)
         const anchor = assistant(state, "a1", 100, 900_000)
-        armPostManagementBaseline(state, [anchor], 400_000, 40, 410_000, "explicit-v3")
+        armPostManagementBaseline(state, [anchor], 400_000, 40)
         const retained = state.contextAwareness.lastTokenCount
         const retainedEpoch = state.ordinaryCounterEpoch
         // Post-anchor content the HOLD walk must count — and cannot.
@@ -741,7 +741,7 @@ describe("CP-ctx-058 L5a §5.4 — a counter failure never aborts the request", 
         const { registry: counters } = await registry()
         const state = acceptedState(counters)
         const anchor = assistant(state, "a1", 100, 900_000)
-        armPostManagementBaseline(state, [anchor], 400_000, 40, 410_000, "explicit-v3")
+        armPostManagementBaseline(state, [anchor], 400_000, 40)
         state.ordinaryCounterpart.baseline = null
         assert.throws(
             () => updateContextUsage(state, testConfig(), noopLogger, [anchor], new Set(), false),

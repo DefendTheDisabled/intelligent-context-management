@@ -288,7 +288,7 @@ describe("CP-058 L5a fixes B1 — lineage discrimination at binding", () => {
         await counters.prepareFor(GPT as any)
         const state = measuredState(counters, OPUS, GPT)
         const anchor = assistant(state, "a1", 100, 900_000)
-        armPostManagementBaseline(state, [anchor], 400_000, 40, 410_000, "explicit-v3")
+        armPostManagementBaseline(state, [anchor], 400_000, 40)
         updateContextUsage(state, testConfig(), noopLogger, [anchor], new Set(), false)
 
         const tx = state.overflowBoundEffects.transaction
@@ -761,7 +761,7 @@ describe("CP-058 L5a fixes 2 B5 — measured bases take Q, including a declared 
         await counters.prepareFor(GPT as any)
         const state = measuredState(counters, OPUS, GPT)
         const anchor = assistant(state, "a1", 100, 400_000)
-        armPostManagementBaseline(state, [anchor], 102_500, 10, 102_500, "explicit-v3")
+        armPostManagementBaseline(state, [anchor], 102_500, 10)
         // A genuine STRICTLY-POST-ANCHOR reading: R1 adopts it unconditionally.
         const fresh = assistant(state, "a2", 200, 102_500)
         updateContextUsage(state, testConfig(), noopLogger, [anchor, fresh], new Set(), false)
@@ -779,7 +779,7 @@ describe("CP-058 L5a fixes 2 B5 — measured bases take Q, including a declared 
         await counters.prepareFor(GPT as any)
         const state = measuredState(counters, OPUS, GPT)
         const anchor = assistant(state, "a1", 100, 400_000)
-        armPostManagementBaseline(state, [anchor], 102_500, 10, 102_500, "explicit-v3")
+        armPostManagementBaseline(state, [anchor], 102_500, 10)
         updateContextUsage(state, testConfig(), noopLogger, [anchor], new Set(), false)
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
@@ -1060,7 +1060,7 @@ describe("CP-058 L5a fixes 3 B8 - the queue gate keys on ACTUAL arithmetic ident
             basis: { kind: "establish" },
         })
         const anchor = assistant(state, "a1", 100, 900_000)
-        armPostManagementBaseline(state, [anchor], 400_000, 40, 400_000, "explicit-v3")
+        armPostManagementBaseline(state, [anchor], 400_000, 40)
         updateContextUsage(state, testConfig(), noopLogger, [anchor], new Set(), false)
         const tx = state.overflowBoundEffects.transaction
         assert.equal(tx?.origin, "legacy-hold")
