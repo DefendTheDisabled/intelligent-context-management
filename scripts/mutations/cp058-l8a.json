@@ -249,6 +249,30 @@
       "expectKills": [
         "preparation construct NO Phase-B engine"
       ]
+    },
+    {
+      "id": "l8a-u",
+      "description": "THE CLASS POLICY WIDENED TO AN `opencode-go` CATCH-ALL. This is the admission defect item 4 exists to refuse: a prefix policy lets ANY model that gateway names - present or future, counted or not - inherit a qualification from its PROVIDER STRING alone, which is the uncorroborated-proxy admission EP-B's ordering refuses and what EP-4 means by identities merging only on corroboration. The three Phase-B routes are registered BY NAME with their own evidence precisely so no catch-all is needed.",
+      "file": "lib/accounting/registry.ts",
+      "find": "                identity.providerId.toLowerCase().trim() === \"openai\" &&",
+      "replace": "                identity.providerId.toLowerCase().trim().startsWith(\"opencode-go\") ||",
+      "type": "type-1",
+      "expectKills": [
+        "NO CATCH-ALL: a sibling",
+        "ships no fictitious production registration"
+      ]
+    },
+    {
+      "id": "l8a-v",
+      "description": "THE MODEL-LEVEL CLASS POLICY REPLACED BY A WRONG VALUE, isolating the L4a defect's MODEL door. Step 2 previously hardcoded `classProxyId: null` on the reasoning that a corroborated model is keyed at its own identity - true of an exact registration, false of a class-proxy one. Without the real policy a reader holding only `bodyProfileId` sees the Gemma-4 EXECUTABLE, the very engine an exact registration would select, and cannot tell a documented genai mapping from exact-model evidence. Targets `modelQualificationOf` rather than the step-2 carry, so ROUTE-level proxies stay correct and the kill is attributable to the model door alone.",
+      "file": "lib/accounting/model-registrations.ts",
+      "find": "            classProxyId: registration.classProxyId,",
+      "replace": "            classProxyId: \"wrong-policy-id\",",
+      "type": "type-1",
+      "expectKills": [
+        "Gemini 3.1 Pro is admitted at the MODEL level and carries its OWN policy",
+        "ships no fictitious production registration"
+      ]
     }
   ]
 }

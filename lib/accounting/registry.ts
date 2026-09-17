@@ -48,7 +48,7 @@ import {
     corroboratesReportedApiModelId,
     GPT_GENERATION_CLASS_PATTERN,
     GPT_GENERATION_CLASS_POLICY_ID,
-    isQualifiedRegistration,
+    modelQualificationOf,
     O200K_BODY_PROFILE_ID,
     O200K_REFERENCE_EVIDENCE_REF,
     PROVIDER_CORROBORATION,
@@ -264,6 +264,13 @@ export async function createOrdinaryCounterRegistry(
     // Validate every route's optional trio as a complete group BEFORE any lookup can consult a
     // half-qualified route. A registration defect fails construction, not a live count.
     for (const route of routes.values()) routeSelfQualification(route)
+    // CP-ctx-058 L8a (design Rev 2 §7) — and EVERY model registration, for the same reason at the
+    // other level. `modelQualificationOf` is otherwise reached only when a lookup happens to touch
+    // a row, so without this a malformed DORMANT row — an admitted registration with an empty
+    // evidence reference, a class proxy that names no policy, an unadmitted row that still names a
+    // profile — survives until the first identity that reaches it. That is to say, until
+    // production. A registration defect must fail construction, not a live count.
+    for (const registration of qualified.values()) modelQualificationOf(registration)
 
     assertImmutableCounter(legacy, "Legacy")
 
@@ -680,16 +687,25 @@ export async function createOrdinaryCounterRegistry(
         // Claude registration here; it falls through to the class policy or the declared fallback.
         if (corroboratesReportedApiModelId(corroboration, claimedApiModelId) && claimedApiModelId !== null) {
             const registration = qualified.get(claimedApiModelId)
-            if (isQualifiedRegistration(registration)) {
+            const own = registration === undefined ? null : modelQualificationOf(registration)
+            if (own) {
                 return {
                     kind: "association",
                     value: {
-                        bodyProfileId: registration.bodyProfileId,
-                        admission: registration.admission,
-                        evidenceRef: registration.evidenceRef,
+                        bodyProfileId: own.bodyProfileId,
+                        admission: own.admission,
+                        evidenceRef: own.evidenceRef,
                         basis: "corroborated-model",
-                        // Keyed at the corroborated API identity, which the lookup identity names.
-                        classProxyId: null,
+                        // ⚠ WAS HARDCODED `null`, on the reasoning "keyed at the corroborated API
+                        // identity, which the lookup identity names". True of an EXACT or
+                        // qualified-proxy registration and false of a class-proxy one — the same
+                        // over-generalization that shipped the L4a defect at the route level, one
+                        // door over. Gemini 3.1 Pro is admitted at this step on a POLICY's evidence
+                        // (a documented genai mapping to the Gemma-4 weights), and a reader handed
+                        // only `bodyProfileId` would see the Gemma-4 executable — the very engine an
+                        // exact registration would select. `modelQualificationOf` types this
+                        // non-null for `class-proxy` and null otherwise.
+                        classProxyId: own.classProxyId,
                     },
                 }
             }

@@ -419,7 +419,12 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
         const fallbacks = [
             { providerId: "other", modelId: "claude-opus-5", apiModelId: "claude-opus-5" },
             { providerId: "openrouter", modelId: "claude-opus-5", apiModelId: "claude-opus-5" },
-            { providerId: "opencode-go", modelId: "glm-5.3", apiModelId: "claude-opus-5" },
+            // ⚠ WAS `glm-5.3`, changed at CP-ctx-058 L8a. Phase B registers
+            // `opencode-go/glm-5.3`, so that identity now resolves at step 1 to its own qualified
+            // profile and reaches the legacy counter only because the engine is unprepared here.
+            // Every assertion in this loop would still have passed, testing nothing about
+            // name-inheritance. The duty needs a gateway model nothing registers.
+            { providerId: "opencode-go", modelId: "unregistered-gateway-model", apiModelId: "claude-opus-5" },
             { providerId: "anthropic", modelId: "opus-5-thinking", apiModelId: "opus-5-thinking" },
             // SUPERSEDED ROW: `claude-sonnet-5` sat here as a registered-but-unadmitted id. L2b
             // admits it on its own conformance evidence, so it is no longer a fallback case at

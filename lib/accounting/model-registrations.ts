@@ -53,7 +53,7 @@ export type CorroborationScope =
  * identities within its own namespace. Outside it, the report is uncorroborated: step 2 is skipped
  * and resolution continues to the class policy or the declared fallback.
  */
-export type IdentityNamespace = "claude" | "gpt"
+export type IdentityNamespace = "claude" | "gpt" | "gemini"
 
 /**
  * Namespace membership, tested against the REPORTED api identity.
@@ -66,6 +66,17 @@ export type IdentityNamespace = "claude" | "gpt"
 const IDENTITY_NAMESPACE_PATTERNS: Readonly<Record<IdentityNamespace, RegExp>> = Object.freeze({
     claude: /^claude[-.]/i,
     gpt: /^(?:gpt[-.]|o\d|codex|chatgpt[-.])/i,
+    /**
+     * CP-ctx-058 L8a — added so `google` can corroborate the API identity it reports.
+     *
+     * Anchored and hyphen/dot-delimited like the others, so it answers "does Google serve this
+     * identity" and nothing wider. It deliberately does NOT match bare `gemma`: the Gemma weights
+     * are what ICM counts WITH, never a hosted identity Google reports, and matching them here
+     * would let a route reporting `gemma-4-e4b-it` be corroborated as though it were a served
+     * model. The mapping from a hosted Gemini identity to the Gemma vocabulary is a class-proxy
+     * POLICY (below), which is the surface that is allowed to make that leap and says so.
+     */
+    gemini: /^gemini[-.]/i,
 })
 
 export function identityInNamespace(namespace: IdentityNamespace, apiModelId: string): boolean {
@@ -143,9 +154,33 @@ export type ModelProfileRegistration =
       }
     | {
           readonly apiModelId: string
-          readonly admission: QualifiedAdmission
+          readonly admission: Exclude<QualifiedAdmission, "class-proxy">
           readonly bodyProfileId: string
           readonly evidenceRef: string
+          /**
+           * NOT PERMITTED on this arm. An exact or qualified-proxy registration is keyed at the
+           * corroborated API identity itself, so there is no class policy to name.
+           */
+          readonly classProxyId?: never
+      }
+    | {
+          readonly apiModelId: string
+          readonly admission: "class-proxy"
+          readonly bodyProfileId: string
+          readonly evidenceRef: string
+          /**
+           * CP-ctx-058 L8a (design Rev 2 §7) — NON-NULL BY TYPE, exactly as `RouteQualification`
+           * already requires at the route level.
+           *
+           * Rev 1 proposed an optional field "required when admission is class-proxy". The route
+           * side had already demonstrated the stronger contract, and the reason is the L4a defect:
+           * three route-registered GPT proxies resolved with `classProxyId: null` and therefore
+           * rendered the o200k EXECUTABLE as their basis — the very engine an exact registration
+           * would select, so the label could not distinguish exact-model evidence from a
+           * generation-class guess. Making the invalid state unrepresentable rather than validated
+           * is what stops that being rewritten at the model level too.
+           */
+          readonly classProxyId: string
       }
 
 /**
@@ -169,6 +204,93 @@ export function isQualifiedRegistration(
         typeof registration.evidenceRef === "string" &&
         registration.evidenceRef.length > 0
     )
+}
+
+/**
+ * A model registration's qualification, in the same shape the route level already returns.
+ *
+ * `null` means the row is registered and NOT admitted — a known id that records its own
+ * unsupportedness, which is a different finding from "no association at all".
+ */
+export type ModelQualification =
+    | {
+          readonly bodyProfileId: string
+          readonly admission: Exclude<QualifiedAdmission, "class-proxy">
+          readonly evidenceRef: string
+          /** No class policy participated: this registration is keyed at the API identity. */
+          readonly classProxyId: null
+      }
+    | {
+          readonly bodyProfileId: string
+          readonly admission: "class-proxy"
+          readonly evidenceRef: string
+          readonly classProxyId: string
+      }
+
+/**
+ * CP-ctx-058 L8a (design Rev 2 §7) — validate one model registration and return its qualification.
+ *
+ * WHY THIS EXISTS BESIDE `isQualifiedRegistration`. That function answers a narrower question —
+ * "may this row select a profile at all" — and it is a type guard, so it cannot carry the class
+ * POLICY that a class-proxy row must supply. Step 2 previously hardcoded `classProxyId: null` on
+ * the reasoning that a corroborated model is keyed at its own identity; true of an exact
+ * registration and false of a class-proxy one, which is the L4a defect arriving through the model
+ * door instead of the route door.
+ *
+ * THROWS on a malformed row rather than degrading, and the registry calls it for EVERY registered
+ * row at construction. `isQualifiedRegistration` only inspects a row when a lookup happens to
+ * reach it, so without construction-time validation a malformed DORMANT row survives until the
+ * first identity that touches it — which is to say, until production.
+ */
+export function modelQualificationOf(
+    registration: ModelProfileRegistration,
+): ModelQualification | null {
+    if (registration.admission === "unavailable") {
+        // A registered-but-unadmitted row must carry no qualification fields at all; naming a
+        // profile it does not admit would leave two readings of the same row.
+        for (const field of ["bodyProfileId", "evidenceRef", "classProxyId"] as const) {
+            if ((registration as Record<string, unknown>)[field] !== undefined) {
+                throw new TypeError(
+                    `Model registration ${registration.apiModelId} is not admitted but supplies ${field}; an unavailable registration records that the id is KNOWN, not that it has a profile`,
+                )
+            }
+        }
+        return null
+    }
+    for (const [name, value] of [
+        ["bodyProfileId", registration.bodyProfileId],
+        ["evidenceRef", registration.evidenceRef],
+    ] as const) {
+        if (typeof value !== "string" || value.length === 0) {
+            throw new TypeError(
+                `Model registration ${registration.apiModelId} supplies an empty ${name}; an admitted registration must name a profile and its committed evidence`,
+            )
+        }
+    }
+    if (registration.admission === "class-proxy") {
+        if (typeof registration.classProxyId !== "string" || registration.classProxyId.length === 0) {
+            throw new TypeError(
+                `Model registration ${registration.apiModelId} admits as class-proxy without naming its class policy; a class proxy is admitted on a policy's evidence and must say which`,
+            )
+        }
+        return {
+            bodyProfileId: registration.bodyProfileId,
+            admission: "class-proxy",
+            evidenceRef: registration.evidenceRef,
+            classProxyId: registration.classProxyId,
+        }
+    }
+    if ((registration as { classProxyId?: unknown }).classProxyId !== undefined) {
+        throw new TypeError(
+            `Model registration ${registration.apiModelId} names a class policy but does not admit as class-proxy; an exact or qualified-proxy registration is keyed at its own identity`,
+        )
+    }
+    return {
+        bodyProfileId: registration.bodyProfileId,
+        admission: registration.admission,
+        evidenceRef: registration.evidenceRef,
+        classProxyId: null,
+    }
 }
 
 /**
@@ -320,6 +442,22 @@ export const PROVIDER_CORROBORATION: ReadonlyMap<string, IdentityCorroboration> 
             namespace: "gpt",
         } as const),
     ],
+    // CP-ctx-058 L8a. Added for the same reason and with the same narrow meaning as the two above:
+    // the configured first-party provider ID. It is what lets the Gemini 3.1 registration be keyed
+    // at the MODEL rather than at a route — CP §7 B3's requirement, so a future corroborated alias
+    // for `gemini-3.1-pro-preview` reuses that evidence instead of needing its own route entry.
+    //
+    // WHAT IT DOES NOT DO: it does not make `google` vouch for the Gemma vocabulary ICM counts
+    // with. The namespace pattern matches only hosted `gemini-…` identities, and the step-2
+    // registration it reaches admits as `class-proxy`, never `exact`.
+    [
+        "google",
+        Object.freeze({
+            source: "configured-provider-id",
+            scope: "reported-api-model-id",
+            namespace: "gemini",
+        } as const),
+    ],
 ])
 
 /**
@@ -387,6 +525,64 @@ export const O200K_REFERENCE_EVIDENCE_REF =
     "testing/model-tokenizers/cp-ctx-058/results/o200k-reference-conformance.json"
 
 /**
+ * CP-ctx-058 L8a — the four Phase-B body profiles, as STRING LITERALS.
+ *
+ * Declared here rather than imported from the adapters on purpose: this module is a LEAF with no
+ * imports, which is what lets the registry read registration data without importing state-bearing
+ * `token-utils.ts` and closing a cycle. `O200K_BODY_PROFILE_ID` above is the same pattern for the
+ * same reason. The coherence test is what binds these strings to the profiles the registry actually
+ * registers, so a typo here fails a test rather than becoming a silent legacy fallback for a route
+ * we believe is qualified.
+ */
+export const KIMI_K3_BODY_PROFILE_ID = "kimiK3Literal"
+export const GLM_5_3_BODY_PROFILE_ID = "glm53Literal"
+export const DEEPSEEK_V4_PRO_BODY_PROFILE_ID = "deepseekV4ProLiteral"
+export const GEMMA_4_E4B_IT_BODY_PROFILE_ID = "gemma4E4bItLiteral"
+
+/**
+ * The Phase-B conformance record for a profile: the corpus committed INSIDE this package.
+ *
+ * Unlike `O200K_REFERENCE_EVIDENCE_REF`, which names a path in the evidence home that does not
+ * ship, these resolve to files `npm test` actually re-derives the conformance from. That is the
+ * stronger form of the same claim, and it is why L8a repointed the inventory's four profile
+ * `evidenceRef` values here too.
+ *
+ * ⚠ THIS IS OFFLINE EVIDENCE, and what it can support is bounded: it qualifies the COUNTING RULE
+ * against pinned official artifacts, never the hosted route's parity with that rule. L8b's runbook
+ * evidence is what supersedes it at promotion.
+ */
+export function phaseBEvidenceRef(bodyProfileId: string): string {
+    return `tests/fixtures/cp058-phase-b/${bodyProfileId}.json`
+}
+
+/**
+ * The class-proxy POLICY shared by the three hosted open-weight routes — CP-ctx-058 L8a.
+ *
+ * Single-homed here for the reason `GPT_GENERATION_CLASS_POLICY_ID` is: more than one place names
+ * it, and two copies of a policy identity are how the two come to disagree about which policy
+ * admitted a count.
+ *
+ * WHAT THE POLICY CLAIMS: "this route is served by a model whose open-weight tokenizer ICM has
+ * vendored and conformed offline." WHAT IT DOES NOT CLAIM: that the gateway actually serves that
+ * tokenizer. That cell is open until L8b.
+ */
+export const HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID = "hosted-open-weight-offline-conformance"
+
+/**
+ * The class-proxy POLICY for Gemini 3.1 Pro — CP-ctx-058 L8a, keyed at the MODEL not the route.
+ *
+ * Its own policy rather than a member of the open-weight policy above, because the inference is a
+ * different KIND. The open-weight routes are believed to serve the very weights whose vocabulary
+ * was vendored. Here the mapping is external and documentary: `google-genai`'s own local tokenizer
+ * loader maps the exact API model `gemini-3.1-pro-preview` to `gemma4` and thence to
+ * `google/gemma-4-E4B-it` (`googleapis/python-genai@9052efdd`,
+ * `_local_tokenizer_loader.py`). That earns Gemma-4 as the local CANDIDATE for this model; it does
+ * NOT establish that Google's hosted counter agrees with it (B1 §8.2). Folding the two policies
+ * into one would make a reader think a single kind of evidence backs both.
+ */
+export const GEMINI_3_1_GEMMA_CLASS_POLICY_ID = "gemini-3-1-pro-genai-gemma-4-mapping"
+
+/**
  * Configured routes/aliases.
  *
  * CP-ctx-058 A3 — the GPT roster's three route-keyed entries. Each SELF-QUALIFIES as a
@@ -410,36 +606,123 @@ export const O200K_REFERENCE_EVIDENCE_REF =
  * provider-level value rather than `null`: step 2 then reaches the new model registration instead of
  * falling through to the class proxy.
  *
- * Phase B adds the hosted routes that qualify themselves (`opencode/kimi-k3`, `opencode-go/glm-5.3`,
- * `opencode-go/deepseek-v4-pro`, `google/antigravity-gemini-3.8-flash-high`).
+ * ⚠ CORRECTED AT L8a (design Rev 2 §6). This block previously said Phase B adds
+ * `google/antigravity-gemini-3.8-flash-high` among "the hosted routes that QUALIFY THEMSELVES".
+ * That was wrong, and wrong in the direction that matters: Gemini 3.8 is a BARE route carrying no
+ * self-qualification at all, because `RouteRegistration.admission` is typed `QualifiedAdmission`
+ * and cannot express `unavailable`. A bare route IS the design's own way of saying "this route is
+ * known and has no counter" (R-G2), and the type is deliberately not widened to say it twice.
+ * Phase B adds three self-qualifying routes — `opencode/kimi-k3`, `opencode-go/glm-5.3`,
+ * `opencode-go/deepseek-v4-pro` — plus that one bare route. Gemini 3.1 Pro is keyed at the MODEL
+ * level instead and appears in the registration table below, not here.
  */
 export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immutableMap<
     string,
     RouteRegistration
->(
-    (["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"] as const).map((modelId) => [
-        routeKey("openai", modelId),
+>([
+    ...(["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"] as const).map(
+        (modelId) =>
+            [
+                routeKey("openai", modelId),
+                Object.freeze({
+                    providerId: "openai",
+                    modelId,
+                    // No trustworthy API identity is reported for these routes; that is the open cell.
+                    apiModelId: null,
+                    corroboration: Object.freeze({
+                        source: "configured-provider-id",
+                        scope: "reported-api-model-id",
+                        namespace: "gpt",
+                    } as const),
+                    bodyProfileId: O200K_BODY_PROFILE_ID,
+                    admission: "class-proxy" as const,
+                    evidenceRef: O200K_REFERENCE_EVIDENCE_REF,
+                    // CP-ctx-058 L4 — these routes are REGISTERED, but they are admitted on the
+                    // generation-class policy's evidence, not on exact-model evidence. Naming the policy
+                    // is what lets a reader tell this apart from an exact registration that would select
+                    // the very same o200k executable.
+                    classProxyId: GPT_GENERATION_CLASS_POLICY_ID,
+                }),
+            ] as const,
+    ),
+    // ---------------------------------------------------------------------------------------------
+    // CP-ctx-058 L8a — the three hosted OPEN-WEIGHT routes.
+    //
+    // ALL THREE ADMIT AS `class-proxy` ON ONE SHARED POLICY WITH THREE DISTINCT EVIDENCE
+    // REFERENCES, and every part of that sentence is load-bearing.
+    //
+    // `class-proxy` is the only truthful admission available. B1 established each COUNTER
+    // IMPLEMENTATION offline against pinned official artifacts and a local official Python oracle —
+    // which is what the committed fixtures re-derive on every test run. It did NOT establish that
+    // the `opencode`/`opencode-go` proxies serve the open-weight tokenizer these vocabularies come
+    // from. `exact` and `qualified-proxy` both require route evidence tying the claim to the exact
+    // hosted route, which is L8b's runbook work. So the rule is qualified and the ROUTE is an open
+    // cell, and that is precisely the gap `class-proxy` exists to express.
+    //
+    // ONE SHARED POLICY because all three are admitted on the same KIND of evidence — a vendored
+    // open-weight vocabulary conformed offline — so a reader who learns what the policy means
+    // learns it once. THREE DISTINCT `evidenceRef`s because they are different rules over
+    // different vocabularies, conformed against different populations (210 / 229 / 1476 rows); a
+    // shared reference would let one rule's conformance stand in for another's, which is the same
+    // error the two Claude facades are kept apart to avoid.
+    //
+    // AND DELIBERATELY NO CATCH-ALL. There is no `DEFAULT_CLASS_PROXIES` pattern member for
+    // `opencode-go/*`: a prefix policy would let ANY model that gateway names — present or future,
+    // counted or not — inherit this qualification from its provider string alone, which is the
+    // uncorroborated-proxy admission EP-B's ordering exists to refuse. A sibling
+    // `opencode-go/<anything-else>` therefore keeps the declared fallback.
+    ...(
+        [
+            ["opencode", "kimi-k3", KIMI_K3_BODY_PROFILE_ID],
+            ["opencode-go", "glm-5.3", GLM_5_3_BODY_PROFILE_ID],
+            ["opencode-go", "deepseek-v4-pro", DEEPSEEK_V4_PRO_BODY_PROFILE_ID],
+        ] as const
+    ).map(
+        ([providerId, modelId, bodyProfileId]) =>
+            [
+                routeKey(providerId, modelId),
+                Object.freeze({
+                    providerId,
+                    modelId,
+                    // No trustworthy API identity is reported for these hosted proxies — exactly the
+                    // case CP A1 reserves ROUTE qualification for.
+                    apiModelId: null,
+                    // No corroboration is granted: these gateways carry no registered attestation of
+                    // the backing model, so an echoed `apiModelId` must never reach a model
+                    // registration. Route self-qualification below resolves them at step 1 instead.
+                    corroboration: null,
+                    bodyProfileId,
+                    admission: "class-proxy" as const,
+                    evidenceRef: phaseBEvidenceRef(bodyProfileId),
+                    classProxyId: HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID,
+                }),
+            ] as const,
+    ),
+    // CP-ctx-058 L8a (R-G2) — Gemini 3.8 Flash: a BARE route, and that is the whole registration.
+    //
+    // It is registered so the route is KNOWN and so its resolution is pinned by a test, and it
+    // carries no `bodyProfileId`/`admission`/`evidenceRef` trio, so `routeSelfQualification`
+    // returns null and resolution falls through to the declared legacy fallback with
+    // `admission: "unavailable"`. B1 §8 evaluated NO public tokenizer mapping for this model — it
+    // is route-level runbook work — so there is nothing to qualify it with, and inventing a
+    // `qualified-proxy` from the 3.1 mapping would be exactly the name-based inheritance the
+    // ordering refuses.
+    //
+    // `corroboration: null` WITHDRAWS the provider-level `google` trust for this route
+    // specifically. Without it, a live host reporting a non-null `gemini-…` API identity for this
+    // route would reach step 2 and could pick up the Gemini 3.1 registration — a different model's
+    // evidence, inherited through a namespace match. An explicit route always wins over the
+    // provider default, and this is what that override is for.
+    [
+        routeKey("google", "antigravity-gemini-3.8-flash-high"),
         Object.freeze({
-            providerId: "openai",
-            modelId,
-            // No trustworthy API identity is reported for these routes; that is the open cell.
+            providerId: "google",
+            modelId: "antigravity-gemini-3.8-flash-high",
             apiModelId: null,
-            corroboration: Object.freeze({
-                source: "configured-provider-id",
-                scope: "reported-api-model-id",
-                namespace: "gpt",
-            } as const),
-            bodyProfileId: O200K_BODY_PROFILE_ID,
-            admission: "class-proxy" as const,
-            evidenceRef: O200K_REFERENCE_EVIDENCE_REF,
-            // CP-ctx-058 L4 — these routes are REGISTERED, but they are admitted on the
-            // generation-class policy's evidence, not on exact-model evidence. Naming the policy
-            // is what lets a reader tell this apart from an exact registration that would select
-            // the very same o200k executable.
-            classProxyId: GPT_GENERATION_CLASS_POLICY_ID,
+            corroboration: null,
         }),
-    ]),
-)
+    ] as const,
+])
 
 /**
  * Corroborated API-model registrations. Qualification is independent of runtime availability, and
@@ -471,4 +754,41 @@ export const CLAUDE_MODEL_REGISTRATIONS: ReadonlyMap<string, ModelProfileRegistr
         evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/sonnet-profile3-conformance.json",
     })],
     ["claude-fable-5-1", Object.freeze({ apiModelId: "claude-fable-5-1", admission: "unavailable" as const })],
+    // CP-ctx-058 L8a — Gemini 3.1 Pro, keyed at the MODEL and not at a route.
+    //
+    // WHY THE MODEL LEVEL (CP §7 B3). The route level is for identities that report nothing
+    // trustworthy; here the host DOES report a corroborated API identity, and keying the
+    // qualification to `gemini-3.1-pro-preview` means a future alias route for the same backing
+    // model reuses this evidence instead of needing its own entry — which is exactly the
+    // distinction CP A1 draws between the two levels.
+    //
+    // WHY `class-proxy` WITH AN EXPLICIT POLICY. The local Gemma-4 rule is conformed (217/217), and
+    // `google-genai`'s own loader maps this exact API model to those weights — but that earns a
+    // CANDIDATE, not parity with Google's hosted counter (B1 §8.2). Naming the policy is what keeps
+    // the basis text from rendering the Gemma-4 EXECUTABLE as the reason this was selected; without
+    // it a model-level proxy reproduces the L4a defect through the model door.
+    [
+        "gemini-3.1-pro-preview",
+        Object.freeze({
+            apiModelId: "gemini-3.1-pro-preview",
+            admission: "class-proxy" as const,
+            bodyProfileId: GEMMA_4_E4B_IT_BODY_PROFILE_ID,
+            evidenceRef: phaseBEvidenceRef(GEMMA_4_E4B_IT_BODY_PROFILE_ID),
+            classProxyId: GEMINI_3_1_GEMMA_CLASS_POLICY_ID,
+        }),
+    ],
 ])
+
+/**
+ * ⚠ NAMING DEVIATION, RECORDED RATHER THAN ABSORBED — owned by L9.
+ *
+ * The table above is now `CLAUDE_MODEL_REGISTRATIONS` holding a `gemini-…` row, which is precisely
+ * the names-are-schema drift this file single-homes other identifiers to avoid. Its real subject is
+ * "corroborated API-model registrations", and the honest name is `MODEL_REGISTRATIONS`.
+ *
+ * It is NOT renamed here deliberately. The symbol has 29 references across 10 files, none of which
+ * this landing's admission semantics depend on, and plan §4 assigns prose and reference surfaces to
+ * L9 on the reasoning that they describe behaviour and can only be made true once the behaviour
+ * settles. Mixing a ten-file mechanical rename into a landing whose gates are about admission
+ * would obscure both. L9 renames it.
+ */
