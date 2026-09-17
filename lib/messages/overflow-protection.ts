@@ -1765,7 +1765,7 @@ function clearWithheldRegion(state: SessionState, regionKey: string): void {
  *      full-projects because a reading whose message no longer exists cannot bound growth;
  *      3b keeps the pre-§9.3 derivation so callers outside the transform path are unchanged.
  */
-function resolveOverflowAnchorIndex(state: SessionState, messages: WithParts[]): number {
+export function resolveOverflowAnchorIndex(state: SessionState, messages: WithParts[]): number {
     const bound = state.overflowBoundEffects
     if (requiresFullCurrentViewProjection(state, messages)) return -1
     // R7 — NO O ARM HERE ANY MORE, and its removal is the fix rather than a simplification.

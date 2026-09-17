@@ -30,6 +30,7 @@ import {
 } from "./messages"
 import {
     projectOverflow,
+    resolveOverflowAnchorIndex,
     resolveOverflowCounterIdentity,
     resolveQueueCurrencyIdentity,
 } from "./messages/overflow-protection"
@@ -372,6 +373,31 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
 
+    // CP-ctx-058 L5 AUDIT SHOULD-FIX 1 - HOISTED ABOVE THE VALUATION, and the disposition is
+    // unchanged: this gate always declined and withheld. What moved is WHEN it declines.
+    //
+    // It used to sit below `valueStagedQueueInProjectionCurrency`, so a P != E queue on a stale
+    // ordinary epoch paid for a state clone, a clone-prepare, a clone-BIND and two full-view
+    // renders and tokenizations - on the transform hook's synchronous critical path - to produce
+    // a figure this gate then guaranteed nothing would consume. The decline is traceless, so that
+    // was cost rather than incorrectness; it is still cost nothing buys.
+    //
+    // It also closes a DISCLOSURE defect measured while moving it: a stale epoch makes the
+    // queue fail closed INSIDE the valuation, so the step declined wearing the valuation-failure
+    // signature ("unvalued in this step's projection currency") and the real cause never reached
+    // the operator. The cause-specific warn now fires first.
+    //
+    // It joins the persistence-health gate above for the reason that one sits there: both answer
+    // "may this queue be applied at all", which is prior to "what is it worth".
+    if (hasStaleOrdinaryEpochOperation(state)) {
+        logger.warn("Overflow queue auto-apply skipped — stale ordinary counter epoch; withholding instead", {
+            disposition: "retained-and-withheld",
+            opCount: state.stagedOps.length,
+            ordinaryCounterEpoch: state.ordinaryCounterEpoch,
+        })
+        return null
+    }
+
     const projection = projectOverflow(state, config, messages, compressionOmittedMessageIds)
     if (projection === null || projection.projected <= projection.triggerThreshold) {
         return null
@@ -489,15 +515,6 @@ export function applyQueueOnOverflowPreflight(
             projectionPostAnchorDelta: projectionEffect.postAnchorDelta,
             projectionTotalDelta: projectionEffect.totalDelta,
         })
-    }
-
-    if (hasStaleOrdinaryEpochOperation(state)) {
-        logger.warn("Overflow queue auto-apply skipped — stale ordinary counter epoch; withholding instead", {
-            disposition: "retained-and-withheld",
-            opCount: state.stagedOps.length,
-            ordinaryCounterEpoch: state.ordinaryCounterEpoch,
-        })
-        return null
     }
 
     // The SECOND commit path (grounding §3.2): overflow may apply the whole queue
@@ -738,13 +755,37 @@ export function applyQueueOnOverflowPreflight(
         // it did to THIS projection. Mutation `ci` swaps them.
         //
         // PRE-ANCHOR ONLY, and the partition is not cosmetic: the base covers the measured reading,
-        // and the growth walk re-measures everything after the anchor from the post-apply view. The
-        // post-anchor half is therefore already the growth term's business, and charging it here
-        // would double-count it. Mutation `cp` ignores the partition.
+        // and the growth walk re-measures everything after that reading from the post-apply view.
+        // The post-anchor half is therefore already the growth term's business, and charging it
+        // here would double-count it. Mutation `cp` ignores the partition.
+        //
+        // CP-ctx-058 L5 AUDIT BLOCKER 1 - AND THE WARRANT ABOVE HOLDS ONLY WHILE THE WALK IS
+        // ANCHORED AT ALL. This comment used to say "everything AFTER THE ANCHOR" without naming
+        // the condition, and the sentence was false on a live path. `resolveOverflowAnchorIndex`
+        // answers -1 on three branches - a full-projection requirement, a bound record's
+        // `fullProjectionRequired`, and a bound reading whose message has left the array - and at
+        // -1 `estimatePostReadingGrowthForOverflow` starts at index 0 with `includeAllParts` true
+        // for every message. The walk then re-measures the WHOLE view, pre-anchor material
+        // included, so nothing is left for the base to carry and subtracting anything here removes
+        // the same saving twice. Measured before the repair: a queue that removed S moved the
+        // projection by 2S (389 in P, 112 in E) - an UNDER-projection, the one error direction the
+        // transport floor cannot absorb.
+        //
+        // ASKED OF THE WALK'S OWN RESOLVER, not of a second predicate restating it, so the two can
+        // never drift apart again. `preAnchorMessageIdsOf` now derives the P figure's partition
+        // from the same function, which is why the P branch below is already zero here; this gate
+        // is what carries the E branch, where no P valuation runs and the only figure available is
+        // partitioned by the ORDINARY rule (CP-ctx-058 section 5.3 step 5: the ordinary and
+        // transport partitions need not coincide).
         const appliedTo = state.overflowBoundEffects?.transaction
         if (appliedTo && appliedTo.stale !== true && appliedTo.base !== null) {
+            const growthAnchorIndex = resolveOverflowAnchorIndex(state, messages)
             const baseCurrencyPreAnchorDelta =
-                projectionEffect !== null ? projectionEffect.preAnchorDelta : applied.preAnchorDelta
+                growthAnchorIndex < 0
+                    ? 0
+                    : projectionEffect !== null
+                      ? projectionEffect.preAnchorDelta
+                      : applied.preAnchorDelta
             appliedTo.base = Math.max(0, appliedTo.base - baseCurrencyPreAnchorDelta)
         }
     }

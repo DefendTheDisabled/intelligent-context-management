@@ -6,9 +6,9 @@ import type { PreApplyEvidenceCapture } from "../state/reset-eligibility"
 import type { OverflowTokenCounter } from "../token-utils"
 import { resolveTransactionCounter, tryCountBatch } from "../messages/overflow-currency"
 import {
-    findLastTokenizedAssistantIndex,
     presentedPartContribution,
     PER_MESSAGE_OVERHEAD,
+    resolveOverflowAnchorIndex,
 } from "../messages/overflow-protection"
 import { applyManagement } from "../messages/apply-management"
 import { generateStableId } from "../messages/utils"
@@ -532,14 +532,30 @@ export function priceViewInProjectionCurrency(
 /**
  * The messages the projection base's measured reading covers.
  *
- * Mirrors `isPreAnchorOperation`'s rule exactly, including its `anchorIndex < 0` arm: with no
- * tokenized assistant there is no measured reading, so NOTHING is pre-anchor and the whole effect is
- * growth. Resolved from the LIVE array once, before any render, and applied to both views by message
+ * ASKED OF THE PROJECTION'S OWN ANCHOR, and that is the correction rather than a refinement. This
+ * used to call `findLastTokenizedAssistantIndex` unconditionally, which answers a NARROWER question
+ * ("is there a tokenized assistant") than the one the consumer spends the answer on. `hooks.ts`
+ * subtracts the pre-anchor half from the transaction base on the warrant that the growth term
+ * re-measures the rest; the growth walk bounds itself with `resolveOverflowAnchorIndex`, which
+ * answers -1 on three branches the narrower question cannot see - a full-projection requirement,
+ * a bound record's `fullProjectionRequired`, and a bound reading whose message has left the array.
+ * At -1 the walk starts at index 0 and re-measures EVERYTHING, so a saving called pre-anchor here
+ * was subtracted from the base and observed again as negative growth: the projection fell by 2S for
+ * a queue that removed S. Measured on both currencies (389 in P, 112 in E) before this repair.
+ *
+ * ONE HOME, TWO READERS - the same discipline `PER_MESSAGE_OVERHEAD` follows. A second predicate
+ * spelling "where does growth begin" is the drift class this CP has closed at four addresses, and
+ * here it would be invisible: the two agree on every step with a bound reading at the last
+ * tokenized assistant, which is most of them.
+ *
+ * The `< 0` arm keeps its original meaning and gains a second one: with nothing the base bounds,
+ * NOTHING is pre-anchor and the whole effect is growth. Resolved from the LIVE array once, before
+ * any render, and applied to both views by message
  * ID rather than by index — a compress removes messages from the after-view, so index alignment
  * between the two views does not survive the one kind whose whole point is removing membership.
  */
-function preAnchorMessageIdsOf(messages: WithParts[]): ReadonlySet<string> {
-    const anchorIndex = findLastTokenizedAssistantIndex(messages)
+function preAnchorMessageIdsOf(state: SessionState, messages: WithParts[]): ReadonlySet<string> {
+    const anchorIndex = resolveOverflowAnchorIndex(state, messages)
     if (anchorIndex < 0) return new Set<string>()
     const ids = new Set<string>()
     for (let i = 0; i <= anchorIndex && i < messages.length; i++) {
@@ -554,8 +570,8 @@ function preAnchorMessageIdsOf(messages: WithParts[]): ReadonlySet<string> {
  * See `ViewSidePartition.preAnchorSummaryCarrierIds` for why the carrier half is minted from the
  * pre-anchor raw IDs rather than read off a per-view compression snapshot.
  */
-function viewSidePartitionOf(messages: WithParts[]): ViewSidePartition {
-    const preAnchorMessageIds = preAnchorMessageIdsOf(messages)
+function viewSidePartitionOf(state: SessionState, messages: WithParts[]): ViewSidePartition {
+    const preAnchorMessageIds = preAnchorMessageIdsOf(state, messages)
     const preAnchorSummaryCarrierIds = new Set<string>()
     for (const anchorMessageId of preAnchorMessageIds) {
         preAnchorSummaryCarrierIds.add(generateStableId("msg_icm_summary", anchorMessageId))
@@ -631,7 +647,10 @@ function asProjectionValuationError(error: unknown): ProjectionValuationError {
 export function renderProjectionValuationViews(
     input: ProjectionValuationInput,
 ): ProjectionValuationViews {
-    const partition = viewSidePartitionOf(input.messages)
+    // LIVE state, not the clone: the anchor is a property of the bound record and the raw array,
+    // and it must be the one the re-projection AFTER the install will resolve. The clone does not
+    // exist yet here, which is the ordering this line has always had.
+    const partition = viewSidePartitionOf(input.state, input.messages)
     try {
         const valuationState = cloneStateForValuation(input.state)
         const transaction = valuationState.overflowBoundEffects?.transaction

@@ -1,0 +1,199 @@
+{
+  "landing": "CP-ctx-058 L5 post-audit - the round-7 campaign RE-RUN against the repaired tree (ci re-aimed)",
+  "note": "Transferred PROGRAMMATICALLY from cp058-l5b-ii-b-1c-r7.json - never retyped. Fourteen of fifteen targets still resolved exactly once against the landed source; only ci was re-aimed, because the repair rewrote the expression it targets. Every target was re-verified to match exactly once before the run.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "cx",
+      "description": "synthesized summary carriers are left unclassified, so a carrier standing where a PRE-anchor range was is scored post-anchor and the transaction base moves 0",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "    if (partition.preAnchorSummaryCarrierIds.has(messageId)) return \"pre\"",
+      "replace": "    if (false && partition.preAnchorSummaryCarrierIds.has(messageId)) return \"pre\"",
+      "type": "type-1",
+      "expectKills": [
+        "the bound projection removes the summary and credits what the live install credits",
+        "the after-view drops the removed range and the before-view still carries it"
+      ],
+      "expectKillsNote": "TWO CASES, AND THEY BREAK FOR OPPOSITE REASONS - which is why both are named rather than one.\n\nThe BLOCK case covers a carrier that LEAVES the view. Under the mutation the whole saving returns to the post-anchor half (`pre=0 post=29`, the figure §7.48 measured), so `postAnchorDelta === 0` and `preAnchorDelta === totalDelta` both fail. The framing identity above them is deliberately written against `totalDelta`, which the mutation does NOT move, so it stays green and the partition assertions are what discriminate.\n\nThe COMPRESS case covers a carrier that ARRIVES, present in the after-view only. Under the mutation the minted carrier scores \"post\" while its anchor R1 scores \"pre\", so the equality `viewSideOf(carrier) === viewSideOf(anchor)` fails. That case asserts its anchor is PRE-anchor first, precisely so the equality can fail: were the anchor itself post-anchor both sides would read \"post\" under the mutation too and `cx` would survive against a green assertion - the 'an assertion a mutation cannot break is not coverage' class this portfolio has hit repeatedly."
+    },
+    {
+      "id": "cr",
+      "description": "the per-message framing term is dropped, so a message removed whole credits only its text",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        totals[side] += PER_MESSAGE_OVERHEAD",
+      "replace": "        totals[side] += 0",
+      "type": "type-1",
+      "expectKills": [
+        "a PHYSICALLY DISTINCT counter moves the figure — the counter is genuinely consulted"
+      ],
+      "expectKillsNote": "Calibration (ii) REGRESSES to -29 under this mutation but cannot kill: it REPORTS the\nstaging-vs-apply divergence by name and deliberately does not gate it, because a gate there\ncould not separate 'design C is wrong' from 'the two methods differ as predicted'.\n\nThe discriminator is calibration (i), which decomposes the figure: with framing dropped,\nframingTerm collapses to 0 while PER_MESSAGE_OVERHEAD * removedMessages stays 4, and the\n'framing is currency-free so the figure cannot double' assertion also fails because the\nfigure becomes exactly 2x again. Two independent assertions in that case catch it."
+    },
+    {
+      "id": "cg",
+      "description": "the P valuation is never run, so an E-denominated figure adjusts a P-denominated base",
+      "file": "lib/hooks.ts",
+      "find": "    if (unvaluedTransaction?.requiresPValuation === true) {",
+      "replace": "    if (false && unvaluedTransaction?.requiresPValuation === true) {",
+      "type": "type-1",
+      "expectKills": [
+        "INSTALLS a legacy-E queue under a bytes-P projection, adjusting the base by the P figure",
+        "legacy-E x BYTELEN P installs, base adjusted in P",
+        "legacy-E x CLAUDE2x1.35 P installs, base adjusted in P"
+      ]
+    },
+    {
+      "id": "ch",
+      "description": "a failed valuation falls through and installs anyway instead of retaining the queue",
+      "file": "lib/hooks.ts",
+      "find": "            )\n            return null\n        }\n        logger.info(\"Overflow queue valued in projection currency\", {",
+      "replace": "            )\n        }\n        logger.info(\"Overflow queue valued in projection currency\", {",
+      "type": "type-1",
+      "expectKills": [
+        "and the preflight turns that throw into retain-and-withhold, disclosed"
+      ]
+    },
+    {
+      "id": "ci",
+      "description": "the base is adjusted by the E figure even when a P figure was produced",
+      "file": "lib/hooks.ts",
+      "find": "                      ? projectionEffect.preAnchorDelta",
+      "replace": "                      ? applied.preAnchorDelta",
+      "type": "type-1",
+      "expectKills": [
+        "INSTALLS a legacy-E queue under a bytes-P projection, adjusting the base by the P figure",
+        "legacy-E x BYTELEN P installs, base adjusted in P",
+        "legacy-E x CLAUDE2x1.35 P installs, base adjusted in P"
+      ],
+      "expectKillsNote": "RE-AIMED BY THIS LANDING, NOT REWRITTEN IN INTENT - the cj/cs precedent, recorded so a later reader can tell a correction from drift.\n\nThe L5 post-audit repair rewrote the very expression ci targeted: the base adjustment gained a 'growthAnchorIndex < 0 ? 0 : ...' gate, so the old two-line ternary no longer exists as written. The harness FAILED CLOSED with 'MUTATION TARGET NOT FOUND' rather than scoring a silent no-op as survival - calibration 3 doing exactly its job, and the reason this was caught rather than reported as a survivor.\n\nThe mutation still breaks what it always broke: the base takes the E figure although a P figure was produced. It now does so by swapping the P arm of the new nested ternary. Verified to resolve EXACTLY ONCE against the landed source before the run."
+    },
+    {
+      "id": "cj",
+      "description": "the P counter comes from an arbitrary source rather than the bound ProjectionCurrency",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "    return resolveTransactionCounter(valuationState, transaction)",
+      "replace": "    return { count: (t: string) => t.length, countBatch: (ts: string[]) => ts.join(\"\").length, kind: \"mutated-source\" } as any",
+      "type": "type-1",
+      "expectKills": [
+        "with P = E, design C's own figure equals both views priced with the E counter",
+        "an unresolvable projection profile throws ProjectionValuationError rather than a number",
+        "and the preflight turns that throw into retain-and-withhold, disclosed"
+      ],
+      "expectKillsNote": "expectKills CORRECTED AFTER MEASUREMENT (a correction, not drift).\n\nThe two B8 rows were named here originally and do NOT discriminate this mutation. Each derives\nits expected figure by calling `valueStagedQueueInProjectionCurrency` - the same entry production\nuses internally - so under `cj` BOTH sides carry the mutated counter and still agree. The\nexpectation moves with the bug, which is the same family as deriving an expectation through the\ncode under test.\n\nThose rows discriminate WHICH figure reaches the base (P vs E), and they do that job: mutation\n`ci` kills all three on target. Counter PROVENANCE is a different claim, discriminated by\ncalibration (i) - which prices the same views with an INDEPENDENTLY constructed counter - and by\nthe failure cases that depend on `resolveTransactionCounter` returning an unavailable counter,\nwhich a always-succeeding substitute silently defeats."
+    },
+    {
+      "id": "cn",
+      "description": "the after-view is rendered over the pre-install clone, so no queue effect is ever observed",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        renderValuationView(projected, afterMessages, input.config, input.logger)",
+      "replace": "        renderValuationView(valuationState, afterMessages, input.config, input.logger)",
+      "type": "type-1",
+      "expectKills": [
+        "sync prune + sync extract-distill: the after-view differs exactly where the queue acts",
+        "the after-view drops the removed range and the before-view still carries it",
+        "with P = E, design C's own figure equals both views priced with the E counter",
+        "mass after the last tokenized assistant lands post-anchor, not in the base's half"
+      ]
+    },
+    {
+      "id": "cp",
+      "description": "the anchor partition is ignored, so post-anchor effects are charged to the projection base",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "            preAnchorDelta: before.pre - after.pre,",
+      "replace": "            preAnchorDelta: before.pre + before.post - (after.pre + after.post),",
+      "type": "type-1",
+      "expectKills": [
+        "mass after the last tokenized assistant lands post-anchor, not in the base's half"
+      ]
+    },
+    {
+      "id": "cq",
+      "description": "the valuation runs against LIVE state instead of a clone, so a declined step leaves a trace",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        const valuationState = cloneStateForValuation(input.state)",
+      "replace": "        const valuationState = input.state",
+      "type": "type-1",
+      "expectKills": [
+        "live SessionState and output.messages are byte-identical across a SUCCESSFUL valuation",
+        "and across a DECLINED one — a failed valuation leaves no trace either"
+      ]
+    },
+    {
+      "id": "cs",
+      "description": "the withholding rule is extended to the BOUND route, so a bound install stops crediting a block prune",
+      "file": "lib/state/staged-queue.ts",
+      "find": "    const withheld = bound",
+      "replace": "    const withheld = (bound && false)",
+      "type": "type-1",
+      "expectKills": [
+        "MEASURED: the live census across mint and block-prune install"
+      ],
+      "expectKillsNote": "⚠ CORRECTED AFTER RUNNING IT, with the reasoning recorded so a later reader can tell a correction from drift - the `cj` precedent. It was first aimed at all three of step 0's block assertions and reported OFF TARGET with two missing. Run down rather than waved through, and the miss is a real finding about what this line does and does not govern.\n\nThis line governs `resolveAppliedCandidate`'s CANDIDATE TOTALS only - deltas, credit, `perOpSummaries`, and therefore `opCount`. It does NOT govern two neighbouring things: (1) `installBoundCommit(state, bound)` at `:2656` is gated on `bound` directly, so the removal RECORD still installs and the summary still disappears from the render; (2) `valueQueueApplication`'s bound arm is a READ-THROUGH of `bound.stagedApplicationEffects` (`:2509`), so `preAnchorDelta` is unaffected.\n\nSo it kills exactly the step-0 assertion that reads the applied line items - `installed.opCount > 0` - and correctly cannot reach the two render-absence assertions, which `cu` reaches instead.\n\nIts two collateral kills are both pre-existing and both ON the mechanism: `compressed-block-management`'s *POSITIVE CONTROL: with a bound commit the block leaves BOTH stores* and `gatec2-r3-degraded-region-withholding`'s *CONFUSABLE CONTROL exact route*. That those two move together is itself corroboration that block and region share one withholding rule."
+    },
+    {
+      "id": "ct",
+      "description": "the PERSISTED projection installs unbound while live installs bound - a persisted/live disagreement",
+      "file": "lib/tools/execute.ts",
+      "find": "        installStagedQueue(projected, prepared, bound, record),",
+      "replace": "        installStagedQueue(projected, prepared, null, record),",
+      "type": "type-1",
+      "expectKills": [
+        "the EXPLICIT path expresses it too, and its PERSISTED projection agrees with live"
+      ],
+      "expectKillsNote": "This is the branch obligation's own defect, synthesized. §7.46 required establishing whether `projectPostInstallState` failing to apply a block deletion would leave a persisted projection retaining a block the live install deleted - the 19,485-vs-19,486 class. It does not arise, because `execute.ts:363` hands the projection the SAME `bound` it hands the live install at `:371`. This mutation removes exactly that sameness and nothing else, so the sidecar loses the removal record while live keeps it.\n\nThe case catches it only because it restores through the REAL WRITER (`cold`) and renders the restored state, rather than reading the call site. A source-read conclusion would have been blind to this mutation - which is the point of running it."
+    },
+    {
+      "id": "cu",
+      "description": "the bound commit is never installed, so no route installs a block-removal record",
+      "file": "lib/state/staged-queue.ts",
+      "find": "    if (bound) installBoundCommit(state, bound)",
+      "replace": "    if (bound && false) installBoundCommit(state, bound)",
+      "type": "type-1",
+      "expectKills": [
+        "MEASURED: the live census across mint and block-prune install",
+        "the EXPLICIT path expresses it too, and its PERSISTED projection agrees with live",
+        "the bound projection removes the summary and credits what the live install credits"
+      ],
+      "expectKillsNote": "The blunt one, and it is here for a precise reason: step 0's whole result is that a BOUND install expresses a block prune while an UNBOUND one does not, and `installBoundCommit` is the single writer that makes the bound half true (`staged-queue.ts:2632` says so for regions: *\"installBoundCommit is the only installer of the region journal the sibling materializer renders from\"*). Disabling it collapses the bound route onto the unbound one, so all three render-absence assertions must fail.\n\nIt kills far more than the three named - every exact-record and block-store test depends on this line - and the extra kills are expected rather than off-target. What matters is that the three named ones are among them: if any survived, it would be passing in a world where NOTHING expresses a block prune, which is the degenerate agreement these cases exist to exclude."
+    },
+    {
+      "id": "cv",
+      "description": "the clone-bind is skipped, restoring the unbound projection R-C6 replaced",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        const boundClone = bindPreparedQueue({",
+      "replace": "        const boundClone: any = false && bindPreparedQueue({",
+      "type": "type-1",
+      "expectKills": [
+        "the bound projection removes the summary and credits what the live install credits",
+        "the P != E production sequence binds twice on one tail and still installs",
+        "legacy-E x BYTELEN P installs, base adjusted in P",
+        "legacy-E x CLAUDE2x1.35 P installs, base adjusted in P"
+      ],
+      "expectKillsNote": "`false && bindPreparedQueue({...})` evaluates to a falsy value without removing the call's syntax, so the projection installs UNBOUND exactly as it did before R-C6. Two things must then break, and they break for different reasons - which is why both are named.\n\nThe block case fails because the summary survives the projected install again and the figure collapses to 0 (measured before R-C6: P total 0 against a live 25). The P != E rows and the same-tail case fail because R-C7 now REFUSES an unbound projection rather than crediting it by absence, so `valueStagedQueueInProjectionCurrency` throws `ProjectionValuationError` and the preflight retains instead of installing.\n\nThat second half is the important one: it is `cv` that makes R-C7 observable at all, because R-C7 only has work to do when the bind is absent."
+    },
+    {
+      "id": "cy",
+      "description": "activation is gated on ordinary awareness, so the OVERFLOW-ONLY binder never values in P",
+      "file": "lib/hooks.ts",
+      "find": "    if (unvaluedTransaction?.requiresPValuation === true) {",
+      "replace": "    if (config.contextAwareness.enabled && unvaluedTransaction?.requiresPValuation === true) {",
+      "type": "type-1",
+      "expectKills": [
+        "OVERFLOW-ONLY binder (contextAwareness.enabled=false): the same separation holds"
+      ],
+      "expectKillsNote": "Same LINE as `cg`, deliberately, and a different REPLACEMENT: `cg` disables activation for every ingress, `cy` disables it for exactly one. Only a per-ingress arm can tell those apart, which is why the overflow-only arm had to bind through `preflightOverflowAccounting` first - before that correction this mutation could not have been discriminated, because the arm was a second ENROLLED run. Under `cy` the overflow-only arm's base moves by E (240) instead of P (1304) and its base assertion fails, while the enrolled arm is untouched."
+    },
+    {
+      "id": "cz",
+      "description": "the step counter stops preferring the bound transaction, so P is re-resolved from the route after the E-derived write",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "    if (transaction) return resolveTransactionCounter(state, transaction)",
+      "replace": "    if (false && transaction) return resolveTransactionCounter(state, transaction)",
+      "type": "type-2",
+      "expectKills": [],
+      "expectKillsNote": "PREDICTED SURVIVOR, recorded as a prediction BEFORE the run so the result cannot be rationalised after it. Tier 1 prefers the bound transaction; tiers 2/3 re-resolve from the bound identity or the last user message. In every fixture this round the route and the bound transaction AGREE - MISMATCHED resolves bytelen both ways, the o200k row resolves o200k both ways, the claude2x1.35 row resolves claude2x1.35 both ways - so the tier preference is behaviourally unobservable here. Worse, discriminator 3 captures its expected counter kind THROUGH `resolveStepOverflowCounter` itself, so under this mutation both sides move together and the expectation tracks the bug. If it survives, that is a measured statement about coverage - the tier-1 preference has no behavioural test - not evidence the mutation is wrong."
+    }
+  ]
+}
