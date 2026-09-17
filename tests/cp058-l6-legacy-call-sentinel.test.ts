@@ -236,6 +236,71 @@ describe("CP-ctx-058 L6 — legacy-call sentinel: the twin is never invoked, per
         )
     })
 
+    it("HOLD GROWTH ACROSS A MODEL SWITCH: growth continues in the ACCEPTED EPOCH's counter, not the twin", async () => {
+        // CP-ctx-058 L6c — CP §5.6 row 2 ("modern in-process HOLD"), whose obligation is to
+        // "preserve meaning across profile/model transitions ... and subsequent growth; no
+        // duplicate legacy valuation". §12.1 names this one of exactly two cases STILL OWED at
+        // release, so it is driven here rather than argued from the unswitched arm above.
+        //
+        // WHY A SWITCH IS THE DISCRIMINATING CASE. On a same-model step, "priced by the accepted
+        // epoch's counter" and "priced by the outgoing request's counter" name the same object, so
+        // no assertion can tell them apart. Changing the outgoing model separates them: EP-7 fixes
+        // the basis of the starting count, so a HOLD's growth must continue in the counter that
+        // produced the baseline — re-selecting on the new model would value one population in two
+        // currencies, which is the defect §5.5 row 4 retires the second walk to prevent.
+        const f = await modernFixture()
+        assertModernSelection(f)
+        await f.compress()
+        await f.execute(true)
+        assert.ok(
+            f.state.contextAwareness.postManagementBaseline,
+            "PREMISE: the apply armed a post-management baseline, so a HOLD exists to grow",
+        )
+
+        const epochBefore = f.state.ordinaryCounterEpoch
+        const pricedBefore = activeOrdinaryCounter(f.state).profileId
+        assert.ok(epochBefore, "PREMISE: an ordinary counter epoch is accepted before the switch")
+
+        // The outgoing request is a DIFFERENT model. The growth message carries it, which is where
+        // the fixture expresses the request's model.
+        const switched = message("growth", 10, [
+            text("growth-text", "new content ".repeat(60)),
+        ])
+        ;(switched.info as any).providerID = "anthropic"
+        ;(switched.info as any).modelID = "sonnet-alias"
+        ;(switched.info as any).model = { providerID: "anthropic", modelID: "sonnet-alias" }
+        assert.notEqual(
+            (switched.info as any).modelID,
+            (f.raw.at(-1)!.info as any).modelID,
+            "PREMISE: the outgoing model genuinely DIFFERS from the one that armed the baseline",
+        )
+
+        forbidLegacyCalls(f.state)
+        updateContextUsage(f.state, f.config, f.logger, [...f.raw, switched], new Set(), false)
+
+        // Reaching here means the growth walk ran to completion without touching the twin — the
+        // absence claim this file exists for, now on the transition path.
+        assert.equal(
+            f.state.contextAwareness.lastTokenCountProvenance,
+            "derived",
+            "PREMISE: the step took the derived HOLD path rather than adopting a fresh reading",
+        )
+        // THE POSITIVE HALF, and it is what makes this more than another absence: the accepted
+        // epoch is unchanged and the counter pricing the growth is still the one that armed the
+        // baseline. An implementation that re-selected on the outgoing model would leave both of
+        // these pointing at a different profile while every "no legacy call" assertion still held.
+        assert.equal(
+            f.state.ordinaryCounterEpoch,
+            epochBefore,
+            "an outgoing MODEL change does not re-select the accepted ordinary epoch",
+        )
+        assert.equal(
+            activeOrdinaryCounter(f.state).profileId,
+            pricedBefore,
+            "the HOLD's growth continues in the counter that produced its baseline (EP-7)",
+        )
+    })
+
     it("INSTRUMENT CALIBRATION (throwing form): the forbidding counter DOES fire when a legacy route reaches it", async () => {
         // ⚠ THE LEAF THAT STOPS THE FOUR ABOVE FROM PASSING VACUOUSLY. Each of them asserts an
         // ABSENCE — no throw escaped the producer. An absence is satisfied just as well by an
