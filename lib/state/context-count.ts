@@ -54,7 +54,7 @@ export type ContextCountBasisDisposition =
     | { kind: "clear" }
 
 /**
- * CP-ctx-058 L6b — RENAMED FROM `ContextCountUpdateWithBasis`, because the counterpart it
+ * CP-ctx-058 L6b — RENAMED FROM `ContextCountUpdateWithCounterpart`, because the counterpart it
  * named is gone. `basis` is the only qualifier this update now carries, and it is the sole-writer
  * invariant §5.5 row 2 substitutes for the retired legacy witness.
  */
