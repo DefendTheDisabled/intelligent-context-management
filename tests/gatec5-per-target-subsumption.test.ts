@@ -85,15 +85,21 @@ const preBatch = (f: any) => {
     }
 }
 
+// ⚠ CP-ctx-058 L6b — `actualL` and `correctL` RETIRE; `real.l` STAYS AS A FOIL.
+//
+// `actualL` read the retired `ordinaryCounterpart` witness (§5.5 row 1) and `summaryL`'s degraded
+// arm read the retired per-target `compress.legacyTokens` (§5.5 row 3), so the L side has no
+// observation left to compare against. `real.l` survives — the registry's Claude-2 counter is a
+// sanctioned survivor — and each staged-figure assertion is now guarded by `notEqual(real.m,
+// real.l)`, so it cannot pass on a path that priced in the discarded currency. The base moves from
+// `correctL` to `correctM` because §5.5 row 1 retires `currentLegacyPathCount`, which is what
+// denominated every base in the twin.
 function settled(f: any, real: { m: number; l: number }, compress: any, exact: boolean, extra = 0) {
     const summary = f.state.compressSummaries.at(-1)!.summary
     const summaryM = exact ? activeOrdinaryCounter(f.state).count(summary) : compress.newSummaryTokens
-    const summaryL = exact ? f.state.ordinaryCounters.legacy.count(summary) : compress.legacyTokens.summary
     return {
         correctM: BASE - real.m - extra + summaryM,
-        correctL: BASE - real.l - extra + summaryL,
         actualM: f.state.contextAwareness.lastTokenCount!,
-        actualL: f.state.ordinaryCounterpart.current!.legacyCount as number,
         base: projectOverflow(f.state, f.config, observe(f, f.raw).model, new Set())!.components.baseTokens,
         credit: f.state.stats.totalManageTokens as number,
     }
@@ -110,7 +116,7 @@ async function stageSubsumedPair(f: any) {
 
 describe("Gate C5 — per-target synchronous subsumption, one derivation, every consumer", () => {
     it("THREE-PATH PARITY: explicit-bound, explicit-degraded and overflow agree exactly", async () => {
-        const results: Record<string, { m: number; l: number; credit: number }> = {}
+        const results: Record<string, { m: number; credit: number }> = {}
 
         for (const exact of [true, false]) {
             const f = await fixture()
@@ -118,10 +124,10 @@ describe("Gate C5 — per-target synchronous subsumption, one derivation, every 
             const { compress } = await stageSubsumedPair(f)
             await f.execute(exact)
             const r = settled(f, real, compress, exact)
+            assert.notEqual(real.m, real.l, "fixture: the Claude-2 foil prices the range differently")
             assert.equal(r.actualM, r.correctM, `${exact ? "bound" : "degraded"}: M counts the covered prune once`)
-            assert.equal(r.actualL, r.correctL, "L likewise")
-            assert.equal(r.base, r.correctL, "and the overflow base inherits no duplicate")
-            results[exact ? "bound" : "degraded"] = { m: r.actualM, l: r.actualL, credit: r.credit }
+            assert.equal(r.base, r.correctM, "and the overflow base inherits no duplicate")
+            results[exact ? "bound" : "degraded"] = { m: r.actualM, credit: r.credit }
         }
 
         // C4-B1's durable half: the degraded route must not persist the covered prune's credit.
@@ -150,7 +156,12 @@ describe("Gate C5 — per-target synchronous subsumption, one derivation, every 
         // The V2 arm overflow subtracts. Pre-fix these were 629; the compress alone earns 517.
         const compressOnly = compress.liveRemoved - compress.newSummaryTokens
         assert.equal(applied.preAnchorDelta, compressOnly, "overflow's V2 excludes the covered prune")
-        assert.equal(applied.legacyPreAnchorDelta, compress.legacyTokens.removed - compress.legacyTokens.summary)
+        // CP-ctx-058 L6b RETIRED the legacy twin of the line above — `applied.legacyPreAnchorDelta
+        // === compress.legacyTokens.removed - compress.legacyTokens.summary`. §5.5 row 3 removes
+        // the operation's per-target legacy valuation and `StagedApplicationEffects` loses its
+        // three legacy deltas, so both sides of that equality are gone. The duty it carried
+        // (overflow's own arm excludes the covered prune) is asserted in full on the line above,
+        // in the one currency that remains.
         assert.equal(real.m > 0 && real.l > 0, true, "fixture premise: the range carried real mass")
     })
 
@@ -195,8 +206,12 @@ describe("Gate C5 — per-target synchronous subsumption, one derivation, every 
                     insideFirst ? "bodyBB" : "tailZZ",
                     "fixture: the intended argument order really staged",
                 )
-                const outsidePair = prune.targetDeltas?.["tailZZ"]
-                assert.ok(outsidePair?.ordinary > 0, "fixture: the surviving target carries its own delta")
+                // CP-ctx-058 L6b — `targetDeltas` maps to a NUMBER, not a `BodyCountPair`. The read
+                // was `outsidePair?.ordinary`; through this `any` the compiler saw nothing, so the
+                // half-selector would have yielded `undefined`, failed the premise below, and
+                // silently passed `undefined` as `settled`'s `extra`.
+                const outsideDelta = prune.targetDeltas?.["tailZZ"]
+                assert.ok(outsideDelta > 0, "fixture: the surviving target carries its own delta")
 
                 await f.compress()
                 const compress: any = f.state.stagedOps.at(-1)
@@ -211,9 +226,10 @@ describe("Gate C5 — per-target synchronous subsumption, one derivation, every 
                 )
 
                 // ACCOUNTING — the covered target contributes nothing; the survivor keeps its delta.
-                const r = settled(f, real, compress, exact, outsidePair.ordinary)
+                const r = settled(f, real, compress, exact, outsideDelta)
+                assert.notEqual(real.m, real.l, "fixture: the Claude-2 foil prices the range differently")
                 assert.equal(r.actualM, r.correctM, "M counts the compress plus only the surviving target")
-                assert.equal(r.base, r.correctL, "the projection base agrees")
+                assert.equal(r.base, r.correctM, "the projection base agrees")
                 assert.ok(r.actualM >= r.correctM, "and never under-states")
 
                 const epoch = f.state.ordinaryCounterEpoch!

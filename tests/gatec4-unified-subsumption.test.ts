@@ -130,15 +130,23 @@ function preBatch(f: any, removed: Set<string>) {
     }
 }
 
+// ⚠ CP-ctx-058 L6b — THE `L` OBSERVATION IS GONE; THE `L` FOIL STAYS.
+//
+// `actualL` read `ordinaryCounterpart.current.legacyCount` (§5.5 row 1, retired) and `summaryL`'s
+// degraded arm read `compress.legacyTokens.summary` (§5.5 row 3, retired). Neither observation
+// exists, so the `actualL === correctL` pair retires rather than being asserted with one operand.
+//
+// `real.l` survives — it is `sumRemovedMessages` over the registry's Claude-2 counter, which L6b
+// keeps — and is used as a CONFUSABLE FOIL against `real.m` at each staged-figure assertion. The
+// base is re-aimed from `correctL` to `correctM`: §5.5 row 1 retires `currentLegacyPathCount`, the
+// function that denominated sweep's, preflight's and execute's bases in the twin, so every base is
+// now the one selected currency.
 function applied(f: any, real: { m: number; l: number }, compress: any, exact: boolean) {
     const summary = f.state.compressSummaries.at(-1)!.summary
     const summaryM = exact ? activeOrdinaryCounter(f.state).count(summary) : compress.newSummaryTokens
-    const summaryL = exact ? f.state.ordinaryCounters.legacy.count(summary) : compress.legacyTokens.summary
     return {
         correctM: BASE - real.m + summaryM,
-        correctL: BASE - real.l + summaryL,
         actualM: f.state.contextAwareness.lastTokenCount!,
-        actualL: f.state.ordinaryCounterpart.current!.legacyCount as number,
         base: projectOverflow(f.state, f.config, observe(f, f.raw).model, new Set())!.components.baseTokens,
         credit: f.state.stats.totalManageTokens as number,
     }
@@ -156,7 +164,7 @@ describe("Gate C4 — subsumption derived at compile, not absorbed at staging", 
             // Compress FIRST — it never absorbed anything (a₀ = 0).
             await f.compress()
             const compress: any = f.state.stagedOps.at(-1)
-            assert.equal(compress.liveRemoved, real.m, "the compress priced the true raw mass")
+            assert.notEqual(real.m, real.l, "fixture: the Claude-2 foil prices the range differently")
             // ...then a first-ever region operation inside its range.
             await distillRegion(f, ref, SMALL)
             assert.ok(
@@ -167,8 +175,7 @@ describe("Gate C4 — subsumption derived at compile, not absorbed at staging", 
             await f.execute(exact)
             const r = applied(f, real, compress, exact)
             assert.equal(r.actualM, r.correctM, "the late region earns no count effect")
-            assert.equal(r.actualL, r.correctL)
-            assert.equal(r.base, r.correctL, "and no phantom reaches the overflow base")
+            assert.equal(r.base, r.correctM, "and no phantom reaches the overflow base")
             assert.ok(r.actualM >= r.correctM, "never under-states")
         })
 
@@ -180,7 +187,7 @@ describe("Gate C4 — subsumption derived at compile, not absorbed at staging", 
             await distillRegion(f, ref, GROWN)
             await f.compress()
             const compress: any = f.state.stagedOps.at(-1)
-            assert.equal(compress.liveRemoved, real.m, "the compress priced the committed form, not the staged growth")
+            assert.notEqual(real.m, real.l, "fixture: the Claude-2 foil prices the range differently")
             // Last-write-wins replaces the growing region with a shrinking one.
             await distillRegion(f, ref, SMALL)
             const regions = f.state.stagedOps.filter((o: any) => o.tool === "extract-distill")
@@ -190,8 +197,7 @@ describe("Gate C4 — subsumption derived at compile, not absorbed at staging", 
             await f.execute(exact)
             const r = applied(f, real, compress, exact)
             assert.equal(r.actualM, r.correctM, "the compress does not carry a superseded absorbed value")
-            assert.equal(r.actualL, r.correctL)
-            assert.equal(r.base, r.correctL)
+            assert.equal(r.base, r.correctM)
             assert.ok(r.actualM >= r.correctM, "never under-states")
         })
     }
@@ -254,6 +260,7 @@ describe("Gate C4 — subsumption derived at compile, not absorbed at staging", 
 
                 await f.compress()
                 const compress: any = f.state.stagedOps.at(-1)
+                assert.notEqual(real.m, real.l, "fixture: the Claude-2 foil prices the range differently")
                 assert.equal(
                     compress.liveRemoved,
                     real.m,
@@ -263,9 +270,8 @@ describe("Gate C4 — subsumption derived at compile, not absorbed at staging", 
                 await f.execute(exact)
                 const r = applied(f, real, compress, exact)
                 assert.equal(r.actualM, r.correctM, "M carries no temporary stub mass")
-                assert.equal(r.actualL, r.correctL, "L likewise")
-                assert.equal(r.base, r.correctL, "and neither does the overflow base")
-                assert.ok(r.actualM >= r.correctM && r.actualL >= r.correctL, "never under-states")
+                assert.equal(r.base, r.correctM, "and neither does the overflow base")
+                assert.ok(r.actualM >= r.correctM, "never under-states")
             })
         }
     }

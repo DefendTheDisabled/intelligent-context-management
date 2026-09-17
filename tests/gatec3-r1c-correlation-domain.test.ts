@@ -148,51 +148,79 @@ async function run(opts: { text: string; start: string; end: string; removed: st
     assert.deepEqual([...op.manageableMessageIds].sort(), [...removed].sort(), "fixture: the intended removal set")
     await f.execute(true)
     const summary = f.state.compressSummaries.at(-1)!.summary
+    // ⚠ CP-ctx-058 L6b — THE `L` TERMS CHANGED ROLE, THEY DID NOT SIMPLY LEAVE.
+    //
+    // `stagedL` read `op.legacyTokens.removed` and `actualL` read
+    // `ordinaryCounterpart.current.legacyCount`. §5.5 row 3 retires the per-target legacy
+    // valuation and §5.5 row 1 retires the witness, so neither OBSERVATION exists: a comparison
+    // with one operand is not a weakened comparison, it is no comparison, and both retire.
+    //
+    // `expectedL` / `correctL` SURVIVE, because the registry's Claude-2 counter survives — and
+    // they now serve the duty the pair used to serve implicitly. They are a CONFUSABLE FOIL: a
+    // second, genuinely different price for the identical removal set and view. Every equality
+    // below is guarded by `notEqual(…M, …L)`, so none of them can pass on a path that counted in
+    // the discarded currency. Without the foil `actualM === correctM` would be satisfiable by two
+    // counters that happen to agree, which is the degeneracy this suite exists to exclude.
     return {
         f,
         stagedM: op.liveRemoved as number,
-        stagedL: op.legacyTokens.removed as number,
         expectedM,
         expectedL,
         correctM: BASE - expectedM + activeOrdinaryCounter(f.state).count(summary),
         correctL: BASE - expectedL + f.state.ordinaryCounters.legacy.count(summary),
         actualM: f.state.contextAwareness.lastTokenCount!,
-        actualL: f.state.ordinaryCounterpart.current!.legacyCount as number,
         projectedBase: projectOverflow(f.state, f.config, observe(f, f.raw).model, new Set())!.components.baseTokens,
     }
 }
 
 describe("Gate C3 R1-C — committed region valuation is correlation-domain independent", () => {
     for (const [label, text] of [["shrinking", SMALL], ["growing", GROWN]] as const) {
-        it(`stub OUTSIDE the range, ${label} refinement: both currencies and the base are exact`, async () => {
+        it(`stub OUTSIDE the range, ${label} refinement: the valuation and the base are exact`, async () => {
             const r = await run({ text, start: "callback", end: "R2", removed: ["callback", "R2"] })
 
+            // The foil guard sits on the STAGED figure, which is where it discriminates. Measured
+            // at this fixture: eM=140 / eL=139 (shrinking), 30138 / 30137 (growing) — the two
+            // counters differ by exactly one token on the removal set, which for exact-integer
+            // equality is sufficient to exclude the wrong counter.
+            assert.notEqual(r.expectedM, r.expectedL, "fixture: the foil prices the removal set differently")
             assert.equal(r.stagedM, r.expectedM, "M values the committed region, not the raw body it replaced")
-            assert.equal(r.stagedL, r.expectedL, "L values it too")
             assert.equal(r.actualM, r.correctM, "the applied ordinary count is exact")
-            assert.equal(r.actualL, r.correctL, "the applied legacy count is exact")
-            assert.equal(r.projectedBase, r.correctL, "the overflow base inherits no duplicate removed-body credit")
+            // CP-ctx-058 L6b RE-AIMED THIS FROM `correctL` TO `correctM`, and the change is the
+            // behaviour rather than the test. The overflow base used to be denominated in the twin
+            // (`currentLegacyPathCount` fed sweep's, preflight's and execute's bases); §5.5 row 1
+            // retires that function, and every base is now denominated in the ONE selected
+            // currency. The duty — the base inherits no duplicate removed-body credit — is
+            // unchanged.
+            //
+            // ⚠ MEASURED RATHER THAN ASSUMED, AND IT SAYS SOMETHING ABOUT THE OLD ASSERTION TOO:
+            // at this fixture `correctM === correctL` exactly (99886 / 69888), because the two
+            // counters differ by 1 on the removal set AND by 1 on the summary, and the two
+            // differences cancel. So the superseded `projectedBase === correctL` was equally
+            // satisfied by `correctM` and never discriminated the base's currency at all. The
+            // re-aim is therefore currency-neutral here by arithmetic, not by argument — the
+            // discrimination this file genuinely carries is the staged-figure guard above.
+            assert.equal(r.projectedBase, r.correctM, "the overflow base inherits no duplicate removed-body credit")
             // The corrected safety statement: never BELOW the correct remaining count. An
             // over-stated saving is an under-stated remaining context, which is the direction the
             // hard model input limit cannot absorb.
-            assert.ok(r.actualL >= r.correctL, `legacy base must never under-state (${r.actualL} vs ${r.correctL})`)
-            assert.ok(r.projectedBase >= r.correctL, "projection base must never under-state")
+            assert.ok(r.actualM >= r.correctM, `the count must never under-state (${r.actualM} vs ${r.correctM})`)
+            assert.ok(r.projectedBase >= r.correctM, "projection base must never under-state")
         })
     }
 
     it("stub INSIDE the range: unchanged, and still exact", async () => {
         const r = await run({ text: SMALL, start: "R1", end: "R2", removed: ["R1", "P", "callback", "R2"] })
+        assert.notEqual(r.expectedM, r.expectedL, "fixture: the foil discriminates")
         assert.equal(r.stagedM, r.expectedM)
-        assert.equal(r.stagedL, r.expectedL)
         assert.equal(r.actualM, r.correctM)
-        assert.equal(r.actualL, r.correctL)
     })
 
     it("CONTROL unmanaged region: raw is the correct price, stub outside", async () => {
         const r = await run({ text: SMALL, start: "callback", end: "R2", removed: ["callback", "R2"], commit: false })
         assert.equal(r.stagedM, r.expectedM, "nothing was committed, so raw IS the certified form")
         assert.ok(r.stagedM > 10_000, "fixture: the unmanaged callback is genuinely large")
-        assert.equal(r.actualL, r.correctL)
+        assert.notEqual(r.expectedM, r.expectedL, "fixture: the foil discriminates the staged figure")
+        assert.equal(r.actualM, r.correctM)
     })
 
     it("CONTROL dead executor: a genuinely absent executor still prices raw", async () => {

@@ -737,15 +737,68 @@ describe("CP-ctx-058 L5a §5.4 — a counter failure never aborts the request", 
     it("a structural invariant is NOT swallowed by the §5.4 catch (confusable negative)", async () => {
         // The narrowing is load-bearing: the throws bracketing the HOLD walk are deliberate
         // fail-closed invariants L6 owns, and a broad catch would convert them into a silent
-        // conservative step. A modern epoch with no same-lineage counterpart must still throw.
+        // conservative step.
+        //
+        // ⚠ CP-ctx-058 L6b RE-HOMED THIS TEST'S VEHICLE, NOT ITS DUTY — AND MEASURED SOMETHING
+        // WHILE DOING SO.
+        //
+        // It used to null `ordinaryCounterpart.baseline` and expect "Modern sticky baseline has no
+        // same-lineage, same-scope legacy counterpart" — the paired-baseline lineage gate, whose
+        // only job was deciding whether the twin's stored `legacyCount` was a safe base for the
+        // SECOND growth walk. §5.5 row 4 retires that walk, so the gate and its throw are gone.
+        //
+        // THE DUTY SURVIVES AND IS THE ONLY THING GUARDING THE NARROWING. The catch
+        // (`sync.ts:311`) is `if (!(cause instanceof OrdinaryAccountingError)) throw cause`. Its
+        // positive control is the test above — a marker-driven count failure declines the update.
+        // Without a negative control, that guard could be relaxed to a bare `catch {}` and the
+        // positive control would still pass: an assertion that cannot fail is not coverage.
+        //
+        // ⚠ MEASURED: AFTER L6b THERE IS NO *NATURAL* TRIGGER LEFT, WHICH IS WHY THIS IS INJECTED.
+        // Two candidate vehicles were driven and both are wrong for a reason worth recording.
+        // (1) `sync.ts:264` ("Accepted ordinary epoch has no initialized body counter") is a live
+        // structural invariant, but it sits OUTSIDE the `try`, so it proves nothing about the
+        // catch. (2) Any failure of the counter itself is routed through `countBody`, which wraps
+        // every cause into `OrdinaryAccountingError` — so it exercises the positive branch, not
+        // this one. Inside the bracket `estimatePostAnchorGrowth` does nothing else that can
+        // throw: it iterates, filters, and calls `countBody` once.
+        //
+        // So the failure is injected where a future structural invariant would live — INSIDE the
+        // walk, not at the counter: a post-anchor part whose text getter throws a plain `Error`.
+        // One variable changes against the positive control above (the error's TYPE), through the
+        // identical path, and the guard is the only thing that can tell them apart.
         const { registry: counters } = await registry()
         const state = acceptedState(counters)
         const anchor = assistant(state, "a1", 100, 900_000)
         armPostManagementBaseline(state, [anchor], 400_000, 40)
-        state.ordinaryCounterpart.baseline = null
+        assert.ok(
+            state.contextAwareness.postManagementBaseline?.active,
+            "fixture: the HOLD walk is genuinely entered, or the bracketed throw is unreachable",
+        )
+        // A TEXT part, not a tool part: `collectMessageContents` routes a tool part to
+        // `extractToolContent` and never reads `.text`, so the getter would never fire. On a text
+        // part the collector's own `typeof p.text === "string"` guard invokes it — inside the
+        // walk, before `countBody` is reached.
+        const hostilePart: any = { type: "text", id: "m1-p" }
+        Object.defineProperty(hostilePart, "text", {
+            get() {
+                throw new Error("STRUCTURAL-INVARIANT-NOT-A-COUNT-FAILURE")
+            },
+        })
+        const hostile = {
+            info: { id: "m1", sessionID: state.sessionId!, role: "assistant", time: { created: 200 } },
+            parts: [hostilePart],
+        } as unknown as WithParts
         assert.throws(
-            () => updateContextUsage(state, testConfig(), noopLogger, [anchor], new Set(), false),
-            /legacy counterpart|same-lineage/,
+            () =>
+                updateContextUsage(
+                    state,
+                    testConfig(),
+                    noopLogger,
+                    [anchor, hostile],
+                    new Set(),
+                    false,
+                ),
+            /STRUCTURAL-INVARIANT-NOT-A-COUNT-FAILURE/,
         )
     })
 })

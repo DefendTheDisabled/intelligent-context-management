@@ -81,13 +81,12 @@ async function scenario(registry: Awaited<ReturnType<typeof counters>>, mode: Mo
     await f.compress()
     const op = f.state.stagedOps.at(-1) as StagedCompressOperation
     assert.equal(op?.tool, "compress")
-    assert.ok(op.legacyTokens)
     assert.deepEqual([...op.manageableMessageIds].sort(), ["P", "R1", "R2"])
     return { f, op, expected }
 }
 
 describe("Gate C B1 — compress valuation consults full-transcript commit survival", () => {
-    it("values a live prior revision at its managed form, in both M and L", async () => {
+    it("values a live prior revision at its managed form", async () => {
         const registry = await counters()
         const managed = await scenario(registry, "prior-revision")
         const control = await scenario(registry, "never-managed")
@@ -98,18 +97,18 @@ describe("Gate C B1 — compress valuation consults full-transcript commit survi
             control.expected.ordinary > managed.expected.ordinary + 1_000,
             "raw and managed presentations must differ materially",
         )
-        assert.notEqual(managed.expected.ordinary, managed.expected.legacy, "M and L stay distinct")
+        assert.notEqual(managed.expected.ordinary, managed.expected.legacy, "the foil prices it differently")
 
         assert.equal(managed.op.liveRemoved, managed.expected.ordinary, "M values the managed form")
-        assert.equal(
-            managed.op.legacyTokens!.removed,
-            managed.expected.legacy,
-            "L values the same managed form",
-        )
+        // CP-ctx-058 L6b RETIRED the paired assertion here - op.legacyTokens!.removed ===
+        // managed.expected.legacy, "L values the same managed form". 5.5 row 3 removes the
+        // operation's per-target legacy valuation, so the op reports no second figure. The
+        // duty - valuation consults the CERTIFIED presentation rather than raw - never depended
+        // on which counter priced it, and the foil guard above keeps the surviving equality
+        // unable to pass on the discarded currency.
 
         // NEGATIVE CONTROL — a never-managed output has no stream at all and must stay raw.
         assert.equal(control.op.liveRemoved, control.expected.ordinary)
-        assert.equal(control.op.legacyTokens!.removed, control.expected.legacy)
         assert.ok(control.op.liveRemoved > managed.op.liveRemoved + 1_000)
     })
 
@@ -118,11 +117,10 @@ describe("Gate C B1 — compress valuation consults full-transcript commit survi
         const dead = await scenario(registry, "dead-executor")
         const control = await scenario(registry, "never-managed")
 
+        assert.notEqual(dead.expected.ordinary, dead.expected.legacy, "fixture: the foil discriminates")
         assert.equal(dead.op.liveRemoved, dead.expected.ordinary)
-        assert.equal(dead.op.legacyTokens!.removed, dead.expected.legacy)
         // Owner death restores the raw body, so the dead-executor case must match the
         // never-managed control rather than the managed form.
         assert.equal(dead.op.liveRemoved, control.op.liveRemoved)
-        assert.equal(dead.op.legacyTokens!.removed, control.op.legacyTokens!.removed)
     })
 })

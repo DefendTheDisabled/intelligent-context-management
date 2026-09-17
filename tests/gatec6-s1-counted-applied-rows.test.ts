@@ -94,7 +94,11 @@ describe("Gate C6 — C5-S1 applied rows report the counted contribution", () =>
             const prune: any = f.state.stagedOps.find((o: any) => o.tool === "prune")
             assert.equal(prune.callIDs.length, 2, "fixture: one operation, two targets")
 
-            const counted = prune.targetDeltas?.["tailZZ"]?.ordinary
+            // CP-ctx-058 L6b — `targetDeltas` maps to a NUMBER now, not a `BodyCountPair`. The
+            // read was `?.ordinary`; `prune` is `any` here, so the compiler saw nothing and the
+            // half-selector would have made `counted` undefined — failing the premise below rather
+            // than reporting a wrong figure, which is what the premise is for.
+            const counted = prune.targetDeltas?.["tailZZ"]
             assert.ok(counted > 0, "fixture: the surviving target carries its own delta")
             assert.ok(
                 prune.plannedDelta > counted,
