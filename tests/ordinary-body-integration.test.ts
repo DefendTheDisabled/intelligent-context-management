@@ -1565,6 +1565,49 @@ async function lazyRegistry(opts: { failing?: boolean; routes?: Map<string, any>
         })
     }
 
+    /**
+     * ⚠ S-2 — THE POSITIVE CONTROL EVERY CASE BELOW DEPENDS ON, AND WHICH NONE OF THEM SUPPLIED.
+     *
+     * The load-bearing assertion in each ingress case is `synchronousFallbacks()` being EMPTY, plus
+     * `counts.sync === 0`. Both are satisfied just as well by an instrument that can never report a
+     * fallback at all — `0 === 0` proves the ingress prepared only if a NON-zero result is reachable
+     * through the same path. That is the degenerate-zero failure this CP's record has now named
+     * four times, and it sat inside the one describe whose entire claim is "WHERE the work happened".
+     *
+     * So: reach a synchronous consumer with NO ingress having run, and show the counter moves.
+     * `selectProfile` calls `prepareDependencySync(dependencyId, "selection")` when the profile has
+     * no published counter (`registry.ts:534-536`), which loads through `loadSync`, publishes, and
+     * pushes the record this asserts.
+     *
+     * ⚠ AND IT MUST USE THE REAL COUNTER SHAPE. Measured while building this: a hand-made stub
+     * counter drives `counts.sync` to 1 and still leaves `synchronousFallbacks()` EMPTY, because
+     * `validatePrepared` rejects it inside the try and the catch returns before the push
+     * (`registry.ts:413-431`). A control built that way would have "passed" its loader assertion
+     * while proving the opposite of what it claims about the log. `lazyRegistry` returns the real
+     * `selectedCounter()`, so the publish path completes.
+     */
+    it("POSITIVE CONTROL: a consumer reached BEFORE its ingress records a real fallback", async () => {
+        const { reg, selected, counts } = await lazyRegistry()
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false, "premise: unprepared")
+        assert.equal(counts.sync, 0, "premise: the synchronous loader is untouched")
+        assert.deepEqual(reg.synchronousFallbacks(), [], "premise: the log starts empty")
+
+        // No ingress. A synchronous selection is the consumer that beats it.
+        const counter = reg.resolvePreferred(IDENTITY)
+
+        assert.equal(counts.sync, 1, "the synchronous path loaded the engine")
+        assert.equal(counts.async, 0, "and did so WITHOUT the asynchronous ingress")
+        assert.deepEqual(
+            reg.synchronousFallbacks(),
+            [{ dependencyId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.assetId, surface: "selection" }],
+            "THE DELTA IS NON-ZERO: the instrument reports a fallback when one truly happens",
+        )
+        // And it produced the REAL counter rather than degrading to legacy — without this the
+        // record could be true while the selection silently lost its profile, which is the outcome
+        // the stub above actually produced.
+        assert.equal(counter, selected, "the fallback published the profile's own counter")
+    })
+
     it("state restore prepares the persisted epoch's dependency before the epoch gate", async () => {
         // Persist using an EAGER registry, so the observable below is about the restore and not
         // about building the fixture.
