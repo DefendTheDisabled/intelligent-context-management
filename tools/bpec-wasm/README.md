@@ -52,6 +52,15 @@ resolves trivially — a deliberate property, not an accident (see below). That 
 weaker reproduction requirement than the `utok` candidate's, which needs a canonical vendor path
 override to reproduce its bytes.
 
+**Line endings and source path do not reach the artifact — tested, not assumed.** `core.autocrlf`
+is `true` at system level and `.gitattributes` does not cover `tools/`, so a fresh checkout here
+materialises this source as CRLF while the committed blobs are LF. A build from a CRLF copy (430 CR
+bytes in `lib.rs`) at a *different* absolute path produced byte-identical output — same 22,357 B,
+same SHA-256. So no `.gitattributes` pin is warranted for `tools/`, and reproduction is robust to
+both checkout EOL and crate location. Had this differed, the artifact's digest would have depended
+on how the repository happened to be checked out, which is exactly the class of defect the
+`/lib/accounting/assets/** -text` pin exists to prevent for the shipped bytes.
+
 ## Why there is no decompressor
 
 The prototype embedded `ruzstd` so the module could decompress its own table. Measurement retired
