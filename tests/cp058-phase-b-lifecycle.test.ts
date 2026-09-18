@@ -35,16 +35,27 @@ import type {
  * must disable exactly GLM — and the three Hugging-Face profiles sharing one RULE and one LOADER
  * must not thereby share a fate with each other's bytes.
  *
- * ⚠ RESIDUAL, NAMED RATHER THAN FAKED. Design Rev 2 §3 asks that the shared-loader failure be
- * produced by "the real module-resolution/import seam AFTER pin verification". It is produced here
- * one step earlier, at loader-identity VERIFICATION, because there is no seam that can make
- * `await import(entry)` fail for a test: the specifier comes from the inventory and resolution is
- * the process's own, so the only way to break it is to corrupt the installed `node_modules` tree —
- * which would break every other suite in the run, not just this one. What Rev 2's requirement
- * actually guards against is three fixture loaders throwing independently and being mistaken for
- * one shared cause; that substance IS established below — ONE shared cause, THREE distinct
- * dependency ids, three separate failure records, and Kimi/Claude/o200k unaffected. The unexercised
- * arm is the import call itself, and it is recorded as unexercised.
+ * ⚠ THIS SUITE DRIVES THE VERIFICATION STAGE. Design Rev 2 §3 asks that the shared-loader failure
+ * be produced by "the real module-resolution/import seam AFTER pin verification". It is produced
+ * here one step earlier, at loader-identity VERIFICATION. What Rev 2's requirement guards against
+ * is three fixture loaders throwing independently and being mistaken for one shared cause; that
+ * substance IS established below — ONE shared cause, THREE distinct dependency ids, three separate
+ * failure records, and Kimi/Claude/o200k unaffected.
+ *
+ * THE IMPORT STAGE IS NOW EXERCISED TOO, in `cp058-l8a-loader-import.test.ts`. Read the two
+ * together: both stages raise the SAME code, `loader-identity`, so neither suite alone identifies
+ * which one ran, and that sibling discriminates them on the one phrase only the import stage can
+ * truthfully say ("after its bytes verified", `vocabulary-asset-engine.ts:376`). This suite is its
+ * confusable negative control.
+ *
+ * ⚠ AND THE CLAIM THAT STOOD HERE WAS WRONG, which is worth keeping rather than quietly deleting.
+ * It read: "there is no seam that can make `await import(entry)` fail for a test … the only way to
+ * break it is to corrupt the installed `node_modules` tree". That conflated RESOLUTION with
+ * LOADING. The specifier is indeed the inventory's and resolution is indeed the process's own — but
+ * a module load runs `resolve` THEN `load`, and hooking only `load` leaves `import.meta.resolve`
+ * and every `readFile` digest check on the real tree while the module itself fails to evaluate.
+ * Nothing is corrupted and no other suite is touched, because the hook lives in a child process.
+ * The false step was reasoning from one stage of a mechanism to a conclusion about all of it.
  */
 
 const ASSETS = new URL("../lib/accounting/assets/", import.meta.url)
@@ -370,11 +381,13 @@ describe("CP-ctx-058 L8a — T8: one corrupt vocabulary disables exactly its own
 
 describe("CP-ctx-058 L8a — T8: the SHARED LOADER's failure reaches exactly its three profiles", () => {
     it("one shared cause disables GLM, DeepSeek and Gemma on three DISTINCT dependencies, and leaves Kimi and o200k counting", async () => {
-        // ⚠ THE SEAM, AND ITS LIMIT — see the module docblock. This drives loader-identity
-        // VERIFICATION, not the `await import` that follows it, because no test can make the
-        // inventory's own specifier fail without corrupting `node_modules` for the whole run. The
-        // substance Rev 2 §3 asks for is what is asserted: ONE cause, THREE separate dependency
-        // records, and the unrelated dependencies untouched.
+        // ⚠ THE SEAM, AND WHICH STAGE IT IS — see the module docblock. This drives loader-identity
+        // VERIFICATION, not the `await import` that follows it: an empty `dependencyRoot` fails
+        // while READING the loader's pinned files, one step before the import. The import stage is
+        // driven in `cp058-l8a-loader-import.test.ts`, which uses this leaf as its confusable
+        // negative control — same code, same three profiles, same one cause, and the reason text is
+        // what separates them. The substance Rev 2 §3 asks for is what is asserted here: ONE cause,
+        // THREE separate dependency records, and the unrelated dependencies untouched.
         const { directory } = assetTree("loader-failure")
         const brokenLoaderRoot = mkdtempSync(join(tmpdir(), `cp058-noloader-${process.pid}-`))
         const profiles: OrdinaryCounterProfileRegistration[] = [

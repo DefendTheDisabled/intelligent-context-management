@@ -287,6 +287,17 @@
         "EQUALITY CONTROL: the GPT generation proxy is unchanged by the model-level arm",
         "CP-058 L4b: a class proxy names the POLICY, not the executable that counted"
       ]
+    },
+    {
+      "id": "l8a-x",
+      "description": "THE IMPORT CATCH REMOVED, so a loader that cannot EXECUTE stops becoming a contained `loader-identity` failure record and propagates raw instead. This isolates the wrap alone: the bytes still verify, the trust order is untouched, and only the conversion of an execution failure into a per-dependency record is lost - which is the whole mechanism by which one shared loader's failure reaches exactly its three profiles rather than the run. It must kill the IMPORT-stage leaf while leaving the VERIFICATION-stage negative control alive, because that contrast is what shows the two stages are being told apart by evidence rather than by both raising the same code.",
+      "file": "lib/accounting/vocabulary-asset-engine.ts",
+      "find": "    let loaderModule: unknown\n    try {\n        loaderModule = await import(loaderAsset.entry)\n        loaderImports += 1\n    } catch (cause) {\n        throw initializationError(\n            \"loader-identity\",\n            profileId,\n            `Importing ${loaderAsset.entry} failed after its bytes verified; the installed ${loaderAsset.packageName} cannot execute on this host`,\n            cause,\n        )\n    }\n",
+      "replace": "    let loaderModule: unknown\n    {\n        loaderModule = await import(loaderAsset.entry)\n        loaderImports += 1\n    }\n",
+      "type": "removal",
+      "expectKills": [
+        "one import-stage cause disables exactly the three HF profiles, on three distinct dependencies"
+      ]
     }
   ]
 }
