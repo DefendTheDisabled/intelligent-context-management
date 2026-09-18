@@ -1,10 +1,33 @@
-import { describe, it } from "node:test"
+import { describe, it, beforeEach } from "node:test"
 import assert from "node:assert/strict"
 import {
     updateContextUsage,
     applyQueueOnOverflowPreflight,
     preflightOverflowAccounting,
+    noteBasisUseAtIngress,
 } from "../lib/hooks.js"
+import { createSessionState } from "../lib/state/state.js"
+import {
+    createReadingProvenanceHandler,
+    observeReadingCurrency,
+} from "../lib/state/reading-provenance.js"
+import { selectProviderReading } from "../lib/messages/sync.js"
+import {
+    countInformational,
+    resolveInformationalBasis,
+} from "../lib/messages/informational-basis.js"
+import {
+    formatBasisNotice,
+    noticeStatusFor,
+    resetBasisNoticeLedger,
+    takeUnattemptedBasisNotices,
+} from "../lib/accounting/basis-notice.js"
+import {
+    GEMINI_3_1_GEMMA_CLASS_POLICY_ID,
+    GEMMA_4_E4B_IT_BODY_PROFILE_ID,
+    HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID,
+    KIMI_K3_BODY_PROFILE_ID,
+} from "../lib/accounting/model-registrations.js"
 import {
     projectionBindInputsFor,
     valueStagedQueueInProjectionCurrency,
@@ -223,29 +246,315 @@ describe("CP-ctx-058 L8a — T7/B8: a QUALIFIED Phase-B route denominates P in i
 })
 
 /**
- * ⚠ NOT DONE HERE, AND NAMED RATHER THAN FAKED — the first-use disclosure on a Phase-B route.
+ * CP-ctx-058 L8a — THE FIRST-USE DISCLOSURE ON A PHASE-B ROUTE. The arm §7.64 left open, closed.
  *
- * The brief also asks that the disclosure name the proxy exactly once per (session, model, status)
- * and stay quiet on the second transform. That arm is NOT in this suite, because the attempt
- * measured something I could not yet explain and a green assertion would have been invented rather
- * than earned. What IS established, by direct measurement (diagnostic run 2026-09-17, since deleted):
+ * ============================================================================================
+ * WHAT WAS WRONG, AND WHY THE FIX IS TO STOP CALLING `noticeStatusFor` AT ALL
+ * ============================================================================================
  *
- *   - `resolveInformationalBasis(state)` on a Kimi-identity session DOES resolve the proxy:
- *     `classProxyId = "hosted-open-weight-offline-conformance"`, counter id
- *     `["kimiK3Literal","kimi-k3-tiktoken-1.0.22-raw-literal-r1","vocabulary-sha256:cee3634…"]`.
- *   - `noticeStatusFor(...)` on that value returned `"unqualified"`, NOT `"unconfirmed-class-proxy"`,
- *     and `basis.admission` read `undefined` — which says the value it was handed is not the shape
- *     it reads. `noticeStatusFor` takes an `OrdinaryCounterSelection` (`basis-notice.ts:90`);
- *     `resolveInformationalBasis` returns a `CounterDecision`. The two are not the same object.
- *   - With that mismatch upstream, the ledger recorded nothing and both drains were empty, so the
- *     "quiet on the second transform" half could not be distinguished from "never spoke at all" —
- *     the precise degeneracy this portfolio's premise assertions exist to refuse.
+ * §7.64 recorded a measured result it could not explain: `resolveInformationalBasis(state)` DID
+ * resolve the proxy, but `noticeStatusFor(...)` on that value returned `"unqualified"` instead of
+ * `"unconfirmed-class-proxy"` and `admission` read `undefined`. The cause is a type mismatch —
+ * `noticeStatusFor` takes an `OrdinaryCounterSelection` (`basis-notice.ts:90`) and was handed a
+ * `CounterDecision`. With the mismatch upstream the ledger recorded nothing, so "quiet on the
+ * second transform" was indistinguishable from "never spoke at all", and the arm was recorded as
+ * NOT DONE rather than given a green assertion it had not earned.
  *
- * NEXT STEP for whoever closes it: drive the disclosure through the producer that supplies a real
- * `OrdinaryCounterSelection` rather than through `resolveInformationalBasis`, then assert the
- * once-per-key property against `keyOf(ownerSessionId, modelLabel, status)` (`basis-notice.ts:107`),
- * which is already exactly the (session, model, status) triple the brief names. The vocabulary
- * prohibition and the two proxy levels' sentences are ALREADY pinned by
- * `cp058-l8a-basis-text.test.ts` and `cp058-l4b-notices-and-gates.test.ts:780`, so what remains is
- * the ledger's once-only behaviour on a Phase-B route specifically.
+ * The closure is not a better argument to `noticeStatusFor`; it is not calling it. The PRODUCTION
+ * INGRESS is `noteBasisUseAtIngress` (`hooks.ts:858`) — it asks the REGISTRY for the selection,
+ * applies the actual-use gate, resolves the owner, and records. Driving it is what makes every
+ * assertion below about the shipped disclosure rather than about a value assembled in a test.
+ *
+ * ============================================================================================
+ * TWO PREMISES THIS SUITE ASSERTS RATHER THAN ARRANGES, because each has a silent failure
+ * ============================================================================================
+ *
+ *  1. PREPARATION IS WHAT ARMS THE DISCLOSURE. An UNPREPARED Phase-B route selects with
+ *     `fallbackCause: "engine-not-prepared"`, and `noticeStatusFor` treats that as QUIET — a
+ *     lifecycle state, not a defect. So a suite that forgot to prepare would observe silence and
+ *     could read it as "the ledger is working". The unprepared selection is therefore measured
+ *     here as a confusable negative, in the same session, before preparation.
+ *  2. THE GATE MUST OPEN ON THE PHASE-B ENGINE. `noteBasisUseAtIngress` returns early unless
+ *     `state.countedProfileIds` contains `selection.counter.profileId`. A state that skips the
+ *     reading-provenance path counts through LEGACY and marks `legacy-claude2` — measured, and it
+ *     is exactly what a first attempt at this suite did — so the ingress defers and the drain is
+ *     empty. The premise below asserts the marked profile IS the Phase-B one, so a harness that
+ *     regressed to legacy fails as a harness.
+ *
+ * REAL REGISTRY, NOT STUBS, consistent with the rest of this file: a stubbed profile would make
+ * "the Kimi counter's use armed the notice" a claim about the stub. Measured cost of preparing all
+ * four routes with their real vendored assets in one process: ~1.4 s.
  */
+
+const DISCLOSURE_ROUTES = {
+    /** A route-level class proxy whose executable is a vendored vocabulary — the Phase-B case. */
+    kimi: { providerId: "opencode", modelId: "kimi-k3", apiModelId: null },
+    /** A MODEL-level class proxy: it resolves at registry step 2, a different branch. */
+    gemini31: {
+        providerId: "google",
+        modelId: "antigravity-gemini-3.1-pro",
+        apiModelId: "gemini-3.1-pro-preview",
+    },
+    /** REGISTERED but carrying no qualification trio — the unqualified disclosure. */
+    gemini38: {
+        providerId: "google",
+        modelId: "antigravity-gemini-3.8-flash-high",
+        apiModelId: null,
+    },
+    /** The model IS supported: A4 says a qualified model is not an unsupported one. */
+    exactOpus: { providerId: "anthropic", modelId: "claude-opus-5", apiModelId: "claude-opus-5" },
+} as const
+
+const disclosureLogger = {
+    info() {},
+    debug() {},
+    warn() {},
+    error() {},
+    forSession() {
+        return this
+    },
+}
+
+/**
+ * A host that ANSWERS ancestry, so the owner key is earned rather than defaulted.
+ *
+ * `resolveOwnerSessionId` treats a failed lookup as unresolved and addresses the notice to the
+ * raising session — correct, but it would make every `ownerSessionId` below trivially equal to the
+ * session id and the key's owner component would assert nothing. `parents` maps child -> parent;
+ * anything absent is reported as a genuine root.
+ */
+function ancestryClient(parents: Record<string, string> = {}) {
+    return {
+        session: {
+            get: async ({ path }: { path: { id: string } }) => ({
+                data: { id: path.id, parentID: parents[path.id] ?? null },
+            }),
+        },
+    }
+}
+
+let disclosureSequence = 0
+
+/**
+ * Drive ONE session to the point where the production ingress can speak.
+ *
+ * Mirrors `cp058-l8a-basis-text.test.ts`'s `liveDecision` rather than importing it — importing a
+ * `.test.ts` module re-registers every one of its suites in this run — but with the REAL profile
+ * registrations instead of stubs.
+ */
+async function disclosureSession(
+    identity: { providerId: string; modelId: string; apiModelId: string | null },
+    options: { sessionId?: string } = {},
+) {
+    const registry = await createOrdinaryCounterRegistry({
+        legacyCounter: LEGACY_BODY_COUNTER,
+        logger: disclosureLogger as any,
+        profiles: DEFAULT_PROFILE_REGISTRATIONS,
+    })
+    // PREMISE 1, taken BEFORE preparation and in this very session: the quiet that an unprepared
+    // engine produces is a different quiet from the one a supported model produces.
+    const unprepared = registry.selectPreferred(identity as any)
+    await registry.prepareFor(identity as any)
+    const selection = registry.selectPreferred(identity as any)
+
+    const state: any = createSessionState(registry as any)
+    const sessionId = options.sessionId ?? `ses_cp058_l8a_disclose_${++disclosureSequence}`
+    state.sessionId = sessionId
+    state.modelContextLimit = 1_000_000
+    state.contextAwareness.usableCapacity = 1_000_000
+
+    const handler = createReadingProvenanceHandler(new Map([[sessionId, state]]))
+    await handler({
+        sessionID: sessionId,
+        assistantMessageID: "a1",
+        model: {
+            providerID: identity.providerId,
+            id: identity.modelId,
+            api: { id: identity.apiModelId },
+        },
+    } as any)
+    const reading: any = {
+        info: {
+            id: "a1",
+            sessionID: sessionId,
+            role: "assistant",
+            providerID: identity.providerId,
+            modelID: identity.modelId,
+            time: { created: 100 },
+            tokens: { input: 79_900, output: 100, reasoning: 17, cache: { read: 0, write: 0 } },
+        },
+        parts: [{ type: "step-finish", id: "a1-finish" }],
+    }
+    const observed = observeReadingCurrency(state, [reading], selectProviderReading([reading])!)
+    assert.ok(observed, "fixture: the production reading path must produce a currency observation")
+    state.ordinaryReadingIdentity = observed.identity
+    state.ordinaryCounterEpoch = observed.epoch
+    state.modelLimitsFor = observed.identity
+
+    return { state, sessionId, registry, selection, unprepared }
+}
+
+/** One transform's worth of work: count for real, then run the ingress. Returns what it recorded. */
+async function transformAndDisclose(
+    session: { state: any; sessionId: string },
+    client: ReturnType<typeof ancestryClient>,
+    job = "sizing",
+) {
+    const counted = countInformational(resolveInformationalBasis(session.state), "some body text")
+    assert.notEqual(counted, undefined, "premise: the session must actually have counted")
+    await noteBasisUseAtIngress(client, session.state, session.sessionId, disclosureLogger as any, job)
+    return takeUnattemptedBasisNotices()
+}
+
+describe("CP-ctx-058 L8a — the first-use disclosure, driven through the production ingress", () => {
+    beforeEach(() => resetBasisNoticeLedger())
+
+    it("PHASE-B ROUTE: one notice per (owner, model, status), naming the POLICY, quiet on the second transform", async () => {
+        const session = await disclosureSession(DISCLOSURE_ROUTES.kimi)
+
+        // PREMISE 1 — the confusable quiet. Before preparation this same route is
+        // `engine-not-prepared`, which A4 keeps deliberately quiet, so silence here would prove
+        // nothing about the ledger.
+        assert.equal(session.unprepared.fallbackCause, "engine-not-prepared")
+        assert.equal(noticeStatusFor(session.unprepared), null)
+        // ...and after preparation it is a class proxy, which IS disclosable.
+        assert.equal(session.selection.admission, "class-proxy")
+        assert.equal(session.selection.classProxyId, HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID)
+        assert.equal(session.selection.counter.profileId, KIMI_K3_BODY_PROFILE_ID)
+
+        const client = ancestryClient()
+        const first = await transformAndDisclose(session, client)
+
+        // PREMISE 2 — the gate opened on the PHASE-B engine, not on legacy arithmetic.
+        assert.ok(
+            session.state.countedProfileIds?.has(KIMI_K3_BODY_PROFILE_ID),
+            `premise: the Phase-B counter must be what counted, got ${JSON.stringify([
+                ...(session.state.countedProfileIds ?? []),
+            ])}`,
+        )
+
+        assert.equal(first.length, 1, "the first transform discloses exactly once")
+        const record = first[0]
+        // THE KEY, component by component — `keyOf(ownerSessionId, modelLabel, status)`.
+        assert.equal(record.ownerSessionId, session.sessionId)
+        assert.equal(record.ownerResolved, true, "the host reported a genuine root")
+        assert.equal(record.modelLabel, "opencode/kimi-k3")
+        assert.equal(record.status, "unconfirmed-class-proxy")
+        assert.deepEqual(record.jobs, ["sizing"])
+        assert.deepEqual(record.contributingSessionIds, [session.sessionId])
+
+        // The POLICY, never the executable — the same prohibition `cp058-l8a-basis-text.test.ts`
+        // pins at the model level, re-asserted here because this is a Phase-B route whose
+        // executable is a vendored vocabulary a user has no way to interpret.
+        const text = formatBasisNotice(record)
+        assert.ok(
+            text.includes(
+                `ICM is counting it with a tokenizer matched to its model generation (${HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID}), which matches its model generation but has not been confirmed against this exact model.`,
+            ),
+            `notice did not carry the policy sentence:\n${text}`,
+        )
+        assert.equal(text.includes(KIMI_K3_BODY_PROFILE_ID), false)
+        assert.equal(text.includes("declared fallback"), false)
+
+        // QUIET ON THE SECOND TRANSFORM — and it is distinguishable from "never spoke", because
+        // the first drain above was asserted non-empty. That degeneracy is exactly what left this
+        // arm open in §7.64.
+        const second = await transformAndDisclose(session, client)
+        assert.deepEqual(second, [], "the second transform discloses nothing")
+    })
+
+    it("THE KEY DISCRIMINATES BY MODEL: a different model on the same owner is its own first use", async () => {
+        // Without this, "one notice per key" would be equally satisfied by "one notice, ever".
+        const client = ancestryClient()
+        const kimi = await disclosureSession(DISCLOSURE_ROUTES.kimi)
+        assert.equal((await transformAndDisclose(kimi, client)).length, 1)
+
+        const gemini = await disclosureSession(DISCLOSURE_ROUTES.gemini38)
+        const second = await transformAndDisclose(gemini, client)
+        assert.equal(second.length, 1, "a different model label is a different ledger key")
+        assert.equal(second[0].modelLabel, "google/antigravity-gemini-3.8-flash-high")
+    })
+
+    it("DELEGATED CHILDREN COALESCE: two sessions under one root produce ONE notice that names both", async () => {
+        // The cross-session half of the key. `ownerSessionId` is the ROOT, so a delegated burst
+        // must not multiply user attention by the number of subagents (A4).
+        const root = "ses_cp058_l8a_root"
+        const client = ancestryClient({ ses_cp058_l8a_childA: root, ses_cp058_l8a_childB: root })
+
+        const childA = await disclosureSession(DISCLOSURE_ROUTES.kimi, {
+            sessionId: "ses_cp058_l8a_childA",
+        })
+        const childB = await disclosureSession(DISCLOSURE_ROUTES.kimi, {
+            sessionId: "ses_cp058_l8a_childB",
+        })
+
+        const firstDrain = await transformAndDisclose(childA, client)
+        assert.equal(firstDrain.length, 1)
+        assert.equal(firstDrain[0].ownerSessionId, root, "the notice is addressed to the ROOT")
+
+        // B's contribution arrives after A's was taken: it must leave a trace on the record rather
+        // than mint a second notice for the same user.
+        const secondDrain = await transformAndDisclose(childB, client)
+        assert.deepEqual(secondDrain, [], "the second child does not mint a second notice")
+        assert.deepEqual(firstDrain[0].contributingSessionIds, [
+            "ses_cp058_l8a_childA",
+            "ses_cp058_l8a_childB",
+        ])
+    })
+
+    it("MODEL-LEVEL PROXY: Gemini 3.1 Pro discloses its OWN policy, never the Gemma-4 executable", async () => {
+        const session = await disclosureSession(DISCLOSURE_ROUTES.gemini31)
+        assert.equal(session.selection.admission, "class-proxy")
+        assert.equal(session.selection.classProxyId, GEMINI_3_1_GEMMA_CLASS_POLICY_ID)
+        assert.equal(
+            session.selection.counter.profileId,
+            GEMMA_4_E4B_IT_BODY_PROFILE_ID,
+            "premise: the count really is taken by the Gemma-4 profile",
+        )
+
+        const drained = await transformAndDisclose(session, ancestryClient())
+        assert.equal(drained.length, 1)
+        assert.equal(drained[0].status, "unconfirmed-class-proxy")
+        const text = formatBasisNotice(drained[0])
+        assert.ok(
+            text.includes(
+                `a tokenizer matched to its model generation (${GEMINI_3_1_GEMMA_CLASS_POLICY_ID})`,
+            ),
+            `notice did not carry the policy sentence:\n${text}`,
+        )
+        // THE DISCRIMINATOR: an exact registration for these weights would select the same engine,
+        // so naming it would report exact-model evidence for a documentary mapping.
+        assert.equal(text.includes(GEMMA_4_E4B_IT_BODY_PROFILE_ID), false)
+    })
+
+    it("BARE ROUTE: a registered route with no qualification trio discloses as UNQUALIFIED and names itself", async () => {
+        const session = await disclosureSession(DISCLOSURE_ROUTES.gemini38)
+        // Registration alone does not qualify, and the cause is what separates this from the
+        // unprepared case — measured on the same route, which has no engine to prepare.
+        assert.equal(session.unprepared.fallbackCause, "no-qualified-profile")
+        assert.equal(session.selection.fallbackCause, "no-qualified-profile")
+        assert.equal(session.selection.admission, "unavailable")
+
+        const drained = await transformAndDisclose(session, ancestryClient())
+        assert.equal(drained.length, 1)
+        assert.equal(drained[0].status, "unqualified")
+        assert.equal(drained[0].modelLabel, "google/antigravity-gemini-3.8-flash-high")
+        const text = formatBasisNotice(drained[0])
+        assert.ok(
+            text.includes("Token counts for google/antigravity-gemini-3.8-flash-high are approximate."),
+            `notice did not name the route:\n${text}`,
+        )
+        assert.ok(
+            text.includes("ICM has no exact token counter for it yet, so it is estimating with"),
+            `notice did not carry the unqualified sentence:\n${text}`,
+        )
+    })
+
+    it("NO-NOTICE CONTROL: an exact Claude route discloses nothing, so the four cases above are not just 'it always speaks'", async () => {
+        const session = await disclosureSession(DISCLOSURE_ROUTES.exactOpus)
+        assert.equal(session.selection.admission, "exact")
+        assert.equal(noticeStatusFor(session.selection), null)
+        const drained = await transformAndDisclose(session, ancestryClient())
+        assert.deepEqual(drained, [], "a supported model is not an unsupported one (A4)")
+    })
+})

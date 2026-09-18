@@ -309,6 +309,28 @@
       "expectKills": [
         "NO MULTIPLIER, tested as INVARIANCE: `anthropicTokenFactor` does not reach a qualified profile"
       ]
+    },
+    {
+      "id": "l8a-z",
+      "description": "THE LEDGER'S ONCE-PER-KEY BRANCH DISABLED, so every transform mints a fresh unattempted record and the notice fires again on the second transform. This is the mutation the disclosure arm exists to be able to fail: §7.64 could not distinguish 'quiet on the second transform' from 'never spoke at all', because with the type mismatch upstream BOTH drains were empty. With the arm driven through the production ingress, the first drain is asserted non-empty and the second asserted empty, so this mutation must kill the exactly-once leaf. Pre-existing L4b leaves that assert the same ledger contract at module level are expected to die too - that is what shows the property is the shipped one rather than something only the new suite believes.",
+      "file": "lib/accounting/basis-notice.ts",
+      "find": "    const existing = ledger.get(key)\n    if (existing) {",
+      "replace": "    const existing = ledger.get(key)\n    if (false && existing) {",
+      "type": "behaviour",
+      "expectKills": [
+        "PHASE-B ROUTE: one notice per (owner, model, status), naming the POLICY, quiet on the second transform"
+      ]
+    },
+    {
+      "id": "l8a-aa",
+      "description": "THE OWNER COMPONENT OF THE KEY COLLAPSED to the raising session, while `resolved` keeps reporting the walk's real outcome so nothing else changes shape. A delegated burst then keys on each child instead of on the root, and two children under one root mint TWO notices - the precise multiplication of user attention A4 exists to prevent. It isolates the key's owner component: the single-session leaves still pass (a root IS its own owner), so only the coalescing leaf can detect it. Without this row, 'one notice per (owner, model, status)' would be equally satisfied by a ledger that keyed on (session, model, status) and nobody would know which was being tested.",
+      "file": "lib/accounting/basis-notice.ts",
+      "find": "    const outcome = reachedRoot\n        ? { ownerSessionId: current, resolved: true }\n        : { ownerSessionId: sessionId, resolved: false }",
+      "replace": "    const outcome = { ownerSessionId: sessionId, resolved: reachedRoot }",
+      "type": "behaviour",
+      "expectKills": [
+        "DELEGATED CHILDREN COALESCE: two sessions under one root produce ONE notice that names both"
+      ]
     }
   ]
 }
