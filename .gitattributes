@@ -3,3 +3,7 @@
 # Preserve the byte identities verified by the runtime asset build and provenance.
 /lib/accounting/assets/** -text
 /lib/accounting/licenses/** -text
+
+# Byte-pinned test fixtures: a test that asserts a fixture's length or SHA-256 is asserting
+# the COMMITTED bytes, so checkout must not EOL-translate them (system core.autocrlf=true).
+/tests/fixtures/** -text
