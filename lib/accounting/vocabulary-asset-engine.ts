@@ -171,8 +171,24 @@ function deriveLoaderRoot(
     loaderAsset: QualifiedPackageAsset,
     profileId: string,
 ): string {
-    const resolve = (import.meta as unknown as { resolve?: (specifier: string) => string }).resolve
-    if (typeof resolve !== "function") {
+    // ⚠ THIS MUST STAY A BOUND MEMBER CALL (F-BUN-1).
+    //
+    // It was detached — `const resolve = import.meta.resolve` and then `resolve(entry)`. Node
+    // accepts that; BUN REFUSES IT, verbatim: "import.meta.resolve must be bound to an import.meta
+    // object". So every Phase-B profile raised `loader-identity` and the registry degraded to
+    // legacy arithmetic on ICM's OWN PRODUCTION RUNTIME — OpenCode runs `bun run ./src/index.ts`,
+    // which makes Bun the host this code executes on, not a secondary target.
+    //
+    // Measured on Bun 1.3.14 Windows and ELF-confirmed Linux independently, and DISCRIMINATED
+    // rather than assumed: an ATTACHED resolution of the same specifier, in the same file, on the
+    // same tree, succeeds on both runtimes — so "Bun cannot resolve these specifiers" is false and
+    // attached-vs-detached is the whole difference.
+    //
+    // `meta` is the import.meta OBJECT (a type assertion is erased, so the reference is unchanged),
+    // which is why `meta.resolve(…)` keeps `this` and a lifted function does not. Reading the
+    // property to feature-detect is safe on both hosts; only CALLING a lifted copy is refused.
+    const meta = import.meta as unknown as { resolve?: (specifier: string) => string }
+    if (typeof meta.resolve !== "function") {
         throw initializationError(
             "loader-identity",
             profileId,
@@ -181,12 +197,17 @@ function deriveLoaderRoot(
     }
     let resolvedHref: string
     try {
-        resolvedHref = resolve(loaderAsset.entry)
+        resolvedHref = meta.resolve(loaderAsset.entry)
     } catch (cause) {
+        // THE HOST'S OWN WORDS, because the two causes call for OPPOSITE actions. A specifier that
+        // genuinely does not resolve is fixed by reinstalling; a host that refuses the call is not,
+        // and reinstalling wastes an operator's time while the real fault stays invisible. The
+        // former message asserted "reinstall" unconditionally, so F-BUN-1 presented as a broken
+        // install for as long as it stood.
         throw initializationError(
             "loader-identity",
             profileId,
-            `Cannot resolve ${loaderAsset.entry}; reinstall ICM's dependencies`,
+            `Cannot resolve ${loaderAsset.entry} from this module: ${cause instanceof Error ? cause.message : String(cause)} — reinstall ICM's dependencies if the specifier is genuinely absent; a host that refuses the resolution is a different fault and reinstalling cannot fix it`,
             cause,
         )
     }
