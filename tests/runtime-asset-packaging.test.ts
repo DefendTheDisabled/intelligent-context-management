@@ -30,10 +30,11 @@ const SCRIPT = join(ROOT, "scripts", "copy-runtime-assets.mjs")
 const SOURCE_ACCOUNTING = join(ROOT, "lib", "accounting")
 const INVENTORY_FILE = "qualified-inventory.json"
 // DERIVED from the inventory, single-homed in the fixture module. Hand-listing was tractable while
-// the closure was four flat files; Phase B makes it fifteen across four subdirectories, and a second
+// the closure was four flat files; Phase B made it fifteen across four subdirectories, and a second
 // hand-kept copy of a list the copier derives independently is precisely the drift the checked-in
-// inventory exists to remove. `PACKED_FILE_COUNT` remains a pinned golden so the closure cannot grow
-// unnoticed.
+// inventory exists to remove. L9-U withdrew those vocabularies and the closure is flat again, but
+// the derivation stays: the argument was never about the list's length.
+// `PACKED_FILE_COUNT` remains a pinned golden so the closure cannot grow unnoticed.
 const ASSET_FILES = PACKED_ASSET_FILES
 /** `assets[0]` in the inventory — the artifact current counting uses. */
 const ALL_FAMILY_MANIFEST = "claude-utok-all-family.json"
@@ -46,11 +47,16 @@ function sha256(path: string): string {
 /**
  * Every FILE beneath a shipped directory, as forward-slash paths relative to it.
  *
- * Recursive as of Phase B, which puts each vocabulary in its own subdirectory. A flat `readdirSync`
+ * Recursive as of Phase B, which put each vocabulary in its own subdirectory. A flat `readdirSync`
  * would return the directory NAMES (`kimi-k3`) and compare them against declared paths
  * (`kimi-k3/tiktoken.model`), so the exact-set assertion would fail for a reason that has nothing to
  * do with the closure being wrong. Directories are filtered out rather than compared, because the
  * inventory declares files; an empty directory is the copier's own check, not this one's.
+ *
+ * L9-U withdrew those vocabularies, so nothing shipped is nested today and a flat read would pass.
+ * The recursion is RETAINED rather than reverted: the copier's own gate is still recursive, and a
+ * fixture reader that silently stopped matching it would hide exactly the divergence this suite
+ * exists to catch when the compact WASM core nests again.
  */
 function shippedFiles(directory: string): string[] {
     return readdirSync(directory, { recursive: true })
@@ -84,10 +90,11 @@ function freshRetainedPackageFixture(name: string, accountingDirectory = true): 
         join(SOURCE_ACCOUNTING, INVENTORY_FILE),
         join(root, "lib", "accounting", INVENTORY_FILE),
     )
-    // Phase B gives each vocabulary its own subdirectory, so a fixture must CREATE those directories
-    // rather than assuming one flat level. Split on "/" deliberately: the inventory declares
-    // forward-slash relative paths, and `join` would accept the raw string on Windows but name a
-    // single file on a POSIX host.
+    // Phase B gave each vocabulary its own subdirectory, so a fixture must CREATE those directories
+    // rather than assuming one flat level. Retained past L9-U's withdrawal for the reason given on
+    // `shippedFiles`: the copier's gate is still recursive. Split on "/" deliberately: the inventory
+    // declares forward-slash relative paths, and `join` would accept the raw string on Windows but
+    // name a single file on a POSIX host.
     for (const file of ASSET_FILES) {
         const destination = join(root, "lib", "accounting", "assets", ...file.split("/"))
         mkdirSync(dirname(destination), { recursive: true })

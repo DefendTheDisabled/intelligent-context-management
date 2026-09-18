@@ -10,14 +10,7 @@ import { unwrapCounter } from "../lib/state/ordinary-accounting.js"
 import {
     MODEL_REGISTRATIONS,
     corroboratesReportedApiModelId,
-    DEEPSEEK_V4_PRO_BODY_PROFILE_ID,
-    GEMINI_3_1_GEMMA_CLASS_POLICY_ID,
-    GEMMA_4_E4B_IT_BODY_PROFILE_ID,
-    GLM_5_3_BODY_PROFILE_ID,
-    KIMI_K3_BODY_PROFILE_ID,
-    phaseBEvidenceRef,
     GPT_GENERATION_CLASS_POLICY_ID,
-    HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID,
     isQualifiedRegistration,
     modelQualificationOf,
     PROVIDER_CORROBORATION,
@@ -155,12 +148,16 @@ describe("CP-ctx-058 L1 — route-first resolution and scoped corroboration", ()
         //
         // ⚠ MODEL NAME CHANGED AT L8a, AND THE REASON MATTERS MORE THAN THE CHANGE. This used
         // `glm-5.3`, chosen precisely because it was an UNREGISTERED gateway model. Phase B
-        // registers `opencode-go/glm-5.3`, so the identity now resolves at STEP 1 to its own
-        // qualified profile and reaches the legacy counter only because that engine is unprepared
-        // in this registry. Every assertion below was still satisfied — `counter`, `admission`,
-        // `basis` and `evidenceRef` are identical for both causes — so the case went on passing
-        // while testing nothing it claims to. Only `fallbackCause` separates them, which is why it
-        // is now asserted, and the model is one nothing registers.
+        // registered `opencode-go/glm-5.3`, so the identity resolved at STEP 1 to its own qualified
+        // profile and reached the legacy counter only because that engine was unprepared in this
+        // registry. Every assertion below was still satisfied — `counter`, `admission`, `basis` and
+        // `evidenceRef` are identical for both causes — so the case went on passing while testing
+        // nothing it claims to. Only `fallbackCause` separates them, which is why it is asserted.
+        //
+        // L9-U withdrew that registration and `glm-5.3` is unregistered again, so the original
+        // spelling would work today. It is NOT restored: binding this duty to a model whose
+        // registration status has now changed twice is the fragility itself, and a name nothing
+        // registers is what makes the case independent of the registration table.
         for (const gateway of ["opencode-go", "openrouter", "some-proxy"]) {
             const echoed = registry.selectPreferred({
                 providerId: gateway,
@@ -177,13 +174,17 @@ describe("CP-ctx-058 L1 — route-first resolution and scoped corroboration", ()
                 `${gateway} must earn NOTHING from the echoed name — not merely lack a prepared engine`,
             )
         }
-        // THE CONFUSABLE THAT PROVES THE ABOVE DISCRIMINATES: a route Phase B DOES register reaches
-        // the legacy counter through a different door, and the cause names it.
-        const registeredButUnprepared = registry.selectPreferred({
-            providerId: "opencode-go",
-            modelId: "glm-5.3",
-            apiModelId: "claude-opus-5",
-        })
+        // THE CONFUSABLE THAT PROVES THE ABOVE DISCRIMINATES: an identity this registry DOES
+        // register reaches the legacy counter through a different door, and the cause names it.
+        //
+        // ⚠ WAS `opencode-go/glm-5.3` UNTIL L9-U. That worked because Phase B registered the route;
+        // the withdrawal unregisters it, so it now returns `no-qualified-profile` — the SAME cause
+        // as the gateway loop above, which would collapse this confusable into a restatement.
+        // Re-aimed at Sonnet, which reaches the other door for a reason this fixture owns:
+        // `registryWith` INJECTS a counter for `claudeUtokV5Opus`, the Sonnet facade shares that
+        // artifact's `assetId`, and an injected dependency is closed to loading
+        // (`registry.ts:407`) — so Sonnet is registered, admitted, and genuinely unprepared here.
+        const registeredButUnprepared = registry.selectPreferred(DIRECT_SONNET)
         assert.equal(registeredButUnprepared.counter, registry.legacy)
         assert.equal(registeredButUnprepared.fallbackCause, "engine-not-prepared")
     })
@@ -364,13 +365,14 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // SUPERSEDED by L8a: the set was the three GPT roster routes. Phase B adds three hosted
         // open-weight routes that qualify themselves, plus ONE BARE route (Gemini 3.8) that
         // deliberately does not.
+        // SUPERSEDED by L9-U: the user's 2026-09-18 ruling withdrew the vendored-vocabulary runtime
+        // form, so the three open-weight routes carry NO registration at all and reach the declared
+        // fallback that way. The duty is unchanged and the set is back to the GPT roster plus the
+        // one bare route.
         assert.deepEqual(
             [...ROUTE_REGISTRATIONS.keys()].sort(),
             [
                 "google/antigravity-gemini-3.8-flash-high",
-                "opencode-go/deepseek-v4-pro",
-                "opencode-go/glm-5.3",
-                "opencode/kimi-k3",
                 "openai/gpt-5.6-sol",
                 "openai/gpt-5.6-terra",
                 "openai/gpt-6-astra",
@@ -385,7 +387,7 @@ describe("CP-ctx-058 L1 — representation guards", () => {
                 // A BARE route is the design's own way of saying "known, and no counter":
                 // `RouteRegistration.admission` is typed `QualifiedAdmission` and cannot express
                 // `unavailable`, so the absent trio is the expression. Asserted here so a later
-                // author cannot quietly qualify it from the 3.1 mapping.
+                // author cannot quietly qualify it by inheriting another Gemini row's evidence.
                 assert.equal(own, null, `${key} must carry no self-qualification`)
                 assert.equal(route.corroboration, null, `${key} must withdraw provider corroboration`)
                 continue
@@ -393,43 +395,42 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             assert.ok(own, `${key} must qualify itself; it reports no trustworthy API identity`)
             assert.equal(own.admission, "class-proxy", `${key} must not claim exact validation`)
             assert.ok(own.evidenceRef.length > 0)
-            // A class-proxy route MUST name its policy — the L4a guard, now covering seven routes.
+            // A class-proxy route MUST name its policy — the L4a guard, covering four routes.
             assert.ok(own.classProxyId && own.classProxyId.length > 0, `${key} must name its policy`)
             // The open cell, asserted rather than assumed: an exact API identity would let step 2
             // qualify the model, and claiming one here is what L7/L8b must EARN, not inherit.
             assert.equal(route.apiModelId, null)
         }
-        // THE TWO POLICY FAMILIES, kept apart deliberately. The GPT roster is admitted on the o200k
-        // generation-class evidence; the three open-weight routes on offline conformance against
-        // vendored official vocabularies. Different KINDS of evidence, so different policies.
+        // ONE POLICY FAMILY, and at L8a there were two. The GPT roster is admitted on the o200k
+        // generation-class evidence; the three open-weight routes were admitted on offline
+        // conformance against vendored official vocabularies, a different KIND of evidence and so a
+        // separate policy. L9-U withdrew that runtime form, so the second policy has no members and
+        // is not declared — an unreferenced policy identity is a claim with nothing behind it.
         const byPolicy = new Map<string, string[]>()
         for (const [key, route] of ROUTE_REGISTRATIONS) {
             const own = routeSelfQualification(route)
             if (!own?.classProxyId) continue
             byPolicy.set(own.classProxyId, [...(byPolicy.get(own.classProxyId) ?? []), key].sort())
         }
-        assert.deepEqual(
-            [...byPolicy.keys()].sort(),
-            [GPT_GENERATION_CLASS_POLICY_ID, HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID].sort(),
-        )
-        assert.deepEqual(byPolicy.get(HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID), [
-            "opencode-go/deepseek-v4-pro",
-            "opencode-go/glm-5.3",
-            "opencode/kimi-k3",
+        assert.deepEqual([...byPolicy.keys()], [GPT_GENERATION_CLASS_POLICY_ID])
+        assert.deepEqual(byPolicy.get(GPT_GENERATION_CLASS_POLICY_ID), [
+            "openai/gpt-5.6-sol",
+            "openai/gpt-5.6-terra",
+            "openai/gpt-6-astra",
         ])
-        // ONE SHARED POLICY, THREE DISTINCT EVIDENCE REFERENCES. They are different rules over
-        // different vocabularies conformed against different populations (210/229/1476 rows), so a
-        // shared reference would let one rule's conformance stand in for another's — the same error
-        // the two Claude facades are kept apart to avoid.
-        const openWeightEvidence = ["opencode/kimi-k3", "opencode-go/glm-5.3", "opencode-go/deepseek-v4-pro"].map(
-            (key) => routeSelfQualification(ROUTE_REGISTRATIONS.get(key)!)!.evidenceRef,
-        )
-        assert.equal(new Set(openWeightEvidence).size, 3, "three rules must cite three records")
-        for (const ref of openWeightEvidence) {
-            assert.match(ref, /^tests\/fixtures\/cp058-phase-b\/\w+\.json$/)
+        // NO SURVIVING REFERENCE TO THE WITHDRAWN FIXTURES. The three open-weight routes cited
+        // `tests/fixtures/cp058-phase-b/<profile>.json`, which moved to the evidence home with the
+        // rest of the compact core's acceptance oracle. A registration still citing that path would
+        // name evidence this package no longer ships.
+        for (const route of ROUTE_REGISTRATIONS.values()) {
+            const own = routeSelfQualification(route)
+            if (!own) continue
+            assert.doesNotMatch(own.evidenceRef, /cp058-phase-b/)
         }
         // AND NO CATCH-ALL. A prefix policy would let any model an `opencode-go` gateway names
-        // inherit this qualification from a provider string alone.
+        // inherit a qualification from a provider string alone — which matters MORE now that those
+        // routes carry no registration: the class pattern is the only thing that could still catch
+        // them, and it must not.
         for (const policy of DEFAULT_CLASS_PROXIES) {
             assert.equal(
                 policy.matches({ providerId: "opencode-go", modelId: "glm-5.3", apiModelId: null }),
@@ -441,12 +442,13 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // first-party configured provider IDs corroborate a reported API identity — now including
         // `openai`, which changes nothing for GPT today (no `openai` model registration exists, so
         // step 2 finds none) and is what lets L7 promote by adding one.
-        // SUPERSEDED by L8a: the corroborated-provider set was `["anthropic", "openai"]`. Same duty
-        // — only first-party configured provider IDs corroborate a reported API identity — now
-        // including `google`, which is what lets Gemini 3.1 be keyed at the MODEL rather than a
-        // route. It grants nothing to the Gemma vocabulary: the `gemini` namespace matches only
-        // hosted `gemini-…` identities.
-        assert.deepEqual([...PROVIDER_CORROBORATION.keys()].sort(), ["anthropic", "google", "openai"])
+        // SUPERSEDED by L8a: the corroborated-provider set was `["anthropic", "openai"]`, and L8a
+        // added `google` so Gemini 3.1 could be keyed at the MODEL rather than a route.
+        // SUPERSEDED by L9-U, back to two: the Gemini row that grant existed to reach is withdrawn
+        // with its vocabulary, and a corroboration grant whose only consumer is gone is a standing
+        // trust grant with nothing behind it. Same duty throughout — only first-party configured
+        // provider IDs corroborate a reported API identity.
+        assert.deepEqual([...PROVIDER_CORROBORATION.keys()].sort(), ["anthropic", "openai"])
         const admitted: string[] = []
         const evidence = new Map<string, string>()
         for (const [key, registration] of MODEL_REGISTRATIONS) {
@@ -470,29 +472,19 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             }
             evidence.set(own.bodyProfileId, own.evidenceRef)
         }
-        // SUPERSEDED TWICE: first "the one admitted profile"; then L2b's Opus+Sonnet. L8a adds
+        // SUPERSEDED TWICE: first "the one admitted profile"; then L2b's Opus+Sonnet. L8a added
         // `gemini-3.1-pro-preview` as the first MODEL-LEVEL class proxy — admitted on a documented
         // genai mapping to the Gemma-4 weights, not on parity with Google's hosted counter.
-        assert.deepEqual(admitted, ["claude-opus-5", "claude-sonnet-5", "gemini-3.1-pro-preview"])
-        const gemini = modelQualificationOf(
-            MODEL_REGISTRATIONS.get("gemini-3.1-pro-preview") as ModelProfileRegistration,
-        )
-        assert.equal(gemini?.admission, "class-proxy", "hosted parity is NOT established (B1 §8.2)")
-        assert.equal(gemini?.classProxyId, GEMINI_3_1_GEMMA_CLASS_POLICY_ID)
-        assert.notEqual(
-            gemini?.classProxyId,
-            HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID,
-            "an external documentary mapping is a different KIND of evidence from vendored-weight conformance",
-        )
+        // SUPERSEDED by L9-U, back to Opus+Sonnet: the ruling withdrew the Gemma-4 vocabulary that
+        // row selected. The model level remains open to any provider — that is A1's design and the
+        // machinery is untouched — but no non-Anthropic row is admitted today.
+        assert.deepEqual(admitted, ["claude-opus-5", "claude-sonnet-5"])
 
         // TWO RULES OVER ONE ASSET, so each cites ITS OWN conformance result. Sharing one reference
         // would let either rule's qualification stand in for the other's — which is precisely what
         // A2 qualifies the facades separately to prevent (3,095 body rows at family 2; 63
         // full-message rows at family 3 are different populations, not one).
-        assert.deepEqual(
-            [...evidence.keys()].sort(),
-            ["claudeUtokV5Opus", "claudeUtokV5Sonnet", "gemma4E4bItLiteral"],
-        )
+        assert.deepEqual([...evidence.keys()].sort(), ["claudeUtokV5Opus", "claudeUtokV5Sonnet"])
         assert.notEqual(
             evidence.get("claudeUtokV5Opus"),
             evidence.get("claudeUtokV5Sonnet"),
@@ -640,9 +632,10 @@ describe("CP-ctx-058 L2b — two admitted facades on one dependency", () => {
         // Same reported `apiModelId`, same registrations — only the route differs. Sonnet's new
         // admission must not become a new way for an uncorroborated proxy to inherit it.
         //
-        // ⚠ MODEL NAME CHANGED AT L8a for the reason recorded on the Opus case above: `glm-5.3` is
-        // now a REGISTERED route, so it would reach legacy via `engine-not-prepared` and this case
-        // would pass without testing name-inheritance at all.
+        // ⚠ MODEL NAME CHANGED AT L8a for the reason recorded on the Opus case above: `glm-5.3` was
+        // then a REGISTERED route, so it would have reached legacy via `engine-not-prepared` and
+        // this case would have passed without testing name-inheritance at all. L9-U unregisters it
+        // again; the registration-independent name is retained deliberately, not restored.
         for (const gateway of ["opencode-go", "openrouter", "some-proxy"]) {
             const echoed = registry.selectPreferred({
                 providerId: gateway,
@@ -756,9 +749,10 @@ describe("CP-ctx-058 L1 — T2: real-registry selection through observeReadingCu
     })
 
     it("an uncorroborated gateway echoing `claude-opus-5` counts LEGACY and is a declared fallback", async () => {
-        // ⚠ MODEL NAME CHANGED AT L8a: `glm-5.3` is a REGISTERED route from Phase B onward, so it
-        // would reach legacy through `engine-not-prepared` and this case would stop testing
-        // name-inheritance. The duty needs a model nothing registers.
+        // ⚠ MODEL NAME CHANGED AT L8a: `glm-5.3` was a REGISTERED route from Phase B onward, so it
+        // would have reached legacy through `engine-not-prepared` and this case would have stopped
+        // testing name-inheritance. L9-U unregisters it again, but the duty still needs a model
+        // nothing registers — the point is independence from the registration table, not the name.
         const { observed, registry, decision } = await readThrough({
             providerId: "opencode-go",
             modelId: "unregistered-gateway-model",
@@ -825,106 +819,60 @@ describe("CP-ctx-058 L1 — T2: real-registry selection through observeReadingCu
 })
 
 /**
- * CP-ctx-058 L8a — T2: the five Phase-B registrations, through the REAL producer.
+ * CP-ctx-058 L9-U - T2: the five Phase-B routes reach the DECLARED FALLBACK, through the REAL
+ * producer.
  *
- * The coherence test above proves the TABLES are well formed. This proves production reaches the
- * registry with the identity it thinks it does, and that the registry's answer survives the trip to
- * the observation decision. Each admitting case is paired with a confusable that must reach a
- * different answer through the same path.
+ * L8a's version of this block asserted the opposite: three open-weight routes resolving at step 1
+ * to their vendored-vocabulary profiles, and Gemini 3.1 Pro resolving at step 2 to Gemma-4. The
+ * user's 2026-09-18 ruling withdrew that runtime form on resident memory, so those four selections
+ * are gone and this block pins what replaced them.
+ *
+ * TWO DIFFERENT PATHS TO ONE ANSWER, kept apart deliberately. Kimi, GLM, DeepSeek and Gemini 3.1
+ * Pro are now UNREGISTERED: no route entry, no model entry, no corroborating provider.
+ * `google/antigravity-gemini-3.8-flash-high` is REGISTERED AND BARE: its route entry exists and
+ * carries no qualification trio. Both reach `no-qualified-profile`, and asserting only one would
+ * leave the other's path untested - a later author breaks the registered-bare path by adding a
+ * trio, and the unregistered path by re-adding an entry. Those are different edits.
  */
-
-/** The four Phase-B profiles with stub engines, so no 32 MB vocabulary loads in this suite. */
-function phaseBStubProfiles(): OrdinaryCounterProfileRegistration[] {
-    const phaseB = new Set([
-        KIMI_K3_BODY_PROFILE_ID,
-        GLM_5_3_BODY_PROFILE_ID,
-        DEEPSEEK_V4_PRO_BODY_PROFILE_ID,
-        GEMMA_4_E4B_IT_BODY_PROFILE_ID,
-    ])
-    return DEFAULT_PROFILE_REGISTRATIONS.map((entry) => {
-        if (!phaseB.has(entry.descriptor.profileId)) return entry
-        // +7 so the arithmetic is distinguishable from legacy, from `modernCounter` (+1) and from
-        // `sonnetCounter` (+2): a case cannot pass by accidentally selecting a different stub.
-        const stub = createOrdinaryBodyCounter(
-            entry.descriptor,
-            (text) => LEGACY_BODY_COUNTER.count(text) + 7,
-        )
-        return { descriptor: entry.descriptor, load: async () => stub }
-    })
-}
-
-describe("CP-ctx-058 L8a — T2: the Phase-B routes through observeReadingCurrency", () => {
-    for (const [providerId, modelId, bodyProfileId] of [
-        ["opencode", "kimi-k3", KIMI_K3_BODY_PROFILE_ID],
-        ["opencode-go", "glm-5.3", GLM_5_3_BODY_PROFILE_ID],
-        ["opencode-go", "deepseek-v4-pro", DEEPSEEK_V4_PRO_BODY_PROFILE_ID],
+describe("CP-ctx-058 L9-U - T2: the withdrawn Phase-B routes through observeReadingCurrency", () => {
+    for (const [providerId, modelId, apiModelId] of [
+        ["opencode", "kimi-k3", null],
+        ["opencode-go", "glm-5.3", null],
+        ["opencode-go", "deepseek-v4-pro", null],
+        // Gemini 3.1 reports a corroborated-LOOKING identity, which is the arm that matters:
+        // `google` no longer corroborates, so step 2 is SKIPPED rather than reached and found
+        // empty. Both routes would give the same answer here; only the withdrawn namespace makes
+        // the first description the true one.
+        ["google", "antigravity-gemini-3.1-pro", "gemini-3.1-pro-preview"],
     ] as const) {
-        it(`${providerId}/${modelId} resolves at STEP 1 to ${bodyProfileId} on the shared open-weight policy`, async () => {
-            const identity = { providerId, modelId, apiModelId: null }
-            const { registry, observed, decision } = await readThrough(
-                identity,
-                { profiles: phaseBStubProfiles() },
-                true,
-            )
+        it(`${providerId}/${modelId} is UNREGISTERED and takes the declared fallback`, async () => {
+            const identity = { providerId, modelId, apiModelId }
+            const { observed, registry, decision } = await readThrough(identity)
             const selection = registry.selectPreferred(identity)
-            // STEP 1, not step 2 or 3: these gateways report no trustworthy API identity, and no
-            // class PATTERN matches them — only their own route registration does.
-            assert.equal(selection.basis, "route-qualification")
-            assert.equal(selection.admission, "class-proxy")
-            assert.equal(selection.counter.profileId, bodyProfileId)
-            assert.equal(selection.classProxyId, HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID)
-            assert.equal(selection.evidenceRef, phaseBEvidenceRef(bodyProfileId))
-            // It really counted with the modern counter...
-            assert.equal(parseOrdinaryCounterEpoch(observed.epoch)?.bodyProfileId, bodyProfileId)
-            // ...and the label still refuses to claim exact-model validation. EP-G's whole point:
-            // hosted parity is an open cell until L8b, so a modern-counted value is reported as a
-            // DECLARED FALLBACK carrying the policy that chose it.
-            assert.equal(decision.kind, "declared-fallback")
+            assert.equal(selection.admission, "unavailable")
+            assert.equal(selection.basis, "declared-fallback")
+            assert.equal(selection.counter, registry.legacy)
+            assert.equal(selection.classProxyId, null)
+            assert.equal(selection.evidenceRef, null)
+            // NOT `engine-not-prepared`, and the distinction is what makes the withdrawal honest:
+            // there is no profile to prepare, so the cause is "nothing qualified this" rather than
+            // "something qualified it and failed to load".
+            assert.equal(selection.fallbackCause, "no-qualified-profile")
+            // It really counted with the legacy counter. The epoch is what proves the label is not
+            // decorating a modern count.
             assert.equal(
-                decision.kind === "declared-fallback" ? decision.classProxyId : "MISSING",
-                HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID,
+                parseOrdinaryCounterEpoch(observed.epoch)?.bodyProfileId,
+                registry.legacy.profileId,
             )
+            assert.equal(decision.kind, "declared-fallback")
         })
     }
 
-    it("Gemini 3.1 Pro is admitted at the MODEL level and carries its OWN policy", async () => {
-        // CP §7 B3 keys this at the corroborated API identity, so a future alias route reuses the
-        // evidence. `basis` is what proves it came through step 2 rather than a route entry.
-        const identity = {
-            providerId: "google",
-            modelId: "antigravity-gemini-3.1-pro",
-            apiModelId: "gemini-3.1-pro-preview",
-        }
-        const { registry, observed, decision } = await readThrough(
-            identity,
-            { profiles: phaseBStubProfiles() },
-            true,
-        )
-        const selection = registry.selectPreferred(identity)
-        assert.equal(selection.basis, "corroborated-model")
-        assert.equal(selection.admission, "class-proxy")
-        assert.equal(selection.counter.profileId, GEMMA_4_E4B_IT_BODY_PROFILE_ID)
-        assert.equal(
-            parseOrdinaryCounterEpoch(observed.epoch)?.bodyProfileId,
-            GEMMA_4_E4B_IT_BODY_PROFILE_ID,
-        )
-        // THE POLICY, NOT THE OPEN-WEIGHT ONE. An external documentary mapping (genai's own local
-        // tokenizer loader) is a different KIND of evidence from vendored-weight conformance, and a
-        // reader must be able to tell which backed this count.
-        assert.equal(selection.classProxyId, GEMINI_3_1_GEMMA_CLASS_POLICY_ID)
-        assert.notEqual(selection.classProxyId, HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID)
-        assert.equal(decision.kind, "declared-fallback")
-        assert.equal(
-            decision.kind === "declared-fallback" ? decision.classProxyId : "MISSING",
-            GEMINI_3_1_GEMMA_CLASS_POLICY_ID,
-            "step 2 previously hardcoded classProxyId null - this is the L4a defect's model-level door",
-        )
-    })
-
-    it("THE DISCRIMINATOR: the policy is carried, and an EXACT identity carries none", async () => {
-        // Same registry, same trip, opposite label. Without this the assertion above would be
-        // equally consistent with "the decision surface always echoes some policy".
-        const { decision } = await readThrough(DIRECT_OPUS, { profiles: phaseBStubProfiles() }, true)
+    it("THE DISCRIMINATOR: an EXACT identity still counts modern through the same registry", async () => {
+        // Same registry, same trip, opposite answer. Without it the four cases above would be
+        // equally consistent with "this registry qualifies nothing at all" - which would pass while
+        // the withdrawal had also broken Claude selection.
+        const { decision } = await readThrough(DIRECT_OPUS)
         assert.equal(decision.kind, "validated")
         assert.equal(
             decision.kind === "validated" ? decision.classProxyId : "MISSING",
@@ -934,7 +882,7 @@ describe("CP-ctx-058 L8a — T2: the Phase-B routes through observeReadingCurren
     })
 
     it("Gemini 3.8 Flash is a BARE route: declared fallback on BOTH arms of the corrected trace", async () => {
-        // Design Rev 2 §6 corrected Rev 1's trace, which claimed a route `null` forces
+        // Design Rev 2 section 6 corrected Rev 1's trace, which claimed a route `null` forces
         // `claimedApiModelId` null. It does not: `route?.apiModelId ?? identity.apiModelId` falls
         // through to a live non-null identity. Both arms must still reach the declared fallback -
         // the OUTCOME was right and the reasoning was not, so both are tested.
@@ -944,19 +892,16 @@ describe("CP-ctx-058 L8a — T2: the Phase-B routes through observeReadingCurren
                 modelId: "antigravity-gemini-3.8-flash-high",
                 apiModelId,
             }
-            const { registry, decision } = await readThrough(
-                identity,
-                { profiles: phaseBStubProfiles() },
-                true,
-            )
+            const { registry, decision } = await readThrough(identity)
             const selection = registry.selectPreferred(identity)
             assert.equal(selection.admission, "unavailable", String(apiModelId))
             assert.equal(selection.basis, "declared-fallback", String(apiModelId))
             assert.equal(selection.counter, registry.legacy, String(apiModelId))
             assert.equal(selection.classProxyId, null, String(apiModelId))
-            // NOT `engine-not-prepared`: nothing qualified it at all. With `corroboration: null` on
-            // the route, the non-null arm cannot reach the Gemini 3.1 registration and inherit a
-            // different model's evidence through a namespace match.
+            // NOT `engine-not-prepared`: nothing qualified it at all. `corroboration: null` on the
+            // route keeps the non-null arm from reaching step 2 and inheriting another model's
+            // evidence through a namespace match. That hazard is LATENT rather than live now that
+            // no Gemini row exists, which is exactly why the override is asserted and not dropped.
             assert.equal(selection.fallbackCause, "no-qualified-profile", String(apiModelId))
             assert.equal(decision.kind, "declared-fallback", String(apiModelId))
         }
@@ -964,11 +909,7 @@ describe("CP-ctx-058 L8a — T2: the Phase-B routes through observeReadingCurren
 
     it("NO CATCH-ALL: a sibling `opencode-go` model inherits nothing from the provider string", async () => {
         const identity = { providerId: "opencode-go", modelId: "some-other-model", apiModelId: null }
-        const { registry, decision } = await readThrough(
-            identity,
-            { profiles: phaseBStubProfiles() },
-            true,
-        )
+        const { registry, decision } = await readThrough(identity)
         const selection = registry.selectPreferred(identity)
         assert.equal(selection.counter, registry.legacy)
         assert.equal(selection.admission, "unavailable")
@@ -980,14 +921,12 @@ describe("CP-ctx-058 L8a — T2: the Phase-B routes through observeReadingCurren
     it("WRONG PROVIDER: a Phase-B model NAME on another gateway earns nothing", async () => {
         // Route keys are provider-scoped, so `openrouter/glm-5.3` is a different route from
         // `opencode-go/glm-5.3`. A name is not evidence of the backing model; admitting on one
-        // would be the uncorroborated-proxy admission EP-B's ordering exists to refuse.
+        // would be the uncorroborated-proxy admission EP-B's ordering exists to refuse. RETAINED
+        // through the withdrawal, where it now guards the re-ADDITION as well as the inheritance:
+        // a successor restoring these routes must key them by provider as L8a did.
         for (const providerId of ["openrouter", "some-proxy", "opencode"]) {
             const identity = { providerId, modelId: "glm-5.3", apiModelId: null }
-            const { registry } = await readThrough(
-                identity,
-                { profiles: phaseBStubProfiles() },
-                true,
-            )
+            const { registry } = await readThrough(identity)
             const selection = registry.selectPreferred(identity)
             assert.equal(selection.counter, registry.legacy, providerId)
             assert.equal(selection.fallbackCause, "no-qualified-profile", providerId)

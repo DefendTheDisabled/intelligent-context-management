@@ -41,23 +41,25 @@ function mutated(apply: (inventory: any) => void): string {
 describe("CP-ctx-058 INV — the checked-in qualified inventory", () => {
     it("parses and names exactly the asset and profile this package ships", () => {
         assert.equal(QUALIFIED_INVENTORY.schemaVersion, QUALIFIED_INVENTORY_SCHEMA_VERSION)
-        // CP-ctx-058 A2/A3 + L8a — NINE assets and EIGHT profiles. The population is asserted
+        // CP-ctx-058 A2/A3 — THREE assets and FOUR profiles. The population is asserted
         // deliberately rather than derived: it is the one place a silently added or dropped asset
         // becomes a review decision.
         //
-        // Phase A contributed three: the all-family artifact current Claude counting uses, the
+        // Phase A contributes all three: the all-family artifact current Claude counting uses, the
         // retired `v5-only` artifact retained purely so a pre-L2 persisted epoch still resolves, and
-        // A3's `gpt-tokenizer` PACKAGE dependency, which ships no bytes of its own.
+        // A3's `gpt-tokenizer` PACKAGE dependency, which ships no bytes of its own. The four
+        // profiles are the two all-family facades (Opus, Sonnet), the retained `selectedCtokV5Opus`
+        // binding, and `o200kBaseLiteral`.
         //
-        // L8a adds six: TWO further package dependencies (`tiktoken`, `@huggingface/tokenizers`)
-        // that carry NO direct profile and are live only as the loaders their vocabularies execute
-        // through, and FOUR vendored vocabularies (Kimi K3, GLM-5.3, DeepSeek V4 Pro, Gemma-4 E4B).
-        // The four new profiles count through those vocabularies. No adapter serves them yet, which
-        // is safe because production never enumerates the inventory globally — it resolves by id
-        // (`qualifiedAsset`/`qualifiedProfile`) or filters by `assetId`, and the registry builds
-        // `profilesByDependency` from the registrations it is given rather than from this file.
-        assert.equal(QUALIFIED_INVENTORY.assets.length, 9)
-        assert.equal(QUALIFIED_INVENTORY.profiles.length, 8)
+        // ⚠ FELL FROM NINE AND EIGHT AT L9-U. L8a added six assets — TWO loader packages
+        // (`tiktoken`, `@huggingface/tokenizers`) live only through a vocabulary edge, and FOUR
+        // vendored vocabularies (Kimi K3, GLM-5.3, DeepSeek V4 Pro, Gemma-4 E4B) — with four
+        // profiles counting through them. The user's 2026-09-18 ruling withdrew that runtime form
+        // on resident memory, not on any fault in the counting rules it implemented: the offline
+        // conformance those profiles passed is retained as the compact WASM core's acceptance
+        // oracle. This assertion is what makes their return a review decision rather than a diff.
+        assert.equal(QUALIFIED_INVENTORY.assets.length, 3)
+        assert.equal(QUALIFIED_INVENTORY.profiles.length, 4)
 
         const opus = qualifiedWasmProfile("claudeUtokV5Opus")
         const sonnet = qualifiedWasmProfile("claudeUtokV5Sonnet")

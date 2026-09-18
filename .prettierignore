@@ -2,24 +2,22 @@
 # in lib/accounting/qualified-inventory.json, and `.gitattributes` already marks both `-text` for
 # exactly this reason: nothing may rewrite these bytes.
 #
-# This became load-bearing when Phase B vendored the first PRETTIER-PARSEABLE pinned files. A
-# `npm run format` would reformat ~60 MB of upstream `tokenizer.json`, changing every digest the
-# build and the runtime verify against — a silent trust-root failure that would surface only as a
-# confusing asset-mismatch refusal far from its cause. The `.wasm` artifacts were never exposed to
-# this because prettier cannot parse them.
+# WHAT IS ACTUALLY LOAD-BEARING HERE, RE-DERIVED AT L9-U rather than carried forward. This block
+# formerly said the exemption "became load-bearing when Phase B vendored the first PRETTIER-PARSEABLE
+# pinned files" — ~60 MB of upstream `tokenizer.json`. The 2026-09-18 ruling withdrew those, so that
+# reason is gone and the exemption needs its own, checked against what still ships.
 #
-# The shipped `selected-profile.json` / manifest files live here too and are deliberately covered:
-# they are derived from the inventory by `expectedRuntimeManifest` / `expectedVocabularyManifest`,
-# so the product decides their content, not a formatter.
+# `NOTICES.md` IS THE REASON. It is the ONLY file in either tree that is both prettier-parseable and
+# byte-pinned: `prettier --file-info` infers `markdown` for it, and the copier verifies it through
+# `verifyFile` (bytes + SHA-256, `copy-runtime-assets.mjs:1084,1110`) against the two pins in
+# `qualified-inventory.json`. A `npm run format` would rewrite it and break both, and the failure
+# would surface as an asset-mismatch refusal far from its cause.
+#
+# Everything else in these trees is exempt for a WEAKER reason, and the difference is worth keeping
+# visible. The five `.txt` licences and the two `.wasm` artifacts are byte-pinned but prettier infers
+# NO parser for them, so they were never exposed. The two shipped manifests ARE parseable (`json`),
+# but the copier compares them CANONICALLY (`readAndValidateManifest`, `:1027`), so a reformat would
+# not break a digest; they stay covered because the product derives their content by
+# `expectedRuntimeManifest`, not because a formatter could break the build.
 /lib/accounting/assets/
 /lib/accounting/licenses/
-
-# CP-ctx-058 L8a — the Phase-B conformance corpus: 1,553 raw body rows carried verbatim from B1's
-# frozen fixture set, plus the four per-profile expectation files.
-#
-# A WEAKER REASON THAN THE TREES ABOVE, and stated as such rather than borrowed from them. The
-# per-row digests here are over the TEXT VALUES, not the file bytes, so a reformat would not break
-# the fixture premise the way it would break an asset's trust root. What it would do is rewrite a
-# 1.8 MB single-line document into a vastly larger indented one and churn the diff of pinned
-# upstream-derived evidence that no formatter has an opinion worth having about.
-/tests/fixtures/cp058-phase-b/

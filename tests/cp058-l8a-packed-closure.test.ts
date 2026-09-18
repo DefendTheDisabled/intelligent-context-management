@@ -21,12 +21,19 @@ import {
  * that from being a widening.
  *
  * WHAT CHANGED AND WHY IT NEEDS ITS OWN SUITE. The build gate used to require every packed file to
- * be an IMMEDIATE plain file of one directory. CP-ctx-058 §9 gives each Phase-B vocabulary its own
+ * be an IMMEDIATE plain file of one directory. CP-ctx-058 §9 gave each Phase-B vocabulary its own
  * subdirectory, so that check had to open — and it had been closing, incidentally, a set of paths
  * nobody had written down: `..`, absolute, drive-letter, duplicate-destination, case-collision,
  * symlink and cross-asset-overwrite. Opening the check reopens all of them unless each is closed
  * deliberately. Every clause below is one of those, with a negative that must reach ITS OWN gate and
  * a positive that proves the gate is not simply refusing everything.
+ *
+ * ⚠ L9-U WITHDREW THE DATA, NOT THE GATE. The user's 2026-09-18 ruling removed the four vendored
+ * vocabularies on resident memory, so nothing shipped is nested today. The recursive gate and every
+ * clause below REMAIN IN BOTH READERS and are exercised by the demo fixtures in this file — which
+ * is the only reason these rules are still checkable at all. Deleting them with the data would
+ * leave the compact WASM core re-opening a recursive closure against an unguarded gate, which is
+ * the state this suite was written to end.
  *
  * TWO READERS, ONE VERDICT. `qualified-inventory.ts` and `scripts/copy-runtime-assets.mjs` validate
  * the same file independently and deliberately (a build gate that verifies compiled output must not
@@ -55,11 +62,23 @@ const BASELINE_PACKED_FILE_COUNT = PACKED_FILE_COUNT
  * The loader this suite's demo vocabulary executes through — NAMED, and `gpt-tokenizer` specifically.
  *
  * Not "the first package asset": the `nested-loader-unpacked` case below turns on this loader also
- * carrying a DIRECT profile, which is true of `gpt-tokenizer` and deliberately false of the Phase-B
- * loaders, whose whole point is that liveness reaches them only through a vocabulary edge. Binding
- * by position would silently change what that case proves the moment another package asset lands.
+ * carrying a DIRECT profile, which is true of `gpt-tokenizer` and was deliberately false of the
+ * Phase-B loaders, whose whole point was that liveness reaches them only through a vocabulary edge.
+ * Binding by position would silently change what that case proves the moment another package asset
+ * lands — and with L9-U leaving `gpt-tokenizer` as the ONLY package asset, position and name agree
+ * again by accident, which is exactly when a positional binding stops being visibly wrong.
  */
 const DEMO_LOADER = packageDependency("gpt-tokenizer")
+
+/**
+ * A package id nothing registers — used by BOTH loader-edge cases, deliberately the SAME value.
+ *
+ * The pair is the discrimination. Minted honestly it reaches the CROSS-ASSET registration rule;
+ * carried under another asset's identity it reaches the PER-ASSET mint rule first. Same field, same
+ * value, opposite verdicts — which is what shows the two rules are distinguishable rather than one
+ * catch-all refusal wearing two messages.
+ */
+const UNREGISTERED_LOADER_ID = `package-sha256:${"0".repeat(64)}`
 
 const DEMO_DIRECTORY = "demo-vocab"
 const DEMO_PRIMARY = `${DEMO_DIRECTORY}/vocabulary.json`
@@ -537,31 +556,42 @@ describe("CP-ctx-058 L8a - the identity closure, the loader edge, and liveness",
     const HEALTHY = demoVocabularyAsset()
     const PROFILE = demoProfile(HEALTHY.assetId)
 
-    it("PREMISE: the real inventory ships four vocabularies whose loaders carry no direct profile", () => {
-        // The positive control for the liveness cases below. Without it, "the loader is live" is
-        // consistent with an inventory where every package also happens to carry its own profile —
-        // which is true of `gpt-tokenizer` and deliberately false of both Phase-B loaders, and is
-        // exactly the arm that makes a loader-only package asset legal at all.
-        const vocabularies = REAL_INVENTORY.assets.filter((asset) => asset.kind === "vocabulary")
-        assert.equal(vocabularies.length, 4)
+    it("PREMISE: the real inventory ships NO vocabulary, so every case below is fixture-driven", () => {
+        // ⚠ RE-AIMED AT L9-U, AND THE ORIGINAL CONTROL IS WITHDRAWN RATHER THAN RENAMED. This
+        // asserted that the real inventory ships four vocabularies whose loaders carry no direct
+        // profile — the positive control establishing that the loader-EDGE liveness arm was
+        // exercised by REAL SHIPPED DATA and not only by this file's demos. The user's 2026-09-18
+        // ruling withdrew those vocabularies, so no shipped asset exercises that arm and no
+        // re-aiming can restore it. Saying so is the honest replacement for a control that can no
+        // longer discriminate the thing it was built to discriminate.
+        //
+        // WHAT THIS STILL DISCRIMINATES, which is why it is not merely a deleted leaf: the rules
+        // below are now checked against fixtures ALONE, and that is itself load-bearing. When the
+        // compact WASM core reintroduces a vocabulary this leaf fails, and that failure is the
+        // review decision about whether the real-data control returns with it.
+        assert.deepEqual(
+            REAL_INVENTORY.assets.filter((asset) => asset.kind === "vocabulary"),
+            [],
+            "a shipped vocabulary must re-open the real-data liveness control withdrawn here",
+        )
+        // ...and the loader-only arm is legal but unexercised, while the OTHER arm — a package
+        // asset live through a DIRECT profile — is the one `DEMO_LOADER` and `nested-loader-unpacked`
+        // turn on, so it is asserted rather than assumed.
         const profiledAssetIds = new Set(REAL_INVENTORY.profiles.map((entry) => entry.assetId))
-        const loaders = new Set(vocabularies.map((asset) => asset.loaderAssetId))
-        assert.equal(loaders.size, 2, "the four vocabularies share exactly two loaders")
-        for (const loaderAssetId of loaders) {
-            const loader = REAL_INVENTORY.assets.find((asset) => asset.assetId === loaderAssetId)
-            assert.ok(loader, `loader ${loaderAssetId} must be a registered asset`)
-            assert.equal(loader.kind, "package")
-            assert.ok(
-                !profiledAssetIds.has(loaderAssetId),
-                `${loader.packageName} must be live ONLY through a vocabulary edge, not a direct profile`,
-            )
-        }
+        const packages = REAL_INVENTORY.assets.filter((asset) => asset.kind === "package")
+        assert.equal(packages.length, 1, "fixture premise: one package asset, and it is DEMO_LOADER")
+        assert.equal(packages[0]!.assetId, DEMO_LOADER.assetId)
+        assert.ok(
+            profiledAssetIds.has(DEMO_LOADER.assetId),
+            "the demo loader must carry a direct profile — `nested-loader-unpacked` turns on it",
+        )
     })
 
     it("refuses a loaderAssetId that names no registered asset, in both readers", () => {
-        const asset = demoVocabularyAsset({
-            loaderAssetId: "package-sha256:" + "0".repeat(64),
-        })
+        // Minted HONESTLY with the dangling id, so identity is consistent and the only defect is
+        // the edge. Its confusable twin is the `a swapped loader` mint case below, which carries
+        // this same id under ANOTHER asset's identity and must reach a different rule.
+        const asset = demoVocabularyAsset({ loaderAssetId: UNREGISTERED_LOADER_ID })
         const profile = demoProfile(asset.assetId)
         assertBothRefuse(
             "a dangling loader edge",
@@ -608,12 +638,19 @@ describe("CP-ctx-058 L8a - the identity closure, the loader edge, and liveness",
      */
     const MINT_PERTURBATIONS: { name: string; overrides: Record<string, unknown> }[] = [
         {
-            // A DIFFERENT package asset than DEMO_LOADER, deliberately: swapping to the loader the
-            // demo already names would change nothing and the case would pass for the wrong reason.
+            // A DIFFERENT loader than DEMO_LOADER, deliberately: swapping to the loader the demo
+            // already names would change nothing and the case would pass for the wrong reason.
             // This is the review's own exhibit — a vocabulary pointed at another backend's package
             // while its descriptor stays byte-identical.
+            //
+            // ⚠ WAS `packageDependency("tiktoken")` UNTIL L9-U, which withdrew the second and third
+            // package assets and left nothing REGISTERED to swap to. The unregistered id stands in,
+            // and the substitution is sound because of ORDER: the closure recompute is a PER-ASSET
+            // check (`qualified-inventory.ts:673`, `copy-runtime-assets.mjs:533`) while loader-edge
+            // resolution is CROSS-ASSET (`:821`, `:671`), so the mint rule is reached first and this
+            // case still establishes that `loaderAssetId` sits inside the identity closure.
             name: "a swapped loader",
-            overrides: { loaderAssetId: packageDependency("tiktoken").assetId },
+            overrides: { loaderAssetId: UNREGISTERED_LOADER_ID },
         },
         { name: "a changed rule id", overrides: { ruleId: "demo-literal-r2" } },
     ]
@@ -703,83 +740,30 @@ describe("CP-ctx-058 L8a - the identity closure, the loader edge, and liveness",
     })
 })
 
-/**
- * CP-ctx-058 L8a — THE BUILD GATE, DRIVEN AT REAL SHIPPED BYTES.
+/*
+ * CP-ctx-058 L9-U — THE BUILD GATE AT REAL SHIPPED BYTES: FOUR LEAVES REMOVED, NOT SILENTLY.
  *
- * The cases above drive fixtures. These drive the REAL vocabulary and the REAL dependency
- * attestation, because the claim being protected is about what this package publishes: L3's audit
- * established that a one-byte rank change moves a count while every functional test still passes, so
- * the digest gate is the only thing standing between a drifted asset and a session counting by a
- * different rule.
+ * A `describe` block stood here driving the REAL vendored vocabulary and the REAL second dependency
+ * attestation. All four of its subjects were withdrawn by the 2026-09-18 ruling, so each leaf is
+ * accounted for by name rather than deleted quietly:
+ *
+ *  1. `refuses a ONE-BYTE change to a shipped vocabulary data file` — targeted
+ *     `assets/glm-5-3/tokenizer_config.json`. REDUNDANT for what still ships: the same copier rule
+ *     is driven at the surviving assets by `runtime-asset-packaging.test.ts`'s "refuses corrupt
+ *     source bytes and a pre-existing destination" and "verifies packed bytes against the
+ *     checked-in inventory's pins, not the shipped manifest".
+ *  2. `POSITIVE CONTROL: the same fixture builds when that byte is left alone` — the control for
+ *     (1), and its `PACKED_FILE_COUNT` assertion is carried by `cp058-o200k-identity.test.ts`'s
+ *     "POSITIVE CONTROL: an untouched fixture builds". It goes with its subject.
+ *  3. `refuses an installed attestation whose SRI does not match the inventory` — targeted
+ *     `tiktoken`. It existed to prove the attestation gate reaches the SECOND dependency; with one
+ *     dependency left, `cp058-o200k-identity.test.ts`'s "REFUSES a changed installed-lock SRI, and
+ *     reports an ABSENT lock as unattested" drives the real copier over the whole set.
+ *  4. `pins the module `tiktoken/lite` actually resolves to under this runtime` — A GENUINE
+ *     COVERAGE LOSS, recorded as one rather than dressed as a redundancy. It was the tree's only
+ *     `import.meta.resolve` pin, and it protected a claim that produces NO test failure when wrong,
+ *     only a silently weaker root of trust. It is NOT re-aimed at `gpt-tokenizer` because that
+ *     loader resolves through `createRequire(import.meta.url)` — a different mechanism, so the
+ *     re-aimed test would pin something the o200k path never executes. The compact WASM core must
+ *     restore an equivalent pin for whatever resolution mechanism it uses.
  */
-describe("CP-ctx-058 L8a - the build refuses drifted Phase-B bytes", () => {
-    it("refuses a ONE-BYTE change to a shipped vocabulary data file", () => {
-        const root = createPackageFixtureRoot("vocab-one-byte")
-        const target = join(
-            root,
-            "lib",
-            "accounting",
-            "assets",
-            "glm-5-3",
-            "tokenizer_config.json",
-        )
-        const original = readFileSync(target)
-        // A single byte, inside a 761-byte configuration the identity closure commits to.
-        const mutated = Buffer.from(original)
-        mutated[mutated.length - 2] = mutated[mutated.length - 2] === 0x20 ? 0x09 : 0x20
-        assert.notDeepEqual(mutated, original, "fixture premise: the byte must actually change")
-        writeFileSync(target, mutated)
-        const result = runCopier(root)
-        assert.equal(result.status, 1, "the build accepted a drifted vocabulary data file")
-        assert.match(result.stderr, /Runtime asset mismatch/)
-        assert.match(result.stderr, /tokenizer_config\.json/)
-    })
-
-    it("POSITIVE CONTROL: the same fixture builds when that byte is left alone", () => {
-        // Without this the refusal above is consistent with a fixture that could never build at all.
-        const result = runCopier(createPackageFixtureRoot("vocab-one-byte-control"))
-        assert.equal(result.status, 0, result.stderr)
-        assert.equal(JSON.parse(result.stdout).files.length, PACKED_FILE_COUNT)
-    })
-
-    it("refuses an installed attestation whose SRI does not match the inventory", () => {
-        const root = createPackageFixtureRoot("sri-mismatch")
-        const lockPath = join(root, "node_modules", ".package-lock.json")
-        const lock = JSON.parse(readFileSync(lockPath, "utf8"))
-        const key = `node_modules/${packageDependency("tiktoken").packageName}`
-        assert.ok(lock.packages[key], "fixture premise: the lock must carry the tiktoken row")
-        lock.packages[key].integrity = "sha512-" + "A".repeat(86) + "=="
-        writeFileSync(lockPath, JSON.stringify(lock))
-        const result = runCopier(root)
-        assert.equal(result.status, 1, "the build accepted a mismatched dependency attestation")
-        assert.match(result.stderr, /Installed attestation integrity/)
-        assert.match(result.stderr, /tiktoken/)
-    })
-
-    it("pins the module `tiktoken/lite` actually resolves to under this runtime", () => {
-        // THE TRUST-ROOT CLAIM, MADE CHECKABLE. The inventory pins what the `./lite` export
-        // condition resolves to plus the files that entry executes; getting that wrong produces NO
-        // test failure, only a silently weaker root of trust. `tiktoken`'s export map offers a
-        // `node` branch (`lite/tiktoken.cjs`) and an `edge-light`/`default` branch
-        // (`lite/tiktoken.js`) that pull in DIFFERENT files, so which branch this runtime takes is
-        // the whole question — and `package.json` is itself pinned, so the map cannot move silently.
-        const loader = packageDependency("tiktoken")
-        const resolved = fileURLToPath(import.meta.resolve(loader.entry))
-        const pinned = loader.pinnedFiles.map((entry) => entry.file)
-        assert.ok(
-            resolved.endsWith(join("lite", "tiktoken.cjs")),
-            `tiktoken/lite resolved to ${resolved}, which is not the pinned entry`,
-        )
-        assert.ok(
-            pinned.includes("lite/tiktoken.cjs"),
-            "the resolved entry must be a pinned file of its own asset",
-        )
-        // Its require chain and the bytes it reads at runtime, both pinned: the binding glue as a
-        // pinned file, and the WebAssembly engine as the asset's own identity-bearing primary.
-        assert.ok(pinned.includes("lite/tiktoken_bg.cjs"))
-        assert.equal(loader.file, "lite/tiktoken_bg.wasm")
-        // The UNUSED full-size engine must NOT be pinned: pinning a sibling the selected condition
-        // cannot reach would claim coverage the runtime never exercises.
-        assert.ok(!pinned.includes("tiktoken_bg.wasm"))
-    })
-})

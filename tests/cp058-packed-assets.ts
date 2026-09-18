@@ -30,10 +30,14 @@ const SOURCE_ACCOUNTING = join(ROOT, "lib", "accounting")
 /**
  * Every file the packed closure SHIPS, DERIVED from the inventory rather than hand-listed.
  *
- * Hand-listing was tractable while the closure was four flat files; Phase B makes it fifteen across
- * four subdirectories, and a hand-kept copy of a list the copier derives independently is the drift
- * this inventory exists to remove. A package dependency contributes nothing: it is verified in its
- * installed tree and packs no byte.
+ * L9-U withdrew the four vendored vocabularies, so the closure is back to one flat directory and
+ * hand-listing would be tractable again. The derivation is KEPT anyway, and deliberately: a
+ * hand-kept copy of a list the copier derives independently is the drift this inventory exists to
+ * remove, and that argument never depended on the list being long. The `vocabulary` branch below
+ * stays live for the same reason the reader's vocabulary rules do — the compact WASM core returns
+ * to this shape, and a branch deleted now would be re-derived from memory then.
+ *
+ * A package dependency contributes nothing: it is verified in its installed tree and packs no byte.
  */
 export const PACKED_ASSET_FILES: readonly string[] = Object.freeze(
     QUALIFIED_INVENTORY.assets.flatMap((asset) =>
@@ -60,11 +64,18 @@ export const PACKED_LICENSE_FILES: readonly string[] = Object.freeze([
  * could only ever agree with the data it came from, so it could not notice a closure that grew by a
  * file nobody intended. The golden is what makes such growth a review decision.
  *
- * Composition today: 15 asset files (2 WebAssembly artifacts + their 2 manifests + 4 vocabulary
- * primaries + 3 tokenizer configurations + 4 vocabulary manifests) + 11 licence texts + the
- * inventory itself.
+ * Composition today: 4 asset files (2 WebAssembly artifacts + their 2 derived manifests) + 6 licence
+ * texts (`NOTICES.md`, `oh-my-pi-MIT.txt`, `ctok-MIT.txt`, `xutf-MIT.txt`, `ruzstd-MIT.txt`,
+ * `Unicode-License.txt`) + the inventory itself.
+ *
+ * ⚠ FELL FROM 27 AT L9-U, and the fall is the whole landing rather than a tidy-up. The user's
+ * 2026-09-18 ruling withdrew Phase B's four vendored vocabularies on resident memory, taking with
+ * them 11 asset files (4 primaries + 3 tokenizer configurations + 4 vocabulary manifests) and 5
+ * licence texts. Nothing about the COUNTING RULES those vocabularies implemented was found wrong;
+ * the runtime form was. The golden is the review gate on that, in both directions: the compact WASM
+ * core returns here and must move this number deliberately.
  */
-export const PACKED_FILE_COUNT = 27
+export const PACKED_FILE_COUNT = 11
 
 /**
  * CP-ctx-058 A3 — the PACKAGE dependencies, and the fixture scaffolding the copier now requires of
@@ -76,12 +87,13 @@ export const PACKED_FILE_COUNT = 27
  * is the shape that rots as the set grows — so the scaffolding lives beside the helper every packed-root
  * consumer already calls, and a fourth consumer inherits it rather than rediscovering the failure.
  *
- * ⚠ PLURAL, AND THE SINGULAR FORM WAS THE SAME DEFECT ONE SCALE LARGER. This read
+ * ⚠ PLURAL, AND IT STAYS PLURAL THOUGH ONE DEPENDENCY IS DECLARED AGAIN. This read
  * `assets.find(kind === "package")` — THE FIRST ONE — while `copy-runtime-assets.mjs` verifies
- * EVERY package asset. With one dependency the two agreed by accident. Phase B declares three, so a
- * fixture built from "the first" would present one dependency to a copier demanding three, and every
- * packed-root consumer would fail at once. The set is taken WHOLE here so that agreement is
- * structural rather than incidental.
+ * EVERY package asset. With one dependency the two agreed by ACCIDENT; Phase B declared three and
+ * the accident became a failure in every packed-root consumer at once. L9-U withdrew the two loader
+ * packages, so the count is one again — which restores the accident, not the correctness. The set is
+ * taken WHOLE so that agreement with the copier is structural, and so that the next landing to
+ * declare a second dependency inherits a working fixture rather than rediscovering this.
  *
  * Derived from the inventory rather than hardcoded, so the stubs cannot drift from the pins the
  * copier checks.

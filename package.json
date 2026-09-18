@@ -50,11 +50,9 @@
     },
     "dependencies": {
         "@anthropic-ai/tokenizer": "^0.0.4",
-        "@huggingface/tokenizers": "0.2.0",
         "@opencode-ai/sdk": "^1.1.48",
         "gpt-tokenizer": "3.4.0",
-        "jsonc-parser": "^3.3.1",
-        "tiktoken": "1.0.22"
+        "jsonc-parser": "^3.3.1"
     },
     "devDependencies": {
         "@eslint/js": "^10.0.1",

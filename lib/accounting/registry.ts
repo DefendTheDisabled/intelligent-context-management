@@ -29,18 +29,6 @@ import {
     loadO200kBodyCounterSync,
     O200K_BODY_COUNTER_DESCRIPTOR,
 } from "./o200k-body-counter.js"
-import {
-    KIMI_K3_BODY_COUNTER_DESCRIPTOR,
-    loadKimiK3BodyCounter,
-} from "./kimi-k3-body-counter.js"
-import {
-    DEEPSEEK_V4_PRO_BODY_COUNTER_DESCRIPTOR,
-    GEMMA_4_E4B_IT_BODY_COUNTER_DESCRIPTOR,
-    GLM_5_3_BODY_COUNTER_DESCRIPTOR,
-    loadDeepseekV4ProBodyCounter,
-    loadGemma4E4bItBodyCounter,
-    loadGlm53BodyCounter,
-} from "./hf-json-body-counter.js"
 import { isEnginePendingElsewhere } from "./wasm-asset-engine.js"
 
 import {
@@ -150,38 +138,6 @@ export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegis
             descriptor: O200K_BODY_COUNTER_DESCRIPTOR,
             load: loadO200kBodyCounter,
             loadSync: loadO200kBodyCounterSync,
-        }),
-        // CP-ctx-058 L8a — the four Phase-B vendored-vocabulary profiles. FOUR PROFILES, FOUR
-        // DEPENDENCIES: the dependency key is the vocabulary's `assetId`, and each of these has its
-        // own, so a corrupt GLM vocabulary disables exactly GLM. The three Hugging-Face profiles
-        // share one RULE and one LOADER but not one dependency, which is the asymmetry T8 turns on
-        // — contrast the two Claude facades, which legitimately share a dependency because they
-        // share one artifact.
-        //
-        // ⚠ NONE CARRIES `loadSync`, deliberately (design Rev 2 §3). The only honest way to load a
-        // package under the export conditions that govern it is `await import`, and
-        // `@huggingface/tokenizers`' CJS entry is a DIFFERENT unpinned artifact. Because
-        // `prepareDependencySync` readies a dependency only when EVERY profile on it has a sync
-        // path, and each of these is alone on its dependency, the synchronous bounded fallback is
-        // structurally unavailable here: a synchronous consumer reaching an unprepared Phase-B
-        // dependency gets `engine-not-prepared` and a truthful declared fallback to legacy
-        // arithmetic, never a silently different number. The price is that these must be prepared
-        // at an ingress, which A1's four-ingress preparation already does.
-        Object.freeze({
-            descriptor: KIMI_K3_BODY_COUNTER_DESCRIPTOR,
-            load: loadKimiK3BodyCounter,
-        }),
-        Object.freeze({
-            descriptor: GLM_5_3_BODY_COUNTER_DESCRIPTOR,
-            load: loadGlm53BodyCounter,
-        }),
-        Object.freeze({
-            descriptor: DEEPSEEK_V4_PRO_BODY_COUNTER_DESCRIPTOR,
-            load: loadDeepseekV4ProBodyCounter,
-        }),
-        Object.freeze({
-            descriptor: GEMMA_4_E4B_IT_BODY_COUNTER_DESCRIPTOR,
-            load: loadGemma4E4bItBodyCounter,
         }),
     ])
 
@@ -700,11 +656,18 @@ export async function createOrdinaryCounterRegistry(
                         // identity, which the lookup identity names". True of an EXACT or
                         // qualified-proxy registration and false of a class-proxy one — the same
                         // over-generalization that shipped the L4a defect at the route level, one
-                        // door over. Gemini 3.1 Pro is admitted at this step on a POLICY's evidence
-                        // (a documented genai mapping to the Gemma-4 weights), and a reader handed
-                        // only `bodyProfileId` would see the Gemma-4 executable — the very engine an
-                        // exact registration would select. `modelQualificationOf` types this
-                        // non-null for `class-proxy` and null otherwise.
+                        // door over. The exhibit was Gemini 3.1 Pro, admitted at THIS step on a
+                        // POLICY's evidence (a documented genai mapping to the Gemma-4 weights): a
+                        // reader handed only `bodyProfileId` would have seen the Gemma-4 executable,
+                        // the very engine an exact registration would select.
+                        //
+                        // L9-U withdrew that model row with the vocabulary it selected, so no
+                        // MODEL-level class proxy is registered today and this field resolves null
+                        // for every current admission here. The propagation is kept, not reverted:
+                        // `modelQualificationOf` types it non-null for `class-proxy` and null
+                        // otherwise, so the next model-level class proxy cannot read as exact.
+                        // (Route-level class proxies — the three `openai/gpt-*` entries — are live
+                        // and reach step 3, not this branch.)
                         classProxyId: own.classProxyId,
                     },
                 }

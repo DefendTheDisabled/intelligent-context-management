@@ -10,11 +10,7 @@ import {
 } from "../lib/accounting/registry.js"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
 import {
-    GEMINI_3_1_GEMMA_CLASS_POLICY_ID,
-    GEMMA_4_E4B_IT_BODY_PROFILE_ID,
     GPT_GENERATION_CLASS_POLICY_ID,
-    HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID,
-    KIMI_K3_BODY_PROFILE_ID,
     O200K_BODY_PROFILE_ID,
 } from "../lib/accounting/model-registrations.js"
 import { CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family.js"
@@ -46,7 +42,17 @@ import {
 import { noteBasisUseAtIngress } from "../lib/hooks.js"
 
 /**
- * CP-ctx-058 L8a item 1 — BASIS TEXT FOR A MODEL-LEVEL CLASS PROXY, at the surfaces that render it.
+ * CP-ctx-058 L8a item 1 — BASIS TEXT FOR A CLASS PROXY, at the surfaces that render it.
+ *
+ * ⚠ RESCOPED AT L9-U (2026-09-18). This file was written for a MODEL-LEVEL class proxy, and its
+ * subject was Gemini 3.1 Pro with Kimi K3 as the route-level equality control. The user's ruling
+ * withdrew both vocabularies, so production carries no model-level proxy at all and the GPT
+ * generation class is the one live class proxy left. The PROPERTY under test is unchanged — a
+ * described class-proxy count names the POLICY and never the EXECUTABLE — and the withdrawn
+ * identities are retained as silence controls rather than deleted, because the regression a
+ * successor would introduce is re-registering one without its policy. The model-level RENDERING
+ * PATH (`registry.ts` step 2) is untouched and still covered by the field assertions in
+ * `cp058-route-first-registry.test.ts`; what it has lost is a production instance, not its code.
  *
  * ============================================================================================
  * THE PREMISE THIS FILE CORRECTS BEFORE TESTING IT
@@ -81,14 +87,20 @@ import { noteBasisUseAtIngress } from "../lib/hooks.js"
  * (a comment) rather than against the mechanism.
  *
  * ============================================================================================
- * WHAT MAKES THE MODEL-LEVEL CASE A SEPARATE CASE
+ * WHY THE MODEL-LEVEL CASE WAS A SEPARATE CASE — retained as the reason to restore it
  * ============================================================================================
  *
- * The route-level proxies resolve at `registry.ts` step 1; Gemini 3.1 Pro resolves at step 2, a
+ * The route-level proxies resolve at `registry.ts` step 1; Gemini 3.1 Pro resolved at step 2, a
  * different branch that carried a HARDCODED `classProxyId: null` until `01a54b6`. T2 pinned the
- * FIELD on that branch. This file pins the STRING, which is the thing a reader actually sees, and
- * it pins it through the producers rather than by constructing a `CounterDecision` by hand — a
- * hand-built decision would render correctly no matter which branch production takes.
+ * FIELD on that branch. This file pinned the STRING, which is the thing a reader actually sees,
+ * and it pinned it through the producers rather than by constructing a `CounterDecision` by hand —
+ * a hand-built decision would render correctly no matter which branch production takes.
+ *
+ * That defect was in step 2 specifically, and step 2 currently has no production instance. So the
+ * string-level guard on that branch is DORMANT, not discharged: whoever re-registers a model-level
+ * proxy — the compact WASM core's Gemini row is the expected one — restores a case here rather
+ * than assuming the route-level cases below cover it. They do not; that is the whole point of the
+ * paragraph above.
  */
 
 // ---------------------------------------------------------------------------------------------
@@ -219,13 +231,21 @@ function basisLine(block: string): string | null {
     return line ?? null
 }
 
-const GEMINI_3_1 = {
+const GPT = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: null } as const
+/**
+ * CP-ctx-058 L9-U — the withdrawn routes, retained here as the SILENCE control.
+ *
+ * `google/antigravity-gemini-3.1-pro` and `opencode/kimi-k3` were this file's model-level and
+ * route-level class proxies. Neither is registered now, so neither renders a policy — and that is
+ * worth asserting rather than simply deleting, because the failure a successor would introduce is
+ * re-registering one WITHOUT its policy and shipping a basis line that names an executable.
+ */
+const WITHDRAWN_GEMINI_3_1 = {
     providerId: "google",
     modelId: "antigravity-gemini-3.1-pro",
     apiModelId: "gemini-3.1-pro-preview",
 } as const
-const KIMI = { providerId: "opencode", modelId: "kimi-k3", apiModelId: null } as const
-const GPT = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: null } as const
+const WITHDRAWN_KIMI = { providerId: "opencode", modelId: "kimi-k3", apiModelId: null } as const
 const EXACT_OPUS = {
     providerId: "anthropic",
     modelId: "claude-opus-5",
@@ -236,49 +256,47 @@ const EXACT_OPUS = {
 // A. The topology basis line
 // ---------------------------------------------------------------------------------------------
 
-describe("CP-058 L8a item 1 — the topology basis line names the POLICY, at both levels", () => {
-    it("MODEL-LEVEL (step 2): Gemini 3.1 Pro renders its own policy, never the Gemma-4 executable", async () => {
-        const { decision } = await liveDecision(GEMINI_3_1)
-        // The premise, asserted rather than assumed: a fallback that reached legacy would render a
-        // basis line too, and this case would then be about the wrong branch entirely.
-        assert.equal(decision.kind, "declared-fallback")
-        // `counterId` is `JSON.stringify([profileId, algorithmRevision, assetId])`, so the profile
-        // is read out of the triple rather than matched as a substring of the whole.
-        assert.equal(
-            decision.kind === "declared-fallback"
-                ? (JSON.parse(decision.counterId) as string[])[0]
-                : "MISSING",
-            GEMMA_4_E4B_IT_BODY_PROFILE_ID,
-            "premise: the count really was taken by the Gemma-4 profile",
-        )
+describe("CP-058 L8a item 1 — the topology basis line names the POLICY, never the executable", () => {
+    for (const [label, identity] of [
+        ["model-level (Gemini 3.1 Pro)", WITHDRAWN_GEMINI_3_1],
+        ["route-level (Kimi K3)", WITHDRAWN_KIMI],
+    ] as const) {
+        it(`WITHDRAWN ${label}: falls back to LEGACY and names no policy`, async () => {
+            // L8a rendered these as `declared fallback (<policy>)` — Gemini 3.1 at registry step 2
+            // and Kimi at step 1, which is what made this file's "at both levels" claim. The
+            // 2026-09-18 ruling withdrew both vocabularies, so both identities are unregistered and
+            // reach legacy arithmetic instead.
+            //
+            // ASSERTED RATHER THAN DELETED, because deleting proves nothing about the failure a
+            // successor would actually introduce: re-registering one of these WITHOUT a
+            // `classProxyId` renders `declared fallback (<counterId>)` and puts an EXECUTABLE in
+            // front of the user — the exact L4a defect this file exists to catch.
+            const { decision } = await liveDecision(identity)
+            assert.equal(decision.kind, "declared-fallback")
+            // `counterId` is `JSON.stringify([profileId, algorithmRevision, assetId])`, so the
+            // profile is read out of the triple rather than matched as a substring of the whole.
+            assert.equal(
+                decision.kind === "declared-fallback"
+                    ? (JSON.parse(decision.counterId) as string[])[0]
+                    : "MISSING",
+                LEGACY_BODY_COUNTER.profileId,
+                "premise: the count really was taken by the legacy counter",
+            )
+            assert.equal(
+                decision.kind === "declared-fallback" ? decision.classProxyId : "MISSING",
+                null,
+                "an unregistered route names no policy",
+            )
+            const block = topologyBlockFor(decision)
+            // The withdrawn executables must appear NOWHERE. Written as literals on purpose: the
+            // constants that used to name them are gone, and a successor who reintroduces either
+            // profile id into a rendered block should fail here.
+            assert.equal(block.includes("gemma4E4bItLiteral"), false)
+            assert.equal(block.includes("kimiK3Literal"), false)
+        })
+    }
 
-        const block = topologyBlockFor(decision)
-        assert.equal(
-            basisLine(block),
-            `basis: declared fallback (${GEMINI_3_1_GEMMA_CLASS_POLICY_ID})`,
-        )
-        // THE DISCRIMINATOR. The executable is what a reader must NOT be shown: an exact
-        // registration for these weights would select the same engine, so naming it would report
-        // exact-model evidence for a documentary mapping.
-        assert.equal(
-            block.includes(GEMMA_4_E4B_IT_BODY_PROFILE_ID),
-            false,
-            "the Gemma-4 executable must not appear anywhere in the rendered block",
-        )
-    })
-
-    it("EQUALITY CONTROL (step 1): a route-level proxy renders the same SHAPE with its own policy", async () => {
-        const { decision } = await liveDecision(KIMI)
-        assert.equal(decision.kind, "declared-fallback")
-        const block = topologyBlockFor(decision)
-        assert.equal(
-            basisLine(block),
-            `basis: declared fallback (${HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID})`,
-        )
-        assert.equal(block.includes(KIMI_K3_BODY_PROFILE_ID), false)
-    })
-
-    it("EQUALITY CONTROL: the GPT generation proxy is unchanged by the model-level arm", async () => {
+    it("THE LIVE PROXY: the GPT generation proxy renders its policy and never its executable", async () => {
         const { decision } = await liveDecision(GPT)
         assert.equal(decision.kind, "declared-fallback")
         const block = topologyBlockFor(decision)
@@ -329,31 +347,38 @@ describe("CP-058 L8a item 1 — the first-use notice names the POLICY, at both l
         return due.length === 0 ? null : formatBasisNotice(due[0])
     }
 
-    it("MODEL-LEVEL: the notice names the Gemini policy, not the Gemma-4 executable", async () => {
-        const text = await noticeFor(GEMINI_3_1)
+    it("CLASS PROXY: the notice names the GPT policy, not the o200k executable", async () => {
+        const text = await noticeFor(GPT)
         assert.ok(text, "an unconfirmed class proxy is a disclosable status")
         assert.ok(
             text.includes(
-                `ICM is counting it with a tokenizer matched to its model generation (${GEMINI_3_1_GEMMA_CLASS_POLICY_ID}), which matches its model generation but has not been confirmed against this exact model.`,
+                `ICM is counting it with a tokenizer matched to its model generation (${GPT_GENERATION_CLASS_POLICY_ID}), which matches its model generation but has not been confirmed against this exact model.`,
             ),
             `notice did not carry the policy sentence:\n${text}`,
         )
-        assert.equal(text.includes(GEMMA_4_E4B_IT_BODY_PROFILE_ID), false)
+        assert.equal(text.includes(O200K_BODY_PROFILE_ID), false)
         // The prohibition L4b pinned, re-asserted HERE because this is a new call site into the
         // same formatter and the vocabulary rule is what makes the sentence readable at all.
         assert.equal(text.includes("declared fallback"), false)
     })
 
-    it("EQUALITY CONTROL: a route-level proxy produces the same sentence with its own policy", async () => {
-        const text = await noticeFor(KIMI)
-        assert.ok(text)
+    it("WITHDRAWN ROUTE: the notice discloses UNQUALIFIED and names the route, not a policy", async () => {
+        // CP-ctx-058 L9-U. The status changed with the withdrawal — `unconfirmed-class-proxy`
+        // became `unqualified` — and so did the sentence. Pinned here because the two statuses
+        // share one formatter, and a successor who collapses them would silently tell the user a
+        // tokenizer "matches its model generation" when nothing matched anything.
+        const text = await noticeFor(WITHDRAWN_KIMI)
+        assert.ok(text, "an unqualified model is a disclosable status")
         assert.ok(
-            text.includes(
-                `a tokenizer matched to its model generation (${HOSTED_OPEN_WEIGHT_CLASS_POLICY_ID})`,
-            ),
-            `notice did not carry the policy sentence:\n${text}`,
+            text.includes("Token counts for opencode/kimi-k3 are approximate."),
+            `notice did not name the route:\n${text}`,
         )
-        assert.equal(text.includes(KIMI_K3_BODY_PROFILE_ID), false)
+        assert.equal(
+            text.includes("matched to its model generation"),
+            false,
+            "nothing is matched: this route has no tokenizer at all",
+        )
+        assert.equal(text.includes("kimiK3Literal"), false)
     })
 
     it("NO-NOTICE CONTROL: an exact Claude route discloses nothing", async () => {
@@ -373,12 +398,12 @@ describe("CP-058 L8a item 1 — the amount surfaces carry the policy's COUNT and
         // A4: "One report and its component estimates use that same decision." All three reach it
         // through `resolveInformationalBasis`, so pinning the decision pins all three at once —
         // and the count they take is the PROXY'S engine, not legacy arithmetic.
-        const { state } = await liveDecision(GEMINI_3_1)
+        const { state } = await liveDecision(GPT)
         const decision = resolveInformationalBasis(state)
         assert.equal(decision.kind, "declared-fallback")
         assert.equal(
             decision.kind === "declared-fallback" ? decision.classProxyId : "MISSING",
-            GEMINI_3_1_GEMMA_CLASS_POLICY_ID,
+            GPT_GENERATION_CLASS_POLICY_ID,
         )
         const viaProxy = countInformational(decision, "abcdefghij")
         assert.notEqual(viaProxy, undefined)
