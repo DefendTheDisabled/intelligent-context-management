@@ -66,6 +66,18 @@
       ],
       "id": "r2b",
       "replace": "    let anchorIndex = -1; for (let i = messages.length - 1; i >= 0; i--) { const t = (messages[i].info as any).tokens; if (messages[i].info.role === \"assistant\" && ((t?.output ?? 0) > 0 || (t?.reasoning ?? 0) > 0)) { anchorIndex = i; break } }"
+    },
+    {
+      "file": "lib/commands/sweep.ts",
+      "type": "type-1",
+      "description": "L9-R R5 - de RE-AIMED AT PRODUCER EVIDENCE. Byte-identical find/replace to cp058-l6.json's de (a single legacy call reinstated at sweep, immediately after the tokensSaved valuation), carried through JSON rather than retyped. What changes is what it can now kill. Through L6b and the L6 audit de killed ZERO and was a documented survivor; the L6-fixes census made it kill SOURCE-level coverage, and its own row bounds that exactly - 'not the producer-witnessed invocation evidence 6 row 9 still lacks'. This row names the new producer leaf, so a kill here is a real sweep, on a modern route, observing the planted call at RUNTIME through the throwing sentinel.",
+      "find": "    const tokensSaved = Object.values(reductions).reduce((sum, value) => sum + value, 0)",
+      "expectKills": [
+        "MODERN ROUTE: a real sweep through the real path NEVER invokes the legacy counter",
+        "no site in lib/ reaches Claude-2 arithmetic outside the sanctioned set"
+      ],
+      "id": "r5a",
+      "replace": "    const tokensSaved = Object.values(reductions).reduce((sum, value) => sum + value, 0)\n    void (state as any).ordinaryCounters?.legacy?.count(\"mutation-de legacy witness\")"
     }
   ]
 }
