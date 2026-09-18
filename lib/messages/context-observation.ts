@@ -867,10 +867,18 @@ export type CounterDecision =
            * reader whether this count rests on exact-model evidence or on a generation-class
            * guess, which is precisely the distinction `declared-fallback` exists to report.
            *
-           * NOT YET RENDERED. `topology-surface.ts` still prints `basis: declared fallback
-           * (<counterId>)`; that string is model-visible and CP §9 requires prompt-craft review
-           * before it changes, so this landing supplies the seam and the change lands with L4's
-           * fixes. The consumer today is A4's first-use notice, which names the proxy.
+           * RENDERED AT BOTH SURFACES THAT DESCRIBE A COUNT, and nowhere else. L4b took the
+           * prompt-craft review CP §9 required and ruled for the policy, so `topology-surface.ts`
+           * prints `basis: declared fallback (<classProxyId ?? counterId>)` and A4's first-use
+           * notice names the proxy inside its plain-language sentence. The three amount surfaces
+           * — the tool cache, promote, `/icm context` — take this decision to COUNT and render no
+           * basis text at all, which is why there is no third phrasing to keep in step.
+           *
+           * ⚠ THIS PARAGRAPH SAID "NOT YET RENDERED" UNTIL L8a, nine commits after the render
+           * landed. The stale comment was then read as evidence about the renderer and recorded as
+           * such in a landing report — a claim about behaviour verified against a neighbouring
+           * artifact instead of against the mechanism. Correct this line with the behaviour, not
+           * after it.
            */
           readonly classProxyId: string | null
       }
