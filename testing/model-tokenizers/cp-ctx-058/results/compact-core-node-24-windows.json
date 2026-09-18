@@ -1,0 +1,118 @@
+{
+  "label": "node-24-windows",
+  "runtime": "node 24.12.0",
+  "platform": "win32-x64",
+  "bindingMode": "host zstd decompress + adopt-in-place",
+  "artifact": {
+    "engineWasmBytes": 22357,
+    "engineSha256": "e5e0ddb1b921def84e4d84688bb529255a48be612b61c6ea51f497bec6386e07",
+    "dataFileBytes": 4129242,
+    "dataFileSha256": "68e5ce0eeba47e9be43f03ac224e21663b7cf25e8856ca8946842b96c02fc4e3",
+    "tableBytes": 8393360,
+    "tableSha256": "f7182ed7c82d1c00a5875658fd7910f815afa89e1854c61da70ef4b952ff138b"
+  },
+  "wasmLinearMemory": {
+    "afterInitMiB": 9.13,
+    "highWaterMiB": 19.81,
+    "highWaterBytes": 20774912,
+    "tableShareOfHighWater": 0.404
+  },
+  "hostRss": {
+    "baselineMiB": 35.66,
+    "afterInitDeltaMiB": 36.37,
+    "afterWorkDeltaMiB": 45.52,
+    "afterReleaseDeltaMiB": 44.34
+  },
+  "stageLocalization": {
+    "bound": true,
+    "decompressedBufferMiB": 8,
+    "rss": {
+      "afterCompileDeltaMiB": 0.63,
+      "afterDecompressDeltaMiB": 15.53,
+      "afterAdoptDeltaMiB": 22.48,
+      "afterReleaseDeltaMiB": 20.46,
+      "recoveredOnReleaseMiB": 2.02,
+      "note": "RSS counts mapped pages, not live objects; it is EXPECTED to read flat across a real release"
+    },
+    "arrayBuffers": {
+      "afterCompileDeltaMiB": 0.02,
+      "afterDecompressDeltaMiB": 13.82,
+      "afterAdoptDeltaMiB": 11.96,
+      "afterReleaseDeltaMiB": 3.96,
+      "recoveredOnReleaseMiB": 8
+    },
+    "canForceGc": true,
+    "calibration": {
+      "sizeMiB": 8,
+      "checksum": 180,
+      "arrayBuffersRoseMiB": 8,
+      "arrayBuffersRecoveredMiB": 8,
+      "rssRoseMiB": 8.01,
+      "rssRecoveredMiB": 2.23
+    },
+    "instrumentValid": true,
+    "hostBufferReleases": true
+  },
+  "coldInitMs": 20.5,
+  "latency256KiB": {
+    "firstMs": 42.6,
+    "warmMedianMs": 42.4,
+    "tokenCount": 145733
+  },
+  "conformance": {
+    "fixture": "gemma4E4bItLiteral.json",
+    "fixtureSha256": "492025556711c3b09f8b894b965a0af66c06dc8f4f402ff3e344900ed478235b",
+    "corpusSha256": "476a11c57b2cae4dfa1fe10667864f8374ae5a1977a46f004d75a9815cbb2605",
+    "population": 217,
+    "premiseFailures": 0,
+    "pass": 217,
+    "fail": 0,
+    "failures": [],
+    "corpusSignature": "a896f073d4eae34495c194b9150386052336f69d4f3a9f4f64510bc471efdd7d"
+  },
+  "controls": [
+    {
+      "name": "first-keyed-merge-demoted",
+      "witness": "merges[0] by key order",
+      "entriesTouched": 1,
+      "rowsMoved": 0,
+      "discriminates": false,
+      "note": "single entry selected by position in a key-sorted table"
+    },
+    {
+      "name": "rank-zero-demoted",
+      "witness": "merge rank (the merge-order key), earliest-learned merge only",
+      "entriesTouched": 1,
+      "rowsMoved": 0,
+      "discriminates": false,
+      "note": "RIGHT quantity, still zero: a single merge of 514,906 is below this corpus's resolution"
+    },
+    {
+      "name": "ranks-below-256-demoted",
+      "witness": "merge rank (the merge-order key)",
+      "entriesTouched": 256,
+      "rowsMoved": 3,
+      "discriminates": true
+    },
+    {
+      "name": "ranks-below-20000-demoted",
+      "witness": "merge rank (the merge-order key)",
+      "entriesTouched": 20000,
+      "rowsMoved": 17,
+      "discriminates": true
+    },
+    {
+      "name": "wrong-rule-byte",
+      "witness": "table header rule id",
+      "entriesTouched": 1,
+      "refused": true,
+      "discriminates": true
+    },
+    {
+      "name": "truncated-table",
+      "witness": "declared layout vs buffer length",
+      "refused": true,
+      "discriminates": true
+    }
+  ]
+}
