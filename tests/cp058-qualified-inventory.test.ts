@@ -58,8 +58,19 @@ describe("CP-ctx-058 INV — the checked-in qualified inventory", () => {
         // on resident memory, not on any fault in the counting rules it implemented: the offline
         // conformance those profiles passed is retained as the compact WASM core's acceptance
         // oracle. This assertion is what makes their return a review decision rather than a diff.
-        assert.equal(QUALIFIED_INVENTORY.assets.length, 3)
-        assert.equal(QUALIFIED_INVENTORY.profiles.length, 4)
+        //
+        // ⚠ ROSE TO FIVE AND FIVE AT B-L1, and this is the first instalment of that return — ONE
+        // model, not four. Two assets: the shared `bpec_wasm.wasm` engine (live only through a
+        // vocabulary edge, exactly as the withdrawn loader packages were) and Gemma-4's packed
+        // table. One profile, `gemma4E4bItCompact`, counting through the table.
+        //
+        // The shape differs from the withdrawn form in the way the ruling asked for: the engine is
+        // 22,357 bytes and serves every future Phase-B model, and the table is a 4.1 MB compiled
+        // artifact rather than a 32 MB vendored `tokenizer.json` parsed at runtime. Measured cost is
+        // 19.81 MiB of linear memory against the withdrawn form's 130–410 MiB resident per model.
+        // B-L2..B-L4 add one asset and one profile each; the engine count does not move again.
+        assert.equal(QUALIFIED_INVENTORY.assets.length, 5)
+        assert.equal(QUALIFIED_INVENTORY.profiles.length, 5)
 
         const opus = qualifiedWasmProfile("claudeUtokV5Opus")
         const sonnet = qualifiedWasmProfile("claudeUtokV5Sonnet")

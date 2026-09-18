@@ -565,15 +565,36 @@ describe("CP-ctx-058 L8a - the identity closure, the loader edge, and liveness",
         // re-aiming can restore it. Saying so is the honest replacement for a control that can no
         // longer discriminate the thing it was built to discriminate.
         //
-        // WHAT THIS STILL DISCRIMINATES, which is why it is not merely a deleted leaf: the rules
-        // below are now checked against fixtures ALONE, and that is itself load-bearing. When the
-        // compact WASM core reintroduces a vocabulary this leaf fails, and that failure is the
-        // review decision about whether the real-data control returns with it.
-        assert.deepEqual(
-            REAL_INVENTORY.assets.filter((asset) => asset.kind === "vocabulary"),
-            [],
-            "a shipped vocabulary must re-open the real-data liveness control withdrawn here",
+        // THE REVIEW DECISION THIS LEAF WAS LEFT TO FORCE, ANSWERED (CP-ctx-058 B-L1).
+        //
+        // L9-U withdrew the real-data control when the four vendored vocabularies were un-shipped,
+        // and left this assertion as a tripwire: "when the compact WASM core reintroduces a
+        // vocabulary this leaf fails, and that failure is the review decision about whether the
+        // real-data control returns with it." The compact core has reintroduced one, so the
+        // decision is due, and the answer is YES — it returns, because the condition that made it
+        // meaningful holds again.
+        //
+        // What it discriminates: the loader-EDGE liveness arm admits an asset that carries NO
+        // direct profile, on the sole ground that a live vocabulary counts through it. Only real
+        // shipped data can show that arm is load-bearing in production rather than only in this
+        // file's demos — and the compact core's engine is exactly that shape, since one binary
+        // serves every Phase-B vocabulary and is selected by no profile of its own.
+        const shippedVocabularies = REAL_INVENTORY.assets.filter((a) => a.kind === "vocabulary")
+        assert.ok(shippedVocabularies.length > 0, "PREMISE: the real inventory ships a vocabulary")
+        const livenessProfiledAssetIds = new Set(REAL_INVENTORY.profiles.map((p) => p.assetId))
+        const loaderOnlyAssetIds = shippedVocabularies
+            .map((a) => a.loaderAssetId)
+            .filter((id) => !livenessProfiledAssetIds.has(id))
+        assert.ok(
+            loaderOnlyAssetIds.length > 0,
+            "the real-data liveness control requires a shipped loader that carries no direct profile",
         )
+        for (const id of loaderOnlyAssetIds) {
+            assert.ok(
+                REAL_INVENTORY.assets.some((a) => a.assetId === id),
+                `loader ${id} is live only through the edge, so it must still be a registered asset`,
+            )
+        }
         // ...and the loader-only arm is legal but unexercised, while the OTHER arm — a package
         // asset live through a DIRECT profile — is the one `DEMO_LOADER` and `nested-loader-unpacked`
         // turn on, so it is asserted rather than assumed.
@@ -601,20 +622,35 @@ describe("CP-ctx-058 L8a - the identity closure, the loader edge, and liveness",
         )
     })
 
-    it("refuses a loaderAssetId that names a NON-package asset, in both readers", () => {
-        // A WebAssembly artifact cannot execute a vocabulary. Without the kind check the reference
-        // would resolve and the adapter would import something that is not a module at all.
-        const wasm = REAL_INVENTORY.assets.find((entry) => entry.kind === "wasm")
-        assert.ok(wasm, "fixture premise: the real inventory must carry a WebAssembly asset")
-        const asset = demoVocabularyAsset({ loaderAssetId: wasm.assetId })
+    it("refuses a loaderAssetId that names a loader-INCAPABLE asset, in both readers", () => {
+        // RE-AIMED BY CP-ctx-058 B-L1, because the form change falsified this test's own premise.
+        //
+        // It read: "A WebAssembly artifact cannot execute a vocabulary." That was true while every
+        // vocabulary was executed by an npm tokenizer. The compact core makes a shipped WASM engine
+        // the thing that DOES execute a vocabulary, so the old negative is now a positive and the
+        // test would have been pinning the absence of the feature this landing adds.
+        //
+        // The contract it defends is unchanged and still worth pinning: `loaderAssetId` must name
+        // something that can actually run a counting rule. With `package` and `wasm` both capable,
+        // the remaining incapable kind is `vocabulary` — a table naming another table as its
+        // loader, which resolves cleanly and executes nothing. That is the case kept here.
+        const asset = demoVocabularyAsset({ loaderAssetId: HEALTHY.assetId })
         const profile = demoProfile(asset.assetId)
         assertBothRefuse(
             "a wrong-kind loader edge",
-            inventoryWith([asset], [profile]),
-            "rather than a package dependency",
+            inventoryWith([HEALTHY, asset], [profile]),
+            "rather than a package dependency or a shipped wasm engine",
             demoFiles(asset, [profile]),
         )
     })
+
+    // WHERE THE POSITIVE HALF LIVES. A refusal test alone would stay green if the rule were
+    // re-narrowed, so the widening needs an accepting case too — but it does not need a new demo
+    // fixture, because REAL SHIPPED DATA now exercises it: the inventory carries a `vocabulary`
+    // whose `loaderAssetId` names the shipped `bpec_wasm.wasm` engine. The parser arm is asserted in
+    // `cp058-bl1-compact-core.test.ts` ("binds the vocabulary to a shipped wasm engine"), and the
+    // copier arm is the build gate itself — `npm run build` fails if the copier refuses that edge.
+    // Real data beats a demo here, which is also why the liveness control below returns.
 
     it("refuses a vocabulary nothing counts through, in both readers", () => {
         // Liveness' first arm. An orphan is unverifiable weight whose failure no admission outcome

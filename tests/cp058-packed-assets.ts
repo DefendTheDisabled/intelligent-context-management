@@ -64,18 +64,26 @@ export const PACKED_LICENSE_FILES: readonly string[] = Object.freeze([
  * could only ever agree with the data it came from, so it could not notice a closure that grew by a
  * file nobody intended. The golden is what makes such growth a review decision.
  *
- * Composition today: 4 asset files (2 WebAssembly artifacts + their 2 derived manifests) + 6 licence
- * texts (`NOTICES.md`, `oh-my-pi-MIT.txt`, `ctok-MIT.txt`, `xutf-MIT.txt`, `ruzstd-MIT.txt`,
- * `Unicode-License.txt`) + the inventory itself.
+ * Composition today: 8 asset files (3 WebAssembly artifacts + their 3 derived manifests, plus the
+ * Gemma-4 packed table and its manifest) + 7 licence texts (`NOTICES.md`, `oh-my-pi-MIT.txt`,
+ * `ctok-MIT.txt`, `xutf-MIT.txt`, `ruzstd-MIT.txt`, `Unicode-License.txt`, `Apache-2.0.txt`) + the
+ * inventory itself.
  *
- * ⚠ FELL FROM 27 AT L9-U, and the fall is the whole landing rather than a tidy-up. The user's
+ * ⚠ FELL FROM 27 AT L9-U, and the fall was the whole landing rather than a tidy-up. The user's
  * 2026-09-18 ruling withdrew Phase B's four vendored vocabularies on resident memory, taking with
  * them 11 asset files (4 primaries + 3 tokenizer configurations + 4 vocabulary manifests) and 5
  * licence texts. Nothing about the COUNTING RULES those vocabularies implemented was found wrong;
  * the runtime form was. The golden is the review gate on that, in both directions: the compact WASM
  * core returns here and must move this number deliberately.
+ *
+ * ⚠ ROSE 11 → 16 AT B-L1, deliberately, and this is that return. The compact core adds FIVE files:
+ * the shared `bpec_wasm.wasm` engine and its derived manifest, Gemma-4's `.bpec.zst` packed table
+ * and its manifest, and `Apache-2.0.txt` for Gemma's licence record. Note what did NOT come back —
+ * the 32 MB upstream `tokenizer.json` is not vendored at any point; it is fetched from Git for an
+ * offline pack and the 4.1 MB packed table is what ships. So the closure grows by five files for a
+ * whole model, where the withdrawn form spent eleven on four.
  */
-export const PACKED_FILE_COUNT = 11
+export const PACKED_FILE_COUNT = 16
 
 /**
  * CP-ctx-058 A3 — the PACKAGE dependencies, and the fixture scaffolding the copier now requires of

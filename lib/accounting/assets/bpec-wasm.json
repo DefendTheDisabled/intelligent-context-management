@@ -1,0 +1,58 @@
+{
+    "schemaVersion": "cp-ctx-058:ordinary-body-runtime-v2",
+    "asset": {
+        "assetId": "wasm-sha256:e5e0ddb1b921def84e4d84688bb529255a48be612b61c6ea51f497bec6386e07",
+        "kind": "wasm",
+        "artifact": "bpec_wasm.wasm",
+        "bytes": 22357,
+        "sha256": "e5e0ddb1b921def84e4d84688bb529255a48be612b61c6ea51f497bec6386e07",
+        "imports": [],
+        "requiredExports": [
+            {
+                "name": "memory",
+                "kind": "memory"
+            },
+            {
+                "name": "alloc",
+                "kind": "function"
+            },
+            {
+                "name": "dealloc",
+                "kind": "function"
+            },
+            {
+                "name": "count",
+                "kind": "function"
+            },
+            {
+                "name": "init_adopt",
+                "kind": "function"
+            },
+            {
+                "name": "rule_id",
+                "kind": "function"
+            }
+        ],
+        "conformanceOnlyExports": [
+            {
+                "name": "table_bytes",
+                "kind": "function"
+            }
+        ]
+    },
+    "profiles": [],
+    "provenance": {
+        "candidateId": "bpec-wasm-compact-core",
+        "candidateRepositoryCommit": "fc785acabdfb80b0d936779b8588595c10fc4177",
+        "candidateManifestSha256": "6610ae0699d1acb13817bbd61a5588f63b8a9c5631e25e3cad7a041cd7bfa8f7",
+        "sourcePath": "tools/bpec-wasm",
+        "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-node-24-windows.json"
+    },
+    "licenses": [
+        {
+            "file": "NOTICES.md",
+            "bytes": 1423,
+            "sha256": "ad811df2dce4aefcbfe85ef1d4a413b03decca73894bf1467900b2a790adf5a8"
+        }
+    ]
+}

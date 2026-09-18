@@ -25,6 +25,11 @@ import {
     SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
 } from "./selected-ctok-v5-opus.js"
 import {
+    GEMMA_4_E4B_IT_COMPACT_DESCRIPTOR,
+    loadGemma4E4bItCompactCounter,
+    loadGemma4E4bItCompactCounterSync,
+} from "./gemma-4-e4b-it-compact.js"
+import {
     loadO200kBodyCounter,
     loadO200kBodyCounterSync,
     O200K_BODY_COUNTER_DESCRIPTOR,
@@ -138,6 +143,21 @@ export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegis
             descriptor: O200K_BODY_COUNTER_DESCRIPTOR,
             load: loadO200kBodyCounter,
             loadSync: loadO200kBodyCounterSync,
+        }),
+        // CP-ctx-058 B-L1 — Gemma-4 on the compact WASM core: a THIRD engine kind, on its own
+        // dependency. Registered but routed by nothing, exactly as `selectedCtokV5Opus` is: the
+        // profile is packaged and conformant, while `google/antigravity-gemini-3.8-flash-high`
+        // stays on the declared fallback until B-L6 establishes hosted parity. The only mapping
+        // evidence covers gemini-3.1, not the 3.8 route in use, and offline conformance
+        // establishes the RULE rather than what a host serves.
+        //
+        // It also completes the failure-isolation matrix for real: three engine kinds now sit on
+        // three dependencies, so a corrupt packed table can disable this profile alone while both
+        // Claude facades and the o200k package keep counting.
+        Object.freeze({
+            descriptor: GEMMA_4_E4B_IT_COMPACT_DESCRIPTOR,
+            load: loadGemma4E4bItCompactCounter,
+            loadSync: loadGemma4E4bItCompactCounterSync,
         }),
     ])
 
