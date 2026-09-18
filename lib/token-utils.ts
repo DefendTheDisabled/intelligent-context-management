@@ -274,9 +274,16 @@ export function estimateTokensBatch(texts: string[]): number {
 // ============================================================================
 // CP-ICM-reasoning-token-overflow-accounting §8 — provider-accurate tokenization
 // (OVERFLOW PATH ONLY). These NEVER touch the shared countTokens/estimateTokensBatch
-// above, which stay Claude-2 for display/management/the toolParameters cache — the
-// byte-identical-shared-counts guarantee (T5). The overflow path re-tokenizes live
+// above, so varying the overflow counter leaves the shared surfaces byte-identical —
+// the blast-radius guarantee, still tested as T5. The overflow path re-tokenizes live
 // content every step and reads no cache, so swapping the tokenizer here is cache-safe.
+//
+// WHAT THOSE SHARED WRAPPERS SERVE CHANGED AT CP-ctx-058: no longer display, management
+// or the toolParameters cache, which count through the session's ordinary registry
+// counter — on a qualified route, that route's own profile. The wrappers are retained for
+// the incumbent bases below and one dormant `ui/utils.ts` call;
+// `tests/cp058-claude2-reach-census.test.ts` is the authority for that list and for the
+// reason each remaining site keeps its reach.
 // ============================================================================
 
 /** Overflow-scoped token counter. `kind` is a stable label recorded in the overflow log
@@ -326,16 +333,26 @@ function countO200k(text: string): number {
 const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "utf8") : 0)
 
 /**
- * Resolve the OVERFLOW-ONLY token counter for the active model (§8.3). Deterministic from
- * (modelId, providerId, anthropicTokenFactor), so independent resolution at the two overflow
- * entries yields the identical counter. Routing still prefers stable `modelId` patterns over
- * `providerId` (which varies with the user's provider config), but layers an Anthropic provider
+ * Resolve the OVERFLOW-ONLY token counter for the active model (§8.3).
+ *
+ * ⚠ THIS IS THE DECLARED INCUMBENT RESOLVER, not the whole of overflow counting (CP-ctx-058 §5.3).
+ * It answers the currency decision "no qualified profile applies". A route that DOES admit a
+ * qualified profile denominates its transaction in that profile's own arithmetic, with no
+ * multiplier reaching it (EP-15); `messages/overflow-currency.ts` single-homes that split, and
+ * `overflowCounterForKind` below reconstructs an incumbent a transaction already stored.
+ *
+ * Deterministic from (modelId, providerId, anthropicTokenFactor), so independent resolution at the
+ * two overflow entries yields the identical counter. Routing still prefers stable `modelId` patterns
+ * over `providerId` (which varies with the user's provider config), but layers an Anthropic provider
  * alias as a secondary signal for model-family alias drift:
  *   - GPT-5+ / codex / o-series   → o200k, used DIRECTLY (exactness is the goal — we deliberately
  *                                   drop the accidental Claude-2 over-count cushion for GPT).
  *   - Anthropic family brand (`claude|opus|sonnet|haiku|fable`) or provider alias
- *                                 → ceil(claude2 × factor). No accurate local Claude-3/4/5 tokenizer
- *                                   exists, so a conservative over-count factor biases SAFE.
+ *                                 → ceil(claude2 × factor), correcting THIS route's Claude-2
+ *                                   estimate toward current-Claude counts. Not a general Claude
+ *                                   correction: exact local Opus and Sonnet profiles exist at this
+ *                                   branch, and a route admitting one never arrives here. §5.2
+ *                                   row 4's resumed legacy HOLD takes the UNSCALED form.
  *   - present but UNRECOGNIZED    → Buffer.byteLength — a conservative upper bound that over-projects,
  *                                   never under-projects (§8.3). Also the safe fail-open if a real
  *                                   GPT/codex id ever fails the pattern match (the one live-pin residual).
