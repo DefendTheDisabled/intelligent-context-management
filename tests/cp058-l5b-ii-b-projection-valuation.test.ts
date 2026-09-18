@@ -1098,7 +1098,7 @@ describe("CP-ctx-058 R-C6 gate (b) — BLOCK prune IS expressed, now that the pr
         // adjustment stayed blind to it — a capability gap of the same shape, one layer down.
         //
         // A carrier now takes the anchor side of THE RANGE IT REPLACES. That is not a new rule: it
-        // is the one `targetMessageIndexes` already applies to the block prune itself — "a block is
+        // is the one `targetPositions` already applies to the block prune itself — "a block is
         // positioned by its ANCHOR, which is why the staged operation carries one per block"
         // (`staged-queue.ts:3714-3719`) — which is exactly why E called this saving pre-anchor all
         // along. The two currencies now agree about WHERE the saving sits and differ only by the

@@ -13,6 +13,7 @@ import {
 import { applyManagement } from "../messages/apply-management"
 import { generateStableId } from "../messages/utils"
 import { isMessageOutsideModelView } from "../shared-utils"
+import { anchorPartSide } from "../state/utils"
 import {
     prepareDegradedCommitCandidate,
     prepareStagedQueue,
@@ -180,7 +181,7 @@ export interface ViewSidePartition {
      * block-heavy queues: the queue applies and the withholding decision does not see it.
      *
      * A CARRIER TAKES THE ANCHOR SIDE OF THE RANGE IT REPLACES, which is not a new rule — it is the
-     * one `targetMessageIndexes` already applies to a block prune itself: *"a block is positioned
+     * one `targetPositions` already applies to a block prune itself: *"a block is positioned
      * by its ANCHOR, which is why the staged operation carries one per block"*
      * (`staged-queue.ts:3714-3719`). That is precisely why E called a pre-anchor block's saving
      * pre-anchor while design C called it post; the two currencies now agree on WHERE the saving
@@ -206,6 +207,21 @@ export interface ViewSidePartition {
      * view `applyManagement` renders; were one to, it is a tail injection and "post" is correct.
      */
     readonly preAnchorSummaryCarrierIds: ReadonlySet<string>
+    /**
+     * CP-ctx-058 L9-R1 — the ONE message whose parts are split at PART granularity, or `null` when
+     * the projection full-projects and there is no anchor at all.
+     *
+     * Every other message sits wholly on one side, because the reading either covers it or does
+     * not. The anchor message is the exception by construction: the host overwrites
+     * `assistantMessage.tokens` at every step-finish, so the reading is that message's FINAL step's
+     * usage and the message straddles the boundary — its earlier steps' parts are inside the base,
+     * its final step's are not. `anchorPartSide` is the rule; see its docblock in `state/utils.ts`.
+     *
+     * Resolved from the LIVE raw array alongside `preAnchorMessageIds`, so the two cannot name
+     * different messages. Applied to each VIEW's own copy of that message, because a prune rewrites
+     * the part bodies the split is spent on.
+     */
+    readonly anchorMessageId: string | null
 }
 
 /**
@@ -508,10 +524,24 @@ export function priceViewInProjectionCurrency(
         // subtraction credit a removed message's envelope without any tokenizer seeing it — and it
         // is why a doubling counter no longer doubles the whole figure. Mutation `cr` drops it.
         totals[side] += PER_MESSAGE_OVERHEAD
+        // CP-ctx-058 L9-R1 — THE ANCHOR MESSAGE IS THE ONE MESSAGE THAT STRADDLES THE BOUNDARY.
+        //
+        // Its FRAMING stays on the message's own side (`side`, i.e. "pre"): the reading was taken
+        // with that message present, so its envelope is inside the base whichever step delivered
+        // its parts. Only the parts split, and only here — every other message is wholly covered by
+        // the reading or wholly outside it, which is what `viewSideOf` answers. Asked of THIS
+        // view's copy of the message, because a prune rewrites the very part bodies being priced.
+        const atAnchor = msg.info.id === partition.anchorMessageId
         for (const part of msg.parts ?? []) {
             const contribution = presentedPartContribution(part as any)
             if (!contribution) continue
-            totals[side] +=
+            // `?? side` is the DECLINE path, not a convenience default: `anchorPartSide` answers
+            // `null` for a message carrying no step boundary, and this partition's pre-existing
+            // answer for the anchor message is its own side. So an unclassifiable message is priced
+            // exactly as it was before this rule existed.
+            const partSide: keyof ScopedViewTotals =
+                (atAnchor ? anchorPartSide(msg, part) : null) ?? side
+            totals[partSide] +=
                 priceInP(counter, contribution.texts, `a part of the ${view}-view`) +
                 contribution.mediaTokens
         }
@@ -544,8 +574,7 @@ export function priceViewInProjectionCurrency(
  * ID rather than by index — a compress removes messages from the after-view, so index alignment
  * between the two views does not survive the one kind whose whole point is removing membership.
  */
-function preAnchorMessageIdsOf(state: SessionState, messages: WithParts[]): ReadonlySet<string> {
-    const anchorIndex = resolveOverflowAnchorIndex(state, messages)
+function preAnchorMessageIdsOf(messages: WithParts[], anchorIndex: number): ReadonlySet<string> {
     if (anchorIndex < 0) return new Set<string>()
     const ids = new Set<string>()
     for (let i = 0; i <= anchorIndex && i < messages.length; i++) {
@@ -561,12 +590,23 @@ function preAnchorMessageIdsOf(state: SessionState, messages: WithParts[]): Read
  * pre-anchor raw IDs rather than read off a per-view compression snapshot.
  */
 function viewSidePartitionOf(state: SessionState, messages: WithParts[]): ViewSidePartition {
-    const preAnchorMessageIds = preAnchorMessageIdsOf(state, messages)
+    // RESOLVED ONCE and spent on both halves. The message set and the anchor's own identity must
+    // name the same message: were they derived by two calls that could disagree, the part-granular
+    // split would be applied to a message the set had already placed wholly on one side.
+    const anchorIndex = resolveOverflowAnchorIndex(state, messages)
+    const preAnchorMessageIds = preAnchorMessageIdsOf(messages, anchorIndex)
     const preAnchorSummaryCarrierIds = new Set<string>()
     for (const anchorMessageId of preAnchorMessageIds) {
         preAnchorSummaryCarrierIds.add(generateStableId("msg_icm_summary", anchorMessageId))
     }
-    return { preAnchorMessageIds, preAnchorSummaryCarrierIds }
+    return {
+        preAnchorMessageIds,
+        preAnchorSummaryCarrierIds,
+        anchorMessageId:
+            anchorIndex >= 0 && anchorIndex < messages.length
+                ? messages[anchorIndex].info.id
+                : null,
+    }
 }
 
 /**

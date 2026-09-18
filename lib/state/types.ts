@@ -248,7 +248,7 @@ export interface StagedBlockPruneOperation extends StagedOperationBase {
  *
  * KEYED ON DURABLE IDENTITY, NEVER THE RENDERED LABEL. `regionKey` is minted by
  * `asyncRegionKey` and nowhere else; the three component fields are carried beside it because
- * two consumers need them without decoding a key: `targetMessageIndexes` positions the
+ * two consumers need them without decoding a key: `targetPositions` positions the
  * operation by `parentMessageId`, and the region journal a later lane writes is keyed by the
  * whole target. `ref` is the compound ref the agent typed and is DISPLAY ONLY — a session-local
  * label that is re-derived on resume and rebuilt wholesale by a fork (§3.3), so no equality,

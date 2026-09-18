@@ -14,7 +14,7 @@
  *
  * ⚠ WHAT MAKES THESE DISCRIMINATORS RATHER THAN THREE WAYS OF OBSERVING A ZERO. Every case
  * asserts `applied.preAnchorDelta > 0` as a PREMISE. The ordinary partition classifies all three
- * kinds pre-anchor - a block by its anchor message (`staged-queue.ts` `targetMessageIndexes`), a
+ * kinds pre-anchor - a block by its anchor message (`staged-queue.ts` `targetPositions`), a
  * region by its callback's parent - so each case genuinely hands the base adjustment a non-zero
  * figure to refuse. MEASURED: 25 (block), 9,992 (region prune), 9,985 (region distill). Without
  * that premise "the base did not move" would be satisfied just as well by there being nothing to

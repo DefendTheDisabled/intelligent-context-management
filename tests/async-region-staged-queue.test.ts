@@ -32,7 +32,7 @@ import type {
  * call-ID `stagedPrimaryTargets`, and `compileQueue`'s fail-closed refusal.
  *
  * NOT REACHABLE at B2a, and deliberately not faked: `beforeTokensOf`/`afterTokensOf`'s
- * complete-part valuation and `targetMessageIndexes`'s callback-message positioning. Both are
+ * complete-part valuation and `targetPositions`'s callback-message positioning. Both are
  * private and both surface only through paths the fail-closed arm blocks — compile's
  * `ordinaryPerIntent`, and apply's `perOpSummaries`. A test that constructed the operation and
  * then asserted the pair it had just written would assert its own fixture, so those claims are

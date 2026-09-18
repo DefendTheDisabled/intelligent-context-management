@@ -1608,7 +1608,7 @@ function isAtOrBeforeReading(
     }
     if (isBlockPrune(op)) {
         // CP-033 §4.5 — the block's anchor is its position, exactly as in
-        // `targetMessageIndexes`. Both splits must place a block prune the same way, or one
+        // `targetPositions`. Both splits must place a block prune the same way, or one
         // batch would be charged pre-reading in one currency and post-reading in the other.
         for (const block of op.blocks) pushMessage(block.anchorMessageId)
     } else if (isRegionPrune(op) || isRegionExtractDistill(op)) {
@@ -1617,7 +1617,7 @@ function isAtOrBeforeReading(
         // empty, which this function reads as post-reading — the same systematically-wrong
         // direction CP-033 identified for blocks, and wrong here for the opposite reason: a
         // callback is usually RECENT, so silently defaulting it post-reading happens to agree
-        // by luck rather than by evidence. `targetMessageIndexes` uses the same field, so the
+        // by luck rather than by evidence. `targetPositions` uses the same field, so the
         // two currencies place a region batch identically.
         for (const target of regionTargetsOf(op)) pushMessage(target.parentMessageId)
     } else if (op.tool === "prune") {

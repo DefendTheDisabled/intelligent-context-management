@@ -35,6 +35,7 @@ import {
     type AsyncCallbackClassificationMap,
 } from "./async-task-return"
 import { isVisibleHostUserMessage } from "./utils"
+import { anchorPartSide } from "../state/utils"
 // ii-b-2 — the SAME form identity the informational basis uses to decide whether a cached amount
 // may be reused. Reused rather than re-coined deliberately: "has this presented form changed?" is
 // one question, and two answers to it drift. Acyclic — `informational-basis` imports only
@@ -1872,6 +1873,25 @@ function estimatePostReadingGrowthForOverflow(
             const p = part as any
             const contribution = presentedPartContribution(p)
             if (!contribution) continue
+            // CP-ctx-058 L9-R1 — AT THE ANCHOR MESSAGE, ONLY ITS FINAL STEP LIES OUTSIDE THE READING.
+            //
+            // `!includeAllParts` is exactly "this is the anchor message" (the loop starts at
+            // `max(0, anchorIdx)`, so `i < anchorIdx` is unreachable). The reading this walk is
+            // denominated against was written at that message's LAST step-finish, so a part carried
+            // in one of its earlier steps is already inside the base — and a pre-anchor MESSAGE's
+            // parts are never visited by this loop at all. Skipping here, BEFORE the covered-part
+            // branch as well as before the charge, is what makes those two populations behave
+            // identically: an earlier-step part at the anchor is neither charged nor re-priced, it
+            // is simply the base's business. Charging it was a standing conservative over-charge
+            // (measured 974 → 490 in `postReadingGrowth` for one such part); combined with a
+            // partition that also called it pre-anchor, a prune moved both terms and the projection
+            // fell by 2S for a saving of S.
+            //
+            // ONLY `"pre"` SKIPS. `anchorPartSide` answers `null` for an anchor message carrying no
+            // step boundary, and this walk's pre-existing answer there was to charge every tool
+            // part — so a `null` falls through and is charged, unchanged. The repair applies where
+            // the step evidence exists and declines where it does not.
+            if (!includeAllParts && anchorPartSide(msg, part) === "pre") continue
             const priced = coverage && typeof p.id === "string" ? coverage.get(p.id) : undefined
             if (priced) {
                 // Already inside the O value — but only in the FORM it was priced at.

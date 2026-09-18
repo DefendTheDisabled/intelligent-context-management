@@ -44,6 +44,7 @@ import type { BoundCommit } from "./bind"
 // Nothing is applied on failure, so there is no partial state to snapshot — only
 // `markPersistPending` for the stay-open fields, which the coalesced flush persists.
 import { markPersistPending } from "./persistence"
+import { anchorPartSide } from "./utils"
 import { restComposedPlan } from "./composed-plan"
 import { stayOpenManagementPhase } from "./phase-lifecycle"
 import { prepareStatsForPositiveCredit } from "./ordinary-counter-epoch"
@@ -3561,70 +3562,114 @@ function isPreAnchorOperation(
     if (anchorIndex < 0) {
         return false
     }
-    const indexes = targetMessageIndexes(op, messages)
-    return indexes.length > 0 && indexes.every((index) => index <= anchorIndex)
+    const positions = targetPositions(op, messages)
+    if (positions.length === 0) {
+        return false
+    }
+    return positions.every((position) => {
+        if (position.index > anchorIndex) return false
+        if (position.index < anchorIndex) return true
+        // CP-ctx-058 L9-R1 — ON the anchor message, and that message alone straddles the reading.
+        //
+        // The reading this partition is denominated against is the anchor message's FINAL step's
+        // usage, so "index <= anchorIndex" is too coarse for a target that sits there: a tool part
+        // carried in one of that message's earlier steps IS inside the base, while one at its final
+        // step was produced after the reading and is not. Subtracting the latter from the base
+        // removes a saving the base never held — measured 429 (P) and 112 (P = E) of pure
+        // under-projection, plan §7.67 R1. A target positioned by a whole MESSAGE rather than by one
+        // of its tool parts keeps the coarse answer: a compress range, a block anchor or a region's
+        // callback parent removes both halves at once, and this boolean cannot express that split.
+        if (position.part === undefined) return true
+        // `null` is the rule DECLINING — the anchor message carries no step boundary, so which side
+        // its parts sit on is not adjudicable. This partition's pre-existing answer was "pre-anchor"
+        // for every target on the anchor message, and that is what an undecidable message keeps.
+        const side = anchorPartSide(messages[anchorIndex]!, position.part)
+        return side === null || side === "pre"
+    })
 }
 
-function targetMessageIndexes(op: StagedOperation, messages: WithParts[]): number[] {
+/**
+ * Where one target sits — and, when the operation is positioned BY a tool part, which part it is.
+ *
+ * `part` is carried rather than re-derived because the only consumer that needs it
+ * (`isPreAnchorOperation`'s anchor-message arm) would otherwise have to restate this function's
+ * branch structure to learn which call IDs position which kind — a second description of the same
+ * rule, which is the drift class this CP has closed at four addresses. One producer answers both
+ * "where" and "which part", so the two can never disagree.
+ */
+interface TargetPosition {
+    readonly index: number
+    readonly part?: unknown
+}
+
+function targetPositions(op: StagedOperation, messages: WithParts[]): TargetPosition[] {
     // CP-033 §4.5 — a block is positioned by its ANCHOR, which is why the staged operation
     // carries one per block. With bare IDs this would find nothing and `isPreAnchorOperation`
     // would report post-anchor for every block prune: conservative, but systematically wrong,
     // since a block stands where old history was and is nearly always pre-anchor.
     if (isBlockPrune(op)) {
-        return messageIndexes(
+        return wholeMessagePositions(
             op.blocks.map((block) => block.anchorMessageId),
             messages,
         )
     }
     // CP-040 §3.5.2 — a region is positioned by its CALLBACK MESSAGE, carried on the target.
-    // The call-ID lookups below would find nothing for it (`toolMessageIndexes` scans for
+    // The call-ID lookups below would find nothing for it (`toolPartPositions` scans for
     // `part.type === "tool"` and a callback part is text), leaving `isPreAnchorOperation` to
     // report post-anchor unconditionally. That happens to be right most of the time — a callback
     // is usually recent — which is exactly what makes it dangerous: it would be right by
     // coincidence and wrong without warning for a callback that has aged behind the anchor.
     // `isAtOrBeforeReading` reads the same field, so both currencies place a region identically.
     if (isRegionPrune(op) || isRegionExtractDistill(op)) {
-        return messageIndexes(
+        return wholeMessagePositions(
             regionTargetsOf(op).map((target) => target.parentMessageId),
             messages,
         )
     }
     if (op.tool === "prune") {
-        return toolMessageIndexes(op.callIDs, messages)
+        return toolPartPositions(op.callIDs, messages)
     }
     if (op.tool === "extract-distill") {
-        return toolMessageIndexes([op.callID], messages)
+        return toolPartPositions([op.callID], messages)
     }
 
     const messageIds = op.manageableMessageIds.length > 0
         ? op.manageableMessageIds
         : [op.anchorMessageId]
-    const indexes = messageIndexes(messageIds, messages)
-    if (indexes.length > 0) {
-        return indexes
+    const positions = wholeMessagePositions(messageIds, messages)
+    if (positions.length > 0) {
+        return positions
     }
-    return toolMessageIndexes(op.manageableToolIds, messages)
+    return toolPartPositions(op.manageableToolIds, messages)
 }
 
-function toolMessageIndexes(callIDs: string[], messages: WithParts[]): number[] {
+/**
+ * One position PER MATCHING PART, not per message. A message holding two of the operation's targets
+ * yields two positions, which changes nothing for the `every` above (all-or-nothing over the same
+ * set) and is what lets the anchor-message arm ask about the specific part rather than the message.
+ */
+function toolPartPositions(callIDs: string[], messages: WithParts[]): TargetPosition[] {
     const targets = new Set(callIDs)
-    const indexes: number[] = []
+    const positions: TargetPosition[] = []
     for (let index = 0; index < messages.length; index++) {
-        const parts = messages[index]?.parts ?? []
-        if (parts.some((part: any) => part.type === "tool" && targets.has(part.callID))) {
-            indexes.push(index)
+        for (const part of messages[index]?.parts ?? []) {
+            const p = part as any
+            if (p.type === "tool" && targets.has(p.callID)) {
+                positions.push({ index, part })
+            }
         }
     }
-    return indexes
+    return positions
 }
 
-function messageIndexes(messageIds: string[], messages: WithParts[]): number[] {
+/** Positioned by the whole message: no part, so the anchor-message arm keeps the coarse answer. */
+function wholeMessagePositions(messageIds: string[], messages: WithParts[]): TargetPosition[] {
     const targets = new Set(messageIds)
-    const indexes: number[] = []
+    const positions: TargetPosition[] = []
     for (let index = 0; index < messages.length; index++) {
         if (targets.has(messages[index]?.info.id)) {
-            indexes.push(index)
+            positions.push({ index })
         }
     }
-    return indexes
+    return positions
 }
