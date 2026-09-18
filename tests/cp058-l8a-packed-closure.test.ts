@@ -556,14 +556,13 @@ describe("CP-ctx-058 L8a - the identity closure, the loader edge, and liveness",
     const HEALTHY = demoVocabularyAsset()
     const PROFILE = demoProfile(HEALTHY.assetId)
 
-    it("PREMISE: the real inventory ships NO vocabulary, so every case below is fixture-driven", () => {
-        // ⚠ RE-AIMED AT L9-U, AND THE ORIGINAL CONTROL IS WITHDRAWN RATHER THAN RENAMED. This
-        // asserted that the real inventory ships four vocabularies whose loaders carry no direct
-        // profile — the positive control establishing that the loader-EDGE liveness arm was
-        // exercised by REAL SHIPPED DATA and not only by this file's demos. The user's 2026-09-18
-        // ruling withdrew those vocabularies, so no shipped asset exercises that arm and no
-        // re-aiming can restore it. Saying so is the honest replacement for a control that can no
-        // longer discriminate the thing it was built to discriminate.
+    it("PREMISE: the real inventory's shipped vocabulary makes the loader-EDGE arm real data", () => {
+        // HISTORY, so the two re-aimings read in order rather than contradicting each other. This
+        // leaf originally asserted that the real inventory ships four vocabularies whose loaders
+        // carry no direct profile — the positive control establishing that the loader-EDGE liveness
+        // arm was exercised by REAL SHIPPED DATA and not only by this file's demos. The user's
+        // 2026-09-18 ruling withdrew those vocabularies, so L9-U withdrew that control and left the
+        // leaf asserting their absence, with a tripwire naming what would bring it back.
         //
         // THE REVIEW DECISION THIS LEAF WAS LEFT TO FORCE, ANSWERED (CP-ctx-058 B-L1).
         //
@@ -595,9 +594,9 @@ describe("CP-ctx-058 L8a - the identity closure, the loader edge, and liveness",
                 `loader ${id} is live only through the edge, so it must still be a registered asset`,
             )
         }
-        // ...and the loader-only arm is legal but unexercised, while the OTHER arm — a package
-        // asset live through a DIRECT profile — is the one `DEMO_LOADER` and `nested-loader-unpacked`
-        // turn on, so it is asserted rather than assumed.
+        // ...and the OTHER arm — a package asset live through a DIRECT profile — is the one
+        // `DEMO_LOADER` and `nested-loader-unpacked` turn on, so it is asserted rather than
+        // assumed. Both arms now stand on real shipped data.
         const profiledAssetIds = new Set(REAL_INVENTORY.profiles.map((entry) => entry.assetId))
         const packages = REAL_INVENTORY.assets.filter((asset) => asset.kind === "package")
         assert.equal(packages.length, 1, "fixture premise: one package asset, and it is DEMO_LOADER")
