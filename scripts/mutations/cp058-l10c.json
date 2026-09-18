@@ -1,0 +1,35 @@
+{
+  "landing": "CP-ctx-058 L10c - the `basis:` line is removed from <context-topology> on every route. Does anything DETECT its return?",
+  "note": "TWO ROWS, ONE PER RENDER SITE, because the surface has two places a line can be pushed and they are reached under different conditions: `renderTopology` runs on every render, `renderDisclosures` only when a disclosure object exists at all. A single row would leave whichever site it did not target unguarded. DEFENCE IN DEPTH, DISCLOSED RATHER THAN FORCED: a faithful restoration of the ORIGINAL mechanism needs BOTH halves back - the render in `topology-surface.ts` and the population in `topology-observation.ts` - and neither half alone produces a visible line, so neither is independently killable. That is a property of the removal, not a gap in this manifest; a population-only row would score off-target and is deliberately not shipped. The rows below instead model the regression as an author would actually reintroduce it: a line pushed at a site that renders. Row a fires on a zero-disclosure render and is caught by the golden-equality leaves; row b fires only when disclosures exist and is caught by the maximal-topology fixture guard, which is the ONLY place `renderDisclosures`' body is exercised with a populated object.",
+  "knownRed": [],
+  "mutations": [
+    {
+      "id": "l10c-a",
+      "description": "THE LINE COMES BACK AT THE ALWAYS-RUN SITE. `renderTopology` pushes the `fixed` line on every render; appending a basis line there restores exactly what the user struck, on every route at once, including the exact-Claude route that never carried one. This is the regression in its simplest form and it must be caught by byte equality against the measured pre-removal golden, not merely by an absence check - `cp058-l10c-basis-line.test.ts`'s golden leaves fail on the extra line, and CP-047's own D-12 leaf fails because the default render is no longer 'the grid and the fixed line, and nothing else'.",
+      "file": "lib/messages/topology-surface.ts",
+      "find": "    lines.push(renderFixed(input.fixed))",
+      "replace": "    lines.push(renderFixed(input.fixed))\n    lines.push(\"basis: declared fallback (restored)\")",
+      "type": "type-1",
+      "expectKills": [
+        "LEGACY (descriptor triple): renders the golden block, byte for byte",
+        "GPT class proxy (policy): renders the golden block, byte for byte",
+        "EXACT Claude (never marked): renders the golden block, byte for byte",
+        "the three routes now render byte-identical blocks",
+        "THE EXACT ROUTE IS UNTOUCHED",
+        "no route's block carries basis vocabulary at all",
+        "the default render is the grid and the fixed line, and nothing else"
+      ]
+    },
+    {
+      "id": "l10c-b",
+      "description": "THE LINE COMES BACK AT THE DISCLOSURE SITE, which is where it actually lived. `renderDisclosures` returns early on an absent disclosure object, so this row is INVISIBLE to the golden fixture in `cp058-l10c-basis-line.test.ts` - that fixture is deliberately zero-disclosure so the three routes are comparable - and it can only be caught where a populated disclosure object reaches the renderer. That is the maximal-topology fixture in `cp047-carrier-allowance.test.ts`, whose explicit `basis:`-absent assertion exists for this row. The contrast between a and b is the point: two sites, two different fixtures, and neither test file covers both.",
+      "file": "lib/messages/topology-surface.ts",
+      "find": "    const lines: string[] = []\n    if (d.unattributed) {",
+      "replace": "    const lines: string[] = [\"basis: declared fallback (restored)\"]\n    if (d.unattributed) {",
+      "type": "type-1",
+      "expectKills": [
+        "the maximal topology is the 4a-measured maximum, not a degenerate render"
+      ]
+    }
+  ]
+}

@@ -260,60 +260,22 @@ describe("CP-047 D-12 — a disclosure line renders only when it carries a non-d
         assert.equal(body.some((l) => /none observed/.test(l)), false)
     })
 
-    it("a declared fallback names its counter; a validated counter stays unmarked", () => {
-        const r = renderTopology({
-            ...EXAMPLE,
-            // `classProxyId: null` keeps this case's duty EXACTLY as it was — a legacy declared
-            // fallback still renders its counterId — which makes it the control for CP-ctx-058
-            // L4's "non-proxy fallbacks are byte-identical" guarantee.
-            disclosures: {
-                basis: { kind: "declared-fallback", counterId: "legacy-v1", classProxyId: null },
-            },
-        })
-        assert.match(r, /^basis: declared fallback \(legacy-v1\)$/m)
-    })
-
-    it("CP-058 L4b: a class proxy names the POLICY, not the executable that counted", () => {
-        // The executable for a GPT class proxy is o200k — the SAME engine an exact `gpt-6-astra`
-        // registration selects — so rendering `counterId` cannot tell a reader whether the count
-        // rests on exact-model evidence or a generation-class guess. That distinction is the whole
-        // reason `declared-fallback` exists, so the policy is what must appear.
-        const r = renderTopology({
-            ...EXAMPLE,
-            disclosures: {
-                basis: {
-                    kind: "declared-fallback",
-                    counterId: "o200kBaseLiteral",
-                    classProxyId: "gpt-generation-class-o200k",
-                },
-            },
-        })
-        assert.match(r, /^basis: declared fallback \(gpt-generation-class-o200k\)$/m)
-        assert.equal(
-            /o200kBaseLiteral/.test(r),
-            false,
-            "the executable must not appear once a policy is known — that is the confusion being fixed",
-        )
-    })
-
-    it("CP-058 L4b NEGATIVE CONTROL: a fallback with no policy is byte-identical to before", () => {
-        // Guards the ruling's promise that non-proxy fallbacks do not change. If this drifts, the
-        // edit stopped being additive and started rewriting a line every legacy session renders.
-        const before = renderTopology({
-            ...EXAMPLE,
-            disclosures: { basis: { kind: "declared-fallback", counterId: "legacy-v1", classProxyId: null } },
-        })
-        assert.match(before, /^basis: declared fallback \(legacy-v1\)$/m)
-    })
-
-    it("an unavailable basis says so and states there is no numeric topology", () => {
-        const r = renderTopology({
-            ...EXAMPLE,
-            disclosures: { basis: { kind: "unavailable", cause: "epoch unresolvable" } },
-        })
-        assert.match(r, /^basis: unavailable \(epoch unresolvable\) \u2014 no numeric topology$/m)
-    })
-
+    /**
+     * CP-ctx-058 L10c — FOUR BASIS LEAVES REMOVED HERE, not lost.
+     *
+     * They pinned a `basis:` line that no longer exists on any route (user ruling, 2026-09-18).
+     * Three pinned its rendered text — the legacy counterId, the class policy, and the
+     * "non-proxy fallbacks are byte-identical" negative control; the fourth pinned an
+     * `unavailable` arm that `buildTopologyObservation` never reached in production, because an
+     * unavailable decision returns the compact template before any disclosure is built.
+     *
+     * WHERE THEIR SURVIVING HALVES WENT. The distinction they existed to protect — a class proxy
+     * must be describable by its POLICY and never by the o200k executable an exact `gpt-6-astra`
+     * registration also selects — is a property of the DECISION, not of the removed line, and is
+     * pinned at the field in `cp058-l8a-basis-text.test.ts` (§C) and
+     * `cp058-route-first-registry.test.ts`. That the line itself is gone from all three routes is
+     * pinned through the real producer in `cp058-l10c-basis-line.test.ts`.
+     */
     it("unattributed text and non-text items render together, each able to be unavailable", () => {
         const known = renderTopology({
             ...EXAMPLE,

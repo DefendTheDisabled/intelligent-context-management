@@ -92,7 +92,15 @@ const BOUND = {
 
 const filler = (n: number): string => "x".repeat(n)
 
-/** The maximal topology: every disclosure line present, every cause at its 80-code-point cap. */
+/**
+ * The maximal topology: every disclosure line present, every cause at its 80-code-point cap.
+ *
+ * CP-ctx-058 L10c — the `basis` disclosure is gone from the surface, so the maximum is genuinely
+ * smaller: re-measured through the real renderer at **845** characters, down from the 969 CP-047
+ * step 4a measured with the basis line at its 80-code-point cap. That loosens the gate below by
+ * ~124 characters of headroom, and it is a re-derivation of the true maximum rather than a
+ * relaxation of the bound — the budget and the arms are untouched.
+ */
 function maximalTopology(): string {
     const c = (tokens: number) => ({ kind: "count" as const, tokens })
     const band = {
@@ -107,7 +115,6 @@ function maximalTopology(): string {
         bands: [band, band, band, band, band],
         fixed: { kind: "unavailable", cause: "x".repeat(80) },
         disclosures: {
-            basis: { kind: "unavailable", cause: "y".repeat(80) },
             unattributed: {
                 text: c(999999),
                 nonTextItems: { kind: "unavailable", cause: "z".repeat(80) },
@@ -169,12 +176,15 @@ describe("CP-047 §3.3 — carrier + U2 fits the futureIcmInjection allowance", 
     it("FIXTURE GUARD: the maximal topology is the 4a-measured maximum, not a degenerate render", () => {
         const topo = maximalTopology()
         assert.ok(
-            topo.length > 900,
-            `maximal topology rendered ${topo.length} chars; 4a measured 969 for this variant — a shorter render means the disclosures did not fire and the gate would be measured against the wrong surface`,
+            topo.length > 800,
+            `maximal topology rendered ${topo.length} chars; L10c re-measured 845 for this variant — a shorter render means the disclosures did not fire and the gate would be measured against the wrong surface`,
         )
-        for (const line of ["basis:", "unattributed text:", "withheld outputs:", "fixed"]) {
+        for (const line of ["unattributed text:", "withheld outputs:", "fixed"]) {
             assert.ok(topo.includes(line), `maximal topology is missing the '${line}' line`)
         }
+        // L10c: `basis:` was the fourth member of that list. Asserted absent rather than dropped,
+        // so a restored disclosure would be caught here as well as at the renderer.
+        assert.equal(topo.includes("basis:"), false)
     })
 
     it("THE GATE: maximal carrier + U2 high-water fits 3,000 under every counter arm", () => {

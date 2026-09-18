@@ -5,6 +5,7 @@ Edited by: Principal-GPT 2026-09-06T02:47-05:00 — distinguish local estimates 
 Edited by: Partner-Opus 2026-09-17T23:09-05:00 — CP-ctx-058 L9: replace the Opus-only/unchanged-overflow/twin description with the as-built model coverage, notice and fallback semantics, transition limits, Bun requirement and measured cost
 Edited by: Associate-Opus 2026-09-18T06:15-05:00 — CP-ctx-058 L9-U: model coverage reflects the withdrawn Phase-B tokenizers (five routes now take the general-purpose estimate), measured package cost, compact WASM core planned
 Edited by: Partner-Opus 2026-09-18T14:53:38-05:00 — CP-ctx-058 L10a: the user withdrew the one-shot "token counts are approximate" notice as unactionable; replace its paragraph with where the basis is actually recorded (debug log) and drop the two trailing "says so once per session" clauses that depended on it
+Edited by: Partner-Opus 2026-09-18T16:49:06-05:00 — CP-ctx-058 L10c: the user struck the agent-facing `basis:` line in `<context-topology>` on the same reasoning ("That also should be removed"), so the sentence above calling it unaffected is corrected and the debug log is now stated as the only place the counter is named
 
 > **Status: v1.0.0 — In Development.** Feature-complete, pending runtime testing and initial release. Not yet published as a package.
 
@@ -30,7 +31,7 @@ ICM counts your context locally to decide what is worth managing. By default it 
 
 A class proxy is deliberately not called exact. Each counter is conformed offline against official reference counts, but nothing has yet confirmed that the hosted route serves that same tokenizer — so ICM reports what it has established rather than what it hopes.
 
-**Where this is recorded.** Which counter a session actually used is written to the debug log, not announced to you: `ordinaryBodyProfileId` on each `Context usage updated` entry, alongside the registry's own selection and preparation-failure warnings. An earlier build on this branch also raised a one-off "token counts are approximate" message in the conversation; it was withdrawn on 2026-09-18 because it told a reader nothing they could act on. The agent-facing `basis:` line in `<context-topology>` is unaffected.
+**Where this is recorded.** Which counter a session actually used is written to the debug log, not announced to you: `ordinaryBodyProfileId` on each `Context usage updated` entry, alongside the registry's own selection and preparation-failure warnings. An earlier build on this branch also raised a one-off "token counts are approximate" message in the conversation; it was withdrawn on 2026-09-18 because it told a reader nothing they could act on. A `basis:` line inside the agent-facing `<context-topology>` block named the same thing to the agent, and was withdrawn the same day on the same reasoning — so the debug log is now the only place the counter is named.
 
 **Adding a model.** `testing/model-tokenizers/cp-ctx-058/README.md` is the procedure for qualifying a route — generate fixtures, run the conformance comparison, commit the result the registration points at. A model outside the table is not broken: it takes the fallback, and the debug log records that it did.
 

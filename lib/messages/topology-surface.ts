@@ -53,9 +53,9 @@ export const TOPOLOGY_CLOSE = "</context-topology>"
  * the two real cases elsewhere instead: a globally unavailable counter "suppresses the numeric
  * grid rather than repeating unavailable in every cell" (the compact template below), and a known
  * partial "can be shown only as `partial`, never as the total". Cells therefore take exactly three
- * forms, and the causes ride the `fixed` line, the basis line, or the compact template — each of
- * which is full-width. This reading is an INFERENCE from §2.6's coverage rules, not a quoted rule;
- * it is recorded to the CP as such.
+ * forms, and the causes ride the `fixed` line, the `unattributed` line, or the compact template —
+ * each of which is full-width. This reading is an INFERENCE from §2.6's coverage rules, not a
+ * quoted rule; it is recorded to the CP as such.
  */
 export type TopologyCell =
     | { readonly kind: "count"; readonly tokens: number }
@@ -79,25 +79,20 @@ export type FixedValue =
 
 export type DisclosureQuantity = TopologyCell | { readonly kind: "unavailable"; readonly cause: string }
 
-/** §3.1's conditional lines. Each renders ONLY when it carries a non-default fact (D-12). */
+/**
+ * §3.1's conditional lines. Each renders ONLY when it carries a non-default fact (D-12).
+ *
+ * CP-ctx-058 L10c — THE `basis` LINE IS GONE, on the user's 2026-09-18 ruling that it "provides no
+ * information upon which an agent or a user may act". It named the counter behind the figures — a
+ * descriptor triple on a legacy route, the class policy on a GPT proxy — and every route now
+ * renders the same block. Which counter is in use remains recorded where an operator can act on
+ * it: `ordinaryBodyProfileId` on each `Context usage updated` debug entry.
+ *
+ * Its `unavailable` arm went with it and was never reachable in production: `buildTopologyObservation`
+ * returns the compact template for an unavailable decision before any disclosure is built
+ * (`topology-observation.ts`), which is §2.6's own "suppresses the numeric grid" rule.
+ */
 export interface TopologyDisclosures {
-    /** Omitted when the counter is validated — a validated counter is unmarked (§3.1). */
-    readonly basis?:
-        | {
-              readonly kind: "declared-fallback"
-              readonly counterId: string
-              /**
-               * CP-ctx-058 L4 — the class-proxy POLICY, when one produced this fallback.
-               *
-               * Rendered IN PLACE OF `counterId`, because the executable cannot carry the
-               * distinction: o200k backs both the generation-class proxy and an exact
-               * `gpt-6-astra` registration, so naming it leaves a reader unable to tell
-               * exact-model evidence from a class guess. `null` for every other fallback,
-               * which renders exactly as before.
-               */
-              readonly classProxyId: string | null
-          }
-        | { readonly kind: "unavailable"; readonly cause: string }
     /** Omitted when a complete walk observed none; silence means none, never "not checked". */
     readonly unattributed?: {
         readonly text: DisclosureQuantity
@@ -252,13 +247,6 @@ function quantityText(q: DisclosureQuantity): string {
 function renderDisclosures(d: TopologyDisclosures | undefined): string[] {
     if (!d) return []
     const lines: string[] = []
-    if (d.basis) {
-        lines.push(
-            d.basis.kind === "declared-fallback"
-                ? `basis: declared fallback (${d.basis.classProxyId ?? d.basis.counterId})`
-                : `basis: unavailable (${d.basis.cause}) ${ZERO} no numeric topology`,
-        )
-    }
     if (d.unattributed) {
         const items =
             typeof d.unattributed.nonTextItems === "number"
@@ -276,7 +264,7 @@ function renderDisclosures(d: TopologyDisclosures | undefined): string[] {
 
 /**
  * §3.1's default render: the grid and the `fixed` line, plus any disclosure line carrying a
- * non-default fact. A validated counter is unmarked and no `none observed` line is rendered.
+ * non-default fact. No `none observed` line is rendered.
  *
  * `body-protected` is omitted for the WHOLE grid when no band supplies it — §3.2's checkpoint
  * variant and §5.2's compress-only case both omit the column entirely rather than render a false

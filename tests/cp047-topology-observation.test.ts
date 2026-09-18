@@ -347,23 +347,31 @@ describe("CP-047 §3.1 — banded topology observation", () => {
     })
 
     describe("disclosures render only on a non-default fact (D-12)", () => {
-        it("a validated counter is UNMARKED; a declared fallback names itself", () => {
+        it("CP-ctx-058 L10c: the counter's identity reaches the disclosures on NO route", () => {
+            // THIS LEAF WAS RE-AIMED, NOT ADDED. It used to assert the opposite half of a
+            // distinction the product no longer draws: a declared fallback named itself here
+            // while a validated counter stayed unmarked, so the rendered block differed by route.
+            // The user ruled that line unactionable on 2026-09-18. What is worth pinning now is
+            // that the two routes have become indistinguishable at this surface — a mutation
+            // restoring the population makes `fallback.disclosures` defined and fails here.
             const validated = ok(buildTopologyObservation(base({ messageIds: ids(1) })))
-            assert.equal(validated.disclosures?.basis, undefined, "a validated counter is unmarked")
-
             const fallback = ok(
                 buildTopologyObservation(base({ messageIds: ids(1), decision: FALLBACK })),
             )
-            // CP-ctx-058 L4b: the disclosure now also records WHETHER A POLICY qualified the
-            // fallback, because for a class proxy the executable alone cannot distinguish
-            // exact-model evidence from a generation-class guess. Asserted by deep equality, so
-            // the new field must appear here. DUTY UNCHANGED — this case is a legacy fallback with
-            // no policy, so `null` is the correct value and the rendered line is byte-identical.
-            assert.deepEqual(fallback.disclosures?.basis, {
-                kind: "declared-fallback",
-                counterId: "legacy-v1",
-                classProxyId: null,
-            })
+            // FIXTURE GUARD: two genuinely different decisions, or this measures one route twice
+            // and would pass no matter what the builder did.
+            assert.equal(VALIDATED.kind, "validated")
+            assert.equal(FALLBACK.kind, "declared-fallback")
+            assert.deepEqual(
+                validated.disclosures,
+                fallback.disclosures,
+                "the counter's identity still leaks into the disclosures on one of the two routes",
+            )
+            assert.equal(
+                validated.disclosures,
+                undefined,
+                "with no unattributed span and no withheld output, D-12 leaves nothing to disclose at all",
+            )
         })
 
         it("unattributed spans disclose a COUNT and an unavailable quantity, never chars-as-tokens", () => {

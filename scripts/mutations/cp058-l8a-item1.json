@@ -5,20 +5,6 @@
     "is content-identical to `lib/prompts/reset.md` after newline normalization",
     "closes immediately after the body — no stray line inside the fence"
   ],
-  "mutations": [
-    {
-      "id": "l8a-w",
-      "description": "THE RENDERING DROP. `topology-surface.ts` coalesces `classProxyId ?? counterId`; removing the policy term makes every class-proxy basis line name the EXECUTABLE instead - o200k for a GPT proxy, the Gemma-4 rule for Gemini 3.1 Pro, the Kimi rule for the hosted route. That is exactly the L4a defect restored at the render rather than at the field, and `l8a-v` cannot see it because `l8a-v` mutates the model-level CARRY while the renderer's own coalescing stays intact. The kill must land on the MODEL-level case as well as the two route-level ones, which is what distinguishes this from a mutation the pre-L8a suite could already catch.",
-      "file": "lib/messages/topology-surface.ts",
-      "find": "                ? `basis: declared fallback (${d.basis.classProxyId ?? d.basis.counterId})`",
-      "replace": "                ? `basis: declared fallback (${d.basis.counterId})`",
-      "type": "type-1",
-      "expectKills": [
-        "MODEL-LEVEL (step 2): Gemini 3.1 Pro renders its own policy, never the Gemma-4 executable",
-        "EQUALITY CONTROL (step 1): a route-level proxy renders the same SHAPE with its own policy",
-        "EQUALITY CONTROL: the GPT generation proxy is unchanged by the model-level arm",
-        "CP-058 L4b: a class proxy names the POLICY, not the executable that counted"
-      ]
-    }
-  ]
+  "retired": "RETIRED WHOLE at the 2026-09-18 L10c basis-LINE removal, not dropped. `l8a-w` mutated the `classProxyId ?? counterId` coalescing inside `topology-surface.ts`'s `basis:` line, which the user struck that day on the same standard he applied to the notice channel: \"That also should be removed.\" The mutated expression no longer exists, so the row's `find` cannot resolve. NEITHER CAN IT BE RE-AIMED, and that was ALREADY TRUE OF THREE QUARTERS OF IT BEFORE L10c: measured against a forced-TAP run at the pre-removal base 5479b99, three of its four expectKills leaves - the Gemini 3.1 model-level case and the two EQUALITY CONTROLs - returned ZERO matches, having gone with the vocabularies L9-U withdrew; only \"CP-058 L4b: a class proxy names the POLICY...\" still existed, and L10c deletes that leaf with the rest of section A in cp047-topology-surface.test.ts. WHERE THE PROPERTY WENT: 'a class-proxy count is described by its POLICY, never by the o200k executable an exact registration also selects' is a fact about the DECISION, not about the removed line, and is guarded structurally at both registration levels by cp058-route-first-registry.test.ts (:399 route-level, :468-472 model-level) and at the shared decision by section C of cp058-l8a-basis-text.test.ts. SUCCESSOR MUTATION COVERAGE for this surface is cp058-l10c.json, whose two rows model the line RETURNING at each of the renderer's two push sites.",
+  "mutations": []
 }

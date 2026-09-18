@@ -219,7 +219,7 @@ export function buildTopologyObservation(
         return bodyProtected ? { ...base, bodyProtected: bodyProtectedCell(acc) } : base
     }) as unknown as TopologyInput["bands"]
 
-    const disclosures = buildDisclosures(input, decision)
+    const disclosures = buildDisclosures(input)
 
     return {
         kind: "available",
@@ -238,26 +238,17 @@ export function buildTopologyObservation(
  * because an incomplete walk makes the whole map unavailable above, never a silent grid. That
  * coupling is the reason the gates run first.
  */
-function buildDisclosures(
-    input: TopologyObservationInput,
-    decision: Extract<CounterDecision, { kind: "validated" | "declared-fallback" }>,
-): TopologyDisclosures | undefined {
+function buildDisclosures(input: TopologyObservationInput): TopologyDisclosures | undefined {
     const disclosures: {
-        basis?: TopologyDisclosures["basis"]
         unattributed?: TopologyDisclosures["unattributed"]
         withheldOutputs?: number
     } = {}
 
-    // A validated counter is UNMARKED (§3.1). Only a declared fallback names itself.
-    if (decision.kind === "declared-fallback") {
-        disclosures.basis = {
-            kind: "declared-fallback",
-            counterId: decision.counterId,
-            // CP-ctx-058 L4 — the seam L4a built and deliberately left unrendered pending the
-            // prompt-craft review. Reviewed and ruled: the POLICY is what a reader needs.
-            classProxyId: decision.classProxyId,
-        }
-    }
+    // CP-ctx-058 L10c — the counter's identity is NOT disclosed here any more. It used to be: a
+    // declared fallback named itself while a validated counter stayed unmarked, so the block
+    // differed by route. The user ruled the line unactionable on 2026-09-18, and the decision now
+    // reaches this function for nothing but its gate at the call site. `ordinaryBodyProfileId` on
+    // each `Context usage updated` debug entry is where the basis is recorded for an operator.
 
     // ONE line carrying TWO populations (§2.6; the approved render is `unattributed text: <value>;
     // non-text content: <count> items, not counted as text`). BOTH halves used to be fed from

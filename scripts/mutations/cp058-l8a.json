@@ -1,6 +1,6 @@
 {
     "landing": "CP-ctx-058 L8a item 1 - the packed closure becomes recursive, with a path contract. Does anything DETECT each clause's removal?",
-    "note": "knownRed is spliced verbatim from cp058-l6c-dj.json by the landing command, never retyped: it carries a backtick and an em-dash, and PowerShell consumes backticks inside double-quoted strings (plan 7.55). PAIRED BY DESIGN: rows a/b and g/h are the same clause removed in each of the two independent readers. A-4's named risk is that the readers DRIFT - the copier accepting what the compiled loader refuses moves the failure from the build to the first session - so a parity assertion that only one reader can break is not parity evidence.\n\nRETIRED at the 2026-09-18 basis-notice removal, not dropped: `l8a-z`, `l8a-aa` targeted the first-use USER NOTICE channel, which the user withdrew that day as unactionable (\"it provides no information upon which an agent or a user may act\"). Both the mutated code and every leaf the row expected to kill are gone, so there is nothing to re-aim at - a re-aimed row would have to invent a property this build no longer has. The debug-log disclosure (ordinaryBodyProfileId, the selection and preparation-failure warn lines) is untouched and carries no mutation row.",
+    "note": "knownRed is spliced verbatim from cp058-l6c-dj.json by the landing command, never retyped: it carries a backtick and an em-dash, and PowerShell consumes backticks inside double-quoted strings (plan 7.55). PAIRED BY DESIGN: rows a/b and g/h are the same clause removed in each of the two independent readers. A-4's named risk is that the readers DRIFT - the copier accepting what the compiled loader refuses moves the failure from the build to the first session - so a parity assertion that only one reader can break is not parity evidence.\n\nRETIRED at the 2026-09-18 basis-notice removal, not dropped: `l8a-z`, `l8a-aa` targeted the first-use USER NOTICE channel, which the user withdrew that day as unactionable (\"it provides no information upon which an agent or a user may act\"). Both the mutated code and every leaf the row expected to kill are gone, so there is nothing to re-aim at - a re-aimed row would have to invent a property this build no longer has. The debug-log disclosure (ordinaryBodyProfileId, the selection and preparation-failure warn lines) is untouched and carries no mutation row.\n\nRETIRED at the 2026-09-18 L10c basis-LINE removal, not dropped: `l8a-w` mutated the `classProxyId ?? counterId` coalescing inside the agent-facing `basis:` line in <context-topology>, which the user struck that day on the same standard he applied to the notice channel (\"That also should be removed\"). Its `find` no longer resolves because the expression is gone, and three of its four expectKills leaves were ALREADY unmatchable at the pre-removal base 5479b99 - measured, not assumed: a forced-TAP run there returns ZERO for the Gemini 3.1 model-level case and both EQUALITY CONTROLs, which went with the vocabularies L9-U withdrew. The fourth leaf is deleted by L10c. The property it guarded - a class-proxy count is described by its POLICY, never by the o200k executable an exact registration also selects - is a fact about the DECISION and is guarded structurally by cp058-route-first-registry.test.ts (:399 route-level, :468-472 model-level) and at the shared decision by section C of cp058-l8a-basis-text.test.ts. Successor mutation coverage for the renderer is cp058-l10c.json.",
     "knownRed": [
         "is content-identical to `lib/prompts/reset.md` after newline normalization",
         "closes immediately after the body — no stray line inside the fence"
@@ -272,20 +272,6 @@
             "expectKills": [
                 "Gemini 3.1 Pro is admitted at the MODEL level and carries its OWN policy",
                 "ships no fictitious production registration"
-            ]
-        },
-        {
-            "id": "l8a-w",
-            "description": "THE RENDERING DROP. `topology-surface.ts` coalesces `classProxyId ?? counterId`; removing the policy term makes every class-proxy basis line name the EXECUTABLE instead - o200k for a GPT proxy, the Gemma-4 rule for Gemini 3.1 Pro, the Kimi rule for the hosted route. That is exactly the L4a defect restored at the render rather than at the field, and `l8a-v` cannot see it because `l8a-v` mutates the model-level CARRY while the renderer's own coalescing stays intact. The kill must land on the MODEL-level case as well as the two route-level ones, which is what distinguishes this from a mutation the pre-L8a suite could already catch.",
-            "file": "lib/messages/topology-surface.ts",
-            "find": "                ? `basis: declared fallback (${d.basis.classProxyId ?? d.basis.counterId})`",
-            "replace": "                ? `basis: declared fallback (${d.basis.counterId})`",
-            "type": "type-1",
-            "expectKills": [
-                "MODEL-LEVEL (step 2): Gemini 3.1 Pro renders its own policy, never the Gemma-4 executable",
-                "EQUALITY CONTROL (step 1): a route-level proxy renders the same SHAPE with its own policy",
-                "EQUALITY CONTROL: the GPT generation proxy is unchanged by the model-level arm",
-                "CP-058 L4b: a class proxy names the POLICY, not the executable that counted"
             ]
         },
         {
