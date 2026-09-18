@@ -1,0 +1,21 @@
+{
+  "landing": "CP-ctx-058 L8a item 3 - the T7/B8 Phase-B overflow arm",
+  "note": "One row. pwsh -File scripts/cp058-mutations.ps1 -Manifest scripts/mutations/cp058-l8a-item3.json",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "l8a-y",
+      "description": "the anthropicTokenFactor reaches a QUALIFIED Phase-B profile, scaling a P that must be unscaled",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "            count: (text) => resolved.count(text),\r\n            countBatch: (texts) => (texts.length === 0 ? 0 : resolved.countBatch(texts)),\r",
+      "replace": "            count: (text) => Math.ceil(resolved.count(text) * ((transaction.identity as any).anthropicTokenFactor ?? 1)),\n            countBatch: (texts) => (texts.length === 0 ? 0 : Math.ceil(resolved.countBatch(texts) * ((transaction.identity as any).anthropicTokenFactor ?? 1))),",
+      "type": "behaviour",
+      "expectKills": [
+        "NO MULTIPLIER, tested as INVARIANCE: `anthropicTokenFactor` does not reach a qualified profile"
+      ]
+    }
+  ]
+}

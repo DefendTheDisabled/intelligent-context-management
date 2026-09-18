@@ -298,6 +298,17 @@
       "expectKills": [
         "one import-stage cause disables exactly the three HF profiles, on three distinct dependencies"
       ]
+    },
+    {
+      "id": "l8a-y",
+      "description": "the anthropicTokenFactor reaches a QUALIFIED Phase-B profile, scaling a P that must be unscaled",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "            count: (text) => resolved.count(text),\r\n            countBatch: (texts) => (texts.length === 0 ? 0 : resolved.countBatch(texts)),\r",
+      "replace": "            count: (text) => Math.ceil(resolved.count(text) * ((transaction.identity as any).anthropicTokenFactor ?? 1)),\n            countBatch: (texts) => (texts.length === 0 ? 0 : Math.ceil(resolved.countBatch(texts) * ((transaction.identity as any).anthropicTokenFactor ?? 1))),",
+      "type": "behaviour",
+      "expectKills": [
+        "NO MULTIPLIER, tested as INVARIANCE: `anthropicTokenFactor` does not reach a qualified profile"
+      ]
     }
   ]
 }
