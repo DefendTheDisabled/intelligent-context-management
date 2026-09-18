@@ -1,0 +1,27 @@
+[package]
+name = "bpec-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "CP-ctx-058 Phase B: compact count-only WebAssembly BPE core reading a table packed offline."
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# NO DEPENDENCIES, AND THAT IS THE POINT.
+#
+# The prototype carried `ruzstd` so the module could decompress its own table. Measurement retired
+# that path: in-module decompression cost 46.31 MiB of linear memory against 9.13 MiB for a
+# host-decompressed table adopted in place, and WebAssembly linear memory never shrinks, so the
+# decoder's transient working set becomes permanent. Dropping the dependency removes the capability
+# rather than merely discouraging its use, and it makes the build independent of any registry: this
+# crate compiles from the pinned toolchain alone, with no vendor tree and no index.
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+strip = true
+codegen-units = 1
