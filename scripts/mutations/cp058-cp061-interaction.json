@@ -1,0 +1,31 @@
+{
+  "landing": "CP-ctx-058 x CP-ctx-061 - the interaction pinned in-tree (audit SHOULD-FIX 1)",
+  "knownRed": [],
+  "mutations": [
+    {
+      "id": "ia",
+      "description": "THE CP-058 HALF REMOVED - `createCertifiedSiblingValuer` returns 0 for every closure, restoring the pre-b2-ii defect in which NOTHING valued the CI-1 siblings a compound-ref preserve prunes (`computeLiveRemoved` counts removed parents and consumed-block summaries only). The sum is still computed and then discarded, so the mutation removes the RESULT rather than the loop - a valuer that silently stopped reaching its siblings would present exactly this way. MEASURED BLAST RADIUS: 17 leaves suite-wide, because every consumer of the certified closure dies with it - CP-ctx-058's own valuation suite included. `expectKills` names WHICH leaves must die, never a total; the two named here are the two THIS FILE contributes - the credit case (which pins a value, because parity alone is satisfied by BOTH routes omitting the closure) and the sign case (asserted at the valuer, because credit clamps at zero per intent and would hide the growth direction entirely). The FIXTURE GUARD and the negative control MUST survive: neither consults the valuation, and a row that killed all four would mean the guard was reading the mechanism instead of its premise.",
+      "file": "lib/messages/certified-closure-valuation.ts",
+      "find": "            ordinary += beforeCount - afterCount + structure\n        }\n        return ordinary",
+      "replace": "            ordinary += beforeCount - afterCount + structure\n        }\n        return 0",
+      "type": "type-1",
+      "expectKills": [
+        "BOTH ROUTES: the preserve commits, the sibling is CI-1 priced, and the two routes agree",
+        "SIGN: a SHORT sibling of a preserved journal body carries GROWTH, not a clamped zero"
+      ]
+    },
+    {
+      "id": "ib",
+      "description": "THE CP-061 HALF REVERTED - compound-ref `preserve` is gated on `manageableIdMap` again, the exact coupling CP-ctx-061 severed. `manageableIdMap` answers whether a BODY tool may alter an output's interior; `preserve` asks whether a named output should SURVIVE a message-range replacement. Reading the second as the first is what made an ungranted `journal-body` unpreservable while the error claimed it was not in range. Because this fixture's journal body is deliberately absent from the map, the mutation reproduces the live canonical `54a33bc` failure verbatim - `preserve ref msg0002-keepAA: not found` - and kills the two named leaves at the STAGE step, before either route is reached. MEASURED BLAST RADIUS: 33 leaves suite-wide - effectively the whole CP-ctx-061 preserve corpus. THE PROPERTY THAT JUSTIFIES THIS FILE, measured across all 4569 leaves: the INTERSECTION of the two rows' kill sets is EXACTLY the two leaves named here. Every other leaf in the tree dies under one row or the other; only these two die under BOTH, because only these compose a compound-ref preserve of managed content WITH the certified-closure valuation of its sibling. That is the gap the combined-candidate audit found, stated as a number rather than as a claim.",
+      "file": "lib/tools/compress.ts",
+      "find": "                    const parent = refResolver.resolveParent(ref)",
+      "replace": "                    if (!state.manageableIdMap.has(ref)) throw parentUnavailable(ref)\n                    const parent = refResolver.resolveParent(ref)",
+      "type": "type-1",
+      "expectKills": [
+        "BOTH ROUTES: the preserve commits, the sibling is CI-1 priced, and the two routes agree",
+        "SIGN: a SHORT sibling of a preserved journal body carries GROWTH, not a clamped zero"
+      ]
+    }
+  ],
+  "note": "knownRed is EMPTY and that emptiness is MEASURED, not inherited: the combined tree carries no red leaves, because the merge takes CP-ctx-061's `lib/prompts/reset.md` and thereby repairs the two reset-integration Appendix-H leaves that were red at base 54a33bc. The harness checks the declaration for EXACT set equality, so carrying a stale pair forward would abort rather than pass. Both rows target LIVE production source (`lib/`), never the test file - a mutation that edited the test would prove only that the test tests itself."
+}
