@@ -1,0 +1,111 @@
+{
+    "landing": "CP-ctx-058 B-L1b - the compact WASM core: one restoring mutation per requirement sentence",
+    "note": "knownRed is EMPTY and that is a declaration, not an omission: the clean tree at 3ff0104 runs 4496/4495 pass/0 fail/0 cancelled/1 skip, so any failing leaf under a mutation is that mutation's. Rows are derived from the REQUIREMENT SENTENCES of the four B-L1 commit bodies and the loader's own trust-order docblock (rule binding -> loader digest -> ABI -> manifest -> vocabulary digest -> bind), one row per surface, so a surface that stopped enforcing its gate cannot hide behind a neighbour that still does. TWO rows are DECLARED SURVIVORS IN ADVANCE (b1b, b1h): they name gates the suite provably cannot observe today, and measuring that is the point - a predicted survivor reported as predicted is a coverage finding, while an unpredicted one is a defect. THREE gates the brief asked for are NOT rows and the record says why: eager preparation and T8 dependency-locality are STRUCTURAL at B-L1 (the registry holds function references, and the two engine kinds hold separate module caches), so there is no guard to restore - a mutation would have to WRITE the coupling rather than remove a check, which measures the mutation and not the product; and the engine's own arithmetic is compiled WASM the harness cannot rebuild, so b1j substitutes the host count path and says so.",
+    "knownRed": [],
+    "mutations": [
+        {
+            "id": "b1a",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "gate-removal",
+            "description": "TRUST ORDER, step 5 - THE VOCABULARY DIGEST GATE REMOVED on the sync path. The loader's docblock requires 'every digest is verified BEFORE the bytes it covers are executed or interpreted'; this restores the pre-gate order, letting a container that failed its pin reach zstd and the module. Also the harness's positive calibration (row 0), so the whole mutate -> run -> parse -> score path is proven before any other number is printed.",
+            "find": "    const container = read(p.asset.file, \"table\")\n    verifyDigest(profileId, \"table\", container, p.asset.bytes, p.asset.sha256)",
+            "replace": "    const container = read(p.asset.file, \"table\")\n    void p.asset.sha256",
+            "expectKills": ["DISCRIMINATES: a one-byte change to the packed table is refused, not counted"]
+        },
+        {
+            "id": "b1b",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "gate-removal",
+            "description": "DECLARED SURVIVOR. The ENGINE digest gate removed on the same path - the sibling of b1a one step earlier in the trust order, and the more consequential half, since it guards bytes that are about to be COMPILED AND EXECUTED rather than merely read. Predicted to survive: no test corrupts the engine artifact, only the table (the B-L1 leaf builds its temp directory by copying bpec_wasm.wasm intact). If it survives, the gate that protects executable bytes has no discriminating test while the gate that protects data does - recorded as a coverage finding for B-L2, whose second rule ships a second engine build. If it KILLS, my model of the suite is wrong and that is the more useful result.",
+            "find": "    const engineBytes = read(p.engine.file, \"engine\")\n    verifyDigest(profileId, \"engine\", engineBytes, p.engine.bytes, p.engine.sha256)",
+            "replace": "    const engineBytes = read(p.engine.file, \"engine\")\n    void p.engine.sha256",
+            "expectKills": []
+        },
+        {
+            "id": "b1c",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "rule-binding",
+            "description": "RULE BINDING BROKEN AT THE INVENTORY SIDE: the map says this vocabulary is rule 2, the artifact reports rule 1. This is the direction that DISCRIMINATES at B-L1. The opposite direction - deleting the `reported !== ruleNumber` comparison - is SEMANTICALLY INERT while exactly one rule exists, because the only pairing available is the correct one; it would score as a survivor while proving nothing. So the gate's presence is established by perturbing the quantity it compares, and B-L2's second rule is what first makes the removal direction observable. Named here so B-L2 inherits the reason rather than rediscovering it.",
+            "find": "const RULE_NUMBERS: ReadonlyMap<string, number> = new Map([[\"hf-bpe-spm-r1\", 1]])",
+            "replace": "const RULE_NUMBERS: ReadonlyMap<string, number> = new Map([[\"hf-bpe-spm-r1\", 2]])",
+            "expectKills": [
+                "counts all 217 oracle rows exactly, through the registered facade",
+                "the async facade returns the same counts as the sync one",
+                "shares ONE compiled module per engine while binding ONE instance per vocabulary",
+                "DISCRIMINATES: a one-byte change to the packed table is refused, not counted"
+            ]
+        },
+        {
+            "id": "b1d",
+            "file": "lib/accounting/qualified-inventory.ts",
+            "type": "gate-removal",
+            "description": "THE CLOSURE RECOMPUTE STOPS GATING, IN THE COMPILED READER. The identity rule is that `assetId` is minted from a digest recomputed over ruleId + primary + ordered dataFiles + loaderAssetId, so an author who edits a closure input without recomputing fails HERE and not by silently keeping the old identity. Disabling the comparison leaves the real inventory valid (its declared and computed digests agree), so what this reaches is exactly the demo perturbations that keep the ORIGINAL assetId while changing an input - the identity-alias defect the closure exists to remove. Paired with b1e: each kills only because ITS reader stopped refusing, which is what 'in both readers' has to mean.",
+            "find": "    if (declaredClosure !== computedClosure) {",
+            "replace": "    if (false && declaredClosure !== computedClosure) {",
+            "expectKills": [
+                "under the original identity, in both readers",
+                "refuses a closureSha256 that is stale but AGREES with its own assetId"
+            ]
+        },
+        {
+            "id": "b1e",
+            "file": "scripts/copy-runtime-assets.mjs",
+            "type": "gate-removal",
+            "description": "THE CLOSURE RECOMPUTE STOPS GATING, IN THE COPIER - b1d's independent twin. The copier carries its own derivation and its own comparison, so the rule is stated twice and can drift once. This row is what makes the build reader's half of `assertBothRefuse` load-bearing rather than incidental.",
+            "find": "            if (declaredClosure !== computedClosure) {",
+            "replace": "            if (false && declaredClosure !== computedClosure) {",
+            "expectKills": [
+                "under the original identity, in both readers",
+                "refuses a closureSha256 that is stale but AGREES with its own assetId"
+            ]
+        },
+        {
+            "id": "b1f",
+            "file": "lib/accounting/qualified-inventory.ts",
+            "type": "contract-narrowing",
+            "description": "THE RATIFIED WIDENING RE-NARROWED TO `package`, IN THE COMPILED READER - the restoring mutation for the contract change itself. PREDICTION STATED BEFORE RUNNING, and it is about the INSTRUMENT as much as the product: `QUALIFIED_INVENTORY` is an IIFE at module scope (qualified-inventory.ts:926), so a narrowed edge does not fail an assertion - it throws during import, and every test file that reaches this module transitively fails as a FILE. So the expected victims are file-level units named by path, not the leaf names the other rows use, and the kill count should be large. If node reports those units as suites rather than leaves this row will read as off-target or as a survivor, and THAT reading is the measurement: it would mean the suite cannot express this failure as a kill at all.",
+            "find": "        if (loaderKind !== \"package\" && loaderKind !== \"wasm\") {",
+            "replace": "        if (loaderKind !== \"package\") {",
+            "expectKills": ["cp058-bl1-compact-core.test.ts"]
+        },
+        {
+            "id": "b1g",
+            "file": "scripts/copy-runtime-assets.mjs",
+            "type": "contract-narrowing",
+            "description": "THE SAME RE-NARROWING IN THE COPIER, which is the half that fails DIFFERENTLY and therefore has to be measured separately. The copier is a child process driven over the REAL inventory by the packaging tests, so here the widening's absence surfaces as a refusal at build time rather than as an import-time throw - the two readers disagreeing about what a legal inventory is, which is the exact failure the lockstep comment claims to prevent.",
+            "find": "        if (loaderKind !== \"package\" && loaderKind !== \"wasm\") {",
+            "replace": "        if (loaderKind !== \"package\") {",
+            "expectKills": ["resolves from its own script URL and copies exact bytes from a foreign cwd"]
+        },
+        {
+            "id": "b1h",
+            "file": "lib/accounting/qualified-inventory.ts",
+            "type": "gate-narrowing",
+            "description": "⚠ THIS ROW WAS MIS-AIMED AND ITS RESULT IS VOID - correction added after the fact; the strings below are left EXACTLY as run so the record is not rewritten. It intended the third surface of the widening: `expectedRuntimeManifest`'s no-profile guard, re-narrowed to refuse an asset carrying no direct profile even when a live vocabulary counts through it. The replacement below does not do that: `profiles.length === 0 && false` DISABLES the guard instead, and disabling is inert because nothing shipped legitimately trips it. So its 0 kills measured nothing - it is not evidence that the surface was unguarded, only that an inert edit changes nothing, which is the same inertness diagnosed one row earlier at b1c and then shipped anyway. The real re-narrowing (`if (profiles.length === 0) {`) is run in `cp058-phase-b-l1-recheck.json`, where it kills its named leaf. ORIGINAL TEXT, for the record: 'DECLARED SURVIVOR... Predicted to survive. A survivor confirms the landing's own account and names the gap; a kill would mean the divergence was live after all.'",
+            "find": "    if (profiles.length === 0 && !isLiveVocabularyLoader) {",
+            "replace": "    if (profiles.length === 0 && false) {",
+            "expectKills": []
+        },
+        {
+            "id": "b1i",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "design-inversion",
+            "description": "HOST-SIDE DECOMPRESSION BYPASSED - the compressed frame is handed to the module as if it were the packed table, and the declared-length check that would catch it is removed in the same edit so the bytes actually reach `init_adopt`. This is the restoring mutation for the landing's central measured decision (46.31 MiB in-module vs 9.13 MiB host-decompressed, and linear memory never shrinks). The claim under test is NOT that the wrong bytes are cheap to detect but that the facade REFUSES rather than counting them: the engine must reject a buffer whose header, rule or layout disagrees, so the failure is an error and never a plausible number.",
+            "find": "    let table: Uint8Array\n    try {\n        table = zstdDecompressSync(container.subarray(4))\n    } catch (cause) {\n        throw initializationError(\n            \"asset-integrity\",\n            profileId,\n            \"Vocabulary container did not decompress as a zstd frame\",\n            cause,\n        )\n    }\n    if (table.byteLength !== declared) {\n        throw initializationError(\n            \"asset-integrity\",\n            profileId,\n            `Vocabulary container declared ${declared} decompressed bytes but produced ${table.byteLength}`,\n        )\n    }\n    return table",
+            "replace": "    void declared\n    return container.subarray(4)",
+            "expectKills": [
+                "counts all 217 oracle rows exactly, through the registered facade",
+                "the async facade returns the same counts as the sync one"
+            ]
+        },
+        {
+            "id": "b1j",
+            "file": "lib/accounting/wasm-body-counter.ts",
+            "type": "substitution",
+            "description": "A WRONG COUNT MUST NOT PASS THE ORACLE - and this row is a DECLARED SUBSTITUTION, not the thing the brief named. The engine's own arithmetic lives in a compiled 22,357-byte WASM artifact that this harness cannot rebuild, so 'the engine counting off by one' is unreachable here; what is reachable is the host count path every facade returns through, mutated by +1. That tests the claim the conformance leaf actually carries - that 217 exact rows discriminate a count change - while leaving the engine's internal merge order to the measurement harness, whose block controls move 3 and 17 of 217 rows and whose single-merge controls move 0. Naming the substitution is the point: an unnamed one would read as evidence about the engine.",
+            "find": "        return result as number",
+            "replace": "        return (result as number) + 1",
+            "expectKills": ["counts all 217 oracle rows exactly, through the registered facade"]
+        }
+    ]
+}

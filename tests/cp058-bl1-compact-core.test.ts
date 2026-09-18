@@ -13,6 +13,7 @@ import {
 } from "../lib/accounting/gemma-4-e4b-it-compact.js"
 import { loadClaudeUtokV5OpusCounterSync } from "../lib/accounting/claude-utok-all-family.js"
 import {
+    expectedRuntimeManifest,
     QUALIFIED_INVENTORY,
     qualifiedVocabularyAsset,
     qualifiedVocabularyLoader,
@@ -166,6 +167,55 @@ describe("CP-ctx-058 B-L1 — Gemma-4 through the compact core facade", () => {
         assert.equal(counter.count(wellFormed(byId.get(row.id)!.text)), row.count)
     })
 
+    it("DISCRIMINATES: a one-byte change to the ENGINE is refused BEFORE it is compiled", () => {
+        // ADDED BY B-L1b, FROM A MEASURED GAP RATHER THAN FROM A HUNCH. The mutation campaign ran
+        // the restoring mutation for each gate in the loader's trust order and recorded how many
+        // pre-existing leaves each one killed. Removing the TABLE digest gate killed the leaf above;
+        // removing the ENGINE digest gate killed NOTHING — so the gate protecting bytes that are
+        // about to be COMPILED AND EXECUTED had no discriminating test, while the gate protecting
+        // bytes that are merely read did. That asymmetry is backwards, and this closes it.
+        //
+        // The assertion is deliberately keyed on "engine" rather than on "integrity mismatch"
+        // alone: the table gate emits the same sentence with a different label, so a loose pattern
+        // would be satisfied by the wrong gate firing and this leaf would pass while the engine went
+        // unchecked. The label is what makes the two rows independent.
+        const dir = mkdtempSync(path.join(tmpdir(), "icm-bl1-engine-"))
+        mkdirSync(path.join(dir, "gemma-4-e4b-it"), { recursive: true })
+        const engine = readFileSync(path.join(ASSET_DIR, "bpec_wasm.wasm"))
+        copyFileSync(path.join(ASSET_DIR, "bpec-wasm.json"), path.join(dir, "bpec-wasm.json"))
+        copyFileSync(
+            path.join(ASSET_DIR, GEMMA_4_E4B_IT_COMPACT_ARTIFACT.file),
+            path.join(dir, GEMMA_4_E4B_IT_COMPACT_ARTIFACT.file),
+        )
+        copyFileSync(
+            path.join(ASSET_DIR, "gemma-4-e4b-it", "selected-profile.json"),
+            path.join(dir, "gemma-4-e4b-it", "selected-profile.json"),
+        )
+        const corrupted = Buffer.from(engine)
+        // The LAST byte, so the WebAssembly header still parses: the refusal must come from the
+        // digest gate and not incidentally from a compiler that choked on a broken magic number.
+        corrupted[corrupted.length - 1] ^= 0x01
+        writeFileSync(path.join(dir, "bpec_wasm.wasm"), corrupted)
+        assert.equal(corrupted.length, engine.length, "PREMISE: the control changes bytes, not length")
+
+        assert.throws(
+            () =>
+                loadGemma4E4bItCompactCounterSync({
+                    assetDirectory: pathToFileURL(`${dir}${path.sep}`),
+                }),
+            /Vocabulary engine integrity mismatch/,
+        )
+
+        // POSITIVE CONTROL through the identical path, so the refusal is attributable to the
+        // corruption rather than to loading from a copied directory.
+        writeFileSync(path.join(dir, "bpec_wasm.wasm"), engine)
+        const counter = loadGemma4E4bItCompactCounterSync({
+            assetDirectory: pathToFileURL(`${dir}${path.sep}`),
+        })
+        const row = expectations.expected[0]!
+        assert.equal(counter.count(wellFormed(byId.get(row.id)!.text)), row.count)
+    })
+
     it("FAILURE IS DEPENDENCY-LOCAL: a broken table cannot disable Claude", () => {
         const dir = mkdtempSync(path.join(tmpdir(), "icm-bl1-local-"))
         mkdirSync(path.join(dir, "gemma-4-e4b-it"), { recursive: true })
@@ -220,5 +270,39 @@ describe("CP-ctx-058 B-L1 — Gemma-4 through the compact core facade", () => {
         // The engine carries no profile of its own; it is live because a vocabulary counts through it.
         const engineProfiles = QUALIFIED_INVENTORY.profiles.filter((p) => p.assetId === loader.assetId)
         assert.deepEqual(engineProfiles, [])
+    })
+
+    it("derives a runtime manifest for the profile-less engine — the widening's THIRD surface", () => {
+        // ADDED BY B-L1b, ALSO FROM A MEASURED ZERO. B-L1 widened the loader edge at five surfaces
+        // and this is the one no test reached: `expectedRuntimeManifest`'s guard, which refused any
+        // asset carrying no direct profile until B-L1 taught it that a live vocabulary's loader is
+        // legal too. Re-narrowing it killed NOTHING, which corroborates the landing's own account
+        // ("a latent divergence rather than a live defect") and is exactly why it needed a pin: a
+        // rule stated three ways, with only two of the three guarded, drifts at the third.
+        //
+        // THE PREMISE IS THE ANTI-DEGENERACY GUARD. This leaf only exercises the loader-only arm
+        // while the engine genuinely carries no profile of its own. If a future landing gives it
+        // one, the first assertion fails as a PREMISE rather than passing vacuously through the
+        // other arm and reporting coverage it no longer has.
+        const asset = qualifiedVocabularyAsset(GEMMA_4_E4B_IT_COMPACT_DESCRIPTOR.assetId)
+        const engineId = asset.loaderAssetId
+        assert.equal(
+            QUALIFIED_INVENTORY.profiles.filter((p) => p.assetId === engineId).length,
+            0,
+            "PREMISE: the engine carries no direct profile, so the loader-only arm is what runs",
+        )
+        assert.ok(
+            QUALIFIED_INVENTORY.assets.some(
+                (a) => a.kind === "vocabulary" && a.loaderAssetId === engineId,
+            ),
+            "PREMISE: a live vocabulary counts through it, which is the sole ground for admission",
+        )
+        const manifest = expectedRuntimeManifest(engineId) as {
+            asset?: { assetId?: string; kind?: string }
+            profiles?: unknown[]
+        }
+        assert.equal(manifest.asset?.assetId, engineId)
+        assert.equal(manifest.asset?.kind, "wasm")
+        assert.deepEqual(manifest.profiles, [], "an engine counted through indirectly lists no profile")
     })
 })
