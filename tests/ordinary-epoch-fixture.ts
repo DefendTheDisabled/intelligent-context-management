@@ -49,7 +49,6 @@ export function testQueueCurrency(reading: ProviderReadingIdentity): QueueCurren
     return {
         ordinaryCounterId: "provider-usage",
         ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
-        legacyCounterId: "legacy-test",
         reading,
         overflowCounterId: "overflow-o200k",
         provider: "openai",
@@ -73,10 +72,70 @@ export function establishTestOrdinaryEpoch<T extends SessionState>(
     return state
 }
 
+/**
+ * A session state in the ORDINARY STEADY STATE: an established epoch, an accepted reading, and a
+ * CURRENT REQUEST that matches it.
+ *
+ * CP-ctx-058 L4 — why the current request lives here and NOT in `establishTestOrdinaryEpoch`.
+ *
+ * An established epoch plus an accepted reading but NO `modelLimitsFor` is not a state a session
+ * sits in; it is the cold-resume instant between `restoreFromPersistence` and the first transform's
+ * `hydrateCurrentModelLimits`. Two populations use this fixture and they mean opposite things by
+ * that instant, so the primitive and the convenience wrapper answer separately:
+ *
+ *   - `establishTestOrdinaryEpoch` (the PRIMITIVE) sets the epoch and reading identity only.
+ *     `state-persistence.test.ts` composes it onto a legacy state precisely to model cold resume,
+ *     and asserts `modelLimitsFor === null` after restoring to prove restore does not resurrect
+ *     per-request state. Setting the field there would make that assertion pass whether or not
+ *     restore populated it — destroying its discrimination rather than satisfying it.
+ *   - `createTestSessionState` (THIS) is the steady-state entry point. Tests whose subject is
+ *     promotion lines, region entries or context categories mean a live session, and A4's shared
+ *     basis decision reports `unavailable (noCurrentRequest)` without this — withholding every
+ *     informational amount for a reason that is an artifact of the fixture, not of the subject.
+ *
+ * The request is the SAME identity the epoch was built from, so the reading/request relation is
+ * resolved AND matching (`requestMatchesOrdinaryReading` passes) and the decision reports the
+ * counter this identity actually selects. It manufactures no agreement a production state lacks: a
+ * test whose subject IS a mismatch sets its own.
+ */
+/**
+ * Record the provenance production writes for each assistant reading in `messages`.
+ *
+ * CP-ctx-058 L4 fixes 2 (R2). A message's `info` carries only the provider/model ALIAS. Production
+ * additionally records a corroborated identity at `chat.params`
+ * (`createReadingProvenanceHandler`, keyed by assistant message id), and the first-reading gate
+ * now requires that evidence: with neither an observation nor a retained binding, a reading is
+ * `unknown` and the fixed tier is withheld — because "absence of qualification evidence must not
+ * prove legacy arithmetic".
+ *
+ * Fixtures that predate the gate supply only the alias, which is a state production does not
+ * produce: any request whose model exposes an API id gets an observation. This helper supplies it,
+ * so those fixtures assert their original duty over an attributable reading.
+ *
+ * The `apiModelId` is derived from the alias rather than invented: for an unregistered test model
+ * it qualifies nothing either way, which is exactly the point — the reading becomes ESTABLISHED as
+ * legacy arithmetic instead of assumed to be.
+ */
+export function recordAliasProvenance<T extends SessionState>(state: T, messages: readonly any[]): T {
+    for (const message of messages) {
+        const info = message?.info
+        if (info?.role !== "assistant") continue
+        if (!info.providerID || !info.modelID) continue
+        state.ordinaryRequestObservations.set(info.id, {
+            providerId: info.providerID,
+            modelId: info.modelID,
+            apiModelId: info.apiModelId ?? info.modelID,
+        })
+    }
+    return state
+}
+
 export function createTestSessionState(
     ...args: Parameters<typeof createRawSessionState>
 ): ReturnType<typeof createRawSessionState> {
-    return establishTestOrdinaryEpoch(createRawSessionState(...args))
+    const state = establishTestOrdinaryEpoch(createRawSessionState(...args))
+    state.modelLimitsFor = { ...TEST_ORDINARY_READING }
+    return state
 }
 
 // ============================================================================

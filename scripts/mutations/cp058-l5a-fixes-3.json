@@ -1,0 +1,67 @@
+{
+    "landing": "CP-ctx-058 L5a fixes 3 - arithmetic-identity queue gate, guarded displaced/region valuation, projection-basis disclosure",
+    "notes": [
+        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe. (y) restores the both-null collapse, observed by the two B8 matrix rows AND by the repointed fixes-2 confusable negative, so a run that fails to detect it has an instrument problem rather than a coverage result.",
+        "EVERY ITEM THIS ROUND HAD A GENUINE RED FIRST, observed against 5b7b6f7 before any fix - including both B9 halves, which were driven through the real producers (a distill/prune/execute owner-death scene, and the async-region scene). So unlike fixes 2, these mutations CORROBORATE reproductions rather than substitute for them.",
+        "(y) also covers a second-order correctness point the CP-042 suite surfaced: a Claude route at factor 1 emits the kind `claude2x1`, which is NUMERICALLY unscaled legacy. Mapping only the bare `claude2` literal left those routes looking like a distinct currency and over-retained their queues - the opposite error from the one B8 fixes, and the reason four pre-existing phase-lifecycle cases went red before the factor was parsed rather than string-matched.",
+        "(ab) and (ac) are the two halves of one disclosure claim: WHICH basis the notice names, and WHETHER anything was counted at all. They are separate mutations because a fix to either alone still leaves a notice that lies about the other."
+    ],
+    "mutations": [
+        {
+            "id": "y",
+            "description": "a null P collapses onto legacy, so a legacy-valued queue installs against a bytes or scaled projection",
+            "type": "type-2",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "            projectionArithmeticIdentity(profile, input.identity),",
+            "replace": "            (profile?.profileId ?? LEGACY_BODY_PROFILE_ID),",
+            "expectKills": [
+                "legacy-E x BYTELEN P is a mismatch",
+                "legacy-E x CLAUDE2x1.35 P is a mismatch"
+            ]
+        },
+        {
+            "id": "z",
+            "description": "the displaced replacement valuation counts unguarded, rejecting the hook on a stub failure",
+            "type": "type-1",
+            "file": "lib/messages/journal-reconciliation.ts",
+            "find": "        const counted = tryCount(counter, text)\n        if (counted.ok) return counted.value\n        recordDegradation(transaction, \"displaced-replacement\")\n        return 0",
+            "replace": "        return counter.count(text)",
+            "expectKills": [
+                "a counter failing ONLY on the displaced prune stub does not reject the hook"
+            ]
+        },
+        {
+            "id": "aa",
+            "description": "the region part valuation counts unguarded, rejecting the hook on a region-text failure",
+            "type": "type-1",
+            "file": "lib/messages/journal-reconciliation.ts",
+            "find": "    const counted = tryCount(counter, text)\n    if (counted.ok) return counted.value\n    if (outcome) outcome.degraded = true\n    return degradedTokens(transaction, \"region-part-size\", text)",
+            "replace": "    return counter.count(text)",
+            "expectKills": [
+                "a counter failing ONLY on the region text does not reject the hook"
+            ]
+        },
+        {
+            "id": "ab",
+            "description": "the notice renders the ordinary fallback label instead of the basis that counted",
+            "type": "type-1",
+            "file": "lib/hooks.ts",
+            "find": "                : `a general-purpose estimator (${\n                      !ordinaryUsed && projectionBasisId !== null\n                          ? projectionBasisId\n                          : selection.counter.profileId\n                  })`,",
+            "replace": "                : `a general-purpose estimator (${selection.counter.profileId})`,",
+            "expectKills": [
+                "the notice renders the PROJECTION basis, not the ordinary fallback label"
+            ]
+        },
+        {
+            "id": "ac",
+            "description": "an empty batch marks the basis, so a projection that counted nothing discloses",
+            "type": "type-1",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "            if (texts.some((text) => text.length > 0)) markProjectionUse(state, basisId)",
+            "replace": "            markProjectionUse(state, basisId)",
+            "expectKills": [
+                "a class-proxy overflow-only session with ZERO counts stays quiet"
+            ]
+        }
+    ]
+}

@@ -1,7 +1,7 @@
 import { Message, Part, ToolPart } from "@opencode-ai/sdk/v2"
 // Type-only, therefore erased — `context-count.ts` imports this module back, and a
 // type-only edge carries no runtime cycle.
-import type { ContextCountUpdateWithCounterpart } from "./context-count"
+import type { ContextCountUpdateWithBasis } from "./context-count"
 import type { OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
 // CP-040 §3.5.2 — the SAME type-only back-edge, for the same reason. The async-region domain is
 // single-homed in `messages/async-task-return.ts`, which imports this module for `CommitBoundary`
@@ -76,6 +76,24 @@ export interface ToolParameterEntry {
     /** Step number (LLM API call count) when this tool was cached. */
     step: number
     tokenCount?: number
+    /**
+     * CP-ctx-058 A4 — the two identities that make `tokenCount` valid.
+     *
+     * `tokenBasisId` is the counter descriptor that produced the amount; `tokenFormId` is the
+     * presented form it was counted over. Either changing invalidates and recounts, because each
+     * alone leaves the other's staleness undetected: a basis change without a form change is
+     * EP-10's relabelled Claude-2 amount, and a form change without a basis change is an amount
+     * describing bytes the request no longer carries.
+     *
+     * PROCESS-ONLY, like `tokenCount` itself. These are cache validity, not persisted semantics —
+     * the tool cache is rebuilt from host messages on every restore, so nothing here is written to
+     * a sidecar and §5.5's "no sidecar-version increment is forced" is undisturbed.
+     *
+     * Present exactly when `tokenCount` is. A withheld amount clears all three together, so a
+     * later matching basis can never "reuse" a hole as though it were a count.
+     */
+    tokenBasisId?: string
+    tokenFormId?: string
 }
 
 export interface SessionStats {
@@ -150,8 +168,6 @@ export interface Manage {
 export type StagedManagementTool = "prune" | "extract-distill" | "compress"
 
 export interface StagedOperationBase {
-    /** V2 uses incumbent BODY arithmetic over the staged-placeholder representation. */
-    legacyBasis?: import("./ordinary-accounting").CountBasis<"staged-placeholder">
     /** Queue order, monotonic within a management-phase staging queue. */
     seq: number
     tool: StagedManagementTool
@@ -179,7 +195,7 @@ export interface StagedPruneOperation extends StagedOperationBase {
     tool: "prune"
     /** Target call IDs. Editable by last-write-wins supersession. */
     callIDs: string[]
-    targetDeltas?: Readonly<Record<string, import("./ordinary-accounting").BodyCountPair>>
+    targetDeltas?: Readonly<Record<string, number>>
 }
 
 /** A block a `prune bN` removes, with the raw message that positions it. */
@@ -187,7 +203,7 @@ export interface PrunedBlockTarget {
     blockId: number
     /** The block's own `anchorMessageId` — its position in raw order. See below for why. */
     anchorMessageId: string
-    tokens?: import("./ordinary-accounting").BodyCountPair
+    tokens?: number
 }
 
 /**
@@ -232,7 +248,7 @@ export interface StagedBlockPruneOperation extends StagedOperationBase {
  *
  * KEYED ON DURABLE IDENTITY, NEVER THE RENDERED LABEL. `regionKey` is minted by
  * `asyncRegionKey` and nowhere else; the three component fields are carried beside it because
- * two consumers need them without decoding a key: `targetMessageIndexes` positions the
+ * two consumers need them without decoding a key: `targetPositions` positions the
  * operation by `parentMessageId`, and the region journal a later lane writes is keyed by the
  * whole target. `ref` is the compound ref the agent typed and is DISPLAY ONLY — a session-local
  * label that is re-derived on resume and rebuilt wholesale by a fork (§3.3), so no equality,
@@ -268,7 +284,6 @@ export interface StagedRegionTarget {
     beforeTokens: number
     /** Complete canonical part tokens after it. Non-zero — the envelope survives (§4.5). */
     afterTokens: number
-    legacyTokens?: { readonly before: number; readonly after: number }
 }
 
 /**
@@ -298,7 +313,6 @@ export interface StagedExtractDistillOperation extends StagedOperationBase {
     replacementText: string
     originalTokens: number
     replacementTokens: number
-    legacyTokens?: { readonly before: number; readonly after: number }
 }
 
 /**
@@ -366,7 +380,6 @@ export interface StagedCompressOperation extends StagedOperationBase {
     outputAuthorityEvidence: StagedCompressOutputAuthorityEvidence
     newSummaryTokens: number
     liveRemoved: number | null
-    legacyTokens?: { readonly removed: number | null; readonly summary: number }
     /**
      * CP-037 B-1 — was `protectedUserMessages` in force when this operation was staged?
      *
@@ -662,14 +675,29 @@ export interface PresentationCoordinate {
 export interface SessionState {
     /** Immutable, initialized process capability; never persisted or inherited by a fork. */
     ordinaryCounters: import("../accounting/ordinary-body-counter").OrdinaryCounterRegistry
-    /** Process-only V1/V2/V3 witness; never persisted or transferred by fork. */
-    ordinaryCounterpart: {
-        current: OrdinaryCounterpartValue | null
-        baseline: (OrdinaryCounterpartValue & {
-            anchorMessageId: string
-            anchorCreatedAt: number
-        }) | null
-    }
+    /**
+     * CP-ctx-058 §5.3 step 6 / EP-D-ii — RETAINED SCALAR PROVENANCE, and the successor to the
+     * `ordinaryCounterpart` witness L6b retired.
+     *
+     * §5.5 retires `ordinaryCounterpart` and replaces it with "the sole-writer basis/origin
+     * invariant" — this is that field. The twin answered "what would the OLD counter have said?";
+     * this answers "what produced the value that is actually here?", which is the question a
+     * successor step needs and the one a numeric twin never could.
+     *
+     * ⚠ THE LIFETIME IS THE POINT, and it is why this is NOT on `overflowBoundEffects`. That record
+     * is EP-D-i, reset per transform (`hooks.ts`'s three replacement sites), so it structurally
+     * cannot carry O-origin across the step boundary — and §5.3 step 6 requires exactly that:
+     * "derived successors carry that degradation until an independently valid reading/baseline
+     * replaces the value, NOT merely until the next log line." Two lifetimes, two homes; merging
+     * them is the error audit F4 caught.
+     *
+     * Process-only, like its neighbour: never persisted, migrated or forked. That is asserted by
+     * test against `persistence.ts`'s field-by-field allowlist with `ordinaryCounterEpoch` as the
+     * positive control, rather than claimed here.
+     *
+     * `null` exactly when `lastTokenCount` is null — the sole writer keeps the two in step.
+     */
+    contextCountBasis: ContextCountBasis | null
     sessionId: string | null
     isSubAgent: boolean
     /** Cached agent name from chat.message hook — used for enablement checks */
@@ -850,6 +878,29 @@ export interface SessionState {
     ordinaryReadingIdentity: OrdinaryReadingIdentity | null
     /** Forward chat.params evidence for explicit processor-owned message IDs. null = conflict. */
     ordinaryRequestObservations: Map<string, RequestModelObservation | null>
+    /**
+     * CP-ctx-058 L4 fixes 2 (R3) — profiles THIS session has actually counted with.
+     *
+     * The first-use disclosure asserts that a basis is doing *this session's* arithmetic, so the
+     * evidence for it must be per-session. It was previously a process-global set, which meant one
+     * session counting with o200k made an otherwise identical zero-count session announce.
+     *
+     * PROCESS-ONLY, and deliberately not persisted: it is evidence about a live session's work,
+     * and a restored session has not yet counted anything. Distinct from the notice LEDGER, which
+     * stays process-wide because coalescing is cross-session by definition.
+     */
+    countedProfileIds: Set<string>
+    /**
+     * CP-ctx-058 L5a fixes 3 — PROJECTION use, kept separate from ordinary use above.
+     *
+     * The overflow projection's basis is disclosed too (an overflow-only session has no ordinary
+     * path to disclose on its behalf), but it is a DIFFERENT claim: "ICM counted your context for
+     * transport safety" is not "ICM counted your context for management". Sharing one set made
+     * them indistinguishable exactly where they diverge — a GPT class-proxy route resolves the
+     * same `o200kBaseLiteral` for both jobs, so a projection-only mark satisfied the ordinary gate
+     * and the notice named the wrong job.
+     */
+    countedProjectionBasisIds: Set<string>
     /** The one accepted reading; persisted atomically with ordinaryCounterEpoch. */
     acceptedReadingBinding: AcceptedReadingBinding | null
     /** Durable ordinary-accounting currency; null until a usable reading establishes it. */
@@ -980,6 +1031,15 @@ export interface SessionState {
      */
     overflowBoundEffects: {
         fullProjectionRequired: boolean
+    /**
+     * R10 — this step REFUSED an unprovable projection lineage, as a decision rather than an absence.
+     *
+     * Distinct from "no transaction" because the two are different facts with different answers: an
+     * unbound caller legitimately reads the shared scalar (the pre-transaction path R4 preserves),
+     * while a refused lineage must take §5.2's null-base row. Clearing the transaction alone made
+     * them identical, so the retained number was handed back under no proved currency at all.
+     */
+    projectionRefused?: boolean
         growthCharge: number
         reading?: ProviderReadingIdentity | null
         /**
@@ -1003,6 +1063,22 @@ export interface SessionState {
          * to its own scan, which is precisely the pre-C-4 behaviour.
          */
         counter?: OverflowCounterIdentity | null
+        /**
+         * CP-ctx-058 §5.3 step 2 — the lineage-bound projection transaction for THIS step.
+         *
+         * A SUPERSET of `counter`, not a replacement: `counter` names the declared incumbent
+         * overflow identity, and the transaction names the profile that actually denominates the
+         * step plus the base, reading, scope and outgoing limits it was resolved against. Both are
+         * kept because an unqualified route's transaction resolves THROUGH `identity`, and because
+         * every consumer that predates this field keeps working when it is absent — a direct
+         * `applyOverflowProtection` call with a hand-built state binds no transaction and takes
+         * exactly the pre-L5a path.
+         *
+         * `null`/absent means "not bound this step" and is a real state for the same reason
+         * `counter` has one: the three guards above the resolution in `updateContextUsage` return
+         * before it exists.
+         */
+        transaction?: OverflowProjectionTransaction | null
         /**
          * §9.4 F-17×B-1 — what RENDER SUPPRESSION added to the view that the survival pass
          * could not see, denominated in `counter`.
@@ -1969,15 +2045,6 @@ export interface ProviderReadingIdentity {
     timeCreated: number
 }
 
-export interface OrdinaryCounterpartValue {
-    epoch: string | null
-    ordinaryCounterId: string
-    ordinaryCount: number
-    legacyCounterId: string
-    legacyCount: number
-    source: "provider" | "explicit-v3" | "preflight-v2" | "sweep" | "hold" | "overflow"
-}
-
 /** Message-level provenance does not fabricate the journal's required step-finish ID. */
 export interface AcceptedReadingBinding {
     readonly sessionId: string
@@ -2005,6 +2072,343 @@ export interface OverflowCounterIdentity {
     providerId?: string
     modelId?: string
     anthropicTokenFactor?: number
+}
+
+/**
+ * CP-ctx-058 §5.3 step 2 — **P**, the body profile one projection transaction is denominated in.
+ *
+ * STRUCTURAL, for the same reason `OverflowCounterIdentity` above is, and it is the reason the
+ * plan named this shape rather than a re-export: `OrdinaryBodyCounterDescriptor` lives in
+ * `accounting/ordinary-body-counter`, and this barrel is imported by `token-utils`, so pulling the
+ * accounting module in here closes a runtime cycle. The two agree by shape, and
+ * `registry.resolveDescriptor` accepts this directly.
+ */
+export interface OverflowProjectionProfile {
+    profileId: string
+    algorithmRevision: string
+    assetId: string
+}
+
+/**
+ * Where this transaction's basis came from (§5.3 step 6's origin tag).
+ *
+ * `legacy-hold` is NOT decoration: §5.2's fourth row retires the ×1.35 addition/removal policy for
+ * a resumed pre-058 legacy HOLD specifically, while an *unqualified* Claude route on a fresh
+ * selection keeps that factor as its declared incumbent fallback (§5.3 fallback selection). Both
+ * states carry the legacy descriptor, so the origin is the only thing that separates them.
+ */
+export type OverflowProjectionOrigin =
+    /** §5.2 row 1 — an admitted provider-measured base. P is **Q**, the outgoing model's profile. */
+    | "provider-measured"
+    /** §5.2 rows 2-3 — an ordinary-derived estimate. P is **E**, the accepted reading's profile. */
+    | "ordinary-epoch"
+    | "legacy-hold"
+    | "overflow-projection"
+
+/**
+ * CP-ctx-058 R11 — how a transaction's currency was OBTAINED.
+ *
+ * Not decoration, and not the same question as `OverflowProjectionOrigin`. Origin says where the
+ * VALUE came from (an ordinary epoch, a provider measurement, a prior projection); this says where
+ * the ARITHMETIC came from. The distinction is load-bearing at exactly one place — the executable
+ * counter — because a fresh binding's incumbent is whatever the current route declares, while a
+ * continuation's is whatever produced the number it is continuing, and those diverge the moment the
+ * session changes model.
+ */
+export type ProjectionCurrencyProvenance = "fresh-from-route" | "continued-from-stored"
+
+/**
+ * CP-ctx-058 R11 — THE TRANSACTION'S CURRENCY, AS ONE VALUE.
+ *
+ * ⚠ THIS TYPE EXISTS BECAUSE THE SAME DEFECT ARRIVED THREE TIMES. The currency was threaded as
+ * separate fields — a profile here, a route identity there, a carried kind somewhere else — and
+ * every consumer that needed "what arithmetic is this in?" answered it by re-deriving from the
+ * ROUTE. Three audit rounds each closed one such site while another still did it: the gate, then
+ * the executable counter, then the writeback. One value, built once, read everywhere is the only
+ * form in which that class cannot recur.
+ *
+ * PLAIN DATA, deliberately. `overflowBoundEffects` must stay a plain serializable value (see
+ * `OverflowCounterIdentity` above), so this carries the incumbent's KIND rather than its counter;
+ * `resolveTransactionCounter` is the one reader that turns a currency into executable arithmetic.
+ *
+ * The union is the invariant: a qualified profile and a declared incumbent are the only two shapes,
+ * and exactly one of them applies. Expressed structurally so `if (!currency.profile)` narrows to a
+ * present `incumbentKind` — the compiler enumerates the arms rather than a reviewer.
+ */
+export type ProjectionCurrency = {
+    /**
+     * The NORMALIZED arithmetic identity — the single answer to "in which currency is this number?"
+     *
+     * A qualified profile's id, or a declared incumbent's kind, EXCEPT that `claude2` and any
+     * `claude2x1` spelling normalize to the unscaled legacy profile id: a factor of exactly one is
+     * unscaled legacy arithmetic (B8), and treating it as a distinct currency would stall queue-first
+     * recovery on sessions whose arithmetic actually agrees.
+     *
+     * Emitted AND parsed by the constructor alone, so what a writeback stores a successor accepts.
+     */
+    readonly identity: string
+    readonly provenance: ProjectionCurrencyProvenance
+} & (
+    | {
+          /** A qualified profile denominates its own transaction, with no multiplier (EP-15). */
+          readonly profile: OverflowProjectionProfile
+          readonly incumbentKind: null
+      }
+    | {
+          readonly profile: null
+          /**
+           * The declared incumbent's counter kind — `bytelen`, `o200k`, `claude2`, `claude2x<factor>`.
+           * The factor rides IN the kind, which is why kind and factor are one field rather than two
+           * that can disagree. Always a kind `overflowCounterForKind` can reconstruct: the
+           * constructor validates that on both branches before storing it.
+           */
+          readonly incumbentKind: string
+      }
+)
+
+/**
+ * CP-ctx-058 §5.3 step 6 / EP-D-ii — the provenance that travels with the VALUE.
+ *
+ * "Each current/baseline value has one currency, not parallel ordinary/legacy values." This is that
+ * one currency, recorded rather than reconstructed — and the reason it can replace a numeric twin
+ * is that a successor step's real question is never "what would the old counter have said?" but
+ * "may I keep using this number, and what is it denominated in?"
+ *
+ * ⚠ `origin` REUSES `OverflowProjectionOrigin` deliberately. EP-D-i and EP-D-ii are two LIFETIMES
+ * of one provenance concept, not two concepts, and minting a parallel spelling here is how the two
+ * would drift into disagreeing about the same value's history. The transient transaction names
+ * where a projection STARTED; this names what produced the number now on the state.
+ */
+export interface ContextCountBasis {
+    origin: OverflowProjectionOrigin
+    /**
+     * What counted this value: a qualified profile id, or a declared fallback's own kind
+     * (`bytelen`, `claude2x1.35`) because no profile id names one. `null` only when no counter can
+     * be identified at all.
+     */
+    basisId: string | null
+    /** The counted scope — the ordinary epoch this value belongs to (§5.2 row 5). */
+    countedScope: string | null
+    /**
+     * §5.2 row 5 — "reasoning already consumed". Present on an OVERFLOW writeback, whose projected
+     * figure already contains the reasoning carry, so a successor cannot add it a second time. Its
+     * ABSENCE is meaningful: a value that never went through a writeback has consumed nothing.
+     */
+    consumedReasoning?: number
+    /**
+     * §5.4's degradation, CARRIED by derived successors "until an independently valid reading or
+     * baseline replaces the value". A degraded number does not become trustworthy because a later
+     * step re-derived from it, and that is the precise failure this field exists to prevent.
+     */
+    degradation: OverflowCountDegradation | null
+    /**
+     * R2′ — P'S OWN ARITHMETIC IDENTITY, and the reason it cannot be read off `countedScope`.
+     *
+     * `countedScope` says WHAT was counted — it is the ordinary epoch, and its descriptor is **E's**.
+     * This says in WHICH CURRENCY. The two diverge exactly when the projection was denominated in
+     * something other than the epoch's profile, which is the normal case for a measured base
+     * (P = Q) and for a declared incumbent.
+     *
+     * Reconstructing P from the scope silently rebuilt E: the audit measured a real **o200k** O
+     * value continuing under **Opus**, with or without the epoch cleared, and — because both sides
+     * of the comparison then came from the same descriptor — the continued transaction reported
+     * `requiresPValuation: false`, so a queue valued in E was admitted against a projection that
+     * was not in E.
+     *
+     * Stored rather than recomputed: for a declared incumbent the identity depends on the outgoing
+     * route's kind and factor, so recomputing it later against a changed route answers a different
+     * question than "what was this number counted in?".
+     */
+    projectionIdentity?: string | null
+    /**
+     * P itself, carried so the continuation can BIND it. The identity above is the authority for
+     * comparison; this is the executable descriptor triple that identity names, and it is `null`
+     * for a declared incumbent (whose identity is its kind, not a profile).
+     */
+    projectionProfile?: OverflowProjectionProfile | null
+    /**
+     * R7 — WHAT O'S COUNTED SCOPE ACTUALLY COVERED, by part.
+     *
+     * An O value is a TOTAL for the view at its moment: its `postReadingGrowth` term already priced
+     * those parts, including any withholding notices the same pass created. A successor must charge
+     * everything OUTSIDE this set exactly once, and nothing inside it twice.
+     *
+     * ⚠ COVERAGE IS PER-PART BECAUSE A MESSAGE INDEX CANNOT EXPRESS IT. Message identity cannot
+     * prove a message's parts unchanged: the audit appended a genuinely new tool part to the
+     * boundary message and an index-based rule dropped 452 tokens, while making the first new
+     * message the walker's own anchor dropped another 455 — the walk excludes `text`/`reasoning`
+     * at its anchor index by design, which is correct for a READING anchor (whose own parts are
+     * step-start/step-finish) and wrong for a coverage boundary.
+     *
+     * A message with NO covered part is new and carries the per-message overhead; a message with
+     * some covered parts is already accounted and carries only its new parts' content.
+     *
+     * ⚠ ii-b-2 — IDENTITY ALONE WAS NOT ENOUGH, AND THE GAP WAS MEASURED. A part can stay in the
+     * view under a stable id while its PRESENTED FORM changes — management rewrites a body, a
+     * compress-induced revision replaces one. Identity-only coverage skipped such a part entirely,
+     * so its new mass never entered any projection: a distill growing 2 → 30,011 left base and
+     * projection unchanged, omitting 30,009, and a real automatic CI-1 omitted 8. Each covered
+     * part therefore carries the form it was priced AT and the price it was given, so a successor
+     * can charge `current − priced` for exactly what changed and nothing for what did not.
+     */
+    coveredParts?: CoveredProjectionPart[] | null
+}
+
+/**
+ * One part inside a written O value: what it was, and what it cost.
+ *
+ * `tokens` and `mediaTokens` are denominated in the TRANSACTION'S currency (P) at the writeback —
+ * including for parts that sit inside the opaque provider base, which were never individually
+ * priced by the provider. That is deliberate and is §5.2 row 1's rule rather than a shortcut: the
+ * successor uses these only to form a CHANGE term (`current − priced`) for material that actually
+ * changed, so the provider's total is never retokenized or multiplied. A P-denominated reference
+ * on both sides of that subtraction is precisely what makes the difference meaningful.
+ *
+ * `null` amounts mean the writeback's own count FAILED for this part (§5.4). They are not zero: a
+ * successor that cannot subtract a real price must charge the complete presented AFTER body
+ * instead, which §5.4's growth row already requires of a failed before/after calculation.
+ */
+export interface CoveredProjectionPart {
+    readonly id: string
+    /** `presentedFormIdentity(kind, texts)` — the same identity the informational basis uses. */
+    readonly formId: string
+    /** Counted tokens in P; `null` when the writeback's count failed. */
+    readonly tokens: number | null
+    /** The heuristic image-media allowance in P; `null` when the writeback's count failed. */
+    readonly mediaTokens: number | null
+}
+
+/**
+ * §5.4's degradation record: what degraded, from which P, and what was dropped.
+ *
+ * Accumulated ON the transaction during the step rather than returned, because the failures happen
+ * inside counting helpers several frames below the site that reports. `status` is the label §5.4
+ * mandates (`bytelen-degraded-from-<profileId>`); `terms` names the affected terms; and dropped
+ * candidates are kept SEPARATE from degraded terms because they are different §5.4 rows with
+ * different consequences — a dropped candidate is credited zero, a degraded term is over-charged.
+ */
+export interface OverflowCountDegradation {
+    status: string
+    profileId: string | null
+    terms: string[]
+    droppedCandidates: string[]
+}
+
+/**
+ * CP-ctx-058 §5.3 step 2 — THE LINEAGE-BOUND PROJECTION CONTEXT (EP-D-i).
+ *
+ * One transform, one currency. Before this existed, `getProjectionBase` took the legacy Claude-2
+ * twin for a `derived` base while every local term — growth, suppression, candidates, reach — was
+ * denominated in the overflow counter, so the projection subtracted a figure in one basis from a
+ * figure in another: "an upper bound minus an upper bound is not an upper bound."
+ *
+ * TRANSIENT (EP-D-i). Per-transform, discarded with the step, never persisted — verified against
+ * `persistence.ts`'s field-by-field allowlist, `migration.ts` and `fork.ts`, with
+ * `ordinaryCounterEpoch` as the positive control that the search could find a field at all. The
+ * counterpart lifetime — provenance that must travel with the VALUE across transforms (EP-D-ii) —
+ * is a different home and is NOT this field.
+ */
+export interface OverflowProjectionTransaction {
+    /**
+     * P. `null` means this transaction takes the DECLARED INCUMBENT overflow fallback
+     * (`resolveOverflowTokenCounter` over `identity`) — which is the honest answer for an
+     * unqualified route, not a missing value. §5.3: "Unqualified/unavailable routes retain
+     * declared per-job incumbent fallback until qualification."
+     *
+     * R11 - P NOW LIVES ON `currency`, which carries the incumbent's kind beside it. The two were
+     * separate fields, and every consumer that needed "which arithmetic is this?" re-derived the
+     * incumbent half FROM THE ROUTE; three audit rounds each closed one such site while another
+     * still did it. `currency.profile` is exactly what this field held; `currency.incumbentKind` is
+     * what a `null` here used to leave to a route lookup at each consumer.
+     */
+    currency: ProjectionCurrency
+    /**
+     * The route this step is bound to. Still carried - it is the outgoing request's resolved
+     * identity, and a FRESH currency is constructed from it - but it is no longer a currency source
+     * for any consumer: the constructor reads it once, and `currency` answers every later question.
+     */
+    identity: OverflowCounterIdentity
+    origin: OverflowProjectionOrigin
+    /** The OUTGOING request this projection is for — identity and its limits. */
+    outgoing: {
+        providerId: string | null
+        modelId: string | null
+        apiModelId: string | null
+        inputLimit: number | null
+        contextLimit: number | null
+    }
+    /** The provider reading the base is denominated against, when there is one. */
+    reading: ProviderReadingIdentity | null
+    /** The counted scope: the ordinary epoch the base belongs to. */
+    countedScope: string | null
+    /**
+     * The transaction base, finalized from the SAME transition that resolved P and before
+     * `applyManagement` mutates anything. `null` when no usable count exists (§5.2's last row).
+     */
+    base: number | null
+    degradation: OverflowCountDegradation | null
+    /**
+     * CP-ctx-058 L5a fixes B1 — **P differs from E**, so the queue's staged effects (which are
+     * valued in E) are *unvalued in P*.
+     *
+     * This is §5.3 step 4's own failure clause reached early rather than a new rule: valuing the
+     * queue's certified affected topology in P is L5b's work, and until it exists preflight must
+     * NOT auto-apply such a queue — it retains it and continues withholding recovery. Auto-applying
+     * would subtract an E-denominated saving from a P-denominated projection, which is the mixed
+     * basis §5 exists to close, arriving by a different door.
+     *
+     * `false` whenever P and E agree, which is the ordinary case; the flag must never disable
+     * queue-first recovery for a session whose currencies match.
+     */
+    requiresPValuation: boolean
+    /**
+     * CP-ctx-058 L5a fixes 2 — the basis the PROJECTION actually counts through, as an id the
+     * first-use ledger can be asked about.
+     *
+     * Set at counter resolution: a qualified profile's `profileId`, or a declared fallback's own
+     * kind (`bytelen`, `claude2x1.35`) because no profile id names one. It exists because the
+     * notice gate was testing the ORDINARY selection's fallback id (`legacy-claude2`) against a
+     * ledger the projection had marked with `o200k` — a mismatch that silenced every overflow-only
+     * disclosure. The gate reads this instead of assuming the two jobs share an id.
+     *
+     * Recording it is NOT a claim that counting happened; `markingCounter` decides that on use.
+     */
+    projectionBasisId?: string | null
+    /**
+     * The transform bound nothing this step, and this record is the PREVIOUS step's.
+     *
+     * Kept rather than deleted so a consumer can tell "no transaction" from "a transaction that no
+     * longer describes this step" — but never read as current. `updateContextUsage` returns on
+     * three guards above the binding, and a stale record presented as bound is exactly the
+     * misdenomination C-4 and §5.3 step 3 exist to prevent.
+     */
+    stale?: boolean
+    /**
+     * R7 — this projection CONTINUES a prior overflow value, and these parts are already inside it.
+     *
+     * Set only by `applyRetainedOverflowContinuation`, copied from the retained basis. Its presence
+     * is what distinguishes "this step continues O" from "this step's own writeback has just set
+     * `origin` to overflow-projection", which is why consumers key on this field rather than on
+     * `origin`. The growth walk charges every part outside this set exactly once, and charges a
+     * part INSIDE it only for what its form has changed by since it was priced (ii-b-2).
+     */
+    coveredParts?: CoveredProjectionPart[] | null
+    /**
+     * R8 — E FOR THE GATE: the arithmetic identity that VALUED THE QUEUE.
+     *
+     * Resolved from the session's **retained ordinary epoch** (unscaled legacy when it names none)
+     * by one helper used on both binders, and stored here so the gate never re-derives it from
+     * whatever epoch happened to be handed to the builder.
+     *
+     * ⚠ THE SEPARATION IS THE POINT. The overflow-only binder legitimately passes a SYNTHETIC epoch
+     * built from the outgoing model, because that is how a session with no ordinary accounting
+     * obtains a P at all. Reusing that value for the gate compared P against itself: the audit
+     * measured the ordinary binder reporting `requiresPValuation: true` while overflow-only reported
+     * **false** on the identical 56,732 case, with actual E still Opus (physically distinct — 1,799
+     * vs 901 on the same text). A queue valued in E was then admitted against a projection that was
+     * not in E, on the one path that has no ordinary accounting to correct it.
+     */
+    gateEpochIdentity?: string
 }
 
 /**
@@ -2102,7 +2506,7 @@ export interface ContextUsageTransition {
          * The triple therefore travels as one `ContextCountUpdate`, which the applier hands
          * straight to the sole setter. Pinned by `tests/context-count-provenance.test.ts`.
          */
-        count: ContextCountUpdateWithCounterpart
+        count: ContextCountUpdateWithBasis
     } & Pick<
         ContextAwareness,
         | "overflowReasoningCarry"
@@ -2184,37 +2588,117 @@ export interface OverflowCurrencyEffects {
     perIntent: Record<string, { preReading: number; postReading: number; provenCredit: number }>
 }
 
-export interface LegacyPathEffects {
-    counterId: string
-    representation: "staged-placeholder" | "bound-real"
-    finalSignedDelta: number
-    nonnegativeManagedCredit: number
-    perIntent: Record<string, { before: number; after: number; credit: number }>
-}
-
 /**
- * V2 — the staged-placeholder application arithmetic the OVERFLOW-PREFLIGHT path applies, in
- * both currencies, partitioned by the MANAGEMENT ANCHOR.
+ * The application arithmetic the OVERFLOW-PREFLIGHT path applies, partitioned by the
+ * MANAGEMENT ANCHOR.
  *
- * A distinct arm rather than a reading of `legacyPathEffects`, because the three values are
- * genuinely different questions. V3 (`legacyPathEffects`, `bound-real`) is `r - s` and answers
- * "what did the committed bytes cost"; V2 is `r - p` and answers "what does the path that
- * applies before a real summary exists report". Preflight consumes V2 by design (CP-053), and
- * bind's provider-reading partition in `overflowEffects` answers a third question again.
+ * A distinct arm rather than a reading of `ordinaryEffects`, because the values answer
+ * genuinely different questions. `ordinaryEffects` partitions nothing — it carries one
+ * signed total — and bind's `overflowEffects` partitions by the provider READING, which is a
+ * third question again (§6.1: pre/post-reading attribution). **The management-anchor split
+ * lives only here**, which is why preflight cannot substitute either of the others.
+ *
+ * ⚠ CP-ctx-058 §5.3 step 5 / §6 row 8 — THE REPRESENTATION IS NOW DISCRIMINATED, and on the
+ * bound path it is `bound-real`. Preflight used to consume V2, the staged-PLACEHOLDER
+ * arithmetic: for one counted compress with removed mass `r`, staged placeholder summary `p`
+ * and real summary `s`, it applied `r - p` while the commit actually cost `r - s`. Bind was
+ * already handed a real-summary callback (`countSummaryTokens`) and already computed the
+ * corrected per-intent values — CP §6 row 8's complaint is exactly that preflight "keeps an
+ * unused actual-summary callback beside prepared placeholder credit". It now consumes the
+ * correction, applied to the anchor side each intent belongs to, so `totalDelta` here equals
+ * `ordinaryEffects.finalSignedDelta` by construction rather than by coincidence.
+ *
+ * The first two values are the codebase's one vocabulary for "plan" versus "committed bytes".
+ * They formerly also spelled `LegacyPathEffects.representation`; L6b retired that record with the
+ * twin, and the vocabulary is now single-homed here.
+ *
+ * ⚠ THE THIRD VALUE CORRECTS A CLAIM THIS DOCBLOCK USED TO MAKE. It read: "`staged-placeholder`
+ * remains reachable and remains TRUTHFUL on the DEGRADED (unbound) route … a batch that never
+ * bound a commit has no real summary to be denominated against". The premise is false. A
+ * degraded batch DOES commit real summary bytes — `buildDegradedRecords` reads
+ * `candidate.compressSummaries`, which `computeQueueApplication` built with the REAL allocated
+ * block ID — so it stored `s` while consuming `r - p`. What degraded mode lacks is a bound
+ * commit, not a real summary. `degraded-real-summary` is that route denominated in the bytes it
+ * actually stored; `staged-placeholder` now means only what it says — nothing corrected it —
+ * and survives as the honest label when the correction itself cannot be counted (§5.4: no number
+ * from X reported solely as Y). §5.5's "distinct planned/bound-real representation scopes" is
+ * preserved by keeping every form, each where it is true, with the discriminator naming which.
  *
  * It is sealed because it is APPLIED. The bound digest previously covered V1, the overflow arm
  * and V3 only, so perturbing the carried placeholder `p` moved the applied preflight legacy
  * base while every hashed arm stayed put — two candidates with different applied arithmetic
- * could share one bound identity (Gate C B2a).
+ * could share one bound identity (Gate C B2a). The seal's PURPOSE survives this change and its
+ * discriminator moves with it: what is applied is now the bound-real anchor partition, which no
+ * other hashed arm carries (`ordinaryEffects` hashes `finalSignedDelta`, never the split).
  */
 export interface StagedApplicationEffects {
-    readonly representation: "staged-placeholder"
+    readonly representation: "staged-placeholder" | "bound-real" | "degraded-real-summary"
     readonly totalDelta: number
     readonly preAnchorDelta: number
     readonly postAnchorDelta: number
-    readonly legacyTotalDelta: number
-    readonly legacyPreAnchorDelta: number
-    readonly legacyPostAnchorDelta: number
+}
+
+/**
+ * CP-ctx-058 §5.3 step 4 — what ONE queue application actually does, VALUED ONCE.
+ *
+ * WHY A RECORD RATHER THAN A CALLBACK PASSED TO EACH INSTALL. `installStagedQueue` runs TWICE per
+ * explicit execute — once over the shallow-cloned `projected` state whose bytes `persist` writes
+ * (`execute.ts` `projectPostInstallState`), once over live state. While each install held a
+ * `RealSummaryValuation`, each invoked it afresh, so the persisted and live denominations were
+ * two independent evaluations that agreed only because the counter happened to be deterministic.
+ * Measured: a counter failing on exactly one of the two invocations produced a persisted legacy
+ * base of 19,485 against a live 19,486, and reversing WHICH invocation failed reversed which side
+ * was wrong. One record, computed before either install and read by both, makes the agreement
+ * structural. `installStagedQueue` no longer takes a valuation AT ALL — the datum that enabled the
+ * second evaluation is absent from the parameter list rather than guarded by a comment.
+ *
+ * ONE CREDIT RULE, NOT TWO. A superseded note here and at `installQueueApplication` claimed the
+ * routes credited under "different RULES" — that `creditedTokens` was "the raw sum of every staged
+ * `max(0, plannedDelta)`" while the bound arm applied a zero-credit rule to a subsumed intent.
+ * FALSE, and measured false: `computeQueueApplication` accumulates `creditedTokens` from
+ * `countedContributions` (`creditedTokens += Math.max(0, ordinaryDelta)` where `ordinaryDelta` is
+ * the COUNTED contribution), which is the very producer `compileQueue` reads for
+ * `nonnegativeManagedCredit`. A covered prune measured staged saving 307 and counted contribution
+ * 0 on BOTH sides. The real divergence was never the rule: it was that only the bound side
+ * rebuilt a compress intent's `after` from the committed summary bytes. Parity is therefore both
+ * routes reading ONE record built under the one rule, not a rule change.
+ *
+ * `perIntentSummaryAfter` carries the committed per-compress `after` for the agent-visible line
+ * items, so the degraded route reports the summary it actually stored rather than the placeholder
+ * it carried. It is keyed by `seq` for the same reason `preAnchorBySeq` is: the producer already
+ * decided it, and a second derivation is free to disagree.
+ *
+ * ⚠ THE DUAL-CURRENCY ASYMMETRY THIS DOCBLOCK USED TO RECORD IS GONE, RESOLVED RATHER THAN
+ * REBALANCED. It read that the deltas were "genuinely dual-currency — overflow preflight applies
+ * `legacyPreAnchorDelta` directly" while credit had one ordinary consumer, so a legacy credit
+ * would have been a third unread twin. L5b-i(b2-i) recorded that omission as reversing "if L6's
+ * twin retirement produces a legacy credit consumer". L6b retired the twin and produced none:
+ * preflight now applies the single-currency `preAnchorDelta`, so there are THREE deltas in ONE
+ * currency and `credit` is denominated the same way its one consumer
+ * (`state.stats.manageTokenCounter`) always was.
+ */
+export interface AppliedEffectsRecord extends StagedApplicationEffects {
+    /** Ordinary lifetime credit, under the ONE rule above. Never the placeholder plan. */
+    readonly credit: number
+    /** seq → the committed ordinary summary valuation, compress intents only. */
+    readonly perIntentSummaryAfter: ReadonlyMap<number, number>
+    /**
+     * seq → this intent's SIGNED ordinary certified-closure sibling delta (CI-1), compress
+     * intents only. Positive is a saving; negative is growth — the induced stub exceeding the
+     * body it replaces — which is the one direction the transport floor cannot absorb.
+     *
+     * Carried BESIDE `perIntentSummaryAfter` rather than folded into it, because the two answer
+     * different questions: what this compress's summary cost, and what the siblings it pruned in
+     * a RETAINED parent cost. The agent-visible line items need both, so that a row's
+     * `before − after` remains its own `plannedDelta` and the rows still sum to the reported
+     * total. Folding them would make a growth-heavy closure look like a larger summary.
+     *
+     * ONE CURRENCY, since L6b. This map formerly said "ORDINARY ONLY", distinguishing itself from
+     * a legacy sibling term that reached the deltas without a per-intent reader. That term is
+     * retired with the twin: the deltas and this map are now denominated identically, so the
+     * qualifier names no remaining distinction.
+     */
+    readonly perIntentSiblingDelta: ReadonlyMap<number, number>
 }
 
 /** No commit boundary; NO blockId — the draft type cannot carry either (F-67). */
@@ -2337,8 +2821,6 @@ export interface UnboundComposedQueuePlan {
     intents: IntentDisposition[]
     ordinaryEffects: OrdinaryCurrencyEffects
     overflowEffects: OverflowCurrencyEffects
-    /** V2: incumbent BODY counter over the exact staged-placeholder populations. */
-    legacyPathEffects: LegacyPathEffects
     displaySummaries: string[]
     commitDraft: BoundaryFreeCommitDraft
 }
@@ -2443,9 +2925,7 @@ export interface BoundCommitCandidate {
     regionEvidence: Array<{ key: AsyncRegionKey; evidence: AsyncRegionTargetEvidence }>
     ordinaryEffects: OrdinaryCurrencyEffects
     overflowEffects: OverflowCurrencyEffects
-    /** V3: incumbent BODY counter over exact bound-real bytes. */
-    legacyPathEffects: LegacyPathEffects
-    /** V2: the staged-placeholder arithmetic overflow preflight applies, sealed because applied. */
+    /** The anchor-partitioned arithmetic overflow preflight applies, sealed because applied. */
     stagedApplicationEffects: StagedApplicationEffects
     /** Over generation/raw identity/intents/real IDs/topology/bytes/effects (§2.15). */
     boundFingerprint: string

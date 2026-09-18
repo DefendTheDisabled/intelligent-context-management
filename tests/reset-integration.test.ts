@@ -24,6 +24,10 @@ let buildOverflowDirectiveText: any
 let createExecuteTool: any
 let createSystemPromptHandler: any
 let computeUsableCapacity: any
+// CP-ctx-058 §5.3 step 4 — the two producers `stagePostAnchorAdditiveCompress` must agree with.
+let addCompressedBlockHeader: any
+let countBody: any
+let activeOrdinaryCounter: any
 
 before(async () => {
     const stateModule = await import("../lib/state/state.js")
@@ -40,6 +44,8 @@ before(async () => {
     ))
     ;({ createExecuteTool } = await import("../lib/tools/execute.js"))
     ;({ computeUsableCapacity } = await import("../lib/hooks.js"))
+    ;({ addCompressedBlockHeader } = await import("../lib/tools/compress-utils.js"))
+    ;({ countBody, activeOrdinaryCounter } = await import("../lib/state/ordinary-accounting.js"))
 })
 
 const noopLogger: any = {
@@ -523,25 +529,89 @@ function stagePreAnchorPrune(state: any, plannedDelta: number): void {
 }
 
 /**
+ * The block ID an empty `u4State` session allocates for its first compress. The committed
+ * summary's header and footer carry it, so the premise below is stated against this ID and
+ * `assertAdditiveCompressPremise` re-checks it against what the apply actually allocated.
+ */
+const U4_FIRST_BLOCK_ID = 1
+
+/**
+ * Genuinely ~10K of summary text. It is REAL rather than declared for the reason recorded on
+ * `stagePostAnchorAdditiveCompress` below.
+ */
+const ADDITIVE_SUMMARY = "NET ADDITIVE SUMMARY LINE ".repeat(1_150)
+
+/**
  * A compress over the POST-anchor `a2` whose summary is LARGER than what it removes — the
  * net-additive shape design audit F-2 names, and the reason `totalDelta` and `preAnchorDelta`
  * can carry opposite signs.
+ *
+ * ⚠ FIXTURE PREMISE, RE-DERIVED (CP-ctx-058 §5.3 step 4). This helper used to declare
+ * `newSummaryTokens = |plannedDelta| + 100` — 9,100 for the −9,000 case — over an
+ * `expandedSummary` of `"S".repeat(400)`, which the session's own counter values at ~222. The
+ * declared placeholder was therefore ~8,878 tokens larger than the bytes the apply actually
+ * commits, a state live staging cannot produce: `compress.ts:774–808` derives `newSummaryTokens`
+ * by counting `addCompressedBlockHeader(…, expandedSummary)`, so declared and committed differ in
+ * production only by the block ID's digits.
+ *
+ * The divergence was INVISIBLE until an apply denominated itself in committed bytes, at which
+ * point these cases reported the −8,878 correction as though it were the queue's own arithmetic
+ * (`totalDelta` −1,000 → 7,878) and one of them flipped its reset verdict. The defect was the
+ * fixture's, not the production change's — technique 6, `context-management:1048`: assert the
+ * fixture's own premise so a malformed fixture fails as a fixture.
+ *
+ * So the summary is now genuinely large and the declared figures are COMPUTED FROM IT, in both
+ * currencies, through the same counters the two application routes use. `plannedDelta` — the only
+ * quantity these cases are actually about — is preserved exactly by deriving `liveRemoved` from
+ * it rather than fixing it at 100: `liveRemoved − newSummaryTokens` is `plannedDelta` by
+ * construction, in both currencies, so every delta, partition and boundary verdict below is
+ * unchanged while the correction is ZERO instead of fictional.
  */
 function stagePostAnchorAdditiveCompress(state: any, plannedDelta: number): void {
+    const committed = addCompressedBlockHeader(U4_FIRST_BLOCK_ID, ADDITIVE_SUMMARY)
+    const ordinarySummary = countBody(activeOrdinaryCounter(state), committed)
+    const legacySummary = countBody(state.ordinaryCounters.legacy, committed)
+    // PREMISE: the summary is large enough that a net-additive compress still removes a positive
+    // amount. A counter or text change that broke this would otherwise stage a negative
+    // `liveRemoved` and read as a production defect rather than fixture drift.
+    assert.ok(
+        ordinarySummary + plannedDelta > 0 && legacySummary + plannedDelta > 0,
+        `PREMISE: the committed summary (${ordinarySummary}/${legacySummary}) exceeds |${plannedDelta}|`,
+    )
     stageOperation(state, {
         tool: "compress",
         outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         anchorMessageId: "a2",
-        expandedSummary: "S".repeat(400),
+        expandedSummary: ADDITIVE_SUMMARY,
         consumedBlockIds: [],
         manageableToolIds: ["c2"],
         manageableMessageIds: ["a2"],
         preserveCallIds: [],
-        newSummaryTokens: Math.max(0, -plannedDelta) + 100,
-        liveRemoved: 100,
+        newSummaryTokens: ordinarySummary,
+        liveRemoved: ordinarySummary + plannedDelta,
+        legacyTokens: { removed: legacySummary + plannedDelta, summary: legacySummary },
         plannedDelta,
         origins: new Map(),
     } as any)
+}
+
+/**
+ * The premise `stagePostAnchorAdditiveCompress` establishes, re-checked against what the apply
+ * ACTUALLY committed rather than against the helper's own inputs.
+ *
+ * Stated this way it is not circular: it reads the stored summary out of the applied state and
+ * the declared placeholder off the record the apply produced, so it fails if the block ID moves,
+ * if the header format changes, or if either counter stops agreeing with the one the helper used.
+ */
+function assertAdditiveCompressPremise(state: any): void {
+    const stored = state.compressSummaries.at(-1)
+    assert.equal(stored?.blockId, U4_FIRST_BLOCK_ID, "PREMISE: the expected block ID was allocated")
+    assert.equal(
+        countBody(activeOrdinaryCounter(state), stored.summary),
+        countBody(activeOrdinaryCounter(state), addCompressedBlockHeader(U4_FIRST_BLOCK_ID, ADDITIVE_SUMMARY)),
+        "PREMISE: the committed bytes are the ones the declared placeholder was computed from, " +
+            "so the real-summary correction is zero and the deltas below are the queue's own",
+    )
 }
 
 function runOverflowApply(state: any) {
@@ -628,6 +698,7 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
 
         await runExplicitApply(state)
 
+        assertAdditiveCompressPremise(state)
         assert.equal(state.phaseHadManagementTool, true)
         assert.equal(
             state.contextAwareness.lastTokenCount,
@@ -659,6 +730,7 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         const applied = runOverflowApply(state)
 
         assert.ok(applied)
+        assertAdditiveCompressPremise(state)
         assert.equal(applied.totalDelta, -1_000, "net ADDITIVE overall")
         assert.equal(applied.preAnchorDelta, 8_000, "yet genuinely recovering pre-anchor capacity")
         assert.equal(
@@ -683,6 +755,7 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         const applied = runOverflowApply(state)
 
         assert.ok(applied)
+        assertAdditiveCompressPremise(state)
         assert.equal(applied.totalDelta, -1_000, "net additive, exactly as above")
         assert.equal(applied.preAnchorDelta, 1_000)
         assert.equal(state.phaseHadManagementTool, true)

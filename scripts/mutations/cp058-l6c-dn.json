@@ -1,0 +1,22 @@
+{
+  "landing": "CP-ctx-058 L6b - the twin is out of lib/: does anything DETECT its return? — single-row re-run: dn",
+  "note": "Generated programmatically from cp058-l6.json. knownRed is carried verbatim through JSON, never retyped, and verified ordinally equal to the parent's before writing.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "dn",
+      "description": "CP 5.6 POPULATION (d) - THE REDUCED-CARRY FORK ARMS NOTHING. `reducedForkContextAwareness` keeps dropping the compression and the baseline but no longer records the identity of the reading the child INHERITED, so F2-FIRST-PROJECTION is disarmed. This is exactly the shape `fork.ts:824-840` argues against: dropping the baseline is necessary and NOT sufficient, because the baseline governs only a CARRIED estimate while the backward scan will happily find the inherited reading for itself and denominate against a view the child no longer renders. Under this mutation the child's first projection anchors at a stale reading instead of full-projecting, which is the stale-LOW direction the transport floor cannot absorb. PAIRED WITH `dp` DELIBERATELY: `dn` breaks the ARMING while leaving the reduced route reachable, `dp` breaks the ROUTE while leaving the arming intact, so each kills a different half of the same leaf's evidence.",
+      "file": "lib/fork.ts",
+      "find": "    const armed = cutoff === undefined ? {} : { inheritedReadingCutoff: cutoff }",
+      "replace": "    const armed = {}\n    void cutoff",
+      "type": "type-1",
+      "expectKills": [
+        "REDUCED CARRY: a reverted anchor drives the real handler down `fork.ts:136`, and the child arms full projection",
+        "RELEASE: the same child earning its own reading stands the correction down, and the projection FALLS"
+      ]
+    }
+  ]
+}

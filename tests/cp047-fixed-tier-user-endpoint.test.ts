@@ -38,6 +38,7 @@ import {
     createTestSessionState as createRawSessionState,
     establishTestOrdinaryEpoch,
     TEST_REQUEST_OBSERVATION,
+    recordAliasProvenance,
 } from "./ordinary-epoch-fixture.js"
 import { buildTopologyBlock } from "../lib/messages/topology-adapter.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
@@ -108,6 +109,11 @@ function blockFor(raw: any[]): string {
     // Without this the counter answers `unavailable (no current request to screen against)` - a
     // correct product answer that would make every assertion below exercise the degenerate path.
     state.modelLimitsFor = TEST_REQUEST_OBSERVATION
+    // CP-ctx-058 L4 fixes 2 (R2): the first-reading gate requires ATTRIBUTION, and an alias on
+    // `info` is not attribution. Production records a corroborated identity at `chat.params` for
+    // every request; this fixture predates the gate and supplied only the alias, so its reading was
+    // `unknown` and the tier withheld. Duty unchanged — see `recordAliasProvenance`.
+    recordAliasProvenance(state, raw as any)
     state.agentName = "test-agent"
     state.contextAwareness.activated = true
     state.contextAwareness.managementPhaseActive = true

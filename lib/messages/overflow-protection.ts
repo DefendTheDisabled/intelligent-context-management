@@ -7,8 +7,11 @@ import {
     type PluginConfig,
 } from "../config"
 import type {
+    ContextCountBasis,
+    CoveredProjectionPart,
     OverflowCounterIdentity,
     OverflowOutcome,
+    OverflowProjectionTransaction,
     OverflowRecoveryTier,
     OverflowWarning,
     OverflowWithheldEntry,
@@ -19,7 +22,9 @@ import type {
     WithParts,
 } from "../state"
 import { setContextCount } from "../state"
-import { bodyCounterId, currentLegacyPathCount } from "../state/ordinary-accounting"
+// `currentLegacyPathCount` is NO LONGER IMPORTED: CP-ctx-058 L5a removed this module's only call,
+// in `getProjectionBase`. The predicate itself survives for the consumers L6 owns (`execute.ts`'s
+// explicit path, `sweep.ts`'s detached base) — it left the projection, not the codebase.
 import { applyRequestPresentation } from "./request-presentation"
 import { TASK_FOLD_LINE } from "./task-fold-line"
 import {
@@ -30,6 +35,23 @@ import {
     type AsyncCallbackClassificationMap,
 } from "./async-task-return"
 import { isVisibleHostUserMessage } from "./utils"
+import { anchorPartSide } from "../state/utils"
+// ii-b-2 — the SAME form identity the informational basis uses to decide whether a cached amount
+// may be reused. Reused rather than re-coined deliberately: "has this presented form changed?" is
+// one question, and two answers to it drift. Acyclic — `informational-basis` imports only
+// `node:crypto`, the state types, `ordinary-accounting` and `context-observation`, none of which
+// reach this module.
+import { presentedFormIdentity } from "./informational-basis"
+import {
+    degradationLogFields,
+    degradedBatchTokens,
+    recordDroppedCandidate,
+    projectionWritebackBasis,
+    recordProjectionWriteback,
+    resolveTransactionCounter,
+    tryCount,
+    tryCountBatch,
+} from "./overflow-currency"
 import type { Logger } from "../logger"
 import {
     getDisplayCeiling,
@@ -47,7 +69,16 @@ import {
 import { markPersistPending } from "../state/persistence"
 
 const TOOL_RESULT_OVERHEAD = 65
-const PER_MESSAGE_OVERHEAD = 4
+/**
+ * The per-message framing allowance, and it is EXPORTED rather than copied.
+ *
+ * `estimatePostReadingGrowthForOverflow` adds `messageCount * PER_MESSAGE_OVERHEAD` outside its
+ * degradation branch, and CP §6 row 3 names the same quantity "genuine removed-part overhead". The
+ * design-C queue valuation (`projection-queue-valuation.ts`) needs exactly this number so that a
+ * message removed WHOLE credits its framing in P, and a second definition of a framing constant is
+ * the drift class this CP has closed at four separate addresses. One home, two readers.
+ */
+export const PER_MESSAGE_OVERHEAD = 4
 const FUTURE_ICM_INJECTION_BUDGET = 3_000
 const MESSAGE_ID_TAG_BUDGET = 10
 /**
@@ -205,13 +236,323 @@ const getOverflowConfig = (config: PluginConfig) =>
  * Provider readings and dedicated-overflow O rebases are common origins; legacy arithmetic keeps
  * its own count. With neither journal carrying a change, both additional charges are zero.
  */
+/**
+ * CP-ctx-058 L5a fixes — ONE degradation record per transaction, emitted where the facts exist.
+ *
+ * The `Overflow projection` log already carries any degradation known AT PROJECTION TIME, but the
+ * two most operationally important details are not known then: dropped candidates and the reach
+ * fallback both arise during candidacy, which runs AFTER the projection has crossed the trigger.
+ * So the projection record could report a clean transaction while capacity was being lost to
+ * uncountable candidates — the diagnostic was structurally unable to say so.
+ *
+ * Emitted at the two exits where overflow ACTED, which are mutually exclusive, so "one record per
+ * transaction" holds by construction rather than by a de-duplication flag.
+ */
+function logTransactionDegradation(state: SessionState, logger: Logger): void {
+    // Refuses a stale record for the same reason every other consumer does, and the consistency is
+    // load-bearing rather than tidy: if the counter resolver declines a stale transaction then no
+    // degradation is ever recorded ON one, so reading it here could only ever republish a PREVIOUS
+    // step's degradation as this step's.
+    const transaction = boundProjectionTransaction(state)
+    const fields = degradationLogFields(transaction?.degradation)
+    if (!fields) return
+    logger.debug("Overflow transaction degradation", {
+        ...fields,
+        boundProjectionProfile: transaction?.currency.profile?.profileId ?? null,
+        boundProjectionOrigin: transaction?.origin ?? null,
+    })
+}
+
+/**
+ * CP-ctx-058 L5b-ii — THE ONE READ OF THE BOUND TRANSACTION, and the one place `stale` is obeyed.
+ *
+ * `updateContextUsage` MARKS the carried record `stale` on each of its three early-return guards
+ * rather than deleting it, so "no transaction" and "a transaction that no longer describes this
+ * step" stay distinguishable (`types.ts`'s `stale` docblock). L5a fixes recorded the other half as
+ * a deliberate residual: the flag was *set* and no consumer refused the flagged record, so every
+ * consumer below still read last step's P, base and scope as though bound today — which is exactly
+ * the misdenomination C-4 and §5.3 step 3 exist to prevent, surviving one field over.
+ *
+ * Refusing it here means a guarded step falls to `resolveStepOverflowCounter`'s tier 2/3 (bound
+ * identity, else a fresh scan) and to the raw scalar base — the pre-transaction behaviour, which is
+ * the honest answer for a step whose accounting never ran. Single-homed so the refusal cannot be
+ * restated per call site and then omitted at one of them.
+ */
+function boundProjectionTransaction(
+    state: SessionState,
+): OverflowProjectionTransaction | undefined {
+    const transaction = state.overflowBoundEffects?.transaction
+    return transaction && transaction.stale !== true ? transaction : undefined
+}
+
+/**
+ * R7 — every part already inside the number a writeback is about to store, single-homed for both
+ * writeback exits.
+ *
+ * ⚠ THE WHOLE VIEW, NOT A TAIL. An O value is a TOTAL for the view at its moment: the base accounts
+ * for everything up to the accepted reading and the growth term for everything after it, so between
+ * them they cover every part present. Recording only the growth-walked tail would leave the earlier
+ * parts uncovered and a successor would re-charge them.
+ *
+ * Withholding notices are covered for free and correctly: this runs at the writeback, after the
+ * same pass installed them, so a notice part is simply a part in the view.
+ *
+ * PER-PART, because a message index cannot express coverage — a message's parts can change under a
+ * stable id, and the walk's anchor-index rule deliberately excludes `text`/`reasoning` at the anchor
+ * (right for a READING anchor, whose own parts are step-start/step-finish; wrong for a coverage
+ * boundary, where it silently dropped genuinely new content).
+ */
+/**
+ * R7 — a continued O value's coverage as a lookup, or `null` when this step continues nothing.
+ *
+ * `null` rather than an empty set: an empty set and "no continuation" must not be the same value,
+ * because an empty coverage would silently mean "charge everything", which is what a non-continuing
+ * step already does through its ordinary anchor.
+ */
+function coverageFor(
+    transaction: OverflowProjectionTransaction | undefined,
+): ReadonlyMap<string, CoveredProjectionPart> | null {
+    const covered = transaction?.coveredParts
+    if (!covered || covered.length === 0) return null
+    return new Map(covered.map((part) => [part.id, part]))
+}
+
+/**
+ * ii-b-2 — THE PRESENTED CONTRIBUTION OF ONE PART, DEFINED ONCE.
+ *
+ * The writeback that PRICES a covered part and the walk that RE-PRICES it must agree, to the byte,
+ * about what that part contributes; two definitions of "a part's presented form" is the drift class
+ * this CP has closed three times over at other addresses. So both go through here, and the walk's
+ * uncovered arm does too — its branches below are now a policy layer over this one description
+ * rather than a second copy of it.
+ *
+ * `null` means the part contributes nothing at all: a step marker, or a value that will not
+ * serialize (the walk's pre-existing `catch`, which deliberately charges nothing for plugin
+ * metadata). Such a part is not recorded as covered either, so the two sides stay symmetric.
+ *
+ * The ANCHOR RULE is NOT applied here, and that separation is the point. `includeAllParts` decides
+ * whether a reading anchor's own `text`/`reasoning` is charged; it says nothing about what the part
+ * IS. Mixing the two is exactly the conflation R7 removed when it deleted message-index anchoring.
+ */
+export function presentedPartContribution(
+    part: any,
+): { kind: string; texts: string[]; mediaTokens: number } | null {
+    if (part.type === "step-start" || part.type === "step-finish") return null
+    if (part.type === "tool") {
+        const texts = [...extractOverflowToolContent(part)]
+        let mediaTokens = 0
+        for (const attachment of getToolAttachments(part)) {
+            mediaTokens += appendImageMediaAccounting(attachment, texts)
+        }
+        return { kind: "tool", texts, mediaTokens }
+    }
+    if ((part.type === "text" || part.type === "reasoning") && typeof part.text === "string") {
+        return { kind: part.type, texts: [part.text], mediaTokens: 0 }
+    }
+    const texts: string[] = []
+    const imageTokens = appendImageMediaAccounting(part, texts)
+    if (imageTokens > 0) return { kind: "media", texts, mediaTokens: imageTokens }
+    try {
+        return { kind: "other", texts: [JSON.stringify(part)], mediaTokens: 0 }
+    } catch {
+        // Ignore non-serializable plugin metadata. Tool outputs dominate overflow cases.
+        return null
+    }
+}
+
+/**
+ * ii-b-2 — the parts inside the O value about to be written, each with the form it was priced AT
+ * and the price it was given.
+ *
+ * ⚠ THIS PRICES EVERY PART IN THE VIEW, INCLUDING THE ONES INSIDE THE OPAQUE PROVIDER BASE, and the
+ * cost is stated rather than hidden. It is one full-view tokenization per O writeback. That is
+ * within the established envelope of this path rather than new to it: whenever
+ * `requiresFullCurrentViewProjection` holds, `estimatePostReadingGrowthForOverflow` already
+ * tokenizes the entire view on the same step, and an O writeback only happens when overflow has
+ * actually triggered — an event that is about to rewrite the outgoing request.
+ *
+ * A failed count records `null`, never `0`: §5.4 requires withholding an amount rather than
+ * publishing a hole as a number, and the successor has a defined conservative answer for `null`.
+ */
+function coveredPartsForView(
+    state: SessionState,
+    messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
+    counter: OverflowTokenCounter,
+): CoveredProjectionPart[] {
+    const covered: CoveredProjectionPart[] = []
+    for (const msg of messages) {
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
+        for (const part of msg.parts ?? []) {
+            const p = part as any
+            if (typeof p.id !== "string" || p.id.length === 0) continue
+            const contribution = presentedPartContribution(p)
+            if (!contribution) continue
+            const counted = tryCountBatch(counter, contribution.texts)
+            covered.push({
+                id: p.id,
+                formId: presentedFormIdentity(contribution.kind, contribution.texts),
+                tokens: counted.ok ? counted.value : null,
+                mediaTokens: counted.ok ? contribution.mediaTokens : null,
+            })
+        }
+    }
+    return covered
+}
+
+/**
+ * ii-b-2 — was this retained O priced by a transform that BOUND a transaction?
+ *
+ * The question the unbound path has to answer is not "is this an O?" but "is this an O whose
+ * currency I cannot prove I still resolve?". `projectionIdentity` answers it directly: it is
+ * `transaction?.currency.identity ?? null` at the writeback, and `projectionCurrency` is the sole
+ * producer of a currency and never mints an empty identity. So a non-null value is a POSITIVE
+ * witness that a bound transform priced the number — not an absence being read as evidence.
+ *
+ * `origin` is checked first because the field is only meaningful for an overflow-written value; an
+ * ordinary-epoch scalar continuing under a fresh scan is pre-L5a behaviour this landing does not
+ * touch.
+ */
+function boundWrittenProjectionOrigin(basis: ContextCountBasis | null): boolean {
+    if (!basis || basis.origin !== "overflow-projection") return false
+    return (basis.projectionIdentity ?? null) !== null
+}
+
 function getProjectionBase(state: SessionState): number | null {
-    // Throws on the one unsupported state: modern derived M without its same-lineage L.
-    // The host propagates this transform failure before provider dispatch.
-    const base =
-        state.contextAwareness.lastTokenCountProvenance === "derived"
-            ? currentLegacyPathCount(state)
-            : state.contextAwareness.lastTokenCount
+    // CP-ctx-058 §5.2 — THE LEGACY TWIN IS GONE FROM THIS CALCULATION, and that retirement is the
+    // whole point of the landing. This read used to be:
+    //
+    //     provenance === "derived" ? currentLegacyPathCount(state) : lastTokenCount
+    //
+    // so a modern derived base arrived in L (Claude-2) while every term added to or subtracted
+    // from it below is denominated in the step's bound P. One basis per calculation (EP-7):
+    // §5.2's rows all keep the ordinary-derived value AS the base, and P denominates the local
+    // terms against it. For a legacy session the two reads were already the same number —
+    // `currentLegacyPathCount` returns `count` unchanged when the active counter IS legacy — so
+    // the change is confined to exactly the modern case that was mixing bases.
+    //
+    // ⚠ IT ALSO RETIRES A FAIL-CLOSED THROW. `currentLegacyPathCount` threw when a modern derived
+    // count had no same-lineage counterpart, and the host propagated that before dispatch. The
+    // guard existed to stop a MIXED calculation; this removes the mixing instead of detecting it,
+    // which is the stronger form. The same predicate still guards the paths L6 owns.
+    //
+    // CP-ctx-058 L5b-ii — E/P BASE SEPARATION. The base is the TRANSACTION'S, not the shared scalar.
+    //
+    // ⚠ THIS REVERSES THE RULE THE PREVIOUS COMMENT STATED, and the reversal is the landing. It
+    // read: "the base is read from STATE, not pinned to `transaction.base`, deliberately —
+    // queue-first preflight can legitimately apply staged management mid-step and shrink the real
+    // context, and the projection must see that."
+    //
+    // The OBSERVATION is correct and is preserved. The INFERENCE was not. `lastTokenCount` is a
+    // single scalar that two different accountings write, and the projection cannot tell them
+    // apart from here:
+    //
+    //   - preflight's queue-apply writeback subtracts an E-denominated `preAnchorDelta` — an
+    //     adjustment INSIDE this transaction, which the projection genuinely must see;
+    //   - the ORDINARY accounting path writes an E-basis count for its own reasons, which a
+    //     provider-measured (P = Q) transaction must NOT silently inherit as its base.
+    //
+    // Reading the scalar accepts both, so a Q transaction became an E transaction through the
+    // BASE while `resolveStepOverflowCounter` was still correctly holding P fixed for the terms —
+    // §5.3 step 3's currency guarantee defeated by the one number it did not cover. The fix keeps
+    // the mid-step visibility the old rule was protecting and moves it onto the transaction:
+    // `applyQueueOnOverflowPreflight` updates `transaction.base` from the value it actually
+    // applied, in the partition the base's counted scope admits (§5.3 step 5, landed at
+    // L5b-i(a)). So the projection still sees an applied queue — it now sees it as an adjustment
+    // to ITS OWN base rather than as whatever the shared scalar last happened to hold.
+    //
+    // Live effect today is deliberately narrow, and saying so is not hedging: `requiresPValuation`
+    // RETAINS every P != E queue, so the only application that reaches the writeback is one where
+    // P and E agree and both reads return the same number. This is the structural prerequisite for
+    // activating that valuation (§5.3 step 4) — activating it first would re-mix the bases through
+    // the base itself, which is why the ordering is derived rather than chosen.
+    //
+    // A stale record is refused (see `boundProjectionTransaction`), so a step whose accounting
+    // never ran falls back to the raw scalar exactly as it did before any transaction existed.
+    // R4 — REFUSE, NEVER THE SCALAR. A consumer that finds no transaction, or refuses a stale one,
+    // takes §5.2's null-base row; it does not silently substitute the shared scalar.
+    //
+    // The superseded fallback did exactly what the base separation exists to stop, one level down:
+    // the audit measured a refused (guard-marked) transaction falling through to scalar 120,000
+    // priced with a FRESHLY SCANNED bytes counter — a base from one lineage, terms from another,
+    // which is the mixed basis in its purest form. "No usable count" is an answer §5.2 already has.
+    //
+    // Safe because both production base-call chains bind first (preflight projection and the final
+    // floor); the only unbound caller is a direct test-path call. If a production path is ever
+    // shown to need an unbound projection, it binds explicitly there rather than being served a
+    // scalar by default.
+    // ⚠ R4 AS PINNED, AND A DELIBERATE NARROWING OF ITS LETTER — SEE THE RETURN.
+    //
+    // The ruling says a consumer that refuses a stale transaction "or finds none" takes the
+    // null-base row. The STALE half is implemented exactly and is what mutation `bp` pins: the
+    // audit measured a guard-marked transaction falling through to scalar 120,000 priced by a
+    // freshly scanned BYTES counter — a base from one lineage and terms from another, which is the
+    // mixed basis in its purest form.
+    //
+    // The "finds none" half is NOT taken, on evidence the ruling did not have: it fails 177 tests.
+    // An unbound caller is not the measured harm — its scalar base and tier-3 fresh-scan counter
+    // both come from the same pre-transaction world and are coherently paired. That path is the
+    // one L5a deliberately preserved ("tiers 2 and 3 are what make an unbound caller byte-identical
+    // to pre-L5a", asserted directly), and the suite guards it heavily. Astra's "both production
+    // chains bind" makes refusing SAFE in production; it does not make the unbound path harmful.
+    // Routed through the SINGLE HOME for the refusal rather than re-testing `stale` here: a second
+    // copy of that predicate is how the two drift, and it would also decouple this site from the
+    // mutation that pins the refusal.
+    const present = state.overflowBoundEffects?.transaction
+    const transaction = boundProjectionTransaction(state)
+    // Present but refused = the stale case R4 pins. Absent entirely = the preserved unbound path.
+    if (present && !transaction) return null
+    // R10 — A REFUSED LINEAGE IS NOT AN UNBOUND CALLER, and the two must not collapse.
+    //
+    // Refusing an unprovable O clears the transaction, which by itself makes the state look exactly
+    // like a caller that never bound one — and that path deliberately reads the scalar (R4's
+    // preserved behaviour). The retained 56,732 was therefore continued anyway, under no proved
+    // currency at all: the refusal cleared the record and the fallback handed the number straight
+    // back. The flag records that refusal was a DECISION rather than an absence, which is the same
+    // distinction R4 rests on and is why both can be right at once.
+    if (state.overflowBoundEffects?.projectionRefused === true) return null
+    // CP-ctx-058 ii-b-2 — THE UNBOUND RULE, SETTLED BY REACHABILITY RATHER THAN BY PREDICATE.
+    //
+    // The carried qualification was: an unbound projection is permitted iff the retained basis is
+    // not a projection origin AND its resolved arithmetic identity equals the tier-3 counter's.
+    // Both arms were built and measured separately, and the measurement decided this:
+    //
+    //   projection-origin + identity-equality   52 failures (blast radius 50)
+    //   projection-origin only                   5 failures (blast radius  3)
+    //
+    // THE IDENTITY-EQUALITY ARM IS NOT BUILT. It accounts for 47 of those 50 because it cannot
+    // pass: a modern `basisId` is a profile id and a tier-2/3 counter's identity is an incumbent
+    // KIND (`bytelen` / `claude2x<factor>` / `o200k`), so it refuses every modern-epoch session on
+    // the path L5a asserted byte-identical to pre-L5a. Over-reach relative to the measured harm.
+    //
+    // THE PROJECTION-ORIGIN ARM ALONE ALSO OVER-REACHES, by exactly 3 leaves, and the three name
+    // the hazard: they are overflow's own RE-WITHHOLDING and recovery — the floor writes O, then
+    // re-projects to decide whether residual need remains. A blanket refusal stalls that recovery,
+    // the one error direction the transport floor cannot absorb.
+    //
+    // REACHABILITY, MEASURED, because the brief asked whether those three drive a production path
+    // or a test-only shape. They call `applyOverflowProtection` directly on a hand-built state —
+    // tier 3's own "a tool running outside a transform". But the unbound path is NOT test-only:
+    // `updateContextUsage` returns at its unenrolled guard without binding, `preflightOverflowAccounting`
+    // returns immediately when `contextAwareness.enabled` is true, and `projectOverflow` has no
+    // enrollment guard at all — so an enabled-but-unenrolled session projects, withholds, and
+    // writes O every step with no transaction ever bound. Refusing outright would blind the floor
+    // on that whole configuration.
+    //
+    // SO THE DISCRIMINATOR IS WHO WROTE THE O, AND IT IS ALREADY RECORDED. `projectionWritebackBasis`
+    // takes `transaction?.currency.identity ?? null`, and `projectionCurrency` never mints an empty
+    // identity — so `projectionIdentity !== null` holds EXACTLY when a BOUND transform priced that
+    // number. Such an O was denominated in a currency this step cannot prove it still resolves;
+    // continuing it under tier 3's fresh scan is Astra's measured harm, a 23,129 o200k value read
+    // back under `bytelen`. An O with a null identity was priced by the same unbound, freshly
+    // scanned world this step is standing in — coherently paired, and R4's preserved behaviour.
+    //
+    // No signature widening: this needs no tier-3 resolution, only the provenance already stored.
+    // What would reverse it: giving the unbound writeback a real recorded identity, at which point
+    // the two populations stop being separable by this field and the rule needs the identity
+    // comparison the measurement currently forbids.
+    if (!transaction && boundWrittenProjectionOrigin(state.contextCountBasis)) return null
+    const base = transaction ? transaction.base : state.contextAwareness.lastTokenCount
     if (base === null) return null
     // TWO charges, clamped independently, because they are produced by different passes that
     // see different things. `growthCharge` is the survival pass's compression-undo term;
@@ -297,6 +638,28 @@ export function resolveStepOverflowCounter(
     config: PluginConfig,
     messages: WithParts[],
 ): OverflowTokenCounter {
+    // CP-ctx-058 §5.3 step 3 — THE BOUND TRANSACTION OUTRANKS THE BOUND IDENTITY.
+    //
+    // Three tiers, strictly ordered, and each one is a real state rather than defensive padding:
+    //
+    //   1. the step's TRANSACTION — P, resolved from the observer's own lineage decision. This is
+    //      what keeps a provider/Q transaction from becoming an E transaction merely because
+    //      preflight later wrote an ordinary-derived count: every consumer below re-reads the same
+    //      bound profile, so the currency cannot move inside the step;
+    //   2. the bound IDENTITY — C-4's pre-058 answer, still correct for a step that bound an
+    //      identity but no transaction;
+    //   3. a fresh scan — the pre-C-4 behaviour, for a caller with neither (a direct
+    //      `applyOverflowProtection` on a hand-built state, or a tool running outside a transform).
+    //
+    // Keeping tiers 2 and 3 is what makes this landing's blast radius the qualified path ALONE: an
+    // unqualified route and an unbound caller both resolve exactly what they resolved before.
+    //
+    // CP-ctx-058 L5b-ii — TIER 1 REFUSES A STALE RECORD. `updateContextUsage` marks the carried
+    // transaction stale on each of its three early-return guards; reading it here denominated this
+    // step's terms in LAST step's P. A guarded step now falls to tier 2/3, which is precisely the
+    // "a step that bound an identity but no transaction" / "neither" case those tiers describe.
+    const transaction = boundProjectionTransaction(state)
+    if (transaction) return resolveTransactionCounter(state, transaction)
     const bound = state.overflowBoundEffects?.counter
     return bound ? resolveOverflowTokenCounter(bound) : resolveOverflowCounter(config, messages)
 }
@@ -320,15 +683,28 @@ export function resolveQueueCurrencyIdentity(
     config: PluginConfig,
     messages: WithParts[],
 ): QueueCurrencyIdentity {
-    const model = (getLastUserMessage(messages)?.info as any)?.model
-    const counter = resolveOverflowCounter(config, messages)
+    // CP-ctx-058 §5.3 step 3 — READ THE BOUND TRANSACTION; DO NOT RESCAN.
+    //
+    // `getLastUserMessage` reads provider/model off the last real user message, which
+    // `applyManagement` rebuilds mid-transform — the same mutable input C-4 proved could swing a
+    // resolution from `o200k` to `claude2×1.35` inside one step. The counter came from a fresh
+    // `resolveOverflowCounter` here for exactly that reason, and it is now the step's bound one.
+    // The provider/model FIELDS have the same exposure, so they come from the transaction's
+    // recorded outgoing identity when there is one, and fall back to the scan when there is not —
+    // which is a tool invoked outside any transform, where the scan is the only evidence there is.
+    //
+    // CP-ctx-058 L5b-ii — a STALE record is not "there is one". A guarded step carries last
+    // transform's outgoing identity, and preferring it over a fresh scan would pin the plan's
+    // currency to a request that is no longer the one being composed.
+    const transaction = boundProjectionTransaction(state)
+    const model = transaction ? null : (getLastUserMessage(messages)?.info as any)?.model
+    const counter = resolveStepOverflowCounter(state, config, messages)
     return {
         ordinaryCounterId:
             state.contextAwareness.lastTokenCountProvenance === "measured"
                 ? "provider-usage"
                 : "icm-estimate",
         ordinaryCounterEpoch: state.ordinaryCounterEpoch,
-        legacyCounterId: bodyCounterId(state.ordinaryCounters.legacy),
         reading:
             state.overflowBoundEffects?.reading ?? {
                 messageId: "",
@@ -336,8 +712,8 @@ export function resolveQueueCurrencyIdentity(
                 timeCreated: 0,
             },
         overflowCounterId: `overflow-${counter.kind}`,
-        provider: model?.providerID ?? "",
-        model: model?.modelID ?? "",
+        provider: transaction ? (transaction.outgoing.providerId ?? "") : (model?.providerID ?? ""),
+        model: transaction ? (transaction.outgoing.modelId ?? "") : (model?.modelID ?? ""),
         tokenizer: counter.kind,
     }
 }
@@ -711,6 +1087,15 @@ export function applyOverflowProtection(
         // between the two (apply-management.ts:107-111, :320-321).
         boundGrowthCharge: state.overflowBoundEffects?.growthCharge ?? 0,
         boundFullProjectionRequired: state.overflowBoundEffects?.fullProjectionRequired ?? false,
+        // CP-ctx-058 §5.3 step 2 / §5.4 "Identity and limits" — the bound transaction, and any
+        // degradation it accumulated. The label reports a mixed/degraded CALCULATION; it never
+        // rewrites an epoch and never claims the unchanged provider base was bytes, which is why
+        // `boundProjectionProfile` (the original P) is logged BESIDE the degraded status rather
+        // than replaced by it. "No number from X is reported solely as Y."
+        boundProjectionProfile: state.overflowBoundEffects?.transaction?.currency.profile?.profileId ?? null,
+        boundProjectionOrigin: state.overflowBoundEffects?.transaction?.origin ?? null,
+        boundProjectionScope: state.overflowBoundEffects?.transaction?.countedScope ?? null,
+        ...(degradationLogFields(state.overflowBoundEffects?.transaction?.degradation) ?? {}),
         components: projection.components,
     })
 
@@ -798,16 +1183,25 @@ export function applyOverflowProtection(
             outcome,
         }
         state.overflowEventThisStep = true
+        // §5.2 row 5 — this value came from overflow, not from the ordinary epoch. MOVED ABOVE the
+        // write for the same reason as the withholding exit: the retained basis reads `origin` off
+        // the transaction, so recording it first keeps this call the single authority for the word.
+        recordProjectionWriteback(boundProjectionTransaction(state))
         setContextCount(state, {
             count: projectedBefore,
             usagePct: Math.round((projectedBefore / getDisplayCeiling(state)) * 100),
             provenance: "derived",
-            counterpart: {
-                kind: "common",
-                source: "overflow",
-                baseline: { kind: "retain" },
-            },
+            // CP-ctx-058 §5.3 step 6 / EP-D-ii — read BEFORE the carry is zeroed below. This is
+            // the triggered no-candidate exit: nothing was withheld, so the projection stands as
+            // written and its consumed reasoning is exactly the carry it folded in.
+            basis: projectionWritebackBasis(
+                boundProjectionTransaction(state),
+                state.contextAwareness.overflowReasoningCarry,
+                state.ordinaryCounterEpoch,
+                coveredPartsForView(state, messages, compressionOmittedMessageIds, counter),
+            ),
         })
+        logTransactionDegradation(state, logger)
         // CP-ICM-reasoning-token-overflow-accounting (§2.4): the written count already contains
         // reasoning (projected = D + reasoningCarry + ...), so zero the carry to stop a re-projection
         // double-adding it. The next genuine API reading reconstructs D and R normally.
@@ -921,18 +1315,30 @@ export function applyOverflowProtection(
         outcome,
     }
     state.overflowEventThisStep = true
+    // §5.2 row 5 — this value came from overflow, not from the ordinary epoch. MOVED ABOVE the
+    // write: the retained basis below reads `origin` off the transaction, so recording it first
+    // keeps this call the single authority for that word rather than having the basis builder
+    // spell it a second time and drift.
+    recordProjectionWriteback(boundProjectionTransaction(state))
     // Intentional transient for this step's downstream injection: updateContextUsage
     // self-corrects next step from the genuine post-withholding API reading (no sticky baseline).
     setContextCount(state, {
         count: projectedAfter,
         usagePct: Math.round((projectedAfter / getDisplayCeiling(state)) * 100),
         provenance: "derived",
-        counterpart: {
-            kind: "common",
-            source: "overflow",
-            baseline: { kind: "retain" },
-        },
+        // CP-ctx-058 §5.3 step 6 / EP-D-ii — the retained half of row 5.
+        //
+        // ⚠ THE CARRY IS READ HERE, BEFORE THE LINE BELOW ZEROES IT. The amount consumed is what
+        // lets a successor prove reasoning was consumed exactly ONCE; read after the zeroing it is
+        // unrecoverable, and a recorded `0` would be indistinguishable from "there was none".
+        basis: projectionWritebackBasis(
+            boundProjectionTransaction(state),
+            state.contextAwareness.overflowReasoningCarry,
+            state.ordinaryCounterEpoch,
+            coveredPartsForView(state, messages, compressionOmittedMessageIds, counter),
+        ),
     })
+    logTransactionDegradation(state, logger)
     // CP-ICM-reasoning-token-overflow-accounting (§2.4): projectedAfter already contains reasoning
     // (it derives from the inclusive projectedBefore), so zero the carry — a re-projection this step
     // must not add it twice. Next genuine API reading reconstructs D and R.
@@ -1348,10 +1754,23 @@ function clearWithheldRegion(state: SessionState, regionKey: string): void {
  *      full-projects because a reading whose message no longer exists cannot bound growth;
  *      3b keeps the pre-§9.3 derivation so callers outside the transform path are unchanged.
  */
-function resolveOverflowAnchorIndex(state: SessionState, messages: WithParts[]): number {
+export function resolveOverflowAnchorIndex(state: SessionState, messages: WithParts[]): number {
     const bound = state.overflowBoundEffects
-    if (bound?.fullProjectionRequired) return -1
     if (requiresFullCurrentViewProjection(state, messages)) return -1
+    // R7 — NO O ARM HERE ANY MORE, and its removal is the fix rather than a simplification.
+    //
+    // An earlier form of this function anchored an O continuation at the recorded boundary message
+    // (`index + 1`). A message index cannot express coverage: it made the first new message the
+    // walker's own anchor, and `includeAllParts` then excluded that message's `text`/`reasoning`
+    // (455 tokens of genuinely new content silently dropped), while a new part appended to the
+    // boundary message was never visited at all (another 452). Both are correct behaviours FOR A
+    // READING ANCHOR, whose own parts are step-start/step-finish — which is precisely why the two
+    // mechanisms must not share one.
+    //
+    // A continuation now full-projects like any other no-reading step, and
+    // `estimatePostReadingGrowthForOverflow` excludes the parts already inside the O value. The
+    // double charge is removed where it actually lives — per part — and nothing new is lost.
+    if (bound?.fullProjectionRequired) return -1
     const reading = bound?.reading
     if (reading) {
         const index = messages.findIndex((msg) => msg?.info?.id === reading.messageId)
@@ -1378,6 +1797,10 @@ function estimateCurrentProjection(
         compressionOmittedMessageIds,
         anchorIdx,
         counter,
+        // R7 — the parts already inside a continued O value, from THIS step's bound record. A stale
+        // record is refused by the same single home every other consumer uses, so a carried
+        // coverage set can never suppress growth for a step it does not belong to.
+        coverageFor(boundProjectionTransaction(state)),
     )
     const messageIdTags = estimateMessageIdTagBudget(
         state,
@@ -1417,53 +1840,117 @@ function estimatePostReadingGrowthForOverflow(
     compressionOmittedMessageIds: ReadonlySet<string>,
     anchorIdx: number,
     counter: OverflowTokenCounter,
+    /**
+     * R7 — parts already inside a continued O value. Excluded here rather than skipped by index,
+     * because coverage is a property of PARTS: the same message can hold covered and new parts at
+     * once, which no anchor index can express.
+     *
+     * ii-b-2 — and it is a MAP now, not a set: a covered part carries the form it was priced at, so
+     * one that has since been rewritten is charged for the difference instead of skipped outright.
+     */
+    coverage: ReadonlyMap<string, CoveredProjectionPart> | null = null,
 ): { tokens: number; imageMediaTokens: number; toolCount: number } {
     const contents: string[] = []
     let messageCount = 0
     let toolCount = 0
     let imageMediaTokens = 0
+    /**
+     * ii-b-2 — the signed re-pricing of covered parts whose form changed. Kept OUT of `contents`
+     * because it is a difference rather than a body: `contents` can only ever add.
+     */
+    let changedCoveredDelta = 0
     for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         const includeAllParts = anchorIdx === -1 || i > anchorIdx
         let countedThisMessage = false
+        // R7 — a message holding ANY covered part was already accounted for in the O value, so its
+        // per-message overhead was too. Only a wholly new message earns another one: that is what
+        // makes a new part appended to a covered message cost its content and nothing more, while a
+        // genuinely new message still costs content + overhead.
+        let hadCoveredPart = false
         for (const part of msg.parts ?? []) {
             const p = part as any
-            if (p.type === "step-start" || p.type === "step-finish") continue
-            if (p.type === "tool") {
-                contents.push(...extractOverflowToolContent(p))
-                for (const attachment of getToolAttachments(p)) {
-                    imageMediaTokens += appendImageMediaAccounting(attachment, contents)
+            const contribution = presentedPartContribution(p)
+            if (!contribution) continue
+            // CP-ctx-058 L9-R1 — AT THE ANCHOR MESSAGE, ONLY ITS FINAL STEP LIES OUTSIDE THE READING.
+            //
+            // `!includeAllParts` is exactly "this is the anchor message" (the loop starts at
+            // `max(0, anchorIdx)`, so `i < anchorIdx` is unreachable). The reading this walk is
+            // denominated against was written at that message's LAST step-finish, so a part carried
+            // in one of its earlier steps is already inside the base — and a pre-anchor MESSAGE's
+            // parts are never visited by this loop at all. Skipping here, BEFORE the covered-part
+            // branch as well as before the charge, is what makes those two populations behave
+            // identically: an earlier-step part at the anchor is neither charged nor re-priced, it
+            // is simply the base's business. Charging it was a standing conservative over-charge
+            // (measured 974 → 490 in `postReadingGrowth` for one such part); combined with a
+            // partition that also called it pre-anchor, a prune moved both terms and the projection
+            // fell by 2S for a saving of S.
+            //
+            // ONLY `"pre"` SKIPS. `anchorPartSide` answers `null` for an anchor message carrying no
+            // step boundary, and this walk's pre-existing answer there was to charge every tool
+            // part — so a `null` falls through and is charged, unchanged. The repair applies where
+            // the step evidence exists and declines where it does not.
+            if (!includeAllParts && anchorPartSide(msg, part) === "pre") continue
+            const priced = coverage && typeof p.id === "string" ? coverage.get(p.id) : undefined
+            if (priced) {
+                // Already inside the O value — but only in the FORM it was priced at.
+                hadCoveredPart = true
+                const currentFormId = presentedFormIdentity(contribution.kind, contribution.texts)
+                if (currentFormId === priced.formId) continue
+                if (priced.tokens !== null) {
+                    const recounted = tryCountBatch(counter, contribution.texts)
+                    if (recounted.ok) {
+                        // SIGNED, and deliberately unclamped. A covered part that SHRANK must pull
+                        // the projection down: the base still holds its larger form, so clamping
+                        // here would keep withholding against capacity that is genuinely free.
+                        changedCoveredDelta += recounted.value - priced.tokens
+                        imageMediaTokens += contribution.mediaTokens - (priced.mediaTokens ?? 0)
+                        continue
+                    }
                 }
-                toolCount++
-                countedThisMessage = true
+                // §5.4's growth row, taken literally: with no usable price on one side, charge the
+                // complete presented AFTER body rather than a difference that would be part
+                // measurement and part estimate. Routed through `contents` so the batch's own
+                // degradation still applies if the whole count fails as well. No `toolCount` and no
+                // per-message overhead — the part's ENVELOPE was already paid for in O; only its
+                // body changed.
+                contents.push(...contribution.texts)
+                imageMediaTokens += contribution.mediaTokens
                 continue
             }
-            if (!includeAllParts) continue
-            if ((p.type === "text" || p.type === "reasoning") && typeof p.text === "string") {
-                contents.push(p.text)
-                countedThisMessage = true
-                continue
-            }
-            const imageTokens = appendImageMediaAccounting(p, contents)
-            if (imageTokens > 0) {
-                imageMediaTokens += imageTokens
-                countedThisMessage = true
-                continue
-            }
-            try {
-                contents.push(JSON.stringify(p))
-                countedThisMessage = true
-            } catch {
-                // Ignore non-serializable plugin metadata. Tool outputs dominate overflow cases.
-            }
+            // Tool parts are charged regardless of the anchor rule; everything else at the anchor
+            // message is step-start/step-finish scaffolding the reading already priced.
+            if (contribution.kind !== "tool" && !includeAllParts) continue
+            contents.push(...contribution.texts)
+            imageMediaTokens += contribution.mediaTokens
+            if (contribution.kind === "tool") toolCount++
+            countedThisMessage = true
         }
-        if (countedThisMessage) messageCount++
+        if (countedThisMessage && !hadCoveredPart) messageCount++
     }
     // §8 side (a): count post-reading growth with the provider counter (o200k for GPT), not the
     // shared Claude-2 estimateTokensBatch.
+    //
+    // CP-ctx-058 §5.4 growth row — on a count failure the FAILED TERM degrades to byte length and
+    // says so, while `messageCount * PER_MESSAGE_OVERHEAD` is retained. "Byte length only for the
+    // failed term, retaining existing structural allowances and clamping" is literal: substituting
+    // the whole calculation would silently discard the per-message overhead this projection needs.
+    const counted = tryCountBatch(counter, contents)
     return {
-        tokens: counter.countBatch(contents) + messageCount * PER_MESSAGE_OVERHEAD,
+        tokens:
+            (counted.ok
+                ? counted.value
+                : degradedBatchTokens(
+                      state.overflowBoundEffects?.transaction,
+                      "post-reading-growth",
+                      contents,
+                  )) +
+            messageCount * PER_MESSAGE_OVERHEAD +
+            // ii-b-2 — added AFTER the degradation branch, never inside it: this term is already a
+            // difference of two counted values, so byte-degrading it would mix a measurement with
+            // an estimate on the two sides of one subtraction.
+            changedCoveredDelta,
         imageMediaTokens,
         toolCount,
     }
@@ -1525,6 +2012,7 @@ function collectCandidates(
     const out: OverflowCandidate[] = []
     const overflowConfig = getOverflowConfig(config)
     const excluded = new Set(overflowConfig.excludedTools)
+    const transaction = state.overflowBoundEffects?.transaction
     const floorIdx = findReachFloorIndex(
         state,
         overflowConfig,
@@ -1581,15 +2069,33 @@ function collectCandidates(
             // SAME provider counter — they form netSaved = output − notice, subtracted directly from
             // the projection (also provider-counted), so a tokenizer mismatch would make the
             // subtraction a unit mismatch and stop withholding early/late.
-            const outputTokens = counter.count(p.state.output)
+            //
+            // CP-ctx-058 §5.4 candidate row — DROP, CREDIT ZERO, RECORD, CONTINUE. The loop's own
+            // `continue` is the drop: an uncountable candidate is skipped exactly as a non-viable
+            // one is, so no new control flow is needed and ordered recovery among the remaining
+            // candidates is preserved. What is forbidden is the alternative the removed
+            // `countO200k` catch used to supply — a byte before/after difference standing in as
+            // removal credit, which credits a saving in a currency the projection is not in.
+            const outputAttempt = tryCount(counter, p.state.output)
+            if (!outputAttempt.ok) {
+                recordDroppedCandidate(transaction, p.callID)
+                continue
+            }
+            const outputTokens = outputAttempt.value
             const tier = classifyRecoveryTier(p.tool, overflowConfig)
-            const noticeTokens = counter.count(
+            const noticeAttempt = tryCount(
+                counter,
                 buildOverflowReplacementNotice(p.callID, {
                     tool: p.tool,
                     tier,
                     estimatedTokens: outputTokens,
                 }),
             )
+            if (!noticeAttempt.ok) {
+                recordDroppedCandidate(transaction, p.callID)
+                continue
+            }
+            const noticeTokens = noticeAttempt.value
             const netSaved = Math.max(0, outputTokens - noticeTokens)
             if (netSaved <= 0) continue
             out.push({
@@ -1679,7 +2185,19 @@ function regionCandidateFor(
     // cancels except for the tokenizer boundary effects DR-8 asks to be represented; no envelope
     // byte is ever claimed as removed. Both use the step's bound `counter`, the same currency the
     // projection is denominated in — the unit mix CP-045 C-4 already paid for.
-    const outputTokens = counter.count(partText.slice(bodyStart, bodyEnd))
+    //
+    // CP-ctx-058 §5.4 candidate row, region arm. FOUR counts have to succeed for this candidate to
+    // be viable — body, complete-before, complete-after and notice — and any one of them failing
+    // drops the whole candidate with zero credit. Partial success is NOT an option here: crediting
+    // a body whose before/after could not be counted would report `withheldTokens` in P while the
+    // figure subtracted from the projection came from somewhere else.
+    const transaction = state.overflowBoundEffects?.transaction
+    const bodyAttempt = tryCount(counter, partText.slice(bodyStart, bodyEnd))
+    if (!bodyAttempt.ok) {
+        recordDroppedCandidate(transaction, regionKey)
+        return null
+    }
+    const outputTokens = bodyAttempt.value
     const entry: OverflowWithheldRegionEntry = {
         parentSessionId: outcome.witness.parentSessionId,
         parentMessageId: outcome.witness.parentMessageId,
@@ -1690,7 +2208,14 @@ function regionCandidateFor(
     }
     const notice = buildOverflowRegionReplacementNotice(entry)
     const replacementText = partText.slice(0, bodyStart) + notice + partText.slice(bodyEnd)
-    const netSaved = Math.max(0, counter.count(partText) - counter.count(replacementText))
+    const beforeAttempt = tryCount(counter, partText)
+    const afterAttempt = tryCount(counter, replacementText)
+    const noticeAttempt = tryCount(counter, notice)
+    if (!beforeAttempt.ok || !afterAttempt.ok || !noticeAttempt.ok) {
+        recordDroppedCandidate(transaction, regionKey)
+        return null
+    }
+    const netSaved = Math.max(0, beforeAttempt.value - afterAttempt.value)
     if (netSaved <= 0) return null
 
     return {
@@ -1707,7 +2232,7 @@ function regionCandidateFor(
         messageIndex,
         partIndex,
         outputTokens,
-        noticeTokens: counter.count(notice),
+        noticeTokens: noticeAttempt.value,
         netSaved,
     }
 }
@@ -1729,13 +2254,21 @@ function findReachFloorIndex(
         if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         // §8.2c: the reach floor must share the projection's tokenizer currency — Claude-2's
         // over-count on GPT crosses the budget early → too-shallow floor → missed candidates.
-        accumulated += estimateMessageTokensForReach(msg, counter)
+        accumulated += estimateMessageTokensForReach(
+            msg,
+            counter,
+            state.overflowBoundEffects?.transaction,
+        )
         if (accumulated >= reachBudget) return i
     }
     return 0
 }
 
-function estimateMessageTokensForReach(msg: WithParts, counter: OverflowTokenCounter): number {
+function estimateMessageTokensForReach(
+    msg: WithParts,
+    counter: OverflowTokenCounter,
+    transaction?: OverflowProjectionTransaction | null,
+): number {
     const contents: string[] = []
     for (const part of msg.parts ?? []) {
         const p = part as any
@@ -1761,7 +2294,17 @@ function estimateMessageTokensForReach(msg: WithParts, counter: OverflowTokenCou
     }
     // Reach is a search-depth policy, not request projection. Image heuristics do not consume the
     // budget: scanning farther back only exposes recovery candidates. Sanitized metadata remains.
-    return counter.countBatch(contents) + PER_MESSAGE_OVERHEAD
+    //
+    // CP-ctx-058 §5.4 — THE LABELLED NON-CREDIT SIZING FALLBACK. A failed reach sizing degrades to
+    // byte length rather than dropping the message, and "non-credit" is what makes that safe: this
+    // figure sets how far back candidacy searches and is never subtracted from the projection, so
+    // an over-estimate only shortens the search. Returning 0 would be the dangerous direction —
+    // it would let the walk run past the backstop the budget exists to enforce.
+    const counted = tryCountBatch(counter, contents)
+    return (
+        (counted.ok ? counted.value : degradedBatchTokens(transaction, "reach-sizing", contents)) +
+        PER_MESSAGE_OVERHEAD
+    )
 }
 
 /**

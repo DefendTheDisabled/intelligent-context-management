@@ -1,0 +1,21 @@
+{
+  "landing": "CP-ctx-058 L6c - dh calibration (population (a)), single row",
+  "note": "One row lifted PROGRAMMATICALLY from cp058-l6.json; knownRed carried verbatim through JSON, never retyped.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "dh",
+      "description": "CP 5.6 ROW 3 - THE MODERN HOLD IS PERSISTED. The writer's `!modernArithmetic` gate is dropped, so a modern-epoch session's live post-management baseline is written to the sidecar - exactly the 'compatibility' continuity 5.6 row 3 says must NOT be added. L6c population (a) asserts the omission ON THE BYTES, with a live armed baseline as its premise and a legacy-arithmetic session as the presence control, so this mutation must kill it while the legacy control keeps passing.",
+      "file": "lib/state/persistence.ts",
+      "find": "            ...(!modernArithmetic && sessionState.contextAwareness.postManagementBaseline?.active",
+      "replace": "            ...(sessionState.contextAwareness.postManagementBaseline?.active",
+      "type": "type-1",
+      "expectKills": [
+        "(a) MODERN session: the real writer omits the LIVE HOLD, and adds no key the pre-CP-058 writer would not have written"
+      ]
+    }
+  ]
+}

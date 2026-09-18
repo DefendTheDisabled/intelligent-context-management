@@ -37,6 +37,32 @@ export interface WebAssemblyHost {
         module: WasmModule,
         imports: Readonly<Record<string, unknown>>,
     ): Promise<WasmInstance>
+    /**
+     * Synchronous instantiation, for CP EP-5's measured bounded fallback only.
+     *
+     * OPTIONAL on purpose. It is not part of `getWebAssemblyHost`'s required set, so a host that
+     * lacks it still serves the ordinary async path exactly as before; requiring it here would let
+     * a new capability regress the path that already works. The sync loader checks for it and
+     * declines rather than assuming.
+     */
+    readonly Instance?: new (
+        module: WasmModule,
+        imports: Readonly<Record<string, unknown>>,
+    ) => WasmInstance
+}
+
+/** The host narrowed to one that can actually construct synchronously. */
+export type SynchronousWebAssemblyHost = WebAssemblyHost & {
+    readonly Instance: new (
+        module: WasmModule,
+        imports: Readonly<Record<string, unknown>>,
+    ) => WasmInstance
+}
+
+export function supportsSynchronousInstantiation(
+    host: WebAssemblyHost,
+): host is SynchronousWebAssemblyHost {
+    return typeof host.Instance === "function"
 }
 
 export function getWebAssemblyHost(): WebAssemblyHost | null {

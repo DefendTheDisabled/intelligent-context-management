@@ -38,6 +38,7 @@ import assert from "node:assert/strict"
 
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createSessionState } from "../lib/state/state.js"
+import { recordAliasProvenance } from "./ordinary-epoch-fixture.js"
 import {
     FIXED_TIER_CAUSES,
     FIXED_TIER_CAUSE_MAX_CODE_POINTS,
@@ -54,7 +55,18 @@ const userMsg = (id: string, text: string): any => ({
 })
 
 const assistantMsg = (id: string, tokens: any, created: number): any => ({
-    info: { id, sessionID: SES, role: "assistant", time: { created }, tokens },
+    // CP-ctx-058 L4b: assistant readings carry the model identity production always supplies, so
+    // the first-reading ownership gate can attribute them. Duty unchanged — see the rationale in
+    // `cp047-fixed-tier.test.ts`.
+    info: {
+        id,
+        sessionID: SES,
+        role: "assistant",
+        time: { created },
+        providerID: "test",
+        modelID: "test",
+        tokens,
+    },
     parts: [{ type: "text", text: "REPLY", id: `${id}_p`, messageID: id, sessionID: SES }],
 })
 
@@ -94,6 +106,10 @@ async function render(messages: any[]): Promise<string> {
     const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
     const state = createSessionState()
     state.sessionId = SES
+    // CP-ctx-058 L4 fixes 2 (R2): attribute the reading. An alias on `info` is not attribution,
+    // and an unattributable reading now withholds the tier. Duty unchanged — see
+    // `recordAliasProvenance`.
+    recordAliasProvenance(state, messages as any)
     const { handleContextCommand } = await import("../lib/commands/context.js")
     await handleContextCommand({
         client,

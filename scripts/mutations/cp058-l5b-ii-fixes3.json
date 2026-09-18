@@ -1,0 +1,234 @@
+{
+  "landing": "CP-ctx-058 L5b-ii-a FIXES 3 - R8 gate against actual E on both binders; R9 stored identity governs the counter; R10 unprovable lineage refused",
+  "note": "bs and bk are RE-POINTED, not retired: R8 replaced the continuation's gate expression and R10 changed its early return to the tri-state, so both find strings moved while the properties they pin remain live. Contrast bm last round, whose mechanism R7 genuinely removed. bq (R5) stays compile-closed. R10's TYPE-level half is not built - ContextCountBasis is not yet a discriminated union and there is no single validating constructor - so no mutation here pins it; the runtime refusal is what bv and bw pin.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "bv",
+      "description": "a refused lineage falls through to the shared scalar, so the retained number is continued under no proved currency",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "    if (state.overflowBoundEffects?.projectionRefused === true) return null",
+      "replace": "    if (false && state.overflowBoundEffects?.projectionRefused === true) return null",
+      "type": "type-1",
+      "expectKills": [
+        "a missing identity is refused: no transaction, and the numeric base is NOT continued",
+        "a missing profile on a qualified O is refused, not reinterpreted under the route",
+        "INCOHERENT evidence is refused even though both fields are present"
+      ]
+    },
+    {
+      "id": "bw",
+      "description": "coherence weakens to a PRESENCE check, so a profile and an identity that disagree are accepted",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    if (profile) return identity === profile.profileId",
+      "replace": "    if (profile) return true",
+      "type": "type-1",
+      "expectKills": [
+        "INCOHERENT evidence is refused even though both fields are present"
+      ]
+    },
+    {
+      "id": "bx",
+      "description": "the gate derives E from the builder's epoch - the SYNTHETIC one on the overflow-only binder",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    const gateEpochIdentity = retainedEpochArithmeticIdentity(input.ordinaryEpoch)",
+      "replace": "    const gateEpochIdentity = retainedEpochArithmeticIdentity(input.epoch)",
+      "type": "type-1",
+      "expectKills": [
+        "the overflow-only binder resolves E from the RETAINED epoch, not from the outgoing model"
+      ]
+    },
+    {
+      "id": "by",
+      "description": "the continuation's executable counter is resolved from the CURRENT route instead of the stored identity",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "            (carried ? overflowCounterForKind(carried) : null) ??",
+      "replace": "            (false ? overflowCounterForKind(carried) : null) ??",
+      "type": "type-1",
+      "expectKills": [
+        "a bytelen O keeps BYTES after a switch to a qualified GPT route"
+      ]
+    },
+    {
+      "id": "bz",
+      "description": "a scaled-Claude kind no longer reconstructs, so the incumbent factor falls back to the current route's",
+      "file": "lib/token-utils.ts",
+      "find": "    const scaled = /^claude2x(.+)$/.exec(kind)",
+      "replace": "    const scaled = null as RegExpExecArray | null",
+      "type": "type-1",
+      "expectKills": [
+        "a scaled-Claude incumbent keeps its STORED factor, not the current config's"
+      ]
+    },
+    {
+      "id": "bk",
+      "description": "RE-POINTED (R10 moved it to the tri-state): the O continuation never applies",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    if (!retained || retained.origin !== \"overflow-projection\") return \"not-applicable\"",
+      "replace": "    if (true) return \"not-applicable\"",
+      "type": "type-1",
+      "expectKills": [
+        "the successor binds P from O's carried IDENTITY, never from the scope"
+      ]
+    },
+    {
+      "id": "bs",
+      "description": "RE-POINTED (R8 replaced the expression): requiresPValuation derived from the retained scope on both sides",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "        (transaction.gateEpochIdentity ?? LEGACY_BODY_PROFILE_ID) !==",
+      "replace": "        (epochBodyDescriptor(retained.countedScope)?.profileId ?? LEGACY_BODY_PROFILE_ID) !==",
+      "type": "type-1",
+      "expectKills": [
+        "E comes from the epoch bound THIS step, not from O's recorded counted scope"
+      ]
+    },
+    {
+      "id": "br",
+      "description": "RE-RUN: P rebuilt from the scope's descriptor",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    transaction.profile = retained.projectionProfile ?? null",
+      "replace": "    transaction.profile = (epochBodyDescriptor(retained.countedScope) as OverflowProjectionProfile | null) ?? null",
+      "type": "type-1",
+      "expectKills": [
+        "the successor binds P from O's carried IDENTITY, never from the scope"
+      ]
+    },
+    {
+      "id": "bt",
+      "description": "RE-RUN: coverage applied per MESSAGE rather than per part",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "            if (coverage && typeof p.id === \"string\" && coverage.has(p.id)) {",
+      "replace": "            if (coverage && (msg.parts ?? []).some((q: any) => typeof q?.id === \"string\" && coverage.has(q.id))) {",
+      "type": "type-1",
+      "expectKills": [
+        "O coverage is per PART, so genuinely new content is charged exactly once"
+      ]
+    },
+    {
+      "id": "bu",
+      "description": "RE-RUN: the per-message overhead is charged again on a covered message",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "        if (countedThisMessage && !hadCoveredPart) messageCount++",
+      "replace": "        if (countedThisMessage) messageCount++",
+      "type": "type-1",
+      "expectKills": [
+        "O coverage is per PART, so genuinely new content is charged exactly once"
+      ]
+    },
+    {
+      "id": "bl",
+      "description": "RE-RUN: a HOLD recomputation carries instead of establishing",
+      "file": "lib/state/post-management-baseline.ts",
+      "find": "        basis: { kind: \"establish\" },",
+      "replace": "        basis: { kind: \"carry\" },",
+      "type": "type-1",
+      "expectKills": [
+        "a HOLD recomputation after O establishes E, and never wears O's label"
+      ]
+    },
+    {
+      "id": "bn",
+      "description": "RE-RUN: the continuation drops O's degradation",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    transaction.degradation = retained.degradation",
+      "replace": "    transaction.degradation = null",
+      "type": "type-1",
+      "expectKills": [
+        "O's degradation reaches the successor's TRANSACTION, not just the basis"
+      ]
+    },
+    {
+      "id": "bo",
+      "description": "RE-RUN: reinitialization leaves both use ledgers populated",
+      "file": "lib/state/context-count.ts",
+      "find": "    if (\"kind\" in update.basis && update.basis.kind === \"clear\") {",
+      "replace": "    if (false && \"kind\" in update.basis && update.basis.kind === \"clear\") {",
+      "type": "type-1",
+      "expectKills": [
+        "a session reinitialization clears the basis AND both use ledgers"
+      ]
+    },
+    {
+      "id": "bp",
+      "description": "RE-RUN: a refused stale transaction falls through to the shared scalar",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "    if (present && !transaction) return null",
+      "replace": "    if (false && present && !transaction) return null",
+      "type": "type-1",
+      "expectKills": [
+        "the base and the counter both fall back once the record is marked stale"
+      ]
+    },
+    {
+      "id": "be",
+      "description": "RE-RUN: the projection base is read from the shared scalar again",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "    const base = transaction ? transaction.base : state.contextAwareness.lastTokenCount",
+      "replace": "    const base = state.contextAwareness.lastTokenCount",
+      "type": "type-1",
+      "expectKills": [
+        "a BARE shared-state write does not move the lineage-bound base (discriminator 3, L5b-ii half)",
+        "the base and the counter both fall back once the record is marked stale"
+      ]
+    },
+    {
+      "id": "bf",
+      "description": "RE-RUN: the retained basis re-establishes on every derived write",
+      "file": "lib/state/context-count.ts",
+      "find": "    if (requested.kind === \"carry\" && state.contextCountBasis) {",
+      "replace": "    if (false && requested.kind === \"carry\" && state.contextCountBasis) {",
+      "type": "type-1",
+      "expectKills": [
+        "a DERIVED successor carries its predecessor's basis WHOLE, scope included"
+      ]
+    },
+    {
+      "id": "bg",
+      "description": "RE-RUN: the O writeback records no consumed reasoning",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "        consumedReasoning,",
+      "replace": "        consumedReasoning: 0,",
+      "type": "type-1",
+      "expectKills": [
+        "an O writeback records overflow origin, P, counted scope and the reasoning it consumed",
+        "a derived successor with NO fresh reading keeps O's basis and does not re-consume reasoning"
+      ]
+    },
+    {
+      "id": "bh",
+      "description": "RE-RUN: a carried successor drops its predecessor's degradation",
+      "file": "lib/state/context-count.ts",
+      "find": "        return state.contextCountBasis",
+      "replace": "        return { ...state.contextCountBasis, degradation: null }",
+      "type": "type-1",
+      "expectKills": [
+        "a DERIVED successor carries its predecessor's basis WHOLE, scope included"
+      ]
+    },
+    {
+      "id": "bi",
+      "description": "RE-RUN: the notice names a single job even when both ledgers hold evidence",
+      "file": "lib/hooks.ts",
+      "find": "    const alsoOverflow = ordinaryUsed && projectionUsed && primaryJob !== \"overflow\"",
+      "replace": "    const alsoOverflow = false",
+      "type": "type-1",
+      "expectKills": [
+        "BOTH LEDGERS: one transform that counted for management AND transport names both jobs"
+      ]
+    },
+    {
+      "id": "bj",
+      "description": "RE-RUN: a stale transaction is consumed again by every consumer",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "    return transaction && transaction.stale !== true ? transaction : undefined",
+      "replace": "    return transaction",
+      "type": "type-1",
+      "expectKills": [
+        "the base and the counter both fall back once the record is marked stale"
+      ]
+    }
+  ]
+}

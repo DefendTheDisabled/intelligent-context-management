@@ -1,7 +1,8 @@
 import { tool } from "@opencode-ai/plugin"
 import type { ManageToolContext } from "./types"
-import type { ApplyStagedQueueResult, SessionState, StagedOperation, WithParts } from "../state"
-import type { CommitReadyQueueApplication } from "../state/staged-queue"
+import type { AppliedEffectsRecord, ApplyStagedQueueResult, SessionState, WithParts } from "../state"
+import type { CommitReadyQueueApplication, RealSummaryValuation } from "../state/staged-queue"
+import { createCertifiedSiblingValuer } from "../messages/certified-closure-valuation"
 import {
     installStagedQueue,
     invocationCallId,
@@ -11,16 +12,13 @@ import {
     resolveAuthoredKey,
     runWithExplicitQueueApplicationFence,
     settleFailedManagementAttempt,
+    valueQueueApplication,
 } from "../state/staged-queue"
 import type { BoundCommit } from "../state/bind"
 import { bindPreparedQueue, noteCommitDegraded, toolCallBoundaryFromKey } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
-import { measureMessageTokenPairFor } from "./compress"
-import {
-    activeOrdinaryCounter,
-    countBody,
-    currentLegacyPathCount,
-} from "../state/ordinary-accounting"
+import { measureMessageTokensFor } from "./compress"
+import { activeOrdinaryCounter, countBody } from "../state/ordinary-accounting"
 import { saveSessionState } from "../state/persistence"
 import { runDurableMutation } from "../state/mutation-lane"
 import { ensureEnrolledContextAwarenessPolicy } from "../config"
@@ -52,6 +50,19 @@ interface ExplicitQueueCandidate {
     prepared: CommitReadyQueueApplication
     bound: BoundCommit | null
     projected: SessionState
+    /**
+     * CP-ctx-058 §5.3 step 4 — the applied effects, VALUED ONCE in `prepare` and carried so that
+     * the persisted projection and the live install read one result rather than each evaluating
+     * one callback.
+     *
+     * This field used to be the `RealSummaryValuation` itself, and carrying the callback was not
+     * sufficient: `prepare` hands it to `projectPostInstallState`'s install and `install` hands it
+     * to the live install, so the counter ran twice and the two denominations agreed only while it
+     * was deterministic. Measured with a counter failing on exactly one invocation, the persisted
+     * legacy base was 19,485 against a live 19,486; reversing which invocation failed reversed
+     * which side was wrong. Carrying the RESULT makes the agreement structural.
+     */
+    effects: AppliedEffectsRecord
 }
 
 export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof tool> {
@@ -205,7 +216,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             state,
                             messages,
                             logger,
-                            measureMessageTokenPairFor(state, compressionOmittedMessageIds),
+                            measureMessageTokensFor(state, compressionOmittedMessageIds),
                         )
                         // RULING 2 — every bind-stage throw settles §4.7 obligation 3 before
                         // it propagates. The sources are `resolveAuthoredKey`,
@@ -279,6 +290,21 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                             : "invocation-callID",
                                 })
                             }
+                            // CP-ctx-058 §5.3 step 4 — built once and carried on the candidate so
+                            // the binder, the live install and the persisted projection share
+                            // one denomination rather than three literals that happen to agree.
+                            const valuation: RealSummaryValuation = {
+                                countSummaryTokens: (summary: string) =>
+                                    countBody(activeOrdinaryCounter(state), summary),
+                                // ONE valuer for this application, shared by the binder and the
+                                // degraded arm. It resolves its snapshot and counter pair once,
+                                // so the two routes cannot price the same occurrence against
+                                // different views.
+                                valueCertifiedSiblings: createCertifiedSiblingValuer(
+                                    state,
+                                    messages,
+                                ),
+                            }
                             const bound = authoredKey
                                 ? bindPreparedQueue({
                                       state,
@@ -290,10 +316,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                           messages,
                                       ),
                                       commitBoundary: toolCallBoundaryFromKey(authoredKey),
-                                      countSummaryTokens: (summary) =>
-                                          countBody(activeOrdinaryCounter(state), summary),
-                                      countLegacySummaryTokens: (summary) =>
-                                          countBody(state.ordinaryCounters.legacy, summary),
+                                      countSummaryTokens: valuation.countSummaryTokens,
+                                      valueCertifiedSiblings: valuation.valueCertifiedSiblings,
                                       path: "execute-management",
                                       logger,
                                   })
@@ -303,10 +327,25 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                 prepared,
                                 bound,
                             )
+                            // CP-ctx-058 §5.3 step 4 — VALUED ONCE, HERE, and read by both
+                            // installs below. This is the whole of b2's persistence parity: the
+                            // projection's install and the live install used to each re-invoke
+                            // `valuation`, so the bytes `persist` wrote and the bytes live state
+                            // held were two independent evaluations of the same counter. Computing
+                            // the record before either means a counter that fails on one
+                            // invocation can no longer make them disagree — it fails once, for
+                            // both, and §5.4's all-or-nothing arm reports the plan on both.
+                            const effects = valueQueueApplication(
+                                commitPrepared,
+                                bound,
+                                valuation,
+                                logger,
+                            )
                             return {
                                 now,
                                 prepared: commitPrepared,
                                 bound,
+                                effects,
                                 projected: projectPostInstallState(
                                     state,
                                     commitPrepared,
@@ -315,6 +354,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                     evidenceCapture,
                                     config,
                                     messages,
+                                    effects,
                                 ),
                             }
                         } catch (error) {
@@ -350,7 +390,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             throw new QueuePersistFailedError(sessionId)
                         }
                     },
-                    install: ({ prepared, bound, now }: ExplicitQueueCandidate) => {
+                    install: ({ prepared, bound, now, effects }: ExplicitQueueCandidate) => {
                         // CP-037 B-1F — `effectiveOps`, and Gate C re-audit 4 moved WHERE it
                         // matters. This used to be load-bearing because the degrade branch
                         // subtracted subsumed intents at this seam, so the disposition had to
@@ -361,15 +401,14 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         // correct — an intent swallowed by a compress that was itself dropped is
                         // not subsumed — and it is the same array that producer read.
                         const applied = withBoundEffects(
-                            installStagedQueue(state, prepared, bound),
-                            bound,
-                            prepared.effectiveOps,
+                            installStagedQueue(state, prepared, bound, effects, logger),
+                            effects,
                         )
-                        logQueueExecuted(
-                            logger,
-                            applied,
-                            bound ? "V3-bound-real" : "V2-staged-placeholder",
-                        )
+                        // CP-ctx-058 §5.3 step 4 — the label now travels on the result. The
+                        // `bound ? "V3-bound-real" : "V2-staged-placeholder"` argument removed
+                        // here was a proxy that can no longer answer the question: an unbound
+                        // application reports committed bytes when its valuation succeeds.
+                        logQueueExecuted(logger, applied)
                         // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only
                         // queue application path that records a successful management-tool result
                         // here. Overflow application supplies A and resolves R, but is not agent
@@ -429,7 +468,6 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                       config,
                                       messages,
                                       applied.totalDelta,
-                                      applied.legacyTotalDelta,
                                   )
                                 : null
                         // §6.3 — never set for a completed reset. `exitManagementPhase` would
@@ -526,27 +564,37 @@ export class QueuePersistFailedError extends Error {
  * committed bytes carry the real block ID, so reporting the prepared candidate's numbers
  * would report a total the commit did not produce.
  *
- * Only COMPRESS line items are rewritten, and that scope is deliberate rather than
- * cautious: compress is the only intent whose valuation bind recomputed. For a compress,
- * `before − after` is `plannedDelta`'s own definition (`liveRemoved − newSummaryTokens`), so
- * the rewrite is exact. Applying the same arithmetic to a prune would NOT be — its `before`
- * is `max(0, plannedDelta)`, which discards the sign of a growth-heavy operation.
+ * ⚠ THE LINE-ITEM REWRITE HAS MOVED UPSTREAM (CP-ctx-058 §5.3 step 4). `installStagedQueue` now
+ * corrects compress `afterTokens`/`plannedDelta` from the applied record on BOTH routes, so this
+ * function no longer touches `perOpSummaries`. It previously did so for the bound route only,
+ * which is exactly why a DEGRADED execute reported a compress at the placeholder summary it
+ * carried rather than the bytes it stored.
  *
- * Falls through unchanged when nothing was bound: the degrade path (no resolvable commit
- * boundary) has no bound effects, and the prepared candidate's numbers remain the truthful
- * account of what was applied.
+ * ⚠ CORRECTED CLAIM — the sixth of this family, and the last. This docblock used to end: "Falls
+ * through unchanged when nothing was bound: the degrade path … and the prepared candidate's
+ * numbers remain the truthful account of what was applied." The fall-through is real; the reason
+ * given for it was false, in the same way the five homes L5b-i(b1) corrected were false. A
+ * degraded apply commits real summary bytes, so the candidate's placeholder figures were never
+ * the truthful account of it. What makes the fall-through correct NOW is different and stronger:
+ * the record the installer already applied IS the truthful account, on either route.
+ *
+ * WHAT REMAINS HERE IS ONE SUBSTITUTION, and it is retained rather than earned: the bound
+ * route's `finalSignedDelta` and the record's anchor-partitioned `totalDelta` are equal by
+ * construction (pinned by `cp058-l5b-bound-real-preflight`'s cross-arm case), so this normalizes
+ * two equal numbers. It is kept because the degraded-identity contract below is still a live
+ * guard against F-25's reintroduction; retiring the seam belongs with L6's twin removal, where
+ * its tests' duties can be re-homed deliberately rather than as a side effect of this landing.
  */
 export function withBoundEffects(
     applied: ApplyStagedQueueResult,
-    bound: BoundCommit | null,
-    ops: readonly StagedOperation[],
+    effects: AppliedEffectsRecord,
 ): ApplyStagedQueueResult {
-    if (!bound) {
+    if (effects.representation !== "bound-real") {
         // Gate C re-audit 4 — THIS SUBTRACTION IS GONE, and its removal is the point rather than
         // a simplification. F-25 originally corrected the degraded total here because the
         // candidate summed every operation unconditionally. That was a LATE compensating
         // subtraction in a separate arithmetic home, and re-audit 4 measured exactly what such
-        // homes leave behind: it corrected `totalDelta`/`legacyTotalDelta` only, so the candidate's
+        // homes leave behind: it corrected `totalDelta` only, so the candidate's
         // pre/post-anchor partitions and its credit still carried the covered operation —
         // `applyQueueOnOverflowPreflight` consumed those unreduced V2 deltas (99,371 against a
         // correct 99,483) and the degraded install persisted 629 credit where 517 was owed.
@@ -557,21 +605,9 @@ export function withBoundEffects(
         // producer already excluded.
         return applied
     }
-    const perIntent = bound.ordinaryEffects.perIntent
     return {
         ...applied,
-        totalDelta: bound.ordinaryEffects.finalSignedDelta,
-        legacyTotalDelta: bound.legacyPathEffects.finalSignedDelta,
-        perOpSummaries: applied.perOpSummaries.map((summary) => {
-            if (summary.tool !== "compress") return summary
-            const entry = perIntent[String(summary.seq)]
-            if (!entry) return summary
-            return {
-                ...summary,
-                afterTokens: entry.after,
-                plannedDelta: entry.before - entry.after,
-            }
-        }),
+        totalDelta: effects.totalDelta,
     }
 }
 
@@ -617,6 +653,31 @@ export function projectPostInstallState(
     evidenceCapture: PreApplyEvidenceCapture,
     config: ManageToolContext["config"],
     messages: WithParts[],
+    /**
+     * CP-ctx-058 §5.3 step 4 — THE SAME RECORD THE LIVE INSTALL READS, not a second valuation.
+     *
+     * The projection exists to produce faithful persistable bytes, so a projection denominated
+     * differently from the live install would persist exactly the disagreement
+     * persist-before-install exists to prevent. Passing a `RealSummaryValuation` here was not
+     * enough to guarantee that: this install and the live one each evaluated it, so they agreed
+     * only while the counter was deterministic. Measured under a counter failing on exactly one
+     * invocation, the persisted legacy base was 19,485 against a live 19,486 — and reversing
+     * which invocation failed reversed which side was wrong. Passing the RESULT removes the
+     * second evaluation rather than hoping both succeed.
+     *
+     * ⚠ NOW REQUIRED (CP-ctx-058 §5.3 step 4, b2-ii). It was optional, and the superseded note
+     * here justified that by letting "pre-existing direct callers that exercise projection shape
+     * keep their current (staged-placeholder) disposition". That reasoning protected the wrong
+     * thing. The hazard the optionality left open is not a second VALUATION — the fallback built
+     * a valuation-free record, so no counter could run twice — it is DIVERGENCE: a caller that
+     * omitted this argument persisted bytes denominated as the staged plan while the live install
+     * applied the bound-real arm, which is precisely the disagreement persist-before-install
+     * exists to prevent. A required parameter makes that unrepresentable, exactly as
+     * `installStagedQueue`'s type narrowing did for the counter. Direct callers that want the
+     * old disposition still get it, by passing `valueQueueApplication(prepared, bound)` — the
+     * same record, now stated rather than defaulted.
+     */
+    effects: AppliedEffectsRecord,
 ): SessionState {
     const projected: SessionState = {
         ...state,
@@ -636,14 +697,6 @@ export function projectPostInstallState(
         outputAuthority: structuredClone(state.outputAuthority),
         stats: { ...state.stats },
         contextAwareness: { ...state.contextAwareness },
-        ordinaryCounterpart: {
-            current: state.ordinaryCounterpart.current
-                ? { ...state.ordinaryCounterpart.current }
-                : null,
-            baseline: state.ordinaryCounterpart.baseline
-                ? { ...state.ordinaryCounterpart.baseline }
-                : null,
-        },
         stagedOps: [...state.stagedOps],
         stagedPrimaryTargets: new Set(state.stagedPrimaryTargets),
     }
@@ -653,10 +706,15 @@ export function projectPostInstallState(
     // estimate while live state armed from the bound total would persist a sticky baseline
     // that disagrees with the session it models — the exact class of divergence
     // persist-before-install exists to prevent.
+    // One record for this projection's install and its result normalization, SUPPLIED BY THE
+    // CALLER. The `?? valueQueueApplication(prepared, bound, undefined)` fallback that used to
+    // stand here is gone with the optional parameter: it let a caller persist staged-placeholder
+    // bytes beside a bound-real live install, and a defaulted disagreement is worse than a
+    // compile error. Callers wanting that disposition now pass the record explicitly.
+    const record = effects
     const applied = withBoundEffects(
-        installStagedQueue(projected, prepared, bound),
-        bound,
-        prepared.effectiveOps,
+        installStagedQueue(projected, prepared, bound, record),
+        record,
     )
     projected.lastManagementSucceeded = true
     projected.contextAwareness.lastManagementTimestamp = now
@@ -688,13 +746,7 @@ export function projectPostInstallState(
     // never armed (or omit one it did), which is precisely the divergence persist-before-install
     // exists to prevent.
     if (applied.opCount > 0) {
-        armCumulativeBaseline(
-            projected,
-            config,
-            messages,
-            applied.totalDelta,
-            applied.legacyTotalDelta,
-        )
+        armCumulativeBaseline(projected, config, messages, applied.totalDelta)
     }
     if (!completesReset) {
         projected.executeCompletedPendingExit = true
@@ -733,7 +785,6 @@ function armCumulativeBaseline(
     config: ManageToolContext["config"],
     messages: WithParts[],
     totalDelta: number,
-    legacyTotalDelta: number,
 ): { approxNewPct: number; remaining: number } | null {
     const approxNewTokens = postApplyTokenEstimate(state, totalDelta)
     const displayCeiling = getDisplayCeiling(state)
@@ -742,19 +793,12 @@ function armCumulativeBaseline(
     }
 
     const approxNewPct = Math.round((approxNewTokens / displayCeiling) * 100)
-    const legacyBase = currentLegacyPathCount(state)
-    if (legacyBase === null) {
-        throw new Error("Management baseline has no legacy-path base")
-    }
-    const legacyNewTokens = Math.max(0, legacyBase - legacyTotalDelta)
-    armPostManagementBaseline(
-        state,
-        messages,
-        approxNewTokens,
-        approxNewPct,
-        legacyNewTokens,
-        "explicit-v3",
-    )
+    // CP-ctx-058 L6b — THE SECOND BASE IS GONE. This computed `currentLegacyPathCount(state)`,
+    // threw "Management baseline has no legacy-path base" when the twin could not supply one, and
+    // handed `max(0, legacyBase - legacyTotalDelta)` to the baseline as an independent legacy
+    // count. The baseline is now armed in the one selected currency; `postApplyTokenEstimate`
+    // above is that base, applied to the same `totalDelta` the install committed.
+    armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
 
     const boundary = getEffectiveInputBoundary(state, config) ?? state.modelContextLimit ?? displayCeiling
     return { approxNewPct, remaining: Math.max(0, boundary - approxNewTokens) }

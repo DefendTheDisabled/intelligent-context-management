@@ -17,7 +17,7 @@ import { ensureSessionInitialized } from "../state"
 import { getLastUserMessage } from "../shared-utils"
 import { markPersistPending, saveSessionState } from "../state/persistence"
 import { calculateToolTokenReductions, getCurrentParams } from "../token-utils"
-import { pairedBodyCounter } from "../state/ordinary-accounting"
+import { countBody, selectedBodyCounter } from "../state/ordinary-accounting"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { formatTokenCount } from "../messages/inject"
 import { isBlockPrune, resolveAuthoredKey, stageOperation } from "../state/staged-queue"
@@ -382,11 +382,10 @@ export async function executePruneOperation(
             compressionOmittedMessageIds,
             { compression, active: activeView },
         )
-        tokensSaved = Object.values(targetDeltas).reduce((sum, value) => sum + value.ordinary, 0)
+        tokensSaved = Object.values(targetDeltas).reduce((sum, value) => sum + value, 0)
         const staged = stageOperation(state, {
             tool: "prune",
             targetDeltas,
-            legacyBasis: pairedBodyCounter(state).legacyBasis,
             callIDs: pruneToolIds,
             plannedDelta: tokensSaved,
             origins,
@@ -412,7 +411,6 @@ export async function executePruneOperation(
         )
         const stagedRegions = stageOperation(state, {
             tool: "prune",
-            legacyBasis: pairedBodyCounter(state).legacyBasis,
             regions,
             plannedDelta: regionPlanned,
             // A region has no callID and `ManageOrigin` is keyed by one. Empty rather than
@@ -634,18 +632,20 @@ function resolveRegionPruneTargets(
         // COMPLETE-PART before/after (§3.5.3). Not the body in isolation: the prefix and suffix
         // stay, so the tokenizer boundaries at each end are part of the real delta, and pricing
         // the interior alone would over-report the saving.
-        const counters = pairedBodyCounter(state)
-        const before = counters.count(active.canonicalPartText)
-        const after = counters.count(resolution.prefix + REMOVED_TOOL_OUTPUT_REPLACEMENT + resolution.suffix)
+        const counter = selectedBodyCounter(state)
+        const before = countBody(counter, active.canonicalPartText)
+        const after = countBody(
+            counter,
+            resolution.prefix + REMOVED_TOOL_OUTPUT_REPLACEMENT + resolution.suffix,
+        )
         targets.push({
             regionKey: resolution.key,
             parentMessageId: target.parentMessageId,
             partId: target.partId,
             region: target.region,
             ref,
-            beforeTokens: before.ordinary,
-            afterTokens: after.ordinary,
-            legacyTokens: Object.freeze({ before: before.legacy, after: after.legacy }),
+            beforeTokens: before,
+            afterTokens: after,
         })
     }
 
@@ -683,7 +683,7 @@ async function stageBlockPrune(
     const blocks: PrunedBlockTarget[] = []
     const skipped: Array<{ ref: string; message: string }> = []
     let plannedTokens = 0
-    const counters = pairedBodyCounter(state)
+    const counter = selectedBodyCounter(state)
 
     for (const ref of blockRefs) {
         const blockId = parseBlockRef(ref)
@@ -745,9 +745,9 @@ async function stageBlockPrune(
             continue
         }
 
-        const tokens = counters.count([summary.summary])
+        const tokens = countBody(counter, [summary.summary])
         blocks.push({ blockId, anchorMessageId: summary.anchorMessageId, tokens })
-        plannedTokens += tokens.ordinary
+        plannedTokens += tokens
     }
 
     if (blocks.length === 0) {
@@ -765,7 +765,6 @@ async function stageBlockPrune(
     const staged = stageOperation(state, {
         tool: "prune",
         blocks,
-        legacyBasis: counters.legacyBasis,
         plannedDelta: plannedTokens,
         // A block has no callID, and `ManageOrigin` is keyed by one. Empty rather than
         // fabricated: origins record where a TOOL OUTPUT's management came from.

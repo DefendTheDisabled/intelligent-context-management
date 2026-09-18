@@ -1,0 +1,22 @@
+{
+  "landing": "CP-ctx-058 L6b - the twin is out of lib/: does anything DETECT its return? - single-row calibration for dj",
+  "note": "GENERATED programmatically from cp058-l6.json. knownRed is carried verbatim through JSON, never retyped: PowerShell consumes backticks inside double-quoted strings, which corrupted a declaration once already (plan 7.55).",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "dj",
+      "description": "CP 5.6 ROW 1 - THE ADMITTED LEGACY BASELINE IS DROPPED ON THE NEXT SAVE. The writer's baseline spread is made unreachable, so a session that legitimately restored a legacy HOLD does not re-persist it and the hold is lost at the first coalesced save after resume. DISTINCT FROM `dh` ON THE SAME LINE AND DELIBERATELY SO: `dh` removes the `!modernArithmetic` GATE so a modern baseline IS written, `dj` keeps the gate and makes the whole spread never fire so NO baseline is written. They are inverse failures of one expression and each kills a different half of the evidence. Note what this row can and cannot reach: leaf (b)'s OLD-writer sidecar is bundled from Git-object bytes at `54a33bc` and is untouched by a working-tree mutation, so the baseline still arrives on disk and is still admitted - only the RE-PERSIST assertion fails. That is the row doing exactly its job.",
+      "file": "lib/state/persistence.ts",
+      "find": "            ...(!modernArithmetic && sessionState.contextAwareness.postManagementBaseline?.active",
+      "replace": "            ...(!modernArithmetic && false && sessionState.contextAwareness.postManagementBaseline?.active",
+      "type": "type-1",
+      "expectKills": [
+        "(a) MODERN session: the real writer omits the LIVE HOLD, and adds no key the pre-CP-058 writer would not have written",
+        "(b) LEGACY persisted HOLD: the REAL pre-CP-058 writer's baseline and carry survive"
+      ]
+    }
+  ]
+}

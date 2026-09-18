@@ -72,7 +72,6 @@ function view(entries: Array<[string, string]>): ActiveRepresentationTable {
  */
 const currency = {
     ordinaryCounterId: "provider-usage",
-    legacyCounterId: "legacy-test",
     ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
     reading: { kind: "provider-reading" } as any,
     overflowCounterId: "overflow-o200k",
@@ -254,11 +253,14 @@ describe("§6.2 composition dispositions", () => {
 
         assert.equal(pruneIntent.disposition, "subsumed")
         assert.equal(plan.ordinaryEffects.perIntent["1"].credit, 0, "subsumed earns no credit")
-        assert.equal(
-            plan.legacyPathEffects.perIntent["1"].credit,
-            0,
-            "subsumed earns no credit on the legacy side either",
-        )
+        // CP-ctx-058 L6b — RETIRED WHOLE, superseded coverage verified by name one line up. This
+        // was the explicit legacy parallel of the assertion above ("on the legacy side either"),
+        // reading `plan.legacyPathEffects.perIntent["1"].credit`. `LegacyPathEffects` retires
+        // with §5.5 row 3, and with a single currency the ordinary assertion IS the whole claim
+        // — there is no second side for a subsumed intent to earn credit on. Note this site was
+        // invisible to `tsc` (`plan` is read through `any`), so it failed at RUNTIME while the
+        // typecheck reported the file clean: the census sweep, not the error histogram, is what
+        // surfaces this class.
         // The output leaves with its parent, so no revision is committed for it.
         assert.equal(
             plan.commitDraft.outputRevisionDrafts.some((d: any) => d.callID === "c1"),

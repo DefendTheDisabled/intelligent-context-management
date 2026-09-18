@@ -186,7 +186,29 @@ describe("stageOperation", () => {
         assert.equal(second.operation.seq, 2)
         assert.deepEqual(state.stagedOps.map((op) => op.seq), [1, 2])
         assert.deepEqual([...state.stagedPrimaryTargets].sort(), ["tool-a", "tool-b"])
-        assert.deepEqual(stagedTotals(state), { opCount: 2, plannedTotal: 30 })
+        // CP-ctx-058 L6b — 30 → 60, and the change is in PRODUCTION arithmetic, not in this
+        // fixture's bookkeeping. Recorded in full here; the other two sites in this file refer
+        // back to it.
+        //
+        // `stageOperation` has ALWAYS restated `plannedDelta` from `stagedDeltasOf` — it read
+        // `plannedDelta: valued.ordinary` before the twin left and reads `plannedDelta: valued`
+        // now — so the override itself is not new. What changed is the GATE. Each branch of
+        // `stagedDeltasOf` was conditioned on the LEGACY term's presence (`op.legacyTokens`,
+        // `target.legacyTokens`), even though the ordinary terms beside them are REQUIRED
+        // fields. A draft omitting `legacyTokens` fell past every branch to
+        // `hasLegacyOrdinaryArithmetic(epoch) ? op.plannedDelta : throw`, and these fixtures
+        // stage under a legacy-arithmetic epoch, so the DECLARED number was honoured verbatim.
+        // On a modern epoch the identical draft THREW ("Modern ordinary operation lacks paired
+        // per-target legacy valuation"), so production never reached that fallback at all.
+        //
+        // With the twin gone the extract-distill and compress branches are unconditional and
+        // derive from their own required fields. Here: 10 from the prune (still conditional, on
+        // the OPTIONAL `targetDeltas`, so still the declared value) + 50 from the distill
+        // (`originalTokens 100 − replacementTokens 50`) = 60. The declared 20 was never the
+        // distill's real delta; it survived only because the legacy gate short-circuited the
+        // derivation. This assertion is therefore STRONGER than before: it now observes the
+        // production derivation instead of echoing a fixture constant back.
+        assert.deepEqual(stagedTotals(state), { opCount: 2, plannedTotal: 60 })
         assert.equal(state.executeCompletedPendingExit, false, "new staged intent clears pending execute close")
         assert.equal(state.managementActivityGeneration, 2)
     })
@@ -823,10 +845,28 @@ describe("applyStagedQueue", () => {
         const retry = applyStagedQueue(state, retryRaw, noopLogger)
         assert.equal(retry.opCount, 10, "the whole queue re-applies, not just a suffix")
         assert.equal(state.stagedOps.length, 0)
+        // CP-ctx-058 L6b — 145 → 458 for the reason recorded at the top of `stageOperation`:
+        // the declared deltas were honoured only through the retired legacy-epoch fallback, and
+        // each operation now carries its own derived delta.
+        //
+        // THE DUTY OF THIS LEAF IS "COUNTED EXACTLY ONCE", NOT THE LITERAL TOTAL, so the new
+        // number is itemised rather than pasted from the failure — that itemisation is what
+        // shows the invariant still holds across the throw and the retry:
+        //     prune-1        10   (conditional branch, optional `targetDeltas` absent → declared)
+        //     distill-2      50   (derived: originalTokens 100 − replacementTokens 50)
+        //     prune-3        30   (declared, as above)
+        //     compress-4     68   (derived: liveRemoved 80 − newSummaryTokens 12; declared 40 is
+        //                          now inert, which is the whole point of the widening)
+        //     distill-5..10 300   (six at 50)
+        //                  ----
+        //                   458
+        // Every op appears once. Anything double-counted across the sentinel throw and the retry
+        // would push the total ABOVE 458, so this figure discriminates the regression the leaf
+        // exists to catch exactly as the old one did.
         assert.equal(
             state.stats.totalManageTokens,
-            145,
-            "10+20+30+40 prefix/compress plus 5..10 suffix, counted exactly once",
+            458,
+            "each operation's derived delta, folded exactly once across throw and retry",
         )
         assert.equal(state.managementActivityGeneration, 12, "ten stages plus two attempts")
         assert.equal(state.phaseHadManagementTool, true)
@@ -847,7 +887,11 @@ describe("applyStagedQueue", () => {
         const emptyRetry = applyStagedQueue(state, retryRaw, noopLogger)
         assert.equal(emptyRetry.opCount, 0)
         assert.equal(state.managementActivityGeneration, 12, "empty apply is not activity")
-        assert.equal(state.stats.totalManageTokens, 145, "no double count on an empty apply")
+        // CP-ctx-058 L6b — 145 → 458, and it MUST equal the figure asserted after the retry
+        // above: that the two are the same number is precisely this leaf's duty. The empty apply
+        // folds nothing, so the total stands where the retry left it. Same derivation cause as
+        // the note at the top of `stageOperation`.
+        assert.equal(state.stats.totalManageTokens, 458, "no double count on an empty apply")
     })
 
     it("preserves render equivalence for disjoint prune + distill + compress decisions", () => {
@@ -903,7 +947,17 @@ describe("stagedTotals", () => {
     it("returns operation count and signed planned total", () => {
         const state = createSessionState()
         stageOperation(state, pruneDraft(["tool-a"], 100))
-        stageOperation(state, compressDraft({ plannedDelta: -25 }))
+        // CP-ctx-058 L6b — ADAPTED AT THE FIXTURE rather than at the expectation, to keep this
+        // leaf's actual duty. `plannedDelta: -25` is now inert on a compress (see the note at
+        // the top of `stageOperation`): the branch derives unconditionally, so the declared
+        // negative was being replaced by the default draft's POSITIVE 68 (liveRemoved 80 −
+        // newSummaryTokens 12) and the total came back 168. Re-pinning to 168 would have kept
+        // the leaf green while quietly deleting the word "signed" from what it tests — both
+        // operands would then be positive and a summation that ignored sign would pass.
+        // Instead the negative is produced the way production produces one, through the real
+        // terms: liveRemoved 10 − newSummaryTokens 35 = −25, so 100 + (−25) = 75 stands and the
+        // signed path is genuinely exercised.
+        stageOperation(state, compressDraft({ liveRemoved: 10, newSummaryTokens: 35 }))
 
         assert.deepEqual(stagedTotals(state), { opCount: 2, plannedTotal: 75 })
     })

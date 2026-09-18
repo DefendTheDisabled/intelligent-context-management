@@ -1,0 +1,51 @@
+{
+    "landing": "CP-ctx-058 L4 fixes 2 — host-equal notice payload, binding-backed first reading, session-scoped use",
+    "notes": [
+        "Each mutation RESTORES a residual Astra found in the bounded re-check of f609932, so a survivor names missing evidence rather than a harmless change.",
+        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe and must be reliably detected."
+    ],
+    "mutations": [
+        {
+            "id": "j",
+            "description": "use evidence tracked process-globally again, so one session's arithmetic vouches for another's",
+            "type": "type-1",
+            "file": "lib/messages/informational-basis.ts",
+            "find": "        decisionScopes.set(decision, state.countedProfileIds)",
+            "replace": "        decisionScopes.set(decision, ((globalThis as any).__icmGlobalScope ??= new Set<string>()))",
+            "expectKills": [
+                "another session's arithmetic does NOT vouch for this one",
+                "two sessions, one counts"
+            ]
+        },
+        {
+            "id": "h",
+            "description": "the retained accepted-reading binding is ignored, so a cold resume cannot attribute its first reading",
+            "type": "type-1",
+            "file": "lib/messages/context-observation.ts",
+            "find": "    const binding = state.acceptedReadingBinding",
+            "replace": "    const binding = undefined as any",
+            "expectKills": ["the retained BINDING"]
+        },
+        {
+            "id": "i",
+            "description": "absence of identity evidence proves compatibility again (the removed alias fallback's consequence)",
+            "type": "type-1",
+            "file": "lib/messages/context-observation.ts",
+            "find": "    if (!identity) return \"unknown\"",
+            "replace": "    if (!identity) return \"shares\"",
+            "expectKills": [
+                "NO evidence at all is UNKNOWN",
+                "an UNATTRIBUTABLE reading is `unknown`"
+            ]
+        },
+        {
+            "id": "g",
+            "description": "the undecidable variant cell is sent instead of declined, so the host's fill can mutate the destination",
+            "type": "type-1",
+            "file": "lib/hooks.ts",
+            "find": "        if (same) {",
+            "replace": "        if (false) {",
+            "expectKills": ["DECLINED, nothing is sent"]
+        }
+    ]
+}

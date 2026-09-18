@@ -1,5 +1,8 @@
 import { validateOutputAuthorityCandidateGraph, type OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
-import type { ToolRevision } from "./types"
+import type { AppliedEffectsRecord, StagedApplicationEffects, ToolRevision } from "./types"
+// TYPE-ONLY, and that is what keeps this edge free: the import erases at compile time, so no
+// runtime `lib/state` -> `lib/messages` dependency is created by naming the valuer's contract here.
+import type { CertifiedSiblingValuer } from "../messages/certified-closure-valuation"
 import { buildDirectCB3RevisionCandidate, buildCompressInducedRevisionCandidates } from "./output-authority-graded-revisions"
 import type { ToolContext } from "@opencode-ai/plugin"
 import type {
@@ -12,7 +15,6 @@ import type {
     BoundaryFreeRegionRevisionDraft,
     IntentDisposition,
     LegacyCompressRecord,
-    LegacyPathEffects,
     ManageOrigin,
     OrdinaryCurrencyEffects,
     OverflowCurrencyEffects,
@@ -42,11 +44,10 @@ import type { BoundCommit } from "./bind"
 // Nothing is applied on failure, so there is no partial state to snapshot — only
 // `markPersistPending` for the stay-open fields, which the coalesced flush persists.
 import { markPersistPending } from "./persistence"
+import { anchorPartSide } from "./utils"
 import { restComposedPlan } from "./composed-plan"
 import { stayOpenManagementPhase } from "./phase-lifecycle"
-import { hasLegacyOrdinaryArithmetic, prepareStatsForPositiveCredit } from "./ordinary-counter-epoch"
-import { bodyCounterId, type BodyCountPair } from "./ordinary-accounting"
-import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
+import { prepareStatsForPositiveCredit } from "./ordinary-counter-epoch"
 // `allocateBlockId` is deliberately NOT imported: CJ-2 replaced its `max(active)+1`
 // allocation with the session high-water. It remains exported for the v3 compatibility
 // surface, but the queue must never call it again.
@@ -210,13 +211,22 @@ export interface AppliedStagedOperationSummary {
 }
 
 export interface ApplyStagedQueueResult {
+    /**
+     * CP-ctx-058 §5.3 step 4 — which arithmetic the deltas below are actually in, carried OFF THE
+     * APPLIED ARM rather than re-derived by each caller from `bound ? … : …`.
+     *
+     * A caller cannot compute this any more: whether an unbound application reports committed
+     * bytes or the staged plan depends on whether its valuation succeeded, which only
+     * `installStagedQueue` knows. It was already a latent proxy defect — `applyStagedQueue`
+     * logged with no label at all and therefore reported `V2-staged-placeholder` even when a
+     * commit had bound — and this field is what the field-test corpus analysis discriminates the
+     * application paths by, so a stale label there is a wrong answer in the evidence.
+     */
+    representation: StagedApplicationEffects["representation"]
     opCount: number
     totalDelta: number
     preAnchorDelta: number
     postAnchorDelta: number
-    legacyTotalDelta: number
-    legacyPreAnchorDelta: number
-    legacyPostAnchorDelta: number
     perOpSummaries: AppliedStagedOperationSummary[]
 }
 
@@ -464,19 +474,16 @@ export function stageOperation(
     }
     const normalized = normalizeDraft(draft)
     const epoch = state.ordinaryCounterEpoch
-    const expectedLegacyCounter = bodyCounterId(
-        (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).legacy,
-    )
-    if (
-        normalized.legacyBasis &&
-        (normalized.legacyBasis.bodyCounterId !== expectedLegacyCounter ||
-            normalized.legacyBasis.representation !== "staged-placeholder")
-    ) {
-        throw new Error("Staged legacy valuation basis does not match the initialized registry")
-    }
+    // CP-ctx-058 L6b — THE STAGE-TIME LEGACY-BASIS CHECK IS GONE. It compared a draft's
+    // `legacyBasis.bodyCounterId` against the initialized registry's legacy counter and its
+    // `representation` against `"staged-placeholder"`, throwing "Staged legacy valuation basis does
+    // not match the initialized registry". Both operands are retired: `legacyBasis` left
+    // `StagedOperationBase` and the twin it identified no longer runs. The ordinary basis is
+    // carried by `counterEpoch` below, which every consumer already reads.
+    //
     // Validate and restate before supersession: a failed counter packet mutates no queue.
-    const valued = stagedDeltasOf(normalized, epoch)
-    const restated = { ...normalized, plannedDelta: valued.ordinary } as StagedOperationDraft
+    const valued = stagedDeltasOf(normalized)
+    const restated = { ...normalized, plannedDelta: valued } as StagedOperationDraft
     if (isExplicitQueueApplicationInFlight(state)) {
         throw new QueueApplicationInFlightError()
     }
@@ -558,9 +565,6 @@ export interface WithheldStagedEffects {
     totalDelta: number
     preAnchorDelta: number
     postAnchorDelta: number
-    legacyTotalDelta: number
-    legacyPreAnchorDelta: number
-    legacyPostAnchorDelta: number
     creditedTokens: number
 }
 
@@ -624,8 +628,6 @@ export interface WithheldStagedEffects {
 export interface CountedContribution {
     /** Counted signed ordinary delta, net of every subsumed target. */
     ordinary: number
-    /** The same in the legacy currency. */
-    legacy: number
     /** Nonnegative lifetime credit for the counted part only. */
     credit: number
     /** Synchronous targets that must still be drafted and rendered. */
@@ -687,10 +689,9 @@ export function countedContributions(
     const coversCallId = coveredSynchronousTargets(ops, messages)
 
     for (const op of ops) {
-        const staged = stagedDeltasOf(op, op.counterEpoch)
+        const staged = stagedDeltasOf(op)
         const regionPortion = regionPortions.get(op.seq)
-        let ordinary = staged.ordinary - (regionPortion?.ordinary ?? 0)
-        let legacy = staged.legacy - (regionPortion?.legacy ?? 0)
+        let ordinary = staged - (regionPortion ?? 0)
         let surviving = targetsOf(op)
         let fullySubsumed = false
 
@@ -703,20 +704,17 @@ export function countedContributions(
                 surviving = targets.filter((callId) => !covered.includes(callId))
                 if (covered.length === targets.length) {
                     ordinary = 0
-                    legacy = 0
                     fullySubsumed = true
                 } else if (covered.length > 0) {
-                    const perTarget = (op as { targetDeltas?: Readonly<Record<string, { ordinary: number; legacy: number }>> })
+                    const perTarget = (op as { targetDeltas?: Readonly<Record<string, number>> })
                         .targetDeltas
                     if (perTarget) {
                         for (const callId of covered) {
-                            ordinary -= perTarget[callId]?.ordinary ?? 0
-                            legacy -= perTarget[callId]?.legacy ?? 0
+                            ordinary -= perTarget[callId] ?? 0
                         }
                     } else {
                         // Split unavailable — withhold the whole counted delta, keep the drafts.
                         ordinary = 0
-                        legacy = 0
                     }
                 }
             }
@@ -724,7 +722,6 @@ export function countedContributions(
 
         contributions.set(op.seq, {
             ordinary,
-            legacy,
             credit: Math.max(0, ordinary),
             survivingCallIds: surviving,
             fullySubsumed,
@@ -733,28 +730,22 @@ export function countedContributions(
     return contributions
 }
 
-export function regionSubsumedPortion(
-    ops: readonly StagedOperation[],
-): Map<number, { ordinary: number; legacy: number }> {
+export function regionSubsumedPortion(ops: readonly StagedOperation[]): Map<number, number> {
     const removedMessageIds = new Set<string>()
     for (const op of ops) {
         if (op.tool !== "compress") continue
         for (const messageId of op.manageableMessageIds) removedMessageIds.add(messageId)
     }
 
-    const portions = new Map<number, { ordinary: number; legacy: number }>()
+    const portions = new Map<number, number>()
     if (removedMessageIds.size === 0) return portions
     for (const op of ops) {
         let ordinary = 0
-        let legacy = 0
         for (const target of regionTargetsOf(op)) {
             if (!removedMessageIds.has(target.parentMessageId)) continue
             ordinary += target.beforeTokens - target.afterTokens
-            legacy +=
-                (target.legacyTokens?.before ?? target.beforeTokens) -
-                (target.legacyTokens?.after ?? target.afterTokens)
         }
-        if (ordinary !== 0 || legacy !== 0) portions.set(op.seq, { ordinary, legacy })
+        if (ordinary !== 0) portions.set(op.seq, ordinary)
     }
     return portions
 }
@@ -765,9 +756,6 @@ function withheldStagedEffectsOf(...classes: WithheldStagedEffects[]): WithheldS
         totalDelta: 0,
         preAnchorDelta: 0,
         postAnchorDelta: 0,
-        legacyTotalDelta: 0,
-        legacyPreAnchorDelta: 0,
-        legacyPostAnchorDelta: 0,
         creditedTokens: 0,
     }
     for (const part of classes) {
@@ -775,9 +763,6 @@ function withheldStagedEffectsOf(...classes: WithheldStagedEffects[]): WithheldS
         total.totalDelta += part.totalDelta
         total.preAnchorDelta += part.preAnchorDelta
         total.postAnchorDelta += part.postAnchorDelta
-        total.legacyTotalDelta += part.legacyTotalDelta
-        total.legacyPreAnchorDelta += part.legacyPreAnchorDelta
-        total.legacyPostAnchorDelta += part.legacyPostAnchorDelta
         total.creditedTokens += part.creditedTokens
     }
     return total
@@ -788,9 +773,6 @@ export interface QueueApplicationCandidate {
     totalDelta: number
     preAnchorDelta: number
     postAnchorDelta: number
-    legacyTotalDelta: number
-    legacyPreAnchorDelta: number
-    legacyPostAnchorDelta: number
     /** Off-live queue scratch: certified starting blocks plus this batch's new stored bytes.
      * Bind/degrade read the newly allocated entries; this array never certifies public reach. */
     compressSummaries: CompressSummary[]
@@ -857,6 +839,38 @@ export interface QueueApplicationCandidate {
     // here is the same discipline `manageMessageIds` already serves (see `directIds`): one
     // derivation, read by both writers, rather than a second loop free to diverge.
     survivingDirectCallIds: string[]
+    /**
+     * CP-ctx-058 §5.3 step 5 — seq → which side of the MANAGEMENT ANCHOR this intent fell on.
+     *
+     * Carried for the same reason `survivingDirectCallIds` is: bind needs a decision this
+     * function has already made, and a second derivation is free to diverge from the first.
+     * Bind applies the real-summary correction per intent, so it must place each correction on
+     * the anchor side that intent's delta was counted into — and `isPreAnchorOperation` is the
+     * ONE home for that question (it resolves block prunes by their anchor message and regions
+     * by their callback parent, neither of which a naive call-ID scan finds). Re-deriving it in
+     * bind would mean a second classifier over a different message array, which is exactly the
+     * drift this codebase keeps having to correct.
+     *
+     * TOTAL over the ops this candidate was computed from: the loop below records every entry,
+     * and bind reads it only for seqs present in its own per-intent map, which is built from the
+     * same `effectiveOps`. A corrected seq missing from here is a producer inconsistency, and
+     * bind fails closed on it rather than silently choosing a side — the direction of a
+     * misplaced correction changes the reported request size on the transport floor.
+     */
+    preAnchorBySeq: Map<number, boolean>
+    /**
+     * CP-ctx-058 §5.3 step 4 — seq → the COUNTED contribution this candidate's totals were built
+     * from, carried for the same reason `preAnchorBySeq` is.
+     *
+     * The DEGRADED route has to credit under the same per-intent rule the bound route does, and
+     * that rule is `max(0, before − committedAfter)` PER INTENT — not an aggregate correction
+     * applied to a total, because `max(0, …)` does not distribute over a sum. Without the
+     * per-intent contributions here, the unbound install could only subtract in aggregate and
+     * would credit a different number than the bound install for the same queue. Bind reads the
+     * equivalent from its own `plan.ordinaryEffects.perIntent`; this is the unbound twin of that
+     * map, taken from the ONE producer (`countedContributions`) both arms already read.
+     */
+    contributionsBySeq: Map<number, CountedContribution>
 }
 
 /**
@@ -901,85 +915,67 @@ export interface CommitReadyQueueApplication extends PreparedQueueApplication {
  * route from here to a tokenizer closes a runtime cycle. (`state/post-management-baseline.ts`
  * imports `token-utils` safely precisely because the barrel does not re-export it.)
  *
- * `measureMessageTokenPairFor` in `tools/compress.ts` is the ONE production implementation, and
+ * `measureMessageTokensFor` in `tools/compress.ts` is the ONE production implementation, and
  * it is `sumRemovedMessages` over a single message — deliberately the very function whose sum
  * produced `liveRemoved` at stage time, so the subtraction below is dimensionally identical to
  * the addition it reverses rather than a second opinion about what a message weighs.
+ *
+ * CP-ctx-058 L6b — the return type was `number | BodyCountPair`, the union that let a caller
+ * supply either one currency or the twin's pair. One currency remains, so the union collapses.
  */
-export type MeasureMessageTokens = (message: WithParts) => number | BodyCountPair
+export type MeasureMessageTokens = (message: WithParts) => number
 
-/** Derive both V1 and V2 from the surviving primitive populations, never aggregate coincidence. */
-function stagedDeltasOf(
-    op: StagedOperation | StagedOperationDraft,
-    epoch: string,
-): BodyCountPair {
-    let pair: BodyCountPair | null = null
+/**
+ * Derive an intent's delta from the surviving primitive populations, never aggregate coincidence.
+ *
+ * ⚠ CP-ctx-058 L6b — WAS `BodyCountPair`, AND EVERY GUARD HERE WAS A LEGACY GUARD. Each arm tested
+ * the presence of the TWIN's witness — `target.legacyTokens !== undefined`, `op.region.legacyTokens`,
+ * `op.legacyTokens` — even though the ordinary terms it derived beside them (`beforeTokens`,
+ * `afterTokens`, `originalTokens`, `replacementTokens`, `liveRemoved`, `newSummaryTokens`) are
+ * REQUIRED fields that are always present. So the ordinary derivations are now unconditional, and
+ * that is a widening rather than a loosening: an operation whose legacy witness happened to be
+ * absent used to fall through to the aggregate `plannedDelta` even though its per-target ordinary
+ * populations were right there.
+ *
+ * THE FAIL-CLOSED THROW RETIRES WITH THE PAIR. "Modern ordinary operation lacks paired per-target
+ * legacy valuation" fired when a MODERN epoch could not produce a legacy counterpart for a
+ * `plannedDelta` denominated in modern arithmetic. There is one currency now, and `plannedDelta` is
+ * already in it at every stage site, so the aggregate fallback is simply correct rather than a
+ * mismatched pair — and the `epoch` parameter it tested goes with it.
+ *
+ * The per-target derivation still leads, because the two genuinely differ after partial
+ * supersession: `plannedDelta` was computed over the target set as it stood at staging, while the
+ * per-target populations are what actually survived.
+ */
+function stagedDeltasOf(op: StagedOperation | StagedOperationDraft): number {
     if (isBlockPrune(op) && op.blocks.every((target) => target.tokens !== undefined)) {
-        pair = op.blocks.reduce(
-            (sum, target) => ({
-                ordinary: sum.ordinary + target.tokens!.ordinary,
-                legacy: sum.legacy + target.tokens!.legacy,
-            }),
-            { ordinary: 0, legacy: 0 },
+        return op.blocks.reduce((sum, target) => sum + target.tokens!, 0)
+    }
+    if (isRegionPrune(op)) {
+        return op.regions.reduce(
+            (sum, target) => sum + target.beforeTokens - target.afterTokens,
+            0,
         )
-    } else if (
-        isRegionPrune(op) &&
-        op.regions.every((target) => target.legacyTokens !== undefined)
-    ) {
-        pair = op.regions.reduce(
-            (sum, target) => ({
-                ordinary: sum.ordinary + target.beforeTokens - target.afterTokens,
-                legacy:
-                    sum.legacy + target.legacyTokens!.before - target.legacyTokens!.after,
-            }),
-            { ordinary: 0, legacy: 0 },
-        )
-    } else if (isRegionExtractDistill(op) && op.region.legacyTokens) {
-        pair = {
-            ordinary: op.region.beforeTokens - op.region.afterTokens,
-            legacy: op.region.legacyTokens.before - op.region.legacyTokens.after,
-        }
-    } else if (
+    }
+    if (isRegionExtractDistill(op)) {
+        return op.region.beforeTokens - op.region.afterTokens
+    }
+    if (
         !isBlockPrune(op) &&
         !isRegionPrune(op) &&
         op.tool === "prune" &&
         op.targetDeltas &&
         op.callIDs.every((id) => op.targetDeltas![id] !== undefined)
     ) {
-        pair = op.callIDs.reduce(
-            (sum, id) => ({
-                ordinary: sum.ordinary + op.targetDeltas![id].ordinary,
-                legacy: sum.legacy + op.targetDeltas![id].legacy,
-            }),
-            { ordinary: 0, legacy: 0 },
-        )
-    } else if (
-        !isRegionExtractDistill(op) &&
-        op.tool === "extract-distill" &&
-        op.legacyTokens
-    ) {
-        pair = {
-            ordinary: op.originalTokens - op.replacementTokens,
-            legacy: op.legacyTokens.before - op.legacyTokens.after,
-        }
-    } else if (op.tool === "compress" && op.legacyTokens) {
-        pair = {
-            ordinary: op.liveRemoved === null ? 0 : op.liveRemoved - op.newSummaryTokens,
-            legacy:
-                op.legacyTokens.removed === null
-                    ? 0
-                    : op.legacyTokens.removed - op.legacyTokens.summary,
-        }
+        return op.callIDs.reduce((sum, id) => sum + op.targetDeltas![id], 0)
     }
-    if (pair) return pair
-    if (hasLegacyOrdinaryArithmetic(epoch)) {
-        return { ordinary: op.plannedDelta, legacy: op.plannedDelta }
+    if (!isRegionExtractDistill(op) && op.tool === "extract-distill") {
+        return op.originalTokens - op.replacementTokens
     }
-    throw new Error("Modern ordinary operation lacks paired per-target legacy valuation")
-}
-
-export function legacyDeltaOfStagedOperation(op: StagedOperation): number {
-    return stagedDeltasOf(op, op.counterEpoch).legacy
+    if (op.tool === "compress") {
+        return op.liveRemoved === null ? 0 : op.liveRemoved - op.newSummaryTokens
+    }
+    return op.plannedDelta
 }
 
 /**
@@ -1131,19 +1127,11 @@ export function deriveEffectiveOps(
         }
 
         let liveRemoved = op.liveRemoved
-        let legacyRemoved = op.legacyTokens?.removed
         if (liveRemoved !== null) {
             if (measureMessageTokens) {
-                const measured = measureMessageTokens(live)
-                const ordinary = typeof measured === "number" ? measured : measured.ordinary
-                const legacy = typeof measured === "number" ? measured : measured.legacy
-                liveRemoved = Math.max(0, liveRemoved - ordinary)
-                if (legacyRemoved !== undefined && legacyRemoved !== null) {
-                    legacyRemoved = Math.max(0, legacyRemoved - legacy)
-                }
+                liveRemoved = Math.max(0, liveRemoved - measureMessageTokens(live))
             } else {
                 liveRemoved = null
-                legacyRemoved = null
             }
         }
         // Signed, exactly as `compress.ts` computes it at stage time: growth must stay visible.
@@ -1162,9 +1150,6 @@ export function deriveEffectiveOps(
             manageableMessageIds: surviving,
             liveRemoved,
             plannedDelta,
-            ...(op.legacyTokens
-                ? { legacyTokens: { ...op.legacyTokens, removed: legacyRemoved ?? null } }
-                : {}),
         })
     }
     return effective
@@ -1230,9 +1215,6 @@ function computeQueueApplication(
         totalDelta: 0,
         preAnchorDelta: 0,
         postAnchorDelta: 0,
-        legacyTotalDelta: 0,
-        legacyPreAnchorDelta: 0,
-        legacyPostAnchorDelta: 0,
         creditedTokens: 0,
     }
     const regionApplications: QueueApplicationCandidate["regionApplications"] = {
@@ -1241,9 +1223,6 @@ function computeQueueApplication(
         totalDelta: 0,
         preAnchorDelta: 0,
         postAnchorDelta: 0,
-        legacyTotalDelta: 0,
-        legacyPreAnchorDelta: 0,
-        legacyPostAnchorDelta: 0,
         creditedTokens: 0,
     }
 
@@ -1259,18 +1238,14 @@ function computeQueueApplication(
         into: WithheldStagedEffects,
         seq: number,
         ordinaryDelta: number,
-        legacyDelta: number,
         preAnchor: boolean,
     ): void => {
         into.seqs.push(seq)
         into.totalDelta += ordinaryDelta
-        into.legacyTotalDelta += legacyDelta
         if (preAnchor) {
             into.preAnchorDelta += ordinaryDelta
-            into.legacyPreAnchorDelta += legacyDelta
         } else {
             into.postAnchorDelta += ordinaryDelta
-            into.legacyPostAnchorDelta += legacyDelta
         }
         into.creditedTokens += Math.max(0, ordinaryDelta)
     }
@@ -1320,9 +1295,10 @@ function computeQueueApplication(
     let preAnchorDelta = 0
     let postAnchorDelta = 0
     let creditedTokens = 0
-    let legacyTotalDelta = 0
-    let legacyPreAnchorDelta = 0
-    let legacyPostAnchorDelta = 0
+    // CP-ctx-058 §5.3 step 5 — the anchor decision, recorded as it is made so bind can place
+    // each real-summary correction on the side that intent's delta was counted into. See the
+    // field's own note on `QueueApplicationCandidate` for why bind must not re-derive it.
+    const preAnchorBySeq = new Map<number, boolean>()
 
     const recordOrigin = (callID: string, origin: ManageOrigin | undefined): void => {
         if (origin) {
@@ -1363,17 +1339,17 @@ function computeQueueApplication(
         // Hoisted so the block-removal branch can record its OWN share of the split without
         // asking the same question twice and risking two different answers.
         const preAnchor = isPreAnchorOperation(op, messages, anchorIndex)
+        // Recorded at the point of decision, for the same reason it is hoisted: bind asks this
+        // same question about the same intent, and a second derivation there could answer
+        // differently (CP-ctx-058 §5.3 step 5).
+        preAnchorBySeq.set(op.seq, preAnchor)
         const contribution = contributions.get(op.seq)!
         const ordinaryDelta = contribution.ordinary
-        const legacyDelta = contribution.legacy
         totalDelta += ordinaryDelta
-        legacyTotalDelta += legacyDelta
         if (preAnchor) {
             preAnchorDelta += ordinaryDelta
-            legacyPreAnchorDelta += legacyDelta
         } else {
             postAnchorDelta += ordinaryDelta
-            legacyPostAnchorDelta += legacyDelta
         }
 
         if (isBlockPrune(op)) {
@@ -1393,7 +1369,7 @@ function computeQueueApplication(
             // because a block is a synthetic user message under no tool_call/tool_result
             // pairing constraint — it simply goes.
             for (const block of op.blocks) blockRemovals.blockIds.push(block.blockId)
-            accumulateWithholdable(blockRemovals, op.seq, ordinaryDelta, legacyDelta, preAnchor)
+            accumulateWithholdable(blockRemovals, op.seq, ordinaryDelta, preAnchor)
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
@@ -1422,7 +1398,7 @@ function computeQueueApplication(
             // The COUNTED delta, so a fully subsumed region withholds nothing: it already
             // contributes nothing to the totals, and withholding it again would subtract a
             // saving the batch never claimed.
-            accumulateWithholdable(regionApplications, op.seq, ordinaryDelta, legacyDelta, preAnchor)
+            accumulateWithholdable(regionApplications, op.seq, ordinaryDelta, preAnchor)
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
@@ -1544,9 +1520,6 @@ function computeQueueApplication(
         totalDelta,
         preAnchorDelta,
         postAnchorDelta,
-        legacyTotalDelta,
-        legacyPreAnchorDelta,
-        legacyPostAnchorDelta,
         compressSummaries,
         nextCompressBlockId: nextBlockId,
         removalBlockIdBySeq,
@@ -1558,6 +1531,8 @@ function computeQueueApplication(
         origins,
         creditedTokens,
         survivingDirectCallIds,
+        preAnchorBySeq,
+        contributionsBySeq: contributions,
     }
 }
 
@@ -1567,20 +1542,44 @@ function computeQueueApplication(
  * are not persisted, making null currency unreachable there; direct internal callers can still
  * violate that precondition and receive the assertion before any live mutation.
  */
-function installQueueApplication(state: SessionState, candidate: QueueApplicationCandidate, bound?: BoundCommit | null): void {
+function installQueueApplication(
+    state: SessionState,
+    candidate: QueueApplicationCandidate,
+    applied: AppliedEffectsRecord,
+    /**
+     * Still needed, and for a reason unrelated to valuation: the consumed-block edges below are a
+     * property of the COMMIT, not of the applied effects. Keeping it separate is what stops the
+     * record from growing a field it has no other use for.
+     */
+    bound: BoundCommit | null | undefined,
+): void {
     // Gate C B2b / CP-053 line 776 — "every application path records stats from bound
-    // modern/fallback ordinary credit". `candidate.creditedTokens` is the sum of every staged
-    // `max(0, plannedDelta)`, which diverges from the bound credit in two ways: it values each
-    // summary through the PLACEHOLDER block ID rather than the committed bytes, and it counts a
-    // SUBSUMED intent in full where the compiler's zero-credit rule gives it nothing — so a
-    // prune swallowed by a compress had its saving credited twice, once for itself and again
-    // inside the compress that removed its parent.
+    // modern/fallback ordinary credit". Both application paths now record it from the ONE
+    // valued-once record the caller built, so the credit and the reported deltas are the same
+    // arithmetic rather than two arithmetics that used to agree only on the bound route.
     //
-    // The pre-bind estimate remains correct for the degrade path, which has no bound effects
-    // and whose candidate figures are the truthful account of what it applied.
-    const credit = bound
-        ? bound.ordinaryEffects.nonnegativeManagedCredit
-        : candidate.creditedTokens
+    // ⚠ TWO CORRECTED CLAIMS, both of which were acted on before they were measured.
+    //
+    // (1) This note used to end: "The pre-bind estimate remains correct for the degrade path,
+    // which has no bound effects and whose candidate figures are the truthful account of what it
+    // applied." That is the SAME false premise L5b-i(b1) retired from three other homes. A
+    // degraded batch stores the REAL summary, so its candidate figures were the truthful account
+    // of nothing.
+    //
+    // (2) THE "TWO RULES" CLAIM WAS ALSO FALSE, and it is the more dangerous of the two because
+    // it made parity look like a semantic decision rather than a plumbing one. It read: "the two
+    // sides credit under different RULES — `nonnegativeManagedCredit` applies the compiler's
+    // zero-credit rule to a subsumed intent, `creditedTokens` is the raw sum of every staged
+    // `max(0, plannedDelta)` and counts that intent in full." Source says otherwise and so does
+    // measurement. `computeQueueApplication` accumulates `creditedTokens` as
+    // `Math.max(0, ordinaryDelta)` where `ordinaryDelta` is the COUNTED contribution from
+    // `countedContributions` — the very producer `compileQueue` reads for
+    // `nonnegativeManagedCredit`, which zeroes a fully-subsumed intent at source. Driven through
+    // a real covered prune: staged saving 307, counted contribution 0, on BOTH sides. There has
+    // only ever been ONE rule. What actually diverged is that the bound route rebuilt a compress
+    // intent's `after` from committed bytes and the degraded route did not — so parity is one
+    // record read by both, not a rule change.
+    const credit = applied.credit
     // FIRST statement, per this function's docblock: `prepareStatsForPositiveCredit` throws on a
     // null epoch before any of its own writes, so keeping it ahead of the scratch assignment below
     // is what preserves "no partial live-state write can precede the epoch assertion".
@@ -1899,11 +1898,31 @@ export function applyStagedQueue(
  * persists, once for real — and an emission inside install would log both, making one
  * execution look like two to any agent tracing this signature by field.
  */
-export function logQueueExecuted(
-    logger: Logger,
-    result: ApplyStagedQueueResult,
-    legacyPath: "V2-staged-placeholder" | "V3-bound-real" = "V2-staged-placeholder",
-): void {
+/**
+ * CP-ctx-058 §5.3 step 4 — the ONE home mapping an applied arm to the field vocabulary the
+ * field-test corpus analysis keys on. `V2`/`V3` are retained exactly as the corpus already reads
+ * them; the third value is added rather than the vocabulary changed.
+ */
+const LEGACY_PATH_LABEL: Record<StagedApplicationEffects["representation"], string> = {
+    "staged-placeholder": "V2-staged-placeholder",
+    "bound-real": "V3-bound-real",
+    "degraded-real-summary": "V3-degraded-real-summary",
+}
+
+export function logQueueExecuted(logger: Logger, result: ApplyStagedQueueResult): void {
+    // DERIVED, not passed. The `legacyPath` parameter this replaced defaulted to
+    // `V2-staged-placeholder`, so `applyStagedQueue` — which never passed one — reported the
+    // staged plan for every application including bound ones, and each caller that DID pass one
+    // computed it from `bound ? … : …`, a proxy that can no longer answer the question (an
+    // unbound application now reports committed bytes when its valuation succeeds). Reading the
+    // label off the result makes a stale label unrepresentable.
+    // CP-ctx-058 L6b — `legacyPlannedTokens`, `legacyPreAnchorDelta` and `legacyPostAnchorDelta`
+    // are RETIRED from this record (§5.5 row 6). `ordinaryPath` and the planned/pre/post figures
+    // are preserved: they are the ordinary and bound-real distinctions the field-test corpus
+    // analysis discriminates the application paths by. `legacyPath` survives as the
+    // REPRESENTATION discriminator — V2 staged-placeholder vs V3 bound-real — which is a statement
+    // about which arithmetic was applied, not about the Claude-2 counter.
+    const legacyPath = LEGACY_PATH_LABEL[result.representation]
     logger.debug("Queue executed", {
         count: result.opCount,
         plannedTokens: result.totalDelta,
@@ -1911,9 +1930,6 @@ export function logQueueExecuted(
         postAnchorDelta: result.postAnchorDelta,
         ordinaryPath: "V1-selected",
         legacyPath,
-        legacyPlannedTokens: result.legacyTotalDelta,
-        legacyPreAnchorDelta: result.legacyPreAnchorDelta,
-        legacyPostAnchorDelta: result.legacyPostAnchorDelta,
     })
 }
 
@@ -2190,23 +2206,328 @@ export function settleFailedManagementAttempt(
 }
 
 /**
+ * CP-ctx-058 §5.3 step 4 — the valuations the DEGRADED (unbound) route needs to describe itself
+ * truthfully. Deliberately the same functions `bindPreparedQueue` takes, under the same
+ * names, so the two application paths visibly share one contract rather than growing two.
+ *
+ * `valueCertifiedSiblings` closes the second term. It is ONE valuer per queue application, shared
+ * by every intent, so two intents in one batch cannot price the same occurrence against different
+ * views — and shared by both ROUTES, so parity is a property of the contract rather than of two
+ * implementations that happen to agree.
+ */
+export interface RealSummaryValuation {
+    countSummaryTokens: (storedSummary: string) => number
+    /**
+     * CP-ctx-058 L6b — `countLegacySummaryTokens` IS GONE. It valued the stored summary a second
+     * time in the Claude-2 counter so the degraded route could report a legacy correction beside
+     * its ordinary one. One currency remains, so `countSummaryTokens` is the whole contract.
+     */
+    valueCertifiedSiblings: CertifiedSiblingValuer
+}
+
+/**
+ * CP-ctx-058 §5.3 step 4 — denominate a DEGRADED application in what it actually committed.
+ *
+ * THE CLAIM THIS REPLACES was that a degraded batch "has no real summary to be denominated
+ * against, so the placeholder figures are what it actually applied". It is false in both terms.
+ *
+ *  · SUMMARY. `buildDegradedRecords` stores `candidate.compressSummaries`, which
+ *    `computeQueueApplication` built by `addCompressedBlockHeader(blockId, …)` with the REAL
+ *    allocated ID — not the staged `PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE`. So the
+ *    degraded route commits `s` bytes while crediting `r - p`, exactly the discrepancy the bound
+ *    route corrects. What degraded mode lacks is a bound COMMIT, not a real summary.
+ * ⚠ THE SECOND TERM IS STILL OPEN HERE, exactly as it is at bind, and "no induced revisions ⇒
+ *   nothing to value" is false. A compress that preserves one output by compound ref leaves its
+ *   parent standing and prunes that parent's OTHER outputs — on BOTH routes, through ONE
+ *   certifier. `computeQueueApplication` passes `removableToolIds: op.manageableToolIds` into
+ *   `deriveOutputAuthorityCandidate` (`exact-candidate-topology.ts:222`), which decides each
+ *   output's disposition; bind reads that decision directly (`bind.ts`) and writes CI-1's journal
+ *   revisions, while THIS route reads the candidate's already-derived
+ *   `survivingDirectCallIds` — the `const survivingDirect = new Set(prepared.candidate.…)` read,
+ *   whose own comment says "READ, never re-derived here" — and writes its induced-prune revisions
+ *   into `graph.outputs.revisions`. Neither route values them, so both carry the summary cost
+ *   alone, and this arm's label says only what it actually corrected.
+ *   (Cited by SYMBOL, not by line: an earlier draft of this note carried `:1803`, a number read
+ *   from the working tree before later edits in this same file shifted it to `:1825`. A
+ *   cross-reference inside the file it points into drifts on every edit above it.)
+ *
+ *   ⚠ DO NOT re-derive this from the flat `manageToolIds` assembled above. That trio is WRITTEN
+ *   and never READ in `lib/` — CP-ctx-054 retired the flat render path (`bind.ts:270`,
+ *   `overflow-protection.ts:1761`, `types.ts:1707`); the surviving `state.manage.toolIds` readers
+ *   are fork/migration/persistence validation only. An earlier draft of this very docblock named
+ *   it as the live mechanism and said "the renderer stubs by `state.manage.toolIds`", which sent
+ *   one implementation attempt looking for a flat-marks-versus-certifier reconciliation that does
+ *   not exist. The certified candidate is the single authority; there is nothing to reconcile it
+ *   against.
+ *
+ * FAILURE IS ALL-OR-NOTHING, and that is §5.4 rather than convenience: a half-corrected arm would
+ * report a number denominated one way for one term and another way for the rest, which is
+ * precisely "a number from X reported solely as Y". Any failure — an uncountable summary, a
+ * missing anchor side — returns the staged plan under its own honest label and records why. The
+ * queue still applies: this is an accounting arm, not a gate, and declining to apply a queue that
+ * already committed its bytes would be a worse answer than reporting the plan.
+ */
+function degradedApplicationEffects(
+    prepared: PreparedQueueApplication,
+    candidate: QueueApplicationCandidate,
+    valuation: RealSummaryValuation | undefined,
+    logger?: Logger,
+): AppliedEffectsRecord {
+    const staged: AppliedEffectsRecord = {
+        representation: "staged-placeholder",
+        totalDelta: candidate.totalDelta,
+        preAnchorDelta: candidate.preAnchorDelta,
+        postAnchorDelta: candidate.postAnchorDelta,
+        // §5.4 all-or-nothing: an uncorrected arm keeps the plan's own credit, so the deltas and
+        // the credit stay denominated the same way. Before b2 these disagreed on this route.
+        credit: candidate.creditedTokens,
+        perIntentSummaryAfter: new Map(),
+        // EMPTY, never a zero per intent. A row with no entry is left exactly as staged by the
+        // line-item builder, which is the honest rendering of "nothing was corrected"; a zero
+        // would claim the closure was valued and found to be worth nothing.
+        perIntentSiblingDelta: new Map(),
+    }
+    if (!valuation) return staged
+    try {
+        // The SAME filter `buildDegradedRecords` applies, so the blocks this arm denominates and
+        // the blocks that route actually writes cannot disagree about membership.
+        const opBySeq = new Map(prepared.effectiveOps.map((op) => [op.seq, op]))
+        const summaryByBlockId = new Map(
+            candidate.compressSummaries.map((summary) => [summary.blockId, summary.summary]),
+        )
+        let preCorrection = 0
+        let postCorrection = 0
+        // CP-ctx-058 §5.3 step 4 — THE CERTIFIED-CLOSURE SIBLING TERM, kept in its own
+        // accumulators rather than folded into the summary correction above. They move the same
+        // numbers in OPPOSITE directions — a summary correction is subtracted from the deltas, a
+        // sibling saving is added — so one net accumulator would make each term unobservable in
+        // the other's presence, and the suite could not assert either alone.
+        let preSibling = 0
+        let postSibling = 0
+        /** seq -> this intent's signed ordinary sibling delta, for the agent-visible line items. */
+        const perIntentSiblingDelta = new Map<number, number>()
+        // CP-ctx-058 §5.3 step 4 — the CREDIT arm, closing b1's recorded residual.
+        //
+        // Expressed as a correction to `candidate.creditedTokens` rather than as a fresh sum over
+        // every intent, and that is a correctness choice rather than a shortcut:
+        // `max(0, …)` does NOT distribute over a sum, so an aggregate subtraction from the total
+        // would give a different answer than the bound route's per-intent rebuild whenever one
+        // intent is growth-heavy. Re-deriving the whole sum instead would have to reproduce the
+        // withholding subtraction this candidate already carries (`creditedTokens` arrives net of
+        // `withheld.creditedTokens`) — a second home for a rule that is not this arm's to own.
+        // Adjusting only the compress terms is exact BECAUSE the withheld classes are block
+        // prunes and regions: a compress is never withheld, so every term touched below is
+        // present in the post-withholding candidate. That premise is asserted, not assumed.
+        let creditCorrection = 0
+        const perIntentSummaryAfter = new Map<number, number>()
+        const withheldSeqs = new Set([
+            ...candidate.blockRemovals.seqs,
+            ...candidate.regionApplications.seqs,
+        ])
+        for (const row of candidate.perOpSummaries) {
+            if (row.tool !== "compress" || row.blockId === undefined) continue
+            const op = opBySeq.get(row.seq)
+            const storedSummary = summaryByBlockId.get(row.blockId)
+            if (op?.tool !== "compress" || storedSummary === undefined) continue
+            const preAnchor = candidate.preAnchorBySeq.get(row.seq)
+            if (preAnchor === undefined) {
+                throw new Error(`staged compress (seq ${row.seq}) has no recorded anchor side`)
+            }
+            if (withheldSeqs.has(row.seq)) {
+                throw new Error(
+                    `staged compress (seq ${row.seq}) is in a withheld class; the credit ` +
+                        `correction below assumes compress intents are never withheld`,
+                )
+            }
+            const committed = valuation.countSummaryTokens(storedSummary)
+            perIntentSummaryAfter.set(row.seq, committed)
+            const correction = committed - (op.newSummaryTokens ?? 0)
+            // The SAME rule bind applies when it rebuilds per-intent credit from committed bytes:
+            // `max(0, before − committedAfter)`. Since this intent's counted contribution is
+            // `before − placeholderAfter`, subtracting `correction` yields `before − committedAfter`
+            // exactly, and the two routes are then provably equal rather than nearly so.
+            const contribution = candidate.contributionsBySeq.get(row.seq)
+            if (contribution === undefined) {
+                throw new Error(
+                    `staged compress (seq ${row.seq}) has no recorded counted contribution`,
+                )
+            }
+            // CP-ctx-058 §5.3 step 4 — the certified closure, through the SAME certifier the
+            // degraded writer authors its induced-prune revisions with a few lines away
+            // (`prepareDegradedCommitCandidate`). Derived from `prepared.raw` and this op exactly
+            // as that writer derives it, so the set this arm VALUES and the set that route PRUNES
+            // are one decision rather than two that must be kept in step.
+            const derived = deriveOutputAuthorityCandidate(prepared.raw, op)
+            if (!derived.valid) throw new Error(derived.error.message)
+            const sibling = valuation.valueCertifiedSiblings(derived.topology.outputEffects)
+            perIntentSiblingDelta.set(row.seq, sibling)
+            // The SAME expression bind evaluates: `max(0, before + sibling − committedAfter)`.
+            // `contribution.ordinary` is `before − placeholderAfter`, so subtracting `correction`
+            // gives `before − committedAfter`; adding the signed sibling term then reaches the
+            // identical value bind reaches by rebuilding `before`. Parity is therefore arithmetic,
+            // not agreement.
+            creditCorrection +=
+                Math.max(0, contribution.ordinary - correction + sibling) -
+                Math.max(0, contribution.ordinary)
+            if (preAnchor) {
+                preCorrection += correction
+                preSibling += sibling
+            } else {
+                postCorrection += correction
+                postSibling += sibling
+            }
+        }
+
+        // Both terms land on the anchor side their own intent was counted into, and they carry
+        // OPPOSITE signs by construction: a committed summary larger than its placeholder costs
+        // the batch (subtract), a pruned sibling body recovers (add, or costs when its induced
+        // stub exceeds the body it replaces).
+        return {
+            representation: "degraded-real-summary",
+            totalDelta:
+                candidate.totalDelta -
+                (preCorrection + postCorrection) +
+                (preSibling + postSibling),
+            preAnchorDelta: candidate.preAnchorDelta - preCorrection + preSibling,
+            postAnchorDelta: candidate.postAnchorDelta - postCorrection + postSibling,
+            credit: candidate.creditedTokens + creditCorrection,
+            perIntentSummaryAfter,
+            perIntentSiblingDelta,
+        }
+    } catch (error) {
+        logger?.warn(
+            "Degraded queue application could not be denominated in committed bytes — reporting the staged plan",
+            { error, representation: staged.representation },
+        )
+        return staged
+    }
+}
+
+/**
+ * The post-withholding candidate an application actually applies, resolved in ONE place.
+ *
+ * `installStagedQueue` and `valueQueueApplication` both need it, and they must not answer it
+ * separately: the record is built before the install and the install then reports it, so a second
+ * withholding rule would let the valued batch and the applied batch differ by exactly the
+ * operations CP-033 B-1 and Gate C re-audit R3 withhold. Pure and side-effect-free, so calling it
+ * twice is a repetition of arithmetic rather than a second evaluation of a counter — the
+ * distinction that makes this shareable where a `RealSummaryValuation` was not.
+ */
+/**
+ * CP-ctx-058 R-C7 — EXPORTED so a caller can ask THE INSTALL'S OWN TRUTH about withholding.
+ *
+ * ⚠ Exported rather than re-derived, and the distinction is the whole point. The projection
+ * valuation must fail closed when a staged operation would not be expressed in the install it
+ * prices ("never credit zero by absence"), and the only sound way to ask that question is to ask
+ * the function that ANSWERS it for the install itself. A second predicate spelling the same rule
+ * is the two-descriptions drift class this CP has closed at four addresses — and it would be
+ * invisible here, because both copies would agree until the day the rule changed.
+ *
+ * `withheldSeqs` is additive: `withheldSeqCount` is retained for `installStagedQueue`'s
+ * `opCount` arithmetic, and the seqs let a refusal NAME what it refused rather than count it.
+ */
+export function resolveAppliedCandidate(
+    prepared: Pick<PreparedQueueApplication, "candidate">,
+    bound: BoundCommit | null | undefined,
+): {
+    candidate: QueueApplicationCandidate
+    withheldSeqCount: number
+    withheldSeqs: readonly number[]
+} {
+    const computed = prepared.candidate
+    const withheld = bound
+        ? null
+        : withheldStagedEffectsOf(computed.blockRemovals, computed.regionApplications)
+    if (withheld === null || withheld.seqs.length === 0) {
+        return { candidate: computed, withheldSeqCount: 0, withheldSeqs: [] }
+    }
+    return {
+        withheldSeqCount: withheld.seqs.length,
+        withheldSeqs: withheld.seqs,
+        candidate: {
+            ...computed,
+            totalDelta: computed.totalDelta - withheld.totalDelta,
+            preAnchorDelta: computed.preAnchorDelta - withheld.preAnchorDelta,
+            postAnchorDelta: computed.postAnchorDelta - withheld.postAnchorDelta,
+            creditedTokens: computed.creditedTokens - withheld.creditedTokens,
+            perOpSummaries: computed.perOpSummaries.filter(
+                (summary) => !withheld.seqs.includes(summary.seq),
+            ),
+        },
+    }
+}
+
+/**
+ * CP-ctx-058 §5.3 step 4 — value ONE queue application, ONCE, before anything installs it.
+ *
+ * Every consumer reads the returned record: the live install, the projected install whose bytes
+ * `persist` writes, the credit, the reported deltas and the agent-visible line items. See
+ * `AppliedEffectsRecord` for why a shared callback was not sufficient and a shared RESULT is.
+ *
+ * THE BOUND ARM IS A READ-THROUGH, deliberately. Bind already valued every committed summary and
+ * already rebuilt its per-intent credit from those bytes (§7.26's landed arm); re-deriving either
+ * here would be a second authority over numbers that are already sealed into the bound
+ * fingerprint. This function's job on that route is to present them under one shape, not to
+ * recompute them.
+ */
+export function valueQueueApplication(
+    prepared: PreparedQueueApplication,
+    bound?: BoundCommit | null,
+    valuation?: RealSummaryValuation,
+    logger?: Logger,
+): AppliedEffectsRecord {
+    const { candidate } = resolveAppliedCandidate(prepared, bound)
+    if (!bound) return degradedApplicationEffects(prepared, candidate, valuation, logger)
+    const perIntentSummaryAfter = new Map<number, number>()
+    const perIntentSiblingDelta = new Map<number, number>()
+    for (const row of candidate.perOpSummaries) {
+        if (row.tool !== "compress") continue
+        const entry = bound.ordinaryEffects.perIntent[String(row.seq)]
+        // Only a compress intent's `after` was rebuilt from committed bytes; every other intent
+        // passes through, which is what preserves the compiler's subsumed zero-credit rule.
+        if (entry) perIntentSummaryAfter.set(row.seq, entry.after)
+        // CP-ctx-058 §5.3 step 4 — READ THROUGH, exactly as the arms above are. Bind already
+        // valued this closure and already folded it into `perIntent.before` and the sealed
+        // `stagedApplicationEffects`; re-deriving it here would be a second authority over a
+        // number the bound fingerprint's inputs already depend on.
+        const sibling = bound.siblingDeltasBySeq.get(row.seq)
+        if (sibling !== undefined) perIntentSiblingDelta.set(row.seq, sibling)
+    }
+    return {
+        ...bound.stagedApplicationEffects,
+        credit: bound.ordinaryEffects.nonnegativeManagedCredit,
+        perIntentSummaryAfter,
+        perIntentSiblingDelta,
+    }
+}
+
+/**
  * The no-throw live-state application, plus CP-042 obligation 2.
  *
  * Pure data movement by construction — every value was computed and validated by
  * `prepareStagedQueue`, bind, and `prepareDegradedCommitCandidate`. Under
  * `runDurableMutation` this runs only after the candidate has been durably persisted, which is
  * what makes "did not persist ⇒ did not apply" true.
+ *
+ * The overload pair below sits here rather than above `degradedApplicationEffects` for a
+ * mechanical reason worth stating so it is not "tidied" back: TypeScript requires overload
+ * declarations to be immediately followed by their implementation, so nothing — not even a
+ * helper this function alone calls — may be placed between them.
  */
 export function installStagedQueue(
     state: SessionState,
     prepared: CommitReadyQueueApplication,
     bound?: BoundCommit | null,
+    effects?: AppliedEffectsRecord,
+    logger?: Logger,
 ): ApplyStagedQueueResult
 // eslint-disable-next-line no-redeclare -- TypeScript overload declaration.
 export function installStagedQueue(
     state: SessionState,
     prepared: PreparedQueueApplication,
     bound: BoundCommit,
+    effects?: AppliedEffectsRecord,
+    logger?: Logger,
 ): ApplyStagedQueueResult
 // eslint-disable-next-line no-redeclare -- TypeScript overload implementation.
 export function installStagedQueue(
@@ -2224,8 +2545,26 @@ export function installStagedQueue(
      * purpose; production callers always bind first.
      */
     bound?: BoundCommit | null,
+    /**
+     * CP-ctx-058 §5.3 step 4 — the applied effects, VALUED ONCE BY THE CALLER.
+     *
+     * This used to be a `RealSummaryValuation`, and the change is the landing's point. Explicit
+     * execute calls this function TWICE for one queue — once over the shallow-cloned `projected`
+     * state whose bytes `persist` writes, once over live state — so while the valuation arrived
+     * here, each call evaluated it again and the persisted and live denominations agreed only
+     * because the counter happened to be deterministic. A counter failing on exactly one of the
+     * two invocations was measured producing a persisted legacy base of 19,485 against a live
+     * 19,486. Taking the RESULT instead makes that agreement structural: there is no counter here
+     * to invoke a second time.
+     *
+     * Optional so the many direct-install tests exercising ML-3 ordering, object identity or
+     * withholding keep their existing (staged-placeholder) disposition unchanged — when absent,
+     * one valuation-free record is built below, which is exactly what those callers had before.
+     */
+    effects?: AppliedEffectsRecord,
+    logger?: Logger,
 ): ApplyStagedQueueResult {
-    const { ops, effectiveOps, candidate: computed } = prepared
+    const { ops, effectiveOps } = prepared
 
     // CP-ctx-047 §4.3 — THE APPLICATION SIGNAL, advanced here and nowhere else.
     //
@@ -2270,28 +2609,12 @@ export function installStagedQueue(
     // staging-time model that needed it. `regionApplications` now carries each region's COUNTED
     // delta, which is already net of anything a same-batch compress subsumes, so withholding it
     // on the unbound route removes exactly what the totals contained and nothing more.
-    const withheld = bound
-        ? null
-        : withheldStagedEffectsOf(computed.blockRemovals, computed.regionApplications)
-    const candidate: QueueApplicationCandidate =
-        withheld === null || withheld.seqs.length === 0
-            ? computed
-            : {
-                  ...computed,
-                  totalDelta: computed.totalDelta - withheld.totalDelta,
-                  preAnchorDelta: computed.preAnchorDelta - withheld.preAnchorDelta,
-                  postAnchorDelta: computed.postAnchorDelta - withheld.postAnchorDelta,
-                  legacyTotalDelta:
-                      computed.legacyTotalDelta - withheld.legacyTotalDelta,
-                  legacyPreAnchorDelta:
-                      computed.legacyPreAnchorDelta - withheld.legacyPreAnchorDelta,
-                  legacyPostAnchorDelta:
-                      computed.legacyPostAnchorDelta - withheld.legacyPostAnchorDelta,
-                  creditedTokens: computed.creditedTokens - withheld.creditedTokens,
-                  perOpSummaries: computed.perOpSummaries.filter(
-                      (summary) => !withheld.seqs.includes(summary.seq),
-                  ),
-              }
+    // ONE home for the withholding rule, shared with `valueQueueApplication` so the batch that
+    // was valued and the batch that applies cannot differ by the withheld classes.
+    const { candidate, withheldSeqCount } = resolveAppliedCandidate(prepared, bound)
+    // CP-ctx-058 §5.3 step 4 — the applied effects, valued ONCE. Supplied by every production
+    // caller; built here, valuation-free, only for the direct-install tests that pass none.
+    const applied = effects ?? valueQueueApplication(prepared, bound, undefined, logger)
     // F-1 / CP-ctx-051 §6.1 — the degrade path still has to close the graph, and its complete
     // floor+record candidate must be resolved
     // BEFORE `installQueueApplication` runs. Post-bind preparation already ran every
@@ -2300,7 +2623,7 @@ export function installStagedQueue(
     // durable floor — not the candidate's direct omission list — is the authority this candidate extends.
     const degraded = bound ? null : prepared.degradedCommitCandidate
 
-    installQueueApplication(state, candidate, bound)
+    installQueueApplication(state, candidate, applied, bound)
     if (bound) installBoundCommit(state, bound)
     else if (degraded) {
         state.outputAuthority = degraded.graph
@@ -2327,14 +2650,21 @@ export function installStagedQueue(
     // (`prepareDegradedCommitCandidate` spreads `prepared` unchanged when bound, so bind built
     // this arm from the very object `candidate` aliases), and reading the bound one is what
     // keeps that an invariant instead of a coincidence: overflow preflight applies
-    // `legacyPreAnchorDelta` directly, so a future edit that let the two diverge would apply
+    // `preAnchorDelta` directly, so a future edit that let the two diverge would apply
     // arithmetic no digest covered.
     //
-    // The degraded path keeps the candidate's own figures deliberately. They are the truthful
-    // account of what it applied — including the block-removal withholding above, which no
-    // bound arm can describe because a degraded batch never bound one.
-    const appliedAggregates = bound?.stagedApplicationEffects ?? candidate
-
+    // ⚠ CORRECTED CLAIM (CP-ctx-058 §5.3 step 4). This used to read: "The degraded path keeps the
+    // candidate's own figures deliberately. They are the truthful account of what it applied."
+    // They are not. A degraded batch stores the REAL summary and prunes the retained siblings the
+    // compress marked, then credited the staged plan for both — see `degradedApplicationEffects`
+    // for the two mechanisms and the evidence. What remains true, and is preserved, is that the
+    // degraded figures are the ones carrying the block-removal and region WITHHOLDING subtracted
+    // just above, which no bound arm describes because a degraded batch never bound one: the
+    // correction is applied to the post-withholding `candidate`, so both survive together.
+    // ⚠ NOTHING IS VALUED HERE ANY MORE, and that is the b2 change. This site used to select
+    // between the bound arm and a freshly-computed degraded arm, which meant the SECOND install
+    // of a two-install explicit execute re-ran the valuation. `applied` was resolved once, above,
+    // from the caller's record.
     return {
         // The EFFECT, not the attempt (CP-037 B-1F). Every consumer of `opCount` asks what
         // this application actually did: `qualifiesForCapacityEvidence` and
@@ -2352,14 +2682,39 @@ export function installStagedQueue(
         // and `isResetApply` all gate on `opCount > 0`, so a degraded batch of nothing but block
         // prunes must present ZERO here or it would record capacity evidence, complete a reset
         // and arm a baseline for work it did not do.
-        opCount: effectiveOps.length - (withheld?.seqs.length ?? 0),
-        totalDelta: appliedAggregates.totalDelta,
-        preAnchorDelta: appliedAggregates.preAnchorDelta,
-        postAnchorDelta: appliedAggregates.postAnchorDelta,
-        legacyTotalDelta: appliedAggregates.legacyTotalDelta,
-        legacyPreAnchorDelta: appliedAggregates.legacyPreAnchorDelta,
-        legacyPostAnchorDelta: appliedAggregates.legacyPostAnchorDelta,
-        perOpSummaries: candidate.perOpSummaries,
+        opCount: effectiveOps.length - withheldSeqCount,
+        // CP-ctx-058 §5.3 step 4 — read off the record the deltas below came from, in the same
+        // object literal, so the label and the numbers cannot be sourced differently.
+        representation: applied.representation,
+        totalDelta: applied.totalDelta,
+        preAnchorDelta: applied.preAnchorDelta,
+        postAnchorDelta: applied.postAnchorDelta,
+        // CP-ctx-058 §5.3 step 4 — the AGENT-VISIBLE line items, corrected on BOTH routes.
+        //
+        // `withBoundEffects` used to do this for the bound route only, which is why a degraded
+        // execute reported a compress as `(~114→~41)` — the placeholder it carried — while
+        // actually committing 44. Doing it here, off the one record, makes the two routes report
+        // the same shape for the same queue and leaves that function with only the totals to
+        // substitute. Compress-only, exactly as before: for a compress `before − after` IS
+        // `plannedDelta`'s own definition, whereas a prune's `before` is `max(0, plannedDelta)`
+        // and the same arithmetic would discard a growth-heavy operation's sign.
+        perOpSummaries: candidate.perOpSummaries.map((summary) => {
+            const after = applied.perIntentSummaryAfter.get(summary.seq)
+            // A null `beforeTokens` is `computeLiveRemoved`'s DD-5 degradation rung — the compress
+            // staged without a live-removed estimate at all. There is no transition to express, so
+            // the row is left exactly as staged rather than given a committed `after` beside a
+            // `plannedDelta` derived from something else.
+            if (summary.tool !== "compress" || after === undefined) return summary
+            if (summary.beforeTokens === null) return summary
+            // CP-ctx-058 §5.3 step 4 — the certified closure rides in `beforeTokens`, exactly as
+            // it does in `perIntent.before`, so ONE rule holds at every surface: a row's
+            // `before − after` IS its `plannedDelta`, and the rows still sum to the reported
+            // total. Reporting a corrected grand total over closure-blind rows would be the
+            // internal inconsistency b2-i's line-item work exists to prevent, one term later.
+            // Absent entry, not zero: a route that valued no closure leaves the row as staged.
+            const before = summary.beforeTokens + (applied.perIntentSiblingDelta.get(summary.seq) ?? 0)
+            return { ...summary, beforeTokens: before, afterTokens: after, plannedDelta: before - after }
+        }),
     }
 }
 
@@ -2371,11 +2726,19 @@ export function installStagedQueue(
  * message, `counter.kind` as the tokenizer), so passing the RESOLVED identity keeps the
  * compiler pure and avoids importing overflow machinery into the queue module. The compiler
  * never re-derives it, which is also what makes a plan's counters auditable.
+ *
+ * CP-ctx-058 L6 fixes — `legacyCounterId: string` IS GONE, as write-only dead code rather than as
+ * part of §5.5's twin retirement. It had exactly one writer (`resolveQueueCurrencyIdentity`) and no
+ * reader anywhere in `lib/`: every other member of this interface is consumed where the plan
+ * records its ordinary and overflow currencies, and that one was not. It is also absent from the
+ * bound fingerprint's hashed payload — `computeBoundFingerprint` names its inputs explicitly and
+ * this interface is not among them — so removing it moves no digest and no persisted byte. The
+ * L6b twin removal left it standing because it names the retained Claude-2 fallback rather than
+ * the retired twin; what retires it is that nothing reads it.
  */
 export interface QueueCurrencyIdentity {
     ordinaryCounterId: string
     ordinaryCounterEpoch: string | null
-    legacyCounterId: string
     reading: ProviderReadingIdentity
     overflowCounterId: string
     provider: string
@@ -2476,13 +2839,10 @@ export function compileQueue(
         const blockRemovalDrafts: BoundaryFreeBlockRemovalDraft[] = []
         const regionRevisionDrafts: BoundaryFreeRegionRevisionDraft[] = []
         const ordinaryPerIntent: OrdinaryCurrencyEffects["perIntent"] = {}
-        const legacyPerIntent: LegacyPathEffects["perIntent"] = {}
         const overflowPerIntent: OverflowCurrencyEffects["perIntent"] = {}
 
         let finalSignedDelta = 0
         let nonnegativeManagedCredit = 0
-        let legacyFinalSignedDelta = 0
-        let legacyNonnegativeManagedCredit = 0
         // §9.3 Lane 3 item 1 — built lazily, at most once per `compileQueue` call, matching
         // `buildRawMessageIndex`'s own "one fresh index per reconcile/request" contract (never
         // per-target). `undefined` until the first counted compress is reached; most calls to
@@ -2501,26 +2861,17 @@ export function compileQueue(
             // surviving targets' deltas, and drafts only those targets below.
             const contribution = contributions.get(op.seq)!
             const counted = !contribution.fullySubsumed
-            const deltas = { ordinary: contribution.ordinary, legacy: contribution.legacy }
-            const credit = counted ? Math.max(0, deltas.ordinary) : 0
-            const legacyCredit = counted ? Math.max(0, deltas.legacy) : 0
+            const ordinaryDelta = contribution.ordinary
+            const credit = counted ? Math.max(0, ordinaryDelta) : 0
             if (counted) {
-                finalSignedDelta += deltas.ordinary
+                finalSignedDelta += ordinaryDelta
                 nonnegativeManagedCredit += credit
-                legacyFinalSignedDelta += deltas.legacy
-                legacyNonnegativeManagedCredit += legacyCredit
             }
 
             ordinaryPerIntent[String(op.seq)] = {
                 before: beforeTokensOf(op),
                 after: afterTokensOf(op),
                 credit,
-            }
-            const legacyTokens = legacyBeforeAfterOf(op, deltas.legacy)
-            legacyPerIntent[String(op.seq)] = {
-                before: legacyTokens.before,
-                after: legacyTokens.after,
-                credit: legacyCredit,
             }
             // Pre/post-reading attribution is a BIND-time property: it depends on the exact
             // provider reading the bound candidate anchors to, which an unbound plan has no
@@ -2738,13 +3089,6 @@ export function compileQueue(
                 provenRemovalCredit: nonnegativeManagedCredit,
                 perIntent: overflowPerIntent,
             },
-            legacyPathEffects: {
-                counterId: currency.legacyCounterId,
-                representation: "staged-placeholder",
-                finalSignedDelta: legacyFinalSignedDelta,
-                nonnegativeManagedCredit: legacyNonnegativeManagedCredit,
-                perIntent: legacyPerIntent,
-            },
             displaySummaries,
             commitDraft: {
                 outputRevisionDrafts,
@@ -2930,36 +3274,11 @@ function afterTokensOf(op: StagedOperation): number {
     return 0
 }
 
-function legacyBeforeAfterOf(op: StagedOperation, delta: number): { before: number; after: number } {
-    if (isRegionPrune(op)) {
-        return op.regions.reduce(
-            (sum, target) => ({
-                before: sum.before + (target.legacyTokens?.before ?? target.beforeTokens),
-                after: sum.after + (target.legacyTokens?.after ?? target.afterTokens),
-            }),
-            { before: 0, after: 0 },
-        )
-    }
-    if (isRegionExtractDistill(op)) {
-        return {
-            before: op.region.legacyTokens?.before ?? op.region.beforeTokens,
-            after: op.region.legacyTokens?.after ?? op.region.afterTokens,
-        }
-    }
-    if (!isRegionExtractDistill(op) && op.tool === "extract-distill") {
-        return {
-            before: op.legacyTokens?.before ?? op.originalTokens,
-            after: op.legacyTokens?.after ?? op.replacementTokens,
-        }
-    }
-    if (op.tool === "compress") {
-        return {
-            before: op.legacyTokens?.removed ?? op.liveRemoved ?? 0,
-            after: op.legacyTokens?.summary ?? op.newSummaryTokens,
-        }
-    }
-    return { before: Math.max(0, delta), after: 0 }
-}
+// CP-ctx-058 L6b — `legacyBeforeAfterOf` IS GONE. It mirrored `beforeTokensOf`/`afterTokensOf`
+// for the twin, falling back to the ordinary term wherever a `legacyTokens` witness was absent,
+// and its sole consumer was `legacyPerIntent` in `compileQueue`. That arm retired with
+// `LegacyPathEffects`, leaving this function with no caller; `beforeTokensOf`/`afterTokensOf`
+// above are the surviving per-intent rendering, in the one selected currency.
 
 function representationFor(op: StagedOperation): ToolRepresentation {
     return op.tool === "extract-distill"
@@ -3263,7 +3582,7 @@ function removeSupersededTarget(state: SessionState, callID: string): Superseded
                 const next = { ...op, callIDs: nextCallIDs, targetDeltas }
                 remaining.push({
                     ...next,
-                    plannedDelta: stagedDeltasOf(next, op.counterEpoch).ordinary,
+                    plannedDelta: stagedDeltasOf(next),
                 })
             }
             continue
@@ -3298,70 +3617,114 @@ function isPreAnchorOperation(
     if (anchorIndex < 0) {
         return false
     }
-    const indexes = targetMessageIndexes(op, messages)
-    return indexes.length > 0 && indexes.every((index) => index <= anchorIndex)
+    const positions = targetPositions(op, messages)
+    if (positions.length === 0) {
+        return false
+    }
+    return positions.every((position) => {
+        if (position.index > anchorIndex) return false
+        if (position.index < anchorIndex) return true
+        // CP-ctx-058 L9-R1 — ON the anchor message, and that message alone straddles the reading.
+        //
+        // The reading this partition is denominated against is the anchor message's FINAL step's
+        // usage, so "index <= anchorIndex" is too coarse for a target that sits there: a tool part
+        // carried in one of that message's earlier steps IS inside the base, while one at its final
+        // step was produced after the reading and is not. Subtracting the latter from the base
+        // removes a saving the base never held — measured 429 (P) and 112 (P = E) of pure
+        // under-projection, plan §7.67 R1. A target positioned by a whole MESSAGE rather than by one
+        // of its tool parts keeps the coarse answer: a compress range, a block anchor or a region's
+        // callback parent removes both halves at once, and this boolean cannot express that split.
+        if (position.part === undefined) return true
+        // `null` is the rule DECLINING — the anchor message carries no step boundary, so which side
+        // its parts sit on is not adjudicable. This partition's pre-existing answer was "pre-anchor"
+        // for every target on the anchor message, and that is what an undecidable message keeps.
+        const side = anchorPartSide(messages[anchorIndex]!, position.part)
+        return side === null || side === "pre"
+    })
 }
 
-function targetMessageIndexes(op: StagedOperation, messages: WithParts[]): number[] {
+/**
+ * Where one target sits — and, when the operation is positioned BY a tool part, which part it is.
+ *
+ * `part` is carried rather than re-derived because the only consumer that needs it
+ * (`isPreAnchorOperation`'s anchor-message arm) would otherwise have to restate this function's
+ * branch structure to learn which call IDs position which kind — a second description of the same
+ * rule, which is the drift class this CP has closed at four addresses. One producer answers both
+ * "where" and "which part", so the two can never disagree.
+ */
+interface TargetPosition {
+    readonly index: number
+    readonly part?: unknown
+}
+
+function targetPositions(op: StagedOperation, messages: WithParts[]): TargetPosition[] {
     // CP-033 §4.5 — a block is positioned by its ANCHOR, which is why the staged operation
     // carries one per block. With bare IDs this would find nothing and `isPreAnchorOperation`
     // would report post-anchor for every block prune: conservative, but systematically wrong,
     // since a block stands where old history was and is nearly always pre-anchor.
     if (isBlockPrune(op)) {
-        return messageIndexes(
+        return wholeMessagePositions(
             op.blocks.map((block) => block.anchorMessageId),
             messages,
         )
     }
     // CP-040 §3.5.2 — a region is positioned by its CALLBACK MESSAGE, carried on the target.
-    // The call-ID lookups below would find nothing for it (`toolMessageIndexes` scans for
+    // The call-ID lookups below would find nothing for it (`toolPartPositions` scans for
     // `part.type === "tool"` and a callback part is text), leaving `isPreAnchorOperation` to
     // report post-anchor unconditionally. That happens to be right most of the time — a callback
     // is usually recent — which is exactly what makes it dangerous: it would be right by
     // coincidence and wrong without warning for a callback that has aged behind the anchor.
     // `isAtOrBeforeReading` reads the same field, so both currencies place a region identically.
     if (isRegionPrune(op) || isRegionExtractDistill(op)) {
-        return messageIndexes(
+        return wholeMessagePositions(
             regionTargetsOf(op).map((target) => target.parentMessageId),
             messages,
         )
     }
     if (op.tool === "prune") {
-        return toolMessageIndexes(op.callIDs, messages)
+        return toolPartPositions(op.callIDs, messages)
     }
     if (op.tool === "extract-distill") {
-        return toolMessageIndexes([op.callID], messages)
+        return toolPartPositions([op.callID], messages)
     }
 
     const messageIds = op.manageableMessageIds.length > 0
         ? op.manageableMessageIds
         : [op.anchorMessageId]
-    const indexes = messageIndexes(messageIds, messages)
-    if (indexes.length > 0) {
-        return indexes
+    const positions = wholeMessagePositions(messageIds, messages)
+    if (positions.length > 0) {
+        return positions
     }
-    return toolMessageIndexes(op.manageableToolIds, messages)
+    return toolPartPositions(op.manageableToolIds, messages)
 }
 
-function toolMessageIndexes(callIDs: string[], messages: WithParts[]): number[] {
+/**
+ * One position PER MATCHING PART, not per message. A message holding two of the operation's targets
+ * yields two positions, which changes nothing for the `every` above (all-or-nothing over the same
+ * set) and is what lets the anchor-message arm ask about the specific part rather than the message.
+ */
+function toolPartPositions(callIDs: string[], messages: WithParts[]): TargetPosition[] {
     const targets = new Set(callIDs)
-    const indexes: number[] = []
+    const positions: TargetPosition[] = []
     for (let index = 0; index < messages.length; index++) {
-        const parts = messages[index]?.parts ?? []
-        if (parts.some((part: any) => part.type === "tool" && targets.has(part.callID))) {
-            indexes.push(index)
+        for (const part of messages[index]?.parts ?? []) {
+            const p = part as any
+            if (p.type === "tool" && targets.has(p.callID)) {
+                positions.push({ index, part })
+            }
         }
     }
-    return indexes
+    return positions
 }
 
-function messageIndexes(messageIds: string[], messages: WithParts[]): number[] {
+/** Positioned by the whole message: no part, so the anchor-message arm keeps the coarse answer. */
+function wholeMessagePositions(messageIds: string[], messages: WithParts[]): TargetPosition[] {
     const targets = new Set(messageIds)
-    const indexes: number[] = []
+    const positions: TargetPosition[] = []
     for (let index = 0; index < messages.length; index++) {
         if (targets.has(messages[index]?.info.id)) {
-            indexes.push(index)
+            positions.push({ index })
         }
     }
-    return indexes
+    return positions
 }

@@ -24,6 +24,25 @@ import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { deriveOutputAuthorityCandidate } from "../lib/state/exact-candidate-topology.js"
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
+// CP-ctx-058 §5.3 step 4 — the producers `stagedExecuteFixture`'s compress premise is derived
+// from, so its declared placeholder and the bytes an apply commits cannot disagree.
+import { addCompressedBlockHeader } from "../lib/tools/compress-utils.js"
+import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
+
+/**
+ * CP-ctx-058 §5.3 step 4 — `stagedExecuteFixture`'s compress, pinned so its expectations stay
+ * readable literals. The fixture asserts the measured cost equals `EXECUTE_FIXTURE_SUMMARY_TOKENS`
+ * rather than trusting it, so a counter or header change fails as a FIXTURE premise.
+ *
+ * The block ID is 3 because the fixture seeds block 2 and the allocator moves forward from the
+ * session high-water; the committed summary's header and footer carry that ID, so the cost below
+ * is the cost of the whole stored form, not of the raw summary text.
+ */
+const EXECUTE_FIXTURE_BLOCK_ID = 3
+const EXECUTE_FIXTURE_SUMMARY = "compressed summary"
+const EXECUTE_FIXTURE_SUMMARY_TOKENS = 24
+/** Preserved from the superseded fixture, so every total built from it is unchanged. */
+const EXECUTE_FIXTURE_COMPRESS_DELTA = 90
 
 const noopLogger: any = {
     info() {},
@@ -861,19 +880,47 @@ describe("execute-management tool", () => {
             plannedDelta: 180,
             origins: new Map(),
         })
+        // ⚠ FIXTURE PREMISE, RE-DERIVED (CP-ctx-058 §5.3 step 4). `newSummaryTokens: 10` over an
+        // `expandedSummary` of `"compressed summary"` was a state live staging cannot produce:
+        // `compress.ts:774–808` derives that figure by counting
+        // `addCompressedBlockHeader(…, expandedSummary)`, which this session's counters value at
+        // `EXECUTE_FIXTURE_SUMMARY_TOKENS`. The 14-token gap was invisible until an apply
+        // denominated itself in the bytes it commits, at which point this fixture reported the
+        // correction as its own arithmetic and armed the baseline 14 tokens high.
+        //
+        // The declared figures are now COMPUTED from the committed form, in both currencies, and
+        // `plannedDelta` — the quantity every total below is built from — is preserved exactly by
+        // deriving `liveRemoved` from it. Only the compress's own per-operation before/after line
+        // items move; every total, the baseline and the percentages are unchanged.
+        const committedSummary = addCompressedBlockHeader(
+            EXECUTE_FIXTURE_BLOCK_ID,
+            EXECUTE_FIXTURE_SUMMARY,
+        )
+        const ordinarySummaryTokens = countBody(activeOrdinaryCounter(state), committedSummary)
+        const legacySummaryTokens = countBody(state.ordinaryCounters.legacy, committedSummary)
+        assert.equal(
+            ordinarySummaryTokens,
+            EXECUTE_FIXTURE_SUMMARY_TOKENS,
+            "PREMISE: the committed summary's ordinary cost is the literal the expectations below use",
+        )
+        assert.equal(
+            legacySummaryTokens,
+            EXECUTE_FIXTURE_SUMMARY_TOKENS,
+            "PREMISE: and this fixture's two currencies agree, so one literal serves both",
+        )
         stageOperation(state, {
             tool: "compress",
             anchorMessageId: "a-range",
-            expandedSummary: "compressed summary",
+            expandedSummary: EXECUTE_FIXTURE_SUMMARY,
             consumedBlockIds: [],
             manageableToolIds: ["call-compress"],
             manageableMessageIds: ["a-range"],
             preserveCallIds: [],
             outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
             guardCurrentTurn: true,
-            newSummaryTokens: 10,
-            liveRemoved: 100,
-            plannedDelta: 90,
+            newSummaryTokens: ordinarySummaryTokens,
+            liveRemoved: ordinarySummaryTokens + EXECUTE_FIXTURE_COMPRESS_DELTA,
+            plannedDelta: EXECUTE_FIXTURE_COMPRESS_DELTA,
             origins: new Map(),
         })
         const messages = [
@@ -933,7 +980,11 @@ describe("execute-management tool", () => {
         assert.match(capture.prompts[0], /Executed management queue — 3 ops:/)
         assert.match(capture.prompts[0], /prune 1 \(~100→~0\)/)
         assert.match(capture.prompts[0], /extract-distill 1 \(~200→~20\)/)
-        assert.match(capture.prompts[0], /compress 1 \(~100→~10\)/)
+        // SUPERSEDED: `(~100→~10)`. Its duty — the per-operation before/after line item renders
+        // the staged compress's own pair — is unchanged and re-pointed at the re-derived premise
+        // (`24` committed, `24 + 90 = 114` removed). The totals it feeds are identical, which is
+        // what `~370`/`~382` above establish.
+        assert.match(capture.prompts[0], /compress 1 \(~114→~24\)/)
         assert.match(capture.prompts[0], /total ~370 recovered; session total ~382 tokens managed\./)
     })
 

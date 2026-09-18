@@ -1,0 +1,93 @@
+{
+    "landing": "CP-ctx-058 L5a fixes - P=Q for measured bases, guarded restoration/suppression, failure vs declared fallback, literal o200k on the overflow path",
+    "notes": [
+        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe. (l) restores the defect B1 exists to close - a measured base binding E - and it is observed by the cross-model pair AND by the row-1 case in the L5a suite, so a run that fails to detect it has an instrument problem rather than a coverage result.",
+        "(m) and (n) are restored in the DEFECT'S OWN SHAPE (`+= counter.countBatch(`), not merely rewired, because the B2 guard is structural: it greps for exactly that shape. A mutation that degraded the guard by some other spelling would pass and prove nothing.",
+        "(o) is the sharpest of the set. It restores a BYTES counter for an unavailable selected P - which is not obviously wrong, and is precisely the shape that produced a 30,000-byte credit against 4,501 P tokens and a `full-success` projection that then threw at writeback. The distinction it tests is failure (b) versus declared fallback (a); if (o) survives, that distinction is not being made.",
+        "(p) restores STRUCTURAL encoding rather than the old blanket catch, because the catch was never the real defect: the encoder was. A `<|endoftext|>` collapsing to one id is a 7x undercount of body text, and a test asserting only 'does not throw' would pass under it.",
+        "(r) is a disclosure mutation, and its test asserts a user-visible consequence: an overflow-only session on an unqualified route that counts and discloses nothing.",
+        "TYPES CORRECTED BY MEASUREMENT after the run, not asserted before it. (m) and (n) were both written as type-1 on the assumption that the restoration paths were invisible to the suite. (m) killed THREE pre-existing journal-reconciliation cases beyond the structural guard, so that path is in fact observed and (m) is type-2; (n) killed only the structural guard and stays type-1, which is a real asymmetry between the two restoration sites rather than noise. (p) likewise killed three pre-existing ORDINARY adapter cases, so the literal-encoding contract was already covered on the ordinary side - the gap B4 closed was purely that the OVERFLOW path reached a different encoder, which is why the defect survived a suite that already tested literal counting."
+    ],
+    "mutations": [
+        {
+            "id": "l",
+            "description": "a provider-measured base binds E instead of Q, collapsing 5.2 row 1 onto rows 2-3",
+            "type": "type-2",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "    const measured = input.measuredBase === true && input.outgoingProfile != null",
+            "replace": "    const measured = false && input.measuredBase === true && input.outgoingProfile != null",
+            "expectKills": [
+                "PROBE B1a",
+                "PROBE B1b",
+                "a provider-measured base is admitted unchanged"
+            ]
+        },
+        {
+            "id": "m",
+            "description": "journal restoration counts unguarded, so a counter throw escapes the request hook",
+            "type": "type-2",
+            "file": "lib/messages/journal-reconciliation.ts",
+            "find": "            const restored = tryCountBatch(counter, collectMessageContents(msg))",
+            "replace": "            const restored = { ok: false as const, cause: null }; compressionUndoGrowth += counter.countBatch(collectMessageContents(msg))",
+            "expectKills": [
+                "the four restoration/suppression sites route through the guarded surface"
+            ]
+        },
+        {
+            "id": "n",
+            "description": "render suppression counts unguarded, so a counter throw escapes before the floor runs",
+            "type": "type-1",
+            "file": "lib/messages/apply-management.ts",
+            "find": "        const restoredCharge = tryCountBatch(counter, collectMessageContents(msg))",
+            "replace": "        const restoredCharge = { ok: false as const, cause: null }; charge += counter.countBatch(collectMessageContents(msg))",
+            "expectKills": [
+                "the four restoration/suppression sites route through the guarded surface"
+            ]
+        },
+        {
+            "id": "o",
+            "description": "an unavailable selected P returns a bytes counter, so candidates are credited in bytes",
+            "type": "type-1",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "        return { count: unavailable, countBatch: unavailable, kind: degradedStatusFor(profileId) }",
+            "replace": "        return degradedCounter(profileId)",
+            "expectKills": [
+                "PROBE B3a"
+            ]
+        },
+        {
+            "id": "p",
+            "description": "the o200k primitive encodes STRUCTURALLY, collapsing literal marker text to one id",
+            "type": "type-2",
+            "file": "lib/accounting/o200k-body-counter.ts",
+            "find": "    return encodeO200k(text, { disallowedSpecial: new Set() }).length",
+            "replace": "    return encodeO200k(text, { allowedSpecial: new Set([\"<|endoftext|>\"]) }).length",
+            "expectKills": [
+                "a literal special-token string counts as TEXT on the overflow path",
+                "literal special-token strings count as TEXT on the overflow path"
+            ]
+        },
+        {
+            "id": "q",
+            "description": "a guarded early return keeps the previous step's transaction unmarked, presenting it as current",
+            "type": "type-1",
+            "file": "lib/hooks.ts",
+            "find": "        state.overflowBoundEffects.transaction.stale = true",
+            "replace": "        void state.overflowBoundEffects.transaction",
+            "expectKills": [
+                "does not carry YESTERDAY's transaction as if bound today"
+            ]
+        },
+        {
+            "id": "r",
+            "description": "overflow projection arithmetic records no use, so an unqualified overflow-only session discloses nothing",
+            "type": "type-1",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "    markCounterUsed(scope, counterId)",
+            "replace": "    void counterId",
+            "expectKills": [
+                "overflow arithmetic marks ordinary use"
+            ]
+        }
+    ]
+}

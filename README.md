@@ -2,6 +2,8 @@
 
 Edited by: Partner-GPT 2026-09-05T23:20-05:00 — document unreleased CP-ctx-053 exact-Opus ordinary body accounting
 Edited by: Principal-GPT 2026-09-06T02:47-05:00 — distinguish local estimates from duration guarantees and state the legacy projection-base contract
+Edited by: Partner-Opus 2026-09-17T23:09-05:00 — CP-ctx-058 L9: replace the Opus-only/unchanged-overflow/twin description with the as-built model coverage, notice and fallback semantics, transition limits, Bun requirement and measured cost
+Edited by: Associate-Opus 2026-09-18T06:15-05:00 — CP-ctx-058 L9-U: model coverage reflects the withdrawn Phase-B tokenizers (five routes now take the general-purpose estimate), measured package cost, compact WASM core planned
 
 > **Status: v1.0.0 — In Development.** Feature-complete, pending runtime testing and initial release. Not yet published as a package.
 
@@ -13,9 +15,31 @@ ICM gives the model tools and guidance to manage its own context window intellig
 
 The model's context window is its working mind. What it holds — and how it interrelates — shapes what it can reason about, connect, and discover. Premature pruning destroys information density that the model needs to make good decisions about what to keep and what to release. ICM is designed so that when management does occur, it happens with maximum information available — producing better decisions about what matters.
 
-### Model-specific ordinary accounting (unreleased)
+### Model-specific token counting (on this branch; not yet released)
 
-Current development source uses a selected count-only V5 body counter only when the accepted provider reading is corroborated as exact `anthropic` / `claude-opus-5`. Provisional, unavailable, unresolved, and every other provider/model identity remain on the complete incumbent path. This changes the body term in ICM's local estimate of ordinary management effects; genuine provider usage stays authoritative. Claude's dedicated overflow tokenizer and the seven-term projection formula are unchanged. Overflow uses the matching legacy-count counterpart of a modern-derived estimate, preserving the incumbent staged-placeholder and bound-real values rather than treating a modern count as a legacy count.
+ICM counts your context locally to decide what is worth managing. By default it estimates with a general-purpose counter. Where a model's real tokenizer is available and has been checked against that model's own reference counts, ICM uses that instead, so its estimate matches how the provider will actually count. Provider usage stays authoritative either way — this changes ICM's local estimate, not your bill.
+
+**How a model is treated.** Every route is one of three things:
+
+| Treatment | What it means | Routes |
+|---|---|---|
+| **Exact** | The model's own tokenizer, checked against that model's reference counts | `anthropic/opus-5`, `anthropic/sonnet-5` |
+| **Class proxy** | A conformed tokenizer for the model's *class*, not yet confirmed against the hosted route itself | the three `openai/gpt-*` routes (o200k) |
+| **Fallback** | No qualified tokenizer, so ICM uses its general-purpose estimate | `anthropic/fable-5-1`; `opencode/kimi-k3`, `opencode-go/glm-5.3`, `opencode-go/deepseek-v4-pro`; both `google/antigravity-gemini-*` routes; and any model not listed |
+
+A class proxy is deliberately not called exact. Each counter is conformed offline against official reference counts, but nothing has yet confirmed that the hosted route serves that same tokenizer — so ICM reports what it has established rather than what it hopes.
+
+**You are told once.** The first time a session counts through a proxy or a fallback, ICM emits a single notice naming the model and the basis: once per session and status, with delegated subagents coalescing onto their root session's notice instead of each emitting their own. The notice names the *policy* a proxy rests on, never the tokenizer executable, so it cannot read as a stronger claim than it is.
+
+**Adding a model.** `testing/model-tokenizers/cp-ctx-058/README.md` is the procedure for qualifying a route — generate fixtures, run the conformance comparison, commit the result the registration points at. A model outside the table is not broken: it takes the fallback and says so.
+
+**Limits worth knowing.**
+
+- **A held count keeps its counter.** When a session is already carrying an estimate, it keeps the counter that produced it until a fresh usable provider measurement replaces it — including across a model switch. Mixing two arithmetics inside one calculation is worse than carrying a slightly stale one.
+- **Overflow follows the same rule.** A route with a qualified profile is projected in that profile's own arithmetic with no correction factor; `anthropicTokenFactor` reaches only an unqualified Claude route.
+- **Bun is the runtime that matters.** OpenCode launches ICM under Bun, not Node. Every backend is verified on Node, Windows Bun and Linux Bun, and all three produce byte-identical counts — but a change to asset loading must be re-checked on Bun specifically, because a Node-only test pass has already missed a Bun-only failure once.
+
+**What it costs.** The package is 2.0 MB packed / 7.2 MB unpacked across 594 files. **No model vocabulary ships inside it.** An earlier build on this branch vendored four open-weight vocabularies to count Kimi, GLM, DeepSeek and Gemini exactly; they were withdrawn before release on resident memory, measured at roughly 0.8 GiB on Node and 1.3 GiB on Bun with all four loaded — the size of an OpenCode instance — with nothing evicting them for the life of the process. Nothing was found wrong with the counting rules themselves, and the offline conformance they passed is retained as the acceptance oracle for a compact WebAssembly tokenizer core, which is planned to restore exact counting for those routes at a small fraction of that footprint. Until it lands, `opencode/kimi-k3`, `opencode-go/glm-5.3`, `opencode-go/deepseek-v4-pro` and both Gemini routes take the general-purpose estimate and say so once per session. Full figures and method: CP-ctx-058 §10.1.
 
 ## How ICM Differs from DCP
 

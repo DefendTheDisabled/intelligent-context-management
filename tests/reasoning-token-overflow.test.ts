@@ -1094,20 +1094,49 @@ describe("§8 provider-differential reach floor + encode-throw fallback", () => 
         )
     })
 
-    it("encode-throw fallback: a disallowed special token → countO200k returns Buffer.byteLength (never throws)", () => {
+    /**
+     * CP-ctx-058 L5a / EP-C — SUPERSEDED DUTY, inverted deliberately.
+     *
+     * This asserted that `countO200k` SWALLOWED an encode error and returned `Buffer.byteLength`.
+     * The arithmetic was defensible; the label was not. Reporting a byte count under the `o200k`
+     * name is the mislabelling EP-11 and §5.4 forbid — "No number from X is reported solely as Y"
+     * — and, worse, it hid the failure so completely that nothing downstream could drop the
+     * affected candidate or record that anything had gone wrong.
+     *
+     * The primitive now PROPAGATES, and §5.4's policy receives it path-specifically. This case
+     * keeps the same input and asserts the opposite outcome, which is what makes it a real
+     * discriminator: restoring the catch turns these `throws` red immediately.
+     *
+     * ⚠ THE OTHER HALF OF THIS CONTRACT IS NOT HERE. That a propagated error does not abort the
+     * request — candidate dropped with zero credit, growth degraded under an explicit label, the
+     * floor still running — is asserted against the real producers in
+     * `tests/cp058-l5a-projection-transaction.test.ts`. A unit test of the primitive cannot
+     * establish it, and must not be read as if it had.
+     */
+    /**
+     * CP-ctx-058 L5a fixes B4 — SUPERSEDED DUTY, and this case is why the audit was owed.
+     *
+     * L5a removed `countO200k`'s blanket CATCH and this test was written to pin the result: a
+     * literal `<|endoftext|>` THREW. That was an improvement on returning bytes under an `o200k`
+     * label, and it was still wrong — it pinned a *prohibited* behaviour. The encoder was never
+     * the right one. CP A3 requires ordinary and overflow to reuse the corrected primitive, and
+     * the ordinary adapter counts that string as the 7 text tokens it is, because conversation
+     * bodies legitimately quote marker-shaped strings.
+     *
+     * So the fix was the ENCODER, not the catch: `countO200k` now delegates to
+     * `countO200kBodyLiteral`. Removing a catch around the wrong encoder only made it fail louder.
+     */
+    it("literal special-token strings count as TEXT on the overflow path (same primitive as ordinary)", () => {
         const gpt = resolveOverflowTokenCounter({ modelId: "gpt-5.6" })
-        // o200k `encode` throws on a raw special token; the counter must fall back, not propagate.
         const special = "<|endoftext|>"
-        assert.equal(
-            gpt.count(special),
-            Buffer.byteLength(special, "utf8"),
-            "falls back to byte length on encode throw",
-        )
-        assert.ok(Number.isFinite(gpt.count(special)))
-        // countBatch (joins then encodes) is also protected.
-        assert.equal(
-            gpt.countBatch([special, "<|fim_prefix|>"]),
-            Buffer.byteLength([special, "<|fim_prefix|>"].join(" "), "utf8"),
-        )
+        assert.equal(gpt.count(special), 7, "body text, not a frame marker")
+        assert.equal(gpt.countBatch([special]), 7)
+        // ⚠ STRUCTURAL-MODE NEGATIVE: `allowedSpecial` would collapse this to ONE id (199999). A
+        // test asserting only "does not throw" would pass in that prohibited mode too, so the
+        // count itself is what discriminates literal from structural.
+        assert.notEqual(gpt.count(special), 1)
+        // CONFUSABLE NEGATIVE through the SAME counter: ordinary prose is unaffected.
+        assert.ok(gpt.count("ordinary prose counts normally") > 0)
+        assert.ok(gpt.countBatch(["ordinary", "prose"]) > 0)
     })
 })

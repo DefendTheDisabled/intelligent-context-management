@@ -1,11 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { productionFixture, observe, message, cold } from "./cp054-production-fixture.js"
-import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
-import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
-import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
-import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
 import { sumRemovedMessages } from "../lib/tools/compress.js"
@@ -47,22 +43,13 @@ const GROWN = "GROWN REGION BODY ".repeat(5000)
 const SMALL = "SMALL REGION"
 
 async function fixture() {
-    const selected = createOrdinaryBodyCounter(
-        SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
-        (t) => LEGACY_BODY_COUNTER.count(t) + 1,
-    )
-    const registry = await createOrdinaryCounterRegistry({
-        legacyCounter: LEGACY_BODY_COUNTER,
-        logger: { info() {}, debug() {}, warn() {}, error() {} } as any,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
-        selectedCounterLoader: async () => selected,
-    })
+    const { registry } = await injectedModernRegistry()
     const f = productionFixture({ identity: IDENTITY, ordinaryCounters: registry })
     setContextCount(f.state, {
         count: BASE,
         usagePct: 10,
         provenance: "measured",
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+        basis: { kind: "establish" },
     })
     return f
 }
@@ -184,7 +171,6 @@ async function run(opts: { text: string; exact: boolean; withPrune?: boolean }) 
     // Each route's OWN summary convention: exact binds real bytes, the unbound wrapper keeps the
     // staged placeholder cost. Both are ~25 tokens, nowhere near the region expansion.
     const summaryM = opts.exact ? activeOrdinaryCounter(f.state).count(summary) : compress.newSummaryTokens
-    const summaryL = opts.exact ? f.state.ordinaryCounters.legacy.count(summary) : compress.legacyTokens.summary
     return {
         f,
         regionDelta: region.plannedDelta as number,
@@ -194,9 +180,7 @@ async function run(opts: { text: string; exact: boolean; withPrune?: boolean }) 
         realL,
         // The applying sibling's own saving is real and is subtracted alongside the compress's.
         correctM: BASE - realM - pruneOrdinary + summaryM,
-        correctL: BASE - realL + summaryL,
         actualM: f.state.contextAwareness.lastTokenCount!,
-        actualL: f.state.ordinaryCounterpart.current!.legacyCount as number,
         projectedBase: projectOverflow(f.state, f.config, after, new Set())!.components.baseTokens,
         credit: f.state.stats.totalManageTokens as number,
     }
@@ -216,38 +200,42 @@ describe("Gate C3 R3-D — a refused region does not leave its expansion inside 
         const r = await run({ text: GROWN, exact: true })
         assert.ok(r.regionDelta < -10_000, `fixture: the region expands substantially (${r.regionDelta})`)
         assert.equal(r.compressRemoved, r.realM, "the compress prices the committed form, not the staged expansion")
+        assert.notEqual(r.realM, r.realL, "fixture: the Claude-2 foil prices the range differently")
         assert.equal(r.actualM, r.correctM, "the bound route nets exactly")
-        assert.equal(r.actualL, r.correctL)
     })
 
     it("degraded route, GROWING region: the never-installed expansion is not credited", async () => {
         const r = await run({ text: GROWN, exact: false })
         assert.ok(r.regionDelta < -10_000, "fixture: the region expands substantially")
         assert.equal(r.compressRemoved, r.realM, "the compress prices the committed form")
+        assert.notEqual(r.realM, r.realL, "fixture: the Claude-2 foil prices the range differently")
         assert.equal(r.actualM, r.correctM, "M must value the RAW callback the request actually carries")
-        assert.equal(r.actualL, r.correctL, "L likewise")
-        assert.equal(r.projectedBase, r.correctL, "the overflow base carries no phantom expansion")
-        assert.ok(r.actualM >= r.correctM && r.actualL >= r.correctL, "and never under-states")
+        assert.equal(r.projectedBase, r.correctM, "the overflow base carries no phantom expansion")
+        assert.ok(r.actualM >= r.correctM, "and never under-states")
     })
 
     it("degraded route, SHRINKING region: the other sign is corrected too", async () => {
         const r = await run({ text: SMALL, exact: false })
         assert.ok(r.regionDelta > 0, `fixture: the region shrinks (${r.regionDelta})`)
         assert.equal(r.compressRemoved, r.realM, "the compress prices the committed form, not the staged shrinkage")
+        assert.notEqual(r.realM, r.realL, "fixture: the Claude-2 foil prices the range differently")
         assert.equal(r.actualM, r.correctM, "the compress removes the RAW callback, not the shrunken one")
-        assert.equal(r.actualL, r.correctL)
-        assert.ok(r.actualM >= r.correctM && r.actualL >= r.correctL, "and never under-states")
+        assert.ok(r.actualM >= r.correctM, "and never under-states")
     })
 
     it("MIXED degraded batch: a synchronous prune still applies alongside the refused region", async () => {
         const r = await run({ text: GROWN, exact: false, withPrune: true })
         assert.ok(r.pruneOrdinary > 0, "fixture: the sibling prune really carries a saving")
+        assert.notEqual(r.realM, r.realL, "fixture: the Claude-2 foil prices the range differently")
         assert.equal(r.actualM, r.correctM, "the dependency reversal composes with an applying sibling")
-        // Ordinary is asserted exactly above; the legacy expectation here deliberately omits the
-        // prune's own legacy delta (the three tests above assert both currencies exactly, and
-        // reconstructing a prune's legacy pair here would re-derive arithmetic this file does not
-        // own). The load-bearing property is the direction: never below the correct remaining count.
-        assert.ok(r.actualL >= r.correctL - r.pruneOrdinary, "legacy never under-states")
+        // CP-ctx-058 L6b RETIRED the legacy direction check that stood here —
+        // `actualL >= correctL - pruneOrdinary`. Its own note explained why it was the weaker of
+        // the two: it deliberately omitted the prune's legacy delta because reconstructing a
+        // prune's legacy pair would re-derive arithmetic this file does not own, leaving only the
+        // SIGN. With §5.5 row 1 retiring the `ordinaryCounterpart` witness there is no `actualL`
+        // to take a sign from, and the composition property it stood in for is asserted EXACTLY
+        // on the line above, in the currency that survives — a strictly stronger statement than
+        // the inequality it replaces.
     })
 
     it("cold restore preserves the corrected count and credit, not the phantom", async () => {

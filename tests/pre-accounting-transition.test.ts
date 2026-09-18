@@ -201,7 +201,13 @@ describe("CP-038 PA-1 — computeReconciliation is pure", () => {
     })
 })
 
-function jsonSafe(_key: string, value: any): any {
+function jsonSafe(key: string, value: any): any {
+    // CP-ctx-058 L4 fixes 4: omit DIAGNOSTIC use-evidence from whole-state comparisons. Ordinary
+    // counting now records which basis did this session's arithmetic, so the field changes on any
+    // counting path — which is not an accounting write, and is not what these cases guard.
+    // (`snapshotFields` needs its own guard: it stringifies each value separately, so the replacer
+    // sees the root key `""` there and this check cannot fire.)
+    if (key === "countedProfileIds") return undefined
     if (value instanceof Map) return [...value.entries()]
     if (value instanceof Set) return [...value.values()]
     return value
@@ -216,6 +222,12 @@ function snapshotFields(state: any): Record<string, string> {
     const out: Record<string, string> = {}
     for (const key of Object.keys(state)) {
         if (key === "contextAwareness") continue
+        // CP-ctx-058 L4 fixes 4: `countedProfileIds` is DIAGNOSTIC use-evidence, not accounting
+        // state, and this view is defined as "the state fields an accounting step could touch".
+        // Ordinary counting now records which basis did the session's arithmetic, so the field
+        // legitimately changes on any counting path; including it would make these immutability
+        // cases fail for a reason outside the duty they state.
+        if (key === "countedProfileIds") continue
         const v = state[key]
         if (typeof v === "function") continue
         out[key] = JSON.stringify(v, jsonSafe)
@@ -236,7 +248,16 @@ function changedFields(before: Record<string, string>, after: Record<string, str
  *  `updateContextUsage` carries. Anything outside this set escaping the transition is the
  *  regression §14 names. */
 const APPLIER_OWNED = new Set([
-    "ordinaryCounterpart",
+    // CP-ctx-058 5.3 step 6 / EP-D-ii - the retained basis is applier-owned because
+    // `setContextCount` writes it, and the applier reaches that writer through
+    // `applyContextUsageTransition`.
+    //
+    // L6b REMOVED `ordinaryCounterpart` FROM THIS SET, as the entry that stood above this one
+    // said it would: 5.5 retires the twin witness and names this field its successor, and the two
+    // belonged here together only "until that landing removes the first". The set is now smaller
+    // rather than relaxed - the escaped-field assertion is unchanged and still fails on anything
+    // outside it, which is what keeps its POSITIVE CONTROL meaningful.
+    "contextCountBasis",
     "ordinaryCounterEpoch",
     "ordinaryReadingIdentity",
     "acceptedReadingBinding",
@@ -379,7 +400,10 @@ describe("CP-038 §14 — full resulting-state equality", () => {
                 count: 500_000,
                 usagePct: 50,
                 provenance: "measured",
-                counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+                // R1 — the transition producer now STATES its provenance, so the datum it emits
+                // carries it. Superseded duty: this expectation previously pinned the pre-R1 shape,
+                // in which the disposition was inferred downstream from `provenance`.
+                basis: { kind: "establish" },
             },
             overflowReasoningCarry: 0,
             activated: true,
@@ -638,7 +662,8 @@ describe("CP-ctx-053 Phase A — accepted-reading currency boundary", () => {
             count: 80_000,
             usagePct: 8,
             provenance: "measured",
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+            // R1 — as above: the emitted datum states its disposition.
+            basis: { kind: "establish" },
         })
         assert.equal(outcome.transition.resultingContextAwareness.postManagementBaseline, null)
         assert.equal(outcome.transition.resultingContextAwareness.overflowReasoningCarry, 17)
@@ -876,7 +901,14 @@ describe("CP-038 PA-2 — applyContextUsageTransition writes verbatim", () => {
             },
             overflow: { fullProjectionRequired: false, growthCharge: 0 },
             resultingContextAwareness: {
-                count: { count: 123, usagePct: 45, provenance: "derived" },
+                // Models `sync.ts`'s transition datum, which under R1 always establishes — the HOLD
+                // arm included, since it re-derives from an anchor rather than carrying.
+                count: {
+                    count: 123,
+                    usagePct: 45,
+                    provenance: "derived",
+                    basis: { kind: "establish" as const },
+                },
                 overflowReasoningCarry: 9,
                 activated: true,
                 criticalActive: true,
@@ -1150,12 +1182,35 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
             growthCharge: 999,
             reading: { messageId: "stale", stepFinishPartId: "stale", timeCreated: 1 },
             counter: { providerId: "stale", modelId: "stale", anthropicTokenFactor: 9 },
+            // CP-ctx-058 L5a — the projection transaction is seeded STALE for exactly the reason
+            // every field beside it is: a writer that never sets it would otherwise pass on an
+            // absent value. Every member is deliberately wrong, including a profile, so a partial
+            // reset is visible as a partial reset.
+            transaction: {
+                profile: { profileId: "stale", algorithmRevision: "stale", assetId: "stale" },
+                identity: { providerId: "stale", modelId: "stale", anthropicTokenFactor: 9 },
+                origin: "overflow-projection",
+                outgoing: {
+                    providerId: "stale",
+                    modelId: "stale",
+                    apiModelId: "stale",
+                    inputLimit: 1,
+                    contextLimit: 1,
+                },
+                reading: { messageId: "stale", stepFinishPartId: "stale", timeCreated: 1 },
+                countedScope: "stale-scope",
+                base: 999,
+                degradation: null,
+            },
         }
 
         updateContextUsage(state, overflowCfg(), noopLogger, msgs(600_000), new Set<string>(), false)
 
+        // The transaction is asserted SEPARATELY below rather than inlined here, so this case does
+        // not have to hardcode the outgoing-limits shape to keep testing what it exists to test.
+        const { transaction, ...boundRest } = state.overflowBoundEffects
         assert.deepEqual(
-            state.overflowBoundEffects,
+            boundRest,
             {
                 fullProjectionRequired: false,
                 growthCharge: 0,
@@ -1173,6 +1228,26 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
             },
             "the transient must self-reset from the transition, never accumulate",
         )
+
+        // CP-ctx-058 L5a §5.3 step 2 — the transaction obeys the SAME self-reset rule, and every
+        // assertion below names a seeded stale value it had to displace.
+        assert.ok(transaction, "a transaction must be bound, not left absent")
+        // `null`, and it is a POSITIVE result rather than a missing one: this fixture's epoch is
+        // legacy arithmetic on a FRESH selection, which §5.3's fallback selection answers with the
+        // declared incumbent overflow fallback. A profile here would mean the held-legacy row
+        // (§5.2 row 4) had fired without a HOLD — the one confusion `origin` exists to prevent.
+        assert.equal(transaction.currency.profile, null, "displaces the seeded stale profile")
+        // CP-ctx-058 L5a fixes 2 B5(b) — SUPERSEDED DUTY: `ordinary-epoch` → `provider-measured`.
+        // This step admits a fresh provider reading with no post-management baseline holding over
+        // it, so §5.2 row 1 applies. The seeded-stale displacement this line exists to prove is
+        // unchanged — the seed is `overflow-projection`, and both candidate values differ from it.
+        assert.equal(transaction.origin, "provider-measured", "displaces the seeded overflow origin")
+        assert.equal(transaction.base, 600_000, "displaces the seeded 999 base")
+        assert.notEqual(transaction.countedScope, "stale-scope")
+        assert.deepEqual(transaction.reading, { messageId: "a1", stepFinishPartId: "", timeCreated: 0 })
+        assert.equal(transaction.identity.providerId, undefined, "displaces the seeded identity")
+        assert.equal(transaction.outgoing.providerId, null, "displaces the seeded outgoing identity")
+        assert.equal(transaction.degradation, null, "a clean step records no degradation")
     })
 })
 

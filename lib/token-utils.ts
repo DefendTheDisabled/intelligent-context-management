@@ -7,12 +7,17 @@ import { SessionState, WithParts } from "./state"
 import { AssistantMessage, UserMessage } from "@opencode-ai/sdk/v2"
 import { Logger } from "./logger"
 import { countLegacyBody } from "./accounting/legacy-body-counter"
-import { pairedBodyCounter, type BodyCountPair } from "./state/ordinary-accounting"
+import { countBody, selectedBodyCounter } from "./state/ordinary-accounting"
 // CP-ICM-reasoning-token-overflow-accounting §8: o200k (GPT-4o/4.1/5.x + codex) tokenizer, used
 // ONLY on the overflow path (never in the shared countTokens/estimateTokensBatch). Static subpath
 // import; an import-time failure of this subpath is covered by a build + runtime smoke test (§8.4),
 // NOT the encode-time try/catch below.
-import { encode as encodeO200k } from "gpt-tokenizer/encoding/o200k_base"
+// CP-ctx-058 L5a fixes B4 — the ORDINARY adapter's literal primitive, not a second raw `encode`
+// binding. The direct `gpt-tokenizer` import that stood here let this module encode with the
+// library default while `o200k-body-counter` encoded with `disallowedSpecial: new Set()`; one
+// import means one rule, and the divergence cannot reappear by editing only one site.
+import { countO200kBodyLiteral } from "./accounting/o200k-body-counter"
+import { GPT_GENERATION_CLASS_PATTERN } from "./accounting/model-registrations"
 import { getLastUserMessage, isMessageOutsideModelView } from "./shared-utils"
 import {
     REMOVED_TOOL_OUTPUT_REPLACEMENT,
@@ -269,9 +274,16 @@ export function estimateTokensBatch(texts: string[]): number {
 // ============================================================================
 // CP-ICM-reasoning-token-overflow-accounting §8 — provider-accurate tokenization
 // (OVERFLOW PATH ONLY). These NEVER touch the shared countTokens/estimateTokensBatch
-// above, which stay Claude-2 for display/management/the toolParameters cache — the
-// byte-identical-shared-counts guarantee (T5). The overflow path re-tokenizes live
+// above, so varying the overflow counter leaves the shared surfaces byte-identical —
+// the blast-radius guarantee, still tested as T5. The overflow path re-tokenizes live
 // content every step and reads no cache, so swapping the tokenizer here is cache-safe.
+//
+// WHAT THOSE SHARED WRAPPERS SERVE CHANGED AT CP-ctx-058: no longer display, management
+// or the toolParameters cache, which count through the session's ordinary registry
+// counter — on a qualified route, that route's own profile. The wrappers are retained for
+// the incumbent bases below and one dormant `ui/utils.ts` call;
+// `tests/cp058-claude2-reach-census.test.ts` is the authority for that list and for the
+// reason each remaining site keeps its reach.
 // ============================================================================
 
 /** Overflow-scoped token counter. `kind` is a stable label recorded in the overflow log
@@ -286,34 +298,61 @@ export interface OverflowTokenCounter {
 export const DEFAULT_ANTHROPIC_TOKEN_FACTOR = 1.35
 
 /**
- * o200k token count with an ENCODE-time fallback to a conservative UTF-8 byte-length upper bound
- * (§8.4). NOT `Math.round(len/4)`, which UNDER-counts dense/numeric text and would reintroduce the
- * under-projection this CP removes. Byte length is a true upper bound on any BPE token count
- * (every token consumes >= 1 UTF-8 byte), so the fallback can only over-project (early, recoverable
- * withholding). Import-time subpath failure is covered separately by the smoke test.
+ * o200k token count. CP-ctx-058 A3/EP-C REMOVED THE BLANKET CATCH that stood here.
+ *
+ * It returned `Buffer.byteLength` on any encode error — and reported that number under the
+ * `o200k` label. The arithmetic was defensible (byte length is a true upper bound on any BPE token
+ * count, so it can only over-project); the LABEL was not. A byte count wearing a tokenizer's name
+ * is exactly the mislabelling EP-11 and §5.4 forbid: "No number from X is reported solely as Y."
+ * It also hid the failure completely, so nothing downstream could drop the affected candidate,
+ * degrade the affected term, or record what happened.
+ *
+ * WHY THE REMOVAL WAITED FOR §5.4 (EP-C). This primitive sits on the OVERFLOW path via
+ * `resolveOverflowTokenCounter`, which is the transport-safety floor. Removing the catch before a
+ * policy existed to receive the error would have let a literal-marker encode failure escape into
+ * transport — trading a mislabelled number for a failed request, which is strictly worse. The
+ * policy now lives in `messages/overflow-currency.ts` and is applied path-specifically at every
+ * counting site: candidates drop with zero credit, growth and reach degrade to bytes under an
+ * explicit `bytelen-degraded-from-<profileId>` status, and no counter error aborts a request.
+ *
+ * Literal token-looking strings, malformed Unicode and long inputs are REQUIRED SUCCESSFUL cases
+ * (§5.4), not exceptions this function is expected to swallow.
  */
 function countO200k(text: string): number {
     if (!text) return 0
-    try {
-        return encodeO200k(text).length
-    } catch {
-        return Buffer.byteLength(text, "utf8")
-    }
+    // CP-ctx-058 L5a fixes B4 — THE SAME PRIMITIVE THE ORDINARY ADAPTER USES, not a second
+    // encoding rule. This called `encodeO200k(text)` with the library default, which THROWS on any
+    // literal `<|endoftext|>`-shaped string in a body; the ordinary adapter counts the same string
+    // as the 7 text tokens it is. CP A3 requires both paths to reuse the corrected primitive, and
+    // two rules disagreeing about what a body contains is a mixed-basis defect wearing an
+    // error's clothes. L5a removed this function's blanket CATCH; it left the wrong ENCODER, so a
+    // literal marker still could not be counted — it merely failed louder.
+    return countO200kBodyLiteral(text)
 }
 
 const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "utf8") : 0)
 
 /**
- * Resolve the OVERFLOW-ONLY token counter for the active model (§8.3). Deterministic from
- * (modelId, providerId, anthropicTokenFactor), so independent resolution at the two overflow
- * entries yields the identical counter. Routing still prefers stable `modelId` patterns over
- * `providerId` (which varies with the user's provider config), but layers an Anthropic provider
+ * Resolve the OVERFLOW-ONLY token counter for the active model (§8.3).
+ *
+ * ⚠ THIS IS THE DECLARED INCUMBENT RESOLVER, not the whole of overflow counting (CP-ctx-058 §5.3).
+ * It answers the currency decision "no qualified profile applies". A route that DOES admit a
+ * qualified profile denominates its transaction in that profile's own arithmetic, with no
+ * multiplier reaching it (EP-15); `messages/overflow-currency.ts` single-homes that split, and
+ * `overflowCounterForKind` below reconstructs an incumbent a transaction already stored.
+ *
+ * Deterministic from (modelId, providerId, anthropicTokenFactor), so independent resolution at the
+ * two overflow entries yields the identical counter. Routing still prefers stable `modelId` patterns
+ * over `providerId` (which varies with the user's provider config), but layers an Anthropic provider
  * alias as a secondary signal for model-family alias drift:
  *   - GPT-5+ / codex / o-series   → o200k, used DIRECTLY (exactness is the goal — we deliberately
  *                                   drop the accidental Claude-2 over-count cushion for GPT).
  *   - Anthropic family brand (`claude|opus|sonnet|haiku|fable`) or provider alias
- *                                 → ceil(claude2 × factor). No accurate local Claude-3/4/5 tokenizer
- *                                   exists, so a conservative over-count factor biases SAFE.
+ *                                 → ceil(claude2 × factor), correcting THIS route's Claude-2
+ *                                   estimate toward current-Claude counts. Not a general Claude
+ *                                   correction: exact local Opus and Sonnet profiles exist at this
+ *                                   branch, and a route admitting one never arrives here. §5.2
+ *                                   row 4's resumed legacy HOLD takes the UNSCALED form.
  *   - present but UNRECOGNIZED    → Buffer.byteLength — a conservative upper bound that over-projects,
  *                                   never under-projects (§8.3). Also the safe fail-open if a real
  *                                   GPT/codex id ever fails the pattern match (the one live-pin residual).
@@ -328,23 +367,23 @@ const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "ut
  */
 
 /**
- * GPT-5+ / codex / o-series routing pattern. `o[0-9]` anchored to a non-letter boundary so it
- * matches "o1"/"o3-mini" but never an 'o' inside "opus"/"sonnet" (verified: no current Claude id
- * collides). Exported so calibration probes (`tests/reasoning-token-overflow.test.ts`) import
- * this exact pattern rather than hand-copying a snapshot that can silently drift from it.
+ * GPT-5+ / codex / o-series routing pattern.
  *
- * CP-055 26308a6. The GPT arm matches a generation CLASS (`gpt-[5-9]`, plus `gpt-\d\d` for
- * two-digit successors), never a single-generation literal. The former `gpt-5` literal silently
- * demoted the next model in an already-routed family to the bytelen fallback: `gpt-6-astra`
- * matched nothing here and so over-projected, measured at ~4x o200k over incremental-tail
- * session text — NOT over the whole provider-anchored projection — which tripped overflow
- * protection below the true input ceiling: 38 withholding events and 8 autonomous queue
- * applications in one session. Failing SAFE is not failing WELL: the fallback is for genuinely
- * unknown families, not for the successor of a family we route. Routing here retains the
- * available o200k basis; it does not establish GPT-6's exact server encoding.
- * `gpt-3.5` / `gpt-4` stay excluded deliberately — cl100k-era, not o200k.
+ * MOVED AT CP-ctx-058 L3 to `lib/accounting/model-registrations.ts`, which single-homes it — the full
+ * rationale, the CP-055 `26308a6` history and the cl100k-era exclusions live there now. It is
+ * RE-EXPORTED here unchanged so this module's importers and the calibration probes in
+ * `tests/reasoning-token-overflow.test.ts` keep importing the one shared binding.
+ *
+ * WHY IT MOVED: L3's ordinary class-proxy policy needs the same rule, and the registry must not import
+ * this state-bearing module. A copy in the registry would be the "hand-copied snapshot that can
+ * silently drift" this export's former docblock warned against — and the ordinary and overflow paths
+ * disagreeing about which models are GPT is a mixed-basis defect, not a cosmetic one.
+ *
+ * NOTE the deliberate difference in USE, which is not a drift: the ordinary policy additionally
+ * requires the `openai` provider, because ordinary counting has no over-projection cushion to make a
+ * name-only match safe. Same rule, stricter gate.
  */
-export const GPT_GENERATION_CLASS_PATTERN = /gpt-[5-9]|gpt-\d\d|codex|(?:^|[^a-z])o[0-9]/
+export { GPT_GENERATION_CLASS_PATTERN }
 
 export function resolveOverflowTokenCounter(params: {
     providerId?: string
@@ -389,6 +428,57 @@ export function resolveOverflowTokenCounter(params: {
         countBatch: (texts) => (texts.length === 0 ? 0 : byteLength(texts.join(" "))),
         kind: "bytelen",
     }
+}
+
+/**
+ * CP-ctx-058 R9 — reconstruct a DECLARED INCUMBENT counter from the kind a value carries.
+ *
+ * A qualified P is carried as a profile and resolved through the registry. An incumbent has no
+ * profile: its whole identity is its kind, so without this the only way back to a counter was to
+ * re-resolve the CURRENT route — which is the defect. Measured: a `bytelen` O of 57,238 continued
+ * under `o200k` after a switch to a qualified GPT route, pricing new growth at 605 instead of 2,404.
+ * The stored arithmetic, not the arithmetic the session happens to be speaking now, is what the
+ * retained number is denominated in.
+ *
+ * Returns `null` for a kind it cannot parse, and that is load-bearing beyond this call site: R10's
+ * coherence check uses the same function to decide whether an incumbent basis is *provable*. A kind
+ * that cannot be reconstructed cannot be honoured, and the answer to that is refusal — never a
+ * silent fall back to the route, which is exactly what this exists to stop.
+ */
+export function overflowCounterForKind(kind: string): OverflowTokenCounter | null {
+    if (kind === "claude2") {
+        return { count: countTokens, countBatch: estimateTokensBatch, kind: "claude2" }
+    }
+    if (kind === "o200k") {
+        return {
+            count: countO200k,
+            countBatch: (texts) => (texts.length === 0 ? 0 : countO200k(texts.join(" "))),
+            kind: "o200k",
+        }
+    }
+    if (kind === "bytelen") {
+        return {
+            count: byteLength,
+            countBatch: (texts) => (texts.length === 0 ? 0 : byteLength(texts.join(" "))),
+            kind: "bytelen",
+        }
+    }
+    const scaled = /^claude2x(.+)$/.exec(kind)
+    if (scaled) {
+        const factor = Number(scaled[1])
+        // The SAME normalization boundary `resolveOverflowTokenCounter` applies, for the same
+        // reason: a factor outside [1,4] would silently disable the overflow guard. Here an
+        // out-of-range value additionally means the stored identity is not reconstructible, so it
+        // refuses rather than substituting a default — a guessed factor is a guessed currency.
+        if (Number.isFinite(factor) && factor >= 1 && factor <= 4) {
+            return {
+                count: (text) => Math.ceil(countTokens(text) * factor),
+                countBatch: (texts) => Math.ceil(estimateTokensBatch(texts) * factor),
+                kind,
+            }
+        }
+    }
+    return null
 }
 
 export function extractToolContent(part: any): string[] {
@@ -447,11 +537,6 @@ export function collectMessageContents(msg: WithParts): string[] {
     return contents
 }
 
-export function countToolTokens(part: any): number {
-    const contents = extractToolContent(part)
-    return estimateTokensBatch(contents)
-}
-
 /**
  * Value a prune's reduction from complete canonical before/after parts, not raw bytes behind
  * an unavailable form or a flat managed mark. The common renderer supplies output stubbing,
@@ -465,7 +550,7 @@ export const calculateToolTokenReductions = (
     managedToolIds: string[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     current?: { compression: CurrentCompressionSnapshot; active: ActiveRepresentationTable },
-): Readonly<Record<string, BodyCountPair>> => {
+): Readonly<Record<string, number>> => {
     // Structural overhead: API counts tool_use + tool_result wrappers, base64 IDs, and content
     // block markers not in text content. Recovered only where the successor view holds no
     // canonical part at all — the certified form of "the whole part is removed".
@@ -526,17 +611,21 @@ export const calculateToolTokenReductions = (
         // catch: a counter failure must not masquerade as a zero-valued successful operation.
         return Object.freeze({})
     }
-    const counters = pairedBodyCounter(state)
-    const result: Record<string, BodyCountPair> = Object.create(null)
+    // CP-ctx-058 L6b — ONE COUNTER, ONE PASS. This resolved `pairedBodyCounter` and accumulated
+    // `ordinary` and `legacy` side by side, each with its own `max(0, before - after)` clamp and
+    // its own copy of `term.structure`. The selected counter is the only basis now, so the second
+    // accumulator and its clamp are gone rather than folded — a clamp with one operand is the
+    // operand.
+    const counter = selectedBodyCounter(state)
+    const result: Record<string, number> = Object.create(null)
     for (const id of new Set(managedToolIds)) {
-        let ordinary = 0, legacy = 0
+        let ordinary = 0
         for (const term of terms.get(id) ?? []) {
-            const before = counters.count(term.before)
-            const after = term.after === undefined ? { ordinary: 0, legacy: 0 } : counters.count(term.after)
-            ordinary += Math.max(0, before.ordinary - after.ordinary) + (term.structure ?? 0)
-            legacy += Math.max(0, before.legacy - after.legacy) + (term.structure ?? 0)
+            const before = countBody(counter, term.before)
+            const after = term.after === undefined ? 0 : countBody(counter, term.after)
+            ordinary += Math.max(0, before - after) + (term.structure ?? 0)
         }
-        result[id] = Object.freeze({ ordinary, legacy })
+        result[id] = ordinary
     }
     return Object.freeze(result)
 }
@@ -545,4 +634,4 @@ export const calculateTokensSaved = (
     state: SessionState, messages: WithParts[], managedToolIds: string[],
     compressionOmittedMessageIds: ReadonlySet<string>,
 ): number => Object.values(calculateToolTokenReductions(state, messages, managedToolIds, compressionOmittedMessageIds))
-    .reduce((sum, value) => sum + value.ordinary, 0)
+    .reduce((sum, value) => sum + value, 0)

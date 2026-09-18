@@ -1,0 +1,19 @@
+{
+    "landing": "CP-ctx-058 L4 close — toast fallback for the undecidable notice cell; deterministic overflow/stats fixtures",
+    "notes": [
+        "(k) restores the silence the toast fallback exists to end. The declined cell is the COMMON configuration (most sessions run their agent's default model), so without the fallback the EP-12 disclosure is silent for most root sessions — which CP A4 forbids, since a debug line is not a user-visible channel.",
+        "The fixture determinism fixes are verified by their own acceptance rather than by mutation: overflow-protection passes 59/59 under BOTH a constant-clock and a tick-per-call stub (tick previously failed 4), and ordinary-body-integration passes twice consecutively under a SHARED XDG_DATA_HOME with a pre-seeded residue sidecar proving the isolation is real.",
+        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe and must be reliably detected."
+    ],
+    "mutations": [
+        {
+            "id": "k",
+            "description": "toast fallback removed, so the declined cell falls silent again",
+            "type": "type-1",
+            "file": "lib/hooks.ts",
+            "find": "            await client?.tui?.showToast?.({",
+            "replace": "            if (false) await client?.tui?.showToast?.({",
+            "expectKills": ["DECLINED cell: exactly one toast, and no prompt"]
+        }
+    ]
+}

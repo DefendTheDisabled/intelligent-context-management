@@ -22,6 +22,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
+import { recordAliasProvenance } from "./ordinary-epoch-fixture.js"
 import { analyzeTokens } from "../lib/commands/context.js"
 import {
     findFirstProviderReading,
@@ -51,13 +52,35 @@ function message(id: string, role: "user" | "assistant", created: number, parts:
             time: { created },
             ...(role === "user"
                 ? { agent: "build", model: { providerID: "test", modelID: "test" } }
-                : { agent: "build", tokens }),
+                : // CP-ctx-058 L4b — assistant messages now carry their MODEL IDENTITY, which
+                  // production always supplies (`createReadingProvenanceHandler` records it at
+                  // `chat.params`, and `owningRequestMatchesReading` compares against exactly
+                  // these two fields). This builder omitted them, so every reading it produced was
+                  // unidentifiable — and L4b's first-reading ownership gate correctly refuses to
+                  // subtract text from a measurement whose counter it cannot establish.
+                  //
+                  // NO DUTY CHANGES. Each of these cases still asserts the fixed tier it always
+                  // asserted; they simply now model a reading that can be attributed, which is the
+                  // only kind production has. The gate's own behaviour is pinned separately, in
+                  // `cp058-l4b-notices-and-gates.test.ts`, including the mismatch case.
+                  { agent: "build", providerID: "test", modelID: "test", tokens }),
         },
         parts,
     }
 }
 
 const textPart = (id: string, text: string) => ({ id, type: "text", text })
+
+/**
+ * CP-ctx-058 L4 fixes 2 (R2): attribute the readings, then analyze.
+ *
+ * An alias on `info` is not attribution. The first-reading gate now requires the corroborated
+ * identity production records at `chat.params`, because "absence of qualification evidence must
+ * not prove legacy arithmetic" — without it a reading is `unknown` and the fixed tier is withheld.
+ * These fixtures predate the gate. Duty unchanged; see `recordAliasProvenance`.
+ */
+const analyzeAttributed = (messages: any[]) =>
+    analyzeTokens(recordAliasProvenance(createSessionState(), messages), messages as any)
 
 describe("CP-ctx-047 D-8: the input-side arithmetic", () => {
     it("sums every input-side component, and the shipped form FAILS the same fixture", () => {
@@ -177,8 +200,8 @@ describe("CP-ctx-047 9 row 8: /icm context is the second consumer", () => {
     }
 
     it("recovers cache.write into System and takes it out of the Assistant residual, total unchanged", () => {
-        const without = analyzeTokens(createSessionState(), fixtureWithFirstCacheWrite(0) as any)
-        const with30K = analyzeTokens(createSessionState(), fixtureWithFirstCacheWrite(30_000) as any)
+        const without = analyzeAttributed(fixtureWithFirstCacheWrite(0))
+        const with30K = analyzeAttributed(fixtureWithFirstCacheWrite(30_000))
 
         assert.equal(without.splitUnavailable, null, "fixture premise: the tier derives in both runs")
         assert.equal(with30K.splitUnavailable, null, "fixture premise: the tier derives in both runs")
@@ -227,7 +250,7 @@ describe("CP-ctx-047 9 row 8: /icm context is the second consumer", () => {
                 cache: { read: 0, write: 0 },
             }),
         ]
-        const b = analyzeTokens(createSessionState(), messages as any)
+        const b = analyzeAttributed(messages)
         assert.equal(b.splitUnavailable, FIXED_TIER_CAUSES.noReading)
         assert.equal(b.system, 0, "the arithmetic slot is inert; the DISCLOSURE is what renders")
     })
@@ -278,7 +301,7 @@ describe("CP-ctx-047 audit S5: /icm context derives the AUTHORED endpoint (D-8 p
             message("u_open", "user", 200, [textPart("p2", AUTHORED)]),
             message("a1", "assistant", 300, [textPart("p3", "reply")], READING),
         ]
-        const b = analyzeTokens(createSessionState(), messages as any)
+        const b = analyzeAttributed(messages)
         assert.equal(
             b.system,
             inputSideTotal(READING) - countTokens(AUTHORED),
@@ -299,7 +322,7 @@ describe("CP-ctx-047 audit S5: /icm context derives the AUTHORED endpoint (D-8 p
             ]),
             message("a1", "assistant", 200, [textPart("p3", "reply")], READING),
         ]
-        const b = analyzeTokens(createSessionState(), messages as any)
+        const b = analyzeAttributed(messages)
         assert.equal(
             b.system,
             inputSideTotal(READING) - countTokens(AUTHORED),
@@ -319,7 +342,7 @@ describe("CP-ctx-047 audit S5: /icm context derives the AUTHORED endpoint (D-8 p
             ]),
             message("a1", "assistant", 200, [textPart("p3", "reply")], READING),
         ]
-        const b = analyzeTokens(createSessionState(), messages as any)
+        const b = analyzeAttributed(messages)
         assert.equal(
             b.user,
             countTokens([AUTHORED, EXPANSION].join("\n")),

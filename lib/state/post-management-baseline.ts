@@ -4,6 +4,9 @@ import { isMessageOutsideModelView } from "../shared-utils"
 import { isVisibleHostUserMessage, findMessageIndex } from "../messages/utils"
 import { collectMessageContents } from "../token-utils"
 import { setContextCount } from "./context-count"
+// CP-ctx-058 L6b — `unwrapCounter` dropped from this import. Its use here was the second growth
+// walk's twin comparison ("is the selected counter the same OBJECT as the Claude-2 twin?"), which
+// retired with §5.5 row 4; the import outlived the call site and was dead.
 import { activeOrdinaryCounter, countBody } from "./ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 
@@ -89,7 +92,6 @@ export function validateRestoredBaseline(state: SessionState, messages: WithPart
     let cleared = false
     if (pmb && pmb.active && findMessageIndex(messages, pmb.anchorMessageId) === -1) {
         state.contextAwareness.postManagementBaseline = null
-        state.ordinaryCounterpart.baseline = null
         // CP-ICM-reasoning-token-overflow-accounting (M3): clear the paired carry so it does not
         // orphan against the nulled baseline, and mark persist-pending so the flush writes the
         // nulled baseline + zeroed carry to disk — else a subsequent resume re-rehydrates the stale
@@ -120,33 +122,32 @@ export function armPostManagementBaseline(
     messages: WithParts[],
     approxNewTokens: number,
     approxNewPct: number,
-    legacyNewTokens?: number,
-    source: "explicit-v3" | "preflight-v2" | "sweep" = "explicit-v3",
 ): void {
     const anchor = findLastAssistantMessage(messages)
-    const active = activeOrdinaryCounter(state)
-    if (active !== state.ordinaryCounters.legacy && legacyNewTokens === undefined) {
-        throw new Error("Modern management baseline requires an independent legacy-path count")
-    }
-    const pairedLegacy = legacyNewTokens ?? approxNewTokens
+    // CP-ctx-058 L6b — THE `legacyNewTokens` PARAMETER AND ITS GUARD ARE GONE, WITH THE `source`
+    // parameter that only ever labelled the twin's witness. The guard demanded "an independent
+    // legacy-path count" from any caller whose selected counter was not the Claude-2 object; with
+    // the twin retired there is no second count for a caller to supply, and `setContextCount`'s
+    // REQUIRED basis disposition below is the sole-writer invariant that replaces it (§5.5 row 2,
+    // EP-E) — a compiler-enforced demand for a resolvable basis rather than a runtime demand for a
+    // legacy witness.
+    //
     // Preserve the immediate post-op estimate (turn-lag compensation) regardless of anchor.
     setContextCount(state, {
         count: approxNewTokens,
         usagePct: approxNewPct,
         provenance: "derived",
-        counterpart: {
-            kind: "paired",
-            legacyCount: pairedLegacy,
-            source,
-            baseline:
-                anchor === null
-                    ? { kind: "clear" }
-                    : {
-                          kind: "set",
-                          anchorMessageId: anchor.info.id,
-                          anchorCreatedAt: anchor.info.time.created,
-                      },
-        },
+        // CP-ctx-058 §5.3 step 6 — "...until an independently valid reading OR BASELINE replaces
+        // the value." Arming a post-management baseline is that second clause, so the carried
+        // provenance ends here: this estimate is freshly produced by management arithmetic in the
+        // active epoch, and letting it inherit a previous overflow projection's origin — or a
+        // degradation the new count never suffered — would keep a stale label alive indefinitely.
+        //
+        // Stated EXPLICITLY rather than inferred from the `baseline` disposition above, which would
+        // be a proxy for the reason: the anchorless rung passes `{ kind: "clear" }` and still
+        // genuinely replaces the value, so a proxy would answer "carry" on exactly the path whose
+        // own comment explains it is replacing a stale prior baseline.
+        basis: { kind: "establish" },
     })
 
     if (anchor === null) {

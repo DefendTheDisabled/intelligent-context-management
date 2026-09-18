@@ -261,7 +261,12 @@ describe("CP-046 context-count provenance invariant", () => {
     it("pairs measured, derived, and null updates structurally", () => {
         const state = createSessionState()
 
-        setContextCount(state, { count: 10_000, usagePct: 10, provenance: "measured" })
+        setContextCount(state, {
+            count: 10_000,
+            usagePct: 10,
+            provenance: "measured",
+            basis: { kind: "establish" },
+        })
         assert.deepEqual(
             {
                 count: state.contextAwareness.lastTokenCount,
@@ -271,7 +276,14 @@ describe("CP-046 context-count provenance invariant", () => {
             { count: 10_000, usagePct: 10, provenance: "measured" },
         )
 
-        setContextCount(state, { count: 8_000, usagePct: null, provenance: "derived" })
+        setContextCount(state, {
+            count: 8_000,
+            usagePct: null,
+            provenance: "derived",
+            // This case's duty is the count/usagePct/provenance TRIPLE pairing, not lineage, and it
+            // has no predecessor to carry — so it states the producer-independent answer.
+            basis: { kind: "establish" },
+        })
         assert.deepEqual(
             {
                 count: state.contextAwareness.lastTokenCount,
@@ -281,7 +293,15 @@ describe("CP-046 context-count provenance invariant", () => {
             { count: 8_000, usagePct: null, provenance: "derived" },
         )
 
-        setContextCount(state, { count: null, usagePct: null, provenance: null })
+        // Deliberately NOT `{ kind: "clear" }`: a null count means "no value available", while
+        // clear is session reinitialization and additionally empties both use ledgers (R3). A null
+        // count yields a null basis under any disposition, so this states the narrower one.
+        setContextCount(state, {
+            count: null,
+            usagePct: null,
+            provenance: null,
+            basis: { kind: "establish" },
+        })
         assert.equal(state.contextAwareness.lastTokenCount, null)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, null)
     })
@@ -291,7 +311,12 @@ describe("CP-046 context-count provenance invariant", () => {
         assert.equal(state.contextAwareness.lastTokenCount, null)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, null)
 
-        setContextCount(state, { count: 12_000, usagePct: 12, provenance: "derived" })
+        setContextCount(state, {
+            count: 12_000,
+            usagePct: 12,
+            provenance: "derived",
+            basis: { kind: "establish" },
+        })
         resetSessionState(state)
         assert.equal(state.contextAwareness.lastTokenCount, null)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, null)

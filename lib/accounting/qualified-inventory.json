@@ -1,0 +1,191 @@
+{
+    "schemaVersion": "cp-ctx-058:qualified-inventory-v2",
+    "assets": [
+        {
+            "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33",
+            "kind": "wasm",
+            "file": "claude_utok_wasm_all_family.wasm",
+            "bytes": 628342,
+            "sha256": "7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33",
+            "manifestFile": "claude-utok-all-family.json",
+            "manifestSchemaVersion": "cp-ctx-058:ordinary-body-runtime-v2",
+            "imports": [],
+            "requiredExports": [
+                { "name": "memory", "kind": "memory" },
+                { "name": "alloc", "kind": "function" },
+                { "name": "dealloc", "kind": "function" },
+                { "name": "count", "kind": "function" }
+            ],
+            "conformanceOnlyExports": [{ "name": "message_count", "kind": "function" }],
+            "provenance": {
+                "candidateId": "claude-utok-wasm-all-family",
+                "candidateRepositoryCommit": "bb134ef1a7de02f6c7baddecfb75f24041220ed4",
+                "candidateManifestSha256": "dbaf961970e72fe208c5ed8f032470b175a16c5b388c0d991f89c34ed375af51",
+                "sourcePath": "testing/model-tokenizers/cp-ctx-058/candidate",
+                "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/all-family-rebuild-pass.json"
+            },
+            "licenses": [
+                {
+                    "file": "NOTICES.md",
+                    "bytes": 1423,
+                    "sha256": "ad811df2dce4aefcbfe85ef1d4a413b03decca73894bf1467900b2a790adf5a8"
+                },
+                {
+                    "file": "oh-my-pi-MIT.txt",
+                    "bytes": 1144,
+                    "sha256": "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63"
+                },
+                {
+                    "file": "ctok-MIT.txt",
+                    "bytes": 1089,
+                    "sha256": "e395769cad39e407a0c3a688ddf9c1a2f38fa064b3712ae91109ce3cad765cc5"
+                },
+                {
+                    "file": "xutf-MIT.txt",
+                    "bytes": 1068,
+                    "sha256": "fdc54b6d1a7154cfad94e6ea0969670e3cb329fc74f1a2821352af6176c3be90"
+                },
+                {
+                    "file": "ruzstd-MIT.txt",
+                    "bytes": 1075,
+                    "sha256": "d715eb0d9cfe1cc0cc22577e387436aa568b31ca272a7c837004dc0cdde925b5"
+                },
+                {
+                    "file": "Unicode-License.txt",
+                    "bytes": 1995,
+                    "sha256": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
+                }
+            ]
+        },
+        {
+            "assetId": "wasm-sha256:72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a",
+            "kind": "wasm",
+            "file": "claude_utok_wasm_v5.wasm",
+            "bytes": 543926,
+            "sha256": "72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a",
+            "manifestFile": "selected-ctok-v5-opus.json",
+            "manifestSchemaVersion": "cp-ctx-058:ordinary-body-runtime-v2",
+            "imports": [],
+            "requiredExports": [
+                { "name": "memory", "kind": "memory" },
+                { "name": "alloc", "kind": "function" },
+                { "name": "dealloc", "kind": "function" },
+                { "name": "count", "kind": "function" }
+            ],
+            "conformanceOnlyExports": [{ "name": "message_count", "kind": "function" }],
+            "provenance": {
+                "candidateId": "utok-wasm-v5-only",
+                "candidateRepositoryCommit": "ec7db2bcb936b17ee6beb37643ce6d8e6ecdb73f",
+                "candidateManifestSha256": "cebeb60cd358540cbf1faf9baa58e3db517d7fc80662b24689754dcef1e21049",
+                "sourcePath": "testing/estimator-accounting/cp-ctx-053/candidates/utok-wasm-v5",
+                "evidenceRef": "Artifacts_Agents/research/2026-09-03_icm-claude-tokenizer-phase-b.md"
+            },
+            "licenses": [
+                {
+                    "file": "NOTICES.md",
+                    "bytes": 1423,
+                    "sha256": "ad811df2dce4aefcbfe85ef1d4a413b03decca73894bf1467900b2a790adf5a8"
+                },
+                {
+                    "file": "oh-my-pi-MIT.txt",
+                    "bytes": 1144,
+                    "sha256": "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63"
+                },
+                {
+                    "file": "ctok-MIT.txt",
+                    "bytes": 1089,
+                    "sha256": "e395769cad39e407a0c3a688ddf9c1a2f38fa064b3712ae91109ce3cad765cc5"
+                },
+                {
+                    "file": "xutf-MIT.txt",
+                    "bytes": 1068,
+                    "sha256": "fdc54b6d1a7154cfad94e6ea0969670e3cb329fc74f1a2821352af6176c3be90"
+                },
+                {
+                    "file": "ruzstd-MIT.txt",
+                    "bytes": 1075,
+                    "sha256": "d715eb0d9cfe1cc0cc22577e387436aa568b31ca272a7c837004dc0cdde925b5"
+                },
+                {
+                    "file": "Unicode-License.txt",
+                    "bytes": 1995,
+                    "sha256": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
+                }
+            ]
+        },
+        {
+            "assetId": "package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e",
+            "kind": "package",
+            "packageName": "gpt-tokenizer",
+            "packageVersion": "3.4.0",
+            "entry": "gpt-tokenizer/encoding/o200k_base",
+            "file": "esm/bpeRanks/o200k_base.js",
+            "bytes": 2223080,
+            "sha256": "27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e",
+            "pinnedFiles": [
+                {
+                    "file": "package.json",
+                    "bytes": 5688,
+                    "sha256": "f5a6ca8e43a4e5092098b88f913ee0844b9b4a0230e2f496e88b461daa2f4760"
+                },
+                {
+                    "file": "esm/encoding/o200k_base.js",
+                    "bytes": 826,
+                    "sha256": "d8d2abfa6f5e444a880b89b640bdbe94be702718868b4dd61b3a0bdf9aee2bdd"
+                },
+                {
+                    "file": "esm/encodingParams/o200k_base.js",
+                    "bytes": 762,
+                    "sha256": "7a40acf6358ecc45b01806c48a58af07059c2ce8ec9c6c5735b6a926f9c29a1c"
+                },
+                {
+                    "file": "esm/GptEncoding.js",
+                    "bytes": 21124,
+                    "sha256": "76b8d26197cc513d48154f3aef07e7715774fb772d8d73ab73808274992f6ac3"
+                },
+                {
+                    "file": "LICENSE",
+                    "bytes": 1076,
+                    "sha256": "55c0b09ede96ed11bd312d90b200d74807cad56415cb491a76364e6a537d3b92"
+                }
+            ],
+            "license": { "spdxId": "MIT", "file": "LICENSE" },
+            "licenses": [],
+            "provenance": {
+                "registry": "https://registry.npmjs.org",
+                "resolved": "https://registry.npmjs.org/gpt-tokenizer/-/gpt-tokenizer-3.4.0.tgz",
+                "integrity": "sha512-wxFLnhIXTDjYebd9A9pGl3e31ZpSypbpIJSOswbgop5jLte/AsZVDvjlbEuVFlsqZixVKqbcoNmRlFDf6pz/UQ==",
+                "evidenceRef": "tests/cp058-o200k-reference-plans.test.ts"
+            }
+        }
+    ],
+    "profiles": [
+        {
+            "profileId": "claudeUtokV5Opus",
+            "algorithmRevision": "utok-wasm-v5-opus-v1",
+            "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33",
+            "family": 2,
+            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/opus-profile2-conformance.json"
+        },
+        {
+            "profileId": "claudeUtokV5Sonnet",
+            "algorithmRevision": "utok-wasm-v5-sonnet-v1",
+            "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33",
+            "family": 3,
+            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/sonnet-profile3-conformance.json"
+        },
+        {
+            "profileId": "selectedCtokV5Opus",
+            "algorithmRevision": "utok-wasm-v5-only-v1",
+            "assetId": "wasm-sha256:72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a",
+            "family": 2,
+            "evidenceRef": "Artifacts_Agents/research/2026-09-03_icm-claude-tokenizer-phase-b.md"
+        },
+        {
+            "profileId": "o200kBaseLiteral",
+            "algorithmRevision": "o200k-base-literal-v1",
+            "assetId": "package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e",
+            "evidenceRef": "tests/cp058-o200k-reference-plans.test.ts"
+        }
+    ]
+}

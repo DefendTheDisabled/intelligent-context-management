@@ -1,0 +1,35 @@
+{
+    "landing": "CP-ctx-058 L4 fixes 4 — session-bound ordinary counter marks use by construction",
+    "notes": [
+        "(n) removes the mark from the session-bound wrapper. Because the binding is at the OBJECT, this single removal must take down every producer that reaches a counter through resolution — HOLD growth, sweep, and the direct ordinary paths — which is the property the binding exists to provide. Both wrapper methods are hit by one replacement: `countBody` dispatches to `count` for a string and `countBatch` for an array, and HOLD growth passes an array.",
+        "(o) makes the census classifier accept everything. Its two POSITIVE CONTROLS must then fail — that is what proves the census can still detect a bypass, rather than passing because it found nothing.",
+        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe and must be reliably detected."
+    ],
+    "mutations": [
+        {
+            "id": "n",
+            "description": "the session-bound wrapper no longer marks, so every resolving producer discloses nothing again",
+            "type": "type-1",
+            "file": "lib/state/ordinary-accounting.ts",
+            "find": "            markOrdinaryUse(state, counter)",
+            "replace": "            void state",
+            "expectKills": [
+                "HOLD growth alone discloses",
+                "a cold command-first sweep discloses exactly once",
+                "ORDINARY-only counting marks this session"
+            ]
+        },
+        {
+            "id": "o",
+            "description": "the census classifier accepts every counter expression, so it can no longer detect a bypass",
+            "type": "type-1",
+            "file": "tests/cp058-ordinary-use-census.test.ts",
+            "find": "    return \"UNCLASSIFIED\"\n}",
+            "replace": "    return \"session-bound\"\n}",
+            "expectKills": [
+                "a deliberately UNBOUND call is flagged",
+                "a bare `counter` in an UNLISTED file is still flagged"
+            ]
+        }
+    ]
+}

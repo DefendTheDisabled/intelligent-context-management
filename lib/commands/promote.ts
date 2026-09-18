@@ -67,7 +67,11 @@ import {
     type AsyncTaskReturnClassification,
     type CooperativePluginWitness,
 } from "../messages/async-task-return"
-import { estimateTokensBatch } from "../token-utils"
+import {
+    countInformational,
+    resolveInformationalBasis,
+    type CounterDecision,
+} from "../messages/informational-basis"
 import { isStepProtected, stepChronology } from "../state/utils"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import type { CurrentCompressionSnapshot } from "../state/current-compression"
@@ -149,6 +153,7 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
 
     let activeCache: ReturnType<typeof buildManagementActiveView> | undefined
     let regionCache: AsyncRegionContext | undefined
+    let basisCache: CounterDecision | undefined
     // CP-ctx-061 §3.1/DD-1 — ONE resolver instance for the WHOLE command, over the one raw index
     // the compression snapshot already built. Lazy for the same reason its neighbours are: a
     // command naming only block refs must not pay for it. Every consumer below shares this
@@ -194,6 +199,7 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
             return activeCache = buildManagementActiveView(state, messages, ids, undefined, snapshot)
         },
         regions: () => regionCache ??= buildAsyncRegionContext(state, messages, asyncClassifications(), compressionFor()),
+        basis: () => basisCache ??= resolveInformationalBasis(state),
     }
 
     for (const ref of args) {
@@ -217,7 +223,7 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
                 failures.push(result.error!)
             }
         } else if (isBlockRef(ref)) {
-            const result = promoteBlockRef(ref, state, compressionFor().view.activeBlocks)
+            const result = promoteBlockRef(ref, state, compressionFor().view.activeBlocks, views.basis())
             if (result.success) {
                 successes.push(result.line!)
             } else {
@@ -264,6 +270,16 @@ interface PromotionViews {
     refs: () => ToolOutputRefResolver
     active: () => ReturnType<typeof buildManagementActiveView>
     regions: () => AsyncRegionContext
+    /**
+     * CP-ctx-058 A4 — the ONE informational basis for this command's sizes.
+     *
+     * Memoized like its neighbours, and for the same reason stated one layer up: computed once per
+     * command, not once per ref. A4 requires that "one report and its component estimates use that
+     * same decision", and a batched `promote msg0004 b2 msg0009-01AbCd` IS one report — a run whose
+     * three lines were sized under different bases would be exactly the mixed-basis reporting A4
+     * closes, even though `state` cannot actually change between them within one synchronous call.
+     */
+    basis: () => CounterDecision
 }
 
 /**
@@ -608,6 +624,7 @@ function promoteUserAuthoredMessage(
     msg: WithParts,
     state: SessionState,
     messages: WithParts[],
+    basis: CounterDecision,
 ): { successes: string[]; failures: string[] } {
     // §3.4 — the instruction currently being executed can never be promoted. This is the one
     // guard that is NOT judgment-mediated, because compressing the instruction being executed
@@ -641,10 +658,13 @@ function promoteUserAuthoredMessage(
     state.promotedCallIds.add(key)
 
     const parts = Array.isArray(msg.parts) ? msg.parts : []
-    const tokens = estimateTokensBatch(
+    // CP-ctx-058 A4 — the command's ONE basis; a withheld amount omits the size and leaves the
+    // grant itself untouched, because promotion authority is independent of size.
+    const tokens = countInformational(
+        basis,
         parts.map((part: any) => (typeof part.text === "string" ? part.text : "")),
     )
-    const tokenStr = tokens > 0 ? ` (~${formatTopologyTokens(tokens)})` : ""
+    const tokenStr = tokens !== undefined && tokens > 0 ? ` (~${formatTopologyTokens(tokens)})` : ""
     return { successes: [`${msgRef}: user-authored message${tokenStr}`], failures: [] }
 }
 
@@ -674,6 +694,7 @@ function promoteBlockRef(
     ref: string,
     state: SessionState,
     activeBlocks: ReadonlyMap<number, CompressSummary>,
+    basis: CounterDecision,
 ): { success: boolean; line?: string; error?: string } {
     const blockId = parseBlockRef(ref)
     if (blockId === null) {
@@ -691,8 +712,11 @@ function promoteBlockRef(
     }
     state.promotedCallIds.add(key)
 
-    const tokens = estimateTokensBatch([summary.summary])
-    const tokenStr = tokens > 0 ? ` (~${formatTopologyTokens(tokens)})` : ""
+    // CP-ctx-058 A4 — the command's ONE basis. A withheld amount (`undefined`) omits the size and
+    // leaves the grant line otherwise intact: promotion authority is independent of size, so a
+    // count that cannot be produced must not cost the agent the result it asked for.
+    const tokens = countInformational(basis, [summary.summary])
+    const tokenStr = tokens !== undefined && tokens > 0 ? ` (~${formatTopologyTokens(tokens)})` : ""
     return { success: true, line: `${ref}: compressed block${tokenStr}` }
 }
 
@@ -899,6 +923,7 @@ function promoteAsyncCallbackMessage(
     config: PluginConfig,
     regionContext: AsyncRegionContext,
     deliveryStep: number,
+    basis: CounterDecision,
 ): { successes: string[]; failures: string[] } {
     // CP-040 wave-end fix 3 — EVERY line below is keyed on `msgRef`, the ref the agent actually
     // typed, and NEVER on a synthesized `msgNNNN-<tag>`.
@@ -979,10 +1004,11 @@ function promoteAsyncCallbackMessage(
     const parts = Array.isArray(msg.parts) ? msg.parts : []
     const part = parts.find((p: any) => p.id === witness.partId)
     const text: string = typeof (part as any)?.text === "string" ? (part as any).text : ""
-    const tokens = estimateTokensBatch([
+    // CP-ctx-058 A4 — the command's ONE basis, shared with every other line this run emits.
+    const tokens = countInformational(basis, [
         text.slice(classification.bodyStart, classification.bodyEnd),
     ])
-    const size = tokens > 0 ? `  ~${formatTopologyTokens(tokens)}` : ""
+    const size = tokens !== undefined && tokens > 0 ? `  ~${formatTopologyTokens(tokens)}` : ""
 
     // CP-040 §4.2 - APPEND THE ENUMERATION. This is the one write that closes the asymmetry:
     // a region has no callID and is absent from `manageableIdMap`, so without a sibling
@@ -1121,6 +1147,7 @@ function promoteMessageRef(
             // absent from the chronology was compacted away, and 0 is the correct floor: the
             // whole pre-compaction span is old, not recent.
             deliverySteps().get(msg.info.id) ?? 0,
+            views.basis(),
         )
     }
     if (asyncOutcome?.kind === "retryable") {
@@ -1145,7 +1172,7 @@ function promoteMessageRef(
     // false` a user message is already compressible with no promotion act, so a grant would
     // buy nothing (T-10), and this falls through to the unchanged tool-part path.
     if (config.protectedUserMessages && isUserAuthoredMessage(msg)) {
-        return promoteUserAuthoredMessage(msgRef, msg, state, messages)
+        return promoteUserAuthoredMessage(msgRef, msg, state, messages, views.basis())
     }
 
     const parts = Array.isArray(msg.parts) ? msg.parts : []

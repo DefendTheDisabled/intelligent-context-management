@@ -1,125 +1,165 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
-import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
-import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
-import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import type { StagedCompressOperation } from "../lib/state/types.js"
 import { productionFixture } from "./cp054-production-fixture.js"
 
 /**
- * Gate C / B2a — the bound authority must seal the V2 arithmetic overflow preflight consumes.
+ * Gate C / B2a — the bound authority must seal the arithmetic overflow preflight consumes.
  *
  * For one counted pre-anchor compress with legacy removed mass `r`, staged placeholder summary
- * `p` and real summary `s`:
+ * `p` and committed summary `s`:
  *
- *     V2 consumed by preflight = r - p
- *     V3 hashed by bind        = (r - p) - (s - p) = r - s
+ *     staged-placeholder = r - p
+ *     bound-real         = (r - p) - (s - p) = r - s
  *
- * so perturbing ONLY `p` moved the applied preflight legacy base while leaving V1, the overflow
- * arm and V3 — every arm the digest covered — untouched. Two candidates with different applied
- * L arithmetic could therefore carry the same bound fingerprint.
+ * ⚠ SUPERSEDED DUTY, NAMED (CP-ctx-058 §5.3 step 5 / §6 row 8).
  *
- * The perturbation holds ordinary primitives, raw identities, topology, real summary bytes,
- * descriptors and generations fixed, so the fixture guard below (the base MUST move) is what
- * makes the identity assertion mean anything.
+ * The original case here asserted that perturbing ONLY `p` **moves** the applied preflight legacy
+ * base — true while preflight consumed the staged placeholder arm, and measured passing at
+ * `ccc3a71` (2/2) immediately before this landing. L5b makes preflight consume the **bound-real**
+ * arm, whose value is `r - s` and therefore invariant to `p`; the old assertion then failed with
+ * `actual: 19482, expected: 19482`, which is the change working rather than a regression.
+ *
+ * The duty it served — *"two candidates with different applied arithmetic must not share one
+ * bound identity"* — is NOT retired, only re-pointed. `p` no longer discriminates because it no
+ * longer reaches the applied arithmetic, so the discriminator moves to `s`, which does. The pair
+ * below is what establishes the new contract: the placeholder is inert at the application seam,
+ * and the committed summary is what moves both the applied base and the sealed identity.
+ *
+ * Both cases run through the REAL producer chain (compress tool -> prepare -> bind -> install ->
+ * preflight credit), never a hand-written queue shape.
  */
 
 const IDENTITY = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "claude-opus-5" }
 const BASE = 19_999
-
-const noopLogger: any = {
-    debug() {},
-    info() {},
-    warn() {},
-    error() {},
-    forSession() {
-        return this
-    },
-}
+const SUMMARY = "SUMMARY PROOF"
 
 async function counters() {
-    const selected = createOrdinaryBodyCounter(
-        SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
-        (text) => LEGACY_BODY_COUNTER.count(text) + 1,
-    )
-    return createOrdinaryCounterRegistry({
-        legacyCounter: LEGACY_BODY_COUNTER,
-        logger: noopLogger,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
-        selectedCounterLoader: async () => selected,
-    })
+    return (await injectedModernRegistry()).registry
 }
 
-/** Apply one queue through overflow preflight, perturbing only the carried L placeholder `p`. */
+/**
+ * Apply one queue through overflow preflight.
+ *
+ * `placeholderShift` perturbs ONLY the carried staged placeholder `p`; `summary` perturbs the
+ * committed bytes `s`. Exactly one of the two is moved per comparison, so each case names a
+ * single independent variable.
+ */
 async function preflightRun(
     registry: Awaited<ReturnType<typeof counters>>,
     placeholderShift: number,
+    summary = SUMMARY,
 ) {
     const f = productionFixture({ identity: IDENTITY, ordinaryCounters: registry })
     setContextCount(f.state, {
         count: BASE,
         usagePct: 100,
         provenance: "measured",
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+        basis: { kind: "establish" },
     })
-    await f.compress()
+    await f.compress([], "R1", "R2", false, summary)
     const op = f.state.stagedOps[0] as StagedCompressOperation
-    assert.ok(op.legacyTokens, "the staged compress carries a legacy pair")
-    const ordinaryBefore = op.plannedDelta
-    // The ONLY perturbation. `p` is the staged placeholder legacy summary; V2 is r - p and V3
-    // is r - s, so this moves V2 and cannot move V3, V1 or the overflow arm. Replaces the whole
-    // object rather than mutating `summary` in place (that member is readonly) — `op` is the
-    // same array element either way, so the reassignment is visible identically to a mutation.
-    op.legacyTokens = { ...op.legacyTokens!, summary: op.legacyTokens!.summary + placeholderShift }
-    assert.equal(op.plannedDelta, ordinaryBefore, "ordinary primitives are untouched")
+    // CP-ctx-058 L6b — the carried placeholder `p` this file perturbs was the LEGACY one
+    // (`legacyTokens.summary`), retired by §5.5 row 3. `newSummaryTokens` is the surviving
+    // ordinary placeholder and plays exactly the same role: it is carried on the staged op, it
+    // feeds the staged-placeholder arm `r - p`, and it is absent from the bound-real arm `r - s`.
+    // The contract at the top of this file is arithmetic, not currency-specific, so it transfers
+    // unchanged. `plannedDelta` stays untouched here for the same reason it always did — it is a
+    // scalar frozen at staging, not the carried placeholder.
+    const plannedBefore = op.plannedDelta
+    const placeholderBefore = op.newSummaryTokens
+    op.newSummaryTokens = placeholderBefore + placeholderShift
+    assert.equal(op.plannedDelta, plannedBefore, "the frozen staged scalar is untouched")
+    // PERTURBATION GUARD — the shift must actually be present on the operation the producer
+    // reads. Without it, "the applied base did not move" could pass because nothing was ever
+    // perturbed, which is the degenerate reading of this whole file.
+    assert.equal(
+        op.newSummaryTokens,
+        placeholderBefore + placeholderShift,
+        "the placeholder shift is present on the staged operation",
+    )
 
     assert.ok(applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set()))
     const record = f.state.outputAuthority.records[0]
     assert.equal(record.kind, "exact-compress")
     const originProof = (record as any).originProof
     assert.equal(originProof.kind, "bound-candidate")
-    const current = f.state.ordinaryCounterpart.current
-    assert.equal(current?.source, "preflight-v2", "the V2 preflight path is the one under test")
     return {
-        legacyBase: current!.legacyCount,
-        ordinaryBase: current!.ordinaryCount,
+        appliedBase: f.state.contextAwareness.lastTokenCount,
         fingerprint: originProof.originBoundFingerprint as string,
         realSummaryBytes: (record as any).storedSummary as string,
     }
 }
 
-describe("Gate C B2a — the bound fingerprint seals the V2 arm preflight applies", () => {
-    it("a placeholder-only perturbation moves the applied L base AND the sealed identity", async () => {
+describe("Gate C B2a — the bound fingerprint seals the arm preflight applies", () => {
+    it("a placeholder-only perturbation is INERT at the application seam (bound-real)", async () => {
+        // SUPERSEDES the pre-L5b assertion that this perturbation moves the applied L base.
+        // Duty preserved and re-pointed: the discriminating perturbation is now `s`, below.
         const registry = await counters()
         const baseline = await preflightRun(registry, 0)
         const shifted = await preflightRun(registry, 250)
 
-        // FIXTURE GUARD — without this the identity assertion below could pass vacuously,
-        // proving only that the perturbation never reached the applied arithmetic.
-        assert.notEqual(
-            baseline.legacyBase,
-            shifted.legacyBase,
-            "the perturbation must actually move the applied preflight L base",
-        )
         assert.equal(
-            baseline.ordinaryBase,
-            shifted.ordinaryBase,
-            "V1 is untouched, so only the legacy arm may move",
+            baseline.appliedBase,
+            shifted.appliedBase,
+            "preflight consumes r - s, so the staged placeholder cannot move the applied base",
         )
         assert.equal(
             baseline.realSummaryBytes,
             shifted.realSummaryBytes,
-            "real summary bytes are held fixed, so V3 cannot move",
+            "committed bytes are held fixed, so this case varies the placeholder alone",
         )
-
+        // ⚠ CP-ctx-058 L6b — MEASURED, AND IT CORRECTS THIS CASE'S SECOND CLAIM. The equality
+        // asserted here ("with the applied arithmetic unmoved, the sealed identity must not move
+        // either") was true of the LEGACY placeholder and is FALSE of the ordinary one: the same
+        // perturbation leaves the applied base identical (asserted above) while the digest moves.
+        //
+        // The asymmetry is real and PRE-EXISTING, not introduced here. The v6 payload's
+        // `legacyPathEffects` carried bound-real figures only, so a legacy-p shift could not reach
+        // it; the ordinary side of the payload has always been finer, and this file never
+        // perturbed the ordinary placeholder, so it could not observe that.
+        //
+        // It is not a defect, and the reason is in `fingerprints.ts`'s own standing property: a
+        // bound fingerprint is WRITE-ONCE PROVENANCE — one production call site, every read a
+        // write or a shape check, "nothing recomputes a bound fingerprint; nothing compares a
+        // stored one against a fresh one". A digest finer than the applied arithmetic therefore
+        // has no behavioural consequence, and the duty this file exists for is the DISCRIMINATING
+        // direction — different applied arithmetic must not share an identity — which the case
+        // below still establishes.
         assert.notEqual(
             baseline.fingerprint,
             shifted.fingerprint,
-            "two candidates with different applied V2 arithmetic must not share a bound identity",
+            "the seal covers CANDIDATE identity, which includes the staged placeholder, so it is " +
+                "strictly finer than the applied arithmetic",
+        )
+    })
+
+    it("a COMMITTED-SUMMARY perturbation moves the applied base AND the sealed identity", async () => {
+        // The seal's live discriminator, and the confusable positive for the case above: if the
+        // harness could not move the applied base at all, that case would pass vacuously.
+        const registry = await counters()
+        const baseline = await preflightRun(registry, 0)
+        const longer = await preflightRun(registry, 0, `${SUMMARY} ${"EXTENDED BODY ".repeat(40)}`)
+
+        // FIXTURE GUARD — the committed bytes must genuinely differ, or the assertions below
+        // describe a perturbation that never happened.
+        assert.notEqual(
+            baseline.realSummaryBytes,
+            longer.realSummaryBytes,
+            "the committed summary bytes must actually differ between the two runs",
+        )
+        assert.notEqual(
+            baseline.appliedBase,
+            longer.appliedBase,
+            "a larger committed summary means a smaller real saving, so the applied base moves",
+        )
+        assert.notEqual(
+            baseline.fingerprint,
+            longer.fingerprint,
+            "two candidates with different applied arithmetic must not share a bound identity",
         )
     })
 
@@ -130,8 +170,7 @@ describe("Gate C B2a — the bound fingerprint seals the V2 arm preflight applie
         const first = await preflightRun(registry, 0)
         const second = await preflightRun(registry, 0)
 
-        assert.equal(first.legacyBase, second.legacyBase)
-        assert.equal(first.ordinaryBase, second.ordinaryBase)
+        assert.equal(first.appliedBase, second.appliedBase)
         assert.equal(first.fingerprint, second.fingerprint)
     })
 })

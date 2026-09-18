@@ -1,0 +1,428 @@
+{
+  "landing": "CP-ctx-058 L5b-ii-b-1c - P != E activation; whole-queue effect by projected before/after",
+  "note": "knownRed and the 28 prior mutations are transferred PROGRAMMATICALLY from cp058-l5b-ii-b-2.json, never retyped. This landing's own seven (cg/ch/ci/cj/cn/cp/cq) anchor on pure-ASCII CODE lines only - no comment prose, no dashes - so a transcription cannot turn a find string into a silent no-op that scores as survival.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "cr",
+      "description": "the per-message framing term is dropped, so a message removed whole credits only its text",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        totals[side] += PER_MESSAGE_OVERHEAD",
+      "replace": "        totals[side] += 0",
+      "type": "type-1",
+      "expectKills": [
+        "a PHYSICALLY DISTINCT counter moves the figure — the counter is genuinely consulted"
+      ],
+      "expectKillsNote": "Calibration (ii) REGRESSES to -29 under this mutation but cannot kill: it REPORTS the\nstaging-vs-apply divergence by name and deliberately does not gate it, because a gate there\ncould not separate 'design C is wrong' from 'the two methods differ as predicted'.\n\nThe discriminator is calibration (i), which decomposes the figure: with framing dropped,\nframingTerm collapses to 0 while PER_MESSAGE_OVERHEAD * removedMessages stays 4, and the\n'framing is currency-free so the figure cannot double' assertion also fails because the\nfigure becomes exactly 2x again. Two independent assertions in that case catch it."
+    },
+    {
+      "id": "cg",
+      "description": "the P valuation is never run, so an E-denominated figure adjusts a P-denominated base",
+      "file": "lib/hooks.ts",
+      "find": "    if (unvaluedTransaction?.requiresPValuation === true) {",
+      "replace": "    if (false && unvaluedTransaction?.requiresPValuation === true) {",
+      "type": "type-1",
+      "expectKills": [
+        "INSTALLS a legacy-E queue under a bytes-P projection, adjusting the base by the P figure",
+        "legacy-E x BYTELEN P installs, base adjusted in P",
+        "legacy-E x CLAUDE2x1.35 P installs, base adjusted in P"
+      ]
+    },
+    {
+      "id": "ch",
+      "description": "a failed valuation falls through and installs anyway instead of retaining the queue",
+      "file": "lib/hooks.ts",
+      "find": "            )\n            return null\n        }\n        logger.info(\"Overflow queue valued in projection currency\", {",
+      "replace": "            )\n        }\n        logger.info(\"Overflow queue valued in projection currency\", {",
+      "type": "type-1",
+      "expectKills": [
+        "and the preflight turns that throw into retain-and-withhold, disclosed"
+      ]
+    },
+    {
+      "id": "ci",
+      "description": "the base is adjusted by the E figure even when a P figure was produced",
+      "file": "lib/hooks.ts",
+      "find": "            const baseCurrencyPreAnchorDelta =\n                projectionEffect !== null ? projectionEffect.preAnchorDelta : applied.preAnchorDelta",
+      "replace": "            const baseCurrencyPreAnchorDelta = applied.preAnchorDelta",
+      "type": "type-1",
+      "expectKills": [
+        "INSTALLS a legacy-E queue under a bytes-P projection, adjusting the base by the P figure",
+        "legacy-E x BYTELEN P installs, base adjusted in P",
+        "legacy-E x CLAUDE2x1.35 P installs, base adjusted in P"
+      ]
+    },
+    {
+      "id": "cj",
+      "description": "the P counter comes from an arbitrary source rather than the bound ProjectionCurrency",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "    return resolveTransactionCounter(valuationState, transaction)",
+      "replace": "    return { count: (t: string) => t.length, countBatch: (ts: string[]) => ts.join(\"\").length, kind: \"mutated-source\" } as any",
+      "type": "type-1",
+      "expectKills": [
+        "with P = E, design C's own figure equals both views priced with the E counter",
+        "an unresolvable projection profile throws ProjectionValuationError rather than a number",
+        "and the preflight turns that throw into retain-and-withhold, disclosed"
+      ],
+      "expectKillsNote": "expectKills CORRECTED AFTER MEASUREMENT (a correction, not drift).\n\nThe two B8 rows were named here originally and do NOT discriminate this mutation. Each derives\nits expected figure by calling `valueStagedQueueInProjectionCurrency` - the same entry production\nuses internally - so under `cj` BOTH sides carry the mutated counter and still agree. The\nexpectation moves with the bug, which is the same family as deriving an expectation through the\ncode under test.\n\nThose rows discriminate WHICH figure reaches the base (P vs E), and they do that job: mutation\n`ci` kills all three on target. Counter PROVENANCE is a different claim, discriminated by\ncalibration (i) - which prices the same views with an INDEPENDENTLY constructed counter - and by\nthe failure cases that depend on `resolveTransactionCounter` returning an unavailable counter,\nwhich a always-succeeding substitute silently defeats."
+    },
+    {
+      "id": "cn",
+      "description": "the after-view is rendered over the pre-install clone, so no queue effect is ever observed",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        renderValuationView(projected, afterMessages, input.config, input.logger)",
+      "replace": "        renderValuationView(valuationState, afterMessages, input.config, input.logger)",
+      "type": "type-1",
+      "expectKills": [
+        "sync prune + sync extract-distill: the after-view differs exactly where the queue acts",
+        "the after-view drops the removed range and the before-view still carries it",
+        "with P = E, design C's own figure equals both views priced with the E counter",
+        "mass after the last tokenized assistant lands post-anchor, not in the base's half"
+      ]
+    },
+    {
+      "id": "cp",
+      "description": "the anchor partition is ignored, so post-anchor effects are charged to the projection base",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "            preAnchorDelta: before.pre - after.pre,",
+      "replace": "            preAnchorDelta: before.pre + before.post - (after.pre + after.post),",
+      "type": "type-1",
+      "expectKills": [
+        "mass after the last tokenized assistant lands post-anchor, not in the base's half"
+      ]
+    },
+    {
+      "id": "cq",
+      "description": "the valuation runs against LIVE state instead of a clone, so a declined step leaves a trace",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        const valuationState = cloneStateForValuation(input.state)",
+      "replace": "        const valuationState = input.state",
+      "type": "type-1",
+      "expectKills": [
+        "live SessionState and output.messages are byte-identical across a SUCCESSFUL valuation",
+        "and across a DECLINED one — a failed valuation leaves no trace either"
+      ]
+    },
+    {
+      "id": "ca",
+      "description": "the refusal flag is not cleared at the overflow-only binding, so a refusal on step N blinds every later step",
+      "file": "lib/hooks.ts",
+      "find": "    // transform's own continuation outcome, which is what the \"still refuses\" control pins.\n    state.overflowBoundEffects.projectionRefused = false",
+      "replace": "    // transform's own continuation outcome, which is what the \"still refuses\" control pins.",
+      "type": "type-1",
+      "expectKills": [
+        "a genuine reading on the NEXT overflow-only transform binds and projects normally",
+        "an armed post-management baseline on the NEXT overflow-only transform likewise recovers"
+      ]
+    },
+    {
+      "id": "cb",
+      "description": "the writeback reconstructs its identity from the CURRENT route instead of recording the transaction's currency",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "        projectionIdentity: transaction?.currency.identity ?? null,",
+      "replace": "        projectionIdentity: transaction ? projectionCurrency({ from: \"route\", identity: transaction.identity, profile: transaction.currency.profile }).identity : null,",
+      "type": "type-1",
+      "expectKills": [
+        "a SECOND O writeback keeps bytes, so the third transform prices 2,404 and not 605"
+      ]
+    },
+    {
+      "id": "cc",
+      "description": "reconstruction rejects the NORMALIZED identity this module itself emits, so a factor-1 incumbent is born unprovable",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    const kind = identity === LEGACY_BODY_PROFILE_ID ? \"claude2\" : identity",
+      "replace": "    const kind = identity",
+      "type": "type-1",
+      "expectKills": [
+        "a factor-1 incumbent O is PROVABLE and continues in unscaled legacy arithmetic"
+      ]
+    },
+    {
+      "id": "cd",
+      "description": "a factor of exactly 1 is treated as a DISTINCT currency, breaking B8's unscaled-legacy equivalence",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    if (kind === \"claude2\" || (scaled && Number(scaled[1]) === 1)) return LEGACY_BODY_PROFILE_ID",
+      "replace": "    if (kind === \"claude2\") return LEGACY_BODY_PROFILE_ID",
+      "type": "type-1",
+      "expectKills": [
+        "CONFUSABLE POSITIVE: the same queue installs when P == E"
+      ]
+    },
+    {
+      "id": "ce",
+      "description": "CLASS PIN - one site outside the constructor resolves a currency from the route again",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "function getProjectionBase(state: SessionState): number | null {",
+      "replace": "function getProjectionBase(state: SessionState): number | null { void resolveOverflowTokenCounter({ modelId: \"mutation-ce\" });",
+      "type": "type-1",
+      "expectKills": [
+        "no site in lib/ derives a projection currency from the route or config"
+      ]
+    },
+    {
+      "id": "br",
+      "description": "RE-POINTED (R11 moved the assignment to the currency object): P rebuilt from the scope's descriptor",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    transaction.currency = currency",
+      "replace": "    transaction.currency = projectionCurrency({ from: \"route\", identity: transaction.identity, profile: (epochBodyDescriptor(retained.countedScope) as OverflowProjectionProfile | null) ?? null })",
+      "type": "type-1",
+      "expectKills": [
+        "the successor binds P from O's carried IDENTITY, never from the scope"
+      ]
+    },
+    {
+      "id": "bs",
+      "description": "RE-POINTED (R11 moved the gate into requiresPValuationFor): E derived from O's recorded scope",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    transaction.requiresPValuation = requiresPValuationFor(transaction.gateEpochIdentity, currency)",
+      "replace": "    transaction.requiresPValuation = requiresPValuationFor(epochBodyDescriptor(retained.countedScope)?.profileId ?? LEGACY_BODY_PROFILE_ID, currency)",
+      "type": "type-1",
+      "expectKills": [
+        "E comes from the epoch bound THIS step, not from O's recorded counted scope"
+      ]
+    },
+    {
+      "id": "bw",
+      "description": "RE-POINTED (R11 moved coherence into the constructor): it weakens to a PRESENCE check",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "        if (identity !== profile.profileId) return null",
+      "replace": "        if (false) return null",
+      "type": "type-1",
+      "expectKills": [
+        "INCOHERENT evidence is refused even though both fields are present"
+      ]
+    },
+    {
+      "id": "by",
+      "description": "RE-POINTED (R11 moved the read onto the currency): the counter is resolved from the CURRENT route",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "        const incumbent = overflowCounterForKind(currency.incumbentKind)",
+      "replace": "        const incumbent = resolveOverflowTokenCounter(transaction.identity)",
+      "type": "type-1",
+      "expectKills": [
+        "a bytelen O keeps BYTES after a switch to a qualified GPT route"
+      ]
+    },
+    {
+      "id": "bx",
+      "description": "RE-RUN: the gate derives E from the builder's epoch - the SYNTHETIC one on the overflow-only binder",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    const gateEpochIdentity = retainedEpochArithmeticIdentity(input.ordinaryEpoch)",
+      "replace": "    const gateEpochIdentity = retainedEpochArithmeticIdentity(input.epoch)",
+      "type": "type-1",
+      "expectKills": [
+        "the overflow-only binder resolves E from the RETAINED epoch, not from the outgoing model"
+      ]
+    },
+    {
+      "id": "bz",
+      "description": "RE-RUN: a scaled-Claude kind no longer reconstructs",
+      "file": "lib/token-utils.ts",
+      "find": "    const scaled = /^claude2x(.+)$/.exec(kind)",
+      "replace": "    const scaled = null as RegExpExecArray | null",
+      "type": "type-1",
+      "expectKills": [
+        "a scaled-Claude incumbent keeps its STORED factor, not the current config's"
+      ]
+    },
+    {
+      "id": "bk",
+      "description": "RE-RUN: the O continuation never applies",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    if (!retained || retained.origin !== \"overflow-projection\") return \"not-applicable\"",
+      "replace": "    if (true) return \"not-applicable\"",
+      "type": "type-1",
+      "expectKills": [
+        "the successor binds P from O's carried IDENTITY, never from the scope"
+      ]
+    },
+    {
+      "id": "bv",
+      "description": "RE-RUN: a refused lineage falls through to the shared scalar [ii-b-2: two former victims are now guarded in depth by the unbound rule and no longer discriminate this guard]",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "    if (state.overflowBoundEffects?.projectionRefused === true) return null",
+      "replace": "    if (false && state.overflowBoundEffects?.projectionRefused === true) return null",
+      "type": "type-1",
+      "expectKills": [
+        "bv — a missing identity is refused: no transaction, and the numeric base is NOT continued",
+        "CONTROL - a refusal that is STILL this transform's decision continues to refuse"
+      ]
+    },
+    {
+      "id": "bt",
+      "description": "RE-POINTED (ii-b-2 replaced the per-part lookup with a map get): coverage applied per MESSAGE rather than per part",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "const priced = coverage && typeof p.id === \"string\" ? coverage.get(p.id) : undefined",
+      "replace": "const priced = coverage && typeof msg.info?.id === \"string\" ? coverage.get(msg.info.id) : undefined",
+      "type": "type-1",
+      "expectKills": [
+        "bm/bt/bu — O coverage is per PART, so genuinely new content is charged exactly once"
+      ]
+    },
+    {
+      "id": "bu",
+      "description": "RE-RUN: the per-message overhead is charged again on a covered message",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "        if (countedThisMessage && !hadCoveredPart) messageCount++",
+      "replace": "        if (countedThisMessage) messageCount++",
+      "type": "type-1",
+      "expectKills": [
+        "O coverage is per PART, so genuinely new content is charged exactly once"
+      ]
+    },
+    {
+      "id": "bl",
+      "description": "RE-RUN: a HOLD recomputation carries instead of establishing",
+      "file": "lib/state/post-management-baseline.ts",
+      "find": "        basis: { kind: \"establish\" },",
+      "replace": "        basis: { kind: \"carry\" },",
+      "type": "type-1",
+      "expectKills": [
+        "a HOLD recomputation after O establishes E, and never wears O's label"
+      ]
+    },
+    {
+      "id": "bn",
+      "description": "RE-RUN: the continuation drops O's degradation",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    transaction.degradation = retained.degradation",
+      "replace": "    transaction.degradation = null",
+      "type": "type-1",
+      "expectKills": [
+        "O's degradation reaches the successor's TRANSACTION, not just the basis"
+      ]
+    },
+    {
+      "id": "bo",
+      "description": "RE-RUN: reinitialization leaves both use ledgers populated",
+      "file": "lib/state/context-count.ts",
+      "find": "    if (\"kind\" in update.basis && update.basis.kind === \"clear\") {",
+      "replace": "    if (false && \"kind\" in update.basis && update.basis.kind === \"clear\") {",
+      "type": "type-1",
+      "expectKills": [
+        "a session reinitialization clears the basis AND both use ledgers"
+      ]
+    },
+    {
+      "id": "bp",
+      "description": "RE-RUN: a refused stale transaction falls through to the shared scalar",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "    if (present && !transaction) return null",
+      "replace": "    if (false && present && !transaction) return null",
+      "type": "type-1",
+      "expectKills": [
+        "the base and the counter both fall back once the record is marked stale"
+      ]
+    },
+    {
+      "id": "be",
+      "description": "RE-RUN: the projection base is read from the shared scalar again",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "    const base = transaction ? transaction.base : state.contextAwareness.lastTokenCount",
+      "replace": "    const base = state.contextAwareness.lastTokenCount",
+      "type": "type-1",
+      "expectKills": [
+        "a BARE shared-state write does not move the lineage-bound base (discriminator 3, L5b-ii half)",
+        "the base and the counter both fall back once the record is marked stale"
+      ]
+    },
+    {
+      "id": "bf",
+      "description": "RE-RUN: the retained basis re-establishes on every derived write",
+      "file": "lib/state/context-count.ts",
+      "find": "    if (requested.kind === \"carry\" && state.contextCountBasis) {",
+      "replace": "    if (false && requested.kind === \"carry\" && state.contextCountBasis) {",
+      "type": "type-1",
+      "expectKills": [
+        "a DERIVED successor carries its predecessor's basis WHOLE, scope included"
+      ]
+    },
+    {
+      "id": "bg",
+      "description": "RE-RUN: the O writeback records no consumed reasoning",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "        consumedReasoning,",
+      "replace": "        consumedReasoning: 0,",
+      "type": "type-1",
+      "expectKills": [
+        "an O writeback records overflow origin, P, counted scope and the reasoning it consumed",
+        "a derived successor with NO fresh reading keeps O's basis and does not re-consume reasoning"
+      ]
+    },
+    {
+      "id": "bh",
+      "description": "RE-RUN: a carried successor drops its predecessor's degradation",
+      "file": "lib/state/context-count.ts",
+      "find": "        return state.contextCountBasis",
+      "replace": "        return { ...state.contextCountBasis, degradation: null }",
+      "type": "type-1",
+      "expectKills": [
+        "a DERIVED successor carries its predecessor's basis WHOLE, scope included"
+      ]
+    },
+    {
+      "id": "bi",
+      "description": "RE-RUN: the notice names a single job even when both ledgers hold evidence",
+      "file": "lib/hooks.ts",
+      "find": "    const alsoOverflow = ordinaryUsed && projectionUsed && primaryJob !== \"overflow\"",
+      "replace": "    const alsoOverflow = false",
+      "type": "type-1",
+      "expectKills": [
+        "BOTH LEDGERS: one transform that counted for management AND transport names both jobs"
+      ]
+    },
+    {
+      "id": "bj",
+      "description": "RE-RUN: a stale transaction is consumed again by every consumer",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "    return transaction && transaction.stale !== true ? transaction : undefined",
+      "replace": "    return transaction",
+      "type": "type-1",
+      "expectKills": [
+        "the base and the counter both fall back once the record is marked stale"
+      ]
+    },
+    {
+      "id": "ck",
+      "description": "ii-b-2: a covered part whose presented FORM changed is skipped anyway (identity-only coverage restored)",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "if (currentFormId === priced.formId) continue",
+      "replace": "if (currentFormId !== undefined) continue",
+      "type": "behaviour",
+      "expectKills": [
+        "a covered part whose price FAILED falls back to the whole presented after-body (§5.4)",
+        "ck — a covered part that GREW is charged `current − priced`, not zero and not its whole body",
+        "ck — a covered part that SHRANK yields a NEGATIVE charge, because the base still holds its larger form"
+      ]
+    },
+    {
+      "id": "cl",
+      "description": "ii-b-2: the unbound path reads a CARRIED bound-written projection-origin basis",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "if (!transaction && boundWrittenProjectionOrigin(state.contextCountBasis)) return null",
+      "replace": "if (false && boundWrittenProjectionOrigin(state.contextCountBasis)) return null",
+      "type": "behaviour",
+      "expectKills": [
+        "cl — an O a BOUND transform priced is REFUSED on the unbound path"
+      ]
+    },
+    {
+      "id": "cm",
+      "description": "ii-b-2 CENSUS PIN: the resolver reaches a primitive with a ROUTE-derived argument inside its sanctioned region (same source edit as by)",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "const incumbent = overflowCounterForKind(currency.incumbentKind)",
+      "replace": "const incumbent = resolveOverflowTokenCounter(transaction.identity)",
+      "type": "census",
+      "expectKills": [
+        "a factor-1 incumbent O is PROVABLE and continues in unscaled legacy arithmetic",
+        "a SECOND O writeback keeps bytes, so the third transform prices 2,404 and not 605",
+        "by — a bytelen O keeps BYTES after a switch to a qualified GPT route",
+        "bz — a scaled-Claude incumbent keeps its STORED factor, not the current config's",
+        "ce/cm — no site in lib/ derives a projection currency from the route or config"
+      ]
+    }
+  ]
+}

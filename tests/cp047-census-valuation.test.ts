@@ -33,6 +33,12 @@ import {
     type CensusComposition,
 } from "../lib/messages/context-observation.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
+import type {
+    OrdinaryBodyCounter,
+    OrdinaryCounterFallbackCause,
+    OrdinaryCounterRegistry,
+} from "../lib/accounting/ordinary-body-counter.js"
+import type { ModelAdmission } from "../lib/accounting/model-registrations.js"
 import {
     createTestSessionState,
     establishTestOrdinaryEpoch,
@@ -69,11 +75,67 @@ const sameDescriptor = (a: any, b: any) =>
     a.algorithmRevision === b.algorithmRevision &&
     a.assetId === b.assetId
 
-/** `legacy` is the registry's legacy descriptor; `preferred` is what `resolvePreferred` returns. */
-const registry = (legacy: any, known: any[], preferred: any): any => ({
+/**
+ * `legacy` is the registry's legacy descriptor; `preferred` is what selection returns.
+ *
+ * CP-ctx-058 A1: the fake must emit the SELECTION shape the real registry emits, not just a
+ * counter — `decideObservationCounter` reads `admission` to label a class proxy and
+ * `fallbackCause` to refuse a registered-but-unadmitted model. `admission` defaults to `exact`,
+ * which reproduces the pre-CP-058 behaviour of every existing case here.
+ *
+ * TYPED AGAINST `OrdinaryCounterRegistry` ON PURPOSE. While this returned `any` it was exempt from
+ * the one check that catches an interface move: it typechecked clean while missing `selectPreferred`
+ * entirely, and six tests failed at runtime instead. A producer fake that cannot go stale silently
+ * is worth more than one that is convenient to write.
+ */
+const registry = (
+    legacy: OrdinaryBodyCounter,
+    known: OrdinaryBodyCounter[],
+    preferred: OrdinaryBodyCounter,
+    admission: ModelAdmission = "exact",
+    fallbackCause: OrdinaryCounterFallbackCause | null = null,
+): OrdinaryCounterRegistry => ({
     legacy,
+    // Injected counters are already prepared, so no fallback is ever reachable through this fake.
+    synchronousFallbacks: () => [],
+    selectPreferred: () => ({
+        counter: preferred,
+        admission,
+        basis: admission === "unavailable" ? ("declared-fallback" as const) : ("corroborated-model" as const),
+        reason: null,
+        fallbackCause:
+            fallbackCause ?? (admission === "unavailable" ? "no-qualified-profile" : null),
+        evidenceRef: admission === "unavailable" ? null : "test-only-evidence",
+        // CP-ctx-058 A4 — DERIVED from `admission`, never a free parameter. The real registry's
+        // invariant is that a policy id is present exactly when a class policy selected, so a fake
+        // that let a caller set the two independently could express a state production cannot
+        // reach and would silently certify a consumer that reads them inconsistently.
+        classProxyId: admission === "class-proxy" ? "test-class-proxy-policy" : null,
+    }),
     resolvePreferred: () => preferred,
-    resolveDescriptor: (d: any) => known.find((c) => sameDescriptor(c, d)) ?? null,
+    resolveDescriptor: (d) => known.find((c) => sameDescriptor(c, d)) ?? null,
+    // CP-ctx-058 L1b. These tests inject counters that are ALREADY prepared, so metadata
+    // resolution mirrors executable resolution and preparation is a completed no-op. Stated
+    // explicitly rather than stubbed with `null`/`false`, because a fake that claims nothing is
+    // ready would contradict the very counters it hands back.
+    describeDescriptor: (d) => known.find((c) => sameDescriptor(c, d)) ?? null,
+    // CP-ctx-058 L4: this fake carries no route table, so no identity qualifies a profile — `null`
+    // is the truthful answer and means "would take the declared legacy fallback".
+    describeIdentity: () => null,
+    isPrepared: (d) => known.some((c) => sameDescriptor(c, d)),
+    prepareFor: async () => null,
+    prepareDescriptor: async (d) => {
+        const found = known.find((c) => sameDescriptor(c, d))
+        return found
+            ? {
+                  dependencyId: found.assetId,
+                  ready: true,
+                  profileIds: [found.profileId],
+                  failure: null,
+                  synchronous: false,
+              }
+            : null
+    },
 })
 
 /** A state whose whole counter world is the injected registry. */
@@ -84,9 +146,17 @@ function stateWith(opts: {
     epochCounter?: any | null
     identity?: any
     request?: any | null
+    admission?: ModelAdmission
+    fallbackCause?: OrdinaryCounterFallbackCause | null
 }): any {
     const s: any = createTestSessionState()
-    s.ordinaryCounters = registry(opts.legacy, opts.known, opts.preferred)
+    s.ordinaryCounters = registry(
+        opts.legacy,
+        opts.known,
+        opts.preferred,
+        opts.admission,
+        opts.fallbackCause ?? null,
+    )
     const identity = opts.identity ?? TEST_ORDINARY_READING
     s.ordinaryReadingIdentity = identity
     s.modelLimitsFor = opts.request === undefined ? TEST_REQUEST_OBSERVATION : opts.request
@@ -209,12 +279,24 @@ describe("CP-ctx-047 §2.7: counter-compatibility states that read alike and mus
     it("PAIR: provisional registration vs. registry no longer prefers the retained descriptor", () => {
         // Both are `unavailable`, and a naive implementation would give them one cause. Step 5 has
         // two limbs and they are different facts about the world.
-        // AUDIT C1 — the previous fixture supplied `apiModelId: null`, for which
-        // `isProvisionalAnthropicModel` returns false at its FIRST guard
-        // (`ordinary-counter-epoch.ts:270`), so the limb this half exists to exercise was never
-        // reached. `claude-sonnet-5` is a genuinely provisional registration
-        // (`model-registrations.ts:36`), confirmed through the real predicate rather than assumed
-        // from the name.
+        //
+        // AUDIT C1 — the previous fixture supplied `apiModelId: null`, for which the old
+        // Anthropic-only predicate returned false at its FIRST guard, so the limb this half exists
+        // to exercise was never reached.
+        //
+        // CP-ctx-058 L1a FIX 1 — SUPERSEDED MECHANISM, SAME DUTY, STRONGER TEST. This half used to
+        // reach the limb through the global registration table (`claude-sonnet-5` being globally
+        // unadmitted). That gate was the defect: it overruled a route that had qualified itself,
+        // answering `validated` or `unavailable` according to which API name the provider echoed.
+        // The limb is now reached through the registry's OWN resolution
+        // (`selectPreferred(...).fallbackCause === "registered-not-admitted"`).
+        //
+        // The fixture therefore stages what the REAL registry emits for a registered-but-unadmitted
+        // model: it falls back to the LEGACY counter while the session still holds the MODERN
+        // epoch. That makes BOTH limbs true at once — the selection differs from the retained
+        // descriptor AND the model was declined — so this now pins the limb ORDER, which the old
+        // fixture could not: with the order reversed the cause would be `registrySelectionDiffers`
+        // and the specific diagnosis would be lost.
         const provisionalIdentity = {
             ...TEST_ORDINARY_READING,
             providerId: "anthropic",
@@ -223,7 +305,9 @@ describe("CP-ctx-047 §2.7: counter-compatibility states that read alike and mus
         const provisional = stateWith({
             legacy: LEGACY,
             known: [LEGACY, MODERN],
-            preferred: MODERN,
+            preferred: LEGACY,
+            admission: "unavailable",
+            fallbackCause: "registered-not-admitted",
             epochCounter: MODERN,
             identity: provisionalIdentity,
             // ONE COHERENT IDENTITY STORY. Changing the identity alone is not enough: the request
@@ -513,7 +597,13 @@ describe("CP-ctx-047 §10.2: diagnostics do not move accounting", () => {
                 request: s.modelLimitsFor,
                 stats: s.stats ?? null,
                 staged: s.stagedOps.length,
-                counterpart: s.ordinaryCounterpart ?? null,
+                // CP-ctx-058 L6b — was `counterpart: s.ordinaryCounterpart`. The twin witness is
+                // retired, so that key would now read `null` in every variant: a snapshot term
+                // that cannot differ has stopped discriminating and would have gone on passing
+                // whatever the diagnostic did. Re-homed onto §5.5 row 2's successor — the
+                // retained basis is what `setContextCount` writes now, so it is the accounting
+                // state a diagnostic must still be shown not to move.
+                basis: s.contextCountBasis ?? null,
                 lastTokenCount: s.contextAwareness.lastTokenCount,
             })
 

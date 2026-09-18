@@ -1,0 +1,24 @@
+{
+  "landing": "CP-ctx-058 L8a item 1 - the packed closure becomes recursive, with a path contract. Does anything DETECT each clause's removal?",
+  "note": "knownRed is spliced verbatim from cp058-l6c-dj.json by the landing command, never retyped: it carries a backtick and an em-dash, and PowerShell consumes backticks inside double-quoted strings (plan 7.55). PAIRED BY DESIGN: rows a/b and g/h are the same clause removed in each of the two independent readers. A-4's named risk is that the readers DRIFT - the copier accepting what the compiled loader refuses moves the failure from the build to the first session - so a parity assertion that only one reader can break is not parity evidence.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "l8a-w",
+      "description": "THE RENDERING DROP. `topology-surface.ts` coalesces `classProxyId ?? counterId`; removing the policy term makes every class-proxy basis line name the EXECUTABLE instead - o200k for a GPT proxy, the Gemma-4 rule for Gemini 3.1 Pro, the Kimi rule for the hosted route. That is exactly the L4a defect restored at the render rather than at the field, and `l8a-v` cannot see it because `l8a-v` mutates the model-level CARRY while the renderer's own coalescing stays intact. The kill must land on the MODEL-level case as well as the two route-level ones, which is what distinguishes this from a mutation the pre-L8a suite could already catch.",
+      "file": "lib/messages/topology-surface.ts",
+      "find": "                ? `basis: declared fallback (${d.basis.classProxyId ?? d.basis.counterId})`",
+      "replace": "                ? `basis: declared fallback (${d.basis.counterId})`",
+      "type": "type-1",
+      "expectKills": [
+        "MODEL-LEVEL (step 2): Gemini 3.1 Pro renders its own policy, never the Gemma-4 executable",
+        "EQUALITY CONTROL (step 1): a route-level proxy renders the same SHAPE with its own policy",
+        "EQUALITY CONTROL: the GPT generation proxy is unchanged by the model-level arm",
+        "CP-058 L4b: a class proxy names the POLICY, not the executable that counted"
+      ]
+    }
+  ]
+}

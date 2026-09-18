@@ -1,0 +1,22 @@
+{
+  "landing": "CP-ctx-058 L6b - the twin is out of lib/: does anything DETECT its return? — single-row re-run: de2",
+  "note": "Generated programmatically from cp058-l6.json. knownRed is carried verbatim through JSON, never retyped, and verified ordinally equal to the parent's before writing.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "de2",
+      "description": "THE DISCRIMINATING HALF dd cannot supply, at a producer the sentinel DOES cover: one legacy call in the HOLD growth walk only (`estimatePostAnchorGrowth`). If the four producer leaves were all-or-nothing rather than per-producer, this would kill the same set dd does.",
+      "file": "lib/state/post-management-baseline.ts",
+      "find": "    return countBody(counter, contents) + messageCount * PER_MESSAGE_OVERHEAD",
+      "replace": "    void (state.ordinaryCounters as any)?.legacy?.count(\"mutation-de2 legacy witness\")\n    return countBody(counter, contents) + messageCount * PER_MESSAGE_OVERHEAD",
+      "type": "type-1",
+      "expectKills": [
+        "HOLD GROWTH: the ordinary binder's post-management growth walk NEVER invokes the legacy counter",
+        "HOLD GROWTH ACROSS A MODEL SWITCH: growth continues in the ACCEPTED EPOCH's counter, not the twin"
+      ]
+    }
+  ]
+}

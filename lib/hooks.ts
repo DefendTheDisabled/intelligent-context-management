@@ -7,6 +7,7 @@ import type {
     ModelLimitIdentity,
     OrdinaryReadingIdentity,
     OverflowWarning,
+    OverflowProjectionProfile,
     SessionState,
     WithParts,
 } from "./state"
@@ -29,10 +30,20 @@ import {
 } from "./messages"
 import {
     projectOverflow,
+    resolveOverflowAnchorIndex,
     resolveOverflowCounterIdentity,
     resolveQueueCurrencyIdentity,
 } from "./messages/overflow-protection"
+import {
+    applyRetainedOverflowContinuation,
+    buildOverflowProjectionTransaction,
+    resolveTransactionCounter,
+} from "./messages/overflow-currency"
+// CP-ctx-058 L5a fixes B1 — needed to tell "this route qualifies nothing" from "this route
+// qualifies the legacy profile", which `resolvePreferred` deliberately does not distinguish.
+import { LEGACY_BODY_PROFILE_ID } from "./accounting/legacy-body-counter"
 import { computeJournalReconciliation } from "./messages/journal-reconciliation"
+import { createCertifiedSiblingValuer } from "./messages/certified-closure-valuation"
 import {
     buildToolIdList,
     capturePresentationCoordinate,
@@ -77,7 +88,9 @@ import {
     prepareDegradedCommitCandidate,
     prepareStagedQueue,
     settleFailedManagementAttempt,
+    valueQueueApplication,
     type ApplyStagedQueueResult,
+    type RealSummaryValuation,
 } from "./state/staged-queue"
 import { clearLanePoison, isLanePoisoned } from "./state/mutation-lane"
 import {
@@ -96,18 +109,27 @@ import {
     resolveRequestTailBoundary,
 } from "./state/bind"
 import { buildUnrenderableBlocksWarning } from "./state/compress-journal"
-import { measureMessageTokenPairFor } from "./tools/compress"
+import { measureMessageTokensFor } from "./tools/compress"
+import {
+    projectionBindInputsFor,
+    requiresProjectionValuation,
+    valueStagedQueueInProjectionCurrency,
+    type ProjectionQueueEffect,
+} from "./tools/projection-queue-valuation"
 import {
     activeOrdinaryCounter,
     countBody,
-    currentLegacyPathCount,
+    prepareOrdinaryDependencies,
 } from "./state/ordinary-accounting"
-import { countTokens } from "./token-utils"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { clearTurnBoundary, completeAppliedReset } from "./state/phase-lifecycle"
 import {
     armPostManagementBaseline,
     estimatePostAnchorGrowth,
+    // CP-ctx-058 L5a fixes 2 B5(b) — the HOLD-release predicate, imported rather than
+    // reimplemented so the binder's lineage decision cannot drift from the producer that
+    // actually performs the release.
+    isAtOrBeforeAnchor,
     maxRealMessageCreatedAt,
     resolvePostManagementUsage,
     validateRestoredBaseline,
@@ -116,6 +138,15 @@ import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
 import { MESSAGE_REF_PATTERN_SOURCE } from "./ref-grammar"
 import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
+import {
+    formatBasisNotice,
+    hasCounterBeenUsed,
+    noticeStatusFor,
+    parentIdFromSessionGet,
+    recordBasisUse,
+    resolveOwnerSessionId,
+    takeUnattemptedBasisNotices,
+} from "./accounting/basis-notice"
 import {
     getCurrentParams,
     getAssistantReasoningTokens,
@@ -341,11 +372,22 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
 
-    const projection = projectOverflow(state, config, messages, compressionOmittedMessageIds)
-    if (projection === null || projection.projected <= projection.triggerThreshold) {
-        return null
-    }
-
+    // CP-ctx-058 L5 AUDIT SHOULD-FIX 1 - HOISTED ABOVE THE VALUATION, and the disposition is
+    // unchanged: this gate always declined and withheld. What moved is WHEN it declines.
+    //
+    // It used to sit below `valueStagedQueueInProjectionCurrency`, so a P != E queue on a stale
+    // ordinary epoch paid for a state clone, a clone-prepare, a clone-BIND and two full-view
+    // renders and tokenizations - on the transform hook's synchronous critical path - to produce
+    // a figure this gate then guaranteed nothing would consume. The decline is traceless, so that
+    // was cost rather than incorrectness; it is still cost nothing buys.
+    //
+    // It also closes a DISCLOSURE defect measured while moving it: a stale epoch makes the
+    // queue fail closed INSIDE the valuation, so the step declined wearing the valuation-failure
+    // signature ("unvalued in this step's projection currency") and the real cause never reached
+    // the operator. The cause-specific warn now fires first.
+    //
+    // It joins the persistence-health gate above for the reason that one sits there: both answer
+    // "may this queue be applied at all", which is prior to "what is it worth".
     if (hasStaleOrdinaryEpochOperation(state)) {
         logger.warn("Overflow queue auto-apply skipped — stale ordinary counter epoch; withholding instead", {
             disposition: "retained-and-withheld",
@@ -355,23 +397,31 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
 
-    // CB-4 — the exact raw request-tail boundary, resolved BEFORE anything is prepared.
+    const projection = projectOverflow(state, config, messages, compressionOmittedMessageIds)
+    if (projection === null || projection.projected <= projection.triggerThreshold) {
+        return null
+    }
+
+    // CB-4 — the exact raw request-tail boundary, HOISTED ABOVE THE VALUATION (R-C6).
     //
-    // `null` means the tail sequence cannot be proven, and CJ-5/§2.4/§4.2/§9 rule 2 all give
-    // one disposition for that: **do not autoapply — retain the queue and withhold.** This is
-    // the realization of those clauses, not a deferral of them.
+    // It moved because the valuation now BINDS on its clone, and a bind needs this boundary. The
+    // gate keeps its disposition exactly: `null` means the tail sequence cannot be proven, and
+    // CJ-5/§2.4/§4.2/§9 rule 2 all give one answer — do not autoapply, retain the queue and
+    // withhold. Resolving it here also means a queue that cannot commit is never valued, and the
+    // `COMMIT_BOUNDARY_UNRESOLVED` disclosure still fires for exactly the population it described.
     //
-    // It does NOT degrade the way CB-3 does, and the asymmetry is the point. Overflow's
-    // autoapply is ICM's own convenience, not something the agent asked for: declining it
-    // costs nothing the agent chose, the queue survives intact for a later *explicit*
-    // execute that can bind it with exact records, and withholding is overflow's native,
-    // always transport-safe recovery. Applying here without records would spend the queue's
-    // one chance at an exact commit to save a step ICM was going to protect anyway.
+    // It does NOT degrade the way CB-3 does, and the asymmetry is the point. Overflow's autoapply
+    // is ICM's own convenience, not something the agent asked for: declining it costs nothing the
+    // agent chose, the queue survives intact for a later *explicit* execute that can bind it with
+    // exact records, and withholding is overflow's native, always transport-safe recovery.
+    // Applying here without records would spend the queue's one chance at an exact commit to save
+    // a step ICM was going to protect anyway.
     //
-    // Resolving before `prepareStagedQueue` is deliberate: preparing first would advance
-    // `managementActivityGeneration` (CP-042 obligation 1) for an attempt that never
-    // mutates anything.
-    const commitBoundary = resolveRequestTailBoundary(messages)
+    // Resolving before `prepareStagedQueue` remains deliberate: preparing first would advance
+    // `managementActivityGeneration` (CP-042 obligation 1) for an attempt that never mutates
+    // anything.
+    const bindInputs = projectionBindInputsFor(state, config, messages)
+    const commitBoundary = bindInputs.commitBoundary
     if (!commitBoundary) {
         // The shared signature, with the disposition that distinguishes this site from the
         // two degrade entrances: nothing is applied here, so `noteCommitDegraded` is
@@ -384,6 +434,86 @@ export function applyQueueOnOverflowPreflight(
             opCount: state.stagedOps.length,
         })
         return null
+    }
+
+    // CP-ctx-058 R-C6 — THE BIND INPUTS, BUILT ONCE AND SPENT ON BOTH BINDS.
+    //
+    // The clone-bind inside the valuation and the live bind below must be denominated by the same
+    // arithmetic, and building them once is what guarantees that rather than leaving two call
+    // sites to happen to agree. The counters are safe to share because `ordinaryCounters`' object
+    // identity is preserved BY REFERENCE through `cloneStateForValuation`, so a counter built here
+    // IS the clone's counter. `valueCertifiedSiblings` is deliberately NOT built here: it captures
+    // its state by reference and memoizes a compression snapshot, so each bind builds its own over
+    // the state it values (see `ProjectionBindInputs`).
+    // Built above by `projectionBindInputsFor`, the single construction the tests drive too.
+
+    // CP-ctx-058 §5.3 step 4 — ACTIVATED. P != E NO LONGER MEANS "RETAIN"; IT MEANS "VALUE IN P".
+    //
+    // Staged effects are valued in E, the ordinary epoch's arithmetic. When an admitted
+    // provider-measured base binds P = Q and Q differs from E, auto-applying an E-denominated saving
+    // against a P-denominated projection is the mixed basis §5 exists to close, arriving through the
+    // credit rather than through the base. The superseded behaviour here took step 4's own FAILURE
+    // clause unconditionally — retain and withhold — which is safe but spends queue-first recovery,
+    // the floor's cheapest tier, on precisely the sessions whose currencies disagree.
+    //
+    // THE USER'S RULING IS QUEUE-FIRST ON MISMATCH. So the queue is valued in the transaction's own
+    // currency by rendering the request as it stands and as it would stand installed, and pricing
+    // the difference in P (`projection-queue-valuation.ts`). The whole valuation runs against clones,
+    // so a DECLINE leaves no trace — `managementActivityGeneration` cannot record an event that did
+    // not happen, and `output.messages` reaches the authoritative render at `:3073` untouched.
+    //
+    // The failure clause survives, narrowed to what it is for: if the valuation cannot produce a
+    // figure, retain and withhold. Never install unvalued.
+    let projectionEffect: ProjectionQueueEffect | null = null
+    const unvaluedTransaction = state.overflowBoundEffects?.transaction
+    if (unvaluedTransaction?.requiresPValuation === true) {
+        // A STALE transaction is refused rather than valued, and the reason is the consumer's:
+        // the adjustment site below declines to spend a figure against a stale record, so valuing
+        // one would be work whose result nothing may consume. This preserves the pre-activation
+        // disposition for exactly the population that still cannot be served.
+        if (!requiresProjectionValuation(unvaluedTransaction)) {
+            logger.warn(
+                "Overflow queue auto-apply skipped — staged effects are unvalued in this step's projection currency and the transaction is stale; withholding instead",
+                {
+                    opCount: state.stagedOps.length,
+                    projectionProfile: unvaluedTransaction.currency.profile?.profileId ?? null,
+                    projectionOrigin: unvaluedTransaction.origin,
+                },
+            )
+            return null
+        }
+        try {
+            projectionEffect = valueStagedQueueInProjectionCurrency({
+                state,
+                config,
+                logger,
+                messages,
+                compressionOmittedMessageIds,
+                // R-C6 — the SAME object the live bind below spends.
+                bind: bindInputs,
+            })
+        } catch (error) {
+            logger.warn(
+                "Overflow queue auto-apply skipped — staged effects are unvalued in this step's projection currency; withholding instead",
+                {
+                    disposition: "retained-and-withheld",
+                    opCount: state.stagedOps.length,
+                    projectionProfile: unvaluedTransaction.currency.profile?.profileId ?? null,
+                    projectionOrigin: unvaluedTransaction.origin,
+                    error,
+                },
+            )
+            return null
+        }
+        logger.info("Overflow queue valued in projection currency", {
+            opCount: state.stagedOps.length,
+            projectionProfile: unvaluedTransaction.currency.profile?.profileId ?? null,
+            projectionOrigin: unvaluedTransaction.origin,
+            projectionCounter: projectionEffect.counterKind,
+            projectionPreAnchorDelta: projectionEffect.preAnchorDelta,
+            projectionPostAnchorDelta: projectionEffect.postAnchorDelta,
+            projectionTotalDelta: projectionEffect.totalDelta,
+        })
     }
 
     // The SECOND commit path (grounding §3.2): overflow may apply the whole queue
@@ -424,13 +554,23 @@ export function applyQueueOnOverflowPreflight(
         evidencePolicy?.thresholds.managementPhase ?? 0,
         "overflow",
     )
-    // Capture both pre-apply values before installation changes the representation. Keep the
-    // same-lineage legacy lookup outside the queue-failure fallback: an invalid modern pair
-    // must propagate as a transform failure, not become a retained-queue retry case.
+    // Capture the pre-apply value before installation changes the representation.
+    //
+    // ⚠ CP-ctx-058 L6b — THE COUNTERPART L5a CONTAINED IS NOW DELETED, and the containment it
+    // needed goes with it. L5a had moved `currentLegacyPathCount` inside the `try` because the
+    // predicate no longer guarded any arithmetic this function performs — it only threw, and
+    // outside the containment a defect in it could disable queue-first recovery and withholding on
+    // the transport floor. That hazard is now structurally absent rather than contained: there is
+    // no second base to look up, so nothing here can throw on the twin's behalf.
     const baseTokensBeforeApply = state.contextAwareness.lastTokenCount
-    const legacyBaseBeforeApply = currentLegacyPathCount(state)
 
     let applied: ApplyStagedQueueResult
+    // CP-ctx-058 §5.3 step 4 — the hoisted `appliedRepresentation` that used to live here is
+    // GONE, and its removal is the point. It was computed as `bound ? "V3-bound-real" :
+    // "V2-staged-placeholder"`, which is a proxy that can no longer answer the question: an
+    // unbound application now reports committed bytes when its valuation succeeds and the staged
+    // plan when it does not, and only `installStagedQueue` knows which happened. The label now
+    // travels on the result, so this path cannot report one arm while applying another.
     try {
         // CP-037 B-1F — same apply-time valuation as the explicit path, from the one shared
         // definition. Overflow is the path where inherited accounting does its damage: it
@@ -441,23 +581,52 @@ export function applyQueueOnOverflowPreflight(
             state,
             messages,
             logger,
-            measureMessageTokenPairFor(state, compressionOmittedMessageIds),
+            measureMessageTokensFor(state, compressionOmittedMessageIds),
         )
+        // CP-ctx-058 §5.3 step 4 — the real-byte valuations this path supplies, built ONCE and
+        // handed to both the binder and the installer. One object rather than two literals
+        // because the bound and degraded arms must be denominated by the same functions: if they
+        // were constructed separately, the only thing keeping a bound apply and a degraded apply
+        // on the same currency would be that two call sites happened to agree.
+        const realSummaryValuation: RealSummaryValuation = {
+            // R-C6 — the counters HOISTED above the valuation, so the clone-bind and this bind are
+            // denominated by one construction rather than by two that happen to agree.
+            countSummaryTokens: bindInputs.countSummaryTokens,
+            // ONE valuer for this application, for the same reason the object itself is built
+            // once: the binder and the degraded arm must price the certified closure against the
+            // same snapshot and the same counter pair, not merely reach equal numbers.
+            //
+            // ⚠ Built HERE rather than hoisted, and that is R-C6's one deliberate exception. This
+            // valuer captures its state by reference and memoizes a compression snapshot on first
+            // use, so a single instance shared with the clone-bind would value this bind against a
+            // snapshot cached over the CLONE. Each bind builds its own over the state it values.
+            valueCertifiedSiblings: createCertifiedSiblingValuer(state, messages),
+        }
         const bound = bindPreparedQueue({
             state,
             messages,
             prepared,
-            currency: resolveQueueCurrencyIdentity(state, config, messages),
+            // R-C5 — resolved against LIVE here, exactly as it was before R-C6 hoisted the
+            // construction. The mark lands where it always did: on a step that actually binds.
+            currency: bindInputs.resolveCurrency(state),
             commitBoundary,
-            countSummaryTokens: (summary) =>
-                countBody(activeOrdinaryCounter(state), summary),
-            countLegacySummaryTokens: (summary) =>
-                countBody(state.ordinaryCounters.legacy, summary),
+            countSummaryTokens: realSummaryValuation.countSummaryTokens,
+            valueCertifiedSiblings: realSummaryValuation.valueCertifiedSiblings,
             path: "overflow-preflight",
             logger,
         })
         const commitPrepared = prepareDegradedCommitCandidate(state, prepared, bound)
-        applied = installStagedQueue(state, commitPrepared, bound)
+        // CP-ctx-058 §5.3 step 4 — valued ONCE, then installed. This path installs only once (it
+        // has no persisted projection to keep faithful), so the record changes no number here;
+        // building it the same way the explicit path does is what keeps ONE contract for "what
+        // this application did" rather than two that happen to agree.
+        const effects = valueQueueApplication(
+            commitPrepared,
+            bound,
+            realSummaryValuation,
+            logger,
+        )
+        applied = installStagedQueue(state, commitPrepared, bound, effects, logger)
     } catch (error) {
         // `prepareStagedQueue` settles its own throws before rethrowing; settling again is
         // free (every act is an assignment to a fixed value) and is what keeps every other
@@ -481,10 +650,6 @@ export function applyQueueOnOverflowPreflight(
     let postApplyTokens: number | null = null
     if (baseTokens !== null) {
         const adjusted = Math.max(0, baseTokens - applied.preAnchorDelta)
-        const legacyAdjusted = Math.max(
-            0,
-            (legacyBaseBeforeApply ?? baseTokens) - applied.legacyPreAnchorDelta,
-        )
         postApplyTokens = adjusted
         const displayCeiling = getDisplayCeiling(state)
         const adjustedPct =
@@ -502,17 +667,10 @@ export function applyQueueOnOverflowPreflight(
             // recaptures the LIVE `overflowReasoningCarry` into it, so the carry is carried
             // through untouched. Zeroing it — which every baseline-NULLING path correctly does
             // — would destroy the only provenance for R_prev, and this path is where that
-            // does its damage: the legacy-path count and reasoning carry are separate summed
+            // does its damage: the body count and reasoning carry are separate summed
             // contributions to the overflow projection, so a lost carry UNDER-projects the
             // next request, the one error direction the transport floor cannot absorb.
-            armPostManagementBaseline(
-                state,
-                messages,
-                adjusted,
-                adjustedPct,
-                legacyAdjusted,
-                "preflight-v2",
-            )
+            armPostManagementBaseline(state, messages, adjusted, adjustedPct)
             // §6.3's second half — the held baseline's validation flag goes with it. A fresh
             // baseline is not a restored one, so a pending "validate the restored baseline"
             // check has nothing left to mean.
@@ -522,13 +680,119 @@ export function applyQueueOnOverflowPreflight(
                 count: adjusted,
                 usagePct: adjustedPct,
                 provenance: "derived",
-                counterpart: {
-                    kind: "paired",
-                    legacyCount: legacyAdjusted,
-                    source: "preflight-v2",
-                    baseline: { kind: "retain" },
-                },
+                // R1 — CARRY, and this is the one site where that is the honest answer.
+                //
+                // What must be unchanged for a carry is the PROVENANCE, not the magnitude: a basis
+                // records what produced the lineage, and removing applied content from a value does
+                // not change what counted it, its origin or its scope. This caller contributes no
+                // new arithmetic — it subtracts a delta it just applied, in that value's own
+                // currency.
+                //
+                // Contrast the HOLD recomputation, which RE-DERIVES `anchor + growth` with the
+                // epoch's counter: that is a different producer and establishes instead. Tagging
+                // this one `establish` would erase an overflow lineage the next transform's binder
+                // depends on (R2); tagging the HOLD one `carry` is the mislabel R1 exists to close.
+                basis: { kind: "carry" },
             })
+        }
+        // CP-ctx-058 L5b-ii — THE APPLIED QUEUE ADJUSTS THIS TRANSACTION'S OWN BASE.
+        //
+        // The second half of the E/P base separation. `getProjectionBase` no longer reads the
+        // shared scalar, so without this line a queue applied here would be invisible to the
+        // re-projection below — losing exactly the mid-step visibility the superseded rule in
+        // `getProjectionBase` was written to protect. The separation keeps that property and
+        // changes only WHOSE number carries it.
+        //
+        // Applied as a DELTA to the transaction's own base rather than assigned from `adjusted`,
+        // and that is not a stylistic preference. `adjusted` is derived from the shared scalar as
+        // it stood before the apply; assigning it would re-import the scalar's lineage through the
+        // back door on precisely the path this landing is separating. Subtracting the delta leaves
+        // the base in its own lineage and records only the in-scope adjustment — which is what
+        // §5.3 step 5 means by "adjust only for effects inside the projection base's counted
+        // scope". The two agree whenever the scalar and the base agree; they should, and where
+        // they do not the transaction's own value is the correct one.
+        //
+        // ⚠ CP-ctx-058 §5.3 step 4 ACTIVATION — THE FIGURE SUBTRACTED HERE IS DENOMINATED IN THE
+        // BASE'S OWN CURRENCY, WHICH IS NOT ALWAYS E.
+        //
+        // `applied.preAnchorDelta` is the E-denominated pre-anchor half. It was the only figure
+        // available while `requiresPValuation` retained every P != E queue, so nothing could reach
+        // this line unless P and E were the same arithmetic. Activation removes that guarantee: a
+        // P != E queue now installs, and subtracting its E figure from a P-denominated base would
+        // re-admit the mixed basis through the base after the gate had just shut the door on it.
+        //
+        // So the P figure is used whenever one was produced, and the E-valued `AppliedEffectsRecord`
+        // continues, untouched, to credit / stats / baseline. TWO NUMBERS, TWO READERS: the E record
+        // describes what the queue did in the ordinary epoch's arithmetic (which is what lifetime
+        // credit and the post-management baseline are denominated in), while this one describes what
+        // it did to THIS projection. Mutation `ci` swaps them.
+        //
+        // PRE-ANCHOR ONLY, and the partition is not cosmetic: the base covers the measured reading,
+        // and the growth walk re-measures everything after that reading from the post-apply view.
+        // The post-anchor half is therefore already the growth term's business, and charging it
+        // here would double-count it. Mutation `cp` ignores the partition.
+        //
+        // CP-ctx-058 L5 AUDIT BLOCKER 1 - AND THE WARRANT ABOVE HOLDS ONLY WHILE THE WALK IS
+        // ANCHORED AT ALL. This comment used to say "everything AFTER THE ANCHOR" without naming
+        // the condition, and the sentence was false on a live path. `resolveOverflowAnchorIndex`
+        // answers -1 on three branches - a full-projection requirement, a bound record's
+        // `fullProjectionRequired`, and a bound reading whose message has left the array - and at
+        // -1 `estimatePostReadingGrowthForOverflow` starts at index 0 with `includeAllParts` true
+        // for every message. The walk then re-measures the WHOLE view, pre-anchor material
+        // included, so nothing is left for the base to carry and subtracting anything here removes
+        // the same saving twice. Measured before the repair: a queue that removed S moved the
+        // projection by 2S (389 in P, 112 in E) - an UNDER-projection, the one error direction the
+        // transport floor cannot absorb.
+        //
+        // ASKED OF THE WALK'S OWN RESOLVER, not of a second predicate restating it, so the two can
+        // never drift apart again. `preAnchorMessageIdsOf` now derives the P figure's partition
+        // from the same function, which is why the P branch below is already zero here; this gate
+        // is what carries the E branch, where no P valuation runs and the only figure available is
+        // partitioned by the ORDINARY rule (CP-ctx-058 section 5.3 step 5: the ordinary and
+        // transport partitions need not coincide).
+        //
+        // L9-R1 - AND THE ANCHOR MESSAGE ITSELF IS NOW PART OF THE WARRANT RATHER THAN ITS
+        // EXCEPTION. The remaining case L9-R measured was a target ON the anchor message: the
+        // partition called the whole message pre-anchor while the walk charged every TOOL part on
+        // it "regardless of the anchor rule", so a prune there moved BOTH terms - measured 429/429
+        // (P) and 112/112 (P=E), a 2S drop, against 389/0 for a genuinely pre-anchor target on an
+        // earlier message.
+        //
+        // WHICH SURFACE IS RIGHT DEPENDS ON THE STEP THAT DELIVERED THE PART, and the host settles
+        // it. Every `step-start` and `step-finish` is appended to the SAME assistant message and
+        // `assistantMessage.tokens` is overwritten at each step-finish
+        // (`session/processor.ts:709-746`), so a message's reading is its FINAL step's usage. A tool
+        // part carried in an EARLIER step of that message is inside the base - the partition was
+        // right and the walk's charge was a standing conservative over-charge. A part at the
+        // message's FINAL step was produced after the reading and is NOT inside the base, so
+        // subtracting its saving here removed a saving the base never held: an UNDER-projection.
+        //
+        // ONE RULE NOW ANSWERS BOTH SURFACES: `anchorPartSide` (`state/utils.ts`), read by this
+        // partition through `isPreAnchorOperation`, by the P partition through
+        // `priceViewInProjectionCurrency`, and by the growth walk at `i === anchorIdx` including its
+        // covered-part recount. It reads the same `step-start` delimiter `stepChronology` counts and
+        // mints no second definition of "step". It answers `null` for a message carrying no step
+        // boundary - not a production shape, but the ordinary shape of this project's fixtures -
+        // and every consumer then keeps its pre-existing disposition, which scopes the repair to the
+        // evidence that supports it.
+        //
+        // REACHABILITY, since it is what made this worth building: a final-step part has age 0 by
+        // construction, so `isStepProtected` holds it and `syncToolCache` never admits it
+        // (`tool-cache.ts:100-102`). Two routes lift the hold - a configured
+        // `contextAwareness.stepProtection: 0`, and the reset bypass, which LATCHES because
+        // admission is decided once. Both are pinned in
+        // `tests/cp058-l9r-anchor-message-admission.test.ts`; the arithmetic they reach is pinned in
+        // `tests/cp058-l9r1-anchor-part-side.test.ts`.
+        const appliedTo = state.overflowBoundEffects?.transaction
+        if (appliedTo && appliedTo.stale !== true && appliedTo.base !== null) {
+            const growthAnchorIndex = resolveOverflowAnchorIndex(state, messages)
+            const baseCurrencyPreAnchorDelta =
+                growthAnchorIndex < 0
+                    ? 0
+                    : projectionEffect !== null
+                      ? projectionEffect.preAnchorDelta
+                      : applied.preAnchorDelta
+            appliedTo.base = Math.max(0, appliedTo.base - baseCurrencyPreAnchorDelta)
         }
     }
     // CP-036 §4.2 — capacity evidence on the overflow path.
@@ -615,6 +879,488 @@ async function emitUserFacingWarnings(
 }
 
 /**
+ * CP-ctx-058 A4 / EP-12 — CREATION, at an ingress, from the registry's returned status.
+ *
+ * The registry reports and mints nothing (it is process-shared and holds no session), so this is
+ * where a status becomes a disclosable event. The session arrives as an explicit argument rather
+ * than being read from any ambient "current session".
+ *
+ * Keyed on the CURRENT REQUEST's identity, not the accepted epoch's: the user needs to know about
+ * the model they are running now. A session with no hydrated request yet has nothing to disclose.
+ */
+export async function noteBasisUseAtIngress(
+    client: any,
+    state: SessionState,
+    sessionID: string,
+    logger: Logger,
+    job: string,
+): Promise<void> {
+    const registry = state.ordinaryCounters
+    const identity = state.modelLimitsFor
+    if (!registry || !identity) return
+    const selection = registry.selectPreferred({
+        providerId: identity.providerId,
+        modelId: identity.modelId,
+        apiModelId: identity.apiModelId ?? null,
+    })
+    const status = noticeStatusFor(selection)
+    if (status === null) return
+
+    // CP-ctx-058 L4 fix — ACTUAL USE, not selection.
+    //
+    // A4 discloses first *actual use*. Creating on selection announced "ICM is counting…" for a
+    // transform that counted nothing at all — accounting and overflow disabled, no tool outputs,
+    // zero calls through the selected counter. Selecting a counter is not using one, and the
+    // notice's claim is about the session's arithmetic, so it must wait until arithmetic happened.
+    //
+    // `countBody` marks the profile on every ordinary count, and `countInformational` delegates to
+    // it, so the two funnels this notice describes are both covered by one observation point. The
+    // callers below are placed AFTER the counting work for the same reason.
+    // R3: asked of THIS session's evidence, not a process-global set. The `state` here is the
+    // session the disclosure is about, so the scope and the claim finally describe the same thing.
+    // CP-ctx-058 L5a fixes 2 — TEST THE BASIS THAT ACTUALLY COUNTED, not only the ordinary one.
+    //
+    // This asked the ledger about `selection.counter.profileId` — the ORDINARY selection, which
+    // for an unqualified route is `legacy-claude2`. An overflow-only session marks the basis its
+    // PROJECTION counted through (`bytelen`, `claude2x1.35`, or a qualified profile id), so the
+    // question and the evidence named different things and the notice was silenced for exactly
+    // the session that most needed it: no ordinary accounting runs there, so nothing else would
+    // ever disclose on its behalf.
+    //
+    // Both are accepted, and the JOB follows whichever supplied the evidence, so the notice names
+    // the work that actually happened. `recordBasisUse` accumulates jobs across calls, so a
+    // session doing both ends up naming both.
+    const projectionBasisId = state.overflowBoundEffects?.transaction?.projectionBasisId ?? null
+    const ordinaryUsed = hasCounterBeenUsed(state.countedProfileIds, selection.counter.profileId)
+    const projectionUsed =
+        projectionBasisId !== null &&
+        hasCounterBeenUsed(state.countedProjectionBasisIds, projectionBasisId)
+    if (!ordinaryUsed && !projectionUsed) {
+        logger.debug("Counter-basis notice deferred - basis selected but not yet used", {
+            profileId: selection.counter.profileId,
+            projectionBasisId,
+            status,
+            job,
+        })
+        return
+    }
+    // CP-ctx-058 L5b — NAME EVERY JOB THE EVIDENCE CAME FROM.
+    //
+    // This collapsed to a single job: `ordinaryUsed ? job : "overflow"`. A transform that counted
+    // through BOTH ledgers therefore named only the ordinary one, and the transport-safety work
+    // that also ran went undisclosed — the notice under-reported what the basis affected. The
+    // ledger already supported the fix (`PendingBasisNotice.jobs` is an array, `recordBasisUse`
+    // dedupes on append, and `formatBasisNotice` renders "a and b"); only this site was choosing.
+    //
+    // The two ledgers stay DISTINCT rather than being merged behind one flag: `countedProfileIds`
+    // and `countedProjectionBasisIds` answer different questions, which is exactly why L5a fixes 3
+    // separated them, and the diagnostic below records each basis on its own.
+    const primaryJob = ordinaryUsed ? job : "overflow"
+    const alsoOverflow = ordinaryUsed && projectionUsed && primaryJob !== "overflow"
+
+    const owner = await resolveOwnerSessionId(sessionID, async (id) =>
+        // An SDK error tuple is a FAILED lookup, not a root session — see
+        // `parentIdFromSessionGet`, which is where that rule lives and is tested.
+        parentIdFromSessionGet(await client?.session?.get?.({ path: { id } }), id),
+    )
+
+    const modelLabel = `${identity.providerId}/${identity.modelId}`
+    const created = recordBasisUse({
+        ownerSessionId: owner.ownerSessionId,
+        ownerResolved: owner.resolved,
+        sessionId: sessionID,
+        modelLabel,
+        status,
+        // CP-ctx-058 L4 fix — a class proxy names its POLICY, not the executable, exactly as the
+        // topology basis line does. `o200kBaseLiteral` is the engine an EXACT `gpt-6-astra`
+        // registration also selects, so printing it here would tell the user the one thing this
+        // notice exists to distinguish: whether the count rests on exact-model evidence or on a
+        // generation-class guess. `classProxyId` is non-null by type on a class-proxy admission.
+        // CP-ctx-058 L5a fixes 3 — NAME THE BASIS THAT ACTUALLY COUNTED FOR THIS JOB.
+        //
+        // The estimator branch printed the ORDINARY selection's profile id, so an overflow-only
+        // session was told its context was counted by "a general-purpose estimator
+        // (legacy-claude2)" while the projection had in fact used o200k, bytes, or a scaled Claude
+        // count. The notice exists to tell the user WHAT counted; naming a basis that never ran is
+        // the one thing it must not do. When the evidence is projection-only, the projection's own
+        // basis is the honest answer. The class-proxy phrasing is unchanged — a proxy names its
+        // POLICY, and that is true for either job.
+        basisLabel:
+            selection.admission === "class-proxy"
+                ? `a tokenizer matched to its model generation (${selection.classProxyId})`
+                : `a general-purpose estimator (${
+                      !ordinaryUsed && projectionBasisId !== null
+                          ? projectionBasisId
+                          : selection.counter.profileId
+                  })`,
+        // The job the EVIDENCE came from — `overflow` when only the projection basis was used, so
+        // the notice names the work that actually counted rather than the ingress that noticed.
+        job: primaryJob,
+    })
+    // CP-ctx-058 L5b — the SECOND job, when one transform's evidence came from both ledgers.
+    //
+    // This always MERGES (the call above just created or merged the record under the same key),
+    // so only `job` is load-bearing here; `basisLabel` is inert on a merge and is passed as the
+    // projection's own basis because that is the honest value for this contribution rather than a
+    // copy of the ordinary one.
+    //
+    // BOUNDED RESIDUAL, recorded rather than silently accepted: the ledger keys on
+    // `(ownerSessionId, modelLabel, status)`, not on basis, so when a session's two jobs counted
+    // through DIFFERENT bases the emitted sentence names both jobs but only the ordinary basis.
+    // Widening the key is an L4 coalescing-contract change and is deliberately not taken here; the
+    // diagnostic below carries both bases so the distinction survives in the evidence.
+    if (alsoOverflow) {
+        recordBasisUse({
+            ownerSessionId: owner.ownerSessionId,
+            ownerResolved: owner.resolved,
+            sessionId: sessionID,
+            modelLabel,
+            status,
+            basisLabel: `a general-purpose estimator (${projectionBasisId})`,
+            job: "overflow",
+        })
+    }
+    // CP-ctx-058 L4 fix — EVERY contribution is recorded, not only the one that creates.
+    //
+    // A merge previously returned `null` and wrote nothing, so a burst of delegated sessions — or
+    // any contribution arriving after the notice was already emitted — left no trace at all. The
+    // user-facing notice is deliberately ONE message, which is exactly why the diagnostic record
+    // must carry the rest: otherwise the only evidence that five sessions hit an unqualified basis
+    // is a single line that names one of them.
+    // CP-ctx-058 L5b — the two ledgers' evidence, kept SEPARABLE in the record. The emitted
+    // sentence can name only one basis (see the residual noted above), so this is where a session
+    // whose management and transport-safety work counted through different bases stays
+    // diagnosable. `null` means that ledger supplied no evidence this transform, which is a
+    // different fact from "the same basis served both".
+    const key = { ownerSessionId: owner.ownerSessionId, modelLabel, status }
+    const evidence = {
+        jobs: alsoOverflow ? [primaryJob, "overflow"] : [primaryJob],
+        ordinaryBasisId: ordinaryUsed ? selection.counter.profileId : null,
+        projectionBasisId: projectionUsed ? projectionBasisId : null,
+    }
+    if (created) {
+        logger.debug("Counter-basis notice created", {
+            ...key,
+            ownerResolved: created.ownerResolved,
+            sessionId: sessionID,
+            job,
+            ...evidence,
+        })
+    } else {
+        logger.debug("Counter-basis notice contribution merged", {
+            ...key,
+            sessionId: sessionID,
+            job,
+            ...evidence,
+            note: "already disclosed or pending under this key",
+        })
+    }
+}
+
+/**
+ * CP-ctx-058 A4 / EP-12 — EMISSION, through the channel that actually reaches the user.
+ *
+ * `sendIgnoredMessage` is addressed with an explicit session id, so a notice raised in a delegated
+ * child is delivered to the OWNER's thread rather than to the child's, where nobody would see it.
+ *
+ * ONE ATTEMPT, AND IT IS RECORDED AS AN ATTEMPT. The sink catches its own transport error and
+ * resolves regardless, so awaiting it proves only that a send was made — never that it arrived.
+ * The key is logged with the attempt so an operator can tell a silent success from a silent
+ * failure; retrying on an unobservable outcome would duplicate a delivered notice or loop on a
+ * broken channel.
+ */
+/**
+ * CP-ctx-058 L4 fix — the DESTINATION session's own agent/model, or `null`.
+ *
+ * Returned in `getCurrentParams`' shape so `sendIgnoredMessage` consumes it unchanged. `null`
+ * means "do not send": every caller must treat an unestablished destination pair as a reason to
+ * stay silent, because the alternative is letting the host reconfigure that session.
+ *
+ * THE VARIANT IS NORMALIZED ON PURPOSE. The host compares
+ * `(current.model?.variant === "default" ? undefined : current.model?.variant) !== info.model.variant`
+ * (`session/prompt.ts:1268`), so echoing a stored `"default"` back verbatim would read as a
+ * DIFFERENCE and fire the very `setAgentModel` this function exists to avoid.
+ */
+export interface DestinationSendParams {
+    readonly agent: string
+    readonly providerId: string
+    readonly modelId: string
+    readonly variant?: string
+}
+
+/**
+ * How — or whether — a notice can reach this destination.
+ *
+ * Three outcomes, because they warrant different channels. `sendable` goes to the destination's
+ * own thread. `undecidable-variant` is the declined cell (see the derivation below): we know the
+ * destination but cannot prove the payload is inert, so the ROOT-THREAD channel is unavailable and
+ * the notice falls back to an untargeted toast. `unresolvable` means we could not identify the
+ * destination at all, which no channel repairs.
+ */
+export type DestinationDelivery =
+    | { readonly kind: "sendable"; readonly params: DestinationSendParams }
+    | { readonly kind: "undecidable-variant"; readonly agent: string; readonly storedVariant: string | null }
+    | { readonly kind: "unresolvable"; readonly reason: string }
+
+/**
+ * The params a notice may carry, or `null` when it may carry none.
+ *
+ * A thin accessor over `resolveDestinationDelivery`, which owns the decision. Kept because callers
+ * that only need "can I send, and with what" should not have to discriminate three cases — and
+ * because the decision must live in exactly one place.
+ */
+export async function destinationParams(
+    client: any,
+    ownerSessionId: string,
+    logger: Logger,
+): Promise<DestinationSendParams | null> {
+    const delivery = await resolveDestinationDelivery(client, ownerSessionId, logger)
+    return delivery.kind === "sendable" ? delivery.params : null
+}
+
+export async function resolveDestinationDelivery(
+    client: any,
+    ownerSessionId: string,
+    logger: Logger,
+): Promise<DestinationDelivery> {
+    try {
+        const result = await client?.session?.get?.({ path: { id: ownerSessionId } })
+        // An SDK error arrives as a tuple with `error` set, not as a throw. Reading `.data` off it
+        // yields `undefined`, which would look like a session with no agent rather than a failed
+        // lookup — the same conflation that made a 404 claim root ownership.
+        if (result?.error) {
+            logger.debug("Destination parameters unavailable - session lookup returned an error", {
+                ownerSessionId,
+            })
+            return { kind: "unresolvable", reason: "session lookup returned an error" }
+        }
+        const session = result?.data ?? result
+        const agent = session?.agent
+        const providerId = session?.model?.providerID
+        const modelId = session?.model?.id
+        if (!agent || !providerId || !modelId) {
+            return { kind: "unresolvable", reason: "destination has no agent or model" }
+        }
+        const stored = session?.model?.variant
+
+        // ===========================================================================
+        // THE VARIANT CELL. Sending the destination's own pair is NOT by itself enough.
+        // ===========================================================================
+        //
+        // EXTERNAL PREMISE — host `ad0cbb234a`, `session/prompt.ts:1229-1237` and `:1264-1280`.
+        // This safety rests on the host's resolution rule; if that changes, re-derive here.
+        //
+        //   model   = input.model ?? ag.model ?? currentModel(sessionID)          (:1229)
+        //   same    = ag.model && model.providerID === ag.model.providerID
+        //                      && model.modelID === ag.model.modelID              (:1230)
+        //   full    = (!input.variant && ag.variant && same) ? getModel(model) : undefined  (:1231-1236)
+        //   variant = input.variant ?? (ag.variant && full?.variants?.[ag.variant] ? ag.variant : undefined)  (:1237)
+        //
+        // and the comparison normalizes the STORED side only (`:1268`):
+        //   (current.model?.variant === "default" ? undefined : current.model?.variant) !== info.model.variant
+        //
+        // Two consequences:
+        //
+        //  1. SUPPLYING a truthy variant short-circuits `??` AND falsifies `!input.variant`, so the
+        //     fill cannot run. The resolved variant is exactly what we sent. Equality is then
+        //     PROVABLE from the rule alone, whatever the agent is configured with.
+        //  2. OMITTING leaves the fill live. It fires only when `ag.variant` is set AND `same` AND
+        //     the provider model exposes that variant. `ag.variant` is NOT observable through the
+        //     SDK (`Agent` carries `model` but no `variant`), so where `same` holds we cannot
+        //     establish that the resolved variant will be `undefined`.
+        //
+        // `same` IS computable, because `Agent.model` is exposed. So the undecidable cell is
+        // narrow: a stored `default`/absent variant on a session whose model equals its agent's.
+        // There we DO NOT SEND, rather than send a payload that might reconfigure the session.
+        if (stored && stored !== "default") {
+            // Case 1: provably equal — the fill cannot run.
+            return { kind: "sendable", params: { agent, providerId, modelId, variant: stored } }
+        }
+
+        // Stored side normalizes to `undefined`; we must omit, so the fill decides.
+        const agents = await client?.app?.agents?.()
+        if (agents?.error) return { kind: "unresolvable", reason: "agent list unavailable" }
+        const list = agents?.data ?? agents
+        if (!Array.isArray(list)) return { kind: "unresolvable", reason: "agent list not an array" }
+        const destinationAgent = list.find((a: any) => a?.name === agent)
+        if (!destinationAgent) return { kind: "unresolvable", reason: "destination agent not listed" }
+
+        const agentModel = destinationAgent.model
+        const same =
+            !!agentModel &&
+            agentModel.providerID === providerId &&
+            agentModel.modelID === modelId
+        if (same) {
+            // THE UNDECIDABLE CELL. The root-thread channel is unavailable here because we cannot
+            // prove the payload is inert — but the notice is NOT dropped: the caller falls back to
+            // an untargeted toast, which cannot mutate any session. Recorded in plan §7.17/§7.18.
+            logger.debug("Destination thread unavailable - variant fill is unobservable", {
+                ownerSessionId,
+                agent,
+                storedVariant: stored ?? null,
+                cell: "stored default/absent + agent model equals session model",
+            })
+            return { kind: "undecidable-variant", agent, storedVariant: stored ?? null }
+        }
+        // `same` is false, so `full` is undefined and the resolved variant is `undefined`,
+        // matching the normalized stored side. Provably equal.
+        return { kind: "sendable", params: { agent, providerId, modelId } }
+    } catch {
+        return { kind: "unresolvable", reason: "destination lookup threw" }
+    }
+}
+
+export async function emitBasisNotices(
+    client: any,
+    state: SessionState,
+    messages: WithParts[],
+    logger: Logger,
+): Promise<void> {
+    const due = takeUnattemptedBasisNotices()
+    if (due.length === 0) return
+    if (typeof client?.session?.prompt !== "function") {
+        logger.debug("ICM basis-notice emission skipped — client.session.prompt unavailable", {
+            count: due.length,
+        })
+        return
+    }
+    for (const record of due) {
+        // CP-ctx-058 L4 fix — THE NOTICE CARRIES THE DESTINATION'S OWN PARAMETERS, NEVER THE
+        // EMITTER'S.
+        //
+        // `getCurrentParams(state, ...)` describes the session RAISING the notice. Sending those to
+        // a different session is not merely mislabelling: the host treats an agent/model on a
+        // prompt as an INSTRUCTION. `session/prompt.ts:1264-1280` compares the supplied pair
+        // against the destination's current pair and calls `sessions.setAgentModel` when they
+        // differ — and it does so BEFORE the `noReply` short-circuit at `:1722`. So an ignored
+        // diagnostic sent from a GPT subagent could switch the user's root session to GPT.
+        //
+        // OMITTING IS NOT SAFE EITHER, which is worth recording because it is the obvious fix and
+        // it is wrong. An omitted agent resolves to `agents.defaultInfo()` (`:1219-1220`), NOT to
+        // the destination's agent, and the model then prefers that agent's own model over the
+        // session's (`:1229` — `input.model ?? ag.model ?? currentModel(sessionID)`). A root
+        // running a non-default agent would therefore still be reconfigured.
+        //
+        // So the destination's pair is fetched and sent so that the host's comparison is EQUAL IN
+        // EVERY CELL WE SEND IN — which is not the same as universally unreachable, and the
+        // earlier wording here claiming otherwise was wrong. The host fills an omitted variant
+        // from the agent (`prompt.ts:1231-1237`), and `ag.variant` is not observable through the
+        // SDK, so one cell is undecidable and is DECLINED rather than sent. See
+        // `destinationParams` for the derivation. If it cannot be established, WE DO NOT
+        // SEND: a missed diagnostic is a smaller harm than silently retargeting a user's session.
+        const delivery = await resolveDestinationDelivery(client, record.ownerSessionId, logger)
+
+        // THE DECLINED CELL IS NOT SILENCE.
+        //
+        // The undecidable variant cell is the COMMON configuration — most sessions run their
+        // agent's default model — so declining the root-thread channel there would have made the
+        // EP-12 disclosure silent for most root sessions, which A4 forbids: the notice must reach
+        // the user through an existing channel, and a debug line is not one.
+        //
+        // A toast is UNTARGETED, which is exactly why it is safe here: it carries no agent/model
+        // and so cannot reach `sessions.setAgentModel` at all. It is also placement-WEAKER — it
+        // cannot promise the notice lands in the owner's thread — so the message names the
+        // affected session explicitly. This is a fallback pending the host boundary fix (an
+        // `ignored: true` prompt should not mutate session state), not a preferred channel.
+        if (delivery.kind === "undecidable-variant") {
+            logger.info("Counter-basis notice attempted", {
+                ownerSessionId: record.ownerSessionId,
+                modelLabel: record.modelLabel,
+                status: record.status,
+                jobs: record.jobs,
+                contributingSessionIds: record.contributingSessionIds,
+                channel: "toast-fallback",
+                cell: "stored default/absent + agent model equals session model",
+                agent: delivery.agent,
+                storedVariant: delivery.storedVariant,
+                delivery: "attempted",
+            })
+            // CONTAINED, because a diagnostic must never take down the request.
+            //
+            // `sendIgnoredMessage` catches its own transport error and resolves — which is exactly
+            // why delivery here is recorded as ATTEMPTED and never CONFIRMED. This channel was
+            // added without that property: optional chaining guards a MISSING method, not a
+            // REJECTING promise, so a failed fetch propagated out of `emitBasisNotices` and
+            // rejected the transform hook *after* accounting had already produced its figure. The
+            // notice is the least important thing in the step; it must not be able to fail it.
+            //
+            // The attempt is logged ABOVE, before the send, so the record stands either way; a
+            // failure adds its own line carrying the same ledger key.
+            try {
+                await client?.tui?.showToast?.({
+                    body: {
+                        title: "ICM: token counts are approximate",
+                        message: `${formatBasisNotice(record)}\n\nAffects session: ${record.ownerSessionId}`,
+                        variant: "info",
+                        duration: 8000,
+                    },
+                })
+            } catch (error: any) {
+                logger.warn("Counter-basis notice toast failed", {
+                    ownerSessionId: record.ownerSessionId,
+                    modelLabel: record.modelLabel,
+                    status: record.status,
+                    channel: "toast-fallback",
+                    delivery: "attempted",
+                    error: error?.message ?? String(error),
+                })
+            }
+            continue
+        }
+
+        if (delivery.kind === "unresolvable") {
+            logger.warn("Counter-basis notice NOT sent - destination unresolvable", {
+                ownerSessionId: record.ownerSessionId,
+                modelLabel: record.modelLabel,
+                status: record.status,
+                reason: delivery.reason,
+                delivery: "skipped",
+            })
+            continue
+        }
+
+        const params = delivery.params
+        logger.info("Counter-basis notice attempted", {
+            channel: "root-thread",
+            ownerSessionId: record.ownerSessionId,
+            ownerResolved: record.ownerResolved,
+            modelLabel: record.modelLabel,
+            status: record.status,
+            jobs: record.jobs,
+            contributingSessionIds: record.contributingSessionIds,
+            delivery: "attempted",
+        })
+        await sendIgnoredMessage(
+            client,
+            record.ownerSessionId,
+            formatBasisNotice(record),
+            params,
+            logger,
+        )
+    }
+}
+
+/**
+ * CP-ctx-058 A4/EP-12 — the command ingress, where creation and emission are ONE step.
+ *
+ * A command has no later drain to ride: every branch throws its sentinel immediately, so anything
+ * merely recorded here would sit in the ledger until some unrelated transform happened to flush
+ * it. Kept as one helper rather than two inlined calls at each site, because a two-step protocol
+ * copied to several call sites is how one copy later loses a step.
+ */
+async function discloseBasisAtCommandIngress(
+    client: any,
+    state: SessionState,
+    sessionID: string,
+    messages: WithParts[],
+    logger: Logger,
+    job: string,
+): Promise<void> {
+    await noteBasisUseAtIngress(client, state, sessionID, logger, job)
+    await emitBasisNotices(client, state, messages, logger)
+}
+
+/**
  * Extract token usage from the last assistant message and update context awareness state.
  *
  * Dual-denominator system:
@@ -642,6 +1388,81 @@ async function emitUserFacingWarnings(
  * false: the stored value already has reasoning subtracted, so the prior `+ reasoning` was a
  * correct compensation that eecf68a wrongly removed.)
  */
+/**
+ * CP-ctx-058 §5.3 step 2 — the OUTGOING request's identity and limits, for the projection context.
+ *
+ * The outgoing request is a different question from the accepted reading, and the transaction
+ * carries both precisely because they can disagree: §5.2 row 3 is the case where an A-derived
+ * estimate is projected for an outgoing B request, and the contract there is to keep A's base and
+ * A's profile while retaining **B's real limits**. Reading the limits off the reading, or the
+ * profile off the outgoing model, would each collapse that row onto the wrong side.
+ */
+function outgoingRequestIdentity(state: SessionState) {
+    return {
+        providerId: state.modelLimitsFor?.providerId ?? null,
+        modelId: state.modelLimitsFor?.modelId ?? null,
+        apiModelId: state.modelLimitsFor?.apiModelId ?? null,
+        inputLimit: state.modelInputLimit ?? null,
+        contextLimit: state.modelContextLimit ?? null,
+    }
+}
+
+/**
+ * CP-ctx-058 L5a fixes B1 — **Q**, the profile justified for the OUTGOING request.
+ *
+ * Separate from `outgoingRequestIdentity` because they answer different questions and §5.2 needs
+ * both: the identity is what the request IS (and supplies row 3's "keep the outgoing request's
+ * real limits"), while this is the arithmetic that request's own model would use. `null` when the
+ * outgoing route qualifies nothing — a real answer, not a missing one, and the builder falls back
+ * to E rather than inventing a profile.
+ *
+ * `resolvePreferred`, not `resolveDescriptor`: the question is "what would this identity select",
+ * which is route-first resolution. The ingress prepared it (`prepareOrdinaryDependencies` covers
+ * `state.modelLimitsFor` first), so this does not reach for a synchronous fallback in steady
+ * state — and `warnOnSynchronousFallbacks` below reports it if some ingress ever missed.
+ */
+function outgoingRequestProfile(state: SessionState): OverflowProjectionProfile | null {
+    const lookup = state.modelLimitsFor
+    if (!lookup || !state.ordinaryCounters) return null
+    const counter = state.ordinaryCounters.resolvePreferred({
+        providerId: lookup.providerId,
+        modelId: lookup.modelId,
+        apiModelId: lookup.apiModelId ?? null,
+    })
+    if (!counter) return null
+    // ⚠ A LEGACY RESOLUTION IS "NO QUALIFIED PROFILE", NOT A PROFILE — the same rule the epoch side
+    // applies, and omitting it here was a real regression that the unqualified-route confusable
+    // negative caught. `resolvePreferred` ALWAYS returns a counter: for a route that qualifies
+    // nothing it returns the declared legacy fallback. Treating that as Q bound P = legacy for
+    // every unqualified route and silently replaced its declared incumbent (`bytelen` for an
+    // unknown model, `claude2×factor` for an unqualified Claude one) with unscaled legacy
+    // arithmetic — exactly the status quo §5.3's fallback selection protects until Phase B.
+    if (counter.profileId === LEGACY_BODY_PROFILE_ID) return null
+    return {
+        profileId: counter.profileId,
+        algorithmRevision: counter.algorithmRevision,
+        assetId: counter.assetId,
+    }
+}
+
+/**
+ * §4.1's invariant, made observable at the two binding sites: no ingress should have left an
+ * engine unprepared for the synchronous accounting region below.
+ *
+ * A WARNING, never a throw. The synchronous bounded fallback (CP EP-5) is a real, measured path
+ * that produces CORRECT counts — it is only in the wrong place, so the honest response is to say
+ * so and continue. Failing the transform over it would convert a latency note into an outage on
+ * the transport-safety floor.
+ */
+function warnOnSynchronousFallbacks(state: SessionState, logger: Logger, surface: string): void {
+    const fallbacks = state.ordinaryCounters?.synchronousFallbacks?.() ?? []
+    if (fallbacks.length === 0) return
+    logger.warn("Ordinary counter took a synchronous fallback inside the transform", {
+        surface,
+        fallbacks: fallbacks.map((record) => `${record.dependencyId}:${record.surface}`),
+    })
+}
+
 export function updateContextUsage(
     state: SessionState,
     config: PluginConfig,
@@ -659,6 +1480,34 @@ export function updateContextUsage(
     // THIS step's identity or nothing — and a stale identity from a step whose accounting
     // never ran is exactly the value that would silently misdenominate the projection.
     state.overflowBoundEffects.counter = null
+    // CP-ctx-058 L5a fixes — THE TRANSACTION OBEYS THE SAME RULE, and it was omitted.
+    //
+    // Clearing only `counter` left the previous step's transaction in place, so a transform that
+    // returned on one of those three guards presented yesterday's P, base and scope to every
+    // consumer as if bound today — the stale-identity defect the paragraph above describes,
+    // reintroduced one field over.
+    //
+    // MARKED rather than deleted: `null` and "bound by a step that never ran" are different
+    // facts, and a consumer that can tell them apart can report the second instead of silently
+    // falling through to a fresh scan. `buildOverflowProjectionTransaction` leaves `stale` unset,
+    // so a genuine binding below clears the mark by construction.
+    if (state.overflowBoundEffects.transaction) {
+        state.overflowBoundEffects.transaction.stale = true
+    }
+    // CP-ctx-058 R11 — AND THE REFUSAL FLAG, for the same reason and at the same point.
+    //
+    // `projectionRefused` records that THIS transform declined to prove a lineage. It is a decision
+    // about one step, not a standing condition, and a decision that is never retired becomes one.
+    // Cleared at entry beside the two above so all three obey one rule: this record holds THIS
+    // step's answer or nothing.
+    //
+    // ⚠ HONEST SCOPE: on this binder the property is also achieved incidentally, because both
+    // binding exits below REPLACE `overflowBoundEffects` wholesale and neither literal carries the
+    // flag. The measured defect was on the overflow-only binder, which mutates in place. This line
+    // is therefore a lifecycle STATEMENT rather than the fix — it is what keeps the property true
+    // if that incidental rebuild ever stops, and it closes the window at `:1479`, where the fresh
+    // transaction is attached to the still-previous record.
+    state.overflowBoundEffects.projectionRefused = false
 
     // Currency observation is shared with overflow-only operation. It establishes no ordinary
     // phase decision by itself; the enabled path below hands the same selected reading to the
@@ -706,13 +1555,93 @@ export function updateContextUsage(
     // that makes `reading` an identity rather than a re-scan, which is why both travel on the
     // same record.
     const overflowCounterIdentity = resolveOverflowCounterIdentity(config, messages)
-    const overflowCounter = resolveOverflowTokenCounter(overflowCounterIdentity)
+    // CP-ctx-058 §5.3 steps 1-2 — BIND THE LINEAGE, not just the identity.
+    //
+    // P comes from the OBSERVER'S OWN DECISION, which has already run at `:1076`: the transition
+    // `observeReadingCurrency` produced carries the epoch it selected, and that epoch embeds the
+    // body profile. Re-deriving P from the outgoing model here would be a second resolution of a
+    // question the observer already answered — and would answer it differently on exactly the
+    // supported case the observer exists to handle, a saved Opus reading under an outgoing GPT
+    // request (§5.2 row 3: keep the A-derived base, P = E, do NOT relabel E as Q).
+    //
+    // `heldLegacy` is the one thing the descriptor cannot tell us. §5.2 row 4 retires the ×1.35
+    // factor for a resumed pre-058 legacy HOLD, while §5.3's fallback selection KEEPS that factor
+    // for an unqualified Claude route on a fresh selection — and both carry the legacy descriptor.
+    // Two sources, because the HOLD is visible differently on the step that admits it and on the
+    // steps that continue it: `preserveLegacyBaseline` is the observer's own admission, and a
+    // still-active baseline under a derived count is a HOLD already in progress.
+    const heldLegacy =
+        ordinary.currency?.preserveLegacyBaseline === true ||
+        (state.contextAwareness.postManagementBaseline?.active === true &&
+            state.contextAwareness.lastTokenCountProvenance === "derived")
+    // CP-ctx-058 L5a fixes B1 — §5.2 ROW 1 IS A DIFFERENT ROW, and the binder must say which one.
+    //
+    // L5a took the observed epoch unconditionally, so an admitted PROVIDER-MEASURED base bound E.
+    // Row 1 requires **P = Q**: a provider total is not a local estimate, and the local terms
+    // added to it belong to the model about to receive the request. Rows 2-3 keep P = E, because
+    // there the base itself came out of E's arithmetic and relabelling it Q would claim a
+    // reconstruction that never happened.
+    //
+    // "Measured" is read from the observer, not guessed: a reading was selected AND currency was
+    // established AND no post-management baseline is holding an estimate over it. A HOLD is what
+    // makes rows 2-4 derived, so its presence is exactly what disqualifies row 1.
+    //
+    // CP-ctx-058 L5a fixes 2 B5(b) — DECIDE FROM THIS READING, NOT THE PREVIOUS STEP'S FLAG.
+    //
+    // The former test asked whether a post-management baseline was active BEFORE the transition,
+    // so a genuine strictly-post-anchor reading that RELEASES the hold still bound E: the step
+    // published a `measured` count while the projection stayed denominated in the held estimate's
+    // profile. §5.3 step 1 says the lineage comes from the observer's decision about THIS reading,
+    // and "a baseline existed a moment ago" is a fact about the previous one.
+    //
+    // The release rule is `resolvePostManagementUsage`'s R1, evaluated here from the same two
+    // inputs rather than paraphrased: a reading strictly after the anchor is adopted
+    // unconditionally — higher or lower — so it is a measured base; a reading at or before the
+    // anchor is stale, the hold continues, and the base stays derived. `isAtOrBeforeAnchor` is
+    // imported rather than reimplemented, so its createdAt-primary tie-breaking cannot drift from
+    // the producer that actually performs the release.
+    const holdBaseline = state.contextAwareness.postManagementBaseline
+    const releasesHold =
+        holdBaseline?.active !== true ||
+        !isAtOrBeforeAnchor(
+            ordinary.selected?.info?.id ?? null,
+            (ordinary.selected?.info as any)?.time?.created ?? null,
+            holdBaseline.anchorMessageId,
+            holdBaseline.anchorCreatedAt,
+        )
+    const measuredBase =
+        Boolean(ordinary.selected) && ordinary.currency != null && releasesHold
+    const projectionTransaction = buildOverflowProjectionTransaction({
+        identity: overflowCounterIdentity,
+        epoch: ordinary.currency?.epoch ?? state.ordinaryCounterEpoch,
+        // R8 — E for the gate. On this binder it usually coincides with `epoch` above, but the two
+        // are supplied separately so both binders resolve E by the same rule.
+        ordinaryEpoch: state.ordinaryCounterEpoch,
+        heldLegacy,
+        measuredBase,
+        outgoingProfile: outgoingRequestProfile(state),
+        base: state.contextAwareness.lastTokenCount,
+        outgoing: outgoingRequestIdentity(state),
+    })
+    state.overflowBoundEffects.transaction = projectionTransaction
+    // §5.3 step 2's "resolve its executable counter from the process registry", and the invariant
+    // §4.1 states for the whole synchronous accounting region: preparation happened at the
+    // ingress, so nothing here may yield. A non-empty fallback list means a consumer reached an
+    // engine no ingress prepared — reported, never thrown: a diagnostic must not fail the request
+    // it describes.
+    warnOnSynchronousFallbacks(state, logger, "ordinary-binding")
+    const overflowCounter = resolveTransactionCounter(state, projectionTransaction)
     const bindConservativeOverflowEffects = () => {
         state.overflowBoundEffects = {
             fullProjectionRequired: true,
             growthCharge: 0,
             reading: null,
             counter: overflowCounterIdentity,
+            // Carried on the conservative branch too, for the same reason `counter` is: a step
+            // with no usable reading still produces charges and still projects, so it still has a
+            // currency. Tying the transaction to the reading would re-open C-4's defect on
+            // precisely the branch that full-projects.
+            transaction: projectionTransaction,
         }
     }
     if (ordinary.selected && !ordinary.currency) {
@@ -773,8 +1702,53 @@ export function updateContextUsage(
               ...outcome.transition.overflow,
               reading: outcome.transition.providerReading?.identity ?? null,
               counter: overflowCounterIdentity,
+              transaction: projectionTransaction,
           }
-        : { ...outcome.overflow, reading: null, counter: overflowCounterIdentity }
+        : {
+              ...outcome.overflow,
+              reading: null,
+              counter: overflowCounterIdentity,
+              transaction: projectionTransaction,
+          }
+    // §5.3 step 1 — the transaction's reading is the SAME reading the count was denominated
+    // against, taken from the transition rather than re-selected.
+    projectionTransaction.reading = outcome.readingUsable
+        ? (outcome.transition.providerReading?.identity ?? null)
+        : null
+
+    // CP-ctx-058 R2 — §5.2 ROW 5: NO USABLE READING, SO CONTINUE THE VALUE'S OWN LINEAGE.
+    //
+    // Applied at this seam and not at the builder because the builder runs above, before the
+    // observer's decision exists — this is the same place the bound `reading` is settled for the
+    // same reason. `!readingUsable` is the whole condition: the applier is reached only below the
+    // early return underneath this block, so no HOLD recomputation can have run on this path.
+    //
+    // Without it the successor rebinds P from the ordinary epoch and projects a base it did not
+    // produce: the audit measured an o200k O value of 56,732 continuing under Opus.
+    const continuation = !outcome.readingUsable
+        ? applyRetainedOverflowContinuation(projectionTransaction, state.contextCountBasis)
+        : "not-applicable"
+    if (continuation === "refused") {
+        // R10 — AN UNPROVABLE O IS DECLINED, AND DECLINING MEANS NO TRANSACTION.
+        //
+        // Leaving the freshly built transaction in place is what made the previous refusal
+        // ineffective: the binder simply continued on a guessed currency. With no transaction the
+        // consumers take §5.2's null-base row, which is the honest answer for a value whose lineage
+        // cannot be proved — a projection is not owed, and a wrong one is worse than none.
+        state.overflowBoundEffects.transaction = undefined
+        // R10 — and the FLAG, which is the load-bearing half. Clearing the transaction alone leaves
+        // the state indistinguishable from a caller that never bound one, and that path reads the
+        // shared scalar (R4's deliberately preserved unbound behaviour) — handing the unproved
+        // number straight back. Refusal is a DECISION, and this is what records it as one.
+        state.overflowBoundEffects.projectionRefused = true
+    }
+    if (continuation === "continued") {
+        // P moved, so the executable counter is re-resolved: this call also refreshes
+        // `projectionBasisId`, which the first-use notice gate and §5.4's degraded labels read.
+        // Leaving the pre-continuation basis id there would disclose an arithmetic that did not
+        // denominate this projection.
+        resolveTransactionCounter(state, projectionTransaction)
+    }
 
     // §9.4 F2-FIRST-PROJECTION is NOT retired here, deliberately.
     //
@@ -792,6 +1766,16 @@ export function updateContextUsage(
 
     // --- applier (the ONLY writer of accounting-mutated fields) ------------
     applyContextUsageTransition(state, outcome.transition)
+
+    // CP-ctx-058 §5.3 step 1 — "finalize the base from the same transition before mutation."
+    //
+    // HERE, and not earlier: the transition has just been applied, so `lastTokenCount` is this
+    // transaction's own base; and not later, because `applyManagement` rebuilds the message array
+    // further down the transform and queue-first preflight can write a new count on top. This is
+    // the last valid scalar §5.4's request-boundary rule retains when a later dependent valuation
+    // fails — which is what makes the field load-bearing rather than a record of itself.
+    projectionTransaction.base = state.contextAwareness.lastTokenCount
+    projectionTransaction.countedScope = state.ordinaryCounterEpoch
 
     if (outcome.transition.ordinary.epochRelation !== "same") {
         recomposeStagedPlan(
@@ -1046,9 +2030,10 @@ function logContextUsage(
         ordinaryApiModelId: transition.ordinary.readingIdentity.apiModelId,
         ordinaryBodyProfileId: parseOrdinaryCounterEpoch(transition.ordinary.counterEpoch)
             ?.bodyProfileId,
-        legacyPathCurrentSource: state.ordinaryCounterpart.current?.source,
-        legacyPathCurrentCount: state.ordinaryCounterpart.current?.legacyCount,
-        legacyPathBaselineCount: state.ordinaryCounterpart.baseline?.legacyCount,
+        // CP-ctx-058 L6b — `legacyPathCurrentSource`, `legacyPathCurrentCount` and
+        // `legacyPathBaselineCount` are RETIRED here. They reported the twin's witness; §5.5 row 6
+        // retires twin-only telemetry while preserving the ordinary/planned/bound-real
+        // distinctions. `ordinaryBodyProfileId` above remains the truthful basis field.
     })
 }
 
@@ -1083,6 +2068,66 @@ export function preflightOverflowAccounting(
     // rule is per-STEP, not per-reading.
     state.overflowBoundEffects.counter = resolveOverflowCounterIdentity(config, messages)
 
+    // CP-ctx-058 R11 — RETIRE THE PREVIOUS TRANSFORM'S REFUSAL. This is the measured defect.
+    //
+    // This binder mutates `overflowBoundEffects` IN PLACE rather than replacing it, so a refusal
+    // set on step N survived every later step: the audit drove a valid new transaction on step N+1
+    // — a genuine reading binding base 12,010, and an armed baseline binding 45,000 — and watched
+    // `getProjectionBase` return null anyway, because the flag still said "refused". The transport
+    // floor went blind on a session whose lineage was perfectly provable, and stayed blind.
+    //
+    // Cleared at the binding point, not at the continuation below, because a step that binds and
+    // then finds nothing to continue has still made no refusal. Refusal is set exclusively by THIS
+    // transform's own continuation outcome, which is what the "still refuses" control pins.
+    state.overflowBoundEffects.projectionRefused = false
+
+    // CP-ctx-058 §5.3 step 2 on the OVERFLOW-ONLY path, bound at the same point and for the same
+    // reason as the identity above: before the scan, because a step that installs no reading still
+    // reaches `applyManagement` and still projects.
+    //
+    // P IS Q HERE, and that is §5.2's first row rather than a shortcut. The base this path writes
+    // below is a RAW PROVIDER MEASUREMENT for the outgoing model — `provenance: "measured"`, taken
+    // fresh each step, with no ordinary HOLD path to retain an older estimate (the counterpart is
+    // explicitly cleared at the `setContextCount` call). So the profile justified for the outgoing
+    // request is the profile the base belongs to. The retained epoch is the fallback, not the
+    // preference: it is the only lineage left when the outgoing identity qualifies nothing, and it
+    // is what §5.2's fifth row means by "carry the projection origin/descriptor explicitly,
+    // especially overflow-only" — the ordinary epoch alone is insufficient evidence here.
+    const overflowOnlyLookup = state.modelLimitsFor
+        ? {
+              providerId: state.modelLimitsFor.providerId,
+              modelId: state.modelLimitsFor.modelId,
+              apiModelId: state.modelLimitsFor.apiModelId ?? null,
+          }
+        : null
+    const outgoingCounter =
+        overflowOnlyLookup && state.ordinaryCounters
+            ? state.ordinaryCounters.resolvePreferred(overflowOnlyLookup)
+            : null
+    const overflowOnlyEpoch =
+        (overflowOnlyLookup && outgoingCounter
+            ? buildOrdinaryCounterEpoch(overflowOnlyLookup, outgoingCounter)
+            : null) ?? state.ordinaryCounterEpoch
+    const overflowOnlyTransaction = buildOverflowProjectionTransaction({
+        identity: state.overflowBoundEffects.counter,
+        // The SYNTHETIC epoch stays here, and legitimately: with no ordinary accounting on this
+        // branch it is the only way this session obtains a P at all.
+        epoch: overflowOnlyEpoch,
+        // R8 — but E FOR THE GATE is the retained ordinary epoch, never the synthetic one. Supplying
+        // `overflowOnlyEpoch` for both compared P against itself, so this binder reported
+        // `requiresPValuation: false` on the identical case the ordinary binder reported `true` —
+        // admitting an E-valued queue against a projection in another arithmetic, on the one path
+        // with no ordinary accounting to catch it afterwards.
+        ordinaryEpoch: state.ordinaryCounterEpoch,
+        // No ordinary HOLD path exists on this branch, so §5.2 row 4's held-legacy case cannot
+        // arise here — asserted by construction rather than inferred from an absent baseline.
+        heldLegacy: false,
+        base: state.contextAwareness.lastTokenCount,
+        outgoing: outgoingRequestIdentity(state),
+    })
+    state.overflowBoundEffects.transaction = overflowOnlyTransaction
+    warnOnSynchronousFallbacks(state, logger, "overflow-only-binding")
+
     for (let i = messages.length - 1; i >= 0; i--) {
         const msg = messages[i]
         if (msg.info.role !== "assistant") continue
@@ -1107,10 +2152,18 @@ export function preflightOverflowAccounting(
             count,
             usagePct: displayCeiling > 0 ? Math.round((count / displayCeiling) * 100) : null,
             provenance: "measured",
-            // Overflow-only mode has no ordinary HOLD path; do not retain an unusable baseline
-            // witness merely because its display metadata remains available for diagnostics.
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+            // R1 — a raw provider measurement for the outgoing model. It establishes, which is also
+            // the boundary that ENDS a carried overflow lineage: this is the "genuine reading" half
+            // of §5.3 step 6's terminator, and it must not wear a previous projection's label.
+            basis: { kind: "establish" },
         })
+        // CP-ctx-058 §5.3 step 1 — the raw-reading rewrite UPDATES the transaction's base; it does
+        // not discard the bound basis. The distinction matters because this write is the only
+        // place an overflow-only step learns its number: binding before the scan and then leaving
+        // `base` at the pre-scan value would make the retained scalar describe the previous step,
+        // and §5.4's request-boundary rule retains it as *valid lineage* for a failed successor.
+        // P, origin and scope are untouched — the currency was settled before the scan.
+        overflowOnlyTransaction.base = state.contextAwareness.lastTokenCount
         state.contextAwareness.overflowReasoningCarry = reasoning
         if (state.contextAwareness.usableCapacity == null) {
             state.contextAwareness.usableCapacity =
@@ -1126,6 +2179,30 @@ export function preflightOverflowAccounting(
             reasoningInclusiveTokens: count + reasoning,
         })
         return
+    }
+
+    // CP-ctx-058 R2 — the overflow-only arm of §5.2 row 5, reached by FALLING OUT of the scan.
+    //
+    // The loop above returns as soon as it finds a tokenized assistant; arriving here means it
+    // found none, which on this path is exactly "no usable reading" — there is no ordinary
+    // transition to consult, and row 5 names this branch specifically ("especially overflow-only").
+    // Without it an overflow-only successor rebinds P from the epoch and re-prices growth already
+    // inside the O value, with no ordinary accounting anywhere to correct it.
+    const overflowOnlyContinuation = applyRetainedOverflowContinuation(
+        overflowOnlyTransaction,
+        state.contextCountBasis,
+    )
+    if (overflowOnlyContinuation === "continued") {
+        resolveTransactionCounter(state, overflowOnlyTransaction)
+    } else if (overflowOnlyContinuation === "refused") {
+        // R10 — same refusal on this branch, and it matters more here: with no ordinary accounting
+        // there is nothing downstream to notice that the projection continued on a guessed currency.
+        state.overflowBoundEffects.transaction = undefined
+        // R10 — and the FLAG, which is the load-bearing half. Clearing the transaction alone leaves
+        // the state indistinguishable from a caller that never bound one, and that path reads the
+        // shared scalar (R4's deliberately preserved unbound behaviour) — handing the unproved
+        // number straight back. Refusal is a DECISION, and this is what records it as one.
+        state.overflowBoundEffects.projectionRefused = true
     }
 }
 
@@ -2017,6 +3094,25 @@ export function createChatMessageTransformHandler(
             output.messages,
             modelLimitCatalogTimeoutMs,
         )
+        // CP-ctx-058 L1b-ii — TRANSFORM-HOOK INGRESS, the hot path. This is the last `await`
+        // before the synchronous accounting region immediately below, and that region may not
+        // yield.
+        //
+        // TWO dependencies, not one, and the second is the easy one to miss: `activeOrdinaryCounter`
+        // resolves the ACCEPTED EPOCH rather than today's model, so a session carrying a retained
+        // historical profile needs that profile prepared even when the outgoing model is different.
+        // Preparing only `modelLimitsFor` would leave exactly the mixed-model session unprepared.
+        //
+        // F-E — and a THIRD source, which no stored identity can stand in for: the raw provider
+        // reading this step selected. A cold session has no binding and no settled reading
+        // identity, yet a self-qualified route or a class proxy still selects a modern profile
+        // from that reading alone. The selection is passed in rather than taken inside the helper
+        // because `messages/sync` already imports from `state/ordinary-accounting`.
+        await prepareOrdinaryDependencies(state, selectProviderReading(output.messages))
+        // CP-ctx-058: the basis is settled here, but the DISCLOSURE is created near the end of the
+        // transform (beside `emitBasisNotices`) — see the L4 actual-use fix. Creating it at this
+        // point announced counting that had not happened yet, and in a step that counts nothing
+        // never happens at all.
         updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 
@@ -2309,7 +3405,10 @@ export function createChatMessageTransformHandler(
                 regionActive,
                 enabled: { prune: capabilities.prune, distill: capabilities.distill },
                 protectedTools: config.tools.settings.protectedTools,
-                countText: countTokens,
+                // CP-ctx-058 A4 — `countText: countTokens` REMOVED, not replaced. The fixed tier
+                // is now counted on the same basis as the census columns it is rendered beside,
+                // derived inside the adapter from one `decideObservationCounter` call. Passing a
+                // counter from here is what produced a Claude-2 `fixed` line under an o200k block.
                 // The ONE shared walk's per-tool allocation (`:1928`), not a second chronology.
                 toolStepAtPart: preManagementChronology.toolStepAtPart,
                 omitBodyProtected: checkpointRender,
@@ -2370,6 +3469,20 @@ export function createChatMessageTransformHandler(
             slog,
             pendingUserWarnings,
         )
+
+        // CP-ctx-058 A4/EP-12 — CREATION, placed here rather than at the ingress because A4
+        // discloses first ACTUAL USE. By this point the step's counting has run, so
+        // `hasCounterBeenUsed` is a fact about this step rather than a prediction about it; a
+        // transform that counted nothing leaves the gate closed and stays silent.
+        await noteBasisUseAtIngress(client, state, sessionID, slog, "context accounting")
+
+        // CP-ctx-058 A4/EP-12 — EMISSION, beside the existing drain rather than inside it.
+        //
+        // Not folded into `pendingUserWarnings`: that list is delivered to THIS session, while a
+        // basis notice is addressed to the OWNER's thread, which for a delegated child is a
+        // different session entirely. Sharing the list would silently retarget every notice to
+        // whichever session happened to raise it.
+        await emitBasisNotices(client, state, output.messages, slog)
 
         if (state.sessionId && saveSnapshotThisStep) {
             await slog.saveContext(state.sessionId, output.messages)
@@ -2484,6 +3597,12 @@ export function createCommandExecuteHandler(
             const _subArgs = args.slice(1)
             const isCliOnlyCommand = CLI_COMMAND_SET.has(subcommand)
 
+            // CP-ctx-058: command disclosures fire AFTER their handler (see the L4 actual-use
+            // fix), because the handler is what counts. They are attached to the branches that do
+            // ordinary counting — `context` and `sweep` — in a `finally`, so the sentinel each
+            // branch throws still propagates. A branch that counts nothing leaves the gate closed
+            // and stays silent, which is the correct outcome rather than a missing case.
+
             if (isCliOnlyCommand) {
                 const message = `${subcommand} is a CLI command for agents. Instruct the agent if you want management initiated.`
                 await sendIgnoredMessage(
@@ -2498,14 +3617,28 @@ export function createCommandExecuteHandler(
             }
 
             if (subcommand === "context") {
-                await handleContextCommand({
-                    client,
-                    state,
-                    config,
-                    logger: slog,
-                    sessionId: input.sessionID,
-                    messages,
-                })
+                try {
+                    await handleContextCommand({
+                        client,
+                        state,
+                        config,
+                        logger: slog,
+                        sessionId: input.sessionID,
+                        messages,
+                    })
+                } finally {
+                    // AFTER the handler: `analyzeTokens` is what counts, so only now is
+                    // "this basis did arithmetic for you" a fact. In a `finally` so a failing
+                    // handler still discloses a basis it already used.
+                    await discloseBasisAtCommandIngress(
+                        client,
+                        state,
+                        input.sessionID,
+                        messages,
+                        slog,
+                        "/icm context reporting",
+                    )
+                }
                 throw new Error("__ICM_CONTEXT_HANDLED__")
             }
 
@@ -2529,16 +3662,34 @@ export function createCommandExecuteHandler(
                     messages,
                     MODEL_LIMIT_CATALOG_TIMEOUT_MS,
                 )
-                await handleSweepCommand({
-                    client,
-                    state,
-                    config,
-                    logger: slog,
-                    sessionId: input.sessionID,
-                    messages,
-                    args: _subArgs,
-                    workingDirectory,
-                })
+                // CP-ctx-058 A4/EP-12 — THE command-first first-use ingress, and the only one.
+                //
+                // Sweep is the sole command branch that hydrates the current request before its
+                // handler, so it is the only one where a session ICM has never transformed still
+                // acquires a model identity — a genuine first use with no binder in sight. The
+                // hydrate must precede the handler; the DISCLOSURE must follow it, because the
+                // handler is what counts (L4 actual-use fix).
+                try {
+                    await handleSweepCommand({
+                        client,
+                        state,
+                        config,
+                        logger: slog,
+                        sessionId: input.sessionID,
+                        messages,
+                        args: _subArgs,
+                        workingDirectory,
+                    })
+                } finally {
+                    await discloseBasisAtCommandIngress(
+                        client,
+                        state,
+                        input.sessionID,
+                        messages,
+                        slog,
+                        "sweep valuation",
+                    )
+                }
                 throw new Error("__ICM_SWEEP_HANDLED__")
             }
 

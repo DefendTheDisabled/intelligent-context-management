@@ -23,6 +23,7 @@ import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
 import {
     createTestSessionState as createRawSessionState,
+    recordAliasProvenance,
     establishTestOrdinaryEpoch,
     TEST_REQUEST_OBSERVATION,
 } from "./ordinary-epoch-fixture.js"
@@ -105,6 +106,11 @@ function conversation(): any[] {
                 sessionID: SES,
                 role: "assistant",
                 time: { created: 200 },
+                // CP-ctx-058 L4b: this is THE first reading — it carries the input-side total the
+                // fixed tier subtracts from — so it must be attributable. Duty unchanged; see the
+                // rationale in `cp047-fixed-tier.test.ts`.
+                providerID: "anthropic",
+                modelID: "claude-opus-5",
                 tokens: { input: 40_000, output: 500, cache: { read: 0, write: 12_000 } },
             },
             parts: [
@@ -217,6 +223,11 @@ function adapterInput(overrides: any = {}): any {
     const raw = conversation()
     const presented = conversation().slice(2)
     const state = overrides.state ?? stateFor()
+    // CP-ctx-058 L4 fixes 2 (R2): attribute the readings in `raw`, which is what
+    // `findFirstProviderReading` consumes. An alias on `info` is not attribution, and an
+    // unattributable first reading now withholds the fixed tier — which changes this block enough
+    // to fail its grid guard. Duty unchanged; see `recordAliasProvenance`.
+    recordAliasProvenance(state, raw as any)
     assignMessageRefs(state, presented as any)
     const activeTable = buildManagementActiveView(state, presented as any, state.toolParameters.keys())
     return {

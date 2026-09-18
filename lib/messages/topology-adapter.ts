@@ -52,9 +52,12 @@ import {
     censusComposition,
     decideObservationCounter,
     deriveFixedTier,
+    firstReadingSharesBasis,
+    FIXED_TIER_CAUSES,
     type CallbackVerdict,
     type CensusInput,
 } from "./context-observation"
+import { countInformational } from "./informational-basis"
 import { bodyProtectedColumnApplies, bodyProtectedUnits, type AdmissionInputs } from "./body-protected"
 import { buildTopologyObservation } from "./topology-observation"
 import { renderTopology, renderTopologyUnavailable } from "./topology-surface"
@@ -80,8 +83,32 @@ export interface TopologyAdapterInput {
     readonly enabled: { readonly prune: boolean; readonly distill: boolean }
     /** `tools.settings.protectedTools` — the BODY list, never the compress list (§5.1/§5.2). */
     readonly protectedTools: readonly string[]
-    /** The counter for the first user message's local count (§2.6's subtraction). */
-    readonly countText: (text: string) => number
+    /**
+     * TEST-ONLY injection of the counter for §2.6's first-user-message subtraction.
+     *
+     * CP-ctx-058 A4 — OPTIONAL, and PRODUCTION MUST NOT PASS IT. The fixed tier is subtracted from
+     * a provider reading and rendered in the SAME block as the census columns, so it must be
+     * counted on the same basis; deriving it from `decideObservationCounter` below is what
+     * guarantees that. The shipped form was REQUIRED and `hooks.ts` satisfied it with Claude-2
+     * arithmetic, so on any non-Claude session the block reported its columns under the session's
+     * profile and its `fixed` line under Claude-2 — one block, two bases, differenced against a
+     * third number.
+     *
+     * KEPT UNDER ITS OWN NAME, and the reason is a measured one rather than inertia. Renaming it
+     * to `countTextOverride` was tried and reverted: only 2 of its 5 call sites are fresh literals
+     * assigned to a typed target, so TypeScript's excess-property check reported those two and was
+     * structurally blind to the other three — one behind `} as any)`
+     * (`cp047-fixed-tier-user-endpoint.test.ts`), two behind an un-annotated helper return
+     * (`cp047-topology-adapter.test.ts`). A rename would have left those three passing a dead
+     * property into the void while their EXACT tier figures were computed from it. The rename's
+     * only guard applies to directly-typed literals, which is precisely the set the compiler
+     * already polices — so it bought naming clarity and no new enforcement, at the cost of three
+     * silent breakages.
+     *
+     * Four CP-047 suites assert exact tier figures against a deterministic `ceil(length / 4)`
+     * counter, which is stronger coverage than "not zero"; this seam is what lets them.
+     */
+    readonly countText?: (text: string) => number
     /**
      * `stepChronology(...).toolStepAtPart` — forwarded to the spine, used by nothing here.
      *
@@ -210,14 +237,66 @@ export interface TopologyView {
 export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
     const { state, presented, raw, activeTable, activeBlocks, callbacks, regionActive } = input
 
+    // CP-ctx-058 A4 — ONE decision, resolved BEFORE the fixed tier rather than after it.
+    //
+    // The hoist is the fix, not a tidy-up: the tier and the census columns are rendered in one
+    // block and differenced against one provider reading, so they must be counted on one basis.
+    // Resolving the decision after the tier was derived is precisely what allowed the caller to
+    // supply a different counter for the tier without anything noticing.
+    const decision = decideObservationCounter(state)
+    // The endpoint counter PRESERVES WITHHOLDING. `input.countText` stays the test seam it always
+    // was (and keeps its `number` contract); the production default returns `number | undefined`.
+    const countEndpoint = (text: string): number | undefined =>
+        input.countText ? input.countText(text) : countInformational(decision, text)
+
     // --- the fixed tier, from the STORED array's two endpoints (§2.6, D-8) -------------------
+    //
+    // ⚠ THE `?? 0` THAT USED TO BE HERE WAS A FABRICATION, and the argument defending it was
+    // wrong in a way worth recording rather than deleting. It claimed a count failure "would
+    // likewise be discarded with the census, which fails the same way one line later". It does
+    // not: the census counts each unit's text SEPARATELY, while this endpoint counts the opening
+    // message's parts JOINED. A counter that throws on the joined string can succeed on every
+    // part of it — which the audit demonstrated, injecting failure for exactly one joined
+    // endpoint and watching the census succeed, the request complete, and topology publish a
+    // fabricated fixed tier beside healthy columns. CENSUS SUCCESS DOES NOT ESTABLISH ENDPOINT
+    // SUCCESS, so the endpoint's own failure is now preserved and reported.
     const firstReading = findFirstProviderReading(raw)
     const firstUserText = firstAuthoredUserText(raw)
+
+    // OWNERSHIP IS CHECKED BEFORE THE COUNT, for two reasons: a mismatch disqualifies the
+    // subtraction in principle (so counting would be work whose result must be discarded), and
+    // when both faults are present the mismatch is the deeper diagnosis — a successful count
+    // would not rescue it.
+    // CP-ctx-058 L4 fixes 2 (R2) — the ownership VALUE is consumed, never coerced.
+    //
+    // This read `!firstReadingSharesBasis(...)` while that function returned a boolean. When it
+    // became a three-valued union the expression silently became `!<non-empty string>` — always
+    // `false` — so the gate hung permanently OPEN and withheld nothing. TypeScript cannot object,
+    // because negating a string is legal; only reading the call sites found it.
+    const ownership =
+        firstReading === null
+            ? "shares"
+            : firstReadingSharesBasis(state, firstReading.info as any, decision)
+    const endpointOwnershipCause =
+        ownership === "mismatch"
+            ? FIXED_TIER_CAUSES.endpointBasisMismatch
+            : ownership === "unknown"
+              ? FIXED_TIER_CAUSES.endpointIdentityUnknown
+              : null
+    const firstUserTokens =
+        endpointOwnershipCause !== null || firstUserText === null ? null : countEndpoint(firstUserText)
+    const endpointUnusable =
+        endpointOwnershipCause ??
+        (firstUserText !== null && firstUserTokens === undefined
+            ? FIXED_TIER_CAUSES.endpointUncountable
+            : null)
+
     const fixed = deriveFixedTier({
         firstReadingInputSide: firstReading ? inputSideTotal((firstReading.info as any).tokens) : null,
-        // `countText("")` is 0 — a real count of an empty opening prompt. Only ABSENCE is a
+        // A count of `""` is 0 — a real count of an empty opening prompt. Only ABSENCE is a
         // missing endpoint, so ask whether the message was found, not whether it counted to zero.
-        firstUserTokens: firstUserText === null ? null : input.countText(firstUserText),
+        firstUserTokens: firstUserTokens ?? null,
+        endpointUnusable,
     })
 
     // --- the census over the PRESENTED array --------------------------------------------------
@@ -230,7 +309,6 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
         withheldRegionKeys: state.overflowWithheldRegionKeys ?? new Set<string>(),
     }
     const census = censusComposition(censusInput)
-    const decision = decideObservationCounter(state)
 
     // --- region grants, converted HERE because this is the only place holding both encodings ----
     // `promotedCallIds` keys a granted region by `regionGrantKey`; a `callback-region` unit's owner

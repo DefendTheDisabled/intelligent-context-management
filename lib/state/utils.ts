@@ -123,6 +123,65 @@ export function isStepProtected(
     return !state.resetActive && enabled && steps > 0 && state.currentStep - step < steps
 }
 
+/** Which side of the anchor message's own reading one of its parts sits on. */
+export type AnchorPartSide = "pre" | "post"
+
+/**
+ * CP-ctx-058 L9-R1 — THE ONE ANCHOR DECISION, AT PART GRANULARITY.
+ *
+ * ONE RULE, FOUR READERS: the E partition (`isPreAnchorOperation`), the P partition
+ * (`priceViewInProjectionCurrency`), the growth walk's `i === anchorIdx` branch, and that walk's
+ * covered-part recount. Before this function they answered the same question two ways, in opposite
+ * directions — both partitions called the WHOLE anchor message pre-anchor, while the walk charged
+ * EVERY tool part on it "regardless of the anchor rule" — so one prune of a tool output there moved
+ * the base AND the growth term and the projection fell by 2S for a saving of S (measured 429/429 in
+ * P, 112/112 at P = E, against 389/0 for a genuinely pre-anchor target; plan §7.67 R1).
+ *
+ * THE STEP NOTION IS `stepChronology`'s, NOT A SECOND ONE. A step is delimited by a `step-start`
+ * part, exactly as `deliveryStep` and `currentStep` are counted above; this asks WHERE a part sits
+ * relative to the last such delimiter in its own message, and mints no new definition of "step".
+ * The question is local to one message because the quantity it decides is: the host appends every
+ * `step-start` and `step-finish` to the SAME assistant message and OVERWRITES
+ * `assistantMessage.tokens` at each step-finish (`session/processor.ts:709-746`), so a message's
+ * reading is its FINAL step's usage. A tool part carried in an earlier step of that message was
+ * inside the input that final usage measured — the base holds it, and the walk's charge for it is a
+ * standing conservative over-charge. A part at the message's final step was produced after the
+ * reading — the base never held it, so subtracting its saving from the base removes a saving that
+ * was never there: an UNDER-projection, the one error direction the transport floor cannot absorb.
+ *
+ * `null` MEANS THE MESSAGE CARRIES NO STEP BOUNDARY AT ALL, so no part of it can be classified —
+ * and every consumer answers such a message exactly as it did before this rule existed. That is
+ * deliberate, and it is what scopes the repair to the evidence that supports it. A message holding
+ * a provider reading but no `step-start` is not a production shape: the host emits one per step to
+ * the same assistant message, and the reading is written by that step's own step-finish. It IS the
+ * ordinary shape of this project's TEST fixtures, where neither "pre" nor "post" would be a
+ * measurement — each would merely pick which of the two disagreeing surfaces to silently rewrite.
+ * So the function declines, the partitions keep calling such a message pre-anchor, the growth walk
+ * keeps charging its tool parts, and the 2S double-count survives only where it cannot be
+ * adjudicated. A part absent from `message.parts` answers `null` for the same reason.
+ *
+ * SCOPE: this decides a PART's side, and only for the anchor message. An operation positioned by a
+ * whole message rather than by one of its tool parts — a compress range, a block's anchor, a
+ * region's callback parent — is not split by it; those keep the message-granular index rule, since
+ * a whole message leaving the view removes both halves at once and an operation-granular boolean
+ * cannot express that split.
+ *
+ * O(n) in the message's own parts, and called only for the ANCHOR message.
+ */
+export function anchorPartSide(message: WithParts, part: unknown): AnchorPartSide | null {
+    const parts = Array.isArray(message?.parts) ? message.parts : []
+    if (!parts.some((candidate: any) => candidate?.type === "step-start")) return null
+    let seen = false
+    for (const candidate of parts) {
+        if (candidate === part) {
+            seen = true
+            continue
+        }
+        if (seen && (candidate as any)?.type === "step-start") return "pre"
+    }
+    return seen ? "post" : null
+}
+
 export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // Request attempts do not survive compaction; the accepted binding stays with the retained count.
     state.ordinaryRequestObservations.clear()
@@ -220,8 +279,6 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // CP-ICM-sticky-baseline-accounting: compaction renumbers messages → the anchor id/createdAt
     // are invalid. Clear the baseline + its (now-moot) deferred-validation flag.
     state.contextAwareness.postManagementBaseline = null
-    // The retained count keeps its CURRENT V1/L witness; only the invalidated anchor branch dies.
-    state.ordinaryCounterpart.baseline = null
     state.postManagementBaselineNeedsValidation = false
     // CP-ICM-reasoning-token-overflow-accounting (M3): every baseline-null path clears the paired
     // carry, else a live carry orphans against the nulled baseline and leaks into the next

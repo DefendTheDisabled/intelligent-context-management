@@ -1,11 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { productionFixture, observe, message } from "./cp054-production-fixture.js"
-import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
-import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
-import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
-import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
 import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression.js"
@@ -41,22 +37,13 @@ const IDENTITY = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "
 const CHILD = "ses_child00000000000000000000000000"
 
 async function fixture() {
-    const selected = createOrdinaryBodyCounter(
-        SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
-        (t) => LEGACY_BODY_COUNTER.count(t) + 1,
-    )
-    const registry = await createOrdinaryCounterRegistry({
-        legacyCounter: LEGACY_BODY_COUNTER,
-        logger: { info() {}, debug() {}, warn() {}, error() {} } as any,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
-        selectedCounterLoader: async () => selected,
-    })
+    const { registry } = await injectedModernRegistry()
     const f = productionFixture({ identity: IDENTITY, ordinaryCounters: registry })
     setContextCount(f.state, {
         count: 19_999,
         usagePct: 100,
         provenance: "measured",
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+        basis: { kind: "establish" },
     })
     return f
 }
@@ -149,8 +136,13 @@ describe("Gate C2 R1 — region valuation asks survival of the authoritative tra
             /SMALL REGION/,
             "fixture: the committed replacement really renders in the current presentation",
         )
-        // FIXTURE GUARD — the two currencies must differ, or the pair asserts one number twice.
-        assert.notEqual(expected.ordinary, expected.legacy, "fixture: M != L discriminates")
+        // FIXTURE GUARD — the foil must differ from the figure under test, or the equality below
+        // is satisfiable by the WRONG counter. CP-ctx-058 L6b retired the op's own `legacyTokens`
+        // (§5.5 row 3), so this is no longer "the two currencies the op reports": `expected.legacy`
+        // is now a CONFUSABLE FOIL computed directly from the registry's surviving Claude-2 counter
+        // over the identical removal set and view. Keeping it is what stops `op.liveRemoved ===
+        // expected.ordinary` passing on a staging path that counted in the discarded currency.
+        assert.notEqual(expected.ordinary, expected.legacy, "fixture: the foil discriminates")
 
         await f.compress()
         const op: any = f.state.stagedOps.at(-1)
@@ -160,7 +152,12 @@ describe("Gate C2 R1 — region valuation asks survival of the authoritative tra
             "fixture: the Task stub's message is INSIDE the removal set, isolating survival from correlation",
         )
         assert.equal(op.liveRemoved, expected.ordinary, "M values the committed region, not raw")
-        assert.equal(op.legacyTokens.removed, expected.legacy, "L values it too")
+        // CP-ctx-058 L6b RETIRED the second assertion here — `op.legacyTokens.removed ===
+        // expected.legacy`, "L values it too". §5.5 row 3 removes per-target `legacyTokens` from
+        // every staged operation, so the op no longer reports a second figure to compare. Its
+        // duty (the survival domain is the same whichever counter prices it) is not lost: it was
+        // always a statement about the REMOVAL SET and the VIEW, both of which the surviving foil
+        // above is computed over, and the foil now discriminates the one figure that remains.
     })
 
     it("CONTROL unmanaged region: still priced as raw", async () => {

@@ -1,0 +1,665 @@
+{
+  "landing": "CP-ctx-058 L6b - L5-era re-run against the post-removal tree - part a",
+  "note": "Built, not hand-written. One row per distinct (file, find, replace) triple across every cp058-l5*, cp058-transferred-rerun and cp058-r7-csv-rerun manifest whose find still applies; sources carries every manifest::id that shared the triple. Rows whose find was already NOTFOUND at 033d5cc are EXCLUDED and listed in the build log - they were re-pointed by later rounds before L6b existed, and the harness would abort the whole run at the first of them. expectKills carries only names that still exist in tests/; any name the L6b test wave retired is recorded in lostKills on the row rather than dropped. THREE ROWS WERE RE-AIMED BY THIS LANDING and appended at the end, marked '(L6b re-aim)': cp058-l5b-b2ii's am/ao/ax were the only mutations in the whole corpus whose find string was broken BY L6b (established by running the same find test against the 033d5cc blob and the WIP tip - every other NOTFOUND was already broken before L6b existed). All three were pure twin-term breakages with surviving ordinary duties, so all three are re-aimed rather than retired.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "CALIBRATION-PROBE (=l6/df)",
+      "description": "Deterministic positive probe so each part calibrates on a row with a known kill. Duplicate of l6/df; its number is not a new measurement.",
+      "file": "lib/state/fingerprints.ts",
+      "find": "    return tagged(BOUND_V7, input)",
+      "replace": "    return tagged(BOUND_V7, { ...input, legacyPathEffects: { d: 3 } })",
+      "type": "probe",
+      "expectKills": [
+        "bound-v7"
+      ]
+    },
+    {
+      "id": "l5-post-audit-rerun/cx",
+      "description": "synthesized summary carriers are left unclassified, so a carrier standing where a PRE-anchor range was is scored post-anchor and the transaction base moves 0",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "    if (partition.preAnchorSummaryCarrierIds.has(messageId)) return \"pre\"",
+      "replace": "    if (false && partition.preAnchorSummaryCarrierIds.has(messageId)) return \"pre\"",
+      "type": "type-1",
+      "expectKills": [
+        "the bound projection removes the summary and credits what the live install credits",
+        "the after-view drops the removed range and the before-view still carries it"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::cx",
+        "cp058-l5b-ii-b-1c-partition.json::cx",
+        "cp058-l5b-ii-b-1c-r7.json::cx"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/cr",
+      "description": "the per-message framing term is dropped, so a message removed whole credits only its text",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        totals[side] += PER_MESSAGE_OVERHEAD",
+      "replace": "        totals[side] += 0",
+      "type": "type-1",
+      "expectKills": [
+        "a PHYSICALLY DISTINCT counter moves the figure — the counter is genuinely consulted"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::cr",
+        "cp058-l5b-ii-b-1c-own.json::cr",
+        "cp058-l5b-ii-b-1c-r7.json::cr",
+        "cp058-l5b-ii-b-1c.json::cr"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/cg",
+      "description": "the P valuation is never run, so an E-denominated figure adjusts a P-denominated base",
+      "file": "lib/hooks.ts",
+      "find": "    if (unvaluedTransaction?.requiresPValuation === true) {",
+      "replace": "    if (false && unvaluedTransaction?.requiresPValuation === true) {",
+      "type": "type-1",
+      "expectKills": [
+        "INSTALLS a legacy-E queue under a bytes-P projection, adjusting the base by the P figure",
+        "legacy-E x BYTELEN P installs, base adjusted in P",
+        "legacy-E x CLAUDE2x1.35 P installs, base adjusted in P"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::cg",
+        "cp058-l5b-ii-b-1c-own.json::cg",
+        "cp058-l5b-ii-b-1c-r7.json::cg",
+        "cp058-l5b-ii-b-1c.json::cg"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/ch",
+      "description": "a failed valuation falls through and installs anyway instead of retaining the queue",
+      "file": "lib/hooks.ts",
+      "find": "            )\n            return null\n        }\n        logger.info(\"Overflow queue valued in projection currency\", {",
+      "replace": "            )\n        }\n        logger.info(\"Overflow queue valued in projection currency\", {",
+      "type": "type-1",
+      "expectKills": [
+        "and the preflight turns that throw into retain-and-withhold, disclosed"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::ch",
+        "cp058-l5b-ii-b-1c-own.json::ch",
+        "cp058-l5b-ii-b-1c-r7.json::ch",
+        "cp058-l5b-ii-b-1c.json::ch"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/ci",
+      "description": "the base is adjusted by the E figure even when a P figure was produced",
+      "file": "lib/hooks.ts",
+      "find": "                      ? projectionEffect.preAnchorDelta",
+      "replace": "                      ? applied.preAnchorDelta",
+      "type": "type-1",
+      "expectKills": [
+        "INSTALLS a legacy-E queue under a bytes-P projection, adjusting the base by the P figure",
+        "legacy-E x BYTELEN P installs, base adjusted in P",
+        "legacy-E x CLAUDE2x1.35 P installs, base adjusted in P"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::ci"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/cj",
+      "description": "the P counter comes from an arbitrary source rather than the bound ProjectionCurrency",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "    return resolveTransactionCounter(valuationState, transaction)",
+      "replace": "    return { count: (t: string) => t.length, countBatch: (ts: string[]) => ts.join(\"\").length, kind: \"mutated-source\" } as any",
+      "type": "type-1",
+      "expectKills": [
+        "with P = E, design C's own figure equals both views priced with the E counter",
+        "an unresolvable projection profile throws ProjectionValuationError rather than a number",
+        "and the preflight turns that throw into retain-and-withhold, disclosed"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::cj",
+        "cp058-l5b-ii-b-1c-own.json::cj",
+        "cp058-l5b-ii-b-1c-r7.json::cj",
+        "cp058-l5b-ii-b-1c.json::cj"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/cn",
+      "description": "the after-view is rendered over the pre-install clone, so no queue effect is ever observed",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        renderValuationView(projected, afterMessages, input.config, input.logger)",
+      "replace": "        renderValuationView(valuationState, afterMessages, input.config, input.logger)",
+      "type": "type-1",
+      "expectKills": [
+        "sync prune + sync extract-distill: the after-view differs exactly where the queue acts",
+        "the after-view drops the removed range and the before-view still carries it",
+        "with P = E, design C's own figure equals both views priced with the E counter",
+        "mass after the last tokenized assistant lands post-anchor, not in the base's half"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::cn",
+        "cp058-l5b-ii-b-1c-own.json::cn",
+        "cp058-l5b-ii-b-1c-r7.json::cn",
+        "cp058-l5b-ii-b-1c.json::cn"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/cp",
+      "description": "the anchor partition is ignored, so post-anchor effects are charged to the projection base",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "            preAnchorDelta: before.pre - after.pre,",
+      "replace": "            preAnchorDelta: before.pre + before.post - (after.pre + after.post),",
+      "type": "type-1",
+      "expectKills": [
+        "mass after the last tokenized assistant lands post-anchor, not in the base's half"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::cp",
+        "cp058-l5b-ii-b-1c-own.json::cp",
+        "cp058-l5b-ii-b-1c-r7.json::cp",
+        "cp058-l5b-ii-b-1c.json::cp"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/cq",
+      "description": "the valuation runs against LIVE state instead of a clone, so a declined step leaves a trace",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        const valuationState = cloneStateForValuation(input.state)",
+      "replace": "        const valuationState = input.state",
+      "type": "type-1",
+      "expectKills": [
+        "live SessionState and output.messages are byte-identical across a SUCCESSFUL valuation",
+        "and across a DECLINED one — a failed valuation leaves no trace either"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::cq",
+        "cp058-l5b-ii-b-1c-own.json::cq",
+        "cp058-l5b-ii-b-1c-r7.json::cq",
+        "cp058-l5b-ii-b-1c.json::cq"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/cs",
+      "description": "the withholding rule is extended to the BOUND route, so a bound install stops crediting a block prune",
+      "file": "lib/state/staged-queue.ts",
+      "find": "    const withheld = bound",
+      "replace": "    const withheld = (bound && false)",
+      "type": "type-1",
+      "expectKills": [
+        "MEASURED: the live census across mint and block-prune install"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::cs",
+        "cp058-l5b-ii-b-1c-r7.json::cs",
+        "cp058-l5b-ii-b-1c-step0.json::cs",
+        "cp058-r7-csv-rerun.json::cs"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/ct",
+      "description": "the PERSISTED projection installs unbound while live installs bound - a persisted/live disagreement",
+      "file": "lib/tools/execute.ts",
+      "find": "        installStagedQueue(projected, prepared, bound, record),",
+      "replace": "        installStagedQueue(projected, prepared, null, record),",
+      "type": "type-1",
+      "expectKills": [
+        "the EXPLICIT path expresses it too, and its PERSISTED projection agrees with live"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::ct",
+        "cp058-l5b-ii-b-1c-r7.json::ct",
+        "cp058-l5b-ii-b-1c-step0.json::ct"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/cu",
+      "description": "the bound commit is never installed, so no route installs a block-removal record",
+      "file": "lib/state/staged-queue.ts",
+      "find": "    if (bound) installBoundCommit(state, bound)",
+      "replace": "    if (bound && false) installBoundCommit(state, bound)",
+      "type": "type-1",
+      "expectKills": [
+        "MEASURED: the live census across mint and block-prune install",
+        "the EXPLICIT path expresses it too, and its PERSISTED projection agrees with live",
+        "the bound projection removes the summary and credits what the live install credits"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::cu",
+        "cp058-l5b-ii-b-1c-r7.json::cu",
+        "cp058-l5b-ii-b-1c-step0.json::cu"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/cv",
+      "description": "the clone-bind is skipped, restoring the unbound projection R-C6 replaced",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "        const boundClone = bindPreparedQueue({",
+      "replace": "        const boundClone: any = false && bindPreparedQueue({",
+      "type": "type-1",
+      "expectKills": [
+        "the bound projection removes the summary and credits what the live install credits",
+        "the P != E production sequence binds twice on one tail and still installs",
+        "legacy-E x BYTELEN P installs, base adjusted in P",
+        "legacy-E x CLAUDE2x1.35 P installs, base adjusted in P"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::cv",
+        "cp058-l5b-ii-b-1c-r7.json::cv",
+        "cp058-l5b-ii-b-1c-rc6.json::cv",
+        "cp058-r7-csv-rerun.json::cv"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/cy",
+      "description": "activation is gated on ordinary awareness, so the OVERFLOW-ONLY binder never values in P",
+      "file": "lib/hooks.ts",
+      "find": "    if (unvaluedTransaction?.requiresPValuation === true) {",
+      "replace": "    if (config.contextAwareness.enabled && unvaluedTransaction?.requiresPValuation === true) {",
+      "type": "type-1",
+      "expectKills": [
+        "OVERFLOW-ONLY binder (contextAwareness.enabled=false): the same separation holds"
+      ],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::cy",
+        "cp058-l5b-ii-b-1c-r7.json::cy"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit-rerun/cz",
+      "description": "the step counter stops preferring the bound transaction, so P is re-resolved from the route after the E-derived write",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "    if (transaction) return resolveTransactionCounter(state, transaction)",
+      "replace": "    if (false && transaction) return resolveTransactionCounter(state, transaction)",
+      "type": "type-2",
+      "expectKills": [],
+      "sources": [
+        "cp058-l5-post-audit-rerun.json::cz",
+        "cp058-l5b-ii-b-1c-r7.json::cz"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit/da",
+      "description": "the valuation's partition ignores the projection's own anchor and asks the narrower 'is there a tokenized assistant' question again, so a full-projecting step calls the saving pre-anchor and the base double-subtracts it",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "    const anchorIndex = resolveOverflowAnchorIndex(state, messages)",
+      "replace": "    let anchorIndex = -1; for (let i = messages.length - 1; i >= 0; i--) { const t = (messages[i].info as any).tokens; if (messages[i].info.role === \"assistant\" && ((t?.output ?? 0) > 0 || (t?.reasoning ?? 0) > 0)) { anchorIndex = i; break } }",
+      "type": "type-1",
+      "expectKills": [
+        "P != E, FULL PROJECTION via the bound record: the saving is the growth term's, not the base's",
+        "P != E, FULL PROJECTION via the inherited-reading cutoff: the same answer, the other branch",
+        "COMPRESS under full projection: the partition follows the same rule for a kind that removes messages"
+      ],
+      "sources": [
+        "cp058-l5-post-audit.json::da"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit/db",
+      "description": "the base adjustment ignores the walk's anchor, so an E-denominated pre-anchor half still moves the base on a step whose growth term already covers the whole view",
+      "file": "lib/hooks.ts",
+      "find": "            const growthAnchorIndex = resolveOverflowAnchorIndex(state, messages)",
+      "replace": "            const growthAnchorIndex = 0",
+      "type": "type-1",
+      "expectKills": [
+        "P = E, FULL PROJECTION: the E figure is refused too - the gate is about the anchor, not the currency"
+      ],
+      "sources": [
+        "cp058-l5-post-audit.json::db"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5-post-audit/dc",
+      "description": "the stale-ordinary-epoch gate never fires, so a stale queue reaches the valuation and declines wearing the valuation-failure signature instead of its own cause",
+      "file": "lib/hooks.ts",
+      "find": "    if (hasStaleOrdinaryEpochOperation(state)) {",
+      "replace": "    if (false && hasStaleOrdinaryEpochOperation(state)) {",
+      "type": "type-1",
+      "expectKills": [
+        "a stale ordinary epoch declines before any valuation work is done"
+      ],
+      "sources": [
+        "cp058-l5-post-audit.json::dc"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes-2/s",
+      "description": "an unqualified outgoing route collapses Q onto E, so a measured base binds the reading's profile",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    const measured = input.measuredBase === true",
+      "replace": "    const measured = input.measuredBase === true && input.outgoingProfile != null",
+      "type": "type-2",
+      "expectKills": [
+        "a measured base under an UNQUALIFIED Claude route takes claude2x1.35",
+        "an unknown non-Claude measured route takes bytelen"
+      ],
+      "sources": [
+        "cp058-l5a-fixes-2.json::s"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes-2/t",
+      "description": "the binder reads the PRE-transition baseline flag, so a reading that releases a HOLD still binds E",
+      "file": "lib/hooks.ts",
+      "find": "        holdBaseline?.active !== true ||",
+      "replace": "        holdBaseline?.active !== true ||\n        false &&",
+      "type": "type-1",
+      "expectKills": [
+        "a reading that RELEASES a real HOLD binds Q"
+      ],
+      "sources": [
+        "cp058-l5a-fixes-2.json::t"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes-2/v",
+      "description": "the journal output-revision valuation counts unguarded, so a counter throw escapes the request hook",
+      "file": "lib/messages/journal-reconciliation.ts",
+      "find": "    const counted = tryCount(counter, body)",
+      "replace": "    const counted = { ok: true as const, value: counter.count(body) }",
+      "type": "type-1",
+      "expectKills": [
+        "every journal body valuation routes through the guarded surface"
+      ],
+      "sources": [
+        "cp058-l5a-fixes-2.json::v"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes-2/w",
+      "description": "the notice gate tests only the ordinary fallback id, silencing overflow-only disclosure",
+      "file": "lib/hooks.ts",
+      "find": "    if (!ordinaryUsed && !projectionUsed) {",
+      "replace": "    if (!ordinaryUsed) {",
+      "type": "type-1",
+      "expectKills": [
+        "an unqualified overflow-only session that COUNTS emits one notice naming"
+      ],
+      "sources": [
+        "cp058-l5a-fixes-2.json::w"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes-2/x",
+      "description": "the projection basis is marked at RESOLUTION, so a transform that counts nothing discloses",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    basisId: string,\n): OverflowTokenCounter {\n    return {",
+      "replace": "    basisId: string,\n): OverflowTokenCounter {\n    markProjectionUse(state, basisId)\n    return {",
+      "type": "type-1",
+      "expectKills": [
+        "the mark fires on USE, not on resolution",
+        "a disclosable route that never COUNTS stays quiet"
+      ],
+      "sources": [
+        "cp058-l5a-fixes-2.json::x"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes-3/z",
+      "description": "the displaced replacement valuation counts unguarded, rejecting the hook on a stub failure",
+      "file": "lib/messages/journal-reconciliation.ts",
+      "find": "        const counted = tryCount(counter, text)\n        if (counted.ok) return counted.value\n        recordDegradation(transaction, \"displaced-replacement\")\n        return 0",
+      "replace": "        return counter.count(text)",
+      "type": "type-1",
+      "expectKills": [
+        "a counter failing ONLY on the displaced prune stub does not reject the hook"
+      ],
+      "sources": [
+        "cp058-l5a-fixes-3.json::z"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes-3/aa",
+      "description": "the region part valuation counts unguarded, rejecting the hook on a region-text failure",
+      "file": "lib/messages/journal-reconciliation.ts",
+      "find": "    const counted = tryCount(counter, text)\n    if (counted.ok) return counted.value\n    if (outcome) outcome.degraded = true\n    return degradedTokens(transaction, \"region-part-size\", text)",
+      "replace": "    return counter.count(text)",
+      "type": "type-1",
+      "expectKills": [
+        "a counter failing ONLY on the region text does not reject the hook"
+      ],
+      "sources": [
+        "cp058-l5a-fixes-3.json::aa"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes-3/ab",
+      "description": "the notice renders the ordinary fallback label instead of the basis that counted",
+      "file": "lib/hooks.ts",
+      "find": "                : `a general-purpose estimator (${\n                      !ordinaryUsed && projectionBasisId !== null\n                          ? projectionBasisId\n                          : selection.counter.profileId\n                  })`,",
+      "replace": "                : `a general-purpose estimator (${selection.counter.profileId})`,",
+      "type": "type-1",
+      "expectKills": [
+        "the notice renders the PROJECTION basis, not the ordinary fallback label"
+      ],
+      "sources": [
+        "cp058-l5a-fixes-3.json::ab"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes-3/ac",
+      "description": "an empty batch marks the basis, so a projection that counted nothing discloses",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "            if (texts.some((text) => text.length > 0)) markProjectionUse(state, basisId)",
+      "replace": "            markProjectionUse(state, basisId)",
+      "type": "type-1",
+      "expectKills": [
+        "a class-proxy overflow-only session with ZERO counts stays quiet"
+      ],
+      "sources": [
+        "cp058-l5a-fixes-3.json::ac"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes/m",
+      "description": "journal restoration counts unguarded, so a counter throw escapes the request hook",
+      "file": "lib/messages/journal-reconciliation.ts",
+      "find": "            const restored = tryCountBatch(counter, collectMessageContents(msg))",
+      "replace": "            const restored = { ok: false as const, cause: null }; compressionUndoGrowth += counter.countBatch(collectMessageContents(msg))",
+      "type": "type-2",
+      "expectKills": [
+        "the four restoration/suppression sites route through the guarded surface"
+      ],
+      "sources": [
+        "cp058-l5a-fixes.json::m"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes/n",
+      "description": "render suppression counts unguarded, so a counter throw escapes before the floor runs",
+      "file": "lib/messages/apply-management.ts",
+      "find": "        const restoredCharge = tryCountBatch(counter, collectMessageContents(msg))",
+      "replace": "        const restoredCharge = { ok: false as const, cause: null }; charge += counter.countBatch(collectMessageContents(msg))",
+      "type": "type-1",
+      "expectKills": [
+        "the four restoration/suppression sites route through the guarded surface"
+      ],
+      "sources": [
+        "cp058-l5a-fixes.json::n"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes/p",
+      "description": "the o200k primitive encodes STRUCTURALLY, collapsing literal marker text to one id",
+      "file": "lib/accounting/o200k-body-counter.ts",
+      "find": "    return encodeO200k(text, { disallowedSpecial: new Set() }).length",
+      "replace": "    return encodeO200k(text, { allowedSpecial: new Set([\"<|endoftext|>\"]) }).length",
+      "type": "type-2",
+      "expectKills": [
+        "a literal special-token string counts as TEXT on the overflow path",
+        "literal special-token strings count as TEXT on the overflow path"
+      ],
+      "sources": [
+        "cp058-l5a-fixes.json::p"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes/q",
+      "description": "a guarded early return keeps the previous step's transaction unmarked, presenting it as current",
+      "file": "lib/hooks.ts",
+      "find": "        state.overflowBoundEffects.transaction.stale = true",
+      "replace": "        void state.overflowBoundEffects.transaction",
+      "type": "type-1",
+      "expectKills": [
+        "does not carry YESTERDAY's transaction as if bound today"
+      ],
+      "sources": [
+        "cp058-l5a-fixes.json::q"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a-fixes/r",
+      "description": "overflow projection arithmetic records no use, so an unqualified overflow-only session discloses nothing [L6b RE-AIM: the named victim was renamed by the test wave from 'overflow arithmetic marks ordinary use'; same leaf, same duty.]",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    markCounterUsed(scope, counterId)",
+      "replace": "    void counterId",
+      "type": "type-1",
+      "expectKills": [
+        "overflow arithmetic records PROJECTION use, distinctly from ordinary use"
+      ],
+      "sources": [
+        "cp058-l5a-fixes.json::r"
+      ],
+      "lostKills": [
+        "overflow arithmetic marks ordinary use"
+      ]
+    },
+    {
+      "id": "l5a/a",
+      "description": "consumers stop reading the bound transaction, so P is re-resolved mid-transaction",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "    if (transaction) return resolveTransactionCounter(state, transaction)",
+      "replace": "    if (transaction && false) return resolveTransactionCounter(state, transaction)",
+      "type": "type-1",
+      "expectKills": [
+        "a provider-measured base is admitted unchanged",
+        "a resumed legacy HOLD takes its UNSCALED legacy descriptor",
+        "an ordinary-derived write mid-step does not change the bound profile"
+      ],
+      "sources": [
+        "cp058-l5a.json::a"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a/c",
+      "description": "a failed candidate count is credited from byte length instead of dropping the candidate",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "            const outputAttempt = tryCount(counter, p.state.output)\n            if (!outputAttempt.ok) {\n                recordDroppedCandidate(transaction, p.callID)\n                continue\n            }\n            const outputTokens = outputAttempt.value",
+      "replace": "            const outputAttempt = tryCount(counter, p.state.output)\n            const outputTokens = outputAttempt.ok ? outputAttempt.value : Buffer.byteLength(p.state.output, \"utf8\")",
+      "type": "type-1",
+      "expectKills": [
+        "a failed candidate is DROPPED with zero credit"
+      ],
+      "sources": [
+        "cp058-l5a.json::c"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a/h",
+      "description": "the held-legacy row loses its profile, so x1.35 is applied to an estimate that already is the old value",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "        descriptor && (!isLegacy || input.heldLegacy)",
+      "replace": "        descriptor && !isLegacy",
+      "type": "type-1",
+      "expectKills": [
+        "a resumed legacy HOLD takes its UNSCALED legacy descriptor"
+      ],
+      "sources": [
+        "cp058-l5a.json::h"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a/j",
+      "description": "resolveQueueCurrencyIdentity rescans the mutable user model instead of reading the bound P",
+      "file": "lib/messages/overflow-protection.ts",
+      "find": "    const model = transaction ? null : (getLastUserMessage(messages)?.info as any)?.model\n    const counter = resolveStepOverflowCounter(state, config, messages)",
+      "replace": "    const model = (getLastUserMessage(messages)?.info as any)?.model\n    const counter = resolveOverflowCounter(config, messages)",
+      "type": "type-1",
+      "expectKills": [
+        "queue currency reads the bound transaction instead of rescanning"
+      ],
+      "sources": [
+        "cp058-l5a.json::j"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5a/k",
+      "description": "a HOLD-walk count failure escapes the request hook, preventing overflow from running at all",
+      "file": "lib/messages/sync.ts",
+      "find": "                if (!(cause instanceof OrdinaryAccountingError)) throw cause",
+      "replace": "                throw cause",
+      "type": "type-1",
+      "expectKills": [
+        "a failed HOLD growth walk DECLINES the update and retains the last valid scalar"
+      ],
+      "sources": [
+        "cp058-l5a.json::k"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5b-b1/ar",
+      "description": "logQueueExecuted reports a constant path label again, so a bound commit is recorded in the field corpus as a staged-placeholder application",
+      "file": "lib/state/staged-queue.ts",
+      "find": "    const legacyPath = LEGACY_PATH_LABEL[result.representation]",
+      "replace": "    const legacyPath = \"V2-staged-placeholder\"",
+      "type": "unknown-measure-it",
+      "expectKills": [
+        "the label is read off the applied arm, at every caller that logs one",
+        "both application paths report the same representation for the same queue"
+      ],
+      "sources": [
+        "cp058-l5b-b1.json::ar"
+      ],
+      "lostKills": []
+    },
+    {
+      "id": "l5b-b1/ao",
+      "description": "a failed real-summary valuation escapes instead of reporting the staged plan under its own label, converting an accounting failure into a failed application",
+      "file": "lib/state/staged-queue.ts",
+      "find": "            { error, representation: staged.representation },\n        )\n        return staged",
+      "replace": "            { error, representation: staged.representation },\n        )\n        throw error",
+      "type": "unknown-measure-it",
+      "expectKills": [
+        "5.4: an uncountable summary reports the STAGED PLAN under its own label, and applies anyway"
+      ],
+      "sources": [
+        "cp058-l5b-b1.json::ao"
+      ],
+      "lostKills": []
+    }
+  ]
+}

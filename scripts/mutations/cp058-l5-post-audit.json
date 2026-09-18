@@ -1,0 +1,48 @@
+{
+  "landing": "CP-ctx-058 L5 post-audit fixes - one projection anchor for the base adjustment, and the stale gate above the valuation",
+  "note": "knownRed is transferred PROGRAMMATICALLY from cp058-l5b-ii-b-1c-r7.json, never retyped. All three targets were verified to resolve EXACTLY ONCE before the run.\n\nWHAT THIS LANDING FIXED. The L5 audit (relay 2026-09-16T22-44) measured that a queue removing S moved the projection by 2S whenever the projection full-projects: hooks.ts subtracted the pre-anchor half from the transaction base while the growth walk, anchored at -1, re-measured the whole view including that same material. The two sites asked DIFFERENT functions for one anchor - preAnchorMessageIdsOf asked \findLastTokenizedAssistantIndex, the walk asks \resolveOverflowAnchorIndex. Measured before the repair: 389 in P, 112 in E, an UNDER-projection.\n\nWHY THREE MUTATIONS AND NOT ONE. The repair has two arms that fail independently: the partition source (which carries P) and the base gate (which carries E, where no valuation runs at all). A single mutation would leave whichever arm it missed uncovered, and the two arms are reached by different currencies. dc covers the separate ordering fix.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "da",
+      "description": "the valuation's partition ignores the projection's own anchor and asks the narrower 'is there a tokenized assistant' question again, so a full-projecting step calls the saving pre-anchor and the base double-subtracts it",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "    const anchorIndex = resolveOverflowAnchorIndex(state, messages)",
+      "replace": "    let anchorIndex = -1; for (let i = messages.length - 1; i >= 0; i--) { const t = (messages[i].info as any).tokens; if (messages[i].info.role === \"assistant\" && ((t?.output ?? 0) > 0 || (t?.reasoning ?? 0) > 0)) { anchorIndex = i; break } }",
+      "type": "type-1",
+      "expectKills": [
+        "P != E, FULL PROJECTION via the bound record: the saving is the growth term's, not the base's",
+        "P != E, FULL PROJECTION via the inherited-reading cutoff: the same answer, the other branch",
+        "COMPRESS under full projection: the partition follows the same rule for a kind that removes messages"
+      ],
+      "expectKillsNote": "THE AUDIT'S OWN SPECIFIED RESTORING MUTATION: 'replace the repaired partition source with findLastTokenizedAssistantIndex(messages) unconditionally'. It is spelled INLINE rather than by calling that function, because the repair removed the import and a replacement naming an unimported symbol would die of a ReferenceError - a kill that proves nothing about the partition. The inline predicate is \findLastTokenizedAssistantIndex's own widened rule (output > 0 OR reasoning > 0).\n\nTHE TWO ANCHORED CONTROLS MUST STAY GREEN, and that is what makes these kills mean something. 'CONTROL: P != E, ANCHORED' and 'CONTROL: P = E, ANCHORED' are the cases where the two resolvers AGREE, so the mutation cannot change their answer. If they died too, the assertions would be discriminating the arithmetic rather than the condition."
+    },
+    {
+      "id": "db",
+      "description": "the base adjustment ignores the walk's anchor, so an E-denominated pre-anchor half still moves the base on a step whose growth term already covers the whole view",
+      "file": "lib/hooks.ts",
+      "find": "            const growthAnchorIndex = resolveOverflowAnchorIndex(state, messages)",
+      "replace": "            const growthAnchorIndex = 0",
+      "type": "type-1",
+      "expectKills": [
+        "P = E, FULL PROJECTION: the E figure is refused too - the gate is about the anchor, not the currency"
+      ],
+      "expectKillsNote": "EXACTLY ONE NAMED KILL, and the narrowness is the finding. With the partition repaired, the P arms already carry preAnchorDelta = 0, so removing this gate cannot move their base - they stay green under db. The gate is load-bearing ONLY on the P = E path, where \requiresPValuation is false, no valuation runs, and the sole figure available is partitioned by the ORDINARY rule. That is why the repair needed both arms: fixing the partition alone would have left the E population defective, which is the population the audit measured at 112."
+    },
+    {
+      "id": "dc",
+      "description": "the stale-ordinary-epoch gate never fires, so a stale queue reaches the valuation and declines wearing the valuation-failure signature instead of its own cause",
+      "file": "lib/hooks.ts",
+      "find": "    if (hasStaleOrdinaryEpochOperation(state)) {",
+      "replace": "    if (false && hasStaleOrdinaryEpochOperation(state)) {",
+      "type": "type-1",
+      "expectKills": [
+        "a stale ordinary epoch declines before any valuation work is done"
+      ],
+      "expectKillsNote": "DISABLING THE GATE REPRODUCES THE PRE-HOIST BEHAVIOUR OBSERVABLY, which a pure re-ordering cannot be expressed as in a find/replace. Measured while building the case: a stale epoch makes the queue fail closed INSIDE the valuation, so the step still declines and still withholds - \u0007pplied === null and the single-warn count both stay true - and only the CAUSE assertion discriminates. That is why the case asserts the warn's identity rather than merely that a decline happened."
+    }
+  ]
+}

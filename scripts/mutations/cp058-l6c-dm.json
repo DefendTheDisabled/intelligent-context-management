@@ -1,0 +1,22 @@
+{
+  "landing": "CP-ctx-058 L6b - the twin is out of lib/: does anything DETECT its return? — single-row re-run: dm",
+  "note": "Generated programmatically from cp058-l6.json. knownRed is carried verbatim through JSON, never retyped, and verified ordinally equal to the parent's before writing.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "dm",
+      "description": "CP 5.6 POPULATION (e) - THE READER TREATS THE BOUND ORIGIN DIGEST AS INTEGRITY RATHER THAN PROVENANCE. 5.5's whole warrant for moving the bound domain tag from BOUND_V6 to BOUND_V7 is that a stored bound fingerprint is write-once PROVENANCE: 'a v6-derived string and a v7-derived one never meet', so no corpus is invalidated and no migration is owed. 7.56 de-risked that by CENSUS - every `originBoundFingerprint` occurrence in `lib/` is a write or a shape check and nothing recomputes or compares a stored one - but a census establishes that no code path rehashes TODAY, not that a real pre-L6b sidecar survives this build's reader. This row restores the coupling the rule denies: the migration validator recomputes a digest over the record and refuses the record when the stored proof does not match it. `computeRecordIntegrityFingerprint` is already imported in `migration.ts`, so the mutation needs no new import and cannot fail as a compile error scoring a false kill. BLUNT BY DESIGN, and stated rather than hidden: a recomputation over the record cannot reproduce a digest taken over the bind PAYLOAD, so this refuses bound records generally rather than v6 ones selectively - the defect class is 'the reader compares at all', and expectKills names the population (e) leaves it is aimed at.",
+      "file": "lib/state/migration.ts",
+      "find": "        if (!isNonEmptyString(originProof.originBoundFingerprint)) {\n            return fail(\"has an empty bound origin proof\")\n        }",
+      "replace": "        if (!isNonEmptyString(originProof.originBoundFingerprint)) {\n            return fail(\"has an empty bound origin proof\")\n        }\n        if (originProof.originBoundFingerprint !== computeRecordIntegrityFingerprint(r as any)) {\n            return fail(\"bound origin proof does not match a recomputation\")\n        }",
+      "type": "type-1",
+      "expectKills": [
+        "this build ADMITS a BOUND_V6 sidecar, CARRIES its origin digest unrehashed, and renders it identically",
+        "a subsequent save by THIS build leaves the v6 record's stored digests untouched"
+      ]
+    }
+  ]
+}

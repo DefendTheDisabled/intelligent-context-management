@@ -21,6 +21,7 @@ import {
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import { CompressionGraphError } from "../lib/state/compress-journal.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
 import { computeOrderedPartIdsFingerprint } from "../lib/state/fingerprints.js"
 import type {
     ActiveOutput,
@@ -105,7 +106,6 @@ function activeView(entries: Array<[string, string]>): ActiveRepresentationTable
 
 const currency = {
     ordinaryCounterId: "provider-usage",
-    legacyCounterId: "legacy-test",
     ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
     reading: { messageId: "m1", stepFinishPartId: "sf1", timeCreated: 200 } as ProviderReadingIdentity,
     overflowCounterId: "overflow-o200k",
@@ -179,6 +179,11 @@ function bindFrom(
             commitBoundary: opts.commit ?? COMMIT,
             reading: opts.reading === undefined ? READING : opts.reading,
             countSummaryTokens: COUNT,
+            // CP-ctx-058 §5.3 step 4 — the REAL valuer over this fixture's own state and
+            // messages, not a synthetic re-implementation of the arithmetic under test. Bind
+            // fails closed without one whenever the certifier produced a surviving sibling, so
+            // supplying it here is what lets the CI-1 case reach its assertions at all.
+            valueCertifiedSiblings: createCertifiedSiblingValuer(state, messages),
             resolveRegionEvidence: NO_REGION_EVIDENCE,
         }),
     }
@@ -415,6 +420,24 @@ describe("§6.1 step 9 — recomputed sets", () => {
             ],
             { messages: raw, view: activeView([["sibling", "m0"], ["c1", "m1"]]) },
         )
+        // CP-ctx-058 §5.3 step 4 — PREMISE: the certified closure is genuinely VALUED here, and
+        // its sign is the growth direction. The sibling's body is replaced by an induced prune
+        // stub 8 tokens LARGER than it, so this batch costs 8 rather than saving. A zero would
+        // mean the valuer silently declined the occurrence, and none of the dispositional
+        // assertions below could tell that apart from a correct run.
+        //
+        // CP-ctx-058 L6b — this used to assert `{ordinary: -8, legacy: -8}` and carried a note
+        // explaining that BOTH CURRENCIES COINCIDE here without that being a collapse:
+        // `createTestSessionState` resolves an UNREGISTERED identity, so the ordinary counter WAS
+        // the legacy counter and `pairedBodyCounter` returned one number for both by construction.
+        // §5.5 row 3 retires the pair and `CertifiedSiblingDelta` is now a scalar, so the
+        // coincidence has nothing left to explain.
+        //
+        // A SILENT SITE, and one neither instrument caught: `assert.deepEqual` accepts `unknown`
+        // so tsc reported nothing, and the pair appeared as object-literal PROPERTY DEFINITIONS
+        // rather than accesses, so a `\.ordinary\b|\.legacy\b` sweep missed it too.
+        const measured = [...bound.siblingDeltasBySeq.values()][0]
+        assert.equal(measured, -8, "the certified sibling is valued, and valued as GROWTH")
         const record = bound.compressRecords[0]
         assert.deepEqual(record.retainedMessageIds, ["m0"])
         assert.deepEqual(record.outputEffects.filter((effect) => effect.disposition === "surviving-revision").map((effect) => effect.callId), ["sibling"], "only the retained parent's eligible sibling")

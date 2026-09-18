@@ -1,0 +1,23 @@
+{
+  "landing": "CP-ctx-058 round 6 - the synthesized-carrier partition rule (§7.48 finding 2)",
+  "note": "knownRed is transferred PROGRAMMATICALLY from cp058-l5b-ii-b-1c-rc6.json, never retyped. `cx` anchors on a pure-ASCII CODE line.\n\nWHAT `cx` IS FOR. R-C6 restored a block-only queue's credit into `totalDelta`, and finding 2 then measured that the credit still moved the transaction base by ZERO: `hooks.ts` adjusts the base by the PRE-anchor half only, and a synthesized `msg_icm_summary_*` carrier can never be in a set derived from the LIVE RAW array, so every carrier was classified post-anchor, always. The repair gives a carrier the anchor side of THE RANGE IT REPLACES - the rule `targetMessageIndexes` already applies to the block prune itself (`staged-queue.ts:3714-3719`).\n\n`cx` drops exactly that second arm of `viewSideOf` and leaves the raw arm intact, so the block case returns to `pre=0 post=29` and the base moves 0 again. The mutation is the landing's own discriminator: without it the partition assertions could be satisfied by a fixture in which everything happens to be pre-anchor.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "cx",
+      "description": "synthesized summary carriers are left unclassified, so a carrier standing where a PRE-anchor range was is scored post-anchor and the transaction base moves 0",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "find": "    if (partition.preAnchorSummaryCarrierIds.has(messageId)) return \"pre\"",
+      "replace": "    if (false && partition.preAnchorSummaryCarrierIds.has(messageId)) return \"pre\"",
+      "type": "type-1",
+      "expectKills": [
+        "the bound projection removes the summary and credits what the live install credits",
+        "the after-view drops the removed range and the before-view still carries it"
+      ],
+      "expectKillsNote": "TWO CASES, AND THEY BREAK FOR OPPOSITE REASONS - which is why both are named rather than one.\n\nThe BLOCK case covers a carrier that LEAVES the view. Under the mutation the whole saving returns to the post-anchor half (`pre=0 post=29`, the figure §7.48 measured), so `postAnchorDelta === 0` and `preAnchorDelta === totalDelta` both fail. The framing identity above them is deliberately written against `totalDelta`, which the mutation does NOT move, so it stays green and the partition assertions are what discriminate.\n\nThe COMPRESS case covers a carrier that ARRIVES, present in the after-view only. Under the mutation the minted carrier scores \"post\" while its anchor R1 scores \"pre\", so the equality `viewSideOf(carrier) === viewSideOf(anchor)` fails. That case asserts its anchor is PRE-anchor first, precisely so the equality can fail: were the anchor itself post-anchor both sides would read \"post\" under the mutation too and `cx` would survive against a green assertion - the 'an assertion a mutation cannot break is not coverage' class this portfolio has hit repeatedly."
+    }
+  ]
+}

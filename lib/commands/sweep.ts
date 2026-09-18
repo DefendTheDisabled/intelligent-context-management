@@ -43,7 +43,7 @@ import {
 import { setContextCount } from "../state/context-count"
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
-import { currentLegacyPathCount } from "../state/ordinary-accounting"
+import { prepareOrdinaryDependencies } from "../state/ordinary-accounting"
 
 export interface SweepCommandContext {
     client: any
@@ -197,16 +197,27 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     if (!Array.isArray(messages)) throw new Error("Sweep refused: fresh raw messages unavailable")
     const state = { ...ctx.state, outputAuthority: structuredClone(ctx.state.outputAuthority),
         stats: { ...ctx.state.stats }, contextAwareness: { ...ctx.state.contextAwareness } }
-    // CP-ctx-053/054 integration: this isolated candidate now executes paired-currency
-    // arithmetic (`currentLegacyPathCount` below). The registry is deliberately non-enumerable,
-    // so the spread above cannot carry it; copy the process capability explicitly, just as the
-    // restore projection does. It remains absent from persistence and structural comparisons.
+    // CP-ctx-053/054 integration: this isolated candidate executes ordinary body arithmetic
+    // (`calculateToolTokenReductions` below, in the selected currency since L6b). The registry is
+    // deliberately non-enumerable, so the spread above cannot carry it; copy the process capability
+    // explicitly, just as the restore projection does. It remains absent from persistence and
+    // structural comparisons.
     Object.defineProperty(state, "ordinaryCounters", {
         value: ctx.state.ordinaryCounters,
         writable: true,
         configurable: true,
         enumerable: false,
     })
+
+    // CP-ctx-058 L1b-ii — SWEEP INGRESS. `handleSweepCommand` is async, but everything from
+    // `syncToolCache` below is synchronous, and sweep is the one ingress that can be a session's
+    // FIRST actual use — reaching counting through neither `updateContextUsage` nor
+    // `preflightOverflowAccounting`. Prepare what the DETACHED clone names: it carries the epoch
+    // copied above, and the registry is process-shared, so the work is not repeated per sweep.
+    // F-E — the detached clone's reading is prepared too: sweep can be a session's FIRST actual
+    // use, so a self-qualified or class-proxy selection from the raw reading has had no earlier
+    // ingress to prepare it.
+    await prepareOrdinaryDependencies(state, selectProviderReading(messages))
 
     const compression = deriveCurrentCompressionSnapshot(state, messages)
     const compressionOmittedMessageIds = compression.view.omittedMessageIds
@@ -387,7 +398,11 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
             count: rawCount,
             usagePct: displayCeiling > 0 ? Math.round((rawCount / displayCeiling) * 100) : 0,
             provenance: "measured",
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+            // R1 — the producer is a genuine provider measurement on sweep's detached state, so it
+            // establishes its own lineage. Never carry here: sweep can run as a session's FIRST
+            // use, and inheriting whatever a previous step left would attribute this reading's
+            // number to a producer that had no part in it.
+            basis: { kind: "establish" },
         })
         state.contextAwareness.postManagementBaseline = null
         state.postManagementBaselineNeedsValidation = false
@@ -434,18 +449,16 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         compressionOmittedMessageIds,
         { compression, active },
     )
-    const tokensSaved = Object.values(reductions).reduce((sum, value) => sum + value.ordinary, 0)
-    const legacyTokensSaved = Object.values(reductions).reduce((sum, value) => sum + value.legacy, 0)
-    const legacyBase = currentLegacyPathCount(state)
+    const tokensSaved = Object.values(reductions).reduce((sum, value) => sum + value, 0)
 
     // Add to manage list and record origins
     const originMessageId = getLastUserMessage(messages)?.info.id || ""
     const prepared = prepareSweepCandidateAtBoundary(() => messages, newToolIds)
     if (prepared.status === "refused") throw new Error(`Sweep refused: ${prepared.reason}`)
 
-    // `tokensSaved`/`legacyTokensSaved` are already computed above from the SAME certified
-    // before-view, so CP-ctx-054's separate single-currency `calculateTokensSaved` call is not
-    // repeated here: one valuation pass, two currencies.
+    // `tokensSaved` is already computed above from the SAME certified before-view, so
+    // CP-ctx-054's separate `calculateTokensSaved` call is not repeated here: one valuation pass,
+    // and since L6b retired the twin, one currency.
     for (const [id, revision] of prepared.revisions) {
         const stream = state.outputAuthority.outputs.revisions[id]
         if (stream) stream.revisions.push(revision)
@@ -453,7 +466,7 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     }
     validateOutputAuthorityCandidateGraph(state.outputAuthority, buildRawMessageIndex(messages), { rawMode: "historical" })
     logger.debug("Sweep boundary captured", { boundary: prepared.boundary, lastUserOriginMessageId: originMessageId })
-    // Credit the selected ordinary path only; the sibling count is a process witness.
+    // Credit the selected path — since L6b there is no sibling count to distinguish it from.
     prepareStatsForPositiveCredit(state, tokensSaved)
     state.stats.manageTokenCounter += tokensSaved
     state.stats.totalManageTokens += state.stats.manageTokenCounter
@@ -479,15 +492,10 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     if (lastTokens !== null && ctxLimit && ctxLimit > 0) {
         const approxNewTokens = Math.max(0, lastTokens - tokensSaved)
         const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
-        if (legacyBase === null) throw new Error("Sweep has no legacy-path base")
-        armPostManagementBaseline(
-            state,
-            messages,
-            approxNewTokens,
-            approxNewPct,
-            Math.max(0, legacyBase - legacyTokensSaved),
-            "sweep",
-        )
+        // CP-ctx-058 L6b — the second base and its "Sweep has no legacy-path base" throw are gone
+        // with `currentLegacyPathCount`. `lastTokens - tokensSaved` above is the base, in the one
+        // selected currency, from the same certified valuation pass that produced `tokensSaved`.
+        armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
     }
 
     // Persist state. Awaited + checked (CP-038 §2.14 / DD-61 `required` half): sweep is a

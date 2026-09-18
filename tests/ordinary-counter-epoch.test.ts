@@ -6,9 +6,9 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
     buildOrdinaryCounterEpoch,
-    CLAUDE_MODEL_REGISTRATIONS,
+    MODEL_REGISTRATIONS,
     classifyOrdinaryEpochRelation,
-    isProvisionalAnthropicModel,
+    isUnadmittedRegisteredModel,
     isValidOrdinaryCounterEpoch,
     LEGACY_ALGORITHM_REVISION,
     LEGACY_ASSET_ID,
@@ -133,19 +133,52 @@ describe("CP-ctx-053 Phase A — canonical ordinary counter epoch", () => {
 })
 
 describe("CP-ctx-053 Phase A — exact admission and relation classification", () => {
-    it("separates one exact validated profile from the two exact provisional IDs", () => {
-        assert.equal(isProvisionalAnthropicModel(exact("alias", "claude-opus-5")), false)
-        assert.deepEqual(CLAUDE_MODEL_REGISTRATIONS.get("claude-opus-5"), {
-            apiModelId: "claude-opus-5",
-            state: "validated",
-            bodyProfileId: "selectedCtokV5Opus",
-            evidenceRef: "Artifacts_Agents/research/2026-09-03_icm-claude-tokenizer-phase-b.md",
-        })
-        for (const apiModelId of ["claude-sonnet-5", "claude-fable-5-1"]) {
-            assert.equal(isProvisionalAnthropicModel(exact("alias", apiModelId)), true)
-            assert.deepEqual(CLAUDE_MODEL_REGISTRATIONS.get(apiModelId), {
+    // SUPERSEDED DUTY: "separates one exact validated profile from the two exact provisional IDs"
+    // asserted the retired two-value `ClaudeProfileState`. CP-ctx-058 A1 replaces it with the
+    // four-value admission, and the helper generalizes from "provisional AND Anthropic" to
+    // "registered by a corroborating provider AND carrying no admitted profile". The separation
+    // being tested is the same one; only its vocabulary and its reach changed.
+    it("separates the two admitted profiles from the one registered-but-unadmitted ID", () => {
+        // SUPERSEDED COUNT, SAME SEPARATION. This read "the one admitted profile ... the two
+        // registered-but-unadmitted IDs"; L2b admits Sonnet on its own conformance evidence, so
+        // the split is two and one. The duty is unchanged — `isUnadmittedRegisteredModel` must
+        // track the registration table rather than a spelling — and the negative rows at the end
+        // are what stop it degenerating into "returns false for everything".
+        const admitted = {
+            "claude-opus-5": {
+                bodyProfileId: "claudeUtokV5Opus",
+                evidenceRef:
+                    "testing/model-tokenizers/cp-ctx-058/results/opus-profile2-conformance.json",
+            },
+            "claude-sonnet-5": {
+                bodyProfileId: "claudeUtokV5Sonnet",
+                evidenceRef:
+                    "testing/model-tokenizers/cp-ctx-058/results/sonnet-profile3-conformance.json",
+            },
+        } as const
+        for (const [apiModelId, expected] of Object.entries(admitted)) {
+            assert.equal(isUnadmittedRegisteredModel(exact("alias", apiModelId)), false, apiModelId)
+            assert.deepEqual(MODEL_REGISTRATIONS.get(apiModelId), {
                 apiModelId,
-                state: "provisional",
+                admission: "exact",
+                ...expected,
+            })
+        }
+        // Two rules over ONE artifact: distinct profiles, and distinct evidence for each.
+        assert.notEqual(
+            admitted["claude-opus-5"].bodyProfileId,
+            admitted["claude-sonnet-5"].bodyProfileId,
+        )
+        assert.notEqual(
+            admitted["claude-opus-5"].evidenceRef,
+            admitted["claude-sonnet-5"].evidenceRef,
+        )
+
+        for (const apiModelId of ["claude-fable-5-1"]) {
+            assert.equal(isUnadmittedRegisteredModel(exact("alias", apiModelId)), true)
+            assert.deepEqual(MODEL_REGISTRATIONS.get(apiModelId), {
+                apiModelId,
+                admission: "unavailable",
             })
         }
         for (const identity of [
@@ -154,7 +187,7 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
             exact("alias", "claude-future-6"),
             { ...exact(), providerId: "wrong-provider" },
         ]) {
-            assert.equal(isProvisionalAnthropicModel(identity), false)
+            assert.equal(isUnadmittedRegisteredModel(identity), false)
         }
     })
 
@@ -192,7 +225,7 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
         )
     })
 
-    it("distinguishes unresolved and provisional Claude warning reasons", () => {
+    it("distinguishes unresolved and unadmitted declared-fallback warning reasons", () => {
         const warnings: Array<{ message: string; details: any }> = []
         const logger = {
             debug() {},
@@ -202,7 +235,10 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
         }
         const unresolved = { providerId: "anthropic", modelId: "opus-alias", apiModelId: null }
         const validated = exact()
-        const provisional = exact("sonnet-alias", "claude-sonnet-5")
+        // SUPERSEDED SUBJECT, SAME DUTY: this used `claude-sonnet-5`, which L2b admits, so it no
+        // longer produces an `unadmitted-model-profile` reason at all. Fable is now the registry's
+        // only registered-but-unadmitted id, and it carries the case unchanged.
+        const unadmitted = exact("fable-alias", "claude-fable-5-1")
 
         logOrdinaryEpochObservation(logger, {
             source: "ordinary-accounting",
@@ -222,20 +258,20 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
             source: "ordinary-accounting",
             relation: "transition",
             requestMismatch: false,
-            identity: provisional,
-            counterEpoch: buildOrdinaryCounterEpoch(provisional)!,
+            identity: unadmitted,
+            counterEpoch: buildOrdinaryCounterEpoch(unadmitted)!,
         })
 
         assert.deepEqual(
             warnings.map(({ message, details }) => ({ message, reason: details.reason })),
             [
                 {
-                    message: "Ordinary accounting is using the provisional legacy Claude counter",
+                    message: "Ordinary accounting is using the declared fallback counter",
                     reason: "unresolved-api-model-id",
                 },
                 {
-                    message: "Ordinary accounting is using the provisional legacy Claude counter",
-                    reason: "provisional-claude-profile",
+                    message: "Ordinary accounting is using the declared fallback counter",
+                    reason: "unadmitted-model-profile",
                 },
             ],
         )

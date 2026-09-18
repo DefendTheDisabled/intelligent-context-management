@@ -63,10 +63,7 @@ import { bodyCounterId, countBody, resolveEpochBodyCounter } from "../state/ordi
 import { matchCallbackEnvelope } from "./async-task-return"
 import { generateStableId } from "./utils"
 import type { CompressSummary } from "../state/types"
-import {
-    isProvisionalAnthropicModel,
-    requestMatchesOrdinaryReading,
-} from "../state/ordinary-counter-epoch"
+import { requestMatchesOrdinaryReading } from "../state/ordinary-counter-epoch"
 
 /** §2.6's value grammar for this tier. A quantity, or a named absence - never a substituted zero. */
 export type FixedTierValue =
@@ -90,6 +87,32 @@ export const FIXED_TIER_CAUSES = {
      * zero is not a thing a session has, so this is reported as unavailable, not as `0`.
      */
     notPositive: "first reading does not exceed the first user message",
+    /**
+     * CP-ctx-058 L4 fix 1 — the endpoint message EXISTS but could not be counted.
+     *
+     * A third case, and it must not be folded into either neighbour. Folding it into
+     * `noFirstUserMessage` would report a message that is present as absent; substituting `0`
+     * would fabricate a tier out of a failure, which is what this cause exists to prevent.
+     *
+     * WHY IT IS REACHABLE AT ALL, against the argument that first shipped here: the census counts
+     * each unit's text SEPARATELY while the endpoint counts the opening message's parts JOINED.
+     * A counter that fails on the joined string can succeed on every part of it, so census success
+     * does NOT establish endpoint success, and the two cannot be assumed to fail together.
+     */
+    endpointUncountable: "first user message could not be counted",
+    /**
+     * CP-ctx-058 L4 fix 2 — the endpoint is countable, but the SUBTRACTION is not meaningful.
+     *
+     * The first reading is a PROVIDER measurement produced by whatever model served that request.
+     * Subtracting locally-counted text from it is only valid when today's basis is the counter
+     * that corresponds to that model. CP Rev 6 A4: "a first reading from another model is not
+     * converted merely by subtracting text with today's counter."
+     */
+    endpointBasisMismatch: "first reading was measured under a different counter",
+    // CP-ctx-058 L4 fixes 2 (R2) — distinct from a mismatch ON PURPOSE. A mismatch is a finding
+    // about two known counters; this is the absence of the evidence needed to make any finding,
+    // and reporting it as a mismatch would assert something unestablished.
+    endpointIdentityUnknown: "first reading could not be attributed to a counter",
 } as const
 
 /**
@@ -104,10 +127,25 @@ export const FIXED_TIER_CAUSES = {
 export function deriveFixedTier(input: {
     readonly firstReadingInputSide: number | null
     readonly firstUserTokens: number | null
+    /**
+     * CP-ctx-058 L4 fixes 1 & 2 — the endpoint exists but is NOT USABLE, with the cause that says
+     * why (`endpointUncountable` or `endpointBasisMismatch`).
+     *
+     * Carried as a cause rather than a boolean because the two reasons are different diagnoses
+     * that a reader must be able to tell apart: one says the counter failed, the other says the
+     * subtraction would mix two models' arithmetic.
+     */
+    readonly endpointUnusable?: string | null
 }): FixedTierValue {
-    const { firstReadingInputSide, firstUserTokens } = input
+    const { firstReadingInputSide, firstUserTokens, endpointUnusable } = input
     if (firstReadingInputSide === null) {
         return { kind: "unavailable", cause: FIXED_TIER_CAUSES.noReading }
+    }
+    // BEFORE the null check, and the order is the whole point: an endpoint that could not be
+    // counted also has no token value, so testing `firstUserTokens === null` first would report a
+    // message that is present as absent — the wrong diagnosis, and a silent one.
+    if (endpointUnusable) {
+        return { kind: "unavailable", cause: endpointUnusable }
     }
     if (firstUserTokens === null) {
         return { kind: "unavailable", cause: FIXED_TIER_CAUSES.noFirstUserMessage }
@@ -117,6 +155,105 @@ export function deriveFixedTier(input: {
         return { kind: "unavailable", cause: FIXED_TIER_CAUSES.notPositive }
     }
     return { kind: "available", tokens }
+}
+
+/**
+ * CP-ctx-058 L4 fix 2 — may today's basis be subtracted from the session's FIRST provider reading?
+ *
+ * THE QUESTION IS OWNERSHIP, NOT EQUALITY OF NAMES. The first reading is a number the PROVIDER
+ * produced with its own tokenizer for whatever model served that request. Subtracting a locally
+ * counted opening prompt from it yields a meaningful remainder only when today's basis is the
+ * counter that corresponds to THAT model. A session that began on Opus and is now on a GPT route
+ * has a perfectly valid current basis and a perfectly valid first reading, and the subtraction
+ * between them is still meaningless — which is why this cannot be inferred from either one alone.
+ *
+ * Asked through the REGISTRY rather than by comparing model ids, because that is the same
+ * resolution selection uses: two aliases of one model must answer "yes", and two models that
+ * happen to share an executable (an exact GPT registration and the o200k class proxy) must also
+ * answer "yes", since the arithmetic is what has to match, not the label.
+ *
+ * A reading whose identity cannot be read at all answers `false`: an unestablished premise is not
+ * a licence to subtract.
+ */
+/**
+ * CP-ctx-058 L4 fixes 2 (R2) — three outcomes, because there are three states.
+ *
+ * `shares` and `mismatch` are claims about arithmetic; `unknown` is the absence of the evidence
+ * those claims require. Collapsing `unknown` into either is what produced both observed defects:
+ * folded into `shares` it published a cross-basis subtraction, folded into `mismatch` it withheld
+ * from sessions whose reading was perfectly attributable.
+ */
+export type FirstReadingOwnership = "shares" | "mismatch" | "unknown"
+
+export function firstReadingSharesBasis(
+    state: SessionState,
+    firstReadingInfo:
+        | { readonly id?: string; readonly providerID?: string; readonly modelID?: string }
+        | null
+        | undefined,
+    decision: CounterDecision,
+): FirstReadingOwnership {
+    if (decision.kind === "unavailable") return "unknown"
+    const providerId = firstReadingInfo?.providerID
+    const modelId = firstReadingInfo?.modelID
+    if (!providerId || !modelId) return "unknown"
+    const registry = state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY
+
+    // CP-ctx-058 L4 fix (1 of 2) — USE THE ESTABLISHED IDENTITY, DON'T DISCARD IT.
+    //
+    // This previously passed `apiModelId: null` unconditionally. A message's `info` carries only
+    // the provider/model ALIAS, but Claude registrations qualify on a CORROBORATED API identity —
+    // so a genuine Opus first reading resolved to legacy, and the gate then compared legacy
+    // against the session's real basis. Observed consequences: Opus-first/Opus-current wrongly
+    // WITHHELD, and Opus-first/legacy-current wrongly ACCEPTED (the subtraction it exists to stop).
+    //
+    // The corroborated identity for a message is recorded by the real `chat.params` hook and keyed
+    // by assistant message id (`reading-provenance.ts:158-164`), so it is looked up here rather
+    // than synthesized. Absent a record the alias is used as-is, which is correct for an
+    // unregistered model (it qualifies nothing either way). LIMITATION, stated: a REGISTERED model
+    // whose reading predates provenance recording also resolves to no profile, and is therefore
+    // indistinguishable here from an unregistered one — `describeIdentity` returns `null` for both.
+    const observed = firstReadingInfo?.id
+        ? state.ordinaryRequestObservations?.get(firstReadingInfo.id)
+        : undefined
+    // CP-ctx-058 L4 fixes 2 (R2) — EVIDENCE, OR NOTHING. Never the bare alias.
+    //
+    // Two sources carry a first reading's established identity, and a cold resume keeps only the
+    // second: `state.ts:520` retains the validated binding while `:522-523` clear the reading
+    // identity and every observation. Reading the observations alone therefore lost the evidence
+    // across a restart, and the alias fallback then resolved a genuine Opus reading to legacy.
+    //
+    // THE ALIAS FALLBACK IS GONE. It made "we have no evidence" indistinguishable from "this model
+    // qualifies nothing", so an Opus reading under a legacy basis compared legacy-to-legacy and
+    // SHARED — republishing the 52,993/52,994 subtraction this gate exists to stop. Absence of
+    // qualification evidence must not prove legacy, so it now yields `unknown` and the tier is
+    // withheld under its own cause.
+    const binding = state.acceptedReadingBinding
+    const fromBinding =
+        binding && firstReadingInfo?.id && binding.reading?.messageId === firstReadingInfo.id
+            ? binding.identity
+            : undefined
+    const identity =
+        observed && observed.providerId === providerId && observed.modelId === modelId
+            ? observed
+            : fromBinding
+    if (!identity) return "unknown"
+
+    // CP-ctx-058 L4 fix (2 of 2) — COMPARE METADATA, NEVER RESOLVE AN EXECUTABLE.
+    //
+    // `selectPreferred` takes the synchronous bounded fallback when the selected profile's engine
+    // is unprepared (`registry.ts:535-537`, `surface: "selection"`), so comparing against a
+    // HISTORICAL model could force that model's engine to load during topology construction — a
+    // diagnostic causing a load. `describeIdentity` answers the same question from the association
+    // alone, leaving `synchronousFallbacks()` empty.
+    //
+    // `null` means "qualifies no profile", i.e. the declared legacy fallback — so it compares
+    // against the legacy profile rather than being treated as a mismatch.
+    // `null` here means an ESTABLISHED identity that qualifies no profile — i.e. genuine legacy
+    // arithmetic. That is a different claim from the removed alias fallback, which guessed at the
+    // identity itself and then read its own guess as legacy.
+    const firstProfileId = registry.describeIdentity(identity) ?? registry.legacy.profileId
+    return firstProfileId === decision.counter.profileId ? "shares" : "mismatch"
 }
 
 /* ============================================================================================== *
@@ -705,8 +842,8 @@ export const COUNTER_CAUSES = {
     noAcceptedReading: "no accepted reading for this session",
     noCurrentRequest: "no current request to screen against",
     requestMismatch: "current request does not match the accepted reading",
-    /** Step 5: a retained modern HOLD over a now-provisional registration is not validated. */
-    provisionalRegistration: "accepted identity is a provisional registration",
+    /** Step 5: a retained modern HOLD over a now-unadmitted registration is not validated. */
+    provisionalRegistration: "accepted identity is an unadmitted registration",
     registrySelectionDiffers: "registry does not prefer the retained descriptor",
     /** Step 6: an operation-time failure withholds the number, not the identity. */
     countFailed: "body count failed",
@@ -717,6 +854,33 @@ export type CounterDecision =
           readonly kind: "validated" | "declared-fallback"
           readonly counter: OrdinaryBodyCounter
           readonly counterId: string
+          /**
+           * CP-ctx-058 A4/EP-G — the class POLICY behind a class-proxy selection, else `null`.
+           *
+           * REQUIRED rather than optional, so every construction site answers it. The alternative
+           * — an optional field — lets a new decision path omit it and read as "no policy", which
+           * is the one wrong answer that looks exactly like the common right one.
+           *
+           * WHY THE DECISION CARRIES IT AT ALL. `counterId` is the descriptor triple of the engine
+           * that counted, and for a GPT class proxy that engine is o200k — the same engine an
+           * exact `gpt-6-astra` registration would select. So `counterId` alone cannot tell a
+           * reader whether this count rests on exact-model evidence or on a generation-class
+           * guess, which is precisely the distinction `declared-fallback` exists to report.
+           *
+           * RENDERED AT BOTH SURFACES THAT DESCRIBE A COUNT, and nowhere else. L4b took the
+           * prompt-craft review CP §9 required and ruled for the policy, so `topology-surface.ts`
+           * prints `basis: declared fallback (<classProxyId ?? counterId>)` and A4's first-use
+           * notice names the proxy inside its plain-language sentence. The three amount surfaces
+           * — the tool cache, promote, `/icm context` — take this decision to COUNT and render no
+           * basis text at all, which is why there is no third phrasing to keep in step.
+           *
+           * ⚠ THIS PARAGRAPH SAID "NOT YET RENDERED" UNTIL L8a, nine commits after the render
+           * landed. The stale comment was then read as evidence about the renderer and recorded as
+           * such in a landing report — a claim about behaviour verified against a neighbouring
+           * artifact instead of against the mechanism. Correct this line with the behaviour, not
+           * after it.
+           */
+          readonly classProxyId: string | null
       }
     | { readonly kind: "unavailable"; readonly cause: string }
 
@@ -726,7 +890,13 @@ export function decideObservationCounter(state: SessionState): CounterDecision {
 
     // 1. No epoch: the known registry legacy counter, exactly as `activeOrdinaryCounter` does.
     if (state.ordinaryCounterEpoch === null) {
-        return { kind: "declared-fallback", counter: registry.legacy, counterId: legacyId }
+        // The legacy counter, reached without consulting any policy.
+        return {
+            kind: "declared-fallback",
+            counter: registry.legacy,
+            counterId: legacyId,
+            classProxyId: null,
+        }
     }
 
     // 2. Resolve the epoch. Absent/malformed/unsupported IN THIS PROCESS is unavailable - never a
@@ -746,19 +916,56 @@ export function decideObservationCounter(state: SessionState): CounterDecision {
     //    the matched-GPT route: everything above passed, and the answer is still legacy.
     const resolvedId = bodyCounterId(resolved)
     if (resolvedId === legacyId) {
-        return { kind: "declared-fallback", counter: resolved, counterId: resolvedId }
+        // A retained epoch whose descriptor IS the legacy one. Reached without a policy, and
+        // deliberately without asking the registry what it would prefer today.
+        return {
+            kind: "declared-fallback",
+            counter: resolved,
+            counterId: resolvedId,
+            classProxyId: null,
+        }
     }
 
-    // 5. A nonlegacy descriptor must be BOTH non-provisional AND the registry's actual preference.
-    if (isProvisionalAnthropicModel(identity)) {
+    // 5. A nonlegacy descriptor must be BOTH admitted AND the registry's actual preference.
+    //
+    //    BOTH determinations come from THIS registry's route-first resolution — never from the
+    //    global registration tables. Asking a global table whether the reported `apiModelId` is
+    //    admitted overrules the route that already qualified itself: the same route, executable and
+    //    admission then returned `validated` or `unavailable` purely according to which API name
+    //    the provider happened to echo. The registry is the only thing that knows which
+    //    association was actually used, so it is the only thing that may refuse it.
+    //
+    //    The two causes stay distinct, and the discriminant is closed rather than prose: a model
+    //    this registry knows and declines to admit is a different diagnosis from a registry that
+    //    simply prefers some other profile than the retained descriptor.
+    const selection = registry.selectPreferred(identity)
+    if (selection.fallbackCause === "registered-not-admitted") {
         return { kind: "unavailable", cause: COUNTER_CAUSES.provisionalRegistration }
     }
-    if (bodyCounterId(registry.resolvePreferred(identity)) !== resolvedId) {
+    if (bodyCounterId(selection.counter) !== resolvedId) {
         return { kind: "unavailable", cause: COUNTER_CAUSES.registrySelectionDiffers }
     }
 
-    // 6.
-    return { kind: "validated", counter: resolved, counterId: resolvedId }
+    // 6. CP-ctx-058 EP-G: admission decides the LABEL, and only among the three that already
+    //    exist. An unconfirmed class proxy produced this value, so it is a declared fallback —
+    //    `validated` would assert the exact-model qualification a class proxy has not earned.
+    //
+    //    A4/EP-G ADDS THE POLICY IDENTITY, and only this branch can supply it. Step 5 has already
+    //    established that `selection.counter` IS `resolved`, so the selection genuinely describes
+    //    the engine this decision hands back — which is what makes its `classProxyId` a fact about
+    //    this count rather than about some other selection the registry might make.
+    //
+    //    The two branches state their invariants rather than sharing one expression: a `validated`
+    //    decision carrying a proxy policy would be a contradiction, so it is written as `null`
+    //    instead of passing `selection.classProxyId` through and trusting it to be null there.
+    return selection.admission === "class-proxy"
+        ? {
+              kind: "declared-fallback",
+              counter: resolved,
+              counterId: resolvedId,
+              classProxyId: selection.classProxyId,
+          }
+        : { kind: "validated", counter: resolved, counterId: resolvedId, classProxyId: null }
 }
 
 export type ValuedCensus =

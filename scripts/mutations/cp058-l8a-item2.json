@@ -1,0 +1,32 @@
+{
+  "landing": "CP-ctx-058 L8a item 2 — the T8 import seam, and the length-preserving digest row re-run",
+  "note": "l8a-x is new (the import catch). l8a-n is RE-RUN verbatim from the accumulating manifest: it was calibrated at c7f6f2f and has not been re-run since the Phase-B data landed, and this item's arm turns on the same asset-integrity trust order.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "l8a-x",
+      "description": "THE IMPORT CATCH REMOVED, so a loader that cannot EXECUTE stops becoming a contained `loader-identity` failure record and propagates raw instead. This isolates the wrap alone: the bytes still verify, the trust order is untouched, and only the conversion of an execution failure into a per-dependency record is lost - which is the whole mechanism by which one shared loader's failure reaches exactly its three profiles rather than the run. It must kill the IMPORT-stage leaf while leaving the VERIFICATION-stage negative control alive, because that contrast is what shows the two stages are being told apart by evidence rather than by both raising the same code.",
+      "file": "lib/accounting/vocabulary-asset-engine.ts",
+      "find": "    let loaderModule: unknown\n    try {\n        loaderModule = await import(loaderAsset.entry)\n        loaderImports += 1\n    } catch (cause) {\n        throw initializationError(\n            \"loader-identity\",\n            profileId,\n            `Importing ${loaderAsset.entry} failed after its bytes verified; the installed ${loaderAsset.packageName} cannot execute on this host`,\n            cause,\n        )\n    }\n",
+      "replace": "    let loaderModule: unknown\n    {\n        loaderModule = await import(loaderAsset.entry)\n        loaderImports += 1\n    }\n",
+      "type": "removal",
+      "expectKills": [
+        "one import-stage cause disables exactly the three HF profiles, on three distinct dependencies"
+      ]
+    },
+    {
+      "id": "l8a-n",
+      "description": "THE DIGEST HALF OF `verifyFile`, REMOVED - byte length still checked. This is deliberately the asymmetric break: a corruption that CHANGES LENGTH is still caught, so only a length-preserving edit gets through. That is exactly the shape of the defect L3's audit measured, where one changed rank byte moved a count while all 57 reference plans passed. A row that broke both halves would be killed by the missing-file cases too and would not show the digest specifically carrying weight.",
+      "file": "scripts/copy-runtime-assets.mjs",
+      "find": "        digest !== expected.sha256",
+      "replace": "        false",
+      "type": "type-1",
+      "expectKills": [
+        "refuses a ONE-BYTE change to a shipped vocabulary data file"
+      ]
+    }
+  ]
+}

@@ -1,11 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { productionFixture, observe, message, toolPart } from "./cp054-production-fixture.js"
-import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
-import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
-import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
-import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { formatTokenCount } from "../lib/ui/utils.js"
@@ -30,22 +26,13 @@ const IDENTITY = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "
 const BASE = 100_000
 
 async function fixture() {
-    const selected = createOrdinaryBodyCounter(
-        SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
-        (t) => LEGACY_BODY_COUNTER.count(t) + 1,
-    )
-    const registry = await createOrdinaryCounterRegistry({
-        legacyCounter: LEGACY_BODY_COUNTER,
-        logger: { info() {}, debug() {}, warn() {}, error() {} } as any,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
-        selectedCounterLoader: async () => selected,
-    })
+    const { registry } = await injectedModernRegistry()
     const f = productionFixture({ identity: IDENTITY, ordinaryCounters: registry })
     setContextCount(f.state, {
         count: BASE,
         usagePct: 10,
         provenance: "measured",
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+        basis: { kind: "establish" },
     })
     return f
 }
@@ -166,7 +153,11 @@ describe("Gate C6 — C5-S1 applied rows report the counted contribution", () =>
             const prune: any = f.state.stagedOps.find((o: any) => o.tool === "prune")
             assert.equal(prune.callIDs.length, 2, "fixture: one operation, two targets")
 
-            const counted = prune.targetDeltas?.["tailZZ"]?.ordinary
+            // CP-ctx-058 L6b — `targetDeltas` maps to a NUMBER now, not a `BodyCountPair`. The
+            // read was `?.ordinary`; `prune` is `any` here, so the compiler saw nothing and the
+            // half-selector would have made `counted` undefined — failing the premise below rather
+            // than reporting a wrong figure, which is what the premise is for.
+            const counted = prune.targetDeltas?.["tailZZ"]
             assert.ok(counted > 0, "fixture: the surviving target carries its own delta")
             assert.ok(
                 prune.plannedDelta > counted,

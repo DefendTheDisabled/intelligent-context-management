@@ -9,13 +9,13 @@ import { build } from "esbuild"
 import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
-import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { MODEL_REGISTRATIONS, routeKey } from "../lib/accounting/model-registrations.js"
+import { CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family.js"
 import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import {
     activeOrdinaryCounter,
-    bodyCounterId,
-    pairedBodyCounter,
+    countBody,
+    selectedBodyCounter,
 } from "../lib/state/ordinary-accounting.js"
 import {
     buildOrdinaryCounterEpoch,
@@ -26,6 +26,7 @@ import {
     createReadingProvenanceHandler,
     observeReadingCurrency,
 } from "../lib/state/reading-provenance.js"
+import { prepareOrdinaryDependencies } from "../lib/state/ordinary-accounting.js"
 import { selectProviderReading, computeReconciliation } from "../lib/messages/sync.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import {
@@ -38,6 +39,7 @@ import {
     prepareDegradedCommitCandidate,
     prepareStagedQueue,
     stageOperation,
+    valueQueueApplication,
 } from "../lib/state/staged-queue.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { bindCommitCandidate } from "../lib/state/bind.js"
@@ -90,12 +92,12 @@ function selectedCounter(
     primitive: (text: string) => number = (text) =>
         LEGACY_BODY_COUNTER.count(text) + (text.includes("PERTURB") ? 7 : 0),
 ) {
-    return createOrdinaryBodyCounter(SELECTED_CTOK_V5_OPUS_DESCRIPTOR, primitive)
+    return createOrdinaryBodyCounter(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR, primitive)
 }
 
 async function registry(
     primitive?: (text: string) => number,
-    registrations = CLAUDE_MODEL_REGISTRATIONS,
+    registrations = MODEL_REGISTRATIONS,
 ) {
     const selected = selectedCounter(primitive)
     return {
@@ -105,6 +107,7 @@ async function registry(
             logger: noopLogger,
             registrations,
             selectedCounterLoader: async () => selected,
+            selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         }),
     }
 }
@@ -153,7 +156,7 @@ function acceptedState(counters: Awaited<ReturnType<typeof registry>>["registry"
         count: 80_000,
         usagePct: 8,
         provenance: "measured",
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+        basis: { kind: "establish" },
     })
     assert.equal(selectProviderReading([reading])?.info.id, "a1")
     return state
@@ -210,7 +213,6 @@ function queueMessages(state: SessionState): WithParts[] {
 function currency(state: SessionState) {
     return {
         ordinaryCounterId: "icm-estimate",
-        legacyCounterId: bodyCounterId(state.ordinaryCounters.legacy),
         ordinaryCounterEpoch: state.ordinaryCounterEpoch!,
         reading: { messageId: "m1", stepFinishPartId: "m1-finish", timeCreated: 200 },
         overflowCounterId: "overflow-test",
@@ -222,9 +224,9 @@ function currency(state: SessionState) {
 
 function bindOneCompress(state: SessionState, body: string) {
     const messages = queueMessages(state)
-    const counters = pairedBodyCounter(state)
+    const counter = selectedBodyCounter(state)
     const placeholder = addCompressedBlockHeader(999999, body)
-    const summary = counters.count(placeholder)
+    const summary = countBody(counter, placeholder)
     stageOperation(state, {
         tool: "compress",
         plannedDelta: 0,
@@ -239,10 +241,8 @@ function bindOneCompress(state: SessionState, body: string) {
         preserveMessageIds: [],
         outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         guardCurrentTurn: true,
-        newSummaryTokens: summary.ordinary,
+        newSummaryTokens: summary,
         liveRemoved: 1_000,
-        legacyTokens: { removed: 1_000, summary: summary.legacy },
-        legacyBasis: counters.legacyBasis,
     } as unknown as StagedOperationDraft)
     const prepared = prepareStagedQueue(state, messages, noopLogger)
     const compiled = compileQueue(
@@ -268,7 +268,6 @@ function bindOneCompress(state: SessionState, body: string) {
         commitBoundary: commit,
         reading: currency(state).reading,
         countSummaryTokens: (text) => activeOrdinaryCounter(state).count(text),
-        countLegacySummaryTokens: (text) => state.ordinaryCounters.legacy.count(text),
         resolveRegionEvidence: () => null,
     })
     const commitReady = prepareDegradedCommitCandidate(state, prepared, bound)
@@ -381,16 +380,20 @@ async function loadActualPreCReader(): Promise<any> {
 describe("CP-ctx-053 Phase C — qualification and active arithmetic", () => {
     it("separates validated qualification, runtime availability, and rollback", async () => {
         const { selected, registry: available } = await registry()
-        assert.equal((CLAUDE_MODEL_REGISTRATIONS as any).set, undefined)
+        assert.equal((MODEL_REGISTRATIONS as any).set, undefined)
         assert.equal(available.resolvePreferred(IDENTITY), selected)
         assert.equal(available.resolvePreferred({ ...IDENTITY, apiModelId: "claude-sonnet-5" }), available.legacy)
         assert.equal(available.resolvePreferred({ ...IDENTITY, providerId: "other" }), available.legacy)
 
-        const rollback = new Map(CLAUDE_MODEL_REGISTRATIONS)
-        rollback.set("claude-opus-5", { apiModelId: "claude-opus-5", state: "provisional" })
+        const rollback = new Map(MODEL_REGISTRATIONS)
+        // CP-ctx-058 A1 vocabulary: the retired `state: "provisional"` is now `admission:
+        // "unavailable"` — a registered id carrying no admitted profile. The rollback duty is
+        // unchanged: de-qualifying Opus must stop NEW selection while resolveDescriptor still
+        // serves an already-active HOLD.
+        rollback.set("claude-opus-5", { apiModelId: "claude-opus-5", admission: "unavailable" })
         const { registry: rolledBack } = await registry(undefined, rollback)
         assert.equal(rolledBack.resolvePreferred(IDENTITY), rolledBack.legacy)
-        assert.ok(rolledBack.resolveDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR))
+        assert.ok(rolledBack.resolveDescriptor(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR))
 
         const warnings: unknown[] = []
         const unavailable = await createOrdinaryCounterRegistry({
@@ -399,9 +402,27 @@ describe("CP-ctx-053 Phase C — qualification and active arithmetic", () => {
             selectedCounterLoader: async () => {
                 throw new Error("test-only initialization failure")
             },
+            // DECLARED, and required here: the loader throws, so no candidate descriptor exists to
+            // infer from. With two registered dependencies an unattributable failure is refused
+            // outright rather than recorded against a guessed one.
+            selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         })
         assert.equal(unavailable.resolvePreferred(IDENTITY), unavailable.legacy)
         assert.equal(warnings.length, 1)
+        // CP-ctx-058 EP-B row 5: engine-initialization failure is its own admission outcome. The
+        // fallback must CARRY the failure reason, not merely return a legacy counter that looks
+        // identical to "no qualified registration exists".
+        const failedSelection = unavailable.selectPreferred(IDENTITY)
+        assert.equal(failedSelection.basis, "declared-fallback")
+        assert.equal(failedSelection.admission, "unavailable")
+        assert.match(failedSelection.reason ?? "", /claudeUtokV5Opus failed to initialize/)
+        assert.match(failedSelection.reason ?? "", /test-only initialization failure/)
+        // NEGATIVE CONTROL: an unregistered model reaches the SAME counter on the SAME registry by
+        // a different route, so the reason discriminates rather than reporting a constant.
+        const unregisteredReason =
+            unavailable.selectPreferred({ ...IDENTITY, apiModelId: "claude-unregistered" }).reason ?? ""
+        assert.match(unregisteredReason, /no qualified profile/)
+        assert.doesNotMatch(unregisteredReason, /failed to initialize/)
     })
 
     it("retains active legacy arithmetic at the anchor and permits local handoff only after it", async () => {
@@ -443,7 +464,7 @@ describe("CP-ctx-053 Phase C — qualification and active arithmetic", () => {
         const afterAnchor = observeReadingCurrency(state, [a, b], selectProviderReading([a, b])!)!
         assert.equal(
             parseOrdinaryCounterEpoch(afterAnchor.epoch)?.bodyProfileId,
-            SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+            CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         )
         assert.equal(afterAnchor.relation, "transition")
 
@@ -455,34 +476,63 @@ describe("CP-ctx-053 Phase C — qualification and active arithmetic", () => {
 })
 
 describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
-    it("binds staged-placeholder V2 and exact bound-real V3 independently", async () => {
-        const { registry: counters } = await registry()
-        const state = acceptedState(counters)
-        const { plan, bound } = bindOneCompress(state, "PERTURB summary")
-        assert.equal(plan.legacyPathEffects.representation, "staged-placeholder")
-        assert.equal(bound.legacyPathEffects.representation, "bound-real")
-        assert.notEqual(
-            plan.ordinaryEffects.finalSignedDelta,
-            plan.legacyPathEffects.finalSignedDelta,
-        )
-        assert.notEqual(
-            bound.ordinaryEffects.finalSignedDelta,
-            bound.legacyPathEffects.finalSignedDelta,
-        )
-        assert.equal(bound.legacyPathEffects.counterId, bodyCounterId(counters.legacy))
-    })
+    // CP-ctx-058 L6b — RETIRED: "binds staged-placeholder V2 and exact bound-real V3
+    // independently". Every assertion compared `ordinaryEffects` against `legacyPathEffects`,
+    // i.e. asserted that TWO currencies exist and differ. §5.5 row 3 retires the second one.
+    //
+    // SUPERSEDED DUTY, and it was VERIFIED here rather than assumed. The V2/V3 label is NOT
+    // re-aimable in place: after L6b `UnboundComposedQueuePlan` is {intents, ordinaryEffects,
+    // overflowEffects, displaySummaries, commitDraft} and carries NO `representation` — the
+    // label was a property of the legacy path's valuation of the plan, which is exactly what
+    // §5.5 row 3 removes. It is single-homed on the surviving APPLIED record,
+    // `StagedApplicationEffects.representation`, and all three of its values are asserted
+    // there: "bound-real" at cp058-l5b-bound-real-preflight:188,274 and
+    // cp058-l5b-ii-b-projection-valuation:1191,1520; "degraded-real-summary" at
+    // cp058-l5b-degraded-real-summary:278,386 and cp058-l5b-once-valued-applied-effects:222,327;
+    // "staged-placeholder" at cp058-l5b-degraded-real-summary:416,484 ("the honest label for no
+    // correction"). The staged-placeholder ↔ bound-real contrast this test carried therefore
+    // survives across those files, on the object that actually has a representation.
 
     it("keeps confusable equal totals equal but an independent perturbation separates them", async () => {
-        const { registry: counters } = await registry()
-        const equal = bindOneCompress(acceptedState(counters), "ordinary summary")
+        // CP-ctx-058 L6b — the duty is UNCHANGED; only the second currency is replaced. This
+        // test always asked: do two INDEPENDENTLY DENOMINATED valuations of one bound commit
+        // agree when the currencies agree, and separate when one of them is perturbed? It used
+        // legacy as the second currency, which §5.5 row 3 retires. It now uses two physically
+        // distinct MODERN counters, so the discrimination survives the removal rather than
+        // being deleted with the observation.
+        //
+        // ONE VARIABLE. Both counters carry the same descriptor, so they differ ONLY in their
+        // count primitive: `perturbing` adds 7 to any text containing "PERTURB", `plain` does
+        // not. The fixture's own premise is asserted below — without it, two counters that
+        // happened to agree everywhere would let "no divergence" pass as "no perturbation".
+        const { registry: perturbing } = await registry()
+        const { registry: plain } = await registry((text) => LEGACY_BODY_COUNTER.count(text))
+
+        const perturbingCounter = perturbing.resolvePreferred(IDENTITY)
+        const plainCounter = plain.resolvePreferred(IDENTITY)
         assert.equal(
-            equal.bound.ordinaryEffects.finalSignedDelta,
-            equal.bound.legacyPathEffects.finalSignedDelta,
+            perturbingCounter.count("ordinary summary"),
+            plainCounter.count("ordinary summary"),
+            "PREMISE: the two modern counters are confusable on unperturbed text",
         )
-        const perturbed = bindOneCompress(acceptedState(counters), "PERTURB summary")
+        assert.equal(
+            perturbingCounter.count("PERTURB summary") - plainCounter.count("PERTURB summary"),
+            7,
+            "PREMISE: the perturbation is real, independent, and worth exactly 7",
+        )
+
+        const equalA = bindOneCompress(acceptedState(perturbing), "ordinary summary")
+        const equalB = bindOneCompress(acceptedState(plain), "ordinary summary")
+        assert.equal(
+            equalA.bound.ordinaryEffects.finalSignedDelta,
+            equalB.bound.ordinaryEffects.finalSignedDelta,
+        )
+
+        const perturbedA = bindOneCompress(acceptedState(perturbing), "PERTURB summary")
+        const perturbedB = bindOneCompress(acceptedState(plain), "PERTURB summary")
         assert.notEqual(
-            perturbed.bound.ordinaryEffects.finalSignedDelta,
-            perturbed.bound.legacyPathEffects.finalSignedDelta,
+            perturbedA.bound.ordinaryEffects.finalSignedDelta,
+            perturbedB.bound.ordinaryEffects.finalSignedDelta,
         )
     })
 
@@ -490,6 +540,14 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
         const { registry: counters } = await registry()
         const explicitState = acceptedState(counters)
         const explicit = bindOneCompress(explicitState, "PERTURB summary")
+        // CP-ctx-058 L6b — the V3/V2 label is kept IN PLACE rather than re-homed. It used to be
+        // read off the twin's writer (`ordinaryCounterpart.current.source` = "explicit-v3" /
+        // "preflight-v2"), which §5.5 row 1 retires. Its successor is on the APPLIED ARM:
+        // `ApplyStagedQueueResult.representation`, whose own docblock names it "what the
+        // field-test corpus analysis discriminates the application paths by". So this test keeps
+        // its title's duty on a surviving term instead of delegating it to the L5 suites.
+        const appliedV3 = valueQueueApplication(explicit.prepared, explicit.bound)
+        assert.equal(appliedV3.representation, "bound-real", "explicit execute denominates V3")
         const projected = projectPostInstallState(
             explicitState,
             explicit.prepared,
@@ -498,19 +556,11 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
             capturePreApplyEvidence(explicitState, 90, "explicit"),
             testConfig(),
             explicit.messages,
+            appliedV3,
         )
         assert.equal(
-            projected.ordinaryCounterpart.current?.ordinaryCount,
+            projected.contextAwareness.lastTokenCount,
             80_000 - explicit.bound.ordinaryEffects.finalSignedDelta,
-        )
-        assert.equal(
-            projected.ordinaryCounterpart.current?.legacyCount,
-            80_000 - explicit.bound.legacyPathEffects.finalSignedDelta,
-        )
-        assert.equal(projected.ordinaryCounterpart.current?.source, "explicit-v3")
-        assert.equal(
-            projected.ordinaryCounterpart.baseline?.legacyCount,
-            projected.ordinaryCounterpart.current?.legacyCount,
         )
 
         const preflightState = acceptedState(counters)
@@ -520,18 +570,16 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
             count: 999_000,
             usagePct: 100,
             provenance: "measured",
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+            basis: { kind: "establish" },
         })
         const messages = queueMessages(preflightState)
-        const basis = pairedBodyCounter(preflightState).legacyBasis
         stageOperation(preflightState, {
             tool: "prune",
             plannedDelta: 999,
             origins: new Map(),
             authoredKey: key(2, "prune"),
             callIDs: ["a"],
-            targetDeltas: { a: { ordinary: 101, legacy: 207 } },
-            legacyBasis: basis,
+            targetDeltas: { a: 101 },
         })
         const applied = applyQueueOnOverflowPreflight(
             preflightState,
@@ -541,14 +589,30 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
             new Set(),
         )
         assert.ok(applied)
-        assert.equal(preflightState.ordinaryCounterpart.current?.source, "preflight-v2")
+        // ⚠ CP-ctx-058 L6b — MEASURED, and it corrects this case's framing rather than confirming
+        // it. Re-homing the retired `ordinaryCounterpart.current.source === "preflight-v2"` label
+        // onto the applied arm's `representation` was tried as "staged-placeholder" and came back
+        // 'bound-real'. The two labels are NOT the same claim, and the code is right:
+        //
+        //   - `source: "preflight-v2"` named WHICH WRITER wrote the counterpart pair.
+        //   - `representation` names WHICH ARITHMETIC the deltas are in, and per its own docblock
+        //     a caller "cannot compute this any more: whether an unbound application reports
+        //     committed bytes or the staged plan depends on whether its valuation succeeded,
+        //     which only `installStagedQueue` knows."
+        //
+        // That docblock also records the history that makes this the corrected answer: the old
+        // labelling "reported `V2-staged-placeholder` even when a commit had bound", named there
+        // as a latent proxy defect. This preflight DOES bind, so bound-real is the truth and the
+        // title's "preflight from staged-placeholder V2" preserved the superseded framing. The
+        // counterpart label was what masked it; removing the twin is what made it visible.
         assert.equal(
-            preflightState.ordinaryCounterpart.current?.ordinaryCount,
-            999_000 - applied.preAnchorDelta,
+            applied.representation,
+            "bound-real",
+            "this preflight bound a commit, so its deltas are in committed-byte arithmetic",
         )
         assert.equal(
-            preflightState.ordinaryCounterpart.current?.legacyCount,
-            999_000 - applied.legacyPreAnchorDelta,
+            preflightState.contextAwareness.lastTokenCount,
+            999_000 - applied.preAnchorDelta,
         )
         assert.equal(preflightState.stagedOps.length, 0)
     })
@@ -557,15 +621,13 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
         const { registry: counters } = await registry()
         const state = acceptedState(counters)
         const messages = queueMessages(state)
-        const basis = pairedBodyCounter(state).legacyBasis
         stageOperation(state, {
             tool: "prune",
             plannedDelta: 999,
             origins: new Map(),
             authoredKey: key(2, "prune"),
             callIDs: ["a", "b"],
-            targetDeltas: { a: { ordinary: 10, legacy: 20 }, b: { ordinary: 30, legacy: 40 } },
-            legacyBasis: basis,
+            targetDeltas: { a: 10, b: 30 },
         })
         stageOperation(state, {
             tool: "extract-distill",
@@ -576,8 +638,6 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
             replacementText: "replacement",
             originalTokens: 12,
             replacementTokens: 5,
-            legacyTokens: { before: 15, after: 6 },
-            legacyBasis: basis,
         })
         const prune = state.stagedOps.find((op) => op.tool === "prune") as any
         assert.deepEqual(prune.callIDs, ["b"])
@@ -593,27 +653,35 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
         assert.equal(compiled.valid, true)
         const plan = (compiled as { plan: UnboundComposedQueuePlan }).plan
         assert.equal(plan.ordinaryEffects.finalSignedDelta, 37)
-        assert.equal(plan.legacyPathEffects.finalSignedDelta, 49)
     })
 
-    it("rejects absent paired metadata and runtime counter traps before queue mutation", async () => {
+    it("rejects runtime counter traps before queue mutation, metadata now compiler-enforced", async () => {
         const { registry: counters } = await registry((text) => {
             if (text.includes("TRAP")) throw new Error("test-only trap")
             return LEGACY_BODY_COUNTER.count(text)
         })
         const state = acceptedState(counters)
-        assert.throws(
-            () =>
-                stageOperation(state, {
-                    tool: "prune",
-                    callIDs: ["a"],
-                    plannedDelta: 5,
-                    origins: new Map(),
-                    authoredKey: key(2, "prune"),
-                }),
-            /paired per-target legacy valuation/,
+
+        // CP-ctx-058 L6b — RE-HOMED, not deleted. The retired first arm asserted the throw
+        // "Modern ordinary operation lacks paired per-target legacy valuation" — a fail-closed
+        // guard whose entire subject was the SECOND currency's per-target metadata. It went with
+        // `stagedDeltasOf`'s legacy guards, and note the direction: the ordinary terms beside
+        // them are REQUIRED fields, so the derivations are now unconditional — a WIDENING, not a
+        // loosening.
+        //
+        // Its duty — an operation cannot enter the queue without the metadata its valuation
+        // needs — is carried by §5.5 row 2's sole-writer basis/origin invariant, and carried
+        // MORE strongly: `setContextCount` takes `basis` as a REQUIRED parameter, so the
+        // absent-metadata case is now unrepresentable at every call site rather than thrown at
+        // one. A compiler-enforced property cannot be asserted at runtime; what a test can
+        // assert is its observable consequence, which is that the sole writer never produces a
+        // count without a basis.
+        assert.ok(state.contextCountBasis, "PREMISE: the accepted state carries a basis")
+        assert.equal(
+            state.contextAwareness.lastTokenCount !== null,
+            state.contextCountBasis !== null,
+            "the sole writer keeps count and basis in step",
         )
-        assert.equal(state.stagedOps.length, 0)
 
         const messages = queueMessages(state)
         ;(messages[0].parts[0] as any).state.output = "TRAP"
@@ -629,10 +697,28 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
     })
 })
 
-describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
-    for (const [ordinaryCount, legacyCount] of [[400_000, 410_000], [410_000, 400_000]]) {
+describe("CP-ctx-053 Phase C — overflow ordinary base", () => {
+    for (const ordinaryCount of [400_000, 410_000]) {
         for (const consumer of ["projectOverflow", "applyOverflowProtection"]) {
-            it(`${consumer} uses L after real HOLD (M=${ordinaryCount}, L=${legacyCount})`, async () => {
+            // CP-ctx-058 L5a/L6b — SUPERSEDED DUTY, named per §6 gate 2.
+            //
+            // L5a: this case asserted `${consumer} uses L after real HOLD` — a modern derived base
+            // taken from the legacy Claude-2 twin. §5.2's rows retire that: every row keeps the
+            // ORDINARY-derived value as the base and denominates the local terms in P.
+            //
+            // L6b: THE L COMPANION IS GONE, and that is a real narrowing, stated rather than
+            // glossed. The pair (M<L and M>L) separated "uses M" from "uses L" from "uses
+            // max(M,L)". The L figure reached state only through `armPostManagementBaseline`'s
+            // `legacyNewTokens` parameter, which §5.5 row 4 removes — so an L can no longer be
+            // PLANTED, and the foil disposition that preserves other M/L pairs in this landing is
+            // structurally unavailable here.
+            //
+            // What survives is genuine, and is why BOTH rows are kept rather than collapsed to
+            // one: the two bases sit on OPPOSITE SIDES of the trigger (400,000 + 3,034 stays under
+            // 406,000; 410,000 + 3,034 crosses it). They still discriminate a projection keyed on
+            // the actual base from one keyed on a constant, and still exercise the gate in both
+            // directions. Collapsing to a single base would leave the gate tested one way only.
+            it(`${consumer} uses the ordinary base after real HOLD (M=${ordinaryCount})`, async () => {
                 const { registry: counters } = await registry()
                 const state = acceptedState(counters)
                 const config = testConfig()
@@ -641,27 +727,33 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
                 state.modelInputLimit = 408_000
                 const anchor = assistant(state, "a1", 100, 900_000)
                 state.contextAwareness.overflowReasoningCarry = 13
-                armPostManagementBaseline(state, [anchor], ordinaryCount, 40, legacyCount, "explicit-v3")
+                armPostManagementBaseline(state, [anchor], ordinaryCount, 40)
 
                 // The real reconciliation/applier must HOLD, not adopt raw usage or switch to legacy.
                 updateContextUsage(state, config, noopLogger, [anchor], new Set(), false)
-                assert.equal(activeOrdinaryCounter(state).profileId, SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId)
+                assert.equal(activeOrdinaryCounter(state).profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
                 assert.notEqual(activeOrdinaryCounter(state), counters.legacy)
                 assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
                 assert.equal(state.contextAwareness.lastTokenCount, ordinaryCount)
-                assert.equal(state.ordinaryCounterpart.current?.source, "hold")
-                assert.equal(state.ordinaryCounterpart.current?.legacyCount, legacyCount)
-                assert.notEqual(ordinaryCount, legacyCount)
                 assert.equal(state.overflowBoundEffects.growthCharge, 0)
                 assert.equal(state.overflowBoundEffects.suppressionCharge ?? 0, 0)
                 assert.equal(state.contextAwareness.overflowReasoningCarry, 24)
-                const expected = legacyCount + 24 + 3_000 + 10
+                // §5.3 step 2 — the step BOUND a transaction, and its profile is the modern Opus
+                // one. Asserted positively: it is what makes "base in M" a lineage decision rather
+                // than a coincidence of which number happened to be read.
+                assert.equal(
+                    state.overflowBoundEffects.transaction?.currency.profile?.profileId,
+                    CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
+                )
+                assert.equal(state.overflowBoundEffects.transaction?.origin, "ordinary-epoch")
+                assert.equal(state.overflowBoundEffects.transaction?.base, ordinaryCount)
+                const expected = ordinaryCount + 24 + 3_000 + 10
 
                 if (consumer === "projectOverflow") {
                     const projection = projectOverflow(state, config, [anchor], new Set())
                     assert.ok(projection)
                     assert.deepEqual(projection.components, {
-                        baseTokens: legacyCount,
+                        baseTokens: ordinaryCount,
                         reasoningCarry: 24,
                         postReadingGrowth: 0,
                         imageMediaTokens: 0,
@@ -671,19 +763,25 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
                     })
                     assert.equal(projection.projected, expected)
                 } else {
-                    const baseline = structuredClone(state.ordinaryCounterpart.baseline)
+                    // CP-ctx-058 L6b — the "overflow does not disturb the sticky baseline" duty is
+                    // RE-HOMED, not dropped: it was read off the twin's paired copy
+                    // (`ordinaryCounterpart.baseline`), and moves to the surviving baseline the
+                    // arming writer actually maintains. Freshness itself is §5.5 row 4's preserved
+                    // property and is untouched by this landing.
+                    const baseline = structuredClone(state.contextAwareness.postManagementBaseline)
                     const result = applyOverflowProtection(state, noopLogger, config, [anchor], new Set())
                     assert.equal(result.projectedBefore, expected)
                     assert.equal(result.projectedAfter, expected)
                     assert.equal(result.triggerThreshold, 406_000)
-                    // Opposite directions discriminate borrowing M AND max(M,L), including the gate.
-                    assert.equal(result.triggered, legacyCount === 410_000)
+                    // The gate moves with the base: 400,000 + 3,034 stays under the 406,000
+                    // trigger, 410,000 + 3,034 crosses it. Keyed on `ordinaryCount` because the
+                    // base IS the ordinary count — a projection keyed on a constant fails one of
+                    // these two rows whichever constant it picked.
+                    assert.equal(result.triggered, ordinaryCount === 410_000)
                     assert.equal(result.withheldCount, 0)
-                    assert.deepEqual(state.ordinaryCounterpart.baseline, baseline)
+                    assert.deepEqual(state.contextAwareness.postManagementBaseline, baseline)
                     if (result.triggered) {
-                        assert.equal(state.ordinaryCounterpart.current?.source, "overflow")
-                        assert.equal(state.ordinaryCounterpart.current?.ordinaryCount, expected)
-                        assert.equal(state.ordinaryCounterpart.current?.legacyCount, expected)
+                        assert.equal(state.contextAwareness.lastTokenCount, expected)
                         assert.equal(state.contextAwareness.overflowReasoningCarry, 0)
                     }
                 }
@@ -695,6 +793,7 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
         const { registry: counters } = await registry()
         const state = acceptedState(counters)
         const execution = bindOneCompress(state, "PERTURB summary")
+        const applied = valueQueueApplication(execution.prepared, execution.bound)
         const projected = projectPostInstallState(
             state,
             execution.prepared,
@@ -703,20 +802,36 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
             capturePreApplyEvidence(state, 90, "explicit"),
             testConfig(),
             execution.messages,
+            applied,
         )
-        const legacyCount = 80_000 - execution.bound.legacyPathEffects.finalSignedDelta
-        assert.equal(activeOrdinaryCounter(projected).profileId, SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId)
+        // CP-ctx-058 L6b — the V3 WRITER'S IDENTITY moves from the twin's writer label
+        // (`ordinaryCounterpart.current.source === "explicit-v3"`) to the applied arm's own
+        // representation, which is the surviving single home for that distinction.
+        assert.equal(applied.representation, "bound-real")
+        assert.equal(activeOrdinaryCounter(projected).profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
         assert.equal(projected.contextAwareness.lastTokenCountProvenance, "derived")
-        assert.equal(projected.ordinaryCounterpart.current?.source, "explicit-v3")
-        assert.equal(projected.ordinaryCounterpart.current?.legacyCount, legacyCount)
-        assert.notEqual(projected.contextAwareness.lastTokenCount, legacyCount)
         const projection = projectOverflow(projected, testConfig(), execution.messages, new Set())
         assert.ok(projection)
-        assert.equal(projection.components.baseTokens, legacyCount)
+        // CP-ctx-058 L5a/L6b — SUPERSEDED DUTY, and the FOIL IS REPLACED rather than dropped.
+        //
+        // L5a: this asserted `baseTokens === legacyCount`, the V3 writer's LEGACY counterpart.
+        // §5.2 keeps the ordinary-derived value as the base, so the bound-real execute writer's
+        // own V3 ORDINARY count is what the projection must carry before any overflow-common
+        // rebase.
+        //
+        // L6b: the discriminating `notEqual` ran against the legacy count, which is gone. A bare
+        // `baseTokens === lastTokenCount` would be near-vacuous — it would pass for any projection
+        // that read the state at all. The confusable that actually matters is the PRE-EXECUTION
+        // base: a projection that ignored the execute writer entirely would carry 80,000. So the
+        // base is pinned POSITIVELY to the V3 writer's own arithmetic, and 80,000 is the foil.
+        const v3Count = 80_000 - execution.bound.ordinaryEffects.finalSignedDelta
+        assert.notEqual(v3Count, 80_000, "PREMISE: the execute writer actually moved the count")
+        assert.equal(projected.contextAwareness.lastTokenCount, v3Count)
+        assert.equal(projection.components.baseTokens, v3Count)
+        assert.notEqual(projection.components.baseTokens, 80_000)
         const result = applyOverflowProtection(projected, noopLogger, testConfig(), execution.messages, new Set())
         assert.equal(result.projectedBefore, projection.projected)
         assert.equal(result.triggered, false)
-        assert.equal(projected.ordinaryCounterpart.current?.source, "explicit-v3")
     })
 
     it("keeps measured/common-O origins and legacy/no-epoch counts on their incumbent base", async () => {
@@ -734,15 +849,13 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
                 count: 80_000,
                 usagePct: 8,
                 provenance: origin === "measured" ? "measured" : "derived",
-                counterpart: {
-                    kind: "common",
-                    source: origin === "overflow-common" ? "overflow" : "provider",
-                    baseline: { kind: "clear" },
-                },
+                basis: { kind: "establish" },
             })
-            // Only modern-derived counts require a counterpart. A measured origin remains usable
-            // without it; legacy and unestablished epochs must retain their old no-pair fallback.
-            if (origin !== "overflow-common") state.ordinaryCounterpart.current = null
+            // CP-ctx-058 L6b — the counterpart set-up and its selective nulling are gone with the
+            // twin. They encoded "only modern-derived counts require a counterpart"; with one
+            // currency there is no pair to require, and the four origins below keep their
+            // incumbent base for the reason that always mattered — the base is whatever the sole
+            // writer put there, whatever produced it.
             const messages = [assistant(state, "a1", 100)]
             const projection = projectOverflow(state, testConfig(), messages, new Set())
             assert.ok(projection, origin)
@@ -754,40 +867,79 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
         }
     })
 
-    it("rejects absent or mismatched modern pairs in both consumers before accounting/withholding mutation", async () => {
+    /**
+     * CP-ctx-058 L5a/L6b — SUPERSEDED DUTY, and the most consequential in this file. Read the
+     * narrowing here rather than inferring it from the diff.
+     *
+     * ORIGINALLY: a missing or mismatched legacy counterpart made BOTH overflow consumers THROW.
+     * The throw came from `currentLegacyPathCount`, which `getProjectionBase` called for a
+     * `derived` base. L5a removed that call (§5.2 makes the base the ordinary-derived value) and
+     * re-pointed the case at three claims: (1) the pure consumer projects from M and mutates
+     * nothing; (2) the acting consumer RECOVERS rather than throwing, so the transport floor
+     * survives the defect; (3) the retired predicate still throws WHERE IT STILL LIVES —
+     * explicitly "until L6 retires it".
+     *
+     * L6b IS that landing. Claim 3 retires with `currentLegacyPathCount` (§5.5 row 1). Claims 1
+     * and 2 lose their VECTOR, not merely their expectation: all five defects
+     * (`missing`, `ordinaryCount`, `epoch`, `ordinaryCounterId`, `legacyCounterId`) were injected
+     * into `state.ordinaryCounterpart.current`, and that field no longer exists. The guard's whole
+     * subject was a MIXED-BASIS calculation between two currencies; with one currency, mixing is
+     * not detected-and-refused but unrepresentable. That is the same shape as `context-count.ts`'s
+     * `epochResolvable` guard dying with its witness — the property becomes structural.
+     *
+     * WHAT IS KEPT, and why it is not merely the leftovers: `projectOverflow`'s PURITY is an
+     * independent invariant that never depended on the counterpart. A pure projector that
+     * silently mutated state would corrupt the acting consumer that runs straight after it, on
+     * the one path whose job is keeping the request sendable. It is asserted below against both
+     * state and messages.
+     *
+     * ⚠ HONEST RESIDUAL, recorded for L6c rather than papered over: the general property "an
+     * accounting defect cannot disable the transport floor" now has NO direct test, because its
+     * only representable vector was the counterpart. If a successor finds a surviving defect
+     * vector (a malformed `contextCountBasis` against a set `lastTokenCount`, say), claim 2
+     * deserves a home again.
+     */
+    it("projects purely from the ordinary base and runs the floor without mutating its inputs", async () => {
         const { registry: counters } = await registry()
-        for (const defect of ["missing", "ordinaryCount", "epoch", "ordinaryCounterId", "legacyCounterId"] as const) {
-            const state = acceptedState(counters)
-            state.modelInputLimit = 10_000
-            const messages = queueMessages(state)
-            ;(messages[0].parts[0] as any).state.output = "recoverable body ".repeat(1_000)
-            armPostManagementBaseline(state, messages, 400_000, 40, 410_000, "explicit-v3")
-            assert.notEqual(activeOrdinaryCounter(state), counters.legacy)
-            if (defect === "missing") state.ordinaryCounterpart.current = null
-            else if (defect === "ordinaryCount") state.ordinaryCounterpart.current!.ordinaryCount++
-            else state.ordinaryCounterpart.current![defect] = "wrong-lineage"
-            const before = structuredClone({ ...state, ordinaryCounters: null })
-            const beforeMessages = structuredClone(messages)
-            const failure = /Modern derived context count has no matching legacy-path counterpart/
-            assert.throws(() => projectOverflow(state, testConfig(), messages, new Set()), failure, defect)
-            assert.throws(() => applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set()), failure, defect)
-            assert.deepEqual({ ...state, ordinaryCounters: null }, before, defect)
-            assert.deepEqual(messages, beforeMessages, defect)
-        }
+        const state = acceptedState(counters)
+        state.modelInputLimit = 10_000
+        const messages = queueMessages(state)
+        ;(messages[0].parts[0] as any).state.output = "recoverable body ".repeat(1_000)
+        armPostManagementBaseline(state, messages, 400_000, 40)
+        assert.notEqual(activeOrdinaryCounter(state), counters.legacy)
+
+        // 1 — the pure consumer projects from M, and mutates neither state nor messages.
+        const before = structuredClone({ ...state, ordinaryCounters: null })
+        const beforeMessages = structuredClone(messages)
+        const projection = projectOverflow(state, testConfig(), messages, new Set())
+        assert.ok(projection)
+        assert.equal(projection.components.baseTokens, 400_000)
+        assert.deepEqual({ ...state, ordinaryCounters: null }, before)
+        assert.deepEqual(messages, beforeMessages)
+
+        // 2 — the acting consumer runs the floor.
+        const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
+        assert.equal(result.triggered, true)
+        assert.ok(result.withheldCount > 0)
     })
 
-    it("adds independently clamped growth and suppression charges to L, retaining the seven terms", async () => {
+    // CP-ctx-058 L5a — SUPERSEDED DUTY: the charges were added to L. §5.2 makes the base M, so the
+    // same two independently-clamped charges now adjust the ordinary base. The CLAMPING contract
+    // this case exists for is untouched — each charge is still clamped separately, so a negative
+    // in one cannot cancel a real charge in the other, which is what the four [50,-80] / [-80,70]
+    // / [50,70] / [0,0] rows discriminate.
+    it("adds independently clamped growth and suppression charges to M, retaining the seven terms", async () => {
         const { registry: counters } = await registry()
         for (const [growthCharge, suppressionCharge, charge] of [[50, -80, 50], [-80, 70, 70], [50, 70, 120], [0, 0, 0]]) {
             const state = acceptedState(counters)
             const messages = [assistant(state, "a1", 100)]
-            armPostManagementBaseline(state, messages, 400_000, 40, 410_000, "explicit-v3")
+            armPostManagementBaseline(state, messages, 400_000, 40)
             state.contextAwareness.overflowReasoningCarry = 13
             state.overflowBoundEffects = { fullProjectionRequired: false, growthCharge, suppressionCharge }
             const projection = projectOverflow(state, testConfig(), messages, new Set())
             assert.ok(projection)
             assert.deepEqual(projection.components, {
-                baseTokens: 410_000 + charge,
+                baseTokens: 400_000 + charge,
                 reasoningCarry: 13,
                 postReadingGrowth: 0,
                 imageMediaTokens: 0,
@@ -795,68 +947,79 @@ describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
                 futureIcmInjection: 3_000,
                 messageIdTags: 10,
             })
-            assert.equal(projection.projected, 413_023 + charge)
+            assert.equal(projection.projected, 403_023 + charge)
             const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-            assert.equal(result.projectedBefore, 413_023 + charge)
+            assert.equal(result.projectedBefore, 403_023 + charge)
             assert.equal(result.triggered, false)
         }
     })
 })
 
 describe("CP-ctx-053 Phase C — process counterpart and modern persistence", () => {
-    it("rejects unsupported modern derived state and preserves pair lifecycle", async () => {
+    // CP-ctx-058 L6b — SUPERSEDED DUTY, named per §6 gate 2. Two things retire here and one
+    // survives, and they are easy to confuse.
+    //
+    // RETIRED (1): the throw "Modern derived context count requires a paired legacy witness".
+    // `setContextCount`'s witness block is gone (§5.5 rows 1–2); its replacement is the REQUIRED
+    // `basis` disposition, which the compiler enforces at every call site rather than a runtime
+    // guard refusing one shape.
+    //
+    // RETIRED (2): the counterpart's own `baseline` MIRROR, and with it the `baseline:
+    // {kind:"set"|"retain"|"clear"}` directives that drove it. Source-verified while making this
+    // call: `setContextCount` now contains ZERO references to `postManagementBaseline` — the
+    // directive only ever addressed the twin's copy, never the real sticky baseline.
+    //
+    // SURVIVES: the REAL baseline lifecycle, owned by `armPostManagementBaseline` and asserted
+    // below on `contextAwareness.postManagementBaseline` — armed with an anchor it records that
+    // anchor; armed with no anchor there is no baseline; compaction clears it; session reset
+    // clears state while PRESERVING the process registry. That is §5.5 row 4's preserved
+    // property, and it is the thing the retired mirror was mirroring.
+    it("preserves the baseline lifecycle across arm, compaction and session reset", async () => {
         const { registry: counters } = await registry()
         const state = acceptedState(counters)
-        state.contextAwareness.lastTokenCount = null
-        state.contextAwareness.lastTokenCountProvenance = null
-        state.contextAwareness.lastUsagePct = null
-        state.ordinaryCounterpart = { current: null, baseline: null }
-        assert.throws(
-            () => setContextCount(state, { count: 7, usagePct: 1, provenance: "derived" }),
-            /paired legacy witness/,
-        )
-        assert.equal(state.contextAwareness.lastTokenCount, null)
 
         setContextCount(state, {
             count: 100,
             usagePct: 1,
             provenance: "measured",
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+            basis: { kind: "establish" },
         })
         const messages = [assistant(state, "owner", 200)]
-        armPostManagementBaseline(state, messages, 80, 1, 70, "explicit-v3")
-        assert.equal(state.ordinaryCounterpart.current?.legacyCount, 70)
-        assert.equal(state.ordinaryCounterpart.baseline?.anchorMessageId, "owner")
+        armPostManagementBaseline(state, messages, 80, 1)
+        assert.equal(state.contextAwareness.lastTokenCount, 80)
+        assert.equal(state.contextAwareness.postManagementBaseline?.anchorMessageId, "owner")
+        assert.equal(state.contextAwareness.postManagementBaseline?.baselineCount, 80)
 
         setContextCount(state, {
             count: 75,
             usagePct: 1,
             provenance: "derived",
-            counterpart: {
-                kind: "common",
-                source: "overflow",
-                baseline: { kind: "retain" },
-            },
+            basis: { kind: "establish" },
         })
-        assert.equal(state.ordinaryCounterpart.current?.ordinaryCount, 75)
-        assert.equal(state.ordinaryCounterpart.current?.legacyCount, 75)
-        assert.equal(state.ordinaryCounterpart.baseline?.legacyCount, 70)
+        assert.equal(state.contextAwareness.lastTokenCount, 75)
 
         resetOnCompaction(state, noopLogger)
-        assert.equal(state.ordinaryCounterpart.current?.legacyCount, 75)
-        assert.equal(state.ordinaryCounterpart.baseline, null)
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
         const processRegistry = state.ordinaryCounters
         resetSessionState(state)
         assert.equal(state.ordinaryCounters, processRegistry)
-        assert.deepEqual(state.ordinaryCounterpart, { current: null, baseline: null })
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
 
         const noAnchor = acceptedState(counters)
-        armPostManagementBaseline(noAnchor, [], 60, 1, 70, "explicit-v3")
-        assert.equal(noAnchor.ordinaryCounterpart.current?.legacyCount, 70)
-        assert.equal(noAnchor.ordinaryCounterpart.baseline, null)
+        armPostManagementBaseline(noAnchor, [], 60, 1)
+        assert.equal(noAnchor.contextAwareness.lastTokenCount, 60)
+        assert.equal(noAnchor.contextAwareness.postManagementBaseline, null)
     })
 
-    it("HOLD/R2 counts one population in both currencies", async () => {
+    // CP-ctx-058 L6b — the duty SURVIVES and the FOIL survives with it, which is why this case is
+    // adapted rather than retired. "Both currencies" no longer means the twin: the op's paired
+    // valuation is gone, but `state.ordinaryCounters.legacy` is a SANCTIONED SURVIVOR (the Claude-2
+    // counter, still registered and still selectable by a no-epoch session), and
+    // `estimatePostAnchorGrowth` takes its counter as a parameter. So the two walks below still
+    // price ONE population in two physically distinct currencies and still agree at zero — which
+    // is the actual claim, and one a single walk could not make. Only the paired COUNTERPART
+    // assertion retires.
+    it("HOLD/R2 counts one population whichever counter prices it", async () => {
         const { registry: counters } = await registry()
         const state = acceptedState(counters)
         const anchor = assistant(state, "a1", 100, 900_000)
@@ -872,12 +1035,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             count: 400_000,
             usagePct: 40,
             provenance: "derived",
-            counterpart: {
-                kind: "paired",
-                legacyCount: 410_000,
-                source: "hold",
-                baseline: { kind: "set", anchorMessageId: "a1", anchorCreatedAt: 100 },
-            },
+            basis: { kind: "establish" },
         })
         assert.equal(
             estimatePostAnchorGrowth(
@@ -917,19 +1075,19 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             },
         }) as any
         assert.equal(outcome.transition.resultingContextAwareness.count.count, 400_000)
-        assert.equal(
-            outcome.transition.resultingContextAwareness.count.counterpart.legacyCount,
-            410_000,
-        )
         assert.equal(selected.info.id, "a1")
     })
 
-    it("releases post-anchor raw readings in either direction and clears paired baseline", async () => {
+    // CP-ctx-058 L6b — the RELEASE duty is untouched; only the paired counterpart's mirror of it
+    // retires. The two raw directions (below the baseline and above it) are the discrimination
+    // this case exists for — R1 releases UNCONDITIONALLY, higher OR lower, so a weak or failed
+    // operation is never masked — and both rows are kept.
+    it("releases post-anchor raw readings in either direction", async () => {
         const { registry: counters } = await registry()
         for (const raw of [250_000, 650_000]) {
             const state = acceptedState(counters)
             const anchor = assistant(state, "a1", 100, 900_000)
-            armPostManagementBaseline(state, [anchor], 400_000, 40, 410_000, "explicit-v3")
+            armPostManagementBaseline(state, [anchor], 400_000, 40)
             const next = assistant(state, `c-${raw}`, 200, raw)
             const params = createReadingProvenanceHandler(new Map([[state.sessionId!, state]]))
             await params({
@@ -952,8 +1110,6 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
                 ordinaryCurrency: observed,
             }) as any
             assert.equal(outcome.transition.resultingContextAwareness.count.count, raw)
-            assert.equal(outcome.transition.resultingContextAwareness.count.counterpart.kind, "common")
-            assert.deepEqual(outcome.transition.resultingContextAwareness.count.counterpart.baseline, { kind: "clear" })
         }
     })
 
@@ -962,28 +1118,29 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         for (const mode of ["overflow", "hold"] as const) {
             const state = acceptedState(counters)
             if (mode === "overflow") {
-                armPostManagementBaseline(state, [assistant(state, "a1", 100)], 70_000, 7, 71_000, "explicit-v3")
+                armPostManagementBaseline(state, [assistant(state, "a1", 100)], 70_000, 7)
                 setContextCount(state, {
                     count: 90_000,
                     usagePct: 9,
                     provenance: "derived",
-                    counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
+                    basis: { kind: "establish" },
                 })
             } else {
                 setContextCount(state, {
                     count: 75_000,
                     usagePct: 8,
                     provenance: "derived",
-                    counterpart: {
-                        kind: "paired",
-                        legacyCount: 76_000,
-                        source: "hold",
-                        baseline: { kind: "set", anchorMessageId: "a1", anchorCreatedAt: 100 },
-                    },
+                    basis: { kind: "establish" },
                 })
             }
-            const beforeLegacy = state.ordinaryCounterpart.current!.legacyCount
+            // CP-ctx-058 L6b — the duty is unchanged and is re-aimed, not dropped: a REPEAT
+            // explicit accounting must denominate from the incumbent count, whichever writer left
+            // it there. The two modes are the discrimination (an overflow-common write at 90,000
+            // vs a HOLD write at 75,000), so a projection that ignored the incumbent and used a
+            // fixed base fails one of them. Only the LEGACY incumbent retires.
+            const before = state.contextAwareness.lastTokenCount!
             const operation = bindOneCompress(state, "PERTURB repeat")
+            const applied = valueQueueApplication(operation.prepared, operation.bound)
             const projected = projectPostInstallState(
                 state,
                 operation.prepared,
@@ -992,27 +1149,34 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
                 capturePreApplyEvidence(state, 90, "explicit"),
                 testConfig(),
                 operation.messages,
+                applied,
             )
-            assert.equal(projected.ordinaryCounterpart.current?.source, "explicit-v3")
+            assert.equal(applied.representation, "bound-real", mode)
             assert.equal(
-                projected.ordinaryCounterpart.current?.legacyCount,
-                beforeLegacy - operation.bound.legacyPathEffects.finalSignedDelta,
+                projected.contextAwareness.lastTokenCount,
+                before - operation.bound.ordinaryEffects.finalSignedDelta,
+                mode,
             )
         }
     })
 
-    it("rebases an actual overflow write to common O/O while retaining the valid baseline branch", async () => {
+    // CP-ctx-058 L6b — SUPERSEDED DUTY: "common O/O" asserted that an overflow write set the
+    // ordinary and legacy counts EQUAL, which is a claim about two currencies and retires with the
+    // second one. The other half of the title is the half that survives, and it is the more
+    // valuable half: an actual overflow write must NOT disturb a valid post-management baseline.
+    // Re-homed from the counterpart's mirror onto the real baseline the arming writer owns.
+    it("retains the valid baseline branch across an actual overflow write", async () => {
         const { registry: counters } = await registry()
         const state = acceptedState(counters)
         state.modelInputLimit = 1_000_000
         const anchor = assistant(state, "a1", 100)
-        armPostManagementBaseline(state, [anchor], 70_000, 7, 71_000, "explicit-v3")
-        const baseline = { ...state.ordinaryCounterpart.baseline! }
+        armPostManagementBaseline(state, [anchor], 70_000, 7)
+        const baseline = { ...state.contextAwareness.postManagementBaseline! }
         setContextCount(state, {
             count: 999_000,
             usagePct: 100,
             provenance: "measured",
-            counterpart: { kind: "common", source: "provider", baseline: { kind: "retain" } },
+            basis: { kind: "establish" },
         })
         const messages = queueMessages(state)
         const outcome = applyOverflowProtection(
@@ -1023,15 +1187,10 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             new Set(),
         )
         assert.equal(outcome.triggered, true)
-        assert.equal(state.ordinaryCounterpart.current?.source, "overflow")
-        assert.equal(
-            state.ordinaryCounterpart.current?.ordinaryCount,
-            state.ordinaryCounterpart.current?.legacyCount,
-        )
-        assert.deepEqual(state.ordinaryCounterpart.baseline, baseline)
+        assert.deepEqual(state.contextAwareness.postManagementBaseline, baseline)
     })
 
-    it("uses a direct paired sweep and clears the pair baseline on awareness-disabled raw input", async () => {
+    it("prices a direct sweep in the selected counter and rebases on raw input", async () => {
         const { registry: counters } = await registry()
         const state = acceptedState(counters)
         state.agentName = "test-agent"
@@ -1065,19 +1224,32 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             args: ["1"],
             workingDirectory: "",
         } as any)
-        assert.equal(state.ordinaryCounterpart.current?.source, "sweep")
-        assert.notEqual(
-            state.ordinaryCounterpart.current?.ordinaryCount,
-            state.ordinaryCounterpart.current?.legacyCount,
-        )
+        // CP-ctx-058 L6b — RE-HOMED, and it lands on a term that answers the question more
+        // directly than the twin did. The retired `notEqual(ordinaryCount, legacyCount)` proved
+        // that the sweep had priced the swept body with the SELECTED counter rather than the
+        // Claude-2 one — inferred from the two figures disagreeing, which only worked because the
+        // fixture's "PERTURB" body makes them disagree by 7. §5.5 row 2's `contextCountBasis`
+        // states it outright: `basisId` is "what counted this value". Asserted positively against
+        // the modern profile id, since an inequality across two id formats would pass vacuously.
+        assert.equal(state.contextCountBasis?.basisId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
 
+        // ⚠ CP-ctx-058 L6b — MEASURED, and it RETIRES a claim rather than re-homing it. The old
+        // second half asserted `ordinaryCounterpart.baseline === null` after an awareness-disabled
+        // raw preflight. Re-homing that onto the real sticky baseline was tried and came back
+        // FALSE: `postManagementBaseline` is still {active:true, baselineCount:79996,
+        // anchorMessageId:'a1'} at this point.
+        //
+        // So the pair's baseline was NOT a faithful mirror of the real one — it had its own
+        // lifecycle, and "clears the pair baseline" was a claim about the pair's copy. That claim
+        // retires with the pair; asserting it of `postManagementBaseline` would pin a falsehood.
+        //
+        // The re-home IS sound on the overflow paths, where it was checked the same way and held:
+        // see "uses the ordinary base after real HOLD" and "retains the valid baseline branch
+        // across an actual overflow write", both of which assert the real baseline is undisturbed
+        // and both of which pass. Two of three re-homes verified, one falsified — recorded so a
+        // successor does not re-attempt the third.
         preflightOverflowAccounting(state, testConfig(false), noopLogger, [user, reading])
-        assert.equal(state.ordinaryCounterpart.current?.source, "provider")
-        assert.equal(
-            state.ordinaryCounterpart.current?.ordinaryCount,
-            state.ordinaryCounterpart.current?.legacyCount,
-        )
-        assert.equal(state.ordinaryCounterpart.baseline, null)
+        assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured")
     })
 
     it("omits modern numeric continuity but resumes tagged stats and adopts raw after restart", async () => {
@@ -1104,7 +1276,6 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         })
         assert.equal(raw.session.contextAwareness.postManagementBaseline, undefined)
         assert.equal(raw.session.accumulationAnchor, undefined)
-        assert.equal("ordinaryCounterpart" in raw.session, false)
 
         // v7 save/restore validate the graph against raw messages. This is an accounting-only
         // fixture with no conversation, so the honest raw view is empty (the established
@@ -1117,7 +1288,6 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         assert.ok(restored.acceptedReadingBinding)
         assert.equal(restored.contextAwareness.lastTokenCount, null)
         assert.equal(restored.contextAwareness.postManagementBaseline, null)
-        assert.deepEqual(restored.ordinaryCounterpart, { current: null, baseline: null })
         assert.equal(restored.stats.totalManageTokens, 47)
         assert.equal(restored.stats.manageTokenCounter, 23)
 
@@ -1280,11 +1450,70 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         assert.equal(restored.stats.totalManageTokens, 0)
     })
 
-    it("aggregates the selected modern epoch from tagged totals and rejects malformed maps", async () => {
+    it("residue from an earlier run cannot alias into this run's aggregate", async () => {
+        // THE DISCRIMINATOR for the epoch randomization. `loadAllSessionStats` sums the whole
+        // store for an epoch, so while the epoch was a fixed literal a sidecar left by a previous
+        // run carried the same epoch under a different session id and summed in: 123 -> 246 ->
+        // 369 across runs whenever `XDG_DATA_HOME` was shared.
+        const STABLE = buildOrdinaryCounterEpoch(IDENTITY, {
+            profileId: "test-modern-aggregate", // the OLD fixed literal
+            algorithmRevision: "test-v1",
+            assetId: "test-asset-v1",
+        })!
+        const residue = createSessionState()
+        residue.sessionId = `ses_c_residue_${Math.random().toString(36).slice(2)}`
+        residue.ordinaryCounterEpoch = STABLE
+        residue.stats = { manageTokenCounter: 7, totalManageTokens: 123, counterEpoch: STABLE }
+        await savePersistedSessionState(
+            residue.sessionId,
+            snapshotPersistedSessionState(residue) as any,
+            noopLogger,
+            { raw: [] },
+        )
+
+        const run = Math.random().toString(36).slice(2)
         const state = createSessionState()
-        state.sessionId = `ses_c_stats_${Math.random().toString(36).slice(2)}`
+        state.sessionId = `ses_c_stats_${run}`
+        const mine = buildOrdinaryCounterEpoch(IDENTITY, {
+            profileId: `test-modern-aggregate-${run}`,
+            algorithmRevision: "test-v1",
+            assetId: "test-asset-v1",
+        })!
+        state.ordinaryCounterEpoch = mine
+        state.stats = { manageTokenCounter: 7, totalManageTokens: 123, counterEpoch: mine }
+        await savePersistedSessionState(
+            state.sessionId,
+            snapshotPersistedSessionState(state) as any,
+            noopLogger,
+            { raw: [] },
+        )
+
+        const aggregated = await loadAllSessionStats(noopLogger, async () => [], mine)
+        assert.equal(aggregated.totalTokens, 123, "residue under the stable epoch must not alias in")
+
+        // CONTROL: the residue IS in the store. Without this, a passing `123` above could simply
+        // mean nothing was seeded — the assertion would hold for the wrong reason.
+        const residueAggregate = await loadAllSessionStats(noopLogger, async () => [], STABLE)
+        assert.ok(
+            residueAggregate.totalTokens >= 123,
+            "premise: the seeded residue sidecar really is aggregatable under its own epoch",
+        )
+    })
+
+    it("aggregates the selected modern epoch from tagged totals and rejects malformed maps", async () => {
+        // CP-ctx-058 L4 close — THE EPOCH IS RANDOMIZED WITH THE SESSION.
+        //
+        // The session id was already per-run, but the epoch was a fixed literal — and
+        // `loadAllSessionStats` sums the whole store FOR THAT EPOCH, not for that session. So
+        // residue sidecars from earlier runs aliased in whenever `XDG_DATA_HOME` was shared, and
+        // `totalTokens` climbed 123 -> 246 -> 369 across runs. Randomizing the epoch too makes the
+        // aggregation scope unique per run, which is what the subject ("aggregates the selected
+        // epoch") actually requires.
+        const run = Math.random().toString(36).slice(2)
+        const state = createSessionState()
+        state.sessionId = `ses_c_stats_${run}`
         const selectedEpoch = buildOrdinaryCounterEpoch(IDENTITY, {
-            profileId: "test-modern-aggregate",
+            profileId: `test-modern-aggregate-${run}`,
             algorithmRevision: "test-v1",
             assetId: "test-asset-v1",
         })!
@@ -1336,5 +1565,332 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         assert.equal(withIdle.totalTokens, aggregated.totalTokens)
         assert.equal(withIdle.sessionCount, aggregated.sessionCount + 1)
         assert.equal(withIdle.unavailableSessionCount ?? 0, aggregated.unavailableSessionCount ?? 0)
+    })
+})
+
+/**
+ * CP-ctx-058 L1b-ii — each ingress prepares its dependencies before its synchronous region.
+ *
+ * These drive the REAL producers (`restoreFromPersistence`, `handleSweepCommand`) against a
+ * registry whose engine is registered but NOT loaded, which is the only state in which an ingress
+ * has anything to do. The load-bearing assertion in each is `synchronousFallbacks()` being empty:
+ * the counts are correct either way, so a wrong implementation still returns usable numbers — what
+ * distinguishes it is WHERE the work happened.
+ */
+describe("CP-ctx-058 L1b-ii - ingress preparation", () => {
+async function lazyRegistry(opts: { failing?: boolean; routes?: Map<string, any> } = {}) {
+    const selected = selectedCounter()
+    const counts = { async: 0, sync: 0 }
+    const reg = await createOrdinaryCounterRegistry({
+        legacyCounter: LEGACY_BODY_COUNTER,
+        logger: noopLogger,
+        registrations: MODEL_REGISTRATIONS,
+        ...(opts.routes ? { routes: opts.routes } : {}),
+            profiles: [
+                {
+                    descriptor: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR,
+                    load: async () => {
+                        counts.async += 1
+                        if (opts.failing) throw new Error("engine unreadable")
+                        return selected
+                    },
+                    loadSync: () => {
+                        counts.sync += 1
+                        return selected
+                    },
+                },
+            ],
+        })
+        return { reg, selected, counts }
+    }
+
+    /** Put a built state onto a registry whose engine is not loaded, as a cold process would. */
+    function onRegistry(state: SessionState, reg: unknown): void {
+        Object.defineProperty(state, "ordinaryCounters", {
+            value: reg,
+            writable: true,
+            configurable: true,
+            enumerable: false,
+        })
+    }
+
+    /**
+     * ⚠ S-2 — THE POSITIVE CONTROL EVERY CASE BELOW DEPENDS ON, AND WHICH NONE OF THEM SUPPLIED.
+     *
+     * The load-bearing assertion in each ingress case is `synchronousFallbacks()` being EMPTY, plus
+     * `counts.sync === 0`. Both are satisfied just as well by an instrument that can never report a
+     * fallback at all — `0 === 0` proves the ingress prepared only if a NON-zero result is reachable
+     * through the same path. That is the degenerate-zero failure this CP's record has now named
+     * four times, and it sat inside the one describe whose entire claim is "WHERE the work happened".
+     *
+     * So: reach a synchronous consumer with NO ingress having run, and show the counter moves.
+     * `selectProfile` calls `prepareDependencySync(dependencyId, "selection")` when the profile has
+     * no published counter (`registry.ts:534-536`), which loads through `loadSync`, publishes, and
+     * pushes the record this asserts.
+     *
+     * ⚠ AND IT MUST USE THE REAL COUNTER SHAPE. Measured while building this: a hand-made stub
+     * counter drives `counts.sync` to 1 and still leaves `synchronousFallbacks()` EMPTY, because
+     * `validatePrepared` rejects it inside the try and the catch returns before the push
+     * (`registry.ts:413-431`). A control built that way would have "passed" its loader assertion
+     * while proving the opposite of what it claims about the log. `lazyRegistry` returns the real
+     * `selectedCounter()`, so the publish path completes.
+     */
+    it("POSITIVE CONTROL: a consumer reached BEFORE its ingress records a real fallback", async () => {
+        const { reg, selected, counts } = await lazyRegistry()
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false, "premise: unprepared")
+        assert.equal(counts.sync, 0, "premise: the synchronous loader is untouched")
+        assert.deepEqual(reg.synchronousFallbacks(), [], "premise: the log starts empty")
+
+        // No ingress. A synchronous selection is the consumer that beats it.
+        const counter = reg.resolvePreferred(IDENTITY)
+
+        assert.equal(counts.sync, 1, "the synchronous path loaded the engine")
+        assert.equal(counts.async, 0, "and did so WITHOUT the asynchronous ingress")
+        assert.deepEqual(
+            reg.synchronousFallbacks(),
+            [{ dependencyId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.assetId, surface: "selection" }],
+            "THE DELTA IS NON-ZERO: the instrument reports a fallback when one truly happens",
+        )
+        // And it produced the REAL counter rather than degrading to legacy — without this the
+        // record could be true while the selection silently lost its profile, which is the outcome
+        // the stub above actually produced.
+        assert.equal(counter, selected, "the fallback published the profile's own counter")
+    })
+
+    it("state restore prepares the persisted epoch's dependency before the epoch gate", async () => {
+        // Persist using an EAGER registry, so the observable below is about the restore and not
+        // about building the fixture.
+        const { registry: eager } = await registry()
+        const saved = acceptedState(eager)
+        await savePersistedSessionState(
+            saved.sessionId!,
+            snapshotPersistedSessionState(saved),
+            noopLogger,
+            { raw: [] },
+        )
+
+        const { reg, counts } = await lazyRegistry()
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false)
+        const restored = createSessionState(reg)
+        restored.sessionId = saved.sessionId
+        await restoreFromPersistence(restored, restored.sessionId!, noopLogger, [])
+
+        assert.equal(counts.async, 1, "the restore ingress must prepare, asynchronously")
+        assert.equal(counts.sync, 0, "and must do so before any synchronous consumer needs it")
+        assert.deepEqual(reg.synchronousFallbacks(), [])
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), true)
+        // The epoch SURVIVED. Unprepared, `resolveEpochBodyCounter` would have returned null and
+        // cleared it — and a cleared epoch is indistinguishable from ordinary fresh state.
+        assert.equal(restored.ordinaryCounterEpoch, saved.ordinaryCounterEpoch)
+    })
+
+    it("sweep prepares the detached state's dependency before its synchronous region", async () => {
+        const { registry: eager } = await registry()
+        const state = acceptedState(eager)
+        state.agentName = "test-agent"
+        state.resolvedMode = "optimize"
+        const { reg, counts } = await lazyRegistry()
+        // Asserted BEFORE the ingress runs, and it is what makes this test discriminating: an
+        // implementation that prepared everything at construction would satisfy every assertion
+        // below while defeating the lifecycle entirely.
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false)
+        onRegistry(state, reg)
+
+        const user = {
+            info: {
+                id: "u1",
+                sessionID: state.sessionId,
+                role: "user",
+                time: { created: 50 },
+                agent: "test-agent",
+                model: { providerID: "anthropic", modelID: "opus-alias" },
+            },
+            parts: [{ type: "text", text: "sweep" }],
+        } as unknown as WithParts
+        const reading = assistant(state, "a1", 100)
+        reading.parts.unshift({
+            type: "tool",
+            id: "sweep-part",
+            callID: "sweep-call",
+            tool: "read",
+            state: {
+                status: "completed",
+                input: {},
+                output: "PERTURB swept body",
+                time: { start: 1, end: 2 },
+            },
+        } as any)
+
+        // Sweep can be a session's FIRST actual use, reaching counting through neither
+        // `updateContextUsage` nor `preflightOverflowAccounting`.
+        await handleSweepCommand({
+            client: hostSessionClient([user, reading]),
+            state,
+            config: testConfig(),
+            logger: noopLogger,
+            sessionId: state.sessionId!,
+            messages: [user, reading],
+            args: ["1"],
+            workingDirectory: "",
+        } as any)
+
+        assert.equal(counts.async, 1, "the sweep ingress must prepare, asynchronously")
+        assert.equal(counts.sync, 0)
+        assert.deepEqual(reg.synchronousFallbacks(), [])
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), true)
+    })
+
+    it("F-C: prepares the counter the ACCEPTED READING will select, not only the outgoing model", async () => {
+        // Astra's reproduction, reduced to its discriminating shape: a cold-restored session whose
+        // epoch is legacy (preserved correctly) but whose SAVED READING is Opus, under an outgoing
+        // GPT request. `observeReadingCurrency` re-runs `resolvePreferred` on the READING's
+        // identity, so Opus becomes the next epoch — and neither `modelLimitsFor` (GPT, qualifying
+        // nothing) nor the retained epoch (legacy) would have prepared it.
+        //
+        // The legacy epoch is what makes this discriminating: with an Opus epoch the descriptor
+        // branch would prepare Opus anyway and the fix would be invisible.
+        const { reg, counts } = await lazyRegistry()
+        const state = createSessionState(reg)
+        state.sessionId = `ses_fc_${Math.random().toString(36).slice(2)}`
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.ordinaryCounterEpoch = null
+        state.modelLimitsFor = {
+            providerId: "openai",
+            modelId: "gpt-5.6-sol",
+            apiModelId: "gpt-5.6-sol",
+        } as any
+        state.acceptedReadingBinding = {
+            sessionId: state.sessionId,
+            reading: { messageId: "a1", stepFinishPartId: "a1-finish", timeCreated: 100 },
+            identity: IDENTITY,
+        } as any
+
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false)
+        await prepareOrdinaryDependencies(state)
+
+        // The reading-selected dependency is ready, prepared through the ASYNC path.
+        assert.equal(counts.async, 1, "the accepted reading's dependency must be prepared")
+        assert.equal(counts.sync, 0)
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), true)
+
+        // Now the real producer runs. Under the defect this is where the sync fallback fired.
+        const reading = assistant(state, "a1", 100)
+        const observed = observeReadingCurrency(state, [reading], selectProviderReading([reading])!)
+        assert.ok(observed)
+        assert.deepEqual(
+            reg.synchronousFallbacks(),
+            [],
+            "the reading's counter must already be prepared when the epoch is determined",
+        )
+        assert.equal(counts.sync, 0)
+    })
+
+    /** A route that qualifies ITSELF — selection keys on (providerId, modelId) with no API identity. */
+    const SELF_QUALIFIED_READING = {
+        providerId: "anthropic",
+        modelId: "opus-selfqual",
+        apiModelId: null,
+    }
+    const SELF_QUALIFYING_ROUTES = new Map([
+        [
+            routeKey(SELF_QUALIFIED_READING.providerId, SELF_QUALIFIED_READING.modelId),
+            {
+                ...SELF_QUALIFIED_READING,
+                corroboration: null,
+                bodyProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
+                admission: "exact" as const,
+                evidenceRef: "testing/model-tokenizers/cp-ctx-058/test-only-self-qualified.md",
+            },
+        ],
+    ])
+
+    function coldReadingState(reg: Parameters<typeof createSessionState>[0], tag: string): SessionState {
+        const state = createSessionState(reg)
+        state.sessionId = `ses_${tag}_${Math.random().toString(36).slice(2)}`
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        // The three STORED sources are all empty, which is the whole point: only the raw reading
+        // can name a modern profile here.
+        state.ordinaryCounterEpoch = null
+        state.acceptedReadingBinding = null
+        state.ordinaryReadingIdentity = null
+        state.modelLimitsFor = {
+            providerId: "openai",
+            modelId: "gpt-5.6-sol",
+            apiModelId: "gpt-5.6-sol",
+        } as any
+        return state
+    }
+
+    it("F-E: prepares the profile the RAW READING selects, when no stored identity names it", async () => {
+        // Astra's reproduction, reduced to its discriminating shape. F-C covered the accepted
+        // reading's identity — a RECORDED fact. This is the case where nothing is recorded at
+        // all: a cold session, an outgoing GPT request, and a historical Opus reading on a
+        // self-qualifying route. `modelLimitsFor` is GPT and the other two sources are empty, so
+        // preparation that examines only stored identities readies nothing, and selection then
+        // builds the engine synchronously inside the accounting region.
+        const { reg, counts } = await lazyRegistry({ routes: SELF_QUALIFYING_ROUTES })
+        const state = coldReadingState(reg, "fe")
+        const messages = [assistant(state, "a1", 100, 80_000, SELF_QUALIFIED_READING as any)]
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false)
+
+        // EXACTLY the ingress call, including the selection both ingresses now pass.
+        await prepareOrdinaryDependencies(state, selectProviderReading(messages))
+
+        assert.equal(counts.async, 1, "the reading-selected dependency must be prepared")
+        assert.equal(counts.sync, 0)
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), true)
+
+        // The real producer then runs with nothing left to load.
+        const observed = observeReadingCurrency(state, messages, selectProviderReading(messages)!)
+        assert.ok(observed)
+        assert.deepEqual(reg.synchronousFallbacks(), [])
+        assert.equal(counts.sync, 0)
+    })
+
+    it("CONTROL: with the route unqualified, the same shape loads NO engine and selects legacy", async () => {
+        // The identical state with the route removed. Without this, the positive above would be
+        // satisfied by a preparation that simply loaded everything it could reach — which is the
+        // one thing A1 forbids.
+        const { reg, counts } = await lazyRegistry()
+        const state = coldReadingState(reg, "fe_ctl")
+        const messages = [assistant(state, "a1", 100, 80_000, SELF_QUALIFIED_READING as any)]
+
+        await prepareOrdinaryDependencies(state, selectProviderReading(messages))
+
+        assert.equal(counts.async, 0, "nothing qualifies this reading, so no engine may load")
+        assert.equal(counts.sync, 0)
+        assert.equal(
+            reg.selectPreferred(SELF_QUALIFIED_READING as any).counter.profileId,
+            LEGACY_BODY_COUNTER.profileId,
+        )
+    })
+
+    it("an ingress whose dependency FAILS degrades to the declared fallback and caches it", async () => {
+        const { registry: eager } = await registry()
+        const saved = acceptedState(eager)
+        await savePersistedSessionState(
+            saved.sessionId!,
+            snapshotPersistedSessionState(saved),
+            noopLogger,
+            { raw: [] },
+        )
+
+        const { reg, counts } = await lazyRegistry({ failing: true })
+        const restored = createSessionState(reg)
+        restored.sessionId = saved.sessionId
+        // The ingress must ABSORB the failure: a broken engine is a per-dependency admission
+        // outcome, never an exception escaping a hook.
+        await restoreFromPersistence(restored, restored.sessionId!, noopLogger, [])
+
+        assert.equal(counts.async, 1)
+        assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false)
+        const selection = reg.selectPreferred(IDENTITY)
+        assert.equal(selection.fallbackCause, "engine-unavailable")
+        assert.equal(selection.counter.profileId, LEGACY_BODY_COUNTER.profileId)
+        // Cached, not retried — including by the selection just made.
+        assert.equal(counts.async, 1, "a recorded failure must not be retried per count")
+        assert.equal(counts.sync, 0, "a failed dependency must not fall through to the sync path")
     })
 })

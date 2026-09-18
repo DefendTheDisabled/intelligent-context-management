@@ -1,11 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { productionFixture, observe, cold, message, toolPart } from "./cp054-production-fixture.js"
-import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
-import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
-import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
-import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { countedContributions } from "../lib/state/staged-queue.js"
 import { createDistillTool } from "../lib/tools/distill.js"
@@ -42,22 +38,13 @@ const BASE = 100_000
 const GROWN = "LATE GROWN OUTPUT ".repeat(500)
 
 async function fixture() {
-    const selected = createOrdinaryBodyCounter(
-        SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
-        (t) => LEGACY_BODY_COUNTER.count(t) + 1,
-    )
-    const registry = await createOrdinaryCounterRegistry({
-        legacyCounter: LEGACY_BODY_COUNTER,
-        logger: { info() {}, debug() {}, warn() {}, error() {} } as any,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
-        selectedCounterLoader: async () => selected,
-    })
+    const { registry } = await injectedModernRegistry()
     const f = productionFixture({ identity: IDENTITY, ordinaryCounters: registry })
     setContextCount(f.state, {
         count: BASE,
         usagePct: 10,
         provenance: "measured",
-        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+        basis: { kind: "establish" },
     })
     return f
 }
@@ -165,6 +152,27 @@ describe("Gate C6 — C5-B1 degraded rendering obeys the counted survivor decisi
                 "the degraded route must render exactly what the bound route renders",
             )
             assert.equal(credits.degraded, credits.bound, "and must not diverge in lifetime credit")
+            // CP-ctx-058 §5.3 step 4 — PIN THE VALUE, not merely the equality. Two routes that
+            // BOTH omitted the certified closure would also be equal, so the assertion above
+            // cannot by itself show the term is present: it is satisfied by the defect.
+            //
+            // 128 is the closure-free baseline (124 removed text + 30 message framing − 26
+            // summary). Each compound form prunes EXACTLY ONE output in a retained parent, worth
+            // a signed +112 (a 123-token presented body replaced by an 11-token induced stub),
+            // giving 240.
+            //
+            // ⚠ THE DISCRIMINATOR IS NOT `covered`. `covered` asks whether the compress lists
+            // `bodyBB`; having a certified sibling is a different question, and the two disagree
+            // here. compound-SELF preserves `bodyBB`, so `keepAA` is the sibling; compound-SIBLING
+            // preserves `keepAA`, so `bodyBB` is. Both therefore carry the term while differing in
+            // `covered`. Only the message-preserve form has NO sibling at all — DD-U1 Option A
+            // excludes a message-preserve parent's outputs from `outputEffects` entirely — which
+            // is what makes it this suite's natural closure-free control.
+            assert.equal(
+                credits.bound,
+                mode === "message" ? 128 : 240,
+                `${mode}: lifetime credit carries the certified closure`,
+            )
         })
     }
 

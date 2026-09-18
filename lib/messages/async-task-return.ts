@@ -922,8 +922,17 @@ export type AsyncRegionListEntry = {
     /** `msgNNNN` of the CALLBACK message — the compress boundary and position-hint base. */
     readonly messageRef: string
     readonly description: string
-    /** The REGION's own token count, not the part's: the envelope survives every body op. */
-    readonly tokens: number
+    /**
+     * The REGION's own token count, not the part's: the envelope survives every body op.
+     *
+     * CP-ctx-058 A4 — OPTIONAL, because a count can be withheld. When the session's informational
+     * basis is unavailable, or the count itself fails, there is no amount to report — and the
+     * entry must still exist, because its `regionKey` is this region's only membership record
+     * (`eligibleBodyPopulation` walks exactly that). A4 withholds the AMOUNT, never the known
+     * identity, and an optional field is how that distinction is expressed rather than asserted.
+     * `0` would be a fabricated quantity indistinguishable from an empty region.
+     */
+    readonly tokens?: number
 }
 
 /**

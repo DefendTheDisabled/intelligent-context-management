@@ -1,7 +1,6 @@
 import type { ActiveRepresentationTable, MatrixOperation } from "../state/types"
 import { buildManagementActiveView } from "./target-classification"
 import { classifyOperation } from "./active-representation"
-import { countToolTokens } from "../token-utils"
 import type {
     SessionState,
     WithParts,
@@ -36,7 +35,7 @@ import type { AsyncRegionListEntry } from "./async-task-return"
 import { isClassifiedAsyncCallback } from "./async-task-return"
 import type { AsyncRegionContext } from "./target-classification"
 import { materializeRegionAt } from "./target-classification"
-import { estimateTokensBatch } from "../token-utils"
+import { countInformational, resolveInformationalBasis } from "./informational-basis"
 import { isStepProtected } from "../state/utils"
 import {
     evaluateResetEligibility,
@@ -471,7 +470,8 @@ export interface AsyncRegionListInput {
     deliverySteps: ReadonlyMap<string, number>
 }
 
-type RegionTokenEstimator = (body: string) => number
+/** `undefined` WITHHOLDS the amount (CP-ctx-058 A4); it is never reported as zero. */
+type RegionTokenEstimator = (body: string) => number | undefined
 
 function regionListEligible(
     state: SessionState,
@@ -503,8 +503,24 @@ export function deriveAsyncRegionListEntries(
     state: SessionState,
     config: PluginConfig,
     input: AsyncRegionListInput,
-    estimate: RegionTokenEstimator = (body) => estimateTokensBatch([body]),
+    estimate?: RegionTokenEstimator,
 ): void {
+    // CP-ctx-058 A4 — ONE decision for this pass, and the injected estimator stays the
+    // verification seam it already was: tests count its calls to prove an already-minted region is
+    // never re-tokenized, and that property is unchanged.
+    //
+    // MINT-ONCE IS RETAINED HERE, DELIBERATELY, and it is the one place A4's descriptor/form
+    // invalidation is NOT built. §6 row 12 asks for it, but the amount on this entry has no
+    // production reader — `eligibleBodyPopulation` (`:726`) walks this map for `regionKey` alone,
+    // and `promote.ts` records the same fact at its own mint site. Invalidation exists to stop a
+    // stale cached amount being REPUBLISHED; with no reader there is nothing to republish, and
+    // per-step re-materialization to refresh an unread number is machinery no need warrants.
+    // What IS earned is the BASIS: if enumeration ever renders region rows, it must find a number
+    // counted under this session's counter rather than a relabelled Claude-2 one.
+    // REVERSAL CONDITION: the moment any surface reads `entry.tokens`, the descriptor/form
+    // invalidation lands with that reader.
+    const basis = resolveInformationalBasis(state)
+    const count: RegionTokenEstimator = estimate ?? ((body) => countInformational(basis, [body]))
     for (const [rawMessageId, outcome] of input.context.classifications) {
         if (!isClassifiedAsyncCallback(outcome)) continue
         const messageRef = state.messageRefs.byRawId.get(rawMessageId)
@@ -542,7 +558,7 @@ export function deriveAsyncRegionListEntries(
             regionKey: materialized.resolution.key,
             messageRef,
             description: sourceTask ? extractParameterKey("task", sourceTask.parameters) : "",
-            tokens: estimate(materialized.active.body),
+            tokens: count(materialized.active.body),
         })
     }
 }

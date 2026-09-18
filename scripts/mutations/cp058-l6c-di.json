@@ -1,0 +1,22 @@
+{
+  "landing": "CP-ctx-058 L6b - the twin is out of lib/: does anything DETECT its return? - single-row calibration for di",
+  "note": "GENERATED programmatically from cp058-l6.json. knownRed is carried verbatim through JSON, never retyped: PowerShell consumes backticks inside double-quoted strings, which corrupted a declaration once already (plan 7.55).",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "di",
+      "description": "CP 5.6 ROW 1 - THE LIVE LEGACY HOLD'S ADMISSION IS WITHDRAWN. `sync.ts`'s `baselineAllowed` loses the `preserveLegacyBaseline` disjunct, so on a genuine legacy route - where the currency is necessarily `unestablished`, there being no accepted epoch - the restored baseline is dropped instead of held, and the step adopts a raw reading rather than continuing the held estimate. This is the observer-side half of the admission; the reader-side half (`mayRestoreBaseline`, `state.ts:577-581`) is a DIFFERENT mechanism and is not what this row targets, which is why leaf (b) in `cp058-persisted-populations.test.ts` is not named below: that leaf never calls `updateContextUsage`. The two leaves it does kill both assert `derived` provenance as a PREMISE, so the mutation surfaces as a premise failure - the admission gone means the HOLD path was never taken.",
+      "file": "lib/messages/sync.ts",
+      "find": "        (!establishingCurrency || ordinaryCurrency.preserveLegacyBaseline)",
+      "replace": "        (!establishingCurrency)",
+      "type": "type-1",
+      "expectKills": [
+        "LEGACY HOLD: growth is counted in legacy EXACTLY ONCE",
+        "INSTRUMENT SCOPE: swapping"
+      ]
+    }
+  ]
+}

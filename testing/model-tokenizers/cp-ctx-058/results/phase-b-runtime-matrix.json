@@ -1,0 +1,744 @@
+{
+  "schemaVersion": "cp-ctx-058:runtime-matrix-v2",
+  "generated": "2026-09-17T21:07:36-05:00",
+  "scope": "CP-ctx-058 L8a items 4+5, widened at L8a-6 - EVERY registry backend's conformance and cost across three runtimes. v1 covered the four Phase-B profiles only; v2 adds o200k (a createRequire loader root, a different mechanism) and the three Claude WASM facades including the retained v5-only artifact.",
+  "provenance": {
+    "corpusSha256": "476a11c57b2cae4dfa1fe10667864f8374ae5a1977a46f004d75a9815cbb2605",
+    "corpusCases": 1553,
+    "b1Relay": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md",
+    "latencyBodyBytes": 285286,
+    "latencyBodySha256": "6166f70286d44c3d221219e69d831012103a82c012f831191d4b6f4b1495e6c1",
+    "note": "counts run through dist/ facades (the packed build), not the source tree",
+    "o200kTree": {
+      "root": "C:/ai-work/DTD/_agent-worktrees/context-management/intelligent-context-management/cp058-model-tokenizer-coverage/worktree/node_modules/gpt-tokenizer",
+      "version": "3.4.0",
+      "plans": 57
+    },
+    "referencePlansSha256": "d0a7902a3b2ef9ad950044663c21426323a2c860df72c9c0e73c0c03a68e7169",
+    "sonnetFixtureSha256": "6ea5dfc68cf1f13d76a732bb42cb18296ec25614fcdc400d3b30c4b7eb29b6b3",
+    "linuxBinary": {
+      "path": "/root/.bun/bin/bun",
+      "file": "ELF 64-bit LSB executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2, for GNU/Linux 3.2.0, BuildID[sha1]=a9a0d18db4f98a86ad4778800c5fa46943f81b2e, not stripped",
+      "note": "ELF confirmed before the run, per AGENTS.md - bun on PATH inside WSL may be the Windows binary via interop"
+    },
+    "productSourceAtMeasurement": "agent/cp058-model-tokenizer-coverage a236c69 (the F-BUN-1 fix), built to dist/ before every run"
+  },
+  "conformance": {
+    "node-24-windows": {
+      "phaseBRows": 2132,
+      "phaseBMismatches": 0,
+      "phaseBUnavailable": [],
+      "backendChecks": 41,
+      "backendMismatches": 0,
+      "backendUnavailable": []
+    },
+    "bun-1314-windows": {
+      "phaseBRows": 2132,
+      "phaseBMismatches": 0,
+      "phaseBUnavailable": [],
+      "backendChecks": 41,
+      "backendMismatches": 0,
+      "backendUnavailable": []
+    },
+    "bun-1314-linux": {
+      "phaseBRows": 2132,
+      "phaseBMismatches": 0,
+      "phaseBUnavailable": [],
+      "backendChecks": 41,
+      "backendMismatches": 0,
+      "backendUnavailable": []
+    }
+  },
+  "crossRuntimeSignatures": {
+    "o200kBaseLiteral": {
+      "rows": 1553,
+      "total": 326362,
+      "node-24-windows": "1c372097068f1b3e5a042f527a69ef4af15e0b74298194be0766b80f74526d77",
+      "bun-1314-windows": "1c372097068f1b3e5a042f527a69ef4af15e0b74298194be0766b80f74526d77",
+      "bun-1314-linux": "1c372097068f1b3e5a042f527a69ef4af15e0b74298194be0766b80f74526d77",
+      "identicalAcrossRuntimes": true
+    },
+    "claudeUtokV5Opus": {
+      "rows": 1553,
+      "total": 552313,
+      "node-24-windows": "bab73245a2354616f384556cb4c5ed6a28bf72107646a03c09516b87c6eb0150",
+      "bun-1314-windows": "bab73245a2354616f384556cb4c5ed6a28bf72107646a03c09516b87c6eb0150",
+      "bun-1314-linux": "bab73245a2354616f384556cb4c5ed6a28bf72107646a03c09516b87c6eb0150",
+      "identicalAcrossRuntimes": true
+    },
+    "claudeUtokV5Sonnet": {
+      "rows": 1553,
+      "total": 575366,
+      "node-24-windows": "a8b2596e85a584a380f9758176560a3d1949114e764083c19a9f40634f4c01f5",
+      "bun-1314-windows": "a8b2596e85a584a380f9758176560a3d1949114e764083c19a9f40634f4c01f5",
+      "bun-1314-linux": "a8b2596e85a584a380f9758176560a3d1949114e764083c19a9f40634f4c01f5",
+      "identicalAcrossRuntimes": true
+    },
+    "selectedCtokV5Opus": {
+      "rows": 1553,
+      "total": 552313,
+      "node-24-windows": "bab73245a2354616f384556cb4c5ed6a28bf72107646a03c09516b87c6eb0150",
+      "bun-1314-windows": "bab73245a2354616f384556cb4c5ed6a28bf72107646a03c09516b87c6eb0150",
+      "bun-1314-linux": "bab73245a2354616f384556cb4c5ed6a28bf72107646a03c09516b87c6eb0150",
+      "identicalAcrossRuntimes": true
+    }
+  },
+  "runtimes": {
+    "node-24-windows": {
+      "runtime": {
+        "name": "node",
+        "version": "24.12.0",
+        "platform": "win32",
+        "arch": "x64"
+      },
+      "generated": "2026-09-18T01:57:22.404Z",
+      "baselineRssMiB": 45.2,
+      "phaseBCumulativeRssMiB": 823.5,
+      "allBackendsCumulativeRssMiB": 854.8,
+      "registryCheck": {
+        "prepared": "opencode/kimi-k3",
+        "resolvedProfileId": "kimiK3Literal",
+        "synchronousFallbacks": [],
+        "status": "ok"
+      },
+      "phaseBProfiles": [
+        {
+          "profileId": "kimiK3Literal",
+          "population": 210,
+          "coldInitMs": 103.9,
+          "rssAfterPrepareMiB": 91,
+          "counterIdentity": {
+            "profileId": "kimiK3Literal",
+            "algorithmRevision": "kimi-k3-tiktoken-1.0.22-raw-literal-r1",
+            "assetId": "vocabulary-sha256:cee36342daca26ee3480fee21ecfbd6a9b4c158fd43546c7100f46af1b8afb7e"
+          },
+          "conformance": {
+            "asserted": 210,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "firstCountMs": 102.3,
+          "warmCountMs": 100.9,
+          "bodyTokens": 104507,
+          "status": "ok"
+        },
+        {
+          "profileId": "glm53Literal",
+          "population": 229,
+          "coldInitMs": 296.6,
+          "rssAfterPrepareMiB": 281,
+          "counterIdentity": {
+            "profileId": "glm53Literal",
+            "algorithmRevision": "glm-5-3-hf-0.2.0-raw-literal-added-cleared-r1",
+            "assetId": "vocabulary-sha256:4323f524fcaa71c53a6e3baff4d14748f554942be60d6a044f9c0c274190f6be"
+          },
+          "conformance": {
+            "asserted": 229,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "firstCountMs": 138.1,
+          "warmCountMs": 151.8,
+          "bodyTokens": 120847,
+          "status": "ok"
+        },
+        {
+          "profileId": "deepseekV4ProLiteral",
+          "population": 1476,
+          "coldInitMs": 148.5,
+          "rssAfterPrepareMiB": 516.9,
+          "counterIdentity": {
+            "profileId": "deepseekV4ProLiteral",
+            "algorithmRevision": "deepseek-v4-pro-hf-0.2.0-raw-literal-added-cleared-r1",
+            "assetId": "vocabulary-sha256:4b253daf12e6fb173f0bb21f0bf1c087dc9f7f65fe800411c3817c5ae21f110d"
+          },
+          "conformance": {
+            "asserted": 1476,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "firstCountMs": 177.1,
+          "warmCountMs": 176.6,
+          "bodyTokens": 106134,
+          "status": "ok"
+        },
+        {
+          "profileId": "gemma4E4bItLiteral",
+          "population": 217,
+          "coldInitMs": 524,
+          "rssAfterPrepareMiB": 660.3,
+          "counterIdentity": {
+            "profileId": "gemma4E4bItLiteral",
+            "algorithmRevision": "gemma-4-e4b-it-hf-0.2.0-raw-literal-added-cleared-r1",
+            "assetId": "vocabulary-sha256:244facde61fe549d441cb7e459ab8878266ed38968d8407654d9c61468fa5d64"
+          },
+          "conformance": {
+            "asserted": 217,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "firstCountMs": 312.9,
+          "warmCountMs": 287.1,
+          "bodyTokens": 146456,
+          "status": "ok"
+        }
+      ],
+      "backends": [
+        {
+          "id": "o200kBaseLiteral",
+          "coldInitMs": 3,
+          "counterIdentity": {
+            "profileId": "o200kBaseLiteral",
+            "algorithmRevision": "o200k-base-literal-v1",
+            "assetId": "package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e"
+          },
+          "expectations": {
+            "asserted": 11,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "corpusSignature": {
+            "rows": 1553,
+            "total": 326362,
+            "sha256": "1c372097068f1b3e5a042f527a69ef4af15e0b74298194be0766b80f74526d77"
+          },
+          "corpusSignatureMs": 28521.2,
+          "bodyTokens": 101778,
+          "firstCountMs": 67,
+          "rssAfterMiB": 827.5,
+          "status": "ok"
+        },
+        {
+          "id": "claudeUtokV5Opus",
+          "coldInitMs": 2.6,
+          "counterIdentity": {
+            "profileId": "claudeUtokV5Opus",
+            "algorithmRevision": "utok-wasm-v5-opus-v1",
+            "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33"
+          },
+          "expectations": {
+            "asserted": 12,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "corpusSignature": {
+            "rows": 1553,
+            "total": 552313,
+            "sha256": "bab73245a2354616f384556cb4c5ed6a28bf72107646a03c09516b87c6eb0150"
+          },
+          "corpusSignatureMs": 56.9,
+          "bodyTokens": 137631,
+          "firstCountMs": 16,
+          "rssAfterMiB": 838.2,
+          "status": "ok"
+        },
+        {
+          "id": "claudeUtokV5Sonnet",
+          "coldInitMs": 0.1,
+          "counterIdentity": {
+            "profileId": "claudeUtokV5Sonnet",
+            "algorithmRevision": "utok-wasm-v5-sonnet-v1",
+            "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33"
+          },
+          "expectations": {
+            "asserted": 5,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "corpusSignature": {
+            "rows": 1553,
+            "total": 575366,
+            "sha256": "a8b2596e85a584a380f9758176560a3d1949114e764083c19a9f40634f4c01f5"
+          },
+          "corpusSignatureMs": 55.3,
+          "bodyTokens": 137631,
+          "firstCountMs": 15.3,
+          "rssAfterMiB": 842.3,
+          "status": "ok"
+        },
+        {
+          "id": "selectedCtokV5Opus",
+          "coldInitMs": 3.2,
+          "counterIdentity": {
+            "profileId": "selectedCtokV5Opus",
+            "algorithmRevision": "utok-wasm-v5-only-v1",
+            "assetId": "wasm-sha256:72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a"
+          },
+          "expectations": {
+            "asserted": 13,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "corpusSignature": {
+            "rows": 1553,
+            "total": 552313,
+            "sha256": "bab73245a2354616f384556cb4c5ed6a28bf72107646a03c09516b87c6eb0150"
+          },
+          "corpusSignatureMs": 65.9,
+          "bodyTokens": 137631,
+          "firstCountMs": 16.3,
+          "rssAfterMiB": 854.8,
+          "status": "ok"
+        }
+      ]
+    },
+    "bun-1314-windows": {
+      "runtime": {
+        "name": "bun",
+        "version": "1.3.14",
+        "platform": "win32",
+        "arch": "x64"
+      },
+      "generated": "2026-09-18T01:58:42.436Z",
+      "baselineRssMiB": 88,
+      "phaseBCumulativeRssMiB": 1345.5,
+      "allBackendsCumulativeRssMiB": 1238.5,
+      "registryCheck": {
+        "prepared": "opencode/kimi-k3",
+        "resolvedProfileId": "kimiK3Literal",
+        "synchronousFallbacks": [],
+        "status": "ok"
+      },
+      "phaseBProfiles": [
+        {
+          "profileId": "kimiK3Literal",
+          "population": 210,
+          "coldInitMs": 429.1,
+          "rssAfterPrepareMiB": 215.3,
+          "counterIdentity": {
+            "profileId": "kimiK3Literal",
+            "algorithmRevision": "kimi-k3-tiktoken-1.0.22-raw-literal-r1",
+            "assetId": "vocabulary-sha256:cee36342daca26ee3480fee21ecfbd6a9b4c158fd43546c7100f46af1b8afb7e"
+          },
+          "conformance": {
+            "asserted": 210,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "firstCountMs": 113.7,
+          "warmCountMs": 112.1,
+          "bodyTokens": 104507,
+          "status": "ok"
+        },
+        {
+          "profileId": "glm53Literal",
+          "population": 229,
+          "coldInitMs": 249.6,
+          "rssAfterPrepareMiB": 403.5,
+          "counterIdentity": {
+            "profileId": "glm53Literal",
+            "algorithmRevision": "glm-5-3-hf-0.2.0-raw-literal-added-cleared-r1",
+            "assetId": "vocabulary-sha256:4323f524fcaa71c53a6e3baff4d14748f554942be60d6a044f9c0c274190f6be"
+          },
+          "conformance": {
+            "asserted": 229,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "firstCountMs": 79.1,
+          "warmCountMs": 76,
+          "bodyTokens": 120847,
+          "status": "ok"
+        },
+        {
+          "profileId": "deepseekV4ProLiteral",
+          "population": 1476,
+          "coldInitMs": 172.8,
+          "rssAfterPrepareMiB": 937,
+          "counterIdentity": {
+            "profileId": "deepseekV4ProLiteral",
+            "algorithmRevision": "deepseek-v4-pro-hf-0.2.0-raw-literal-added-cleared-r1",
+            "assetId": "vocabulary-sha256:4b253daf12e6fb173f0bb21f0bf1c087dc9f7f65fe800411c3817c5ae21f110d"
+          },
+          "conformance": {
+            "asserted": 1476,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "firstCountMs": 134,
+          "warmCountMs": 130.4,
+          "bodyTokens": 106134,
+          "status": "ok"
+        },
+        {
+          "profileId": "gemma4E4bItLiteral",
+          "population": 217,
+          "coldInitMs": 552,
+          "rssAfterPrepareMiB": 1252.9,
+          "counterIdentity": {
+            "profileId": "gemma4E4bItLiteral",
+            "algorithmRevision": "gemma-4-e4b-it-hf-0.2.0-raw-literal-added-cleared-r1",
+            "assetId": "vocabulary-sha256:244facde61fe549d441cb7e459ab8878266ed38968d8407654d9c61468fa5d64"
+          },
+          "conformance": {
+            "asserted": 217,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "firstCountMs": 176.9,
+          "warmCountMs": 195.3,
+          "bodyTokens": 146456,
+          "status": "ok"
+        }
+      ],
+      "backends": [
+        {
+          "id": "o200kBaseLiteral",
+          "coldInitMs": 3.1,
+          "counterIdentity": {
+            "profileId": "o200kBaseLiteral",
+            "algorithmRevision": "o200k-base-literal-v1",
+            "assetId": "package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e"
+          },
+          "expectations": {
+            "asserted": 11,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "corpusSignature": {
+            "rows": 1553,
+            "total": 326362,
+            "sha256": "1c372097068f1b3e5a042f527a69ef4af15e0b74298194be0766b80f74526d77"
+          },
+          "corpusSignatureMs": 55123.6,
+          "bodyTokens": 101778,
+          "firstCountMs": 110.4,
+          "rssAfterMiB": 1180.3,
+          "status": "ok"
+        },
+        {
+          "id": "claudeUtokV5Opus",
+          "coldInitMs": 7.1,
+          "counterIdentity": {
+            "profileId": "claudeUtokV5Opus",
+            "algorithmRevision": "utok-wasm-v5-opus-v1",
+            "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33"
+          },
+          "expectations": {
+            "asserted": 12,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "corpusSignature": {
+            "rows": 1553,
+            "total": 552313,
+            "sha256": "bab73245a2354616f384556cb4c5ed6a28bf72107646a03c09516b87c6eb0150"
+          },
+          "corpusSignatureMs": 64.9,
+          "bodyTokens": 137631,
+          "firstCountMs": 18.4,
+          "rssAfterMiB": 1223.3,
+          "status": "ok"
+        },
+        {
+          "id": "claudeUtokV5Sonnet",
+          "coldInitMs": 0.1,
+          "counterIdentity": {
+            "profileId": "claudeUtokV5Sonnet",
+            "algorithmRevision": "utok-wasm-v5-sonnet-v1",
+            "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33"
+          },
+          "expectations": {
+            "asserted": 5,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "corpusSignature": {
+            "rows": 1553,
+            "total": 575366,
+            "sha256": "a8b2596e85a584a380f9758176560a3d1949114e764083c19a9f40634f4c01f5"
+          },
+          "corpusSignatureMs": 58.3,
+          "bodyTokens": 137631,
+          "firstCountMs": 16.4,
+          "rssAfterMiB": 1227.6,
+          "status": "ok"
+        },
+        {
+          "id": "selectedCtokV5Opus",
+          "coldInitMs": 2.9,
+          "counterIdentity": {
+            "profileId": "selectedCtokV5Opus",
+            "algorithmRevision": "utok-wasm-v5-only-v1",
+            "assetId": "wasm-sha256:72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a"
+          },
+          "expectations": {
+            "asserted": 13,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "corpusSignature": {
+            "rows": 1553,
+            "total": 552313,
+            "sha256": "bab73245a2354616f384556cb4c5ed6a28bf72107646a03c09516b87c6eb0150"
+          },
+          "corpusSignatureMs": 60.3,
+          "bodyTokens": 137631,
+          "firstCountMs": 18.3,
+          "rssAfterMiB": 1238.5,
+          "status": "ok"
+        }
+      ]
+    },
+    "bun-1314-linux": {
+      "runtime": {
+        "name": "bun",
+        "version": "1.3.14",
+        "platform": "linux",
+        "arch": "x64"
+      },
+      "generated": "2026-09-18T01:59:58.135Z",
+      "baselineRssMiB": 57,
+      "phaseBCumulativeRssMiB": 1281.2,
+      "allBackendsCumulativeRssMiB": 1071.1,
+      "registryCheck": {
+        "prepared": "opencode/kimi-k3",
+        "resolvedProfileId": "kimiK3Literal",
+        "synchronousFallbacks": [],
+        "status": "ok"
+      },
+      "phaseBProfiles": [
+        {
+          "profileId": "kimiK3Literal",
+          "population": 210,
+          "coldInitMs": 215.7,
+          "rssAfterPrepareMiB": 146.7,
+          "counterIdentity": {
+            "profileId": "kimiK3Literal",
+            "algorithmRevision": "kimi-k3-tiktoken-1.0.22-raw-literal-r1",
+            "assetId": "vocabulary-sha256:cee36342daca26ee3480fee21ecfbd6a9b4c158fd43546c7100f46af1b8afb7e"
+          },
+          "conformance": {
+            "asserted": 210,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "firstCountMs": 110.3,
+          "warmCountMs": 120.7,
+          "bodyTokens": 104507,
+          "status": "ok"
+        },
+        {
+          "profileId": "glm53Literal",
+          "population": 229,
+          "coldInitMs": 485.6,
+          "rssAfterPrepareMiB": 383.4,
+          "counterIdentity": {
+            "profileId": "glm53Literal",
+            "algorithmRevision": "glm-5-3-hf-0.2.0-raw-literal-added-cleared-r1",
+            "assetId": "vocabulary-sha256:4323f524fcaa71c53a6e3baff4d14748f554942be60d6a044f9c0c274190f6be"
+          },
+          "conformance": {
+            "asserted": 229,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "firstCountMs": 101.4,
+          "warmCountMs": 146.1,
+          "bodyTokens": 120847,
+          "status": "ok"
+        },
+        {
+          "profileId": "deepseekV4ProLiteral",
+          "population": 1476,
+          "coldInitMs": 238,
+          "rssAfterPrepareMiB": 851.8,
+          "counterIdentity": {
+            "profileId": "deepseekV4ProLiteral",
+            "algorithmRevision": "deepseek-v4-pro-hf-0.2.0-raw-literal-added-cleared-r1",
+            "assetId": "vocabulary-sha256:4b253daf12e6fb173f0bb21f0bf1c087dc9f7f65fe800411c3817c5ae21f110d"
+          },
+          "conformance": {
+            "asserted": 1476,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "firstCountMs": 192.7,
+          "warmCountMs": 246.5,
+          "bodyTokens": 106134,
+          "status": "ok"
+        },
+        {
+          "profileId": "gemma4E4bItLiteral",
+          "population": 217,
+          "coldInitMs": 797.2,
+          "rssAfterPrepareMiB": 1109.3,
+          "counterIdentity": {
+            "profileId": "gemma4E4bItLiteral",
+            "algorithmRevision": "gemma-4-e4b-it-hf-0.2.0-raw-literal-added-cleared-r1",
+            "assetId": "vocabulary-sha256:244facde61fe549d441cb7e459ab8878266ed38968d8407654d9c61468fa5d64"
+          },
+          "conformance": {
+            "asserted": 217,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "firstCountMs": 193.3,
+          "warmCountMs": 187.4,
+          "bodyTokens": 146456,
+          "status": "ok"
+        }
+      ],
+      "backends": [
+        {
+          "id": "o200kBaseLiteral",
+          "coldInitMs": 45.5,
+          "counterIdentity": {
+            "profileId": "o200kBaseLiteral",
+            "algorithmRevision": "o200k-base-literal-v1",
+            "assetId": "package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e"
+          },
+          "expectations": {
+            "asserted": 11,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "corpusSignature": {
+            "rows": 1553,
+            "total": 326362,
+            "sha256": "1c372097068f1b3e5a042f527a69ef4af15e0b74298194be0766b80f74526d77"
+          },
+          "corpusSignatureMs": 46639.9,
+          "bodyTokens": 101778,
+          "firstCountMs": 89.5,
+          "rssAfterMiB": 1133.8,
+          "status": "ok"
+        },
+        {
+          "id": "claudeUtokV5Opus",
+          "coldInitMs": 16,
+          "counterIdentity": {
+            "profileId": "claudeUtokV5Opus",
+            "algorithmRevision": "utok-wasm-v5-opus-v1",
+            "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33"
+          },
+          "expectations": {
+            "asserted": 12,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "corpusSignature": {
+            "rows": 1553,
+            "total": 552313,
+            "sha256": "bab73245a2354616f384556cb4c5ed6a28bf72107646a03c09516b87c6eb0150"
+          },
+          "corpusSignatureMs": 66.1,
+          "bodyTokens": 137631,
+          "firstCountMs": 18.4,
+          "rssAfterMiB": 1161.8,
+          "status": "ok"
+        },
+        {
+          "id": "claudeUtokV5Sonnet",
+          "coldInitMs": 0.2,
+          "counterIdentity": {
+            "profileId": "claudeUtokV5Sonnet",
+            "algorithmRevision": "utok-wasm-v5-sonnet-v1",
+            "assetId": "wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33"
+          },
+          "expectations": {
+            "asserted": 5,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "corpusSignature": {
+            "rows": 1553,
+            "total": 575366,
+            "sha256": "a8b2596e85a584a380f9758176560a3d1949114e764083c19a9f40634f4c01f5"
+          },
+          "corpusSignatureMs": 54.3,
+          "bodyTokens": 137631,
+          "firstCountMs": 15.1,
+          "rssAfterMiB": 1165.4,
+          "status": "ok"
+        },
+        {
+          "id": "selectedCtokV5Opus",
+          "coldInitMs": 11.4,
+          "counterIdentity": {
+            "profileId": "selectedCtokV5Opus",
+            "algorithmRevision": "utok-wasm-v5-only-v1",
+            "assetId": "wasm-sha256:72804be70583b5951885fc7e0b70722974051ecb95550dd2eccde14b5ce8937a"
+          },
+          "expectations": {
+            "asserted": 13,
+            "mismatches": 0,
+            "status": "exact",
+            "sample": []
+          },
+          "corpusSignature": {
+            "rows": 1553,
+            "total": 552313,
+            "sha256": "bab73245a2354616f384556cb4c5ed6a28bf72107646a03c09516b87c6eb0150"
+          },
+          "corpusSignatureMs": 64.6,
+          "bodyTokens": 137631,
+          "firstCountMs": 16.7,
+          "rssAfterMiB": 1071.1,
+          "status": "ok"
+        }
+      ]
+    }
+  },
+  "findings": [
+    {
+      "id": "F-BUN-1",
+      "status": "FIXED at a236c69 - re-measured here, not asserted",
+      "severity": "was: every Phase-B profile unavailable on Bun, both platforms",
+      "claim": "deriveLoaderRoot called import.meta.resolve DETACHED, which Bun refuses. ICM's production runtime is Bun (OpenCode runs `bun run --conditions=browser ./src/index.ts`), so every Bun session silently got pre-Phase-B arithmetic while Node - the suite's runtime - was clean.",
+      "mechanism": "vocabulary-asset-engine.ts lifted the function out (`const resolve = import.meta.resolve`) and called `resolve(entry)`. Bun refuses with the verbatim 'import.meta.resolve must be bound to an import.meta object'; Node accepts it. The remedy is a bound member call on the import.meta object; nothing about the trust order, the root derivation or the export-conditions reasoning changes.",
+      "evidenceBeforeFix": "v1 of this file: all four profiles 'unavailable' on Bun win32 and Bun linux, registry resolving legacy-claude2 on both.",
+      "evidenceAfterFix": "This file: all four profiles ok on all three runtimes, 2,132 oracle rows with ZERO mismatches on each, registry resolving kimiK3Literal on each.",
+      "operatorImpactAlsoFixed": "The caught throw reported 'Cannot resolve <entry>; reinstall ICM's dependencies'. The dependencies were installed and resolvable, so the one diagnosis an operator was given could not fix the fault. The message now carries the host's own error text and distinguishes an absent specifier from a host refusal.",
+      "whyNoNodeGuard": "Node accepts BOTH call forms, so no Node test can fail on a re-detached call, and a guard grepping this file for the string would test the source's appearance rather than the behaviour. This matrix is the recorded discriminator: re-run it on Bun."
+    },
+    {
+      "id": "F-RUNTIME-1",
+      "severity": "informational - the load-bearing negative",
+      "claim": "NO BACKEND COUNTS DIFFERENTLY UNDER BUN. Across the three runtimes every committed expectation is exact and every cross-runtime corpus signature is byte-identical.",
+      "populations": "Phase B: 2,132 official-oracle rows per runtime (kimi 210, glm 229, deepseek 1476, gemma-4 217). Section 2: 41 committed checks per runtime - the 57 o200k reference plans and the literal-marker policy with five exact pins, the seven retained Opus body vectors, the per-family trailing-newline ladder, the 63 recorded Sonnet message_count rows and their 45/63 Opus confusable, plus packed-artifact and vocabulary digests. Cross-runtime: all 1,553 corpus rows counted in order per section-2 backend and reduced to one digest.",
+      "whyTheSignatureMatters": "The committed expectations for section 2 are short samples; the signature compares 1.7 MB of mixed scripts, emoji, control characters and long bodies. Identical digests across three runtimes is a far stronger statement than 57 matching plans, and a differing digest would localise to a row rather than merely announce a divergence.",
+      "notCovered": "Phase-B profiles are excluded from the signature: their full oracle populations already run per runtime, and Kimi's 400K-code-point seam would add minutes to restate it."
+    },
+    {
+      "id": "F-RETAINED-1",
+      "severity": "informational - evidence for a retention decision already taken",
+      "claim": "The retained v5-only artifact (selectedCtokV5Opus, 543,926 B) and the all-family artifact's Opus facade (claudeUtokV5Opus, 628,342 B) produce a BYTE-IDENTICAL corpus signature - same digest, same 552,313-token total over 1,553 rows - on all three runtimes, while the Sonnet facade over the same artifact differs (575,366).",
+      "significance": "Two different binaries agreeing exactly over that population is direct evidence that the A2 artifact swap preserved the Opus rule, measured rather than argued from the seven vectors alone. The Sonnet divergence in the same run is what shows the comparison can detect a rule difference.",
+      "bounds": "Equality over this corpus is not proof of equality over all inputs; the corpus carries no trailing-whitespace ladder cases, which is where the families are known to diverge and where the ladder checks assert the contrast separately."
+    },
+    {
+      "id": "F-COST-1",
+      "severity": "informational - process-lifetime residency, now measured on all three runtimes",
+      "claim": "Resident cost is dominated by parsed vocabulary objects and is roughly 1.5x higher on Bun than on Node for the same resident set. Phase B, all four resident: Node 823.5 MiB (baseline 45.2), Bun win32 1,345.5 MiB (baseline 88.0), Bun linux 1,281.2 MiB (baseline 57.0).",
+      "dominatedBy": "59.5 MB of vendored JSON on disk (gemma-4 32.2, glm 20.2, deepseek 6.4, kimi 2.8) expanding roughly 13x for the HF profiles once parsed. added_tokens is cleared in place rather than cloned, so it is not a second copy; the tiktoken WASM instance is bounded (1.07 MB module).",
+      "sectionTwoCost": "o200k adds ~4 MiB and initialises in ~3 ms (its 2.2 MB rank table is loaded by the dependency at module import); each Claude WASM facade adds ~4-12 MiB and initialises in single-digit ms, and the two facades over the all-family artifact share one compiled module and one instance.",
+      "lifetimeConsequence": "The registry NEVER EVICTS. A long-lived OpenCode process whose sessions touch all four Phase-B routes holds that footprint for the life of the process - and on Bun, which is what production runs, the figure is the larger one.",
+      "recommendation": "No eviction is added here; the figure is returned for the Principal/user. Profiles load LAZILY per route, so a process pays only for routes it uses and the realistic single-agent case is one or two profiles; the full figure needs a process that touched all four. If eviction is later wanted, the natural unit remains the vocabulary-asset-engine primitive cache keyed by (assetId, assetDirectory, dependencyRoot).",
+      "latency": "o200k's whole-corpus pass is the one visibly runtime-sensitive number: 28.5 s on Node, 55.1 s on Bun win32, 46.6 s on Bun linux for the same 1,553 rows. That is a 1.7 MB batch, not a per-count figure - the 256-KiB body counts in ~100-300 ms everywhere - but it is the one place Bun is materially slower, and it is recorded rather than smoothed."
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "landing": "CP-ctx-058 L9-R - the carried residuals R1-R6",
+  "note": "knownRed carried verbatim from scripts/mutations/cp058-l6.json through JSON, never retyped, and verified ordinally equal before writing.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "file": "lib/state/tool-cache.ts",
+      "type": "type-1",
+      "description": "L9-R R1 - THE ADMISSION GATE REMOVED. `syncToolCache` stops declining a step-protected tool output, so every part of the anchor message - including the FINAL-step one whose result is not inside the reading - enters `toolParameters` and becomes stageable under the production default hold. This is the restoring mutation for the safety property the R1 disposition rests on: it is admission, not arithmetic, that keeps the anchor-message under-projection out of reach at `contextAwareness.stepProtection: 4`.",
+      "find": "            if (isProtectedByStep) {\n                continue\n            }",
+      "expectKills": [
+        "PRODUCTION DEFAULT: the anchor message's FINAL-step tool output is refused, and so is the earlier one at four steps of hold",
+        "ONE VARIABLE: at a one-step hold the EARLIER-step output ages in while the FINAL-step one still cannot",
+        "REACHABILITY: the reset bypass admits the final-step output and LATCHES it past the reset"
+      ],
+      "id": "r1a",
+      "replace": "            if (false) {\n                continue\n            }\n            void isProtectedByStep"
+    },
+    {
+      "file": "lib/state/utils.ts",
+      "type": "type-1",
+      "description": "L9-R R1 - THE RESET BYPASS REMOVED. `isStepProtected` stops consulting `state.resetActive`, so a reset no longer lifts the hold. Aimed at the REACHABILITY half: the reset route is one of only two that admit a final-step tool output on the anchor message, and the schema documents it as intended behaviour (\"an in-session reset lifts it, promotion does not\"). Paired with `r1c` deliberately - `r1b` breaks the LIFT while leaving the latch intact, `r1c` breaks the LATCH while leaving the lift intact.",
+      "find": "    return !state.resetActive && enabled && steps > 0 && state.currentStep - step < steps",
+      "expectKills": [
+        "REACHABILITY: the reset bypass admits the final-step output and LATCHES it past the reset"
+      ],
+      "id": "r1b",
+      "replace": "    return enabled && steps > 0 && state.currentStep - step < steps"
+    },
+    {
+      "file": "lib/state/tool-cache.ts",
+      "type": "type-1",
+      "description": "L9-R R1 - THE LATCH REMOVED. The step-protection gate is moved ABOVE the existing-entry short-circuit and evicts, so a tool output admitted while reset was active is dropped again on the next ordinary sync. Under this mutation the reset admission is transient rather than permanent, which is the property the reachability claim turns on: today admission is decided once and never revisited.",
+      "find": "            const existing = state.toolParameters.get(part.callID)\n            if (existing) {",
+      "expectKills": [
+        "REACHABILITY: the reset bypass admits the final-step output and LATCHES it past the reset"
+      ],
+      "id": "r1c",
+      "replace": "            const existing = state.toolParameters.get(part.callID)\n            if (isProtectedByStep) {\n                state.toolParameters.delete(part.callID)\n                continue\n            }\n            if (existing) {"
+    },
+    {
+      "file": "lib/hooks.ts",
+      "type": "type-1",
+      "description": "L9-R R2 - THE FULL-PROJECTION BASE GATE REMOVED, and it reaches the E ARM ONLY. With the gate forced false the P != E branch yields projectionEffect.preAnchorDelta, which the partition repair already makes ZERO on a full-projecting step, so subtracting it changes nothing and the P != E leaves correctly survive. Only the P = E branch carries a non-zero figure (measured 25 block / 9,992 region prune / 9,985 region distill). The narrowness IS the finding, exactly as plan 7.51's db recorded: the two arms fail INDEPENDENTLY, so each needs its own restoring mutation. r2b covers the P != E arm.",
+      "find": "                growthAnchorIndex < 0\n                    ? 0\n                    : projectionEffect !== null",
+      "expectKills": [
+        "block prune, P = E: the E figure is refused too - the gate is about the anchor, not the currency",
+        "region prune, P = E: the E figure is refused too - the gate is about the anchor, not the currency",
+        "region extract-distill, P = E: the E figure is refused too - the gate is about the anchor, not the currency"
+      ],
+      "id": "r2a",
+      "replace": "                false\n                    ? 0\n                    : projectionEffect !== null"
+    },
+    {
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "type": "type-1",
+      "description": "L9-R R2 - THE PARTITION REVERTED to the superseded rule (plan 7.51's da, re-aimed at the three previously unmeasured kinds). preAnchorMessageIdsOf asks findLastTokenizedAssistantIndex again instead of the projection's own resolver, so on a full-projecting step P.pre becomes non-zero and the same saving is removed from the base AND observed by the growth walk. Spelled INLINE because the repair removed the findLastTokenizedAssistantIndex import and a replacement naming an unimported symbol would die of a ReferenceError - a kill that proves nothing. This is the arm that carries the P != E leaves.",
+      "find": "    const anchorIndex = resolveOverflowAnchorIndex(state, messages)",
+      "expectKills": [
+        "block prune, P forced: P partitions the whole saving post-anchor, exactly as the regions do",
+        "region prune, P != E: the base is refused and the saving is carried by growth",
+        "region extract-distill, P != E: the base is refused and the saving is carried by growth"
+      ],
+      "id": "r2b",
+      "replace": "    let anchorIndex = -1; for (let i = messages.length - 1; i >= 0; i--) { const t = (messages[i].info as any).tokens; if (messages[i].info.role === \"assistant\" && ((t?.output ?? 0) > 0 || (t?.reasoning ?? 0) > 0)) { anchorIndex = i; break } }"
+    },
+    {
+      "file": "lib/commands/sweep.ts",
+      "type": "type-1",
+      "description": "L9-R R5 - de RE-AIMED AT PRODUCER EVIDENCE. Byte-identical find/replace to cp058-l6.json's de (a single legacy call reinstated at sweep, immediately after the tokensSaved valuation), carried through JSON rather than retyped. What changes is what it can now kill. Through L6b and the L6 audit de killed ZERO and was a documented survivor; the L6-fixes census made it kill SOURCE-level coverage, and its own row bounds that exactly - 'not the producer-witnessed invocation evidence 6 row 9 still lacks'. This row names the new producer leaf, so a kill here is a real sweep, on a modern route, observing the planted call at RUNTIME through the throwing sentinel.",
+      "find": "    const tokensSaved = Object.values(reductions).reduce((sum, value) => sum + value, 0)",
+      "expectKills": [
+        "MODERN ROUTE: a real sweep through the real path NEVER invokes the legacy counter",
+        "no site in lib/ reaches Claude-2 arithmetic outside the sanctioned set"
+      ],
+      "id": "r5a",
+      "replace": "    const tokensSaved = Object.values(reductions).reduce((sum, value) => sum + value, 0)\n    void (state as any).ordinaryCounters?.legacy?.count(\"mutation-de legacy witness\")"
+    }
+  ]
+}

@@ -1,0 +1,247 @@
+{
+  "landing": "CP-ctx-058 L6b - the twin is out of lib/: does anything DETECT its return?",
+  "note": "L6b is a REMOVAL, so its mutations run the other way from every prior round's: each one puts a piece of the Claude-2 twin BACK and asks which leaf notices. dd/de/de2 drive the throwing sentinel (CP 10.3 discriminator 1), which is the only instrument in the suite that observes counter INVOCATION rather than a number; df/dg pin the fingerprint domain hop and the no-rehash rule the hop rests on; dk re-checks B8's factor-1 equivalence in a file the removal did NOT touch (an inertness check); dl calibrates the census's own new pardon rule. L6c's dh/di/dj are carried in `reserved` below rather than in `mutations`, because the harness runs every row it is given and a row whose `find` does not exist yet aborts the run - the plan is still carried whole, in the one place a successor will look.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "dd",
+      "description": "THE UNIVERSAL SECOND COUNT RESTORED - a legacy count beside every ordinary count, in the session-bound marking counter that superseded `pairedBodyCounter`. RE-AIMED ONCE: aimed at `count` alone it killed 3, because `countBody(counter, string[])` dispatches to `countBatch` and two producers count an ARRAY. TWO PRODUCERS REMAIN STRUCTURALLY OUT OF THIS MUTATION'S REACH, and both reasons were measured rather than assumed. (1) HOLD GROWTH: `sync.ts:294-312` deliberately narrows a catch to `OrdinaryAccountingError` around `estimatePostAnchorGrowth`, so a legacy invocation made INSIDE `countBody`'s bracket is absorbed by design - `de2`, which throws outside the bracket at the same producer, kills that leaf. (2) EXPLICIT EXECUTE (degraded): `de3` proves the arm is reached and the leaf CAN fail, so the miss means the degraded route performs no session-bound body count between the instrument's installation and its return - `degradedApplicationEffects` consumes the carried staged placeholder rather than re-valuing, which is the property that arm is supposed to have. expectKills therefore names what this mutation ACTUALLY detects; the other two producers are covered by de2 and de3.",
+      "file": "lib/state/ordinary-accounting.ts",
+      "find": "        count(text: string): number {\n            markOrdinaryUse(state, counter)\n            return counter.count(text)\n        },\n        countBatch(texts: readonly string[]): number {\n            markOrdinaryUse(state, counter)\n            return counter.countBatch(texts)\n        },",
+      "replace": "        count(text: string): number {\n            markOrdinaryUse(state, counter)\n            void (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).legacy.count(text)\n            return counter.count(text)\n        },\n        countBatch(texts: readonly string[]): number {\n            markOrdinaryUse(state, counter)\n            void (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).legacy.countBatch(texts)\n            return counter.countBatch(texts)\n        },",
+      "type": "type-1",
+      "expectKills": [
+        "EXPLICIT EXECUTE (bound): stage",
+        "AUTONOMOUS PREFLIGHT: the overflow queue-application path NEVER invokes the legacy counter",
+        "INFORMATIONAL SYNC: already single-basis",
+        "POSITIVE CONTROL: a genuine legacy route MUST invoke the legacy counter"
+      ]
+    },
+    {
+      "id": "de3",
+      "description": "THE DEGRADED LEAF'S REACHABILITY CONTROL. That leaf asserts an ABSENCE (no throw escaped the degraded install), and an absence is satisfied equally well by an arm that never ran. A raw throw in `valueQueueApplication`'s !bound branch must therefore make it fail. Blunt by design - it kills broadly - because its duty is not precision but showing that this leaf CAN go red; expectKills names only the leaf it controls for.",
+      "file": "lib/state/staged-queue.ts",
+      "find": "    if (!bound) return degradedApplicationEffects(prepared, candidate, valuation, logger)",
+      "replace": "    if (!bound) { throw new Error(\"de3 degraded-arm reachability probe\") }",
+      "type": "control",
+      "expectKills": ["EXPLICIT EXECUTE (degraded): the unbound install NEVER invokes the legacy counter"]
+    },
+    {
+      "id": "de",
+      "description": "A SINGLE LEGACY CALL REINSTATED AT SWEEP ONLY. Aimed exactly where the brief and 7.54 name it. ⚠ THIS ROW CHANGED ANSWER IN THE L6 FIXES ROUND, AND THE CHANGE IS A REAL GAIN RATHER THAN A RE-AIM. Through L6b and the L6 audit it killed ZERO and was recorded as a deliberate survivor: the sentinel has no sweep producer and no test in the suite installs a legacy wrapper there, so §6 row 9's retirement rested on source and typecheck alone, never on producer-driven evidence. The Claude-2 reach census added in this round is not producer-driven either, but it IS a live instrument that covers sweep: the planted call is a new unsanctioned `.legacy` read in a function no sanction governs, so it now kills the census leaf and the census's own removal control. BOUND EXACTLY: this is SOURCE-level coverage of sweep, not the producer-witnessed invocation evidence §6 row 9 still lacks - a legacy call reinstated at sweep is now DETECTED, while what sweep actually does at runtime remains outside every instrument in the suite.",
+      "file": "lib/commands/sweep.ts",
+      "find": "    const tokensSaved = Object.values(reductions).reduce((sum, value) => sum + value, 0)",
+      "replace": "    const tokensSaved = Object.values(reductions).reduce((sum, value) => sum + value, 0)\n    void (state as any).ordinaryCounters?.legacy?.count(\"mutation-de legacy witness\")",
+      "type": "type-1",
+      "expectKills": [
+        "no site in lib/ reaches Claude-2 arithmetic outside the sanctioned set"
+      ]
+    },
+    {
+      "id": "de2",
+      "description": "THE DISCRIMINATING HALF dd cannot supply, at a producer the sentinel DOES cover: one legacy call in the HOLD growth walk only (`estimatePostAnchorGrowth`). If the four producer leaves were all-or-nothing rather than per-producer, this would kill the same set dd does.",
+      "file": "lib/state/post-management-baseline.ts",
+      "find": "    return countBody(counter, contents) + messageCount * PER_MESSAGE_OVERHEAD",
+      "replace": "    void (state.ordinaryCounters as any)?.legacy?.count(\"mutation-de2 legacy witness\")\n    return countBody(counter, contents) + messageCount * PER_MESSAGE_OVERHEAD",
+      "type": "type-1",
+      "expectKills": [
+        "HOLD GROWTH: the ordinary binder's post-management growth walk NEVER invokes the legacy counter",
+        "HOLD GROWTH ACROSS A MODEL SWITCH: growth continues in the ACCEPTED EPOCH's counter, not the twin"
+      ]
+    },
+    {
+      "id": "df",
+      "description": "THE PAYLOAD MOVES WITHOUT THE DOMAIN: `legacyPathEffects` is re-added to the hashed input while the tag stays BOUND_V7. This is the exact silent-failure the v6->v7 hop exists to prevent, and the regenerated golden is what has to see it.",
+      "file": "lib/state/fingerprints.ts",
+      "find": "    return tagged(BOUND_V7, input)",
+      "replace": "    return tagged(BOUND_V7, { ...input, legacyPathEffects: { d: 3 } })",
+      "type": "type-1",
+      "expectKills": ["bound-v7"]
+    },
+    {
+      "id": "dg",
+      "description": "THE NO-REHASH RULE: a HISTORICAL origin digest recomputed under the new bound domain. v7's tag move is only free because a migrated record's origin proof is never rehashed under it; this restores the coupling the rule denies.",
+      "file": "lib/state/fingerprints.ts",
+      "find": "    return tagged(MIGRATION_ORIGIN_V1, input)",
+      "replace": "    return tagged(BOUND_V7, input)",
+      "type": "type-1",
+      "expectKills": ["migration-origin-v1"]
+    },
+    {
+      "id": "dk",
+      "description": "INERTNESS CHECK in a file the removal did not touch: `normalizedIncumbentIdentity` loses BOTH unscaled-legacy arms, so a factor of exactly 1 and the bare `claude2` kind each become a DISTINCT currency. B8's own case must still be the thing that catches it after the twin is gone.",
+      "file": "lib/messages/overflow-currency.ts",
+      "find": "    if (kind === \"claude2\" || (scaled && Number(scaled[1]) === 1)) return LEGACY_BODY_PROFILE_ID",
+      "replace": "    if (false && scaled) return LEGACY_BODY_PROFILE_ID",
+      "type": "type-2",
+      "expectKills": [
+        "a factor-1 incumbent O is PROVABLE and continues in unscaled legacy arithmetic",
+        "CONFUSABLE POSITIVE: the same queue installs when P == E"
+      ]
+    },
+    {
+      "id": "dh",
+      "description": "CP 5.6 ROW 3 - THE MODERN HOLD IS PERSISTED. The writer's `!modernArithmetic` gate is dropped, so a modern-epoch session's live post-management baseline is written to the sidecar - exactly the 'compatibility' continuity 5.6 row 3 says must NOT be added. L6c population (a) asserts the omission ON THE BYTES, with a live armed baseline as its premise and a legacy-arithmetic session as the presence control, so this mutation must kill it while the legacy control keeps passing.",
+      "file": "lib/state/persistence.ts",
+      "find": "            ...(!modernArithmetic && sessionState.contextAwareness.postManagementBaseline?.active",
+      "replace": "            ...(sessionState.contextAwareness.postManagementBaseline?.active",
+      "type": "type-1",
+      "expectKills": [
+        "(a) MODERN session: the real writer omits the LIVE HOLD, and adds no key the pre-CP-058 writer would not have written"
+      ]
+    },
+    {
+      "id": "dl",
+      "description": "THE CENSUS PARDONS A NEW UNBOUND CALL - aimed at `governingLocalBinding`, the rule L6b ADDED (the structural walk-back that replaced a bare-name pardon). Widened to accept any assignment, it waves through the local rebound from a detached counter, which is the shape that bypassed the mark three times.",
+      "file": "tests/cp058-ordinary-use-census.test.ts",
+      "find": "            return BINDING_CALLS.some((call) => line.includes(call))",
+      "replace": "            return true",
+      "type": "type-1",
+      "expectKills": ["POSITIVE CONTROL 3: a bare `counter` OUTSIDE the anchor's region is flagged"]
+    },
+    {
+      "id": "di",
+      "description": "CP 5.6 ROW 1 - THE LIVE LEGACY HOLD'S ADMISSION IS WITHDRAWN. `sync.ts`'s `baselineAllowed` loses the `preserveLegacyBaseline` disjunct, so on a genuine legacy route - where the currency is necessarily `unestablished`, there being no accepted epoch - the restored baseline is dropped instead of held, and the step adopts a raw reading rather than continuing the held estimate. This is the observer-side half of the admission; the reader-side half (`mayRestoreBaseline`, `state.ts:577-581`) is a DIFFERENT mechanism and is not what this row targets, which is why leaf (b) in `cp058-persisted-populations.test.ts` is not named below: that leaf never calls `updateContextUsage`. The two leaves it does kill both assert `derived` provenance as a PREMISE, so the mutation surfaces as a premise failure - the admission gone means the HOLD path was never taken.",
+      "file": "lib/messages/sync.ts",
+      "find": "        (!establishingCurrency || ordinaryCurrency.preserveLegacyBaseline)",
+      "replace": "        (!establishingCurrency)",
+      "type": "type-1",
+      "expectKills": [
+        "LEGACY HOLD: growth is counted in legacy EXACTLY ONCE",
+        "INSTRUMENT SCOPE: swapping"
+      ]
+    },
+    {
+      "id": "dj",
+      "description": "CP 5.6 ROW 1 - THE ADMITTED LEGACY BASELINE IS DROPPED ON THE NEXT SAVE. The writer's baseline spread is made unreachable, so a session that legitimately restored a legacy HOLD does not re-persist it and the hold is lost at the first coalesced save after resume. DISTINCT FROM `dh` ON THE SAME LINE AND DELIBERATELY SO: `dh` removes the `!modernArithmetic` GATE so a modern baseline IS written, `dj` keeps the gate and makes the whole spread never fire so NO baseline is written. They are inverse failures of one expression and each kills a different half of the evidence. Note what this row can and cannot reach: leaf (b)'s OLD-writer sidecar is bundled from Git-object bytes at `54a33bc` and is untouched by a working-tree mutation, so the baseline still arrives on disk and is still admitted - only the RE-PERSIST assertion fails. That is the row doing exactly its job.",
+      "file": "lib/state/persistence.ts",
+      "find": "            ...(!modernArithmetic && sessionState.contextAwareness.postManagementBaseline?.active",
+      "replace": "            ...(!modernArithmetic && false && sessionState.contextAwareness.postManagementBaseline?.active",
+      "type": "type-1",
+      "expectKills": [
+        "(a) MODERN session: the real writer omits the LIVE HOLD, and adds no key the pre-CP-058 writer would not have written",
+        "(b) LEGACY persisted HOLD: the REAL pre-CP-058 writer's baseline and carry survive"
+      ]
+    },
+    {
+      "id": "dm",
+      "description": "CP 5.6 POPULATION (e) - THE READER TREATS THE BOUND ORIGIN DIGEST AS INTEGRITY RATHER THAN PROVENANCE. 5.5's whole warrant for moving the bound domain tag from BOUND_V6 to BOUND_V7 is that a stored bound fingerprint is write-once PROVENANCE: 'a v6-derived string and a v7-derived one never meet', so no corpus is invalidated and no migration is owed. 7.56 de-risked that by CENSUS - every `originBoundFingerprint` occurrence in `lib/` is a write or a shape check and nothing recomputes or compares a stored one - but a census establishes that no code path rehashes TODAY, not that a real pre-L6b sidecar survives this build's reader. This row restores the coupling the rule denies: the migration validator recomputes a digest over the record and refuses the record when the stored proof does not match it. `computeRecordIntegrityFingerprint` is already imported in `migration.ts`, so the mutation needs no new import and cannot fail as a compile error scoring a false kill. BLUNT BY DESIGN, and stated rather than hidden: a recomputation over the record cannot reproduce a digest taken over the bind PAYLOAD, so this refuses bound records generally rather than v6 ones selectively - the defect class is 'the reader compares at all', and expectKills names the population (e) leaves it is aimed at.",
+      "file": "lib/state/migration.ts",
+      "find": "        if (!isNonEmptyString(originProof.originBoundFingerprint)) {\n            return fail(\"has an empty bound origin proof\")\n        }",
+      "replace": "        if (!isNonEmptyString(originProof.originBoundFingerprint)) {\n            return fail(\"has an empty bound origin proof\")\n        }\n        if (originProof.originBoundFingerprint !== computeRecordIntegrityFingerprint(r as any)) {\n            return fail(\"bound origin proof does not match a recomputation\")\n        }",
+      "type": "type-1",
+      "expectKills": [
+        "this build ADMITS a BOUND_V6 sidecar, CARRIES its origin digest unrehashed, and renders it identically",
+        "a subsequent save by THIS build leaves the v6 record's stored digests untouched"
+      ]
+    },
+    {
+      "id": "dn",
+      "description": "CP 5.6 POPULATION (d) - THE REDUCED-CARRY FORK ARMS NOTHING. `reducedForkContextAwareness` keeps dropping the compression and the baseline but no longer records the identity of the reading the child INHERITED, so F2-FIRST-PROJECTION is disarmed. This is exactly the shape `fork.ts:824-840` argues against: dropping the baseline is necessary and NOT sufficient, because the baseline governs only a CARRIED estimate while the backward scan will happily find the inherited reading for itself and denominate against a view the child no longer renders. Under this mutation the child's first projection anchors at a stale reading instead of full-projecting, which is the stale-LOW direction the transport floor cannot absorb. PAIRED WITH `dp` DELIBERATELY: `dn` breaks the ARMING while leaving the reduced route reachable, `dp` breaks the ROUTE while leaving the arming intact, so each kills a different half of the same leaf's evidence.",
+      "file": "lib/fork.ts",
+      "find": "    const armed = cutoff === undefined ? {} : { inheritedReadingCutoff: cutoff }",
+      "replace": "    const armed = {}\n    void cutoff",
+      "type": "type-1",
+      "expectKills": [
+        "REDUCED CARRY: a reverted anchor drives the real handler down `fork.ts:136`, and the child arms full projection",
+        "RELEASE: the same child earning its own reading stands the correction down, and the projection FALLS"
+      ]
+    },
+    {
+      "id": "dp",
+      "description": "CP 5.6 POPULATION (d) - THE REDUCED-CARRY ROUTE IS UNREACHABLE. The candidate exact arm stops raising `CompressionMappingUnavailableError` when a carried record's anchor was not copied, so a fork whose source had its anchor reverted out of host history takes the ORDINARY path and projects a record whose anchor the child does not contain. The reduced-carry machinery then never runs at all. THE REACHABILITY HALF, and it is the half that needed proving: plan 7.51 item 4 recorded that `forkAndCold` arms nothing, which was true of a whole-copy fork and left the entire reduced path unexercised by any test. This row is what establishes the landed leaf actually drives that route rather than asserting properties of a path it never entered - if the leaf passed with this mutation applied, it would be measuring an ordinary fork.",
+      "file": "lib/state/output-authority-graph-fork.ts",
+      "find": "            if (remapCommitBoundary(outer.commit, input, target) && !input.messageIDMap[outer.anchorMessageId]) throw new CompressionMappingUnavailableError(\"exact compression anchor message was not copied\")",
+      "replace": "            if (false) throw new CompressionMappingUnavailableError(\"exact compression anchor message was not copied\")",
+      "type": "type-1",
+      "expectKills": [
+        "REDUCED CARRY: a reverted anchor drives the real handler down `fork.ts:136`, and the child arms full projection",
+        "RELEASE: the same child earning its own reading stands the correction down, and the projection FALLS"
+      ]
+    },
+    {
+      "id": "dq",
+      "description": "THE AUDIT'S `audit-ext` SHAPE, PROMOTED TO A STANDING ROW. Identical to `dd` in file, target, shape and site - `sessionBoundCounter`'s `count` AND `countBatch` - with ONE variable changed: the legacy counter is reached REGISTRY-EXTERNALLY, from the frozen module constant, instead of through `state.ordinaryCounters`. `LEGACY_ONLY_REGISTRY.legacy` IS `LEGACY_BODY_COUNTER`, so this restores exactly the defect `dd` restores: a universal second Claude-2 count on every ordinary count on every route. At the audited tip it killed ZERO of 4,352 while `dd` killed 6, which is the measurement that motivated the whole fixes round. NOTE WHICH INSTRUMENT RETIRES IT, because the brief predicted the other one: the sentinel's route-2 extension CANNOT see this - a registry swap reaches nothing when there is no registry in the path - so the kill comes from the source census, which flags the new unsanctioned `.legacy` read in a function no sanction governs.",
+      "file": "lib/state/ordinary-accounting.ts",
+      "find": "        count(text: string): number {\n            markOrdinaryUse(state, counter)\n            return counter.count(text)\n        },\n        countBatch(texts: readonly string[]): number {\n            markOrdinaryUse(state, counter)\n            return counter.countBatch(texts)\n        },",
+      "replace": "        count(text: string): number {\n            markOrdinaryUse(state, counter)\n            void LEGACY_ONLY_REGISTRY.legacy.count(text)\n            return counter.count(text)\n        },\n        countBatch(texts: readonly string[]): number {\n            markOrdinaryUse(state, counter)\n            void LEGACY_ONLY_REGISTRY.legacy.countBatch(texts)\n            return counter.countBatch(texts)\n        },",
+      "type": "type-1",
+      "expectKills": [
+        "no site in lib/ reaches Claude-2 arithmetic outside the sanctioned set"
+      ]
+    },
+    {
+      "id": "dr",
+      "description": "ROUTE 3 - A UNIVERSAL SECOND COUNT VIA THE MODULE-LEVEL `countTokens`, AT A REAL ROW-10 PRODUCER. This is the forward risk F-1 names in its own words: a producer pricing a body with `countTokens` on a qualified modern route. It is RUNTIME-REAL, not a dead plant - the shadowing wrapper keeps the existing call site at `post-management-baseline.ts:227` intact, so every HOLD-growth body genuinely takes a second Claude-2 pass, and `void` discards it so NO arithmetic changes and the census is the only thing that can notice. One contiguous edit does both the import and the reach, which is why the wrapper shadows rather than adding a second call. NO RUNTIME INSTRUMENT CAN SEE THIS, and none could be built: `countTokens` calls `countLegacyBody` directly and touches no registry, so the throwing sentinel is blind to it by construction whichever routes it wraps.",
+      "file": "lib/state/post-management-baseline.ts",
+      "find": "import { collectMessageContents } from \"../token-utils\"",
+      "replace": "import { collectMessageContents as collectMessageContentsInner, countTokens } from \"../token-utils\"\nconst collectMessageContents = (msg: any): string[] => { const c = collectMessageContentsInner(msg); void c.map((t: string) => countTokens(t)); return c }",
+      "type": "type-1",
+      "expectKills": [
+        "no site in lib/ reaches Claude-2 arithmetic outside the sanctioned set"
+      ]
+    },
+    {
+      "id": "ds",
+      "description": "CP 5.6 POPULATION (e) - A SESSION-IDENTIFYING VALUE ENTERS THE BOUND PAYLOAD. 7.58 audit item 1 asked what would have to break for (e)'s DETERMINISM CONTROL to go red, and this is the answer: the control exists to exclude exactly this class. The fixture mints a random session id per run, so if identity reached the hashed payload every pair of runs would differ, `old != new` would be true for a reason having nothing to do with the domain hop, and the whole population-(e) comparison would be void. Under this mutation the two same-build runs produce different digests and the control fails. ⚠ A PREDICTION THIS ROW GOT WRONG, KEPT RATHER THAN QUIETLY EDITED OUT: it was written expecting to move the L6b bound-v7 golden as well. It does NOT. The golden calls `computeBoundFingerprint` DIRECTLY with its own literal payload, so a change to the payload `bindCommitCandidate` assembles never reaches it - which is worth knowing about that golden's reach, and is the kind of thing only a measurement tells you. Its three real victims are the determinism control it is aimed at plus two population-(e) neighbours that carry a digest across a save.",
+      "file": "lib/state/bind.ts",
+      "find": "    const boundFingerprint = computeBoundFingerprint({\n        managementActivityGeneration: state.managementActivityGeneration,",
+      "replace": "    const boundFingerprint = computeBoundFingerprint({\n        sessionId: state.sessionId,\n        managementActivityGeneration: state.managementActivityGeneration,",
+      "type": "type-1",
+      "expectKills": [
+        "the hop is REAL and the instrument DISCRIMINATES"
+      ]
+    },
+    {
+      "id": "dt",
+      "description": "A RETIRED TWIN KEY IS SPREAD INTO THE WRITER'S OUTPUT. `snapshotPersistedSessionState`'s `common` block reaches the persisted bytes verbatim (`persistence.ts:633` spreads it into `session:`), so adding `ordinaryCounterpart` makes THIS build write a key the pre-CP-058 writer never wrote. ⚠ AIMED AT POPULATION (a)'s LEAF, NOT (e)'s, AND THE REASON IS STRUCTURAL RATHER THAN A PREFERENCE. The 7.58 audit item proposed this shape for (e)'s twin-on-disk leaf, but that leaf's bytes come from `produce(true)` - the `cp058-bound-v6-overlay.mjs` whole-tree overlay, which serves every tracked `lib/**.ts` from GIT OBJECTS at pin `aa4b993`. A working-tree mutation cannot reach it, exactly as `dj` cannot reach leaf (b)'s bundled old-writer sidecar. So (e)'s twin-on-disk claim is guarded by the pinned bytes being immutable, not by any mutation; what a mutation CAN establish is that the DETECTOR - a raw-text key search with its own presence controls - reports a twin key when one is really written, and population (a) drives that detector through this build's real writer against a sidecar the real pre-CP-058 writer produced.",
+      "file": "lib/state/persistence.ts",
+      "find": "    const common = {\n        sessionName: sessionName,",
+      "replace": "    const common = {\n        ordinaryCounterpart: { current: 1, baseline: 1 },\n        sessionName: sessionName,",
+      "type": "type-1",
+      "expectKills": [
+        "(a) MODERN session: the real writer omits the LIVE HOLD"
+      ]
+    },
+    {
+      "id": "dv",
+      "description": "THE DEGRADED-IDENTITY GUARD IN `withBoundEffects` IS REMOVED, so the bound-real substitution becomes unconditional. This row exists because the disposition it settles was carried UNDECIDED through 7.29, 7.54, 7.55, 7.56, 7.57 and 7.58: the function is numerically redundant since L5b-i-b2-i (the bound route's `finalSignedDelta` and the record's anchor-partitioned `totalDelta` are equal by construction), and was retained only for a degraded-identity guard whose coverage nobody had measured. Measured: it kills EXACTLY ONE leaf, so the guard is covered and the function is RETAINED - not retired, and owed no new test. ⚠ CORRECTED FIGURE, AND THE CORRECTION IS THE INSTRUMENT LESSON THIS ROW SHOULD CARRY. The item-4 probe that first measured this reported TWO victims, having filtered `^not ok` WITHOUT the TAP record-type check - so it counted `F-25: the degraded total excludes subsumed intents, as the bound total does`, which is the DESCRIBE WRAPPER of the real leaf, as a second leaf. The same output's `# fail 1` cross-check contradicted it and was read past. This is exactly the leafhood defect the harness header documents and exists to prevent (7.52's ledger records the identical wrapper confusion), reproduced by hand-rolling the parse the harness already got right. The conclusion did not change; the evidence for it did. Note also why the sibling cases at `commit-degrade-observability.test.ts:553,579` stay GREEN - they pass a record whose totals EQUAL `applied`'s (1000/1000), so a substitution is invisible to them; only the deliberately-disagreeing 900-against-12,345 case can discriminate, exactly as its own comment says.",
+      "file": "lib/tools/execute.ts",
+      "find": "    if (effects.representation !== \"bound-real\") {",
+      "replace": "    if (false) {",
+      "type": "type-1",
+      "expectKills": [
+        "the identity branch reports the INSTALL's numbers, not the record's"
+      ]
+    },
+    {
+      "id": "du",
+      "description": "THE DURABLE OMIT FLOOR STOPS GOVERNING - `legacyOmitFloor` returns empty at its single definition, so a legacy-grade compression record's omission has no authority left to come from. THE ORPHANED RESERVED INTENT, FINALLY CARRIED: the `reserved.displacedIntents` block below records this duty as live-but-homeless after 7.57 re-aimed the row that used to name it, and 7.58 left it owed. Aimed at the CONSUMER-level leaf added in this round, which drives `degradedCompressRecords` (the real producer of a `legacy-unanchored` record) into `replayCompressionJournal` (the real consumer of the floor) - not at the four pure-function cases beside it, which it also kills. That distinction is the point: the unit cases establish what the function RETURNS and nothing about whether anything READS it, so a floor that governed nothing would satisfy all four. Only the consumer leaf can tell those apart, and its own empty-floor control is what makes its omission assertion discriminate rather than pass because something else omits the message.",
+      "file": "lib/state/compress-journal.ts",
+      "find": "    return [...new Set(state.outputAuthority.legacyCompressedMessageIds)]",
+      "replace": "    return []",
+      "type": "type-1",
+      "expectKills": [
+        "GOVERNANCE: the durable floor is what a legacy-grade record's omission comes from"
+      ]
+    }
+  ],
+  "reserved": {
+    "note": "EMPTY OF ROWS, AND THE TWO DISPLACED INTENTS ARE RECORDED RATHER THAN DELETED. `dh`/`di`/`dj` were reserved against one reading of 5.6's populations; the controlling L6c brief re-aimed all three onto the writer/reader pair the populations actually exercise (`dh` = the writer emits a modern baseline, LANDED at 21e7991; `di` = the live admission is withdrawn; `dj` = the admitted baseline is not re-persisted). Re-aiming a reserved id is legitimate - an intent is not a commitment to a particular expression - but it silently orphans whatever duty the old intent named, and an orphan nobody writes down is an orphan nobody finds. Both are listed below with their disposition.",
+    "displacedIntents": [
+      {
+        "formerId": "di",
+        "intent": "A legacy-grade compression record (no bound commit boundary) is treated as bound, so `legacyOmitFloor` stops governing what it may omit.",
+        "disposition": "LIVE DUTY, WRONG SUITE. `legacyOmitFloor` survives L6b unchanged at `lib/state/compress-journal.ts:666` and is consumed at `bind.ts:682`, `apply-management.ts:552` and `journal-reconciliation.ts:398,414`. It is a compression-record concern and has no business in a 5.6 persisted-population manifest, which is why re-aiming was right and simply deleting the row would have been wrong. Its home is the compress-journal/bind suite; see the L6c record for the disposition reached there."
+      },
+      {
+        "formerId": "dj",
+        "intent": "`hasLegacyOrdinaryArithmetic` stops discriminating the legacy EPOCH, so a modern session takes the legacy-epoch fallback path.",
+        "disposition": "DUTY COVERED, NO MUTATION NAMES IT - stated rather than rounded up to 'covered'. The discrimination is load-bearing in four L6c assertions that would each invert if it stopped discriminating: population (a)'s modern/legacy byte-presence pair and leaf (b)'s legacy route plus its modern control, all of which turn on that predicate through the writer's `modernArithmetic`. So a mutation would kill leaves rather than survive; what is missing is a row NAMING the duty, not coverage of it. Left unfilled here deliberately: a row added purely to have one would be the count-over-merit error, and the L6 audit is better served by the honest statement."
+      }
+    ]
+  }
+}

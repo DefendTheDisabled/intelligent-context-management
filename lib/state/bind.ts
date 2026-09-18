@@ -1,4 +1,8 @@
 import { deriveOutputAuthorityCandidate } from "./exact-candidate-topology"
+// TYPE-ONLY: the import erases, so naming the valuer's contract here creates no runtime
+// `lib/state` -> `lib/messages` dependency. The VALUE arrives as a caller-supplied function, on
+// `countSummaryTokens`' established precedent and for the same reason.
+import type { CertifiedSiblingValuer } from "../messages/certified-closure-valuation"
 import { computeCandidateRecordIntegrity } from "./fingerprints"
 import { validateOutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
 import type { ExactCompressCommitRecordCandidate } from "./types"
@@ -16,7 +20,6 @@ import type {
     BlockCreatingRecord,
     BlockRemovalRecord,
     LegacyCompressRecord,
-    LegacyPathEffects,
     OrdinaryCurrencyEffects,
     StagedApplicationEffects,
     OverflowCurrencyEffects,
@@ -41,7 +44,6 @@ import {
     isRegionPrune,
     regionTargetsOf,
 } from "./staged-queue"
-import { hasLegacyOrdinaryArithmetic } from "./ordinary-counter-epoch"
 import { restComposedPlan, storeComposedPlan } from "./composed-plan"
 import {
     buildRawMessageIndex,
@@ -190,6 +192,18 @@ import { isMessageRef } from "../ref-grammar"
  */
 export type BoundCommit = Omit<BoundCommitCandidate, "candidateState"> & {
     materializedLegacyRecords: LegacyCompressRecord[]
+    /**
+     * CP-ctx-058 §5.3 step 4 — seq -> this intent's signed certified-closure sibling delta.
+     *
+     * ON THE INTERSECTION, NOT ON `BoundCommitCandidate`, and deliberately: the candidate is the
+     * shape `computeBoundFingerprint` hashes, and this map is a PRESENTATION carrier for the
+     * agent-visible line items, not a term the digest must cover. Its arithmetic already reaches
+     * the sealed arms — `ordinaryEffects.perIntent[seq].before` and `stagedApplicationEffects`
+     * both carry it — so hashing it again would cover one datum twice. (It formerly also reached
+     * `legacyPathEffects`; L6b retired that arm and DID advance the fingerprint domain, but this
+     * map stays off the candidate for the presentation-carrier reason above, unchanged.)
+     */
+    siblingDeltasBySeq: ReadonlyMap<number, number>
 }
 
 /**
@@ -505,8 +519,19 @@ export interface BindInput {
     reading: ProviderReadingIdentity | null
     /** Values exact bound summary bytes (§6.1 step 9, "recomputed from exact bound bytes"). */
     countSummaryTokens: (storedSummary: string) => number
-    /** Required for a modern plan; optional only for legacy-only compatibility callers. */
-    countLegacySummaryTokens?: (storedSummary: string) => number
+    /**
+     * CP-ctx-058 §5.3 step 4 — value ONE compress intent's certified closure (the CI-1 siblings
+     * it prunes in a parent it keeps standing).
+     *
+     * OPTIONAL IN THE TYPE, FAIL-CLOSED IN THE BODY, and the asymmetry is the point. Making it
+     * required would force every direct-bind caller to supply a valuer for a fixture that has no
+     * surviving sibling at all — an inert mandatory parameter teaches nothing and gets satisfied
+     * with a stub that returns zero, which is precisely the value this term must never take by
+     * default. Instead: a batch whose certifier produced at least one `surviving-revision` effect
+     * and reached here WITHOUT a valuer throws. The omission is detectable exactly where it would
+     * lose a number, and there it is fatal rather than silently zero.
+     */
+    valueCertifiedSiblings?: CertifiedSiblingValuer
     /**
      * CP-040 §3.5.1 — re-derive one region's durable evidence from the SAME fresh raw this bind
      * runs against, or `null` if the target no longer resolves there.
@@ -564,13 +589,12 @@ export class UnboundDraftError extends Error {
 
 export function bindCommitCandidate(input: BindInput): BoundCommit {
     const { state, raw, prepared, plan, commitBoundary, reading, countSummaryTokens } = input
-    if (
-        plan.commitDraft.compressBlockDrafts.length > 0 &&
-        !hasLegacyOrdinaryArithmetic(plan.ordinaryEffects.counterEpoch) &&
-        !input.countLegacySummaryTokens
-    ) {
-        throw new UnboundDraftError("Modern bind requires an independent legacy counter over exact bound bytes")
-    }
+    // CP-ctx-058 L6b — THE MODERN-BIND LEGACY-COUNTER GUARD IS GONE. It threw "Modern bind
+    // requires an independent legacy counter over exact bound bytes" when a plan on a MODERN epoch
+    // carried compress drafts without a `countLegacySummaryTokens` callback. Its whole purpose was
+    // to stop a modern bind silently reusing the ordinary number under a legacy label (§5.4: no
+    // number from X reported solely as Y). There is no legacy label to mislabel, and
+    // `countSummaryTokens` is required by the type — so the property is now structural.
 
     // --- (6) sort drafts by authored key ---------------------------------
     // Output and compress drafts interleave in ONE authored order: §6.1 step 6 sorts
@@ -681,11 +705,24 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     const inducedRevisions: Array<{ callID: string; authoredKey: AuthoredMutationKey }> = []
     let boundSummaryTokenTotal = 0
     let placeholderSummaryTokenTotal = 0
-    let legacyBoundSummaryTokenTotal = 0
-    let legacyPlaceholderSummaryTokenTotal = 0
     /** seq → the compress summary's token count as COMMITTED (real ID), for the per-intent rebuild. */
     const boundSummaryTokensBySeq = new Map<number, number>()
-    const legacyBoundSummaryTokensBySeq = new Map<number, number>()
+    // CP-ctx-058 §5.3 step 5 — the same real-summary correction the per-intent rebuild applies,
+    // accumulated SPLIT BY THE MANAGEMENT ANCHOR so overflow preflight can consume a bound-real
+    // partition instead of the staged placeholder one. Accumulated in the loop below rather than
+    // in a second pass, so the placeholder values are read exactly once and the correction cannot
+    // drift from the totals computed beside it.
+    let preAnchorSummaryCorrection = 0
+    let postAnchorSummaryCorrection = 0
+    // CP-ctx-058 §5.3 step 4 — THE CERTIFIED-CLOSURE SIBLING TERM. Its own accumulators, not
+    // folded into the summary correction above, because the two move the same numbers in
+    // OPPOSITE directions: a committed summary larger than its placeholder is SUBTRACTED from the
+    // deltas, a recovered sibling body is ADDED. One net accumulator would make each term
+    // unobservable in the other's presence, and no test could then assert either alone.
+    let preAnchorSiblingDelta = 0
+    let postAnchorSiblingDelta = 0
+    /** seq -> this intent's signed sibling delta, valued ONCE at the membership walk below. */
+    const siblingDeltasBySeq = new Map<number, number>()
 
     for (const draft of compressDrafts) {
         const seq = seqByKey.get(authoredKeyId(draft.authoredKey))
@@ -746,11 +783,37 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         // instead of reporting only that some topology no longer resolves.
         if (!derived.valid) throw new UnboundDraftError(derived.error.message)
         const exactTopology = derived.topology
+        // CP-ctx-058 §5.3 step 4 — this walk is ALSO the closure's sibling membership: every
+        // `surviving-revision` here is an output this commit prunes in a parent it keeps.
+        //
+        // ⚠ CORRECTED CLAIM. This note used to end "and nothing values it. See the note beside
+        // `summaryCorrection` below for why that term is not closed in this landing." Both halves
+        // are now false: the term IS valued, here, and the note below no longer defers it.
         for (const effect of exactTopology.outputEffects) {
             if (effect.disposition === "surviving-revision") {
                 inducedRevisions.push({ callID: effect.callId, authoredKey: draft.authoredKey })
             }
         }
+        // Valued ONCE per intent, from the certifier's own effects — never re-derived, and never
+        // defaulted. FAIL CLOSED on an absent valuer rather than crediting zero: a batch that
+        // genuinely prunes siblings and cannot price them must retain the queue (the caller's
+        // §5.4 disposition), because a silent zero here is the under-statement of what remains
+        // that the transport floor cannot absorb.
+        const certifiedSiblings = exactTopology.outputEffects.some(
+            (effect) => effect.disposition === "surviving-revision",
+        )
+        if (certifiedSiblings && !input.valueCertifiedSiblings) {
+            throw new UnboundDraftError(
+                `Staged compress (seq ${seq}) prunes at least one output in a RETAINED parent, ` +
+                    `and bind was given no certified-closure valuer; it refuses to commit a ` +
+                    `batch whose sibling effects would be credited as zero ` +
+                    `(CP-ctx-058 §5.3 step 4).`,
+            )
+        }
+        const siblingDelta = input.valueCertifiedSiblings
+            ? input.valueCertifiedSiblings(exactTopology.outputEffects)
+            : 0
+        siblingDeltasBySeq.set(seq, siblingDelta)
 
         const marginal = [...omitted].filter((messageId) => !preCommitOmitted.has(messageId))
 
@@ -761,15 +824,36 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         // grand total sitting over placeholder-valued lines would be internally inconsistent
         // in exactly the surface the agent reads.
         const boundSummaryTokens = countSummaryTokens(storedSummary)
-        const legacyBoundSummaryTokens = input.countLegacySummaryTokens?.(storedSummary) ?? boundSummaryTokens
         boundSummaryTokensBySeq.set(seq, boundSummaryTokens)
-        legacyBoundSummaryTokensBySeq.set(seq, legacyBoundSummaryTokens)
         boundSummaryTokenTotal += boundSummaryTokens
-        legacyBoundSummaryTokenTotal += legacyBoundSummaryTokens
-        placeholderSummaryTokenTotal +=
-            op?.tool === "compress" ? (op.newSummaryTokens ?? 0) : 0
-        legacyPlaceholderSummaryTokenTotal +=
-            op?.tool === "compress" ? (op.legacyTokens?.summary ?? op.newSummaryTokens ?? 0) : 0
+        // Bound to locals so the placeholder rule has ONE home. It used to be written inline
+        // twice, in the two `+=` below; CP-ctx-058 §5.3 step 5 needs the same two values again
+        // for the anchor split, and a third and fourth inline copy is how two of them end up
+        // disagreeing after an unrelated edit.
+        const placeholderSummaryTokens = op?.tool === "compress" ? (op.newSummaryTokens ?? 0) : 0
+        placeholderSummaryTokenTotal += placeholderSummaryTokens
+
+        // CP-ctx-058 §5.3 step 5 — place this intent's correction on the anchor side its delta
+        // was counted into. FAIL CLOSED on a missing classification rather than choosing a side:
+        // the correction's sign decides whether preflight reports the next request as larger or
+        // smaller, and a silently misplaced one is a wrong number on the transport floor, which
+        // is the one error direction overflow cannot absorb.
+        const preAnchorSide = prepared.candidate.preAnchorBySeq.get(seq)
+        if (preAnchorSide === undefined) {
+            throw new UnboundDraftError(
+                `Staged compress (seq ${seq}) has no recorded management-anchor side; bind ` +
+                    `refuses to place its real-summary correction (CP-ctx-058 §5.3 step 5).`,
+            )
+        }
+        if (preAnchorSide) {
+            preAnchorSummaryCorrection += boundSummaryTokens - placeholderSummaryTokens
+            // The closure lands on the SAME side, resolved by the same producer decision. A
+            // sibling is pruned by this intent, so it belongs wherever this intent was counted.
+            preAnchorSiblingDelta += siblingDelta
+        } else {
+            postAnchorSummaryCorrection += boundSummaryTokens - placeholderSummaryTokens
+            postAnchorSiblingDelta += siblingDelta
+        }
 
         const topology = {
             selectedSourceMessageIds: exactTopology.selectedSourceMessageIds,
@@ -991,8 +1075,39 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // signed total.
     // Each compress's signed delta shifts by exactly −(boundAfter − placeholderAfter), so the
     // whole-batch correction is the difference between the two renderings, applied once.
+    // CP-ctx-058 §5.3 step 4 — THE CLOSURE'S SECOND TERM, now closed on both routes.
+    //
+    // `deriveOutputAuthorityCandidate` certifies more than the staged plan enumerates: a compress
+    // that preserves one output by compound ref leaves its parent standing and prunes that
+    // parent's OTHER outputs (CI-1, just above — every `surviving-revision` effect is one).
+    // No staged field values them, so the applied figures used to carry the summary cost alone.
+    // The direction is not one-sided: a large sibling's saving was omitted (the batch over-states
+    // what remains), and a short sibling's GROWTH was omitted because the induced stub can exceed
+    // the body it replaces (measured 1 → 13 ordinary / 1 → 9 legacy), which under-states what
+    // remains — the one error direction the transport floor cannot absorb. It scaled with
+    // sibling count, and it had been live since CI-1 activated; it was not a CP-058 regression.
+    //
+    // ⚠ A CORRECTED CLAIM ABOUT THE VALUER. This note used to say the term was buildable because
+    // "`token-utils.ts`'s `calculateToolTokenReductions` already values these outputs … and would
+    // supply it signed". BOTH halves are false, and acting on them would have produced silent
+    // zeros. That function CLAMPS per term (`Math.max(0, …)`), which discards exactly the growth
+    // case above; and it SKIPS every bodyless form while still emitting an entry for every
+    // requested id, so an already-withheld sibling comes back `{0,0}` with its id present and
+    // `id in result` cannot tell "valued at zero" from "not valued". §7.27/§7.28's "free
+    // fail-closed gate" finding is wrong as stated: only whole-representation failure is
+    // distinguishable there.
+    //
+    // The valuer is `createCertifiedSiblingValuer` (`../messages/certified-closure-valuation`):
+    // certified membership from the producer, ACTUAL presentation through the shared overflow
+    // presentation seam, signed, both currencies, fail-closed. It arrives as a caller-supplied
+    // function for `countSummaryTokens`' reason.
     const summaryCorrection = boundSummaryTokenTotal - placeholderSummaryTokenTotal
-    const finalSignedDelta = plan.ordinaryEffects.finalSignedDelta - summaryCorrection
+    // Taken as the sum of the two PARTITIONED accumulators rather than a third independent one,
+    // so the anchor split and the total cannot disagree by construction — the same discipline
+    // §5.3 step 5 already applies to the summary correction below.
+    const siblingDeltaTotal = preAnchorSiblingDelta + postAnchorSiblingDelta
+    const finalSignedDelta =
+        plan.ordinaryEffects.finalSignedDelta - summaryCorrection + siblingDeltaTotal
 
     // Per-intent is REBUILT rather than corrected in aggregate. A compress intent's `after`
     // IS the summary it leaves behind, so the committed bytes replace the placeholder
@@ -1001,6 +1116,14 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // a swallowed output must not be counted twice). `nonnegativeManagedCredit` is then the
     // sum of the rebuilt credits rather than an aggregate subtraction: summing what the
     // line items actually say cannot drift from them.
+    // THE CLOSURE FOLDS INTO `before`, NOT INTO A NEW TERM, and the choice is arithmetic rather
+    // than cosmetic. `before` is the mass this intent removes; a sibling body it prunes in a
+    // retained parent IS mass it removes, and the induced stub it leaves behind is mass it does
+    // not. Their signed difference therefore belongs in `before` measured against the same
+    // `after`. Keeping ONE rule — `credit = max(0, before − after)` — is what lets the degraded
+    // route reach the identical number by adding the same signed term to its counted
+    // contribution, and what keeps a row's `before − after` its own `plannedDelta`. A separate
+    // credit-only adjustment would have broken both.
     const ordinaryPerIntent: OrdinaryCurrencyEffects["perIntent"] = {}
     let nonnegativeManagedCredit = 0
     for (const [seqKey, entry] of Object.entries(plan.ordinaryEffects.perIntent)) {
@@ -1010,8 +1133,9 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
             nonnegativeManagedCredit += entry.credit
             continue
         }
-        const credit = Math.max(0, entry.before - boundAfter)
-        ordinaryPerIntent[seqKey] = { before: entry.before, after: boundAfter, credit }
+        const before = entry.before + (siblingDeltasBySeq.get(Number(seqKey)) ?? 0)
+        const credit = Math.max(0, before - boundAfter)
+        ordinaryPerIntent[seqKey] = { before, after: boundAfter, credit }
         nonnegativeManagedCredit += credit
     }
 
@@ -1024,28 +1148,12 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         perIntent: ordinaryPerIntent,
     }
 
-    const legacySummaryCorrection =
-        legacyBoundSummaryTokenTotal - legacyPlaceholderSummaryTokenTotal
-    const legacyPerIntent: LegacyPathEffects["perIntent"] = {}
-    let legacyCredit = 0
-    for (const [seqKey, entry] of Object.entries(plan.legacyPathEffects.perIntent)) {
-        const boundAfter = legacyBoundSummaryTokensBySeq.get(Number(seqKey))
-        if (boundAfter === undefined) {
-            legacyPerIntent[seqKey] = entry
-            legacyCredit += entry.credit
-            continue
-        }
-        const credit = Math.max(0, entry.before - boundAfter)
-        legacyPerIntent[seqKey] = { before: entry.before, after: boundAfter, credit }
-        legacyCredit += credit
-    }
-    const legacyPathEffects: LegacyPathEffects = {
-        ...plan.legacyPathEffects,
-        representation: "bound-real",
-        finalSignedDelta: plan.legacyPathEffects.finalSignedDelta - legacySummaryCorrection,
-        nonnegativeManagedCredit: legacyCredit,
-        perIntent: legacyPerIntent,
-    }
+    // CP-ctx-058 L6b — THE LEGACY PER-INTENT FOLD IS GONE. It was the exact twin of the ordinary
+    // fold above, rebuilding each compress intent's `before`/`after`/`credit` in the Claude-2
+    // currency so that no legacy number was ever "the ordinary number under a legacy label"
+    // (§5.4). That discipline was real, and it retires with the second currency rather than being
+    // relaxed: there is now one fold producing one set of per-intent values, and no label it could
+    // be misapplied under.
 
     // Pre/post-reading attribution is a BIND-time property (§6.1): it depends on the exact
     // provider reading this candidate anchors to, which an unbound plan has no commit for.
@@ -1112,22 +1220,63 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // batch also consumes fails CJ-4.4 here rather than at the next load.
     // Whole-graph validation runs below after every new record has its integrity seal.
 
-    // Gate C B2a — V2, carried onto the bound object so the values overflow preflight APPLIES
-    // are the values this candidate is sealed against. Read from `prepared.candidate`, which is
-    // the very object `installStagedQueue` consumes: `prepareDegradedCommitCandidate` spreads
-    // `prepared` unchanged when a commit exists, so the two cannot be different numbers.
+    // Gate C B2a — the arm overflow preflight APPLIES, carried onto the bound object so the
+    // values it applies are the values this candidate is sealed against. Based on
+    // `prepared.candidate`, which is the very object `installStagedQueue` consumes:
+    // `prepareDegradedCommitCandidate` spreads `prepared` unchanged when a commit exists.
     //
-    // The management-anchor partition is what preflight uses, and it lives only here — bind's
+    // The management-anchor partition is what preflight uses, and it lives ONLY here — bind's
     // own `overflowEffects` partitions by the provider READING instead, which answers a
-    // different question and must not be substituted (CP-053's V2/V3 relationship).
+    // different question and must not be substituted; `ordinaryEffects`
+    // carries one signed total and no split at all.
+    //
+    // ⚠ CP-ctx-058 §5.3 step 5 / §6 row 8 — BOUND-REAL, not the staged placeholder.
+    //
+    // The candidate values every compress summary through
+    // `PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE`, so for one counted compress with removed
+    // mass `r`, placeholder summary `p` and committed summary `s`, preflight used to apply
+    // `r - p` for a commit that actually cost `r - s`. Bind was already handed the real-summary
+    // callback and already rebuilt its per-intent values from it — CP §6 row 8's complaint is
+    // precisely that preflight kept "an unused actual-summary callback beside prepared
+    // placeholder credit". The correction is now applied here, on the anchor side each intent
+    // was counted into, so the ONE arm both application paths read is denominated in committed
+    // bytes.
+    //
+    // The total is the sum of the two partitioned corrections rather than the independently
+    // accumulated `summaryCorrection`, so the split and the total cannot disagree with each
+    // other by construction. They are provably the same number — both loops read the same seqs
+    // and the same placeholder rule — and `tests/cp058-l5b-bound-real-preflight.test.ts` pins
+    // the cross-arm consequence (`totalDelta === ordinaryEffects.finalSignedDelta`) rather than
+    // leaving it a coincidence.
+    //
+    // ⚠ CORRECTED CLAIM. This note used to end "Unbound batches never reach here:
+    // `installStagedQueue` falls back to the candidate, whose placeholder figures are the
+    // truthful account of what a degraded apply actually did." The first clause is true; the
+    // second is FALSE, and it was load-bearing enough to be acted on. A degraded apply stores
+    // the REAL summary — `buildDegradedRecords` reads `candidate.compressSummaries`, which
+    // `computeQueueApplication` built with the real block ID, not the placeholder — so it
+    // commits `s` bytes while consuming `r - p` credit. Degraded mode is not a currency in which
+    // placeholders are true; it is the absence of a bound commit. `installStagedQueue` now
+    // applies the same real-summary denomination on that path, under its own discriminator.
+    // CP-ctx-058 §5.3 step 4 — THE CLOSURE RIDES HERE TOO, on each intent's own anchor side.
+    // This is the arm overflow preflight APPLIES, so an unvalued sibling would be a wrong number
+    // on the transport floor rather than a reporting blemish: a growth-heavy closure omitted here
+    // under-states the next request, which is the one direction overflow cannot absorb.
+    // Both terms are present and OPPOSITELY SIGNED — summary correction subtracted, closure
+    // added — and both are sealed by `computeBoundFingerprint` immediately below, so a candidate
+    // cannot carry applied arithmetic no digest covers (Gate C B2a).
     const stagedApplicationEffects: StagedApplicationEffects = {
-        representation: "staged-placeholder",
-        totalDelta: prepared.candidate.totalDelta,
-        preAnchorDelta: prepared.candidate.preAnchorDelta,
-        postAnchorDelta: prepared.candidate.postAnchorDelta,
-        legacyTotalDelta: prepared.candidate.legacyTotalDelta,
-        legacyPreAnchorDelta: prepared.candidate.legacyPreAnchorDelta,
-        legacyPostAnchorDelta: prepared.candidate.legacyPostAnchorDelta,
+        representation: "bound-real",
+        totalDelta:
+            prepared.candidate.totalDelta -
+            (preAnchorSummaryCorrection + postAnchorSummaryCorrection) +
+            siblingDeltaTotal,
+        preAnchorDelta:
+            prepared.candidate.preAnchorDelta - preAnchorSummaryCorrection + preAnchorSiblingDelta,
+        postAnchorDelta:
+            prepared.candidate.postAnchorDelta -
+            postAnchorSummaryCorrection +
+            postAnchorSiblingDelta,
     }
 
     // --- (11) fingerprints + the shared commit ----------------------------
@@ -1189,7 +1338,6 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         exactSummaryBytes: compressRecords.map((record) => record.storedSummary),
         ordinaryEffects,
         overflowEffects,
-        legacyPathEffects,
         stagedApplicationEffects,
     })
 
@@ -1246,10 +1394,10 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         regionEvidence,
         ordinaryEffects,
         overflowEffects,
-        legacyPathEffects,
         stagedApplicationEffects,
         boundFingerprint,
         materializedLegacyRecords,
+        siblingDeltasBySeq,
     }
 }
 
@@ -1283,7 +1431,15 @@ export function bindPreparedQueue(input: {
     currency: QueueCurrencyIdentity
     commitBoundary: CommitBoundary
     countSummaryTokens: (storedSummary: string) => number
-    countLegacySummaryTokens?: (storedSummary: string) => number
+    /**
+     * CP-ctx-058 §5.3 step 4 — CALLER-SUPPLIED, for `countSummaryTokens`' stated reason and one
+     * more that is specific to this term: the caller holds ONE valuer for the whole queue
+     * application and hands the SAME instance to the degraded arm. Building a second one here
+     * would give the two routes two snapshots and two counter pairs — same inputs, so the same
+     * answer, but agreement by coincidence rather than by construction. Parity is asserted as an
+     * invariant, and this is what makes it one.
+     */
+    valueCertifiedSiblings?: CertifiedSiblingValuer
     /** Which commit path is binding — travels in the degrade signature's `path` field. */
     path: "execute-management" | "overflow-preflight"
     logger?: Logger
@@ -1352,7 +1508,7 @@ export function bindPreparedQueue(input: {
         // provider reading anchors this commit.
         reading: state.overflowBoundEffects?.reading ?? null,
         countSummaryTokens,
-        countLegacySummaryTokens: input.countLegacySummaryTokens,
+        valueCertifiedSiblings: input.valueCertifiedSiblings,
         resolveRegionEvidence: regionEvidenceResolver(messages, raw),
     })
 }
@@ -1452,7 +1608,7 @@ function isAtOrBeforeReading(
     }
     if (isBlockPrune(op)) {
         // CP-033 §4.5 — the block's anchor is its position, exactly as in
-        // `targetMessageIndexes`. Both splits must place a block prune the same way, or one
+        // `targetPositions`. Both splits must place a block prune the same way, or one
         // batch would be charged pre-reading in one currency and post-reading in the other.
         for (const block of op.blocks) pushMessage(block.anchorMessageId)
     } else if (isRegionPrune(op) || isRegionExtractDistill(op)) {
@@ -1461,7 +1617,7 @@ function isAtOrBeforeReading(
         // empty, which this function reads as post-reading — the same systematically-wrong
         // direction CP-033 identified for blocks, and wrong here for the opposite reason: a
         // callback is usually RECENT, so silently defaulting it post-reading happens to agree
-        // by luck rather than by evidence. `targetMessageIndexes` uses the same field, so the
+        // by luck rather than by evidence. `targetPositions` uses the same field, so the
         // two currencies place a region batch identically.
         for (const target of regionTargetsOf(op)) pushMessage(target.parentMessageId)
     } else if (op.tool === "prune") {

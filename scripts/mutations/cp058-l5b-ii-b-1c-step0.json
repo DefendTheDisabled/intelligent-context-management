@@ -1,0 +1,48 @@
+{
+  "landing": "CP-ctx-058 L5b-ii-b-1c STEP 0 - the live-install control, and the mutations that can break it",
+  "note": "knownRed is transferred PROGRAMMATICALLY from cp058-l5b-ii-b-1c-own.json, never retyped. Every find string is a pure-ASCII CODE line, so a transcription cannot turn one into a silent no-op that scores as survival.\n\nWHY THIS MANIFEST EXISTS. The eight own mutations re-run clean after step 0 and NONE of them killed a step-0 leaf - the sixth consecutive near-zero-kill result in this portfolio. That is a claim about the suite's blind interaction class, not about the new cases, but on its own it leaves the step-0 assertions unproven as DISCRIMINATORS: an assertion no mutation can break is not coverage. These three are the mutations that can break them.\n\nTHE THREE ARE DELIBERATELY DIFFERENT DEPTHS, because the step-0 assertions are about different things: `cs` breaks the CREDIT the withholding rule computes, `ct` breaks the PERSISTED projection alone, and `cu` breaks the RECORD both live routes install.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "id": "cs",
+      "description": "the withholding rule is extended to the BOUND route, so a bound install stops crediting a block prune",
+      "file": "lib/state/staged-queue.ts",
+      "find": "    const withheld = bound",
+      "replace": "    const withheld = (bound && false)",
+      "type": "type-1",
+      "expectKills": [
+        "MEASURED: the live census across mint and block-prune install"
+      ],
+      "expectKillsNote": "⚠ CORRECTED AFTER RUNNING IT, with the reasoning recorded so a later reader can tell a correction from drift - the `cj` precedent. It was first aimed at all three of step 0's block assertions and reported OFF TARGET with two missing. Run down rather than waved through, and the miss is a real finding about what this line does and does not govern.\n\nThis line governs `resolveAppliedCandidate`'s CANDIDATE TOTALS only - deltas, credit, `perOpSummaries`, and therefore `opCount`. It does NOT govern two neighbouring things: (1) `installBoundCommit(state, bound)` at `:2656` is gated on `bound` directly, so the removal RECORD still installs and the summary still disappears from the render; (2) `valueQueueApplication`'s bound arm is a READ-THROUGH of `bound.stagedApplicationEffects` (`:2509`), so `preAnchorDelta` is unaffected.\n\nSo it kills exactly the step-0 assertion that reads the applied line items - `installed.opCount > 0` - and correctly cannot reach the two render-absence assertions, which `cu` reaches instead.\n\nIts two collateral kills are both pre-existing and both ON the mechanism: `compressed-block-management`'s *POSITIVE CONTROL: with a bound commit the block leaves BOTH stores* and `gatec2-r3-degraded-region-withholding`'s *CONFUSABLE CONTROL exact route*. That those two move together is itself corroboration that block and region share one withholding rule."
+    },
+    {
+      "id": "ct",
+      "description": "the PERSISTED projection installs unbound while live installs bound - a persisted/live disagreement",
+      "file": "lib/tools/execute.ts",
+      "find": "        installStagedQueue(projected, prepared, bound, record),",
+      "replace": "        installStagedQueue(projected, prepared, null, record),",
+      "type": "type-1",
+      "expectKills": [
+        "the EXPLICIT path expresses it too, and its PERSISTED projection agrees with live"
+      ],
+      "expectKillsNote": "This is the branch obligation's own defect, synthesized. §7.46 required establishing whether `projectPostInstallState` failing to apply a block deletion would leave a persisted projection retaining a block the live install deleted - the 19,485-vs-19,486 class. It does not arise, because `execute.ts:363` hands the projection the SAME `bound` it hands the live install at `:371`. This mutation removes exactly that sameness and nothing else, so the sidecar loses the removal record while live keeps it.\n\nThe case catches it only because it restores through the REAL WRITER (`cold`) and renders the restored state, rather than reading the call site. A source-read conclusion would have been blind to this mutation - which is the point of running it."
+    },
+    {
+      "id": "cu",
+      "description": "the bound commit is never installed, so no route installs a block-removal record",
+      "file": "lib/state/staged-queue.ts",
+      "find": "    if (bound) installBoundCommit(state, bound)",
+      "replace": "    if (bound && false) installBoundCommit(state, bound)",
+      "type": "type-1",
+      "expectKills": [
+        "MEASURED: the live census across mint and block-prune install",
+        "the EXPLICIT path expresses it too, and its PERSISTED projection agrees with live",
+        "the bound projection removes the summary and credits what the live install credits"
+      ],
+      "expectKillsNote": "The blunt one, and it is here for a precise reason: step 0's whole result is that a BOUND install expresses a block prune while an UNBOUND one does not, and `installBoundCommit` is the single writer that makes the bound half true (`staged-queue.ts:2632` says so for regions: *\"installBoundCommit is the only installer of the region journal the sibling materializer renders from\"*). Disabling it collapses the bound route onto the unbound one, so all three render-absence assertions must fail.\n\nIt kills far more than the three named - every exact-record and block-store test depends on this line - and the extra kills are expected rather than off-target. What matters is that the three named ones are among them: if any survived, it would be passing in a world where NOTHING expresses a block prune, which is the degenerate agreement these cases exist to exclude."
+    }
+  ]
+}

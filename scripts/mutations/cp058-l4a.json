@@ -1,0 +1,50 @@
+{
+    "landing": "CP-ctx-058 L4a — one informational basis, form-aware invalidation (commit 19916a2)",
+    "notes": [
+        "Migrated from the superseded per-landing script `scripts/cp058-l4-mutations.ps1`, which hardcoded these mutations and has been deleted. Preserved here so the single-homed harness can still reproduce L4a's table rather than losing it with the script.",
+        "L4a's original `md` (form identity drops the digest, leaving the cheap `kind+spans+chars` proxy) is OMITTED: L4b replaced fnv1a32 with SHA-256, so its find string no longer exists. The equivalent mutation for current source is L4b's `c`, which reverts the digest entirely — a strictly stronger version of the same probe.",
+        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe and must be reliably detected."
+    ],
+    "mutations": [
+        {
+            "id": "ma",
+            "description": "invalidation ignores the presented-form change",
+            "type": "type-1",
+            "file": "lib/messages/informational-basis.ts",
+            "find": "        cached.basisId === basisId &&\n        cached.formId === formId",
+            "replace": "        cached.basisId === basisId",
+            "expectKills": ["a PRESENTED-FORM change recounts"]
+        },
+        {
+            "id": "mb",
+            "description": "a failed count reports 0 instead of withholding",
+            "type": "type-1",
+            "file": "lib/messages/informational-basis.ts",
+            "find": "    } catch {\n        return undefined\n    }",
+            "replace": "    } catch {\n        return 0\n    }",
+            "expectKills": [
+                "an injected count failure WITHHOLDS rather than throwing or reporting zero",
+                "one output's count failure withholds ONLY its amount",
+                "a failing counter withholds the categories while PRESERVING the provider total"
+            ]
+        },
+        {
+            "id": "mc",
+            "description": "the reuse gate ignores the withheld-amount check, republishing a hole as a count",
+            "type": "type-1",
+            "file": "lib/messages/informational-basis.ts",
+            "find": "        cached.tokens !== undefined &&\n",
+            "replace": "",
+            "expectKills": ["a previously WITHHELD amount is never reused as a count"]
+        },
+        {
+            "id": "me",
+            "description": "an unavailable basis yields a SENTINEL id instead of null, so it can match a cached key",
+            "type": "type-1",
+            "file": "lib/messages/informational-basis.ts",
+            "find": "    return decision.kind === \"unavailable\" ? null : decision.counterId",
+            "replace": "    return decision.kind === \"unavailable\" ? \"unavailable\" : decision.counterId",
+            "expectKills": ["basisIdentityOf returns null"]
+        }
+    ]
+}

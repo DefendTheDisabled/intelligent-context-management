@@ -38,11 +38,17 @@ const VALIDATED: CounterDecision = {
     kind: "validated",
     counter: lengthCounter as any,
     counterId: "test-length",
+    // CP-ctx-058 A4 — a validated decision never carries a class policy; see the invariant on
+    // `CounterDecision`. The class-proxy contrast is exercised in the CP-058 suites, which drive
+    // the real `decideObservationCounter`; these fixtures are about rendering, not selection.
+    classProxyId: null,
 }
 const FALLBACK: CounterDecision = {
     kind: "declared-fallback",
     counter: lengthCounter as any,
     counterId: "legacy-v1",
+    // A declared fallback reached WITHOUT a policy — the legacy case, not the class-proxy one.
+    classProxyId: null,
 }
 
 const unit = (messageId: string, channel: UnitChannel, text: string, managed = false): Unit =>
@@ -306,7 +312,12 @@ describe("CP-047 §3.1 — banded topology observation", () => {
                 base({
                     messageIds: ids(1),
                     census: census([unit("m0", "prose", "x")]),
-                    decision: { kind: "validated", counter: throwing as any, counterId: "t" },
+                    decision: {
+                        kind: "validated",
+                        counter: throwing as any,
+                        counterId: "t",
+                        classProxyId: null,
+                    },
                 }),
             )
             assert.equal(r.kind, "unavailable")
@@ -343,9 +354,15 @@ describe("CP-047 §3.1 — banded topology observation", () => {
             const fallback = ok(
                 buildTopologyObservation(base({ messageIds: ids(1), decision: FALLBACK })),
             )
+            // CP-ctx-058 L4b: the disclosure now also records WHETHER A POLICY qualified the
+            // fallback, because for a class proxy the executable alone cannot distinguish
+            // exact-model evidence from a generation-class guess. Asserted by deep equality, so
+            // the new field must appear here. DUTY UNCHANGED — this case is a legacy fallback with
+            // no policy, so `null` is the correct value and the rendered line is byte-identical.
             assert.deepEqual(fallback.disclosures?.basis, {
                 kind: "declared-fallback",
                 counterId: "legacy-v1",
+                classProxyId: null,
             })
         })
 

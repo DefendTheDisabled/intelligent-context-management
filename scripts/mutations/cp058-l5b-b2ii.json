@@ -1,0 +1,88 @@
+{
+    "landing": "CP-ctx-058 L5b-i(b2-ii) - certified-closure sibling valuation through the overflow presentation seam",
+    "note": "Mutation (az) from the landing brief is deliberately absent. It named 'the execute.ts fallback restored', but with `effects` now a REQUIRED parameter that fallback compiles as a no-op and would kill nothing - correctly, because the hazard is closed at the type level rather than at runtime. Its evidence is the compiler: making the parameter required produced 18 TS2554 errors across 4 test files. A runtime mutation invented to give a compile-time guarantee a kill count would be a hollow assertion, not coverage.",
+    "mutations": [
+        {
+            "id": "al",
+            "description": "siblings dropped from the closure entirely - the exact pre-fix behaviour",
+            "file": "lib/messages/certified-closure-valuation.ts",
+            "find": "        const induced = buildCompressInducedRevisionCandidates(outputEffects)\n        if (induced.size === 0) return { ordinary: 0, legacy: 0 }",
+            "replace": "        const induced = buildCompressInducedRevisionCandidates(outputEffects)\n        if (induced.size >= 0) return { ordinary: 0, legacy: 0 }",
+            "type": "type-1",
+            "expectKills": [
+                "prices a certified sibling at its PRESENTED form, signed, in both currencies",
+                "a SHORT sibling: the induced stub exceeds the body, and the GROWTH is carried",
+                "prices an already-withheld sibling at its NOTICE, not its hidden raw body",
+                "lands the closure on the intent's OWN side, in both currencies",
+                "CONTROL: the same bind with a real valuer commits"
+            ]
+        },
+        {
+            "id": "am",
+            "description": "the degraded route credits without the closure - bound and degraded diverge again",
+            "file": "lib/state/staged-queue.ts",
+            "find": "                Math.max(0, contribution.ordinary - correction + sibling.ordinary) -",
+            "replace": "                Math.max(0, contribution.ordinary - correction) -",
+            "type": "type-1",
+            "expectKillsNote": "The SHORT-sibling case is deliberately NOT expected here. Credit is max(0, before - after) per intent, so a GROWTH term clamps to zero on both routes and they legitimately still agree; that case earns its keep by asserting the sign at the valuer, which mutation (al) kills. Measured, not assumed: this mutation killed the LARGE case and both gatec6 compound forms and left the SHORT case green.",
+            "expectKills": [
+                "a LARGE sibling: both routes credit the same, and the closure is a saving",
+                "compound-self: both routes render the same representation (covered=false)",
+                "compound-sibling: both routes render the same representation (covered=true)"
+            ]
+        },
+        {
+            "id": "ao",
+            "description": "bind SWALLOWS a failed closure valuation and installs a zero instead of retaining the queue",
+            "file": "lib/state/bind.ts",
+            "find": "        const siblingDelta = input.valueCertifiedSiblings\n            ? input.valueCertifiedSiblings(exactTopology.outputEffects)\n            : { ordinary: 0, legacy: 0 }",
+            "replace": "        let siblingDelta: { ordinary: number; legacy: number } = { ordinary: 0, legacy: 0 }\n        try {\n            if (input.valueCertifiedSiblings)\n                siblingDelta = input.valueCertifiedSiblings(exactTopology.outputEffects)\n        } catch {\n            siblingDelta = { ordinary: 0, legacy: 0 }\n        }",
+            "type": "type-1",
+            "expectKills": [
+                "a FAILING valuation does not install — the queue is retained, never credited zero"
+            ]
+        },
+        {
+            "id": "as",
+            "description": "a withheld sibling is valued at its HIDDEN RAW BODY instead of the notice transport will send",
+            "file": "lib/messages/certified-closure-valuation.ts",
+            "find": "                const beforeText = extractOverflowPresentedToolContent(\n                    state,\n                    activeBefore.canonicalPart,\n                    activeBefore,\n                )",
+            "replace": "                const beforeText = extractOverflowPresentedToolContent(\n                    state,\n                    activeBefore.canonicalPart,\n                    undefined,\n                )",
+            "type": "type-1",
+            "expectKills": [
+                "prices an already-withheld sibling at its NOTICE, not its hidden raw body"
+            ]
+        },
+        {
+            "id": "ax",
+            "description": "the closure lands on the WRONG side of the management anchor",
+            "file": "lib/state/bind.ts",
+            "find": "            preAnchorSiblingDelta += siblingDelta.ordinary\n            legacyPreAnchorSiblingDelta += siblingDelta.legacy",
+            "replace": "            postAnchorSiblingDelta += siblingDelta.ordinary\n            legacyPostAnchorSiblingDelta += siblingDelta.legacy",
+            "type": "type-1",
+            "expectKills": [
+                "lands the closure on the intent's OWN side, in both currencies"
+            ]
+        },
+        {
+            "id": "ay",
+            "description": "the evaluator is fed the WITHHELD overlay instead of the unwithheld active form (D2b inverted)",
+            "file": "lib/messages/certified-closure-valuation.ts",
+            "find": "                    withheldCallIds: EMPTY_CALL_IDS,",
+            "replace": "                    withheldCallIds: state.overflowWithheldCallIds,",
+            "type": "type-1",
+            "expectKills": [
+                "prices an already-withheld sibling at its NOTICE, not its hidden raw body"
+            ]
+        },
+        {
+            "id": "ap",
+            "description": "the P-not-equal-E retain gate is relaxed (R6: must stay in force until L5b-ii)",
+            "file": "lib/hooks.ts",
+            "find": "    if (state.overflowBoundEffects?.transaction?.requiresPValuation) {",
+            "replace": "    if (false && state.overflowBoundEffects?.transaction?.requiresPValuation) {",
+            "type": "type-2",
+            "expectKills": []
+        }
+    ]
+}

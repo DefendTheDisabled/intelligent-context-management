@@ -12,9 +12,9 @@ import {
     LEGACY_ALGORITHM_REVISION,
     LEGACY_ASSET_ID,
 } from "../accounting/legacy-body-counter"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../accounting/model-registrations"
-export { CLAUDE_MODEL_REGISTRATIONS } from "../accounting/model-registrations"
-export type { ClaudeProfileState, ClaudeModelRegistration } from "../accounting/model-registrations"
+import { MODEL_REGISTRATIONS, PROVIDER_CORROBORATION } from "../accounting/model-registrations"
+export { MODEL_REGISTRATIONS } from "../accounting/model-registrations"
+export type { ModelAdmission, ModelProfileRegistration } from "../accounting/model-registrations"
 export { LEGACY_BODY_PROFILE_ID, LEGACY_ALGORITHM_REVISION, LEGACY_ASSET_ID } from "../accounting/legacy-body-counter"
 
 export const ORDINARY_EPOCH_PREFIX = "ordinary-delta:v1:"
@@ -266,9 +266,27 @@ export function prepareStatsForPositiveCredit(state: SessionState, credit: numbe
     return true
 }
 
-export function isProvisionalAnthropicModel(identity: OrdinaryReadingIdentity): boolean {
-    if (identity.providerId !== "anthropic" || identity.apiModelId === null) return false
-    return CLAUDE_MODEL_REGISTRATIONS.get(identity.apiModelId)?.state === "provisional"
+/**
+ * CP-ctx-058 A1: an identity whose model IS registered in the GLOBAL table but carries no admitted
+ * profile. Generalized from the retired Anthropic-only `provisional` state — admission decides, not
+ * provider.
+ *
+ * DIAGNOSTIC ONLY. Do NOT gate a counter decision on this. It reads the global registration tables,
+ * so it knows nothing about which association a given registry instance actually resolved, and it
+ * will contradict a route that qualified itself: same route, same executable, same admission, but a
+ * different answer according to which API name the provider happened to echo. That defect was live
+ * in `decideObservationCounter` and was corrected by deriving the gate from
+ * `selectPreferred(...).fallbackCause === "registered-not-admitted"` instead. An admission decision
+ * belongs to the registry that made the selection; this predicate only colours a log line.
+ *
+ * It stays scoped to corroborating providers because only they establish that a reported
+ * `apiModelId` names the backing model at all; an echoed name on a gateway is not a registration
+ * claim to contradict.
+ */
+export function isUnadmittedRegisteredModel(identity: OrdinaryReadingIdentity): boolean {
+    if (identity.apiModelId === null) return false
+    if (!PROVIDER_CORROBORATION.has(identity.providerId)) return false
+    return MODEL_REGISTRATIONS.get(identity.apiModelId)?.admission === "unavailable"
 }
 
 interface OrdinaryEpochLogger {
@@ -299,10 +317,10 @@ export function logOrdinaryEpochObservation(
     })
     if (
         input.relation !== "same" &&
-        input.identity.providerId === "anthropic" &&
-        (input.identity.apiModelId === null || isProvisionalAnthropicModel(input.identity))
+        PROVIDER_CORROBORATION.has(input.identity.providerId) &&
+        (input.identity.apiModelId === null || isUnadmittedRegisteredModel(input.identity))
     ) {
-        logger.warn("Ordinary accounting is using the provisional legacy Claude counter", {
+        logger.warn("Ordinary accounting is using the declared fallback counter", {
             source: input.source,
             providerId: input.identity.providerId,
             modelId: input.identity.modelId,
@@ -311,7 +329,7 @@ export function logOrdinaryEpochObservation(
             reason:
                 input.identity.apiModelId === null
                     ? "unresolved-api-model-id"
-                    : "provisional-claude-profile",
+                    : "unadmitted-model-profile",
         })
     }
 }

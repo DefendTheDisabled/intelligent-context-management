@@ -1031,7 +1031,6 @@ describe("CP-033 §4.5 — applying a staged block prune", () => {
         // the exact producer whose branch is under test.
         const compiled: any = compileQueue([] as any, new Map() as any, state.stagedOps, {
             ordinaryCounterId: "oc",
-            legacyCounterId: "legacy-test",
             ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
             reading: { messageId: "m1", tokens: 0 },
             overflowCounterId: "fc",

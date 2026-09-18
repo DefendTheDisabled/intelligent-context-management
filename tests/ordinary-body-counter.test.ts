@@ -13,6 +13,11 @@ import {
 } from "../lib/accounting/ordinary-body-counter.js"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
 import {
+    CLAUDE_UTOK_ALL_FAMILY_ARTIFACT,
+    CLAUDE_UTOK_V5_OPUS_DESCRIPTOR,
+    loadClaudeUtokV5OpusCounter,
+} from "../lib/accounting/claude-utok-all-family.js"
+import {
     loadSelectedCtokV5OpusCounter,
     SELECTED_CTOK_V5_OPUS_ARTIFACT,
     SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
@@ -34,6 +39,13 @@ import {
 const ASSET_DIRECTORY = new URL("../lib/accounting/assets/", import.meta.url)
 const MANIFEST_URL = new URL("selected-ctok-v5-opus.json", ASSET_DIRECTORY)
 const WASM_URL = new URL(SELECTED_CTOK_V5_OPUS_ARTIFACT.file, ASSET_DIRECTORY)
+const ALL_FAMILY_MANIFEST_URL = new URL("claude-utok-all-family.json", ASSET_DIRECTORY)
+
+const OPUS_IDENTITY = {
+    providerId: "anthropic",
+    modelId: "claude-opus-5",
+    apiModelId: "claude-opus-5",
+}
 
 function legacyCounter(count = countTokens): OrdinaryBodyCounter {
     return createOrdinaryBodyCounter(
@@ -71,6 +83,17 @@ function assetDirectoryUrl(path: string): URL {
     return pathToFileURL(path.endsWith(sep) ? path : `${path}${sep}`)
 }
 
+/**
+ * A registry whose ONE registered profile is the one `claude-opus-5` selects, loading through a
+ * deliberately broken artifact fixture.
+ *
+ * REGISTERED, NOT INJECTED — and that is the migration, not a detail. These cases exist to show
+ * that an artifact failure reaches the user as one actionable warning and a legacy-only selection.
+ * Injection would now prove that about a caller-supplied object, while the identity under test
+ * resolved to a different profile entirely; registering the profile Opus actually selects keeps the
+ * claim a production one. `synchronousFallback: false` also removes the only path by which a
+ * "failed" fixture could quietly succeed through the real packaged artifact.
+ */
 async function fallbackRegistryFor(loader: () => Promise<OrdinaryBodyCounter>): Promise<{
     registry: Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>
     warnings: any[]
@@ -79,8 +102,10 @@ async function fallbackRegistryFor(loader: () => Promise<OrdinaryBodyCounter>): 
     const registry = await createOrdinaryCounterRegistry({
         legacyCounter: legacyCounter(),
         logger: capture.logger,
-        selectedCounterLoader: loader,
+        synchronousFallback: false,
+        profiles: [{ descriptor: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR, load: loader }],
     })
+    await registry.prepareFor(OPUS_IDENTITY)
     return { registry, warnings: capture.warnings }
 }
 
@@ -354,38 +379,73 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
         }
     })
 
-    it("selects modern only for exact Anthropic Opus 5 and returns legacy for every confusable", async () => {
+    // SUPERSEDED DUTY: "selects modern only for exact Anthropic Opus 5 and returns legacy for
+    // every confusable" asserted the Anthropic-only admission gate that CP-ctx-058 A1 removes.
+    // Selection is now route-first with SCOPED corroboration, so the same confusables must still
+    // fall back — but for the correct reason, which this replacement asserts rather than assumes:
+    // `other`/`openrouter` fail because they corroborate nothing, not because they are not spelled
+    // "anthropic". Every identity from the retired case is carried forward.
+    it("admits Opus only through a corroborating route, and reports why each confusable falls back", async () => {
         const capture = captureLogger()
         const registry = await createOrdinaryCounterRegistry({
             legacyCounter: legacyCounter(),
             logger: capture.logger,
         })
-        const selected = registry.resolvePreferred({
+        const opus = {
             providerId: "anthropic",
+            modelId: "claude-opus-5",
             apiModelId: "claude-opus-5",
-        })
-        assert.equal(selected.profileId, "selectedCtokV5Opus")
+        }
+        // CP-ctx-058 L1b-ii. This registry takes the production path — no injected counter — so
+        // nothing is prepared at construction. Prepare first, exactly as an ingress now does.
+        //
+        // DUTY UNCHANGED; a hidden precondition made explicit. Before the fallback was observable
+        // this test passed because `selectPreferred` silently loaded the real artifact through the
+        // synchronous bounded fallback — correct counts, wrong place. The `warnings.length === 0`
+        // assertion at the end is what caught it, and it is worth more stated this way: it now
+        // asserts the STEADY STATE (an ingress prepared, so no consumer needed the fallback)
+        // rather than merely that nothing went wrong.
+        await registry.prepareFor(opus)
+        const selection = registry.selectPreferred(opus)
+        assert.equal(selection.counter.profileId, "claudeUtokV5Opus")
+        assert.equal(selection.admission, "exact")
+        assert.equal(selection.basis, "corroborated-model")
+        assert.equal(selection.reason, null)
+        assert.match(selection.evidenceRef ?? "", /opus-profile2-conformance/)
+        assert.equal(registry.resolvePreferred(opus), selection.counter)
 
+        // An uncorroborated gateway that ECHOES a qualified API model name is the case the naive
+        // widening admits. It must reach the declared fallback with no evidence attached.
         const fallbacks = [
-            { providerId: "other", apiModelId: "claude-opus-5" },
-            { providerId: "openrouter", apiModelId: "claude-opus-5" },
-            { providerId: "anthropic", apiModelId: "opus-5-thinking" },
-            { providerId: "anthropic", apiModelId: "claude-sonnet-5" },
-            { providerId: "anthropic", apiModelId: "claude-fable-5-1" },
-            { providerId: "anthropic", apiModelId: "claude-opus-5.1" },
-            { providerId: "anthropic", apiModelId: null },
+            { providerId: "other", modelId: "claude-opus-5", apiModelId: "claude-opus-5" },
+            { providerId: "openrouter", modelId: "claude-opus-5", apiModelId: "claude-opus-5" },
+            // ⚠ WAS `glm-5.3`, changed at CP-ctx-058 L8a. Phase B registers
+            // `opencode-go/glm-5.3`, so that identity now resolves at step 1 to its own qualified
+            // profile and reaches the legacy counter only because the engine is unprepared here.
+            // Every assertion in this loop would still have passed, testing nothing about
+            // name-inheritance. The duty needs a gateway model nothing registers.
+            { providerId: "opencode-go", modelId: "unregistered-gateway-model", apiModelId: "claude-opus-5" },
+            { providerId: "anthropic", modelId: "opus-5-thinking", apiModelId: "opus-5-thinking" },
+            // SUPERSEDED ROW: `claude-sonnet-5` sat here as a registered-but-unadmitted id. L2b
+            // admits it on its own conformance evidence, so it is no longer a fallback case at
+            // all; Fable below carries the registered-but-unadmitted duty this row had.
+            { providerId: "anthropic", modelId: "claude-fable-5-1", apiModelId: "claude-fable-5-1" },
+            { providerId: "anthropic", modelId: "claude-opus-5.1", apiModelId: "claude-opus-5.1" },
+            { providerId: "anthropic", modelId: "claude-opus-5", apiModelId: null },
         ]
         for (const identity of fallbacks) {
-            assert.equal(
-                registry.resolvePreferred(identity),
-                registry.legacy,
-                JSON.stringify(identity),
-            )
+            const label = JSON.stringify(identity)
+            const fallbackSelection = registry.selectPreferred(identity)
+            assert.equal(fallbackSelection.counter, registry.legacy, label)
+            assert.equal(fallbackSelection.basis, "declared-fallback", label)
+            assert.equal(fallbackSelection.admission, "unavailable", label)
+            assert.equal(fallbackSelection.evidenceRef, null, label)
+            assert.equal(registry.resolvePreferred(identity), registry.legacy, label)
         }
-        assert.equal(registry.resolveDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), selected)
+        assert.equal(registry.resolveDescriptor(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), selection.counter)
         assert.equal(
             registry.resolveDescriptor({
-                ...SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
+                ...CLAUDE_UTOK_V5_OPUS_DESCRIPTOR,
                 assetId: "wasm-sha256:wrong",
             }),
             null,
@@ -397,16 +457,17 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
     it("returns one legacy-only registry and one actionable log for a missing manifest", async () => {
         const missing = freshRetainedAssetFixture("missing")
         const result = await fallbackRegistryFor(() =>
-            loadSelectedCtokV5OpusCounter({ assetDirectory: assetDirectoryUrl(missing) }),
+            loadClaudeUtokV5OpusCounter({ assetDirectory: assetDirectoryUrl(missing) }),
         )
         assert.equal(
             result.registry.resolvePreferred({
                 providerId: "anthropic",
+                modelId: "claude-opus-5",
                 apiModelId: "claude-opus-5",
             }),
             result.registry.legacy,
         )
-        assert.equal(result.registry.resolveDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR), null)
+        assert.equal(result.registry.resolveDescriptor(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), null)
         assert.equal(result.warnings.length, 1)
         assert.equal(result.warnings[0].details.reasonCode, "manifest-read")
         assert.match(result.warnings[0].details.action, /rebuild ICM/)
@@ -414,16 +475,17 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
 
     it("falls back before arithmetic when the asset hash is corrupt", async () => {
         const root = freshRetainedAssetFixture("corrupt-hash")
-        copyFileSync(MANIFEST_URL, join(root, "selected-ctok-v5-opus.json"))
-        writeFileSync(join(root, SELECTED_CTOK_V5_OPUS_ARTIFACT.file), "not selected bytes")
+        copyFileSync(ALL_FAMILY_MANIFEST_URL, join(root, "claude-utok-all-family.json"))
+        writeFileSync(join(root, CLAUDE_UTOK_ALL_FAMILY_ARTIFACT.file), "not selected bytes")
         const result = await fallbackRegistryFor(() =>
-            loadSelectedCtokV5OpusCounter({ assetDirectory: assetDirectoryUrl(root) }),
+            loadClaudeUtokV5OpusCounter({ assetDirectory: assetDirectoryUrl(root) }),
         )
         assert.equal(result.warnings.length, 1)
         assert.equal(result.warnings[0].details.reasonCode, "asset-integrity")
         assert.equal(
             result.registry.resolvePreferred({
                 providerId: "anthropic",
+                modelId: "claude-opus-5",
                 apiModelId: "claude-opus-5",
             }),
             result.registry.legacy,
@@ -432,9 +494,9 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
 
     it("distinguishes malformed manifests from a missing selected asset and falls back once", async () => {
         const malformedRoot = freshRetainedAssetFixture("malformed-manifest")
-        writeFileSync(join(malformedRoot, "selected-ctok-v5-opus.json"), "{not json")
+        writeFileSync(join(malformedRoot, "claude-utok-all-family.json"), "{not json")
         const malformed = await fallbackRegistryFor(() =>
-            loadSelectedCtokV5OpusCounter({
+            loadClaudeUtokV5OpusCounter({
                 assetDirectory: assetDirectoryUrl(malformedRoot),
             }),
         )
@@ -442,9 +504,9 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
         assert.equal(malformed.warnings[0].details.reasonCode, "manifest-invalid")
 
         const missingAssetRoot = freshRetainedAssetFixture("missing-asset")
-        copyFileSync(MANIFEST_URL, join(missingAssetRoot, "selected-ctok-v5-opus.json"))
+        copyFileSync(ALL_FAMILY_MANIFEST_URL, join(missingAssetRoot, "claude-utok-all-family.json"))
         const missingAsset = await fallbackRegistryFor(() =>
-            loadSelectedCtokV5OpusCounter({
+            loadClaudeUtokV5OpusCounter({
                 assetDirectory: assetDirectoryUrl(missingAssetRoot),
             }),
         )
@@ -467,13 +529,14 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
         ]
         for (const failure of failures) {
             const result = await fallbackRegistryFor(() =>
-                loadSelectedCtokV5OpusCounter({ instantiate: failure.instantiate }),
+                loadClaudeUtokV5OpusCounter({ instantiate: failure.instantiate }),
             )
             assert.equal(result.warnings.length, 1)
             assert.equal(result.warnings[0].details.reasonCode, failure.code)
             assert.equal(
                 result.registry.resolvePreferred({
                     providerId: "anthropic",
+                    modelId: "claude-opus-5",
                     apiModelId: "claude-opus-5",
                 }),
                 result.registry.legacy,
@@ -489,18 +552,18 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
             return countTokens(text)
         })
         const modern = Object.freeze({
-            ...SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
+            ...CLAUDE_UTOK_V5_OPUS_DESCRIPTOR,
             count(): number {
                 throw new OrdinaryBodyCounterRuntimeError(
                     "wasm-count-trap",
-                    SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+                    CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
                     "seeded runtime trap",
                 )
             },
             countBatch(): number {
                 throw new OrdinaryBodyCounterRuntimeError(
                     "wasm-count-trap",
-                    SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+                    CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
                     "seeded runtime trap",
                 )
             },
@@ -509,9 +572,11 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
             legacyCounter: legacy,
             logger: captureLogger().logger,
             selectedCounterLoader: async () => modern,
+            selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         })
         const selected = registry.resolvePreferred({
             providerId: "anthropic",
+            modelId: "claude-opus-5",
             apiModelId: "claude-opus-5",
         })
 
@@ -524,7 +589,7 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
 
     it("loads the selected runtime once per factory and never during lookup or count", async () => {
         let loads = 0
-        const selected = await loadSelectedCtokV5OpusCounter()
+        const selected = await loadClaudeUtokV5OpusCounter()
         const registry = await createOrdinaryCounterRegistry({
             legacyCounter: legacyCounter(),
             logger: captureLogger().logger,
@@ -532,11 +597,13 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
                 loads++
                 return selected
             },
+            selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         })
         assert.equal(loads, 1)
         for (let i = 0; i < 20; i++) {
             const resolved = registry.resolvePreferred({
                 providerId: "anthropic",
+                modelId: "claude-opus-5",
                 apiModelId: "claude-opus-5",
             })
             assert.equal(resolved.count("hello world\n"), 3)
@@ -554,7 +621,7 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
             },
             () => 999,
         )
-        const selected = await loadSelectedCtokV5OpusCounter()
+        const selected = await loadClaudeUtokV5OpusCounter()
         let resolveLoader!: (counter: OrdinaryBodyCounter) => void
         let originalLoads = 0
         let replacementLoads = 0
@@ -570,6 +637,7 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
                 originalLoads++
                 return loaderResult
             },
+            selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         }
 
         const pendingRegistry = createOrdinaryCounterRegistry(options)
@@ -585,7 +653,11 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
 
         assert.equal(registry.legacy, originalLegacy)
         assert.equal(
-            registry.resolvePreferred({ providerId: "other", apiModelId: "claude-opus-5" }),
+            registry.resolvePreferred({
+                providerId: "other",
+                modelId: "claude-opus-5",
+                apiModelId: "claude-opus-5",
+            }),
             originalLegacy,
         )
         assert.equal(registry.resolveDescriptor(originalLegacy), originalLegacy)
@@ -620,6 +692,10 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
                 originalLoads++
                 return loaderResult
             },
+            // REQUIRED HERE, not decorative: this loader REJECTS, so there is no candidate
+            // descriptor to infer a profile from. Declaring it is what keeps the failure
+            // attributable to a dependency now that more than one is registered.
+            selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         }
 
         const pendingRegistry = createOrdinaryCounterRegistry(options)
@@ -637,6 +713,7 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
         assert.equal(
             registry.resolvePreferred({
                 providerId: "anthropic",
+                modelId: "claude-opus-5",
                 apiModelId: "claude-opus-5",
             }),
             originalLegacy,

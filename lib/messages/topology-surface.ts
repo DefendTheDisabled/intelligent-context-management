@@ -83,7 +83,20 @@ export type DisclosureQuantity = TopologyCell | { readonly kind: "unavailable"; 
 export interface TopologyDisclosures {
     /** Omitted when the counter is validated — a validated counter is unmarked (§3.1). */
     readonly basis?:
-        | { readonly kind: "declared-fallback"; readonly counterId: string }
+        | {
+              readonly kind: "declared-fallback"
+              readonly counterId: string
+              /**
+               * CP-ctx-058 L4 — the class-proxy POLICY, when one produced this fallback.
+               *
+               * Rendered IN PLACE OF `counterId`, because the executable cannot carry the
+               * distinction: o200k backs both the generation-class proxy and an exact
+               * `gpt-6-astra` registration, so naming it leaves a reader unable to tell
+               * exact-model evidence from a class guess. `null` for every other fallback,
+               * which renders exactly as before.
+               */
+              readonly classProxyId: string | null
+          }
         | { readonly kind: "unavailable"; readonly cause: string }
     /** Omitted when a complete walk observed none; silence means none, never "not checked". */
     readonly unattributed?: {
@@ -242,7 +255,7 @@ function renderDisclosures(d: TopologyDisclosures | undefined): string[] {
     if (d.basis) {
         lines.push(
             d.basis.kind === "declared-fallback"
-                ? `basis: declared fallback (${d.basis.counterId})`
+                ? `basis: declared fallback (${d.basis.classProxyId ?? d.basis.counterId})`
                 : `basis: unavailable (${d.basis.cause}) ${ZERO} no numeric topology`,
         )
     }

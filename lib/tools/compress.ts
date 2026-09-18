@@ -38,12 +38,7 @@ import { Logger } from "../logger"
 import type { MeasureMessageTokens } from "../state/staged-queue"
 import { isStepProtected, stepChronology } from "../state/utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
-import {
-    activeOrdinaryCounter,
-    countBody,
-    pairedBodyCounter,
-    type BodyCountPair,
-} from "../state/ordinary-accounting"
+import { activeOrdinaryCounter, countBody, selectedBodyCounter } from "../state/ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import {
     invocationCallId,
@@ -820,14 +815,14 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // execution allocates the real blockId and header/footer. Queue-time telemetry uses a
             // placeholder blockId solely to approximate header/footer token overhead (D3).
             const lastTokens = state.contextAwareness.lastTokenCount
-            const counters = pairedBodyCounter(state)
-            const summaryPair = counters.count(
+            const counter = selectedBodyCounter(state)
+            const newSummaryTokens = countBody(
+                counter,
                 addCompressedBlockHeader(
                     PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE,
                     injected.expandedSummary,
                 ),
             )
-            const newSummaryTokens = summaryPair.ordinary
             const estimate = computeLiveRemoved(
                 state,
                 ctx.config,
@@ -897,11 +892,6 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     ) ?? undefined,
                 newSummaryTokens,
                 liveRemoved,
-                legacyTokens: {
-                    removed: estimate === null ? null : estimate.legacyLiveRemoved,
-                    summary: summaryPair.legacy,
-                },
-                legacyBasis: counters.legacyBasis,
                 plannedDelta,
                 // CP-037 B-1 — carry the guard REGIME to application. C-4 above validated the
                 // current turn as it stood at STAGE time; the current turn can change before
@@ -1052,6 +1042,51 @@ export function sumRemovedMessages(
     counter: OrdinaryBodyCounter = activeOrdinaryCounter(state),
     unwithheldActive?: ActiveRepresentationTable,
 ): number {
+    const collected = collectRemovedMass(
+        state,
+        removedIds,
+        messages,
+        compressionOmittedMessageIds,
+        unwithheldActive,
+    )
+    return countBody(counter, collected.contents) + removedMassOverhead(collected)
+}
+
+/**
+ * CP-ctx-058 §5.3 step 4 — the removed mass this range contributes, COLLECTED but not yet priced.
+ *
+ * ⚠ THIS SPLIT EXISTS SO ONE MEMBERSHIP WALK CAN SERVE TWO CURRENCIES WITH DIFFERENT FAILURE
+ * POLICIES, which is a requirement rather than a tidiness. The ordinary/legacy pair counts through
+ * `countBody`, whose failure is an `OrdinaryAccountingError` naming a `profileId`. The overflow
+ * projection's P counts through §5.4's guarded surface (`tryCountBatch`), whose failure degrades to
+ * labelled bytes or drops a candidate. The two counters are also structurally incompatible —
+ * `OrdinaryBodyCounter` carries `{profileId, algorithmRevision, assetId}` and `OverflowTokenCounter`
+ * carries `{kind}` — so a shared *counter* parameter is not available and fabricating the missing
+ * descriptor fields would be exactly the false label §5.4 forbids ("no number from X reported
+ * solely as Y").
+ *
+ * What is shared is therefore the WALK, not the arithmetic: membership, the model-view exclusion,
+ * the presented-form resolution and the structural tallies are one decision, and each currency
+ * applies its own counting rule to the identical `contents`. That is what makes a P figure
+ * METHODOLOGICALLY COMPARABLE to the E figure rather than a second opinion about the same mass —
+ * the comparability §5.3 step 4 depends on when it asks for the queue's certified affected
+ * topology "in P".
+ */
+export interface CollectedRemovedMass {
+    /** Every presented text this range removes, in walk order. Priced by the caller's currency. */
+    readonly contents: string[]
+    readonly msgCount: number
+    readonly toolCount: number
+    readonly thinkingCount: number
+}
+
+export function collectRemovedMass(
+    state: SessionState,
+    removedIds: Set<string>,
+    messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
+    unwithheldActive?: ActiveRepresentationTable,
+): CollectedRemovedMass {
     const contents: string[] = []
     let msgCount = 0
     let toolCount = 0
@@ -1082,21 +1117,38 @@ export function sumRemovedMessages(
             }
         }
     }
+    return { contents, msgCount, toolCount, thinkingCount }
+}
+
+/**
+ * The per-view structural envelope (DD-6), which is CURRENCY-FREE by construction: these are
+ * counts of wrappers the API charges, not text any tokenizer reads. Both currencies add the same
+ * number, which is why it lives beside the walk rather than inside either pricing path.
+ */
+export function removedMassOverhead(collected: CollectedRemovedMass): number {
     return (
-        countBody(counter, contents) +
-        msgCount * MSG_OVERHEAD +
-        toolCount * TOOL_OVERHEAD +
-        thinkingCount * THINKING_OVERHEAD
+        collected.msgCount * MSG_OVERHEAD +
+        collected.toolCount * TOOL_OVERHEAD +
+        collected.thinkingCount * THINKING_OVERHEAD
     )
 }
 
 /**
- * CP-037 B-1F — the SINGLE-CURRENCY valuation of a message withheld at queue application.
+ * CP-037 B-1F — THE ONE PRODUCTION VALUATION of a message withheld at queue application.
  *
- * Not the production one: this docblock's headline used to claim that, contradicting its own
- * "ZERO production callers" paragraph below. The dual-currency sibling
- * `measureMessageTokenPairFor` carries the claim, because it is the function that carries the
- * callers.
+ * ⚠ CP-ctx-058 L6b — THIS IS THE MERGER OF TWO FUNCTIONS THE TWIN KEPT APART. There were a
+ * `measureMessageTokensFor` (single-currency, zero production callers, serving only
+ * `tests/user-message-management.test.ts`) and a `measureMessageTokenPairFor` (dual-currency,
+ * carrying every production caller). Their ONLY difference was the second count: both summed
+ * `sumRemovedMessages` over one message, and `sumRemovedMessages` already defaults its counter to
+ * `activeOrdinaryCounter(state)` — the very counter the pair passed explicitly as `ordinary`. With
+ * the twin retired they are the same function, so keeping both would leave a name (`…PairFor`)
+ * describing a pair that no longer exists.
+ *
+ * The surviving BODY is the pair's, not the scalar's, and that is deliberate: it resolves the
+ * counter ONCE at closure construction rather than per call. That preserves the L5 discipline that
+ * one queue application is denominated by one counter — a per-call default would re-resolve, and a
+ * mid-application epoch change would silently value two messages in two currencies.
  *
  * `deriveEffectiveOps` cannot reach a tokenizer: `token-utils` imports the `./state` barrel and
  * the barrel re-exports `staged-queue`, so any route from there to a token counter closes a
@@ -1109,11 +1161,6 @@ export function sumRemovedMessages(
  * than offering a second opinion about what a message weighs. Full-model-view omission is honored
  * through the shared `state`, so an already-compacted message contributes 0 in both passes.
  *
- * ZERO production callers. Production calls the dual-currency sibling `measureMessageTokenPairFor`
- * below instead — `execute.ts` and `hooks.ts` both call THAT, and it is the one production
- * implementation, so the explicit and overflow paths cannot drift about apply-time valuation.
- * This single-currency form now serves only `tests/user-message-management.test.ts`.
- *
  * FIDELITY NOTE: stage time measured the message at its post-`applyManagement` representation,
  * while this reads it raw. The two agree for every message this can withhold, because only a
  * `isUserAuthoredMessage` message is ever excluded and a user message carries no tool parts
@@ -1124,46 +1171,16 @@ export function sumRemovedMessages(
 export function measureMessageTokensFor(
     state: SessionState,
     compressionOmittedMessageIds: ReadonlySet<string>,
-): (message: WithParts) => number {
-    return (message: WithParts) =>
+): MeasureMessageTokens {
+    const counter = selectedBodyCounter(state)
+    return (message: WithParts): number =>
         sumRemovedMessages(
             state,
             new Set([message.info.id]),
             [message],
             compressionOmittedMessageIds,
+            counter,
         )
-}
-
-/**
- * THE ONE PRODUCTION VALUATION of a message withheld at queue application — the V1/V2
- * dual-currency sibling of `measureMessageTokensFor` above.
- *
- * The headline sits here because the callers do: `execute.ts` and `hooks.ts` both call THIS, so
- * the explicit and overflow paths cannot drift about apply-time valuation. The single-currency
- * form above has zero production callers and serves only
- * `tests/user-message-management.test.ts`.
- */
-export function measureMessageTokenPairFor(
-    state: SessionState,
-    compressionOmittedMessageIds: ReadonlySet<string>,
-): MeasureMessageTokens {
-    const counters = pairedBodyCounter(state)
-    return (message: WithParts): BodyCountPair => ({
-        ordinary: sumRemovedMessages(
-            state,
-            new Set([message.info.id]),
-            [message],
-            compressionOmittedMessageIds,
-            counters.ordinary,
-        ),
-        legacy: sumRemovedMessages(
-            state,
-            new Set([message.info.id]),
-            [message],
-            compressionOmittedMessageIds,
-            counters.legacy,
-        ),
-    })
 }
 
 /**
@@ -1177,21 +1194,49 @@ export function measureMessageTokenPairFor(
  * (logger disabled so the estimate pass emits nothing — MED-a), discards it. Returns null on any
  * clone/transform failure (degradation rung DD-5: caller skips the estimate + baseline this op).
  */
-export function computeLiveRemoved(
+/**
+ * CP-ctx-058 §5.3 step 4 — THE SPECULATIVE REPRESENTATION, resolved once and priced N times.
+ *
+ * This is `computeLiveRemoved`'s entire failure surface, lifted verbatim so that more than one
+ * currency can be denominated against ONE representation decision. Nothing here is currency-aware:
+ * which blocks are creditable, which messages survive, and what presented form each removed output
+ * takes are all questions about the RANGE, and they are answered identically whatever counter
+ * eventually prices the answer.
+ *
+ * ⚠ WHY THIS SPLIT IS THE LOAD-BEARING ONE FOR STEP 4. E's per-intent `before` is not an apply-time
+ * measurement — it is the staged `liveRemoved` this function's caller produced at STAGING time by
+ * this exact speculative re-render (clone the removed messages, run the real `applyManagement` on
+ * the clone with a disabled logger, then `resolveUnwithheldActive()`). A P figure that priced the
+ * same mass by any OTHER method would not be comparable to E; it would be a second opinion, and
+ * this CP has corrected the two-methods-that-agree-until-they-don't hazard repeatedly. Exposing the
+ * representation lets P re-run the SAME method and differ from E only in arithmetic.
+ *
+ * `null` on any failure, exactly as before: a representation that cannot be resolved is not a zero.
+ */
+export interface RemovedMassRepresentation {
+    readonly estimateState: SessionState
+    readonly removedCopy: WithParts[]
+    readonly omittedMessageIds: ReadonlySet<string>
+    readonly unwithheldActive: ActiveRepresentationTable
+    /** The creditable consumed-block summaries, decided by representation and priced by currency. */
+    readonly consumedSummaries: string[]
+    readonly removedIds: Set<string>
+}
+
+export function resolveRemovedMassRepresentation(
     state: SessionState,
     config: PluginConfig,
     rawMessages: WithParts[],
     manageableMessageIds: string[],
     consumedBlockIds: number[],
     activeBlocks?: ReadonlyMap<number, CompressSummary>,
-): { liveRemoved: number; consumedSummaryTokens: number; legacyLiveRemoved: number; legacyConsumedSummaryTokens: number } | null {
-    const counters = pairedBodyCounter(state)
+): RemovedMassRepresentation | null {
     let removedCopy: WithParts[]
     let estimateState: SessionState
     let omittedMessageIds: ReadonlySet<string>
     let unwithheldActive: ActiveRepresentationTable
     // WHICH blocks are creditable is representation, so it is decided inside the try below; WHAT
-    // they weigh is currency, so it is counted after the catch with everything else. Splitting the
+    // they weigh is currency, so it is counted by the caller. Splitting the
     // two keeps both invariants: a representation failure returns null, and a counter failure is
     // never reported as a successful zero.
     let consumedSummaries: string[]
@@ -1278,10 +1323,41 @@ export function computeLiveRemoved(
     } catch {
         return null
     }
-    const removedIds = new Set(manageableMessageIds)
-    const consumedSummaryTokens = countBody(counters.ordinary, consumedSummaries)
-    const legacyConsumedSummaryTokens = counters.ordinary === counters.legacy
-        ? consumedSummaryTokens : countBody(counters.legacy, consumedSummaries)
+    return {
+        estimateState,
+        removedCopy,
+        omittedMessageIds,
+        unwithheldActive,
+        consumedSummaries,
+        removedIds: new Set(manageableMessageIds),
+    }
+}
+
+export function computeLiveRemoved(
+    state: SessionState,
+    config: PluginConfig,
+    rawMessages: WithParts[],
+    manageableMessageIds: string[],
+    consumedBlockIds: number[],
+    activeBlocks?: ReadonlyMap<number, CompressSummary>,
+): { liveRemoved: number; consumedSummaryTokens: number } | null {
+    const counter = selectedBodyCounter(state)
+    const representation = resolveRemovedMassRepresentation(
+        state,
+        config,
+        rawMessages,
+        manageableMessageIds,
+        consumedBlockIds,
+        activeBlocks,
+    )
+    if (!representation) return null
+    const { estimateState, removedCopy, omittedMessageIds, unwithheldActive, consumedSummaries, removedIds } =
+        representation
+    const consumedSummaryTokens = countBody(counter, consumedSummaries)
+    // CP-ctx-058 L6b — THE FIFTH AND LAST `unwrapCounter` TWIN SITE WAS HERE. It asked whether the
+    // selected counter was the same OBJECT as the Claude-2 twin, so that one count could serve
+    // both when they coincided. With no twin there is no coincidence to detect and no second
+    // `countBody(legacy, …)` to skip.
     // Gate C re-audit 3 — NO same-batch region subtraction. The compress is valued at the
     // COMMITTED representation of everything it removes; a same-batch region operation on a
     // callback inside the range is disposed of by subsumption at compile, not by adjusting this
@@ -1292,10 +1368,8 @@ export function computeLiveRemoved(
     // from the surviving array. Removing the dependency is what makes the figure queue-independent
     // and therefore correct under every one of those transitions.
     const liveRemoved = Math.max(0, sumRemovedMessages(estimateState, removedIds, removedCopy,
-        omittedMessageIds, counters.ordinary, unwithheldActive)) + consumedSummaryTokens
-    const legacyLiveRemoved = Math.max(0, sumRemovedMessages(estimateState, removedIds, removedCopy,
-        omittedMessageIds, counters.legacy, unwithheldActive)) + legacyConsumedSummaryTokens
-    return { liveRemoved, consumedSummaryTokens, legacyLiveRemoved, legacyConsumedSummaryTokens }
+        omittedMessageIds, counter, unwithheldActive)) + consumedSummaryTokens
+    return { liveRemoved, consumedSummaryTokens }
 }
 
 /**

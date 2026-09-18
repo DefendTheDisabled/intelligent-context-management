@@ -483,7 +483,6 @@ describe("F-6: the transform drains pending degrades into the operator channel",
 describe("F-25: the degraded total excludes subsumed intents, as the bound total does", () => {
     const CURRENCY: any = {
         ordinaryCounterId: "c",
-        legacyCounterId: "legacy-test",
         ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
         reading: { messageId: "a1", stepPartId: "sf1", createdAt: 200 },
         overflowCounterId: "o",
@@ -531,6 +530,29 @@ describe("F-25: the degraded total excludes subsumed intents, as the bound total
         perOpSummaries: [],
     })
 
+    /**
+     * CP-ctx-058 §5.3 step 4 — `withBoundEffects` now takes the APPLIED RECORD rather than
+     * `(bound, ops)`. A record that is not `bound-real` selects the identity branch, which is the
+     * same branch `bound === null` used to select, so every duty below is unchanged.
+     */
+    const degradedRecord = (total: number): any => ({
+        representation: "staged-placeholder",
+        totalDelta: total,
+        preAnchorDelta: 0,
+        postAnchorDelta: total,
+        legacyTotalDelta: total,
+        legacyPreAnchorDelta: 0,
+        legacyPostAnchorDelta: total,
+        credit: 0,
+        perIntentSummaryAfter: new Map(),
+        // Kept PRODUCTION-SHAPED even though this literal is `any`. The escape hatch is why the
+        // field's absence did not fail typecheck here, and an absent map would throw in the line
+        // -item builder the moment this fixture grew a compress row — a defect the current early
+        // return happens to hide rather than prevent (technique 11: a fixture literal for a field
+        // another module computes is a premise, and premises are asserted, not assumed).
+        perIntentSiblingDelta: new Map(),
+    })
+
     it("no longer corrects at this seam — the candidate arrives already reconciled", () => {
         // Gate C re-audit 4 MOVED THIS CORRECTION UPSTREAM, and the move is the finding rather
         // than a refactor. F-25 subtracted the swallowed prune here because the candidate summed
@@ -546,7 +568,7 @@ describe("F-25: the degraded total excludes subsumed intents, as the bound total
         // `appliedWith` is a HAND-BUILT total that the producer no longer emits, so what this
         // asserts is the seam's new contract: identity.
         const ops = swallowedPair(false)
-        const degraded = withBoundEffects(appliedWith(1000), null, ops)
+        const degraded = withBoundEffects(appliedWith(1000), degradedRecord(1000))
         assert.equal(degraded.totalDelta, 1000, "the seam is identity; it subtracts nothing")
 
         // The parity invariant itself is unchanged and still asserted against the compiler, which
@@ -561,16 +583,29 @@ describe("F-25: the degraded total excludes subsumed intents, as the bound total
         // Without this the test above could pass by subtracting unconditionally — which would
         // under-report a preserved target instead of over-reporting a subsumed one.
         const ops = swallowedPair(true)
-        const degraded = withBoundEffects(appliedWith(1000), null, ops)
+        const degraded = withBoundEffects(appliedWith(1000), degradedRecord(1000))
 
         const compiled: any = compileQueue([], new Map(), ops, CURRENCY)
         assert.equal(compiled.plan.ordinaryEffects.finalSignedDelta, 1000)
         assert.equal(degraded.totalDelta, 1000)
     })
 
-    it("leaves a queue with nothing subsumed exactly as it was", () => {
-        const ops = swallowedPair(false).slice(1)
-        assert.equal(withBoundEffects(appliedWith(900), null, ops).totalDelta, 900)
+    it("the identity branch reports the INSTALL's numbers, not the record's", () => {
+        // SUPERSEDED DUTY, named per gate 2. This case used to be "leaves a queue with nothing
+        // subsumed exactly as it was", varying `ops` to show the seam ignored queue shape. `ops`
+        // no longer reaches this function at all — CP-ctx-058 §5.3 step 4 replaced `(bound, ops)`
+        // with the applied record — so that variation could only have produced a third copy of
+        // the two identity assertions above, which a mutation could not tell apart.
+        //
+        // What replaces it discriminates something the other two cannot. Tests 1 and 2 pass a
+        // record whose totals EQUAL `applied`'s, so a mutation making the identity branch
+        // substitute from the record would leave both green. Here the two disagree deliberately:
+        // only a genuine fall-through returns 900.
+        assert.equal(
+            withBoundEffects(appliedWith(900), degradedRecord(12_345)).totalDelta,
+            900,
+            "a non-bound-real record must not have its totals substituted",
+        )
     })
 })
 

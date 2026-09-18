@@ -5,32 +5,67 @@ import {
     mkdirSync,
     readFileSync,
     readdirSync,
+    rmSync,
+    statSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { parseQualifiedInventory } from "../lib/accounting/qualified-inventory.js"
+import {
+    fixturePackageJson,
+    installDependencyStub,
+    PACKED_ASSET_FILES,
+    PACKED_FILE_COUNT,
+    PACKED_LICENSE_FILES,
+} from "./cp058-packed-assets.js"
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const SCRIPT = join(ROOT, "scripts", "copy-runtime-assets.mjs")
 const SOURCE_ACCOUNTING = join(ROOT, "lib", "accounting")
-const ASSET_FILES = ["claude_utok_wasm_v5.wasm", "selected-ctok-v5-opus.json"]
-const LICENSE_FILES = [
-    "NOTICES.md",
-    "Unicode-License.txt",
-    "ctok-MIT.txt",
-    "oh-my-pi-MIT.txt",
-    "ruzstd-MIT.txt",
-    "xutf-MIT.txt",
-]
+const INVENTORY_FILE = "qualified-inventory.json"
+// DERIVED from the inventory, single-homed in the fixture module. Hand-listing was tractable while
+// the closure was four flat files; Phase B made it fifteen across four subdirectories, and a second
+// hand-kept copy of a list the copier derives independently is precisely the drift the checked-in
+// inventory exists to remove. L9-U withdrew those vocabularies and the closure is flat again, but
+// the derivation stays: the argument was never about the list's length.
+// `PACKED_FILE_COUNT` remains a pinned golden so the closure cannot grow unnoticed.
+const ASSET_FILES = PACKED_ASSET_FILES
+/** `assets[0]` in the inventory — the artifact current counting uses. */
+const ALL_FAMILY_MANIFEST = "claude-utok-all-family.json"
+const LICENSE_FILES = PACKED_LICENSE_FILES
 
 function sha256(path: string): string {
     return createHash("sha256").update(readFileSync(path)).digest("hex")
 }
+
+/**
+ * Every FILE beneath a shipped directory, as forward-slash paths relative to it.
+ *
+ * Recursive as of Phase B, which put each vocabulary in its own subdirectory. A flat `readdirSync`
+ * would return the directory NAMES (`kimi-k3`) and compare them against declared paths
+ * (`kimi-k3/tiktoken.model`), so the exact-set assertion would fail for a reason that has nothing to
+ * do with the closure being wrong. Directories are filtered out rather than compared, because the
+ * inventory declares files; an empty directory is the copier's own check, not this one's.
+ *
+ * L9-U withdrew those vocabularies, so nothing shipped is nested today and a flat read would pass.
+ * The recursion is RETAINED rather than reverted: the copier's own gate is still recursive, and a
+ * fixture reader that silently stopped matching it would hide exactly the divergence this suite
+ * exists to catch when the compact WASM core nests again.
+ */
+function shippedFiles(directory: string): string[] {
+    return readdirSync(directory, { recursive: true })
+        .map((entry) => String(entry).split(sep).join("/"))
+        .filter((entry) => statSync(join(directory, entry)).isFile())
+        .sort()
+}
+
+
 
 function freshRetainedPackageFixture(name: string, accountingDirectory = true): string {
     const root = join(
@@ -43,22 +78,32 @@ function freshRetainedPackageFixture(name: string, accountingDirectory = true): 
     mkdirSync(join(root, "lib", "accounting", "licenses"), { recursive: true })
     mkdirSync(join(root, "dist", "lib"), { recursive: true })
     if (accountingDirectory) mkdirSync(join(root, "dist", "lib", "accounting"))
-    writeFileSync(
-        join(root, "package.json"),
-        JSON.stringify({ name: "@defendthedisabled/intelligent-context-management" }),
-    )
+    // CP-ctx-058 A3 — the copier verifies that the SHIPPED manifest declares the pinned dependency
+    // exactly, and that its pinned files are installed. Both come from the shared packed-root helper
+    // so this fixture and `packedAssetDirectory` cannot drift apart about what a package root needs.
+    writeFileSync(join(root, "package.json"), fixturePackageJson())
+    installDependencyStub(root)
     copyFileSync(SCRIPT, join(root, "scripts", "copy-runtime-assets.mjs"))
+    // CP-ctx-058 INV: the copier's root of trust. A fixture without it cannot reach any of the
+    // closure checks below, because the inventory is read before anything is verified against it.
+    copyFileSync(
+        join(SOURCE_ACCOUNTING, INVENTORY_FILE),
+        join(root, "lib", "accounting", INVENTORY_FILE),
+    )
+    // Phase B gave each vocabulary its own subdirectory, so a fixture must CREATE those directories
+    // rather than assuming one flat level. Retained past L9-U's withdrawal for the reason given on
+    // `shippedFiles`: the copier's gate is still recursive. Split on "/" deliberately: the inventory
+    // declares forward-slash relative paths, and `join` would accept the raw string on Windows but
+    // name a single file on a POSIX host.
     for (const file of ASSET_FILES) {
-        copyFileSync(
-            join(SOURCE_ACCOUNTING, "assets", file),
-            join(root, "lib", "accounting", "assets", file),
-        )
+        const destination = join(root, "lib", "accounting", "assets", ...file.split("/"))
+        mkdirSync(dirname(destination), { recursive: true })
+        copyFileSync(join(SOURCE_ACCOUNTING, "assets", ...file.split("/")), destination)
     }
     for (const file of LICENSE_FILES) {
-        copyFileSync(
-            join(SOURCE_ACCOUNTING, "licenses", file),
-            join(root, "lib", "accounting", "licenses", file),
-        )
+        const destination = join(root, "lib", "accounting", "licenses", ...file.split("/"))
+        mkdirSync(dirname(destination), { recursive: true })
+        copyFileSync(join(SOURCE_ACCOUNTING, "licenses", ...file.split("/")), destination)
     }
     return root
 }
@@ -79,49 +124,67 @@ function runFixture(root: string, args: string[] = []) {
 
 describe("CP-ctx-053 C1 — source runtime asset closure", () => {
     it("contains only the exact product assets and required notice/license allowlist", () => {
+        assert.deepEqual(shippedFiles(join(SOURCE_ACCOUNTING, "assets")), [...ASSET_FILES].sort())
         assert.deepEqual(
-            readdirSync(join(SOURCE_ACCOUNTING, "assets")).sort(),
-            [...ASSET_FILES].sort(),
-        )
-        assert.deepEqual(
-            readdirSync(join(SOURCE_ACCOUNTING, "licenses")).sort(),
+            shippedFiles(join(SOURCE_ACCOUNTING, "licenses")),
             [...LICENSE_FILES].sort(),
         )
 
-        const manifest = JSON.parse(
-            readFileSync(join(SOURCE_ACCOUNTING, "assets", "selected-ctok-v5-opus.json"), "utf8"),
+        // CP-ctx-058 A2 — TWO assets now ship: the all-family artifact that current counting uses,
+        // and the retired `v5-only` artifact retained so a pre-L2 persisted epoch still resolves
+        // (§5.6/EP-9). Both manifests use the v2 shape, which separates the ASSET from the N
+        // PROFILES that count through it; the v1 shape could not express two facades over one file.
+        const manifestFor = (file: string) =>
+            JSON.parse(readFileSync(join(SOURCE_ACCOUNTING, "assets", file), "utf8"))
+
+        const allFamily = manifestFor("claude-utok-all-family.json")
+        assert.equal(allFamily.schemaVersion, "cp-ctx-058:ordinary-body-runtime-v2")
+        assert.equal(allFamily.asset.artifact, "claude_utok_wasm_all_family.wasm")
+        assert.equal(allFamily.asset.bytes, 628_342)
+        assert.deepEqual(
+            allFamily.profiles.map((profile: any) => [profile.profileId, profile.family]),
+            [
+                ["claudeUtokV5Opus", 2],
+                ["claudeUtokV5Sonnet", 3],
+            ],
         )
-        assert.equal(manifest.profile.profileId, "selectedCtokV5Opus")
-        assert.equal(manifest.profile.algorithmRevision, "utok-wasm-v5-only-v1")
-        assert.equal(manifest.runtime.family, 2)
-        assert.deepEqual(manifest.runtime.imports, [])
-        assert.deepEqual(manifest.runtime.requiredExports, [
-            { name: "memory", kind: "memory" },
-            { name: "alloc", kind: "function" },
-            { name: "dealloc", kind: "function" },
-            { name: "count", kind: "function" },
-        ])
         assert.equal(
-            manifest.provenance.candidateRepositoryCommit,
+            allFamily.provenance.candidateManifestSha256,
+            "dbaf961970e72fe208c5ed8f032470b175a16c5b388c0d991f89c34ed375af51",
+        )
+
+        const retained = manifestFor("selected-ctok-v5-opus.json")
+        assert.equal(retained.schemaVersion, "cp-ctx-058:ordinary-body-runtime-v2")
+        assert.deepEqual(
+            retained.profiles.map((profile: any) => [profile.profileId, profile.family]),
+            [["selectedCtokV5Opus", 2]],
+        )
+        assert.equal(
+            retained.provenance.candidateRepositoryCommit,
             "ec7db2bcb936b17ee6beb37643ce6d8e6ecdb73f",
         )
         assert.equal(
-            manifest.provenance.candidateManifestSha256,
+            retained.provenance.candidateManifestSha256,
             "cebeb60cd358540cbf1faf9baa58e3db517d7fc80662b24689754dcef1e21049",
         )
-        for (const license of manifest.licenses) {
-            const licensePath = join(SOURCE_ACCOUNTING, "licenses", license.file)
-            assert.equal(readFileSync(licensePath).byteLength, license.bytes)
-            assert.equal(sha256(licensePath), license.sha256)
+
+        for (const manifest of [allFamily, retained]) {
+            assert.deepEqual(manifest.asset.imports, [])
+            assert.deepEqual(manifest.asset.requiredExports, [
+                { name: "memory", kind: "memory" },
+                { name: "alloc", kind: "function" },
+                { name: "dealloc", kind: "function" },
+                { name: "count", kind: "function" },
+            ])
+            for (const license of manifest.licenses) {
+                const licensePath = join(SOURCE_ACCOUNTING, "licenses", license.file)
+                assert.equal(readFileSync(licensePath).byteLength, license.bytes)
+                assert.equal(sha256(licensePath), license.sha256)
+            }
+            const artifactPath = join(SOURCE_ACCOUNTING, "assets", manifest.asset.artifact)
+            assert.equal(sha256(artifactPath), manifest.asset.sha256)
+            assert.equal(readFileSync(artifactPath).byteLength, manifest.asset.bytes)
         }
-        assert.equal(
-            sha256(join(SOURCE_ACCOUNTING, "assets", "claude_utok_wasm_v5.wasm")),
-            manifest.runtime.sha256,
-        )
-        assert.equal(
-            readFileSync(join(SOURCE_ACCOUNTING, "assets", "claude_utok_wasm_v5.wasm")).byteLength,
-            543_926,
-        )
     })
 
     it("keeps the product driver leaf-only and never imports the Phase-B CLI wrapper", () => {
@@ -160,7 +223,7 @@ describe("CP-ctx-053 C1 — bounded build copier", () => {
         assert.equal(result.status, 0, result.stderr)
         const report = JSON.parse(result.stdout)
         assert.equal(report.packageRoot, root)
-        assert.equal(report.files.length, 8)
+        assert.equal(report.files.length, PACKED_FILE_COUNT)
 
         for (const file of ASSET_FILES) {
             const source = join(root, "lib", "accounting", "assets", file)
@@ -174,12 +237,26 @@ describe("CP-ctx-053 C1 — bounded build copier", () => {
             assert.equal(sha256(destination), sha256(source), file)
             assert.deepEqual(readFileSync(destination), readFileSync(source), file)
         }
+        // The compiled loader reads the inventory from its own directory, so the packed tree must
+        // carry the same root of trust the build verified against — byte-identical, beside the JS.
+        const packedInventory = join(root, "dist", "lib", "accounting", INVENTORY_FILE)
         assert.deepEqual(
-            readdirSync(join(root, "dist", "lib", "accounting", "assets")).sort(),
+            readFileSync(packedInventory),
+            readFileSync(join(root, "lib", "accounting", INVENTORY_FILE)),
+        )
+        assert.ok(
+            report.files.some((file: any) => file.path === `dist/lib/accounting/${INVENTORY_FILE}`),
+            "the packed report must name the inventory it shipped",
+        )
+        // Recursive at the DESTINATION for the same reason as at the source: the packed closure is
+        // nested as of Phase B, and a flat listing would compare directory names against declared
+        // file paths. Exact set equality at both ends is the property being asserted.
+        assert.deepEqual(
+            shippedFiles(join(root, "dist", "lib", "accounting", "assets")),
             [...ASSET_FILES].sort(),
         )
         assert.deepEqual(
-            readdirSync(join(root, "dist", "lib", "accounting", "licenses")).sort(),
+            shippedFiles(join(root, "dist", "lib", "accounting", "licenses")),
             [...LICENSE_FILES].sort(),
         )
     })
@@ -195,7 +272,7 @@ describe("CP-ctx-053 C1 — bounded build copier", () => {
         assert.equal(result.status, 0, result.stderr)
         const report = JSON.parse(result.stdout)
         assert.equal(report.packageRoot, root)
-        assert.equal(report.files.length, 8)
+        assert.equal(report.files.length, PACKED_FILE_COUNT)
         assert.ok(
             report.files.every(
                 (file: any) =>
@@ -276,6 +353,141 @@ describe("CP-ctx-053 C1 — bounded build copier", () => {
         assert.notEqual(result.status, 0)
         assert.match(result.stderr, /must be a real directory, not a link/)
         assert.deepEqual(readdirSync(outside), [])
+    })
+
+    it("verifies packed bytes against the checked-in inventory's pins, not the shipped manifest", () => {
+        // CP-ctx-058 INV. Each negative below leaves the fixture INTERNALLY CONSISTENT — inventory
+        // and manifest agreeing — and changes only what the inventory claims about the real bytes.
+        // That is the confusable case: a check that trusted the manifest, or that kept its own
+        // hard-coded pins, would pass every one of them.
+        const rewrite = (
+            root: string,
+            mutateInventory: (inventory: any) => void,
+            mutateManifest: (manifest: any) => void = () => {},
+        ) => {
+            const inventoryPath = join(root, "lib", "accounting", INVENTORY_FILE)
+            // `assets[0]` is the all-family artifact, so its manifest is the one that must stay
+            // consistent with the mutated inventory for the byte checks below to be the thing
+            // under test rather than a manifest mismatch firing first.
+            const manifestPath = join(root, "lib", "accounting", "assets", ALL_FAMILY_MANIFEST)
+            const inventory = JSON.parse(readFileSync(inventoryPath, "utf8"))
+            const manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
+            mutateInventory(inventory)
+            mutateManifest(manifest)
+            writeFileSync(inventoryPath, JSON.stringify(inventory, null, 4))
+            writeFileSync(manifestPath, JSON.stringify(manifest, null, 4))
+        }
+
+        // POSITIVE CONTROL through the same fixture path: unmutated, the copier succeeds. Without
+        // it, a fixture broken for some unrelated reason would make every negative below "pass".
+        const control = freshRetainedPackageFixture("inventory-control")
+        rewrite(
+            control,
+            () => {},
+            () => {},
+        )
+        const controlResult = runFixture(control)
+        assert.equal(controlResult.status, 0, controlResult.stderr)
+
+        // The inventory drives the manifest expectation: changing the inventory ALONE must make
+        // the shipped manifest stop matching.
+        const provenance = freshRetainedPackageFixture("inventory-provenance")
+        rewrite(provenance, (inventory) => {
+            inventory.assets[0].provenance.sourcePath = "different/source"
+        })
+        const provenanceResult = runFixture(provenance)
+        assert.notEqual(provenanceResult.status, 0)
+        assert.match(provenanceResult.stderr, /does not match the qualified CP-ctx-053 identity/)
+
+        // A wrong assetSha256 fails the packed check, with the manifest agreeing throughout.
+        const digest = `${"0".repeat(63)}1`
+        const wrongDigest = freshRetainedPackageFixture("inventory-digest")
+        rewrite(
+            wrongDigest,
+            (inventory) => {
+                inventory.assets[0].sha256 = digest
+                inventory.assets[0].assetId = `wasm-sha256:${digest}`
+                // BOTH facades reference this asset; leaving either behind would fail the
+                // "names no registered asset" guard instead of the byte check under test.
+                inventory.profiles[0].assetId = `wasm-sha256:${digest}`
+                inventory.profiles[1].assetId = `wasm-sha256:${digest}`
+            },
+            (manifest) => {
+                manifest.asset.sha256 = digest
+                manifest.asset.assetId = `wasm-sha256:${digest}`
+            },
+        )
+        const digestResult = runFixture(wrongDigest)
+        assert.notEqual(digestResult.status, 0)
+        assert.match(digestResult.stderr, /Runtime asset mismatch/)
+        assert.equal(
+            existsSync(join(wrongDigest, "dist", "lib", "accounting", "assets")),
+            false,
+            "a failed digest check must not have created any destination",
+        )
+
+        // A wrong assetBytes fails it too — a separate pin from the digest, separately load-bearing.
+        const wrongBytes = freshRetainedPackageFixture("inventory-bytes")
+        rewrite(
+            wrongBytes,
+            (inventory) => (inventory.assets[0].bytes = 628_341),
+            (manifest) => (manifest.asset.bytes = 628_341),
+        )
+        const bytesResult = runFixture(wrongBytes)
+        assert.notEqual(bytesResult.status, 0)
+        assert.match(bytesResult.stderr, /Runtime asset mismatch/)
+
+        // The license closure comes from the inventory: a file it names must actually be there.
+        const missingLicense = freshRetainedPackageFixture("inventory-license")
+        rmSync(join(missingLicense, "lib", "accounting", "licenses", "ctok-MIT.txt"))
+        const licenseResult = runFixture(missingLicense)
+        assert.notEqual(licenseResult.status, 0)
+        assert.match(licenseResult.stderr, /must contain exactly/)
+
+        // And the root of trust is VALIDATED, not merely parsed: a malformed inventory stops the
+        // build rather than shipping an unverifiable closure.
+        const malformed = freshRetainedPackageFixture("inventory-malformed")
+        rewrite(malformed, (inventory) => (inventory.schemaVersion = "cp-ctx-058:other"))
+        const malformedResult = runFixture(malformed)
+        assert.notEqual(malformedResult.status, 0)
+        assert.match(malformedResult.stderr, /Qualified inventory .* is invalid/)
+    })
+
+    it("F-G: the copier and the compiled reader agree on inventory validity, duplicates included", () => {
+        // THE DEFECT WAS A DIVERGENCE, not a missing check in the abstract. The copier lacked the
+        // duplicate-profile-id invariant the compiled reader enforces, so a duplicated profile
+        // with a consistent manifest passed the build gate — all eleven files verified — and was
+        // then refused by the loader at import. A build gate that admits what its consumer
+        // rejects moves the failure from the build to the first session.
+        //
+        // The assertion is therefore AGREEMENT between the two gates, on BOTH verdicts.
+        const inventoryText = (root: string) =>
+            readFileSync(join(root, "lib", "accounting", INVENTORY_FILE), "utf8")
+
+        // POSITIVE: a healthy package passes both.
+        const healthy = freshRetainedPackageFixture("fg-healthy")
+        const healthyResult = runFixture(healthy)
+        assert.equal(healthyResult.status, 0, healthyResult.stderr)
+        assert.doesNotThrow(() => parseQualifiedInventory(inventoryText(healthy)))
+
+        // NEGATIVE: a duplicated profile id. The duplicate is a copy of an existing entry, so the
+        // inventory stays internally consistent and the duplicate itself is what fires rather
+        // than some downstream mismatch.
+        const duplicate = freshRetainedPackageFixture("fg-duplicate-profile")
+        const duplicatePath = join(duplicate, "lib", "accounting", INVENTORY_FILE)
+        const inventory = JSON.parse(readFileSync(duplicatePath, "utf8"))
+        inventory.profiles.push({ ...inventory.profiles[0] })
+        writeFileSync(duplicatePath, JSON.stringify(inventory, null, 4))
+
+        const duplicateResult = runFixture(duplicate)
+        assert.notEqual(duplicateResult.status, 0, "the copier must refuse a duplicated profile id")
+        assert.match(duplicateResult.stderr, /profiles repeat/)
+        assert.throws(() => parseQualifiedInventory(inventoryText(duplicate)), /profiles repeat/)
+        assert.equal(
+            existsSync(join(duplicate, "dist", "lib", "accounting", "assets")),
+            false,
+            "a refused inventory must not have created any destination",
+        )
     })
 
     it("contains no cleanup, recursive delete, part-file, fsync, or cwd-relative machinery", () => {
