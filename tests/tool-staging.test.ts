@@ -967,7 +967,23 @@ describe("execute-management tool", () => {
         // CP-ctx-060 BLOCKS 27 + 18 — the model-facing result is now ONE line carrying the only
         // fact the agent cannot see: the MEASURED outcome. Asserted whole, because every deleted
         // part is a substring-adjacent hazard that `toContain` could not discriminate.
-        assert.equal(result, "Executed: 3 ops, ~400 → ~30.")
+        //
+        // L9-M (CP-058 × CP-060 integration) — the two figures moved from `~400 → ~30` when the
+        // branches met, and the correction is CP-058's, not a regression. This is the DEGRADED
+        // route (line 953 asserts journal authority), and CP-ctx-058 §5.3 step 4 exists precisely
+        // to stop it reporting "the placeholder it carried … while actually committing 44"
+        // (`staged-queue.ts:2694-2696`). The fixture premise above states the same quantity from
+        // the other side — "the 14-token gap … Only the compress's own per-operation before/after
+        // line items move; every total, the baseline and the percentages are unchanged" — and that
+        // is exactly what happened: `before` and `after` each rose by 14 while `plannedDelta`
+        // (414 − 44 = 370), `totalManageTokens` (382) and `baselineCount` (630) are untouched.
+        //
+        // NEITHER BRANCH'S SUITE COULD SEE THIS. Base and CP-058 both assert this readout with
+        // `assert.match(result, /^Executed management queue — 3 operations applied…/)`, a prefix
+        // regex that cannot read a number; CP-060 replaced it with whole-string equality but pinned
+        // the pre-correction figures its own branch measured. The merge is the first context in
+        // which a discriminating assertion meets the corrected arithmetic.
+        assert.equal(result, "Executed: 3 ops, ~414 → ~44.")
         assert.ok(!result.includes("Executed management queue"), "redundant attestation gone")
         assert.ok(!result.includes("as one transformation"), "and its tail")
         assert.ok(!result.includes("×1"), "the per-tool split — a mirror of the agent's own calls")
