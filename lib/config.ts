@@ -79,10 +79,15 @@ export interface OverflowProtectionConfig {
     reRunSafeTools: string[]
     excludedTools: string[]
     reachBackstopPct?: number
-    /** CP-ICM-reasoning-token-overflow-accounting §8/DD-5a: Claude-2→current-Claude correction
-     *  factor for the OVERFLOW tokenizer (Claude sessions only). Optional; resolved `?? 1.35` at
-     *  use (in resolveOverflowTokenCounter). Validated 1..4 (a bare >= 1 would accept Infinity →
-     *  NaN projection). Not in the base defaults object (mirrors reachBackstopPct). */
+    /** CP-ICM-reasoning-token-overflow-accounting §8/DD-5a, rescoped by CP-ctx-058 §5.3: the
+     *  Claude-2→current-Claude correction factor for the OVERFLOW projection's DECLARED INCUMBENT
+     *  counter — reached only by a Claude route for which no qualified body profile is admitted.
+     *  It is not a tuning knob over Claude counting generally, and two neighbours are deliberately
+     *  outside it: a QUALIFIED profile denominates in its own arithmetic, so scaling it would
+     *  double-count (§5.3 fallback selection), and a resumed pre-058 legacy HOLD takes the UNSCALED
+     *  descriptor (§5.2 row 4). Optional; resolved `?? 1.35` at use (in resolveOverflowTokenCounter).
+     *  Validated 1..4 (a bare >= 1 would accept Infinity → NaN projection). Not in the base defaults
+     *  object (mirrors reachBackstopPct). */
     anthropicTokenFactor?: number
 }
 
