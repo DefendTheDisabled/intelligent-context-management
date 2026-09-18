@@ -2,7 +2,8 @@
     "landing": "CP-ctx-058 L4 fixes 2 — host-equal notice payload, binding-backed first reading, session-scoped use",
     "notes": [
         "Each mutation RESTORES a residual Astra found in the bounded re-check of f609932, so a survivor names missing evidence rather than a harmless change.",
-        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe and must be reliably detected."
+        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe and must be reliably detected.",
+        "RETIRED at the 2026-09-18 basis-notice removal, not dropped: `g` targeted the first-use USER NOTICE channel, which the user withdrew that day as unactionable (\"it provides no information upon which an agent or a user may act\"). Both the mutated code and every leaf the row expected to kill are gone, so there is nothing to re-aim at - a re-aimed row would have to invent a property this build no longer has. The debug-log disclosure (ordinaryBodyProfileId, the selection and preparation-failure warn lines) is untouched and carries no mutation row."
     ],
     "mutations": [
         {
@@ -24,7 +25,9 @@
             "file": "lib/messages/context-observation.ts",
             "find": "    const binding = state.acceptedReadingBinding",
             "replace": "    const binding = undefined as any",
-            "expectKills": ["the retained BINDING"]
+            "expectKills": [
+                "the retained BINDING"
+            ]
         },
         {
             "id": "i",
@@ -37,15 +40,6 @@
                 "NO evidence at all is UNKNOWN",
                 "an UNATTRIBUTABLE reading is `unknown`"
             ]
-        },
-        {
-            "id": "g",
-            "description": "the undecidable variant cell is sent instead of declined, so the host's fill can mutate the destination",
-            "type": "type-1",
-            "file": "lib/hooks.ts",
-            "find": "        if (same) {",
-            "replace": "        if (false) {",
-            "expectKills": ["DECLINED, nothing is sent"]
         }
     ]
 }

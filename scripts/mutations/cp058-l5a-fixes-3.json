@@ -4,7 +4,8 @@
         "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe. (y) restores the both-null collapse, observed by the two B8 matrix rows AND by the repointed fixes-2 confusable negative, so a run that fails to detect it has an instrument problem rather than a coverage result.",
         "EVERY ITEM THIS ROUND HAD A GENUINE RED FIRST, observed against 5b7b6f7 before any fix - including both B9 halves, which were driven through the real producers (a distill/prune/execute owner-death scene, and the async-region scene). So unlike fixes 2, these mutations CORROBORATE reproductions rather than substitute for them.",
         "(y) also covers a second-order correctness point the CP-042 suite surfaced: a Claude route at factor 1 emits the kind `claude2x1`, which is NUMERICALLY unscaled legacy. Mapping only the bare `claude2` literal left those routes looking like a distinct currency and over-retained their queues - the opposite error from the one B8 fixes, and the reason four pre-existing phase-lifecycle cases went red before the factor was parsed rather than string-matched.",
-        "(ab) and (ac) are the two halves of one disclosure claim: WHICH basis the notice names, and WHETHER anything was counted at all. They are separate mutations because a fix to either alone still leaves a notice that lies about the other."
+        "(ab) and (ac) are the two halves of one disclosure claim: WHICH basis the notice names, and WHETHER anything was counted at all. They are separate mutations because a fix to either alone still leaves a notice that lies about the other.",
+        "RETIRED at the 2026-09-18 basis-notice removal, not dropped: `ab` targeted the first-use USER NOTICE channel, which the user withdrew that day as unactionable (\"it provides no information upon which an agent or a user may act\"). Both the mutated code and every leaf the row expected to kill are gone, so there is nothing to re-aim at - a re-aimed row would have to invent a property this build no longer has. The debug-log disclosure (ordinaryBodyProfileId, the selection and preparation-failure warn lines) is untouched and carries no mutation row."
     ],
     "mutations": [
         {
@@ -39,17 +40,6 @@
             "replace": "    return counter.count(text)",
             "expectKills": [
                 "a counter failing ONLY on the region text does not reject the hook"
-            ]
-        },
-        {
-            "id": "ab",
-            "description": "the notice renders the ordinary fallback label instead of the basis that counted",
-            "type": "type-1",
-            "file": "lib/hooks.ts",
-            "find": "                : `a general-purpose estimator (${\n                      !ordinaryUsed && projectionBasisId !== null\n                          ? projectionBasisId\n                          : selection.counter.profileId\n                  })`,",
-            "replace": "                : `a general-purpose estimator (${selection.counter.profileId})`,",
-            "expectKills": [
-                "the notice renders the PROJECTION basis, not the ordinary fallback label"
             ]
         },
         {

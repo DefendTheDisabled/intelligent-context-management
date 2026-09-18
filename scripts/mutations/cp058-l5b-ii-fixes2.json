@@ -1,6 +1,6 @@
 {
     "landing": "CP-ctx-058 L5b-ii-a FIXES 2 - R2' retained basis carries P's own identity; R7 O coverage by counted parts",
-    "note": "bm is RETIRED, not dropped: its target (`return index >= 0 ? index + 1 : -1`) no longer exists because R7 removed message-index anchoring altogether. Its property - O's own content is not charged twice - is now asserted inside the bm/bt/bu case and pinned by bt and bu, which restore the two ways index anchoring lost real content. be's victims are BOTH the discriminator-3 isolation case and the stale-named leaf's pre-stale positive assertion.",
+    "note": "bm is RETIRED, not dropped: its target (`return index >= 0 ? index + 1 : -1`) no longer exists because R7 removed message-index anchoring altogether. Its property - O's own content is not charged twice - is now asserted inside the bm/bt/bu case and pinned by bt and bu, which restore the two ways index anchoring lost real content. be's victims are BOTH the discriminator-3 isolation case and the stale-named leaf's pre-stale positive assertion.\n\nRETIRED at the 2026-09-18 basis-notice removal, not dropped: `bi` targeted the first-use USER NOTICE channel, which the user withdrew that day as unactionable (\"it provides no information upon which an agent or a user may act\"). Both the mutated code and every leaf the row expected to kill are gone, so there is nothing to re-aim at - a re-aimed row would have to invent a property this build no longer has. The debug-log disclosure (ordinaryBodyProfileId, the selection and preparation-failure warn lines) is untouched and carries no mutation row.",
     "knownRed": [
         "is content-identical to `lib/prompts/reset.md` after newline normalization",
         "closes immediately after the body — no stray line inside the fence"
@@ -13,7 +13,9 @@
             "find": "    transaction.profile = retained.projectionProfile ?? null",
             "replace": "    transaction.profile = (epochBodyDescriptor(retained.countedScope) as OverflowProjectionProfile | null) ?? null",
             "type": "type-1",
-            "expectKills": ["the successor binds P from O's carried IDENTITY, never from the scope"]
+            "expectKills": [
+                "the successor binds P from O's carried IDENTITY, never from the scope"
+            ]
         },
         {
             "id": "bs",
@@ -22,7 +24,9 @@
             "find": "        (retained.projectionIdentity ??\n            projectionArithmeticIdentity(transaction.profile, transaction.identity))",
             "replace": "        (epochBodyDescriptor(retained.countedScope)?.profileId ?? LEGACY_BODY_PROFILE_ID)",
             "type": "type-1",
-            "expectKills": ["the successor binds P from O's carried IDENTITY, never from the scope"]
+            "expectKills": [
+                "the successor binds P from O's carried IDENTITY, never from the scope"
+            ]
         },
         {
             "id": "bt",
@@ -31,7 +35,9 @@
             "find": "            if (coverage && typeof p.id === \"string\" && coverage.has(p.id)) {",
             "replace": "            if (coverage && (msg.parts ?? []).some((q: any) => typeof q?.id === \"string\" && coverage.has(q.id))) {",
             "type": "type-1",
-            "expectKills": ["O coverage is per PART, so genuinely new content is charged exactly once"]
+            "expectKills": [
+                "O coverage is per PART, so genuinely new content is charged exactly once"
+            ]
         },
         {
             "id": "bu",
@@ -40,7 +46,9 @@
             "find": "        if (countedThisMessage && !hadCoveredPart) messageCount++",
             "replace": "        if (countedThisMessage) messageCount++",
             "type": "type-1",
-            "expectKills": ["O coverage is per PART, so genuinely new content is charged exactly once"]
+            "expectKills": [
+                "O coverage is per PART, so genuinely new content is charged exactly once"
+            ]
         },
         {
             "id": "bk",
@@ -49,7 +57,9 @@
             "find": "    if (!retained || retained.origin !== \"overflow-projection\") return false",
             "replace": "    if (true || !retained || retained.origin !== \"overflow-projection\") return false",
             "type": "type-1",
-            "expectKills": ["the successor binds P from O's carried IDENTITY, never from the scope"]
+            "expectKills": [
+                "the successor binds P from O's carried IDENTITY, never from the scope"
+            ]
         },
         {
             "id": "bl",
@@ -58,7 +68,9 @@
             "find": "        basis: { kind: \"establish\" },",
             "replace": "        basis: { kind: \"carry\" },",
             "type": "type-1",
-            "expectKills": ["a HOLD recomputation after O establishes E, and never wears O's label"]
+            "expectKills": [
+                "a HOLD recomputation after O establishes E, and never wears O's label"
+            ]
         },
         {
             "id": "bn",
@@ -67,7 +79,9 @@
             "find": "    transaction.degradation = retained.degradation",
             "replace": "    transaction.degradation = null",
             "type": "type-1",
-            "expectKills": ["O's degradation reaches the successor's TRANSACTION, not just the basis"]
+            "expectKills": [
+                "O's degradation reaches the successor's TRANSACTION, not just the basis"
+            ]
         },
         {
             "id": "bo",
@@ -76,7 +90,9 @@
             "find": "    if (\"kind\" in update.basis && update.basis.kind === \"clear\") {",
             "replace": "    if (false && \"kind\" in update.basis && update.basis.kind === \"clear\") {",
             "type": "type-1",
-            "expectKills": ["a session reinitialization clears the basis AND both use ledgers"]
+            "expectKills": [
+                "a session reinitialization clears the basis AND both use ledgers"
+            ]
         },
         {
             "id": "bp",
@@ -85,7 +101,9 @@
             "find": "    if (present && !transaction) return null",
             "replace": "    if (false && present && !transaction) return null",
             "type": "type-1",
-            "expectKills": ["the base and the counter both fall back once the record is marked stale"]
+            "expectKills": [
+                "the base and the counter both fall back once the record is marked stale"
+            ]
         },
         {
             "id": "be",
@@ -106,7 +124,9 @@
             "find": "    if (requested.kind === \"carry\" && state.contextCountBasis) {",
             "replace": "    if (false && requested.kind === \"carry\" && state.contextCountBasis) {",
             "type": "type-1",
-            "expectKills": ["a DERIVED successor carries its predecessor's basis WHOLE, scope included"]
+            "expectKills": [
+                "a DERIVED successor carries its predecessor's basis WHOLE, scope included"
+            ]
         },
         {
             "id": "bg",
@@ -127,16 +147,9 @@
             "find": "        return state.contextCountBasis",
             "replace": "        return { ...state.contextCountBasis, degradation: null }",
             "type": "type-1",
-            "expectKills": ["a DERIVED successor carries its predecessor's basis WHOLE, scope included"]
-        },
-        {
-            "id": "bi",
-            "description": "RE-RUN: the notice names a single job even when both ledgers hold evidence",
-            "file": "lib/hooks.ts",
-            "find": "    const alsoOverflow = ordinaryUsed && projectionUsed && primaryJob !== \"overflow\"",
-            "replace": "    const alsoOverflow = false",
-            "type": "type-1",
-            "expectKills": ["BOTH LEDGERS: one transform that counted for management AND transport names both jobs"]
+            "expectKills": [
+                "a DERIVED successor carries its predecessor's basis WHOLE, scope included"
+            ]
         },
         {
             "id": "bj",
@@ -145,7 +158,9 @@
             "find": "    return transaction && transaction.stale !== true ? transaction : undefined",
             "replace": "    return transaction",
             "type": "type-1",
-            "expectKills": ["the base and the counter both fall back once the record is marked stale"]
+            "expectKills": [
+                "the base and the counter both fall back once the record is marked stale"
+            ]
         }
     ]
 }

@@ -1,336 +1,314 @@
 {
-  "landing": "CP-ctx-058 L8a item 1 - the packed closure becomes recursive, with a path contract. Does anything DETECT each clause's removal?",
-  "note": "knownRed is spliced verbatim from cp058-l6c-dj.json by the landing command, never retyped: it carries a backtick and an em-dash, and PowerShell consumes backticks inside double-quoted strings (plan 7.55). PAIRED BY DESIGN: rows a/b and g/h are the same clause removed in each of the two independent readers. A-4's named risk is that the readers DRIFT - the copier accepting what the compiled loader refuses moves the failure from the build to the first session - so a parity assertion that only one reader can break is not parity evidence.",
-  "knownRed": [
-    "is content-identical to `lib/prompts/reset.md` after newline normalization",
-    "closes immediately after the body — no stray line inside the fence"
-  ],
-  "mutations": [
-    {
-      "id": "l8a-a",
-      "description": "THE NO-ESCAPE CLAUSE, REMOVED IN THE BUILD GATE. A declared `..` or `.` segment is admitted, so an inventory can name bytes outside the root it claims to describe and the copier will read and publish them. This is the clause the flat `requireExactPlainFiles` used to provide incidentally by refusing every path that was not an immediate plain file.",
-      "file": "scripts/copy-runtime-assets.mjs",
-      "find": "        if (segment === \".\" || segment === \"..\") {",
-      "replace": "        if (false) {",
-      "type": "type-1",
-      "expectKills": [
-        "refuses a parent-directory escape as a vocabulary's governing file, in both readers",
-        "refuses a current-directory segment as a vocabulary's governing file, in both readers",
-        "applies the same rule to a data file and to a package's pinned files"
-      ]
-    },
-    {
-      "id": "l8a-b",
-      "description": "THE SAME CLAUSE, REMOVED IN THE COMPILED READER. Paired with l8a-a deliberately: each row can only be killed by the half of `assertBothRefuse` that drives its own reader, so the pair is what establishes the parity assertions are real on both sides rather than one reader carrying both verdicts.",
-      "file": "lib/accounting/qualified-inventory.ts",
-      "find": "        if (segment === \".\" || segment === \"..\") {",
-      "replace": "        if (false) {",
-      "type": "type-1",
-      "expectKills": [
-        "refuses a parent-directory escape as a vocabulary's governing file, in both readers",
-        "refuses a current-directory segment as a vocabulary's governing file, in both readers",
-        "applies the same rule to a data file and to a package's pinned files"
-      ]
-    },
-    {
-      "id": "l8a-c",
-      "description": "LSTAT BECOMES STAT, in one import. The closure walk then FOLLOWS every link it is meant to refuse: a junction inside the asset tree reports as the real directory it points at, the walk descends into it, and bytes from outside the source tree are packed while every digest still matches. This is the exact reason the walk uses `lstat` and the reason a comment saying so would not have been enough.",
-      "file": "scripts/copy-runtime-assets.mjs",
-      "find": "import { copyFile, lstat, mkdir, readFile, readdir, realpath } from \"node:fs/promises\"",
-      "replace": "import { copyFile, stat as lstat, mkdir, readFile, readdir, realpath } from \"node:fs/promises\"",
-      "type": "type-1",
-      "expectKills": [
-        "refuses a LINK inside the asset tree, by lstat rather than stat"
-      ]
-    },
-    {
-      "id": "l8a-d",
-      "description": "THE EMPTY-DIRECTORY REFUSAL, REMOVED. A directory contributes no NAME to the file set, so a stray empty one passes exact set equality unnoticed - the one way recursion could quietly weaken exactness without any file-level assertion detecting it.",
-      "file": "scripts/copy-runtime-assets.mjs",
-      "find": "                    throw new Error(`${label} contains an empty directory: ${relativePath}`)",
-      "replace": "                    void relativePath",
-      "type": "type-1",
-      "expectKills": [
-        "refuses an empty directory, which set equality alone would not notice"
-      ]
-    },
-    {
-      "id": "l8a-e",
-      "description": "THE THREE-WAY PARTITION REVERTED TO WASM-ONLY - the pre-L8a shape. A vendored vocabulary stops being packed at all, so the Phase-B bytes never reach `dist/` while the build still reports success for the artifacts it does copy. The nested fixture's files become strays against a closure that no longer expects them.",
-      "file": "scripts/copy-runtime-assets.mjs",
-      "find": "        (asset) => asset.kind === \"wasm\" || asset.kind === \"vocabulary\",",
-      "replace": "        (asset) => asset.kind === \"wasm\",",
-      "type": "type-1",
-      "expectKills": [
-        "packs a nested closure: subdirectories created, every byte verified, set exact",
-        "PREMISE: the healthy fixture really is nested, and both readers accept it",
-        "keeps a package dependency OUT of the packed closure while serving as a loader"
-      ]
-    },
-    {
-      "id": "l8a-f",
-      "description": "THE AUXILIARY BYTES DROPPED FROM THE PACKED CLOSURE. The governing vocabulary ships and its tokenizer configuration does not, so the identity closure commits to a digest for a file the build never publishes - the rule would load bytes that are not there, or silently fall back.",
-      "file": "scripts/copy-runtime-assets.mjs",
-      "find": "        ...(asset.dataFiles ?? []).map((pin) => pin.file),",
-      "replace": "        ...[],",
-      "type": "type-1",
-      "expectKills": [
-        "packs a nested closure: subdirectories created, every byte verified, set exact",
-        "PREMISE: the healthy fixture really is nested, and both readers accept it",
-        "keeps a package dependency OUT of the packed closure while serving as a loader"
-      ]
-    },
-    {
-      "id": "l8a-g",
-      "description": "CASE-INSENSITIVITY DROPPED FROM THE COLLISION CHECK, in the compiled reader. The lookup key stops being folded while the stored key still is, so an EXACT repeat is still refused and a case-only pair is admitted. That asymmetry is the point: a row that broke both would be killed by the duplicate tests too, and would not show that the case clause specifically is carrying weight.",
-      "file": "lib/accounting/qualified-inventory.ts",
-      "find": "        const existing = seen.get(file.toLowerCase())",
-      "replace": "        const existing = seen.get(file)",
-      "type": "type-1",
-      "expectKills": [
-        "refuses two data files that differ only in case",
-        "refuses a manifest that collides with the governing file only in case",
-        "refuses two ASSETS whose shipped closures collide, which neither could see alone"
-      ]
-    },
-    {
-      "id": "l8a-h",
-      "description": "THE SAME ASYMMETRIC BREAK IN THE BUILD GATE. Paired with l8a-g for the same parity reason as a/b.",
-      "file": "scripts/copy-runtime-assets.mjs",
-      "find": "        const existing = seen.get(file.toLowerCase())",
-      "replace": "        const existing = seen.get(file)",
-      "type": "type-1",
-      "expectKills": [
-        "refuses two data files that differ only in case",
-        "refuses a manifest that collides with the governing file only in case",
-        "refuses two ASSETS whose shipped closures collide, which neither could see alone"
-      ]
-    },
-    {
-      "id": "l8a-i",
-      "description": "THE CLOSURE RECOMPUTE, REMOVED IN THE COMPILED READER. The declared `closureSha256` is then trusted instead of derived, so an author who edits `loaderAssetId`, a `dataFiles` digest or `ruleId` WITHOUT recomputing keeps the old identity - a different counting rule admitted under an unchanged `{profileId, algorithmRevision, assetId}` triple, onto which a persisted epoch carries. Every individual byte still passes its own digest check, which is why per-file hashing cannot close this and the recompute must.",
-      "file": "lib/accounting/qualified-inventory.ts",
-      "find": "    if (declaredClosure !== computedClosure) {",
-      "replace": "    if (false) {",
-      "type": "type-1",
-      "expectKills": [
-        "refuses a swapped loader under the original identity, in both readers",
-        "refuses a changed rule id under the original identity, in both readers",
-        "refuses a changed data-file digest under the original identity, in both readers",
-        "refuses a closureSha256 that is stale but AGREES with its own assetId"
-      ]
-    },
-    {
-      "id": "l8a-j",
-      "description": "THE SAME RECOMPUTE, REMOVED IN THE BUILD GATE. Paired with l8a-i for the parity reason a/b and g/h exist: each row can only be killed by the half of `assertBothRefuse` that drives its own reader, so the pair is what shows both readers carry the identity guarantee rather than one covering for the other.",
-      "file": "scripts/copy-runtime-assets.mjs",
-      "find": "            if (declaredClosure !== computedClosure) {",
-      "replace": "            if (false) {",
-      "type": "type-1",
-      "expectKills": [
-        "refuses a swapped loader under the original identity, in both readers",
-        "refuses a changed rule id under the original identity, in both readers",
-        "refuses a changed data-file digest under the original identity, in both readers",
-        "refuses a closureSha256 that is stale but AGREES with its own assetId"
-      ]
-    },
-    {
-      "id": "l8a-k",
-      "description": "THE LOADER-EDGE KIND CHECK, REMOVED. A vocabulary may then name a WebAssembly artifact as the module that executes it. The reference resolves, so nothing downstream reports a registration defect; the adapter would import something that is not a module at all, and the failure would surface at first count rather than at the build.",
-      "file": "lib/accounting/qualified-inventory.ts",
-      "find": "        if (loaderKind !== \"package\") {",
-      "replace": "        if (false) {",
-      "type": "type-1",
-      "expectKills": [
-        "refuses a loaderAssetId that names a NON-package asset, in both readers"
-      ]
-    },
-    {
-      "id": "l8a-l",
-      "description": "THE ORPHAN REFUSAL, REMOVED. An asset nothing counts through - neither carrying a profile nor serving as a live vocabulary's loader - is then admitted and shipped. That is unverifiable weight whose failure no admission outcome could ever report, which is the whole reason liveness is checked rather than assumed.",
-      "file": "lib/accounting/qualified-inventory.ts",
-      "find": "        if (!liveAssets.has(asset.assetId)) {",
-      "replace": "        if (false) {",
-      "type": "type-1",
-      "expectKills": [
-        "refuses a vocabulary nothing counts through, in both readers"
-      ]
-    },
-    {
-      "id": "l8a-m",
-      "description": "THE INSTALLED-ATTESTATION SRI COMPARISON, REMOVED. npm's own record of WHICH TARBALL it wrote stops being checked against the inventory, so a dependency swapped wholesale under an unchanged declared version is admitted. The file digests still cover the pinned files, so this row isolates the one claim only the attestation makes: that the tree npm wrote is the tree the inventory qualified.",
-      "file": "scripts/copy-runtime-assets.mjs",
-      "find": "    if (entry.integrity !== asset.provenance.integrity) {",
-      "replace": "    if (false) {",
-      "type": "type-1",
-      "expectKills": [
-        "refuses an installed attestation whose SRI does not match the inventory"
-      ]
-    },
-    {
-      "id": "l8a-n",
-      "description": "THE DIGEST HALF OF `verifyFile`, REMOVED - byte length still checked. This is deliberately the asymmetric break: a corruption that CHANGES LENGTH is still caught, so only a length-preserving edit gets through. That is exactly the shape of the defect L3's audit measured, where one changed rank byte moved a count while all 57 reference plans passed. A row that broke both halves would be killed by the missing-file cases too and would not show the digest specifically carrying weight.",
-      "file": "scripts/copy-runtime-assets.mjs",
-      "find": "        digest !== expected.sha256",
-      "replace": "        false",
-      "type": "type-1",
-      "expectKills": [
-        "refuses a ONE-BYTE change to a shipped vocabulary data file"
-      ]
-    },
-    {
-      "id": "l8a-o",
-      "description": "KIMI'S SPECIAL TOKENS TREATED STRUCTURALLY INSTEAD OF LITERALLY - `allowed_special` becomes \"all\". This is the single most consequential Phase-B mutation: a body quoting `[BOS]` collapses from the 3 ordinary tokens it is to 1 structural id, a 3x undercount on marker text, and the transport floor cannot tolerate an undercount. It must kill the literal/structural contrast AND the conformance population, because the oracle counts raw bodies.",
-      "file": "lib/accounting/kimi-k3-body-counter.ts",
-      "find": "                total += encoder.encode(piece.join(\"\"), [], []).length",
-      "replace": "                total += encoder.encode(piece.join(\"\"), \"all\", []).length",
-      "type": "type-1",
-      "expectKills": [
-        "as 3 ordinary tokens, where structural handling gives 1",
-        "kimiK3Literal counts every B1 row exactly (210)",
-        "count-inert under the literal call"
-      ]
-    },
-    {
-      "id": "l8a-p",
-      "description": "THE HAN-AWARE ALTERNATIVE DROPPED FROM THE PINNED PATTERN, leaving the `&&[^\\p{Han}]` exclusions in place. Deliberately the HALF edit rather than a wholesale naive pattern: measured, removing BOTH halves changes no count on B1's Kimi population, while removing only this one moves 81 of 205 rows and collapses Han text to ZERO tokens, because no remaining alternative may match Han. The dangerous edit is the plausible-looking one.",
-      "file": "lib/accounting/kimi-k3-body-counter.ts",
-      "find": "    \"[\\\\p{Han}]+|\" +",
-      "replace": "    \"\" +",
-      "type": "type-1",
-      "expectKills": [
-        "match B1's pinned profile byte-for-byte",
-        "kimiK3Literal counts every B1 row exactly (210)",
-        "is catastrophic"
-      ]
-    },
-    {
-      "id": "l8a-q",
-      "description": "SERIALIZED ADDED TOKENS LEFT INSTALLED - the `added_tokens = []` clearing becomes a no-op. B1 5.2 measured that `add_special_tokens: false` suppresses post-processor additions but NOT added-token matching inside body text, so GLM's 18 and DeepSeek's 53 `special: false` entries - ordinary strings like `<think>` and `<|User|>` - would each collapse to one id. This row is why clearing is described as the rule's defining act rather than a precaution.",
-      "file": "lib/accounting/hf-json-body-counter.ts",
-      "find": "    ;(tokenizerJson as JsonRecord).added_tokens = []",
-      "replace": "    ;(tokenizerJson as JsonRecord).added_tokens = (tokenizerJson as JsonRecord).added_tokens",
-      "type": "type-1",
-      "expectKills": [
-        "as 7 ordinary tokens, where serialized added tokens give 1",
-        "glm53Literal counts every B1 row exactly (229)",
-        "deepseekV4ProLiteral counts every B1 row exactly (1476)"
-      ]
-    },
-    {
-      "id": "l8a-r",
-      "description": "THE PINNED-PIPELINE PREVALIDATION SKIPPED for any profile that declares one - a wrong asset that keeps counts PLAUSIBLE. The digest gate already refuses a swapped vocabulary, so this row isolates the second, weaker guard: the fail-closed statement of what the shared `hf-json-literal-r1` rule covers, which is what stops a FOURTH vocabulary being admitted under the rule's name without its pipeline being declared.",
-      "file": "lib/accounting/hf-json-body-counter.ts",
-      "find": "    const expected = PINNED_PIPELINES[profileId]",
-      "replace": "    const expected = PINNED_PIPELINES[profileId]; if (expected) return",
-      "type": "type-1",
-      "expectKills": [
-        "expectation is refused, naming the field"
-      ]
-    },
-    {
-      "id": "l8a-s",
-      "description": "THE BUILT-PRIMITIVE CACHE BYPASSED, so one dependency constructs a SECOND engine. The cost is not abstract: Gemma-4 alone is 32,169,626 bytes of vocabulary and B1 measured 257.0 MiB (Node) / 406.5 MiB (Bun) of expanded RSS per construction. The `builds` telemetry counter exists precisely so `one dependency, one engine` is an assertion rather than an argument.",
-      "file": "lib/accounting/vocabulary-asset-engine.ts",
-      "find": "    const ready = primitives.get(key)",
-      "replace": "    const ready = undefined as ((text: string) => number) | undefined",
-      "type": "type-1",
-      "expectKills": [
-        "preparation builds ONCE per dependency — across SEPARATE REGISTRIES, which is the real case"
-      ]
-    },
-    {
-      "id": "l8a-t",
-      "description": "PREPARATION WIDENED FROM ONE DEPENDENCY TO EVERY REGISTERED PROFILE - i.e. eager Phase-B loading. A Claude-only or GPT-only session would then read 61.5 MB of vocabularies and construct four tokenizers it can never select, which is exactly the runtime cost CP 10.1 bounds and the reason A1 forbids eagerly initializing all profiles. The per-dependency blast radius of a failure collapses at the same time.",
-      "file": "lib/accounting/registry.ts",
-      "find": "                for (const profile of profilesByDependency.get(dependencyId) ?? []) {",
-      "replace": "                for (const profile of registered) {",
-      "type": "type-1",
-      "expectKills": [
-        "preparation construct NO Phase-B engine"
-      ]
-    },
-    {
-      "id": "l8a-u",
-      "description": "THE CLASS POLICY WIDENED TO AN `opencode-go` CATCH-ALL. This is the admission defect item 4 exists to refuse: a prefix policy lets ANY model that gateway names - present or future, counted or not - inherit a qualification from its PROVIDER STRING alone, which is the uncorroborated-proxy admission EP-B's ordering refuses and what EP-4 means by identities merging only on corroboration. The three Phase-B routes are registered BY NAME with their own evidence precisely so no catch-all is needed.",
-      "file": "lib/accounting/registry.ts",
-      "find": "                identity.providerId.toLowerCase().trim() === \"openai\" &&",
-      "replace": "                identity.providerId.toLowerCase().trim().startsWith(\"opencode-go\") ||",
-      "type": "type-1",
-      "expectKills": [
-        "NO CATCH-ALL: a sibling",
-        "ships no fictitious production registration"
-      ]
-    },
-    {
-      "id": "l8a-v",
-      "description": "THE MODEL-LEVEL CLASS POLICY REPLACED BY A WRONG VALUE, isolating the L4a defect's MODEL door. Step 2 previously hardcoded `classProxyId: null` on the reasoning that a corroborated model is keyed at its own identity - true of an exact registration, false of a class-proxy one. Without the real policy a reader holding only `bodyProfileId` sees the Gemma-4 EXECUTABLE, the very engine an exact registration would select, and cannot tell a documented genai mapping from exact-model evidence. Targets `modelQualificationOf` rather than the step-2 carry, so ROUTE-level proxies stay correct and the kill is attributable to the model door alone.",
-      "file": "lib/accounting/model-registrations.ts",
-      "find": "            classProxyId: registration.classProxyId,",
-      "replace": "            classProxyId: \"wrong-policy-id\",",
-      "type": "type-1",
-      "expectKills": [
-        "Gemini 3.1 Pro is admitted at the MODEL level and carries its OWN policy",
-        "ships no fictitious production registration"
-      ]
-    },
-    {
-      "id": "l8a-w",
-      "description": "THE RENDERING DROP. `topology-surface.ts` coalesces `classProxyId ?? counterId`; removing the policy term makes every class-proxy basis line name the EXECUTABLE instead - o200k for a GPT proxy, the Gemma-4 rule for Gemini 3.1 Pro, the Kimi rule for the hosted route. That is exactly the L4a defect restored at the render rather than at the field, and `l8a-v` cannot see it because `l8a-v` mutates the model-level CARRY while the renderer's own coalescing stays intact. The kill must land on the MODEL-level case as well as the two route-level ones, which is what distinguishes this from a mutation the pre-L8a suite could already catch.",
-      "file": "lib/messages/topology-surface.ts",
-      "find": "                ? `basis: declared fallback (${d.basis.classProxyId ?? d.basis.counterId})`",
-      "replace": "                ? `basis: declared fallback (${d.basis.counterId})`",
-      "type": "type-1",
-      "expectKills": [
-        "MODEL-LEVEL (step 2): Gemini 3.1 Pro renders its own policy, never the Gemma-4 executable",
-        "EQUALITY CONTROL (step 1): a route-level proxy renders the same SHAPE with its own policy",
-        "EQUALITY CONTROL: the GPT generation proxy is unchanged by the model-level arm",
-        "CP-058 L4b: a class proxy names the POLICY, not the executable that counted"
-      ]
-    },
-    {
-      "id": "l8a-x",
-      "description": "THE IMPORT CATCH REMOVED, so a loader that cannot EXECUTE stops becoming a contained `loader-identity` failure record and propagates raw instead. This isolates the wrap alone: the bytes still verify, the trust order is untouched, and only the conversion of an execution failure into a per-dependency record is lost - which is the whole mechanism by which one shared loader's failure reaches exactly its three profiles rather than the run. It must kill the IMPORT-stage leaf while leaving the VERIFICATION-stage negative control alive, because that contrast is what shows the two stages are being told apart by evidence rather than by both raising the same code.",
-      "file": "lib/accounting/vocabulary-asset-engine.ts",
-      "find": "    let loaderModule: unknown\n    try {\n        loaderModule = await import(loaderAsset.entry)\n        loaderImports += 1\n    } catch (cause) {\n        throw initializationError(\n            \"loader-identity\",\n            profileId,\n            `Importing ${loaderAsset.entry} failed after its bytes verified; the installed ${loaderAsset.packageName} cannot execute on this host`,\n            cause,\n        )\n    }\n",
-      "replace": "    let loaderModule: unknown\n    {\n        loaderModule = await import(loaderAsset.entry)\n        loaderImports += 1\n    }\n",
-      "type": "removal",
-      "expectKills": [
-        "one import-stage cause disables exactly the three HF profiles, on three distinct dependencies"
-      ]
-    },
-    {
-      "id": "l8a-y",
-      "description": "the anthropicTokenFactor reaches a QUALIFIED Phase-B profile, scaling a P that must be unscaled",
-      "file": "lib/messages/overflow-currency.ts",
-      "find": "            count: (text) => resolved.count(text),\r\n            countBatch: (texts) => (texts.length === 0 ? 0 : resolved.countBatch(texts)),\r",
-      "replace": "            count: (text) => Math.ceil(resolved.count(text) * ((transaction.identity as any).anthropicTokenFactor ?? 1)),\n            countBatch: (texts) => (texts.length === 0 ? 0 : Math.ceil(resolved.countBatch(texts) * ((transaction.identity as any).anthropicTokenFactor ?? 1))),",
-      "type": "behaviour",
-      "expectKills": [
-        "NO MULTIPLIER, tested as INVARIANCE: `anthropicTokenFactor` does not reach a qualified profile"
-      ]
-    },
-    {
-      "id": "l8a-z",
-      "description": "THE LEDGER'S ONCE-PER-KEY BRANCH DISABLED, so every transform mints a fresh unattempted record and the notice fires again on the second transform. This is the mutation the disclosure arm exists to be able to fail: §7.64 could not distinguish 'quiet on the second transform' from 'never spoke at all', because with the type mismatch upstream BOTH drains were empty. With the arm driven through the production ingress, the first drain is asserted non-empty and the second asserted empty, so this mutation must kill the exactly-once leaf. Pre-existing L4b leaves that assert the same ledger contract at module level are expected to die too - that is what shows the property is the shipped one rather than something only the new suite believes.",
-      "file": "lib/accounting/basis-notice.ts",
-      "find": "    const existing = ledger.get(key)\n    if (existing) {",
-      "replace": "    const existing = ledger.get(key)\n    if (false && existing) {",
-      "type": "behaviour",
-      "expectKills": [
-        "PHASE-B ROUTE: one notice per (owner, model, status), naming the POLICY, quiet on the second transform"
-      ]
-    },
-    {
-      "id": "l8a-aa",
-      "description": "THE OWNER COMPONENT OF THE KEY COLLAPSED to the raising session, while `resolved` keeps reporting the walk's real outcome so nothing else changes shape. A delegated burst then keys on each child instead of on the root, and two children under one root mint TWO notices - the precise multiplication of user attention A4 exists to prevent. It isolates the key's owner component: the single-session leaves still pass (a root IS its own owner), so only the coalescing leaf can detect it. Without this row, 'one notice per (owner, model, status)' would be equally satisfied by a ledger that keyed on (session, model, status) and nobody would know which was being tested.",
-      "file": "lib/accounting/basis-notice.ts",
-      "find": "    const outcome = reachedRoot\n        ? { ownerSessionId: current, resolved: true }\n        : { ownerSessionId: sessionId, resolved: false }",
-      "replace": "    const outcome = { ownerSessionId: sessionId, resolved: reachedRoot }",
-      "type": "behaviour",
-      "expectKills": [
-        "DELEGATED CHILDREN COALESCE: two sessions under one root produce ONE notice that names both"
-      ]
-    }
-  ]
+    "landing": "CP-ctx-058 L8a item 1 - the packed closure becomes recursive, with a path contract. Does anything DETECT each clause's removal?",
+    "note": "knownRed is spliced verbatim from cp058-l6c-dj.json by the landing command, never retyped: it carries a backtick and an em-dash, and PowerShell consumes backticks inside double-quoted strings (plan 7.55). PAIRED BY DESIGN: rows a/b and g/h are the same clause removed in each of the two independent readers. A-4's named risk is that the readers DRIFT - the copier accepting what the compiled loader refuses moves the failure from the build to the first session - so a parity assertion that only one reader can break is not parity evidence.\n\nRETIRED at the 2026-09-18 basis-notice removal, not dropped: `l8a-z`, `l8a-aa` targeted the first-use USER NOTICE channel, which the user withdrew that day as unactionable (\"it provides no information upon which an agent or a user may act\"). Both the mutated code and every leaf the row expected to kill are gone, so there is nothing to re-aim at - a re-aimed row would have to invent a property this build no longer has. The debug-log disclosure (ordinaryBodyProfileId, the selection and preparation-failure warn lines) is untouched and carries no mutation row.",
+    "knownRed": [
+        "is content-identical to `lib/prompts/reset.md` after newline normalization",
+        "closes immediately after the body — no stray line inside the fence"
+    ],
+    "mutations": [
+        {
+            "id": "l8a-a",
+            "description": "THE NO-ESCAPE CLAUSE, REMOVED IN THE BUILD GATE. A declared `..` or `.` segment is admitted, so an inventory can name bytes outside the root it claims to describe and the copier will read and publish them. This is the clause the flat `requireExactPlainFiles` used to provide incidentally by refusing every path that was not an immediate plain file.",
+            "file": "scripts/copy-runtime-assets.mjs",
+            "find": "        if (segment === \".\" || segment === \"..\") {",
+            "replace": "        if (false) {",
+            "type": "type-1",
+            "expectKills": [
+                "refuses a parent-directory escape as a vocabulary's governing file, in both readers",
+                "refuses a current-directory segment as a vocabulary's governing file, in both readers",
+                "applies the same rule to a data file and to a package's pinned files"
+            ]
+        },
+        {
+            "id": "l8a-b",
+            "description": "THE SAME CLAUSE, REMOVED IN THE COMPILED READER. Paired with l8a-a deliberately: each row can only be killed by the half of `assertBothRefuse` that drives its own reader, so the pair is what establishes the parity assertions are real on both sides rather than one reader carrying both verdicts.",
+            "file": "lib/accounting/qualified-inventory.ts",
+            "find": "        if (segment === \".\" || segment === \"..\") {",
+            "replace": "        if (false) {",
+            "type": "type-1",
+            "expectKills": [
+                "refuses a parent-directory escape as a vocabulary's governing file, in both readers",
+                "refuses a current-directory segment as a vocabulary's governing file, in both readers",
+                "applies the same rule to a data file and to a package's pinned files"
+            ]
+        },
+        {
+            "id": "l8a-c",
+            "description": "LSTAT BECOMES STAT, in one import. The closure walk then FOLLOWS every link it is meant to refuse: a junction inside the asset tree reports as the real directory it points at, the walk descends into it, and bytes from outside the source tree are packed while every digest still matches. This is the exact reason the walk uses `lstat` and the reason a comment saying so would not have been enough.",
+            "file": "scripts/copy-runtime-assets.mjs",
+            "find": "import { copyFile, lstat, mkdir, readFile, readdir, realpath } from \"node:fs/promises\"",
+            "replace": "import { copyFile, stat as lstat, mkdir, readFile, readdir, realpath } from \"node:fs/promises\"",
+            "type": "type-1",
+            "expectKills": [
+                "refuses a LINK inside the asset tree, by lstat rather than stat"
+            ]
+        },
+        {
+            "id": "l8a-d",
+            "description": "THE EMPTY-DIRECTORY REFUSAL, REMOVED. A directory contributes no NAME to the file set, so a stray empty one passes exact set equality unnoticed - the one way recursion could quietly weaken exactness without any file-level assertion detecting it.",
+            "file": "scripts/copy-runtime-assets.mjs",
+            "find": "                    throw new Error(`${label} contains an empty directory: ${relativePath}`)",
+            "replace": "                    void relativePath",
+            "type": "type-1",
+            "expectKills": [
+                "refuses an empty directory, which set equality alone would not notice"
+            ]
+        },
+        {
+            "id": "l8a-e",
+            "description": "THE THREE-WAY PARTITION REVERTED TO WASM-ONLY - the pre-L8a shape. A vendored vocabulary stops being packed at all, so the Phase-B bytes never reach `dist/` while the build still reports success for the artifacts it does copy. The nested fixture's files become strays against a closure that no longer expects them.",
+            "file": "scripts/copy-runtime-assets.mjs",
+            "find": "        (asset) => asset.kind === \"wasm\" || asset.kind === \"vocabulary\",",
+            "replace": "        (asset) => asset.kind === \"wasm\",",
+            "type": "type-1",
+            "expectKills": [
+                "packs a nested closure: subdirectories created, every byte verified, set exact",
+                "PREMISE: the healthy fixture really is nested, and both readers accept it",
+                "keeps a package dependency OUT of the packed closure while serving as a loader"
+            ]
+        },
+        {
+            "id": "l8a-f",
+            "description": "THE AUXILIARY BYTES DROPPED FROM THE PACKED CLOSURE. The governing vocabulary ships and its tokenizer configuration does not, so the identity closure commits to a digest for a file the build never publishes - the rule would load bytes that are not there, or silently fall back.",
+            "file": "scripts/copy-runtime-assets.mjs",
+            "find": "        ...(asset.dataFiles ?? []).map((pin) => pin.file),",
+            "replace": "        ...[],",
+            "type": "type-1",
+            "expectKills": [
+                "packs a nested closure: subdirectories created, every byte verified, set exact",
+                "PREMISE: the healthy fixture really is nested, and both readers accept it",
+                "keeps a package dependency OUT of the packed closure while serving as a loader"
+            ]
+        },
+        {
+            "id": "l8a-g",
+            "description": "CASE-INSENSITIVITY DROPPED FROM THE COLLISION CHECK, in the compiled reader. The lookup key stops being folded while the stored key still is, so an EXACT repeat is still refused and a case-only pair is admitted. That asymmetry is the point: a row that broke both would be killed by the duplicate tests too, and would not show that the case clause specifically is carrying weight.",
+            "file": "lib/accounting/qualified-inventory.ts",
+            "find": "        const existing = seen.get(file.toLowerCase())",
+            "replace": "        const existing = seen.get(file)",
+            "type": "type-1",
+            "expectKills": [
+                "refuses two data files that differ only in case",
+                "refuses a manifest that collides with the governing file only in case",
+                "refuses two ASSETS whose shipped closures collide, which neither could see alone"
+            ]
+        },
+        {
+            "id": "l8a-h",
+            "description": "THE SAME ASYMMETRIC BREAK IN THE BUILD GATE. Paired with l8a-g for the same parity reason as a/b.",
+            "file": "scripts/copy-runtime-assets.mjs",
+            "find": "        const existing = seen.get(file.toLowerCase())",
+            "replace": "        const existing = seen.get(file)",
+            "type": "type-1",
+            "expectKills": [
+                "refuses two data files that differ only in case",
+                "refuses a manifest that collides with the governing file only in case",
+                "refuses two ASSETS whose shipped closures collide, which neither could see alone"
+            ]
+        },
+        {
+            "id": "l8a-i",
+            "description": "THE CLOSURE RECOMPUTE, REMOVED IN THE COMPILED READER. The declared `closureSha256` is then trusted instead of derived, so an author who edits `loaderAssetId`, a `dataFiles` digest or `ruleId` WITHOUT recomputing keeps the old identity - a different counting rule admitted under an unchanged `{profileId, algorithmRevision, assetId}` triple, onto which a persisted epoch carries. Every individual byte still passes its own digest check, which is why per-file hashing cannot close this and the recompute must.",
+            "file": "lib/accounting/qualified-inventory.ts",
+            "find": "    if (declaredClosure !== computedClosure) {",
+            "replace": "    if (false) {",
+            "type": "type-1",
+            "expectKills": [
+                "refuses a swapped loader under the original identity, in both readers",
+                "refuses a changed rule id under the original identity, in both readers",
+                "refuses a changed data-file digest under the original identity, in both readers",
+                "refuses a closureSha256 that is stale but AGREES with its own assetId"
+            ]
+        },
+        {
+            "id": "l8a-j",
+            "description": "THE SAME RECOMPUTE, REMOVED IN THE BUILD GATE. Paired with l8a-i for the parity reason a/b and g/h exist: each row can only be killed by the half of `assertBothRefuse` that drives its own reader, so the pair is what shows both readers carry the identity guarantee rather than one covering for the other.",
+            "file": "scripts/copy-runtime-assets.mjs",
+            "find": "            if (declaredClosure !== computedClosure) {",
+            "replace": "            if (false) {",
+            "type": "type-1",
+            "expectKills": [
+                "refuses a swapped loader under the original identity, in both readers",
+                "refuses a changed rule id under the original identity, in both readers",
+                "refuses a changed data-file digest under the original identity, in both readers",
+                "refuses a closureSha256 that is stale but AGREES with its own assetId"
+            ]
+        },
+        {
+            "id": "l8a-k",
+            "description": "THE LOADER-EDGE KIND CHECK, REMOVED. A vocabulary may then name a WebAssembly artifact as the module that executes it. The reference resolves, so nothing downstream reports a registration defect; the adapter would import something that is not a module at all, and the failure would surface at first count rather than at the build.",
+            "file": "lib/accounting/qualified-inventory.ts",
+            "find": "        if (loaderKind !== \"package\") {",
+            "replace": "        if (false) {",
+            "type": "type-1",
+            "expectKills": [
+                "refuses a loaderAssetId that names a NON-package asset, in both readers"
+            ]
+        },
+        {
+            "id": "l8a-l",
+            "description": "THE ORPHAN REFUSAL, REMOVED. An asset nothing counts through - neither carrying a profile nor serving as a live vocabulary's loader - is then admitted and shipped. That is unverifiable weight whose failure no admission outcome could ever report, which is the whole reason liveness is checked rather than assumed.",
+            "file": "lib/accounting/qualified-inventory.ts",
+            "find": "        if (!liveAssets.has(asset.assetId)) {",
+            "replace": "        if (false) {",
+            "type": "type-1",
+            "expectKills": [
+                "refuses a vocabulary nothing counts through, in both readers"
+            ]
+        },
+        {
+            "id": "l8a-m",
+            "description": "THE INSTALLED-ATTESTATION SRI COMPARISON, REMOVED. npm's own record of WHICH TARBALL it wrote stops being checked against the inventory, so a dependency swapped wholesale under an unchanged declared version is admitted. The file digests still cover the pinned files, so this row isolates the one claim only the attestation makes: that the tree npm wrote is the tree the inventory qualified.",
+            "file": "scripts/copy-runtime-assets.mjs",
+            "find": "    if (entry.integrity !== asset.provenance.integrity) {",
+            "replace": "    if (false) {",
+            "type": "type-1",
+            "expectKills": [
+                "refuses an installed attestation whose SRI does not match the inventory"
+            ]
+        },
+        {
+            "id": "l8a-n",
+            "description": "THE DIGEST HALF OF `verifyFile`, REMOVED - byte length still checked. This is deliberately the asymmetric break: a corruption that CHANGES LENGTH is still caught, so only a length-preserving edit gets through. That is exactly the shape of the defect L3's audit measured, where one changed rank byte moved a count while all 57 reference plans passed. A row that broke both halves would be killed by the missing-file cases too and would not show the digest specifically carrying weight.",
+            "file": "scripts/copy-runtime-assets.mjs",
+            "find": "        digest !== expected.sha256",
+            "replace": "        false",
+            "type": "type-1",
+            "expectKills": [
+                "refuses a ONE-BYTE change to a shipped vocabulary data file"
+            ]
+        },
+        {
+            "id": "l8a-o",
+            "description": "KIMI'S SPECIAL TOKENS TREATED STRUCTURALLY INSTEAD OF LITERALLY - `allowed_special` becomes \"all\". This is the single most consequential Phase-B mutation: a body quoting `[BOS]` collapses from the 3 ordinary tokens it is to 1 structural id, a 3x undercount on marker text, and the transport floor cannot tolerate an undercount. It must kill the literal/structural contrast AND the conformance population, because the oracle counts raw bodies.",
+            "file": "lib/accounting/kimi-k3-body-counter.ts",
+            "find": "                total += encoder.encode(piece.join(\"\"), [], []).length",
+            "replace": "                total += encoder.encode(piece.join(\"\"), \"all\", []).length",
+            "type": "type-1",
+            "expectKills": [
+                "as 3 ordinary tokens, where structural handling gives 1",
+                "kimiK3Literal counts every B1 row exactly (210)",
+                "count-inert under the literal call"
+            ]
+        },
+        {
+            "id": "l8a-p",
+            "description": "THE HAN-AWARE ALTERNATIVE DROPPED FROM THE PINNED PATTERN, leaving the `&&[^\\p{Han}]` exclusions in place. Deliberately the HALF edit rather than a wholesale naive pattern: measured, removing BOTH halves changes no count on B1's Kimi population, while removing only this one moves 81 of 205 rows and collapses Han text to ZERO tokens, because no remaining alternative may match Han. The dangerous edit is the plausible-looking one.",
+            "file": "lib/accounting/kimi-k3-body-counter.ts",
+            "find": "    \"[\\\\p{Han}]+|\" +",
+            "replace": "    \"\" +",
+            "type": "type-1",
+            "expectKills": [
+                "match B1's pinned profile byte-for-byte",
+                "kimiK3Literal counts every B1 row exactly (210)",
+                "is catastrophic"
+            ]
+        },
+        {
+            "id": "l8a-q",
+            "description": "SERIALIZED ADDED TOKENS LEFT INSTALLED - the `added_tokens = []` clearing becomes a no-op. B1 5.2 measured that `add_special_tokens: false` suppresses post-processor additions but NOT added-token matching inside body text, so GLM's 18 and DeepSeek's 53 `special: false` entries - ordinary strings like `<think>` and `<|User|>` - would each collapse to one id. This row is why clearing is described as the rule's defining act rather than a precaution.",
+            "file": "lib/accounting/hf-json-body-counter.ts",
+            "find": "    ;(tokenizerJson as JsonRecord).added_tokens = []",
+            "replace": "    ;(tokenizerJson as JsonRecord).added_tokens = (tokenizerJson as JsonRecord).added_tokens",
+            "type": "type-1",
+            "expectKills": [
+                "as 7 ordinary tokens, where serialized added tokens give 1",
+                "glm53Literal counts every B1 row exactly (229)",
+                "deepseekV4ProLiteral counts every B1 row exactly (1476)"
+            ]
+        },
+        {
+            "id": "l8a-r",
+            "description": "THE PINNED-PIPELINE PREVALIDATION SKIPPED for any profile that declares one - a wrong asset that keeps counts PLAUSIBLE. The digest gate already refuses a swapped vocabulary, so this row isolates the second, weaker guard: the fail-closed statement of what the shared `hf-json-literal-r1` rule covers, which is what stops a FOURTH vocabulary being admitted under the rule's name without its pipeline being declared.",
+            "file": "lib/accounting/hf-json-body-counter.ts",
+            "find": "    const expected = PINNED_PIPELINES[profileId]",
+            "replace": "    const expected = PINNED_PIPELINES[profileId]; if (expected) return",
+            "type": "type-1",
+            "expectKills": [
+                "expectation is refused, naming the field"
+            ]
+        },
+        {
+            "id": "l8a-s",
+            "description": "THE BUILT-PRIMITIVE CACHE BYPASSED, so one dependency constructs a SECOND engine. The cost is not abstract: Gemma-4 alone is 32,169,626 bytes of vocabulary and B1 measured 257.0 MiB (Node) / 406.5 MiB (Bun) of expanded RSS per construction. The `builds` telemetry counter exists precisely so `one dependency, one engine` is an assertion rather than an argument.",
+            "file": "lib/accounting/vocabulary-asset-engine.ts",
+            "find": "    const ready = primitives.get(key)",
+            "replace": "    const ready = undefined as ((text: string) => number) | undefined",
+            "type": "type-1",
+            "expectKills": [
+                "preparation builds ONCE per dependency — across SEPARATE REGISTRIES, which is the real case"
+            ]
+        },
+        {
+            "id": "l8a-t",
+            "description": "PREPARATION WIDENED FROM ONE DEPENDENCY TO EVERY REGISTERED PROFILE - i.e. eager Phase-B loading. A Claude-only or GPT-only session would then read 61.5 MB of vocabularies and construct four tokenizers it can never select, which is exactly the runtime cost CP 10.1 bounds and the reason A1 forbids eagerly initializing all profiles. The per-dependency blast radius of a failure collapses at the same time.",
+            "file": "lib/accounting/registry.ts",
+            "find": "                for (const profile of profilesByDependency.get(dependencyId) ?? []) {",
+            "replace": "                for (const profile of registered) {",
+            "type": "type-1",
+            "expectKills": [
+                "preparation construct NO Phase-B engine"
+            ]
+        },
+        {
+            "id": "l8a-u",
+            "description": "THE CLASS POLICY WIDENED TO AN `opencode-go` CATCH-ALL. This is the admission defect item 4 exists to refuse: a prefix policy lets ANY model that gateway names - present or future, counted or not - inherit a qualification from its PROVIDER STRING alone, which is the uncorroborated-proxy admission EP-B's ordering refuses and what EP-4 means by identities merging only on corroboration. The three Phase-B routes are registered BY NAME with their own evidence precisely so no catch-all is needed.",
+            "file": "lib/accounting/registry.ts",
+            "find": "                identity.providerId.toLowerCase().trim() === \"openai\" &&",
+            "replace": "                identity.providerId.toLowerCase().trim().startsWith(\"opencode-go\") ||",
+            "type": "type-1",
+            "expectKills": [
+                "NO CATCH-ALL: a sibling",
+                "ships no fictitious production registration"
+            ]
+        },
+        {
+            "id": "l8a-v",
+            "description": "THE MODEL-LEVEL CLASS POLICY REPLACED BY A WRONG VALUE, isolating the L4a defect's MODEL door. Step 2 previously hardcoded `classProxyId: null` on the reasoning that a corroborated model is keyed at its own identity - true of an exact registration, false of a class-proxy one. Without the real policy a reader holding only `bodyProfileId` sees the Gemma-4 EXECUTABLE, the very engine an exact registration would select, and cannot tell a documented genai mapping from exact-model evidence. Targets `modelQualificationOf` rather than the step-2 carry, so ROUTE-level proxies stay correct and the kill is attributable to the model door alone.",
+            "file": "lib/accounting/model-registrations.ts",
+            "find": "            classProxyId: registration.classProxyId,",
+            "replace": "            classProxyId: \"wrong-policy-id\",",
+            "type": "type-1",
+            "expectKills": [
+                "Gemini 3.1 Pro is admitted at the MODEL level and carries its OWN policy",
+                "ships no fictitious production registration"
+            ]
+        },
+        {
+            "id": "l8a-w",
+            "description": "THE RENDERING DROP. `topology-surface.ts` coalesces `classProxyId ?? counterId`; removing the policy term makes every class-proxy basis line name the EXECUTABLE instead - o200k for a GPT proxy, the Gemma-4 rule for Gemini 3.1 Pro, the Kimi rule for the hosted route. That is exactly the L4a defect restored at the render rather than at the field, and `l8a-v` cannot see it because `l8a-v` mutates the model-level CARRY while the renderer's own coalescing stays intact. The kill must land on the MODEL-level case as well as the two route-level ones, which is what distinguishes this from a mutation the pre-L8a suite could already catch.",
+            "file": "lib/messages/topology-surface.ts",
+            "find": "                ? `basis: declared fallback (${d.basis.classProxyId ?? d.basis.counterId})`",
+            "replace": "                ? `basis: declared fallback (${d.basis.counterId})`",
+            "type": "type-1",
+            "expectKills": [
+                "MODEL-LEVEL (step 2): Gemini 3.1 Pro renders its own policy, never the Gemma-4 executable",
+                "EQUALITY CONTROL (step 1): a route-level proxy renders the same SHAPE with its own policy",
+                "EQUALITY CONTROL: the GPT generation proxy is unchanged by the model-level arm",
+                "CP-058 L4b: a class proxy names the POLICY, not the executable that counted"
+            ]
+        },
+        {
+            "id": "l8a-x",
+            "description": "THE IMPORT CATCH REMOVED, so a loader that cannot EXECUTE stops becoming a contained `loader-identity` failure record and propagates raw instead. This isolates the wrap alone: the bytes still verify, the trust order is untouched, and only the conversion of an execution failure into a per-dependency record is lost - which is the whole mechanism by which one shared loader's failure reaches exactly its three profiles rather than the run. It must kill the IMPORT-stage leaf while leaving the VERIFICATION-stage negative control alive, because that contrast is what shows the two stages are being told apart by evidence rather than by both raising the same code.",
+            "file": "lib/accounting/vocabulary-asset-engine.ts",
+            "find": "    let loaderModule: unknown\n    try {\n        loaderModule = await import(loaderAsset.entry)\n        loaderImports += 1\n    } catch (cause) {\n        throw initializationError(\n            \"loader-identity\",\n            profileId,\n            `Importing ${loaderAsset.entry} failed after its bytes verified; the installed ${loaderAsset.packageName} cannot execute on this host`,\n            cause,\n        )\n    }\n",
+            "replace": "    let loaderModule: unknown\n    {\n        loaderModule = await import(loaderAsset.entry)\n        loaderImports += 1\n    }\n",
+            "type": "removal",
+            "expectKills": [
+                "one import-stage cause disables exactly the three HF profiles, on three distinct dependencies"
+            ]
+        },
+        {
+            "id": "l8a-y",
+            "description": "the anthropicTokenFactor reaches a QUALIFIED Phase-B profile, scaling a P that must be unscaled",
+            "file": "lib/messages/overflow-currency.ts",
+            "find": "            count: (text) => resolved.count(text),\r\n            countBatch: (texts) => (texts.length === 0 ? 0 : resolved.countBatch(texts)),\r",
+            "replace": "            count: (text) => Math.ceil(resolved.count(text) * ((transaction.identity as any).anthropicTokenFactor ?? 1)),\n            countBatch: (texts) => (texts.length === 0 ? 0 : Math.ceil(resolved.countBatch(texts) * ((transaction.identity as any).anthropicTokenFactor ?? 1))),",
+            "type": "behaviour",
+            "expectKills": [
+                "NO MULTIPLIER, tested as INVARIANCE: `anthropicTokenFactor` does not reach a qualified profile"
+            ]
+        }
+    ]
 }

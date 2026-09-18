@@ -6,7 +6,8 @@
         "FIXTURE DEGENERACY, FOUND AND CLOSED: `productionFixture`'s committed summary is naturally the SAME size as its staged placeholder (legacyTotalDelta 517 under both arms), so the first version of the L5b suite passed 4/4 while establishing nothing - every assertion held under either representation. The suite now perturbs the carried legacy placeholder to force `s != p`, and three PREMISE assertions fail loudly if the fixture ever drifts back into coincidence. `overflow-withheld-compress-valuation.test.ts` remains in that degenerate state for representation purposes and is labelled as such at the site; its own duty (M/L notice valuation) is unaffected.",
         "(aj) SURVIVED ITS FIRST RUN, and closing that is why the suite shifts BOTH placeholders. The fixture initially forced `s != p` only in the legacy currency, while (aj) rewrites the two ORDINARY lines - so with the ordinary correction still zero there was nothing to misplace and the mutation was a numeric no-op. The legacy assertions passed throughout and made the case look covered. Adding the ordinary shift plus an ordinary non-zero PREMISE made it observable, and (aj) now dies. Recorded because the near-miss is the transferable part: an anchor-partition assertion cannot discriminate in a currency whose correction is zero.",
         "(aj)'s expectKills names ONE case, corrected after measurement. The DISCRIMINATOR case was listed first and cannot see this mutation - it asserts legacy totals, which an ordinary-line mutation does not move. The harness reported that honestly as off-target; the expectation was wrong, not the coverage.",
-        "(ak) is EXPECTED TO SURVIVE and is included deliberately rather than omitted. Part 4's both-job reporting has no behavioural test: a fixture in which one transform counts through BOTH the ordinary and the projection ledger is the overflow-only/ordinary split L5a fixes 2 and 3 had to separate, and building one was not taken inside this landing. Recording the survivor is the honest result; omitting the mutation would have hidden the gap."
+        "(ak) is EXPECTED TO SURVIVE and is included deliberately rather than omitted. Part 4's both-job reporting has no behavioural test: a fixture in which one transform counts through BOTH the ordinary and the projection ledger is the overflow-only/ordinary split L5a fixes 2 and 3 had to separate, and building one was not taken inside this landing. Recording the survivor is the honest result; omitting the mutation would have hidden the gap.",
+        "RETIRED at the 2026-09-18 basis-notice removal, not dropped: `ak` targeted the first-use USER NOTICE channel, which the user withdrew that day as unactionable (\"it provides no information upon which an agent or a user may act\"). Both the mutated code and every leaf the row expected to kill are gone, so there is nothing to re-aim at - a re-aimed row would have to invent a property this build no longer has. The debug-log disclosure (ordinaryBodyProfileId, the selection and preparation-failure warn lines) is untouched and carries no mutation row."
     ],
     "mutations": [
         {
@@ -33,15 +34,6 @@
             "expectKills": [
                 "the correction lands on the intent's own side of the management anchor"
             ]
-        },
-        {
-            "id": "ak",
-            "description": "the basis notice names a single job again, so a transform whose evidence came from both ledgers under-reports what the basis affected",
-            "type": "unknown-measure-it",
-            "file": "lib/hooks.ts",
-            "find": "    const alsoOverflow = ordinaryUsed && projectionUsed && primaryJob !== \"overflow\"",
-            "replace": "    const alsoOverflow = false",
-            "expectKills": []
         }
     ]
 }

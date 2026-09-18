@@ -4,7 +4,8 @@
         "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe. (s) restores the Q->E collapse, which is observed by both B5(a) cases and by the row-4 origin contrast, so a run that fails to detect it has an instrument problem rather than a coverage result.",
         "THIS ROUND'S MUTATIONS CARRY EXTRA WEIGHT. Several fixes were implemented BEFORE their probes were written, so the probes were never observed failing against 84b98b8. The restoring mutation is therefore the reproduction evidence: it is what proves each new test would have failed against the unfixed build rather than passing vacuously.",
         "(w) exposed a real coverage gap while the manifest was being written: the disclosure probes asserted `projectionBasisId` and the ledger but never the GATE, so this mutation would have survived. `tests/cp058-l5a-fixes.test.ts` gained two gate cases - one driving `noteBasisUseAtIngress` to a notice naming `overflow`, one confusable negative where a disclosable class-proxy route resolves a counter and never counts.",
-        "(t) and (x) are both 'the decision was made at the wrong moment' defects - one reads a pre-transition flag, the other marks at resolution instead of use. Neither changes a number; both change WHEN a fact is decided, which is why each needs a case whose fixture separates the two moments."
+        "(t) and (x) are both 'the decision was made at the wrong moment' defects - one reads a pre-transition flag, the other marks at resolution instead of use. Neither changes a number; both change WHEN a fact is decided, which is why each needs a case whose fixture separates the two moments.",
+        "RETIRED at the 2026-09-18 basis-notice removal, not dropped: `w` targeted the first-use USER NOTICE channel, which the user withdrew that day as unactionable (\"it provides no information upon which an agent or a user may act\"). Both the mutated code and every leaf the row expected to kill are gone, so there is nothing to re-aim at - a re-aimed row would have to invent a property this build no longer has. The debug-log disclosure (ordinaryBodyProfileId, the selection and preparation-failure warn lines) is untouched and carries no mutation row."
     ],
     "mutations": [
         {
@@ -50,17 +51,6 @@
             "replace": "    const counted = { ok: true as const, value: counter.count(body) }",
             "expectKills": [
                 "every journal body valuation routes through the guarded surface"
-            ]
-        },
-        {
-            "id": "w",
-            "description": "the notice gate tests only the ordinary fallback id, silencing overflow-only disclosure",
-            "type": "type-1",
-            "file": "lib/hooks.ts",
-            "find": "    if (!ordinaryUsed && !projectionUsed) {",
-            "replace": "    if (!ordinaryUsed) {",
-            "expectKills": [
-                "an unqualified overflow-only session that COUNTS emits one notice naming"
             ]
         },
         {

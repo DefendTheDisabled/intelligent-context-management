@@ -3,27 +3,10 @@
     "notes": [
         "Every mutation RESTORES a defect Astra's close audit of 1a1e268 found, so a survivor names missing evidence rather than a harmless change.",
         "(a) and (e) target call sites inside functions that were NOT exported when the fixes landed. That is the same gap that let L4b's (a)/(b) survive and the /icm context gate survive 4,073 tests: a fix tested only at its helper is not tested where it is used. `emitBasisNotices` and `noteBasisUseAtIngress` are now exported and covered at their use sites.",
-        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe and must be reliably detected."
+        "ORDERING CONSTRAINT: mutations[0] is the positive calibration probe and must be reliably detected.",
+        "RETIRED at the 2026-09-18 basis-notice removal, not dropped: `d`, `c` targeted the first-use USER NOTICE channel, which the user withdrew that day as unactionable (\"it provides no information upon which an agent or a user may act\"). Both the mutated code and every leaf the row expected to kill are gone, so there is nothing to re-aim at - a re-aimed row would have to invent a property this build no longer has. The debug-log disclosure (ordinaryBodyProfileId, the selection and preparation-failure warn lines) is untouched and carries no mutation row."
     ],
     "mutations": [
-        {
-            "id": "d",
-            "description": "depth exhaustion reports the deepest ancestor as a resolved root",
-            "type": "type-1",
-            "file": "lib/accounting/basis-notice.ts",
-            "find": "    const outcome = reachedRoot",
-            "replace": "    const outcome = true",
-            "expectKills": ["DEPTH EXHAUSTION is unresolved"]
-        },
-        {
-            "id": "c",
-            "description": "an SDK error tuple is read as a null parent, i.e. a genuine root",
-            "type": "type-1",
-            "file": "lib/accounting/basis-notice.ts",
-            "find": "    if (result?.error) throw new Error(`session lookup failed for ${sessionId}`)",
-            "replace": "    if (result?.error) return null",
-            "expectKills": ["an ERROR TUPLE throws"]
-        },
         {
             "id": "a",
             "description": "the notice carries the EMITTING session's parameters to the root again",
@@ -31,7 +14,9 @@
             "file": "lib/hooks.ts",
             "find": "        const params = await destinationParams(client, record.ownerSessionId, logger)",
             "replace": "        const params: any = getCurrentParams(state, messages, logger)",
-            "expectKills": ["carries the ROOT's agent and model"]
+            "expectKills": [
+                "carries the ROOT's agent and model"
+            ]
         },
         {
             "id": "b",
@@ -53,7 +38,9 @@
             "file": "lib/hooks.ts",
             "find": "    if (!hasCounterBeenUsed(selection.counter.profileId)) {",
             "replace": "    if (false) {",
-            "expectKills": ["a transform that counted NOTHING creates no notice"]
+            "expectKills": [
+                "a transform that counted NOTHING creates no notice"
+            ]
         },
         {
             "id": "f",
@@ -62,7 +49,9 @@
             "file": "lib/commands/context.ts",
             "find": "        firstAssistant !== undefined && !firstReadingSharesBasis(state, firstAssistant, basis)",
             "replace": "        false && firstAssistant !== undefined && !firstReadingSharesBasis(state, firstAssistant, basis)",
-            "expectKills": ["the split is withheld and NAMES the mismatch"]
+            "expectKills": [
+                "the split is withheld and NAMES the mismatch"
+            ]
         }
     ]
 }

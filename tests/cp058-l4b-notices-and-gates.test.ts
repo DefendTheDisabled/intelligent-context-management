@@ -1,12 +1,20 @@
 /**
- * CP-ctx-058 L4b — the audit fixes and the first-use notice system.
+ * CP-ctx-058 L4b — the audit fixes (groups A–E).
  *
  * Each group pairs its positive with a CONFUSABLE negative: a case that reaches the same code by
  * the same path and must come out the other way. A positive alone cannot distinguish "the gate
  * works" from "the gate is stuck shut", which is the failure mode every one of these fixes was.
+ *
+ * ⚠ THE FILENAME IS HISTORICAL. Group F — the first-use NOTICE system: which selections were
+ * disclosed, the one-notice-per-(owner, model, status) ledger, the owner-ancestry walk, and the
+ * text a user actually read — was removed on 2026-09-18 when the user withdrew that channel as
+ * unactionable. The file is deliberately NOT renamed: its name is referenced from sibling suites,
+ * mutation manifests and the implementation plan, and the churn would buy nothing. What remains is
+ * gates: the fixed-tier endpoint guard, the adapter wiring, first-reading ownership, form identity,
+ * and class-proxy policy ids — none of which ever belonged to the notice.
  */
 
-import { describe, it, beforeEach } from "node:test"
+import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import {
@@ -14,7 +22,6 @@ import {
     type OrdinaryBodyCounter,
     type OrdinaryBodyCounterDescriptor,
     type OrdinaryCounterRegistry,
-    type OrdinaryCounterSelection,
 } from "../lib/accounting/ordinary-body-counter.js"
 import {
     FIXED_TIER_CAUSES,
@@ -41,14 +48,6 @@ import {
     O200K_REFERENCE_EVIDENCE_REF,
     routeSelfQualification,
 } from "../lib/accounting/model-registrations.js"
-import {
-    formatBasisNotice,
-    noticeStatusFor,
-    recordBasisUse,
-    resetBasisNoticeLedger,
-    resolveOwnerSessionId,
-    takeUnattemptedBasisNotices,
-} from "../lib/accounting/basis-notice.js"
 
 // ============================================================================
 // Shared instruments
@@ -70,18 +69,6 @@ const idOf = (c: OrdinaryBodyCounter) =>
 // state in which the first-reading gate was failing. A fake that cannot express the failing state
 // cannot detect it, and this one reported the gate healthy while every real Opus reading resolved
 // to legacy. Replaced by the real registry via `injectedModernRegistry()`.
-
-const selection = (over: Partial<OrdinaryCounterSelection>): OrdinaryCounterSelection =>
-    ({
-        counter: counterFor("p"),
-        admission: "unavailable",
-        basis: "declared-fallback",
-        reason: "test",
-        fallbackCause: "no-qualified-profile",
-        evidenceRef: null,
-        classProxyId: null,
-        ...over,
-    }) as OrdinaryCounterSelection
 
 // ============================================================================
 // A. Endpoint failure must not fabricate a fixed tier (audit fix 1)
@@ -606,205 +593,5 @@ describe("CP-058 L4b — class-proxy routes carry a policy id", () => {
             O200K_REFERENCE_EVIDENCE_REF,
             "testing/model-tokenizers/cp-ctx-058/results/o200k-reference-conformance.json",
         )
-    })
-})
-
-// ============================================================================
-// F. First-use notices
-// ============================================================================
-
-describe("CP-058 L4b — which selections are disclosed", () => {
-    it("an unconfirmed class proxy is disclosed as its own status", () => {
-        assert.equal(
-            noticeStatusFor(selection({ admission: "class-proxy", fallbackCause: null })),
-            "unconfirmed-class-proxy",
-        )
-    })
-
-    it("an unqualified basis is disclosed", () => {
-        assert.equal(
-            noticeStatusFor(selection({ admission: "unavailable", fallbackCause: "no-qualified-profile" })),
-            "unqualified",
-        )
-    })
-
-    it("a broken engine is disclosed as unavailable", () => {
-        assert.equal(
-            noticeStatusFor(selection({ admission: "unavailable", fallbackCause: "engine-unavailable" })),
-            "unavailable",
-        )
-    })
-
-    it("QUIET: a qualified model stays quiet — the legacy-HOLD case", () => {
-        // A4: a qualified model continuing an older estimate is not an unsupported model.
-        assert.equal(noticeStatusFor(selection({ admission: "exact", fallbackCause: null })), null)
-        assert.equal(
-            noticeStatusFor(selection({ admission: "qualified-proxy", fallbackCause: null })),
-            null,
-        )
-    })
-
-    it("QUIET: an unprepared engine is a lifecycle state, not a defect", () => {
-        // Disclosing this would teach a user to ignore the message that means the artifact is
-        // actually broken — the distinction the registry's own type documents.
-        assert.equal(
-            noticeStatusFor(selection({ admission: "unavailable", fallbackCause: "engine-not-prepared" })),
-            null,
-        )
-    })
-})
-
-describe("CP-058 L4b — one notice per (owner, model, status)", () => {
-    beforeEach(() => resetBasisNoticeLedger())
-
-    const use = (over: any = {}) =>
-        recordBasisUse({
-            ownerSessionId: "ses_root",
-            ownerResolved: true,
-            sessionId: "ses_root",
-            modelLabel: "openai/gpt-6-astra",
-            status: "unqualified",
-            basisLabel: "a general-purpose estimator (legacy)",
-            job: "context accounting",
-            ...over,
-        })
-
-    it("the first use creates a record and a repeat does not", () => {
-        assert.notEqual(use(), null)
-        assert.equal(use(), null, "a second use of the same key must not create a second notice")
-    })
-
-    it("a repeat still MERGES its job and its session, so the notice stays truthful", () => {
-        use()
-        use({ sessionId: "ses_child", job: "sweep valuation" })
-        const [record] = takeUnattemptedBasisNotices()
-        assert.deepEqual(record.jobs, ["context accounting", "sweep valuation"])
-        assert.deepEqual(record.contributingSessionIds, ["ses_root", "ses_child"])
-    })
-
-    it("a LATER DIFFERENT STATUS for the same model is its own first-use event", () => {
-        assert.notEqual(use(), null)
-        assert.notEqual(
-            use({ status: "unconfirmed-class-proxy" }),
-            null,
-            "a changed status is new information and must be disclosed",
-        )
-    })
-
-    it("ONE ATTEMPT: a taken notice is not offered again", () => {
-        use()
-        assert.equal(takeUnattemptedBasisNotices().length, 1)
-        assert.equal(
-            takeUnattemptedBasisNotices().length,
-            0,
-            "the channel cannot confirm delivery, so a retry would duplicate or loop",
-        )
-    })
-
-    it("delegated children COALESCE onto one notice for the owner", () => {
-        assert.notEqual(
-            use({ sessionId: "ses_kid1", ownerSessionId: "ses_root" }),
-            null,
-        )
-        assert.equal(use({ sessionId: "ses_kid2", ownerSessionId: "ses_root" }), null)
-        const due = takeUnattemptedBasisNotices()
-        assert.equal(due.length, 1, "one burst, one notice")
-        assert.equal(due[0].ownerSessionId, "ses_root")
-        assert.ok(due[0].contributingSessionIds.includes("ses_kid2"))
-    })
-})
-
-describe("CP-058 L4b — owner resolution walks to the root", () => {
-    beforeEach(() => resetBasisNoticeLedger())
-
-    it("a two-level ancestry resolves to the ROOT, not the immediate parent", () => {
-        const parents: Record<string, string | null> = {
-            ses_subsub: "ses_sub",
-            ses_sub: "ses_root",
-            ses_root: null,
-        }
-        return resolveOwnerSessionId("ses_subsub", async (id) => parents[id] ?? null).then((r) => {
-            assert.equal(r.ownerSessionId, "ses_root")
-            assert.equal(r.resolved, true)
-        })
-    })
-
-    it("CONTROL: a root session resolves to itself", async () => {
-        const r = await resolveOwnerSessionId("ses_root", async () => null)
-        assert.equal(r.ownerSessionId, "ses_root")
-        assert.equal(r.resolved, true)
-    })
-
-    it("A FAILED LOOKUP IS NOT PROOF OF ROOT OWNERSHIP", async () => {
-        // `isSubAgentSession` returns false on a caught error, conflating "this is a root" with
-        // "I could not find out". Treating the second as the first would address a subagent's
-        // notice to the subagent's own thread, where no user would ever see it.
-        const r = await resolveOwnerSessionId("ses_child", async () => {
-            throw new Error("host unreachable")
-        })
-        assert.equal(r.resolved, false)
-        assert.equal(r.ownerSessionId, "ses_child", "fall back to the raiser, and say so")
-    })
-
-    it("a cycle is a broken ancestry, not an answer", async () => {
-        const loop: Record<string, string> = { a: "b", b: "a" }
-        const r = await resolveOwnerSessionId("a", async (id) => loop[id])
-        assert.equal(r.resolved, false)
-    })
-})
-
-describe("CP-058 L4b — the notice a user actually reads", () => {
-    beforeEach(() => resetBasisNoticeLedger())
-
-    const record = (over: any = {}) => ({
-        ownerSessionId: "ses_root",
-        ownerResolved: true,
-        modelLabel: "openai/gpt-6-astra",
-        status: "unqualified" as const,
-        basisLabel: "a general-purpose estimator (legacy-claude2)",
-        jobs: ["context accounting"],
-        contributingSessionIds: ["ses_root"],
-        ...over,
-    })
-
-    it("names the model, the basis, the affected work, and the limitation", () => {
-        const text = formatBasisNotice(record())
-        assert.match(text, /openai\/gpt-6-astra/)
-        assert.match(text, /general-purpose estimator/)
-        assert.match(text, /context accounting/)
-        assert.match(text, /may differ from the provider/)
-    })
-
-    it("carries NO project vocabulary a user would not recognise", () => {
-        const text = formatBasisNotice(record())
-        for (const jargon of ["admission", "declared fallback", "epoch", "qualified-proxy", "descriptor"]) {
-            assert.equal(
-                text.toLowerCase().includes(jargon),
-                false,
-                `the notice must not say "${jargon}" to a user`,
-            )
-        }
-    })
-
-    it("a class proxy is described as unconfirmed rather than unsupported", () => {
-        const text = formatBasisNotice(
-            record({ status: "unconfirmed-class-proxy", basisLabel: "a tokenizer matched to its model generation (o200kBaseLiteral)" }),
-        )
-        assert.match(text, /not been confirmed/)
-    })
-
-    it("lists the other affected sessions, and only when there are some", () => {
-        const withKids = formatBasisNotice(
-            record({ contributingSessionIds: ["ses_root", "ses_kid1"] }),
-        )
-        assert.match(withKids, /Also affects session: ses_kid1/)
-        assert.equal(/Also affects/.test(formatBasisNotice(record())), false)
-    })
-
-    it("says so when it could not determine the owner", () => {
-        const text = formatBasisNotice(
-            record({ ownerResolved: false, contributingSessionIds: ["ses_child"] }),
-        )
-        assert.match(text, /could not determine which conversation owns/)
     })
 })

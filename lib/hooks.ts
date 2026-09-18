@@ -139,15 +139,6 @@ import { MESSAGE_REF_PATTERN_SOURCE } from "./ref-grammar"
 import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
 import {
-    formatBasisNotice,
-    hasCounterBeenUsed,
-    noticeStatusFor,
-    parentIdFromSessionGet,
-    recordBasisUse,
-    resolveOwnerSessionId,
-    takeUnattemptedBasisNotices,
-} from "./accounting/basis-notice"
-import {
     getCurrentParams,
     getAssistantReasoningTokens,
     hasTokenizedAssistantUsage,
@@ -876,488 +867,6 @@ async function emitUserFacingWarnings(
     for (const warning of warnings) {
         await sendIgnoredMessage(client, sessionID, warning.message, params, logger)
     }
-}
-
-/**
- * CP-ctx-058 A4 / EP-12 — CREATION, at an ingress, from the registry's returned status.
- *
- * The registry reports and mints nothing (it is process-shared and holds no session), so this is
- * where a status becomes a disclosable event. The session arrives as an explicit argument rather
- * than being read from any ambient "current session".
- *
- * Keyed on the CURRENT REQUEST's identity, not the accepted epoch's: the user needs to know about
- * the model they are running now. A session with no hydrated request yet has nothing to disclose.
- */
-export async function noteBasisUseAtIngress(
-    client: any,
-    state: SessionState,
-    sessionID: string,
-    logger: Logger,
-    job: string,
-): Promise<void> {
-    const registry = state.ordinaryCounters
-    const identity = state.modelLimitsFor
-    if (!registry || !identity) return
-    const selection = registry.selectPreferred({
-        providerId: identity.providerId,
-        modelId: identity.modelId,
-        apiModelId: identity.apiModelId ?? null,
-    })
-    const status = noticeStatusFor(selection)
-    if (status === null) return
-
-    // CP-ctx-058 L4 fix — ACTUAL USE, not selection.
-    //
-    // A4 discloses first *actual use*. Creating on selection announced "ICM is counting…" for a
-    // transform that counted nothing at all — accounting and overflow disabled, no tool outputs,
-    // zero calls through the selected counter. Selecting a counter is not using one, and the
-    // notice's claim is about the session's arithmetic, so it must wait until arithmetic happened.
-    //
-    // `countBody` marks the profile on every ordinary count, and `countInformational` delegates to
-    // it, so the two funnels this notice describes are both covered by one observation point. The
-    // callers below are placed AFTER the counting work for the same reason.
-    // R3: asked of THIS session's evidence, not a process-global set. The `state` here is the
-    // session the disclosure is about, so the scope and the claim finally describe the same thing.
-    // CP-ctx-058 L5a fixes 2 — TEST THE BASIS THAT ACTUALLY COUNTED, not only the ordinary one.
-    //
-    // This asked the ledger about `selection.counter.profileId` — the ORDINARY selection, which
-    // for an unqualified route is `legacy-claude2`. An overflow-only session marks the basis its
-    // PROJECTION counted through (`bytelen`, `claude2x1.35`, or a qualified profile id), so the
-    // question and the evidence named different things and the notice was silenced for exactly
-    // the session that most needed it: no ordinary accounting runs there, so nothing else would
-    // ever disclose on its behalf.
-    //
-    // Both are accepted, and the JOB follows whichever supplied the evidence, so the notice names
-    // the work that actually happened. `recordBasisUse` accumulates jobs across calls, so a
-    // session doing both ends up naming both.
-    const projectionBasisId = state.overflowBoundEffects?.transaction?.projectionBasisId ?? null
-    const ordinaryUsed = hasCounterBeenUsed(state.countedProfileIds, selection.counter.profileId)
-    const projectionUsed =
-        projectionBasisId !== null &&
-        hasCounterBeenUsed(state.countedProjectionBasisIds, projectionBasisId)
-    if (!ordinaryUsed && !projectionUsed) {
-        logger.debug("Counter-basis notice deferred - basis selected but not yet used", {
-            profileId: selection.counter.profileId,
-            projectionBasisId,
-            status,
-            job,
-        })
-        return
-    }
-    // CP-ctx-058 L5b — NAME EVERY JOB THE EVIDENCE CAME FROM.
-    //
-    // This collapsed to a single job: `ordinaryUsed ? job : "overflow"`. A transform that counted
-    // through BOTH ledgers therefore named only the ordinary one, and the transport-safety work
-    // that also ran went undisclosed — the notice under-reported what the basis affected. The
-    // ledger already supported the fix (`PendingBasisNotice.jobs` is an array, `recordBasisUse`
-    // dedupes on append, and `formatBasisNotice` renders "a and b"); only this site was choosing.
-    //
-    // The two ledgers stay DISTINCT rather than being merged behind one flag: `countedProfileIds`
-    // and `countedProjectionBasisIds` answer different questions, which is exactly why L5a fixes 3
-    // separated them, and the diagnostic below records each basis on its own.
-    const primaryJob = ordinaryUsed ? job : "overflow"
-    const alsoOverflow = ordinaryUsed && projectionUsed && primaryJob !== "overflow"
-
-    const owner = await resolveOwnerSessionId(sessionID, async (id) =>
-        // An SDK error tuple is a FAILED lookup, not a root session — see
-        // `parentIdFromSessionGet`, which is where that rule lives and is tested.
-        parentIdFromSessionGet(await client?.session?.get?.({ path: { id } }), id),
-    )
-
-    const modelLabel = `${identity.providerId}/${identity.modelId}`
-    const created = recordBasisUse({
-        ownerSessionId: owner.ownerSessionId,
-        ownerResolved: owner.resolved,
-        sessionId: sessionID,
-        modelLabel,
-        status,
-        // CP-ctx-058 L4 fix — a class proxy names its POLICY, not the executable, exactly as the
-        // topology basis line does. `o200kBaseLiteral` is the engine an EXACT `gpt-6-astra`
-        // registration also selects, so printing it here would tell the user the one thing this
-        // notice exists to distinguish: whether the count rests on exact-model evidence or on a
-        // generation-class guess. `classProxyId` is non-null by type on a class-proxy admission.
-        // CP-ctx-058 L5a fixes 3 — NAME THE BASIS THAT ACTUALLY COUNTED FOR THIS JOB.
-        //
-        // The estimator branch printed the ORDINARY selection's profile id, so an overflow-only
-        // session was told its context was counted by "a general-purpose estimator
-        // (legacy-claude2)" while the projection had in fact used o200k, bytes, or a scaled Claude
-        // count. The notice exists to tell the user WHAT counted; naming a basis that never ran is
-        // the one thing it must not do. When the evidence is projection-only, the projection's own
-        // basis is the honest answer. The class-proxy phrasing is unchanged — a proxy names its
-        // POLICY, and that is true for either job.
-        basisLabel:
-            selection.admission === "class-proxy"
-                ? `a tokenizer matched to its model generation (${selection.classProxyId})`
-                : `a general-purpose estimator (${
-                      !ordinaryUsed && projectionBasisId !== null
-                          ? projectionBasisId
-                          : selection.counter.profileId
-                  })`,
-        // The job the EVIDENCE came from — `overflow` when only the projection basis was used, so
-        // the notice names the work that actually counted rather than the ingress that noticed.
-        job: primaryJob,
-    })
-    // CP-ctx-058 L5b — the SECOND job, when one transform's evidence came from both ledgers.
-    //
-    // This always MERGES (the call above just created or merged the record under the same key),
-    // so only `job` is load-bearing here; `basisLabel` is inert on a merge and is passed as the
-    // projection's own basis because that is the honest value for this contribution rather than a
-    // copy of the ordinary one.
-    //
-    // BOUNDED RESIDUAL, recorded rather than silently accepted: the ledger keys on
-    // `(ownerSessionId, modelLabel, status)`, not on basis, so when a session's two jobs counted
-    // through DIFFERENT bases the emitted sentence names both jobs but only the ordinary basis.
-    // Widening the key is an L4 coalescing-contract change and is deliberately not taken here; the
-    // diagnostic below carries both bases so the distinction survives in the evidence.
-    if (alsoOverflow) {
-        recordBasisUse({
-            ownerSessionId: owner.ownerSessionId,
-            ownerResolved: owner.resolved,
-            sessionId: sessionID,
-            modelLabel,
-            status,
-            basisLabel: `a general-purpose estimator (${projectionBasisId})`,
-            job: "overflow",
-        })
-    }
-    // CP-ctx-058 L4 fix — EVERY contribution is recorded, not only the one that creates.
-    //
-    // A merge previously returned `null` and wrote nothing, so a burst of delegated sessions — or
-    // any contribution arriving after the notice was already emitted — left no trace at all. The
-    // user-facing notice is deliberately ONE message, which is exactly why the diagnostic record
-    // must carry the rest: otherwise the only evidence that five sessions hit an unqualified basis
-    // is a single line that names one of them.
-    // CP-ctx-058 L5b — the two ledgers' evidence, kept SEPARABLE in the record. The emitted
-    // sentence can name only one basis (see the residual noted above), so this is where a session
-    // whose management and transport-safety work counted through different bases stays
-    // diagnosable. `null` means that ledger supplied no evidence this transform, which is a
-    // different fact from "the same basis served both".
-    const key = { ownerSessionId: owner.ownerSessionId, modelLabel, status }
-    const evidence = {
-        jobs: alsoOverflow ? [primaryJob, "overflow"] : [primaryJob],
-        ordinaryBasisId: ordinaryUsed ? selection.counter.profileId : null,
-        projectionBasisId: projectionUsed ? projectionBasisId : null,
-    }
-    if (created) {
-        logger.debug("Counter-basis notice created", {
-            ...key,
-            ownerResolved: created.ownerResolved,
-            sessionId: sessionID,
-            job,
-            ...evidence,
-        })
-    } else {
-        logger.debug("Counter-basis notice contribution merged", {
-            ...key,
-            sessionId: sessionID,
-            job,
-            ...evidence,
-            note: "already disclosed or pending under this key",
-        })
-    }
-}
-
-/**
- * CP-ctx-058 A4 / EP-12 — EMISSION, through the channel that actually reaches the user.
- *
- * `sendIgnoredMessage` is addressed with an explicit session id, so a notice raised in a delegated
- * child is delivered to the OWNER's thread rather than to the child's, where nobody would see it.
- *
- * ONE ATTEMPT, AND IT IS RECORDED AS AN ATTEMPT. The sink catches its own transport error and
- * resolves regardless, so awaiting it proves only that a send was made — never that it arrived.
- * The key is logged with the attempt so an operator can tell a silent success from a silent
- * failure; retrying on an unobservable outcome would duplicate a delivered notice or loop on a
- * broken channel.
- */
-/**
- * CP-ctx-058 L4 fix — the DESTINATION session's own agent/model, or `null`.
- *
- * Returned in `getCurrentParams`' shape so `sendIgnoredMessage` consumes it unchanged. `null`
- * means "do not send": every caller must treat an unestablished destination pair as a reason to
- * stay silent, because the alternative is letting the host reconfigure that session.
- *
- * THE VARIANT IS NORMALIZED ON PURPOSE. The host compares
- * `(current.model?.variant === "default" ? undefined : current.model?.variant) !== info.model.variant`
- * (`session/prompt.ts:1268`), so echoing a stored `"default"` back verbatim would read as a
- * DIFFERENCE and fire the very `setAgentModel` this function exists to avoid.
- */
-export interface DestinationSendParams {
-    readonly agent: string
-    readonly providerId: string
-    readonly modelId: string
-    readonly variant?: string
-}
-
-/**
- * How — or whether — a notice can reach this destination.
- *
- * Three outcomes, because they warrant different channels. `sendable` goes to the destination's
- * own thread. `undecidable-variant` is the declined cell (see the derivation below): we know the
- * destination but cannot prove the payload is inert, so the ROOT-THREAD channel is unavailable and
- * the notice falls back to an untargeted toast. `unresolvable` means we could not identify the
- * destination at all, which no channel repairs.
- */
-export type DestinationDelivery =
-    | { readonly kind: "sendable"; readonly params: DestinationSendParams }
-    | { readonly kind: "undecidable-variant"; readonly agent: string; readonly storedVariant: string | null }
-    | { readonly kind: "unresolvable"; readonly reason: string }
-
-/**
- * The params a notice may carry, or `null` when it may carry none.
- *
- * A thin accessor over `resolveDestinationDelivery`, which owns the decision. Kept because callers
- * that only need "can I send, and with what" should not have to discriminate three cases — and
- * because the decision must live in exactly one place.
- */
-export async function destinationParams(
-    client: any,
-    ownerSessionId: string,
-    logger: Logger,
-): Promise<DestinationSendParams | null> {
-    const delivery = await resolveDestinationDelivery(client, ownerSessionId, logger)
-    return delivery.kind === "sendable" ? delivery.params : null
-}
-
-export async function resolveDestinationDelivery(
-    client: any,
-    ownerSessionId: string,
-    logger: Logger,
-): Promise<DestinationDelivery> {
-    try {
-        const result = await client?.session?.get?.({ path: { id: ownerSessionId } })
-        // An SDK error arrives as a tuple with `error` set, not as a throw. Reading `.data` off it
-        // yields `undefined`, which would look like a session with no agent rather than a failed
-        // lookup — the same conflation that made a 404 claim root ownership.
-        if (result?.error) {
-            logger.debug("Destination parameters unavailable - session lookup returned an error", {
-                ownerSessionId,
-            })
-            return { kind: "unresolvable", reason: "session lookup returned an error" }
-        }
-        const session = result?.data ?? result
-        const agent = session?.agent
-        const providerId = session?.model?.providerID
-        const modelId = session?.model?.id
-        if (!agent || !providerId || !modelId) {
-            return { kind: "unresolvable", reason: "destination has no agent or model" }
-        }
-        const stored = session?.model?.variant
-
-        // ===========================================================================
-        // THE VARIANT CELL. Sending the destination's own pair is NOT by itself enough.
-        // ===========================================================================
-        //
-        // EXTERNAL PREMISE — host `ad0cbb234a`, `session/prompt.ts:1229-1237` and `:1264-1280`.
-        // This safety rests on the host's resolution rule; if that changes, re-derive here.
-        //
-        //   model   = input.model ?? ag.model ?? currentModel(sessionID)          (:1229)
-        //   same    = ag.model && model.providerID === ag.model.providerID
-        //                      && model.modelID === ag.model.modelID              (:1230)
-        //   full    = (!input.variant && ag.variant && same) ? getModel(model) : undefined  (:1231-1236)
-        //   variant = input.variant ?? (ag.variant && full?.variants?.[ag.variant] ? ag.variant : undefined)  (:1237)
-        //
-        // and the comparison normalizes the STORED side only (`:1268`):
-        //   (current.model?.variant === "default" ? undefined : current.model?.variant) !== info.model.variant
-        //
-        // Two consequences:
-        //
-        //  1. SUPPLYING a truthy variant short-circuits `??` AND falsifies `!input.variant`, so the
-        //     fill cannot run. The resolved variant is exactly what we sent. Equality is then
-        //     PROVABLE from the rule alone, whatever the agent is configured with.
-        //  2. OMITTING leaves the fill live. It fires only when `ag.variant` is set AND `same` AND
-        //     the provider model exposes that variant. `ag.variant` is NOT observable through the
-        //     SDK (`Agent` carries `model` but no `variant`), so where `same` holds we cannot
-        //     establish that the resolved variant will be `undefined`.
-        //
-        // `same` IS computable, because `Agent.model` is exposed. So the undecidable cell is
-        // narrow: a stored `default`/absent variant on a session whose model equals its agent's.
-        // There we DO NOT SEND, rather than send a payload that might reconfigure the session.
-        if (stored && stored !== "default") {
-            // Case 1: provably equal — the fill cannot run.
-            return { kind: "sendable", params: { agent, providerId, modelId, variant: stored } }
-        }
-
-        // Stored side normalizes to `undefined`; we must omit, so the fill decides.
-        const agents = await client?.app?.agents?.()
-        if (agents?.error) return { kind: "unresolvable", reason: "agent list unavailable" }
-        const list = agents?.data ?? agents
-        if (!Array.isArray(list)) return { kind: "unresolvable", reason: "agent list not an array" }
-        const destinationAgent = list.find((a: any) => a?.name === agent)
-        if (!destinationAgent) return { kind: "unresolvable", reason: "destination agent not listed" }
-
-        const agentModel = destinationAgent.model
-        const same =
-            !!agentModel &&
-            agentModel.providerID === providerId &&
-            agentModel.modelID === modelId
-        if (same) {
-            // THE UNDECIDABLE CELL. The root-thread channel is unavailable here because we cannot
-            // prove the payload is inert — but the notice is NOT dropped: the caller falls back to
-            // an untargeted toast, which cannot mutate any session. Recorded in plan §7.17/§7.18.
-            logger.debug("Destination thread unavailable - variant fill is unobservable", {
-                ownerSessionId,
-                agent,
-                storedVariant: stored ?? null,
-                cell: "stored default/absent + agent model equals session model",
-            })
-            return { kind: "undecidable-variant", agent, storedVariant: stored ?? null }
-        }
-        // `same` is false, so `full` is undefined and the resolved variant is `undefined`,
-        // matching the normalized stored side. Provably equal.
-        return { kind: "sendable", params: { agent, providerId, modelId } }
-    } catch {
-        return { kind: "unresolvable", reason: "destination lookup threw" }
-    }
-}
-
-export async function emitBasisNotices(
-    client: any,
-    state: SessionState,
-    messages: WithParts[],
-    logger: Logger,
-): Promise<void> {
-    const due = takeUnattemptedBasisNotices()
-    if (due.length === 0) return
-    if (typeof client?.session?.prompt !== "function") {
-        logger.debug("ICM basis-notice emission skipped — client.session.prompt unavailable", {
-            count: due.length,
-        })
-        return
-    }
-    for (const record of due) {
-        // CP-ctx-058 L4 fix — THE NOTICE CARRIES THE DESTINATION'S OWN PARAMETERS, NEVER THE
-        // EMITTER'S.
-        //
-        // `getCurrentParams(state, ...)` describes the session RAISING the notice. Sending those to
-        // a different session is not merely mislabelling: the host treats an agent/model on a
-        // prompt as an INSTRUCTION. `session/prompt.ts:1264-1280` compares the supplied pair
-        // against the destination's current pair and calls `sessions.setAgentModel` when they
-        // differ — and it does so BEFORE the `noReply` short-circuit at `:1722`. So an ignored
-        // diagnostic sent from a GPT subagent could switch the user's root session to GPT.
-        //
-        // OMITTING IS NOT SAFE EITHER, which is worth recording because it is the obvious fix and
-        // it is wrong. An omitted agent resolves to `agents.defaultInfo()` (`:1219-1220`), NOT to
-        // the destination's agent, and the model then prefers that agent's own model over the
-        // session's (`:1229` — `input.model ?? ag.model ?? currentModel(sessionID)`). A root
-        // running a non-default agent would therefore still be reconfigured.
-        //
-        // So the destination's pair is fetched and sent so that the host's comparison is EQUAL IN
-        // EVERY CELL WE SEND IN — which is not the same as universally unreachable, and the
-        // earlier wording here claiming otherwise was wrong. The host fills an omitted variant
-        // from the agent (`prompt.ts:1231-1237`), and `ag.variant` is not observable through the
-        // SDK, so one cell is undecidable and is DECLINED rather than sent. See
-        // `destinationParams` for the derivation. If it cannot be established, WE DO NOT
-        // SEND: a missed diagnostic is a smaller harm than silently retargeting a user's session.
-        const delivery = await resolveDestinationDelivery(client, record.ownerSessionId, logger)
-
-        // THE DECLINED CELL IS NOT SILENCE.
-        //
-        // The undecidable variant cell is the COMMON configuration — most sessions run their
-        // agent's default model — so declining the root-thread channel there would have made the
-        // EP-12 disclosure silent for most root sessions, which A4 forbids: the notice must reach
-        // the user through an existing channel, and a debug line is not one.
-        //
-        // A toast is UNTARGETED, which is exactly why it is safe here: it carries no agent/model
-        // and so cannot reach `sessions.setAgentModel` at all. It is also placement-WEAKER — it
-        // cannot promise the notice lands in the owner's thread — so the message names the
-        // affected session explicitly. This is a fallback pending the host boundary fix (an
-        // `ignored: true` prompt should not mutate session state), not a preferred channel.
-        if (delivery.kind === "undecidable-variant") {
-            logger.info("Counter-basis notice attempted", {
-                ownerSessionId: record.ownerSessionId,
-                modelLabel: record.modelLabel,
-                status: record.status,
-                jobs: record.jobs,
-                contributingSessionIds: record.contributingSessionIds,
-                channel: "toast-fallback",
-                cell: "stored default/absent + agent model equals session model",
-                agent: delivery.agent,
-                storedVariant: delivery.storedVariant,
-                delivery: "attempted",
-            })
-            // CONTAINED, because a diagnostic must never take down the request.
-            //
-            // `sendIgnoredMessage` catches its own transport error and resolves — which is exactly
-            // why delivery here is recorded as ATTEMPTED and never CONFIRMED. This channel was
-            // added without that property: optional chaining guards a MISSING method, not a
-            // REJECTING promise, so a failed fetch propagated out of `emitBasisNotices` and
-            // rejected the transform hook *after* accounting had already produced its figure. The
-            // notice is the least important thing in the step; it must not be able to fail it.
-            //
-            // The attempt is logged ABOVE, before the send, so the record stands either way; a
-            // failure adds its own line carrying the same ledger key.
-            try {
-                await client?.tui?.showToast?.({
-                    body: {
-                        title: "ICM: token counts are approximate",
-                        message: `${formatBasisNotice(record)}\n\nAffects session: ${record.ownerSessionId}`,
-                        variant: "info",
-                        duration: 8000,
-                    },
-                })
-            } catch (error: any) {
-                logger.warn("Counter-basis notice toast failed", {
-                    ownerSessionId: record.ownerSessionId,
-                    modelLabel: record.modelLabel,
-                    status: record.status,
-                    channel: "toast-fallback",
-                    delivery: "attempted",
-                    error: error?.message ?? String(error),
-                })
-            }
-            continue
-        }
-
-        if (delivery.kind === "unresolvable") {
-            logger.warn("Counter-basis notice NOT sent - destination unresolvable", {
-                ownerSessionId: record.ownerSessionId,
-                modelLabel: record.modelLabel,
-                status: record.status,
-                reason: delivery.reason,
-                delivery: "skipped",
-            })
-            continue
-        }
-
-        const params = delivery.params
-        logger.info("Counter-basis notice attempted", {
-            channel: "root-thread",
-            ownerSessionId: record.ownerSessionId,
-            ownerResolved: record.ownerResolved,
-            modelLabel: record.modelLabel,
-            status: record.status,
-            jobs: record.jobs,
-            contributingSessionIds: record.contributingSessionIds,
-            delivery: "attempted",
-        })
-        await sendIgnoredMessage(
-            client,
-            record.ownerSessionId,
-            formatBasisNotice(record),
-            params,
-            logger,
-        )
-    }
-}
-
-/**
- * CP-ctx-058 A4/EP-12 — the command ingress, where creation and emission are ONE step.
- *
- * A command has no later drain to ride: every branch throws its sentinel immediately, so anything
- * merely recorded here would sit in the ledger until some unrelated transform happened to flush
- * it. Kept as one helper rather than two inlined calls at each site, because a two-step protocol
- * copied to several call sites is how one copy later loses a step.
- */
-async function discloseBasisAtCommandIngress(
-    client: any,
-    state: SessionState,
-    sessionID: string,
-    messages: WithParts[],
-    logger: Logger,
-    job: string,
-): Promise<void> {
-    await noteBasisUseAtIngress(client, state, sessionID, logger, job)
-    await emitBasisNotices(client, state, messages, logger)
 }
 
 /**
@@ -3109,10 +2618,6 @@ export function createChatMessageTransformHandler(
         // from that reading alone. The selection is passed in rather than taken inside the helper
         // because `messages/sync` already imports from `state/ordinary-accounting`.
         await prepareOrdinaryDependencies(state, selectProviderReading(output.messages))
-        // CP-ctx-058: the basis is settled here, but the DISCLOSURE is created near the end of the
-        // transform (beside `emitBasisNotices`) — see the L4 actual-use fix. Creating it at this
-        // point announced counting that had not happened yet, and in a step that counts nothing
-        // never happens at all.
         updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 
@@ -3470,20 +2975,6 @@ export function createChatMessageTransformHandler(
             pendingUserWarnings,
         )
 
-        // CP-ctx-058 A4/EP-12 — CREATION, placed here rather than at the ingress because A4
-        // discloses first ACTUAL USE. By this point the step's counting has run, so
-        // `hasCounterBeenUsed` is a fact about this step rather than a prediction about it; a
-        // transform that counted nothing leaves the gate closed and stays silent.
-        await noteBasisUseAtIngress(client, state, sessionID, slog, "context accounting")
-
-        // CP-ctx-058 A4/EP-12 — EMISSION, beside the existing drain rather than inside it.
-        //
-        // Not folded into `pendingUserWarnings`: that list is delivered to THIS session, while a
-        // basis notice is addressed to the OWNER's thread, which for a delegated child is a
-        // different session entirely. Sharing the list would silently retarget every notice to
-        // whichever session happened to raise it.
-        await emitBasisNotices(client, state, output.messages, slog)
-
         if (state.sessionId && saveSnapshotThisStep) {
             await slog.saveContext(state.sessionId, output.messages)
         }
@@ -3597,12 +3088,6 @@ export function createCommandExecuteHandler(
             const _subArgs = args.slice(1)
             const isCliOnlyCommand = CLI_COMMAND_SET.has(subcommand)
 
-            // CP-ctx-058: command disclosures fire AFTER their handler (see the L4 actual-use
-            // fix), because the handler is what counts. They are attached to the branches that do
-            // ordinary counting — `context` and `sweep` — in a `finally`, so the sentinel each
-            // branch throws still propagates. A branch that counts nothing leaves the gate closed
-            // and stays silent, which is the correct outcome rather than a missing case.
-
             if (isCliOnlyCommand) {
                 const message = `${subcommand} is a CLI command for agents. Instruct the agent if you want management initiated.`
                 await sendIgnoredMessage(
@@ -3617,28 +3102,14 @@ export function createCommandExecuteHandler(
             }
 
             if (subcommand === "context") {
-                try {
-                    await handleContextCommand({
-                        client,
-                        state,
-                        config,
-                        logger: slog,
-                        sessionId: input.sessionID,
-                        messages,
-                    })
-                } finally {
-                    // AFTER the handler: `analyzeTokens` is what counts, so only now is
-                    // "this basis did arithmetic for you" a fact. In a `finally` so a failing
-                    // handler still discloses a basis it already used.
-                    await discloseBasisAtCommandIngress(
-                        client,
-                        state,
-                        input.sessionID,
-                        messages,
-                        slog,
-                        "/icm context reporting",
-                    )
-                }
+                await handleContextCommand({
+                    client,
+                    state,
+                    config,
+                    logger: slog,
+                    sessionId: input.sessionID,
+                    messages,
+                })
                 throw new Error("__ICM_CONTEXT_HANDLED__")
             }
 
@@ -3662,34 +3133,16 @@ export function createCommandExecuteHandler(
                     messages,
                     MODEL_LIMIT_CATALOG_TIMEOUT_MS,
                 )
-                // CP-ctx-058 A4/EP-12 — THE command-first first-use ingress, and the only one.
-                //
-                // Sweep is the sole command branch that hydrates the current request before its
-                // handler, so it is the only one where a session ICM has never transformed still
-                // acquires a model identity — a genuine first use with no binder in sight. The
-                // hydrate must precede the handler; the DISCLOSURE must follow it, because the
-                // handler is what counts (L4 actual-use fix).
-                try {
-                    await handleSweepCommand({
-                        client,
-                        state,
-                        config,
-                        logger: slog,
-                        sessionId: input.sessionID,
-                        messages,
-                        args: _subArgs,
-                        workingDirectory,
-                    })
-                } finally {
-                    await discloseBasisAtCommandIngress(
-                        client,
-                        state,
-                        input.sessionID,
-                        messages,
-                        slog,
-                        "sweep valuation",
-                    )
-                }
+                await handleSweepCommand({
+                    client,
+                    state,
+                    config,
+                    logger: slog,
+                    sessionId: input.sessionID,
+                    messages,
+                    args: _subArgs,
+                    workingDirectory,
+                })
                 throw new Error("__ICM_SWEEP_HANDLED__")
             }
 

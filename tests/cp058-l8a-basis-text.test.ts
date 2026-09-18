@@ -1,4 +1,4 @@
-import { describe, it, beforeEach } from "node:test"
+import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
     createOrdinaryBodyCounter,
@@ -34,12 +34,6 @@ import {
     countInformational,
     resolveInformationalBasis,
 } from "../lib/messages/informational-basis.js"
-import {
-    formatBasisNotice,
-    resetBasisNoticeLedger,
-    takeUnattemptedBasisNotices,
-} from "../lib/accounting/basis-notice.js"
-import { noteBasisUseAtIngress } from "../lib/hooks.js"
 
 /**
  * CP-ctx-058 L8a item 1 — BASIS TEXT FOR A CLASS PROXY, at the surfaces that render it.
@@ -323,69 +317,6 @@ describe("CP-058 L8a item 1 — the topology basis line names the POLICY, never 
         // The block itself DID render — otherwise the absence above would prove only that the
         // producer failed.
         assert.match(block, /^fixed/m)
-    })
-})
-
-// ---------------------------------------------------------------------------------------------
-// B. The first-use notice
-// ---------------------------------------------------------------------------------------------
-
-describe("CP-058 L8a item 1 — the first-use notice names the POLICY, at both levels", () => {
-    beforeEach(() => resetBasisNoticeLedger())
-
-    /** Count once so the notice's actual-use gate opens, then drive the real ingress. */
-    async function noticeFor(identity: {
-        providerId: string
-        modelId: string
-        apiModelId: string | null
-    }): Promise<string | null> {
-        const { state, sessionId } = await liveDecision(identity)
-        const counted = countInformational(resolveInformationalBasis(state), "some body text")
-        assert.notEqual(counted, undefined, "premise: the session must actually have counted")
-        await noteBasisUseAtIngress(undefined, state, sessionId, noopLogger as any, "sizing")
-        const due = takeUnattemptedBasisNotices()
-        return due.length === 0 ? null : formatBasisNotice(due[0])
-    }
-
-    it("CLASS PROXY: the notice names the GPT policy, not the o200k executable", async () => {
-        const text = await noticeFor(GPT)
-        assert.ok(text, "an unconfirmed class proxy is a disclosable status")
-        assert.ok(
-            text.includes(
-                `ICM is counting it with a tokenizer matched to its model generation (${GPT_GENERATION_CLASS_POLICY_ID}), which matches its model generation but has not been confirmed against this exact model.`,
-            ),
-            `notice did not carry the policy sentence:\n${text}`,
-        )
-        assert.equal(text.includes(O200K_BODY_PROFILE_ID), false)
-        // The prohibition L4b pinned, re-asserted HERE because this is a new call site into the
-        // same formatter and the vocabulary rule is what makes the sentence readable at all.
-        assert.equal(text.includes("declared fallback"), false)
-    })
-
-    it("WITHDRAWN ROUTE: the notice discloses UNQUALIFIED and names the route, not a policy", async () => {
-        // CP-ctx-058 L9-U. The status changed with the withdrawal — `unconfirmed-class-proxy`
-        // became `unqualified` — and so did the sentence. Pinned here because the two statuses
-        // share one formatter, and a successor who collapses them would silently tell the user a
-        // tokenizer "matches its model generation" when nothing matched anything.
-        const text = await noticeFor(WITHDRAWN_KIMI)
-        assert.ok(text, "an unqualified model is a disclosable status")
-        assert.ok(
-            text.includes("Token counts for opencode/kimi-k3 are approximate."),
-            `notice did not name the route:\n${text}`,
-        )
-        assert.equal(
-            text.includes("matched to its model generation"),
-            false,
-            "nothing is matched: this route has no tokenizer at all",
-        )
-        assert.equal(text.includes("kimiK3Literal"), false)
-    })
-
-    it("NO-NOTICE CONTROL: an exact Claude route discloses nothing", async () => {
-        // `noticeStatusFor` returns null for `exact`, so the ingress returns before recording. The
-        // control discriminates: without it, "the notice named the policy" would be satisfied by a
-        // surface that announces every session.
-        assert.equal(await noticeFor(EXACT_OPUS), null)
     })
 })
 
