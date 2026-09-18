@@ -1,0 +1,66 @@
+{
+  "landing": "CP-ctx-058 L9-M - the combined candidate: CP-060's rendering carrying CP-058's withheld contract",
+  "note": "knownRed is EMPTY and that is a measured property of THIS tree, not an inherited declaration. CP-058's own manifests declare two reset-integration leaves (the Appendix-H guard against the shared project SPEC); the merge takes CP-061's lib/prompts/reset.md, which is the revision that SPEC was resynced to, so both are repaired here. The base 54a33bc was measured at 3900/3897/2 and those two ARE the pair. Each row below restores ONE pre-merge behaviour at ONE of the four conflicted hunks in lib/commands/promote.ts, so a hunk resolved the wrong way cannot hide behind a sibling that was resolved correctly. m1/m2/m3 break the RENDERING (CP-060's half); m4/m5 break the WITHHOLDING (CP-058's half). m2 additionally targets a site CP-060 recorded against itself as uncovered.",
+  "knownRed": [],
+  "mutations": [
+    {
+      "id": "m1",
+      "file": "lib/commands/promote.ts",
+      "type": "type-1",
+      "description": "HUNK 2 RENDERING REVERTED to CP-058's incoming form. The user-authored line renders ` (~1234 tokens)` again instead of CP-060's ` (~1.2K)`. This is the naive 'take theirs' resolution of that hunk, and it silently discards a CP-060 surface change while keeping a green-looking counter. The `return` line is carried in the pattern because hunks 2 and 3 now hold BYTE-IDENTICAL tokenStr lines - a find on the assignment alone would be ambiguous and could mutate the wrong site.",
+      "find": "    const tokenStr = tokens !== undefined && tokens > 0 ? ` (~${formatTopologyTokens(tokens)})` : \"\"\n    return { successes: [`${msgRef}: user-authored message${tokenStr}`], failures: [] }",
+      "replace": "    const tokenStr = tokens !== undefined && tokens > 0 ? ` (~${tokens} tokens)` : \"\"\n    return { successes: [`${msgRef}: user-authored message${tokenStr}`], failures: [] }",
+      "expectKills": [
+        "user-authored message: available renders the K form, withheld renders no size",
+        "promote.ts:647 — a user-authored message renders ~N.NK"
+      ]
+    },
+    {
+      "id": "m2",
+      "file": "lib/commands/promote.ts",
+      "type": "type-1",
+      "description": "HUNK 3 RENDERING REVERTED to the raw-integer form at the COMPRESSED-BLOCK site. CP-060 recorded this exact site as uncovered in cp060-runtime-surface-text.test.ts: 'NOT COVERED HERE ... promote.ts:695 (compressed block) ... The substitution therefore still survives at those two sites.' If this row kills nothing, the residual is still open; if it kills, L9-M closed it.",
+      "find": "    const tokenStr = tokens !== undefined && tokens > 0 ? ` (~${formatTopologyTokens(tokens)})` : \"\"\n    return { success: true, line: `${ref}: compressed block${tokenStr}` }",
+      "replace": "    const tokenStr = tokens !== undefined && tokens > 0 ? ` (~${tokens})` : \"\"\n    return { success: true, line: `${ref}: compressed block${tokenStr}` }",
+      "expectKills": [
+        "compressed block: available renders the K form, withheld renders no size"
+      ]
+    },
+    {
+      "id": "m3",
+      "file": "lib/commands/promote.ts",
+      "type": "type-1",
+      "description": "HUNK 4 RENDERING GIVEN THE PROSE GRAMMAR. The async ROW is the one site whose CP-060 form differs from the two prose lines - two spaces and NO parentheses, because it is an enumerate-style column rather than a sentence. Resolving hunk 4 by pattern-matching its two siblings produces exactly this, and it is the single most plausible wrong resolution of the four.",
+      "find": "    const size = tokens !== undefined && tokens > 0 ? `  ~${formatTopologyTokens(tokens)}` : \"\"",
+      "replace": "    const size = tokens !== undefined && tokens > 0 ? ` (~${formatTopologyTokens(tokens)})` : \"\"",
+      "expectKills": [
+        "available basis renders the two-space size column; withheld closes the head after the address",
+        "natively compacted: withholds the address and states the compress reach; live keeps it"
+      ]
+    },
+    {
+      "id": "m4",
+      "file": "lib/commands/promote.ts",
+      "type": "type-1",
+      "description": "HUNK 2 WITHHOLDING REPLACED BY A FABRICATED ZERO - the substitution CP-058 forbids in terms ('ZERO IS NOT THE FALLBACK. Returning 0 on failure would publish a fabricated quantity indistinguishable from a genuinely empty body'). This is the 'take ours' resolution of the guard: CP-060's rendering kept, CP-058's contract dropped, and an uncountable body reported as ~0.",
+      "find": "    const tokenStr = tokens !== undefined && tokens > 0 ? ` (~${formatTopologyTokens(tokens)})` : \"\"\n    return { successes: [`${msgRef}: user-authored message${tokenStr}`], failures: [] }",
+      "replace": "    const tokenStr = ` (~${formatTopologyTokens(tokens ?? 0)})`\n    return { successes: [`${msgRef}: user-authored message${tokenStr}`], failures: [] }",
+      "expectKills": [
+        "user-authored message: available renders the K form, withheld renders no size",
+        "omits the size and leaves the grant intact when the counter itself throws"
+      ]
+    },
+    {
+      "id": "m5",
+      "file": "lib/commands/promote.ts",
+      "type": "type-1",
+      "description": "THE CROSS-CP CONFUSION, MADE EXECUTABLE. The async row borrows enumerate's literal `withheld` for an unavailable BASIS. enumerate uses that word for an occurrence whose CONTENT was withheld by overflow protection - a fact about the output - so emitting it for a counter that could not resolve asserts something untrue of the occurrence, which is the arm-applicability class CP-060's Addendum 2 forbids. The two CPs each own a 'withheld' and this row is what stops them being merged into one.",
+      "find": "    const size = tokens !== undefined && tokens > 0 ? `  ~${formatTopologyTokens(tokens)}` : \"\"",
+      "replace": "    const size = tokens !== undefined && tokens > 0 ? `  ~${formatTopologyTokens(tokens)}` : \"  withheld\"",
+      "expectKills": [
+        "available basis renders the two-space size column; withheld closes the head after the address",
+        "promote never borrows enumerate's overflow vocabulary for a basis it could not resolve"
+      ]
+    }
+  ]
+}

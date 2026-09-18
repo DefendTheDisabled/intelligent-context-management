@@ -1,0 +1,80 @@
+{
+  "landing": "CP-ctx-058 L9-R1 - one anchor decision, at part granularity [L9-M rerun]",
+  "knownRed": [],
+  "mutations": [
+    {
+      "id": "r1d",
+      "file": "lib/state/utils.ts",
+      "type": "type-1",
+      "description": "L9-R1 - THE RULE FORCED TO 'pre', which restores the UNDER-projection the landing exists to remove. Every classifiable part of the anchor message is called pre-anchor again, so a FINAL-step target's saving is subtracted from a base that never held it. This is the restoring mutation for the dangerous direction: `before` stays exact and `after` reads TRUE-S.",
+      "find": "    return seen ? \"post\" : null",
+      "replace": "    return seen ? \"pre\" : null",
+      "expectKills": [
+        "FINAL-STEP TARGET (stepProtection 0), P != E",
+        "P = E, FINAL-STEP TARGET",
+        "classifies by the last step-start in the part's OWN message"
+      ]
+    },
+    {
+      "id": "r1e",
+      "file": "lib/state/utils.ts",
+      "type": "type-1",
+      "description": "L9-R1 - THE RULE FORCED TO 'post', the opposite error and the one the brief's own two-valued default would have shipped for the step-less population. An EARLIER-step part - which the reading demonstrably holds - is called post-anchor, so it earns no base relief at all and the growth walk charges it again. Paired with r1d deliberately: a rule that always answered one way would survive exactly one of the two.",
+      "find": "        if (seen && (candidate as any)?.type === \"step-start\") return \"pre\"",
+      "replace": "        if (seen && (candidate as any)?.type === \"step-start\") return \"post\"",
+      "expectKills": [
+        "EARLIER-STEP TARGET, P != E",
+        "PLACEMENT INVARIANCE",
+        "classifies by the last step-start in the part's OWN message"
+      ]
+    },
+    {
+      "id": "r1f",
+      "file": "lib/messages/overflow-protection.ts",
+      "type": "type-1",
+      "description": "L9-R1 - THE GROWTH WALK STOPS CONSULTING THE RULE, restoring the standing conservative over-charge: every tool part at `i === anchorIdx` is charged again 'regardless of the anchor rule', including the earlier-step ones the base already holds. The rule itself is untouched, so this discriminates the WALK's use of it from the rule's correctness.",
+      "find": "            if (!includeAllParts && anchorPartSide(msg, part) === \"pre\") continue",
+      "replace": "            if (false && !includeAllParts && anchorPartSide(msg, part) === \"pre\") continue",
+      "expectKills": [
+        "PLACEMENT INVARIANCE",
+        "EARLIER-STEP TARGET, P != E",
+        "a covered EARLIER-step part is the base's business"
+      ]
+    },
+    {
+      "id": "r1g",
+      "file": "lib/state/staged-queue.ts",
+      "type": "type-1",
+      "description": "L9-R1 - THE E PARTITION STOPS CONSULTING THE RULE and returns to the coarse index answer, calling every target on the anchor message pre-anchor. Reaches the P = E arm specifically, where `computeQueueApplication`'s own figure is what adjusts the base - the same independence plan 7.51's da/db recorded for the two base-gate arms.",
+      "find": "        const side = anchorPartSide(messages[anchorIndex]!, position.part)\n        return side === null || side === \"pre\"",
+      "replace": "        void anchorPartSide\n        return true",
+      "expectKills": [
+        "P = E, FINAL-STEP TARGET"
+      ]
+    },
+    {
+      "id": "r1h",
+      "file": "lib/tools/projection-queue-valuation.ts",
+      "type": "type-1",
+      "description": "L9-R1 - THE P PARTITION STOPS CONSULTING THE RULE, so the anchor message's parts all take the message's own side and `projectionPreAnchorDelta` carries a final-step saving again. This is the arm that drives the base adjustment on a P != E step, and it fails INDEPENDENTLY of r1g.",
+      "find": "                (atAnchor ? anchorPartSide(msg, part) : null) ?? side",
+      "replace": "                side",
+      "expectKills": [
+        "FINAL-STEP TARGET (stepProtection 0), P != E",
+        "FINAL-STEP TARGET via the RESET route"
+      ]
+    },
+    {
+      "id": "r1i",
+      "file": "lib/messages/overflow-protection.ts",
+      "type": "type-1",
+      "description": "L9-R1 - THE COVERED-PART RECOUNT STOPS BEING SIDE-SCOPED. The skip is moved BELOW the coverage lookup and made to exempt covered parts, so an earlier-step part at the anchor is re-priced by the recount even though the base already governs it. Deliberately narrower than r1f: uncovered behaviour is untouched, which is what isolates the recount surface from the charge. The state it perturbs is production-unreachable (coverage implies !readingUsable implies fullProjectionRequired implies anchor -1), so its victim is the declared-forcing leaf and that is the point - without it the recount half of the repair has no discriminator at all.",
+      "find": "            if (!includeAllParts && anchorPartSide(msg, part) === \"pre\") continue\n            const priced = coverage && typeof p.id === \"string\" ? coverage.get(p.id) : undefined",
+      "replace": "            const priced = coverage && typeof p.id === \"string\" ? coverage.get(p.id) : undefined\n            if (!includeAllParts && !priced && anchorPartSide(msg, part) === \"pre\") continue",
+      "expectKills": [
+        "a covered EARLIER-step part is the base's business"
+      ]
+    }
+  ],
+  "note": "L9-M RERUN on the combined candidate. Identical mutation rows to the source manifest; ONLY knownRed differs, and only because the merge repaired the pair it declared: the two reset-integration Appendix-H leaves were red at base 54a33bc (measured 3900/3897/2) because lib/prompts/reset.md was the pre-CP-061 revision, and the merge takes CP-061's, which is the revision the shared project SPEC was resynced to. The harness checks the declaration for EXACT set equality, so carrying the stale pair forward would abort - and declaring a known-red by inheritance is exactly what must not happen. Empty here is measured."
+}

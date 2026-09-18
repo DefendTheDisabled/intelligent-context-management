@@ -1,0 +1,36 @@
+{
+  "landing": "CP-ctx-058 L6 row dd [L9-M rerun]",
+  "knownRed": [],
+  "mutations": [
+    {
+      "id": "dd",
+      "description": "THE UNIVERSAL SECOND COUNT RESTORED - a legacy count beside every ordinary count, in the session-bound marking counter that superseded `pairedBodyCounter`. RE-AIMED ONCE: aimed at `count` alone it killed 3, because `countBody(counter, string[])` dispatches to `countBatch` and two producers count an ARRAY. TWO PRODUCERS REMAIN STRUCTURALLY OUT OF THIS MUTATION'S REACH, and both reasons were measured rather than assumed. (1) HOLD GROWTH: `sync.ts:294-312` deliberately narrows a catch to `OrdinaryAccountingError` around `estimatePostAnchorGrowth`, so a legacy invocation made INSIDE `countBody`'s bracket is absorbed by design - `de2`, which throws outside the bracket at the same producer, kills that leaf. (2) EXPLICIT EXECUTE (degraded): `de3` proves the arm is reached and the leaf CAN fail, so the miss means the degraded route performs no session-bound body count between the instrument's installation and its return - `degradedApplicationEffects` consumes the carried staged placeholder rather than re-valuing, which is the property that arm is supposed to have. expectKills therefore names what this mutation ACTUALLY detects; the other two producers are covered by de2 and de3.",
+      "file": "lib/state/ordinary-accounting.ts",
+      "find": "        count(text: string): number {\n            markOrdinaryUse(state, counter)\n            return counter.count(text)\n        },\n        countBatch(texts: readonly string[]): number {\n            markOrdinaryUse(state, counter)\n            return counter.countBatch(texts)\n        },",
+      "replace": "        count(text: string): number {\n            markOrdinaryUse(state, counter)\n            void (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).legacy.count(text)\n            return counter.count(text)\n        },\n        countBatch(texts: readonly string[]): number {\n            markOrdinaryUse(state, counter)\n            void (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).legacy.countBatch(texts)\n            return counter.countBatch(texts)\n        },",
+      "type": "type-1",
+      "expectKills": [
+        "EXPLICIT EXECUTE (bound): stage",
+        "AUTONOMOUS PREFLIGHT: the overflow queue-application path NEVER invokes the legacy counter",
+        "INFORMATIONAL SYNC: already single-basis",
+        "POSITIVE CONTROL: a genuine legacy route MUST invoke the legacy counter"
+      ]
+    }
+  ],
+  "reserved": {
+    "note": "EMPTY OF ROWS, AND THE TWO DISPLACED INTENTS ARE RECORDED RATHER THAN DELETED. `dh`/`di`/`dj` were reserved against one reading of 5.6's populations; the controlling L6c brief re-aimed all three onto the writer/reader pair the populations actually exercise (`dh` = the writer emits a modern baseline, LANDED at 21e7991; `di` = the live admission is withdrawn; `dj` = the admitted baseline is not re-persisted). Re-aiming a reserved id is legitimate - an intent is not a commitment to a particular expression - but it silently orphans whatever duty the old intent named, and an orphan nobody writes down is an orphan nobody finds. Both are listed below with their disposition.",
+    "displacedIntents": [
+      {
+        "formerId": "di",
+        "intent": "A legacy-grade compression record (no bound commit boundary) is treated as bound, so `legacyOmitFloor` stops governing what it may omit.",
+        "disposition": "LIVE DUTY, WRONG SUITE. `legacyOmitFloor` survives L6b unchanged at `lib/state/compress-journal.ts:666` and is consumed at `bind.ts:682`, `apply-management.ts:552` and `journal-reconciliation.ts:398,414`. It is a compression-record concern and has no business in a 5.6 persisted-population manifest, which is why re-aiming was right and simply deleting the row would have been wrong. Its home is the compress-journal/bind suite; see the L6c record for the disposition reached there."
+      },
+      {
+        "formerId": "dj",
+        "intent": "`hasLegacyOrdinaryArithmetic` stops discriminating the legacy EPOCH, so a modern session takes the legacy-epoch fallback path.",
+        "disposition": "DUTY COVERED, NO MUTATION NAMES IT - stated rather than rounded up to 'covered'. The discrimination is load-bearing in four L6c assertions that would each invert if it stopped discriminating: population (a)'s modern/legacy byte-presence pair and leaf (b)'s legacy route plus its modern control, all of which turn on that predicate through the writer's `modernArithmetic`. So a mutation would kill leaves rather than survive; what is missing is a row NAMING the duty, not coverage of it. Left unfilled here deliberately: a row added purely to have one would be the count-over-merit error, and the L6 audit is better served by the honest statement."
+      }
+    ]
+  },
+  "note": "L9-M RERUN on the combined candidate. Identical mutation rows to the source manifest; ONLY knownRed differs, and only because the merge repaired the pair it declared: the two reset-integration Appendix-H leaves were red at base 54a33bc (measured 3900/3897/2) because lib/prompts/reset.md was the pre-CP-061 revision, and the merge takes CP-061's, which is the revision the shared project SPEC was resynced to. The harness checks the declaration for EXACT set equality, so carrying the stale pair forward would abort - and declaring a known-red by inheritance is exactly what must not happen. Empty here is measured."
+}
