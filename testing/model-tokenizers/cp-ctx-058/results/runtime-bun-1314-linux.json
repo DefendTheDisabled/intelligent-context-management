@@ -1,0 +1,52 @@
+{
+  "schemaVersion": "cp-ctx-058:phase-b-runtime-matrix-v1",
+  "generated": "2026-09-18T01:28:17.618Z",
+  "runtime": {
+    "name": "bun",
+    "version": "1.3.14",
+    "platform": "linux",
+    "arch": "x64"
+  },
+  "provenance": {
+    "corpusSha256": "476a11c57b2cae4dfa1fe10667864f8374ae5a1977a46f004d75a9815cbb2605",
+    "corpusCases": 1553,
+    "b1Relay": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md",
+    "latencyBodyBytes": 285286,
+    "latencyBodySha256": "6166f70286d44c3d221219e69d831012103a82c012f831191d4b6f4b1495e6c1",
+    "note": "counts run through dist/ facades (the packed build), not the source tree"
+  },
+  "baselineRssMiB": 55.7,
+  "cumulativeRssMiB": 59.6,
+  "profiles": [
+    {
+      "profileId": "kimiK3Literal",
+      "population": 210,
+      "status": "unavailable",
+      "failure": "Cannot resolve tiktoken/lite; reinstall ICM's dependencies"
+    },
+    {
+      "profileId": "glm53Literal",
+      "population": 229,
+      "status": "unavailable",
+      "failure": "Cannot resolve @huggingface/tokenizers; reinstall ICM's dependencies"
+    },
+    {
+      "profileId": "deepseekV4ProLiteral",
+      "population": 1476,
+      "status": "unavailable",
+      "failure": "Cannot resolve @huggingface/tokenizers; reinstall ICM's dependencies"
+    },
+    {
+      "profileId": "gemma4E4bItLiteral",
+      "population": 217,
+      "status": "unavailable",
+      "failure": "Cannot resolve @huggingface/tokenizers; reinstall ICM's dependencies"
+    }
+  ],
+  "registryCheck": {
+    "prepared": "opencode/kimi-k3",
+    "resolvedProfileId": "legacy-claude2",
+    "synchronousFallbacks": [],
+    "status": "ok"
+  }
+}
