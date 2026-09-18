@@ -750,6 +750,33 @@ export function applyQueueOnOverflowPreflight(
         // is what carries the E branch, where no P valuation runs and the only figure available is
         // partitioned by the ORDINARY rule (CP-ctx-058 section 5.3 step 5: the ordinary and
         // transport partitions need not coincide).
+        //
+        // L9-R R1 - THE WARRANT IS STILL NOT UNIVERSAL, AND THE REMAINING CASE IS THE ANCHOR
+        // MESSAGE ITSELF. `isPreAnchorOperation` (`staged-queue.ts:3556-3566`) calls a target
+        // pre-anchor when every target index is `<= anchorIndex`, so a target ON the anchor message
+        // is the base's business; the walk answers the opposite question about the same bytes,
+        // charging every TOOL part at `i === anchorIdx` regardless of the anchor rule
+        // (`overflow-protection.ts:1902-1904`) while skipping that message's text/reasoning as
+        // scaffolding the reading already priced. A prune of a tool output there therefore moves
+        // BOTH terms: measured 429/429 (P) and 112/112 (P=E), a 2S drop, against 389/0 for a
+        // genuinely pre-anchor target on an earlier message.
+        //
+        // WHICH SURFACE IS RIGHT DEPENDS ON THE STEP THAT PRODUCED THE PART. The host appends every
+        // `step-start` and `step-finish` to the SAME assistant message and overwrites
+        // `assistantMessage.tokens` at each step-finish (`session/processor.ts:709-746`), so a
+        // message's reading is its FINAL step's usage. A tool part with a later `step-start` in its
+        // own message was carried in a later step of that message and IS inside the base (partition
+        // right; the walk's charge is a standing conservative over-charge). A tool part at the
+        // message's final step was produced after the reading and is NOT inside the base, so this
+        // subtraction removes a saving the base never held - an UNDER-projection of S.
+        //
+        // WHAT KEEPS THAT OUT OF REACH, and it is admission rather than arithmetic: a final-step
+        // part has age 0 by construction, so `isStepProtected` holds it and `syncToolCache` never
+        // admits it (`tool-cache.ts:100-102`). Two routes lift the hold - a configured
+        // `contextAwareness.stepProtection: 0`, and the reset bypass, which LATCHES because
+        // admission is decided once. Measured and pinned in
+        // `tests/cp058-l9r-anchor-message-admission.test.ts`; the disposition is L9-R's return, not
+        // a decision taken here.
         const appliedTo = state.overflowBoundEffects?.transaction
         if (appliedTo && appliedTo.stale !== true && appliedTo.base !== null) {
             const growthAnchorIndex = resolveOverflowAnchorIndex(state, messages)

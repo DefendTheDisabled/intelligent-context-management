@@ -1,0 +1,45 @@
+{
+  "landing": "CP-ctx-058 L9-R - the carried residuals R1-R6",
+  "note": "knownRed carried verbatim from scripts/mutations/cp058-l6.json through JSON, never retyped, and verified ordinally equal before writing.",
+  "knownRed": [
+    "is content-identical to `lib/prompts/reset.md` after newline normalization",
+    "closes immediately after the body — no stray line inside the fence"
+  ],
+  "mutations": [
+    {
+      "file": "lib/state/tool-cache.ts",
+      "type": "type-1",
+      "description": "L9-R R1 - THE ADMISSION GATE REMOVED. `syncToolCache` stops declining a step-protected tool output, so every part of the anchor message - including the FINAL-step one whose result is not inside the reading - enters `toolParameters` and becomes stageable under the production default hold. This is the restoring mutation for the safety property the R1 disposition rests on: it is admission, not arithmetic, that keeps the anchor-message under-projection out of reach at `contextAwareness.stepProtection: 4`.",
+      "find": "            if (isProtectedByStep) {\n                continue\n            }",
+      "expectKills": [
+        "PRODUCTION DEFAULT: the anchor message's FINAL-step tool output is refused, and so is the earlier one at four steps of hold",
+        "ONE VARIABLE: at a one-step hold the EARLIER-step output ages in while the FINAL-step one still cannot",
+        "REACHABILITY: the reset bypass admits the final-step output and LATCHES it past the reset"
+      ],
+      "id": "r1a",
+      "replace": "            if (false) {\n                continue\n            }\n            void isProtectedByStep"
+    },
+    {
+      "file": "lib/state/utils.ts",
+      "type": "type-1",
+      "description": "L9-R R1 - THE RESET BYPASS REMOVED. `isStepProtected` stops consulting `state.resetActive`, so a reset no longer lifts the hold. Aimed at the REACHABILITY half: the reset route is one of only two that admit a final-step tool output on the anchor message, and the schema documents it as intended behaviour (\"an in-session reset lifts it, promotion does not\"). Paired with `r1c` deliberately - `r1b` breaks the LIFT while leaving the latch intact, `r1c` breaks the LATCH while leaving the lift intact.",
+      "find": "    return !state.resetActive && enabled && steps > 0 && state.currentStep - step < steps",
+      "expectKills": [
+        "REACHABILITY: the reset bypass admits the final-step output and LATCHES it past the reset"
+      ],
+      "id": "r1b",
+      "replace": "    return enabled && steps > 0 && state.currentStep - step < steps"
+    },
+    {
+      "file": "lib/state/tool-cache.ts",
+      "type": "type-1",
+      "description": "L9-R R1 - THE LATCH REMOVED. The step-protection gate is moved ABOVE the existing-entry short-circuit and evicts, so a tool output admitted while reset was active is dropped again on the next ordinary sync. Under this mutation the reset admission is transient rather than permanent, which is the property the reachability claim turns on: today admission is decided once and never revisited.",
+      "find": "            const existing = state.toolParameters.get(part.callID)\n            if (existing) {",
+      "expectKills": [
+        "REACHABILITY: the reset bypass admits the final-step output and LATCHES it past the reset"
+      ],
+      "id": "r1c",
+      "replace": "            const existing = state.toolParameters.get(part.callID)\n            if (isProtectedByStep) {\n                state.toolParameters.delete(part.callID)\n                continue\n            }\n            if (existing) {"
+    }
+  ]
+}
