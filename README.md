@@ -4,6 +4,7 @@ Edited by: Partner-GPT 2026-09-05T23:20-05:00 — document unreleased CP-ctx-053
 Edited by: Principal-GPT 2026-09-06T02:47-05:00 — distinguish local estimates from duration guarantees and state the legacy projection-base contract
 Edited by: Partner-Opus 2026-09-17T23:09-05:00 — CP-ctx-058 L9: replace the Opus-only/unchanged-overflow/twin description with the as-built model coverage, notice and fallback semantics, transition limits, Bun requirement and measured cost
 Edited by: Associate-Opus 2026-09-18T06:15-05:00 — CP-ctx-058 L9-U: model coverage reflects the withdrawn Phase-B tokenizers (five routes now take the general-purpose estimate), measured package cost, compact WASM core planned
+Edited by: Partner-Opus 2026-09-18T14:53:38-05:00 — CP-ctx-058 L10a: the user withdrew the one-shot "token counts are approximate" notice as unactionable; replace its paragraph with where the basis is actually recorded (debug log) and drop the two trailing "says so once per session" clauses that depended on it
 
 > **Status: v1.0.0 — In Development.** Feature-complete, pending runtime testing and initial release. Not yet published as a package.
 
@@ -29,9 +30,9 @@ ICM counts your context locally to decide what is worth managing. By default it 
 
 A class proxy is deliberately not called exact. Each counter is conformed offline against official reference counts, but nothing has yet confirmed that the hosted route serves that same tokenizer — so ICM reports what it has established rather than what it hopes.
 
-**You are told once.** The first time a session counts through a proxy or a fallback, ICM emits a single notice naming the model and the basis: once per session and status, with delegated subagents coalescing onto their root session's notice instead of each emitting their own. The notice names the *policy* a proxy rests on, never the tokenizer executable, so it cannot read as a stronger claim than it is.
+**Where this is recorded.** Which counter a session actually used is written to the debug log, not announced to you: `ordinaryBodyProfileId` on each `Context usage updated` entry, alongside the registry's own selection and preparation-failure warnings. An earlier build on this branch also raised a one-off "token counts are approximate" message in the conversation; it was withdrawn on 2026-09-18 because it told a reader nothing they could act on. The agent-facing `basis:` line in `<context-topology>` is unaffected.
 
-**Adding a model.** `testing/model-tokenizers/cp-ctx-058/README.md` is the procedure for qualifying a route — generate fixtures, run the conformance comparison, commit the result the registration points at. A model outside the table is not broken: it takes the fallback and says so.
+**Adding a model.** `testing/model-tokenizers/cp-ctx-058/README.md` is the procedure for qualifying a route — generate fixtures, run the conformance comparison, commit the result the registration points at. A model outside the table is not broken: it takes the fallback, and the debug log records that it did.
 
 **Limits worth knowing.**
 
@@ -39,7 +40,7 @@ A class proxy is deliberately not called exact. Each counter is conformed offlin
 - **Overflow follows the same rule.** A route with a qualified profile is projected in that profile's own arithmetic with no correction factor; `anthropicTokenFactor` reaches only an unqualified Claude route.
 - **Bun is the runtime that matters.** OpenCode launches ICM under Bun, not Node. Every backend is verified on Node, Windows Bun and Linux Bun, and all three produce byte-identical counts — but a change to asset loading must be re-checked on Bun specifically, because a Node-only test pass has already missed a Bun-only failure once.
 
-**What it costs.** The package is 2.0 MB packed / 7.2 MB unpacked across 594 files. **No model vocabulary ships inside it.** An earlier build on this branch vendored four open-weight vocabularies to count Kimi, GLM, DeepSeek and Gemini exactly; they were withdrawn before release on resident memory, measured at roughly 0.8 GiB on Node and 1.3 GiB on Bun with all four loaded — the size of an OpenCode instance — with nothing evicting them for the life of the process. Nothing was found wrong with the counting rules themselves, and the offline conformance they passed is retained as the acceptance oracle for a compact WebAssembly tokenizer core, which is planned to restore exact counting for those routes at a small fraction of that footprint. Until it lands, `opencode/kimi-k3`, `opencode-go/glm-5.3`, `opencode-go/deepseek-v4-pro` and both Gemini routes take the general-purpose estimate and say so once per session. Full figures and method: CP-ctx-058 §10.1.
+**What it costs.** The package is 2.0 MB packed / 7.2 MB unpacked across 594 files. **No model vocabulary ships inside it.** An earlier build on this branch vendored four open-weight vocabularies to count Kimi, GLM, DeepSeek and Gemini exactly; they were withdrawn before release on resident memory, measured at roughly 0.8 GiB on Node and 1.3 GiB on Bun with all four loaded — the size of an OpenCode instance — with nothing evicting them for the life of the process. Nothing was found wrong with the counting rules themselves, and the offline conformance they passed is retained as the acceptance oracle for a compact WebAssembly tokenizer core, which is planned to restore exact counting for those routes at a small fraction of that footprint. Until it lands, `opencode/kimi-k3`, `opencode-go/glm-5.3`, `opencode-go/deepseek-v4-pro` and both Gemini routes take the general-purpose estimate, recorded in the debug log. Full figures and method: CP-ctx-058 §10.1.
 
 ## How ICM Differs from DCP
 
