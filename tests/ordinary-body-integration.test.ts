@@ -9,7 +9,7 @@ import { build } from "esbuild"
 import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS, routeKey } from "../lib/accounting/model-registrations.js"
+import { MODEL_REGISTRATIONS, routeKey } from "../lib/accounting/model-registrations.js"
 import { CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family.js"
 import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import {
@@ -97,7 +97,7 @@ function selectedCounter(
 
 async function registry(
     primitive?: (text: string) => number,
-    registrations = CLAUDE_MODEL_REGISTRATIONS,
+    registrations = MODEL_REGISTRATIONS,
 ) {
     const selected = selectedCounter(primitive)
     return {
@@ -380,12 +380,12 @@ async function loadActualPreCReader(): Promise<any> {
 describe("CP-ctx-053 Phase C — qualification and active arithmetic", () => {
     it("separates validated qualification, runtime availability, and rollback", async () => {
         const { selected, registry: available } = await registry()
-        assert.equal((CLAUDE_MODEL_REGISTRATIONS as any).set, undefined)
+        assert.equal((MODEL_REGISTRATIONS as any).set, undefined)
         assert.equal(available.resolvePreferred(IDENTITY), selected)
         assert.equal(available.resolvePreferred({ ...IDENTITY, apiModelId: "claude-sonnet-5" }), available.legacy)
         assert.equal(available.resolvePreferred({ ...IDENTITY, providerId: "other" }), available.legacy)
 
-        const rollback = new Map(CLAUDE_MODEL_REGISTRATIONS)
+        const rollback = new Map(MODEL_REGISTRATIONS)
         // CP-ctx-058 A1 vocabulary: the retired `state: "provisional"` is now `admission:
         // "unavailable"` — a registered id carrying no admitted profile. The rollback duty is
         // unchanged: de-qualifying Opus must stop NEW selection while resolveDescriptor still
@@ -1584,7 +1584,7 @@ async function lazyRegistry(opts: { failing?: boolean; routes?: Map<string, any>
     const reg = await createOrdinaryCounterRegistry({
         legacyCounter: LEGACY_BODY_COUNTER,
         logger: noopLogger,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
+        registrations: MODEL_REGISTRATIONS,
         ...(opts.routes ? { routes: opts.routes } : {}),
             profiles: [
                 {

@@ -8,7 +8,7 @@ import { createOrdinaryCounterRegistry, type ClassProxyPolicy } from "../lib/acc
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
 import { unwrapCounter } from "../lib/state/ordinary-accounting.js"
 import {
-    CLAUDE_MODEL_REGISTRATIONS,
+    MODEL_REGISTRATIONS,
     corroboratesReportedApiModelId,
     DEEPSEEK_V4_PRO_BODY_PROFILE_ID,
     GEMINI_3_1_GEMMA_CLASS_POLICY_ID,
@@ -99,7 +99,7 @@ async function registryWith(
         // Declared, so a loader that FAILS is still attributable to a dependency. Inference works
         // only on the success path, and with two registered dependencies there is nothing to guess.
         selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
+        registrations: MODEL_REGISTRATIONS,
         routes: options.routes,
         classProxies: options.classProxies,
         profiles: options.profiles,
@@ -123,7 +123,7 @@ async function bothFacadesRegistry(
     const registry = await createOrdinaryCounterRegistry({
         legacyCounter: LEGACY_BODY_COUNTER,
         logger: noopLogger,
-        registrations: CLAUDE_MODEL_REGISTRATIONS,
+        registrations: MODEL_REGISTRATIONS,
         routes: options.routes,
         synchronousFallback: false,
         profiles: [
@@ -449,7 +449,7 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         assert.deepEqual([...PROVIDER_CORROBORATION.keys()].sort(), ["anthropic", "google", "openai"])
         const admitted: string[] = []
         const evidence = new Map<string, string>()
-        for (const [key, registration] of CLAUDE_MODEL_REGISTRATIONS) {
+        for (const [key, registration] of MODEL_REGISTRATIONS) {
             assert.equal(key, registration.apiModelId, "registration key is its API model id")
             // EVERY row is validated, not only the admitted ones — the construction-time guard as a
             // table-level assertion, so a malformed dormant row is caught here too.
@@ -475,7 +475,7 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // genai mapping to the Gemma-4 weights, not on parity with Google's hosted counter.
         assert.deepEqual(admitted, ["claude-opus-5", "claude-sonnet-5", "gemini-3.1-pro-preview"])
         const gemini = modelQualificationOf(
-            CLAUDE_MODEL_REGISTRATIONS.get("gemini-3.1-pro-preview") as ModelProfileRegistration,
+            MODEL_REGISTRATIONS.get("gemini-3.1-pro-preview") as ModelProfileRegistration,
         )
         assert.equal(gemini?.admission, "class-proxy", "hosted parity is NOT established (B1 §8.2)")
         assert.equal(gemini?.classProxyId, GEMINI_3_1_GEMMA_CLASS_POLICY_ID)
@@ -1178,7 +1178,7 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
         // POSITIVE COUNTERPART through the same predicate.
         assert.equal(
             isQualifiedRegistration(
-                CLAUDE_MODEL_REGISTRATIONS.get("claude-opus-5") as ModelProfileRegistration,
+                MODEL_REGISTRATIONS.get("claude-opus-5") as ModelProfileRegistration,
             ),
             true,
         )

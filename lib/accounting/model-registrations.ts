@@ -601,7 +601,7 @@ export const GEMINI_3_1_GEMMA_CLASS_POLICY_ID = "gemini-3-1-pro-genai-gemma-4-ma
  *
  * ⚠ FOR L7, WHICH PROMOTES THESE: resolution is route-FIRST, so a self-qualifying route SHORT-CIRCUITS
  * step 2 and wins over any model-level registration for the same identity. Adding an `openai` entry to
- * `CLAUDE_MODEL_REGISTRATIONS` beside these would therefore change nothing. Promote by editing these
+ * `MODEL_REGISTRATIONS` beside these would therefore change nothing. Promote by editing these
  * entries — or by deleting each trio, which is safe precisely because `corroboration` below is the
  * provider-level value rather than `null`: step 2 then reaches the new model registration instead of
  * falling through to the class proxy.
@@ -725,19 +725,23 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
 ])
 
 /**
- * Corroborated API-model registrations. Qualification is independent of runtime availability, and
- * there is no family/alias inheritance: each id is admitted on its own evidence.
+ * Corroborated API-model registrations — the MODEL level of the two-level resolution, sibling to
+ * `ROUTE_REGISTRATIONS` above. Its universe is any provider's corroborated API model id, not
+ * Anthropic's alone; it holds Claude and Gemini rows today. Qualification is independent of runtime
+ * availability, and there is no family/alias inheritance: each id is admitted on its own evidence.
  *
- * TWO ADMITTED, ONE NOT. Opus and Sonnet select the two all-family facades — one artifact, two
+ * THREE ADMITTED, ONE NOT. Opus and Sonnet select the two all-family facades — one artifact, two
  * counting rules — and EACH NAMES ITS OWN CONFORMANCE RESULT rather than sharing one. That is not
  * bookkeeping: they are different rules over the same asset, qualified against different reference
  * populations (3,095 body rows at family 2; 63 full-message rows at family 3), and a shared
- * evidence reference would let one rule's qualification stand in for the other's.
+ * evidence reference would let one rule's qualification stand in for the other's. Gemini 3.1 Pro is
+ * the third, admitted `class-proxy` on its own policy; its entry below carries why it is keyed here
+ * and not at a route.
  *
  * Fable remains registered and NOT admitted: its qualification is A5/L7's, pending its own
  * campaign. Its presence records that the id is known, not that it is supported.
  */
-export const CLAUDE_MODEL_REGISTRATIONS: ReadonlyMap<string, ModelProfileRegistration> = immutableMap<
+export const MODEL_REGISTRATIONS: ReadonlyMap<string, ModelProfileRegistration> = immutableMap<
     string,
     ModelProfileRegistration
 >([
@@ -778,17 +782,3 @@ export const CLAUDE_MODEL_REGISTRATIONS: ReadonlyMap<string, ModelProfileRegistr
         }),
     ],
 ])
-
-/**
- * ⚠ NAMING DEVIATION, RECORDED RATHER THAN ABSORBED — owned by L9.
- *
- * The table above is now `CLAUDE_MODEL_REGISTRATIONS` holding a `gemini-…` row, which is precisely
- * the names-are-schema drift this file single-homes other identifiers to avoid. Its real subject is
- * "corroborated API-model registrations", and the honest name is `MODEL_REGISTRATIONS`.
- *
- * It is NOT renamed here deliberately. The symbol has 29 references across 10 files, none of which
- * this landing's admission semantics depend on, and plan §4 assigns prose and reference surfaces to
- * L9 on the reasoning that they describe behaviour and can only be made true once the behaviour
- * settles. Mixing a ten-file mechanical rename into a landing whose gates are about admission
- * would obscure both. L9 renames it.
- */

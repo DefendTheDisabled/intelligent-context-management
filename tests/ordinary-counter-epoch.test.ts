@@ -6,7 +6,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
     buildOrdinaryCounterEpoch,
-    CLAUDE_MODEL_REGISTRATIONS,
+    MODEL_REGISTRATIONS,
     classifyOrdinaryEpochRelation,
     isUnadmittedRegisteredModel,
     isValidOrdinaryCounterEpoch,
@@ -158,7 +158,7 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
         } as const
         for (const [apiModelId, expected] of Object.entries(admitted)) {
             assert.equal(isUnadmittedRegisteredModel(exact("alias", apiModelId)), false, apiModelId)
-            assert.deepEqual(CLAUDE_MODEL_REGISTRATIONS.get(apiModelId), {
+            assert.deepEqual(MODEL_REGISTRATIONS.get(apiModelId), {
                 apiModelId,
                 admission: "exact",
                 ...expected,
@@ -176,7 +176,7 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
 
         for (const apiModelId of ["claude-fable-5-1"]) {
             assert.equal(isUnadmittedRegisteredModel(exact("alias", apiModelId)), true)
-            assert.deepEqual(CLAUDE_MODEL_REGISTRATIONS.get(apiModelId), {
+            assert.deepEqual(MODEL_REGISTRATIONS.get(apiModelId), {
                 apiModelId,
                 admission: "unavailable",
             })

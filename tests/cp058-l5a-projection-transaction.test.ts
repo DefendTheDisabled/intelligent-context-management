@@ -26,7 +26,7 @@ import {
     LEGACY_BODY_COUNTER,
     LEGACY_BODY_PROFILE_ID,
 } from "../lib/accounting/legacy-body-counter.js"
-import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
+import { MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
 import { CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family.js"
 import { createSessionState } from "../lib/state/state.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
@@ -85,7 +85,7 @@ async function registry(primitive?: (text: string) => number) {
         registry: await createOrdinaryCounterRegistry({
             legacyCounter: LEGACY_BODY_COUNTER,
             logger: noopLogger,
-            registrations: CLAUDE_MODEL_REGISTRATIONS,
+            registrations: MODEL_REGISTRATIONS,
             selectedCounterLoader: async () => selected,
             selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
         }),

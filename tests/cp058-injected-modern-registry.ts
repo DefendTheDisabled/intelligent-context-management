@@ -8,7 +8,7 @@ import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
 import { CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family.js"
 import {
-    CLAUDE_MODEL_REGISTRATIONS,
+    MODEL_REGISTRATIONS,
     type ModelProfileRegistration,
 } from "../lib/accounting/model-registrations.js"
 
@@ -85,7 +85,7 @@ export async function injectedModernRegistry(
     options: InjectedModernRegistryOptions = {},
 ): Promise<{ registry: OrdinaryCounterRegistry; selected: OrdinaryBodyCounter }> {
     const selected = injectedModernCounter(options.primitive)
-    const registrations = options.registrations ?? CLAUDE_MODEL_REGISTRATIONS
+    const registrations = options.registrations ?? MODEL_REGISTRATIONS
     const registry = await createOrdinaryCounterRegistry({
         legacyCounter: LEGACY_BODY_COUNTER,
         logger: options.logger ?? SILENT_LOGGER,
@@ -99,7 +99,7 @@ export async function injectedModernRegistry(
     // The guards. Skipped only when a caller deliberately supplies a non-production table — a
     // rollback/de-qualification fixture is TESTING that Opus stops selecting, so asserting it does
     // would contradict the case rather than protect it.
-    if (registrations === CLAUDE_MODEL_REGISTRATIONS) {
+    if (registrations === MODEL_REGISTRATIONS) {
         for (const identity of [INJECTED_OPUS_IDENTITY, INJECTED_OPUS_ALIAS_IDENTITY]) {
             assert.equal(
                 registry.selectPreferred(identity).counter,

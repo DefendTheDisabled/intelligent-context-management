@@ -44,7 +44,7 @@ import {
 import { isEnginePendingElsewhere } from "./wasm-asset-engine.js"
 
 import {
-    CLAUDE_MODEL_REGISTRATIONS,
+    MODEL_REGISTRATIONS,
     corroboratesReportedApiModelId,
     GPT_GENERATION_CLASS_PATTERN,
     GPT_GENERATION_CLASS_POLICY_ID,
@@ -255,7 +255,7 @@ export async function createOrdinaryCounterRegistry(
     const synchronousFallback = options.synchronousFallback ?? true
     // Snapshot qualification before await as well as runtime dependencies. A rollback can
     // prohibit NEW selection while resolveDescriptor still serves an already-active HOLD.
-    const qualified = new Map(Array.from(options.registrations ?? CLAUDE_MODEL_REGISTRATIONS,
+    const qualified = new Map(Array.from(options.registrations ?? MODEL_REGISTRATIONS,
         ([key, registration]) => [key, Object.freeze({ ...registration })] as const))
     const routes = new Map(Array.from(options.routes ?? ROUTE_REGISTRATIONS,
         ([key, route]) => [key, Object.freeze({ ...route })] as const))

@@ -12,8 +12,8 @@ import {
     LEGACY_ALGORITHM_REVISION,
     LEGACY_ASSET_ID,
 } from "../accounting/legacy-body-counter"
-import { CLAUDE_MODEL_REGISTRATIONS, PROVIDER_CORROBORATION } from "../accounting/model-registrations"
-export { CLAUDE_MODEL_REGISTRATIONS } from "../accounting/model-registrations"
+import { MODEL_REGISTRATIONS, PROVIDER_CORROBORATION } from "../accounting/model-registrations"
+export { MODEL_REGISTRATIONS } from "../accounting/model-registrations"
 export type { ModelAdmission, ModelProfileRegistration } from "../accounting/model-registrations"
 export { LEGACY_BODY_PROFILE_ID, LEGACY_ALGORITHM_REVISION, LEGACY_ASSET_ID } from "../accounting/legacy-body-counter"
 
@@ -286,7 +286,7 @@ export function prepareStatsForPositiveCredit(state: SessionState, credit: numbe
 export function isUnadmittedRegisteredModel(identity: OrdinaryReadingIdentity): boolean {
     if (identity.apiModelId === null) return false
     if (!PROVIDER_CORROBORATION.has(identity.providerId)) return false
-    return CLAUDE_MODEL_REGISTRATIONS.get(identity.apiModelId)?.admission === "unavailable"
+    return MODEL_REGISTRATIONS.get(identity.apiModelId)?.admission === "unavailable"
 }
 
 interface OrdinaryEpochLogger {
