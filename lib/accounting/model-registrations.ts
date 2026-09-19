@@ -518,16 +518,32 @@ export const O200K_REFERENCE_EVIDENCE_REF =
  * An exact route names ITS OWN evidence. Fable set the pattern at L7 by sharing Opus's *rule*
  * while citing its own measurements; these routes share the o200k *rule* and cite theirs.
  *
- * ⚠ SCOPE, CARRIED DELIBERATELY: this evidence is FINAL-USER BODY POSITION ONLY —
- * `known-limitation: gpt-position-fitness-final-user-only`. Non-final-user and tool-result
- * positions were not measured for any GPT route. That limit is real: CP-ctx-058's paired
- * known-family controls showed Opus 5 and Sonnet 5 BOTH returning [2,3,2,3,2,3] in tool-result
- * position where their rules predict [1,1,1,1,1,1] and [1,2,1,2,2,2], so provider-side framing
- * can change an observed body delta with identical body bytes. What these routes' `exact`
- * admission claims is the narrower thing it is defined to claim — WHICH ENCODING the route
- * serves, which a server does not vary by message position — not that the profile's count equals
- * the provider's marginal charge in every position. Closing that second question needs a
- * position lane with its own authorization, exactly as Fable's did.
+ * ⚠ SCOPE, AND IT IS NOW MEASURED RATHER THAN ARGUED. This registration originally carried
+ * `known-limitation: gpt-position-fitness-final-user-only`, because the route evidence was
+ * final-user position only. **That limitation is RETIRED for the tool-result position**, which is
+ * the position ICM reads most on these routes: a bounded lane on 2026-09-19 put the same fixture
+ * bytes in a completed tool output and measured 10 requests per route, and every row returned the
+ * o200k prediction EXACTLY — trailing newline runs at 16/17/64, a trailing space run, a CRLF run,
+ * a literal `<|endoftext|>`, and a CJK run, difference 0 on both routes with a constant envelope
+ * and a stable repeat. So the Codex backend does not strip, collapse or normalize a body carried
+ * in a `tool_result`, and the profile's count equals the provider's marginal charge there.
+ * Evidence: `testing/model-tokenizers/cp-ctx-058/results/gpt-position-gate-20260919.json`.
+ *
+ * Why that mattered enough to spend requests on: CP-ctx-058's paired known-family controls had
+ * shown Opus 5 and Sonnet 5 BOTH returning [2,3,2,3,2,3] in tool-result position where their
+ * rules predict [1,1,1,1,1,1] and [1,2,1,2,2,2] — provider-side framing CAN move an observed body
+ * delta with identical body bytes. It does not here, and that is a measurement rather than an
+ * inference from the Claude result.
+ *
+ * STILL UNMEASURED, deliberately: the non-final-user position. User text is already covered by
+ * the final-user lane, and under ONE encoding the transformation risk for a user body is not
+ * distinct from a tool body — unlike the Claude case, where two candidate rules made position
+ * selection-relevant. Recorded as a bound, not sold as coverage.
+ *
+ * WHY `evidenceRef` STILL NAMES THE EXACT-ROUTE RESULT. A registration's `evidenceRef` should
+ * reach the evidence for the claim the registration MAKES — the admission, which the final-user
+ * lane established. The position result is a sibling that retires a caveat on that claim rather
+ * than replacing its basis, so it is named here rather than substituted there.
  *
  * Informational only, like its sibling: product code must not dereference it.
  */
