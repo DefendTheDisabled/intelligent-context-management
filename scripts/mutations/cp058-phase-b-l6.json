@@ -1,0 +1,79 @@
+{
+    "landing": "CP-ctx-058 B-L6 - the four hosted Phase-B routes, PROMOTED on measured gateway parity",
+    "note": "knownRed is EMPTY and that is a declaration: after the re-aim the tree runs 4545/4544 pass/0 fail/0 cancelled/1 skip across three identical forced-TAP runs, so any failing leaf under a mutation is that mutation's. EVERY `find` WAS PROVEN TO MATCH EXACTLY ONCE before this manifest was authored - a correctness precondition rather than a nicety, because the harness replaces ALL occurrences and a second match would mutate more than the row claims. `admission: \"exact\" as const,` occurs SIX times in this file and is therefore never used as a bare anchor; every row anchors on a `bodyProfileId` or an `evidenceRef` literal, each unique. WHAT THIS MANIFEST DOES AND DOES NOT SPEAK ABOUT. The promotion edits a DATA TABLE, so every row here perturbs a registration rather than an algorithm, and the question each asks is whether the suite can tell that registration from a plausible neighbouring one. It says nothing about the COUNTING RULES - those live inside compiled WASM this harness cannot rebuild, and are guarded by the offline conformance corpora (210/229/1476/217 rows against pinned official oracles) and by B-L1..B-L4's own manifests. It also says nothing about HOSTED PARITY itself, which is a claim about what a gateway serves and is established by 14 metered provider requests per route, re-derived by a blind verifier - evidence no local mutation can reach. TWO GUARDS ARE SOURCE-VERIFIED PRECONDITIONS of rows b6b and b6d, quoted here because both rows depend on them THROWING rather than on any assertion: `routeSelfQualification` refuses a route supplying some-but-not-all of the bodyProfileId/admission/evidenceRef trio ('is half-qualified'), and refuses a `classProxyId` on a route whose admission is not `class-proxy` ('names a class policy but does not admit as class-proxy'). Those are different branches of the same function - b6b clears the completeness check and is stopped by the first, b6d clears BOTH the completeness and the empty-string checks and is stopped by the second - which is why two wide rows with near-identical blasts are two rows and not one. The harness scores leaves, not messages, so their blasts cannot be told apart by count; the distinction is the code path each reaches, recorded here.",
+    "knownRed": [],
+    "mutations": [
+        {
+            "id": "b6a",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "wrong-profile-binding",
+            "description": "GLM BOUND TO KIMI'S TABLE - the silent-wrong-number failure the whole route-first design exists to prevent, and this manifest's positive calibration (row 0), so the mutate -> run -> parse -> score path is proven able to register a kill against the declared baseline before any other number is printed. It is the right row to calibrate with because it is NARROW AND CERTAIN: nothing throws, nothing degrades, and every count stays plausible - they are simply another model's, produced by a different rule. A suite that could not tell these apart would have qualified all four routes on one measurement, which is exactly what B-L6's four separate campaigns exist to refuse. PREDICTION: four named kills. The route table's route->profile row, T2's GLM selection, the lazy-preparation row (which would record `kimiK3Compact` where it expects `glm53Compact`), and the overflow projection row. DELIBERATELY NOT PREDICTED: the rendered-surface row survives, because a validated counter renders no basis line whichever profile validated it - an internal-consistency surface cannot detect a consistent substitution. Suite A survives too: `evidenceRef` is untouched, so GLM still cites its own campaign while counting with Kimi's table, which is precisely why binding and evidence need separate rows.",
+            "find": "bodyProfileId: \"glm53Compact\",",
+            "replace": "bodyProfileId: \"kimiK3Compact\",",
+            "expectKills": [
+                "ships no fictitious production registration, and every admitted one carries its OWN evidence",
+                "opencode-go/glm-5.3 is MEASURED and selects glm53Compact",
+                "opencode-go/glm-5.3 builds EXACTLY ONE instance",
+                "opencode-go/glm-5.3 projects in glm53Compact, not bytes and not a neighbour"
+            ]
+        },
+        {
+            "id": "b6b",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "half-qualified-route",
+            "description": "GLM'S `evidenceRef` REMOVED, leaving `bodyProfileId` and `admission` behind. The registration then claims a qualification while naming no evidence for it - the unevidenced admission EP-B's ordering exists to refuse - and `routeSelfQualification` throws at the completeness check rather than reading the absence as deference. THE POINT IS WHERE IT IS CAUGHT: at CONSTRUCTION, so no consumer ever sees a half-qualified route, and the failure is a registration defect rather than a wrong count someone must later notice. PREDICTION: WIDE AND DELIBERATELY SO - every leaf that builds a registry over the real route table dies, as does every leaf that runs `routeSelfQualification` across it directly. The five named below are the certain ones. ONE PREDICTED SURVIVOR, and it is the discrimination that makes this row more than a blast radius: the prompt-corpus census reads files and holds its expected tokens as literals, so it never touches the registry and must stay GREEN. A row that killed even that would be telling us the suite had stopped running rather than that the guard fired.",
+            "find": "            evidenceRef:\n                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-hosted-parity-glm53-20260919.json\",\n",
+            "replace": "",
+            "expectKills": [
+                "the four promoted routes cite four DISTINCT evidence references",
+                "ships no fictitious production registration, and every admitted one carries its OWN evidence",
+                "a CLAUDE-ONLY session builds ZERO compact instances",
+                "opencode-go/glm-5.3 is MEASURED and selects glm53Compact",
+                "opencode-go/glm-5.3 projects in glm53Compact, not bytes and not a neighbour"
+            ]
+        },
+        {
+            "id": "b6c",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "promotion-reverted",
+            "description": "GEMINI 3.8 REVERTED TO BARE - its whole qualification trio removed, restoring exactly the L9-U registration this landing promoted. This is the row that asks whether the suite can tell the PROMOTION from its absence, and it is aimed at Gemini rather than at one of the three open-weight routes for a reason: Gemini 3.8 was the ONE route that was registered-and-bare before B-L6, so reverting it reproduces a state the tree genuinely held rather than an invented one. Note that removing the trio TOGETHER is well-formed (a bare route is legitimate and returns null), so unlike b6b nothing throws - the registry constructs cleanly and simply stops qualifying this route. That is what makes it a test of the ASSERTIONS rather than of the guard. PREDICTION: seven named kills spanning all four surfaces the promotion touches - the route table, T2's two-arm selection, lazy preparation, overflow projection, the registered-versus-unregistered divergence, the rendered surface (which reverts to `basis: declared fallback (legacy-claude2)` and so fails its `validated` premise), and suite A's evidence set, which drops to three distinct references. Seven kills from one reverted registration is the measure of how much the promotion actually changed.",
+            "find": "            bodyProfileId: \"gemma4E4bItCompact\",\n            admission: \"exact\" as const,\n            evidenceRef:\n                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-hosted-parity-gemma4-20260919.json\",\n",
+            "replace": "",
+            "expectKills": [
+                "ships no fictitious production registration, and every admitted one carries its OWN evidence",
+                "Gemini 3.8 Flash is MEASURED: exact on BOTH arms of the corrected trace",
+                "the four promoted routes cite four DISTINCT evidence references",
+                "google/antigravity-gemini-3.8-flash-high builds EXACTLY ONE instance",
+                "google/antigravity-gemini-3.8-flash-high projects in gemma4E4bItCompact, not bytes and not a neighbour",
+                "THE REGISTERED PATH AND THE UNREGISTERED PATH NOW DIVERGE, and that is the promotion",
+                "a promoted route renders NO basis line, and leaks neither its profile nor its evidence"
+            ]
+        },
+        {
+            "id": "b6d",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "class-policy-on-exact-route",
+            "description": "A `classProxyId` ADDED TO GLM, which is `exact`. EP-4's no-family-inheritance rule is what makes route qualification safe, and the registry enforces it structurally: an exact route is keyed at ITSELF, so naming a class policy on one is a category error that must be refused rather than tolerated. NOT A DUPLICATE OF b6b, and the distinction is the code path rather than the blast. b6b fails the trio-completeness check and never reaches the rest of the function; b6d PASSES completeness AND passes the empty-string checks, then falls through the class-proxy branch to the `route.classProxyId !== undefined` refusal. So this row is what establishes that the guard is REACHED on a fully well-formed exact registration - a thing b6b cannot show, because its route never gets that far. It also establishes the property the promotion comment CLAIMS and which is otherwise only conventional: that `classProxyId` absence on these four routes is ENFORCED, not merely observed. PREDICTION: the same wide blast as b6b, with the same named certainties and the same predicted survivor (the prompt-corpus census). The harness scores leaves and cannot distinguish the two refusal messages; that they are different branches is recorded here and in the manifest note.",
+            "find": "bodyProfileId: \"glm53Compact\",\n            admission: \"exact\" as const,",
+            "replace": "bodyProfileId: \"glm53Compact\",\n            admission: \"exact\" as const,\n            classProxyId: \"gpt-generation-class-o200k\",",
+            "expectKills": [
+                "the four promoted routes cite four DISTINCT evidence references",
+                "ships no fictitious production registration, and every admitted one carries its OWN evidence",
+                "a CLAUDE-ONLY session builds ZERO compact instances",
+                "opencode-go/glm-5.3 is MEASURED and selects glm53Compact"
+            ]
+        },
+        {
+            "id": "b6e",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "family-inheritance",
+            "description": "`opencode-go/deepseek-v4.1-flash` GIVEN DEEPSEEK-V4-PRO'S PROFILE AND ITS EVIDENCE FILE - EP-4's prohibition committed verbatim, at the one place it is actually tempting. This is not a hypothetical sibling: it is production's current associate-deep route as of 2026-09-19, it sits on the same gateway as a route B-L6 DID measure, and it is a DIFFERENT MODEL. A reviewer skimming the table would see a plausible row; a successor adding it would be reasoning 'the pro variant was measured, so the flash variant counts the same', which is precisely the inference a shared campaign must not license. Note what the mutation does NOT do: it does not break well-formedness, so nothing throws and the registry constructs cleanly - the only thing standing between this row and a silently wrong qualification is a test that asserts the ABSENCE of a registration, which is the hardest kind to remember to write. PREDICTION: TWO named kills, and the narrowness is the finding rather than a weakness - the no-family-inheritance control and the route-table's key set are the only two places that can see an EXTRA well-formed route. DELIBERATELY NOT PREDICTED: suite A iterates the four promoted routes by name and computes its distinctness over those four, so a fifth route leaves it green; the prompt census holds literals and is untouched; and no selection, preparation or projection row mentions this route at all. If either named kill were missing, the promotion would have shipped with nothing guarding its most plausible wrong extension.",
+            "find": "    [\n        routeKey(\"opencode\", \"kimi-k3\"),",
+            "replace": "    [\n        routeKey(\"opencode-go\", \"deepseek-v4.1-flash\"),\n        Object.freeze({\n            providerId: \"opencode-go\",\n            modelId: \"deepseek-v4.1-flash\",\n            apiModelId: null,\n            corroboration: null,\n            bodyProfileId: \"deepseekV4ProCompact\",\n            admission: \"exact\" as const,\n            evidenceRef:\n                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-hosted-parity-deepseek-20260919.json\",\n        }),\n    ] as const,\n    [\n        routeKey(\"opencode\", \"kimi-k3\"),",
+            "expectKills": [
+                "NO FAMILY INHERITANCE: the deliberately-absent siblings of promoted routes earn nothing",
+                "ships no fictitious production registration, and every admitted one carries its OWN evidence"
+            ]
+        }
+    ]
+}

@@ -7,49 +7,73 @@ import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
 import { productionFixture } from "./cp054-production-fixture.js"
 
 /**
- * CP-ctx-058 L9-U — T7's Phase-B arm, INVERTED: the five Phase-B routes fall to their DECLARED
- * INCUMBENT in overflow, and disclose that once per session.
+ * CP-ctx-058 B-L6 — T7's Phase-B arm, INVERTED A SECOND TIME: the four MEASURED hosted routes
+ * project in their own compact profile; the unmeasured one still falls to its declared incumbent.
  *
- * ⚠ THIS FILE ASSERTED THE OPPOSITE AT L8a, and the inversion is the point of the landing. L8a
- * drove `opencode/kimi-k3` through overflow on a vendored-vocabulary profile and asserted the
- * projection was denominated in `kimiK3Literal`, unscaled by `anthropicTokenFactor`. The user's
- * 2026-09-18 ruling withdrew that runtime form on resident memory (CP §7 B1, Rev 7), so no Phase-B
- * route carries a counter and every one of them projects in bytes.
+ * ⚠ THIS FILE HAS NOW ASSERTED THREE POSITIONS, and the sequence is the evidence story rather than
+ * churn. L8a drove `opencode/kimi-k3` through overflow on a vendored-vocabulary profile and
+ * asserted the projection was denominated in `kimiK3Literal`. The user's 2026-09-18 ruling
+ * withdrew that runtime form on resident memory (CP §7 B1, Rev 7), so L9-U asserted that every
+ * Phase-B route projects in bytes. B-L6 measured hosted-route parity per route and promoted four
+ * of them, so those four project in their own compact table again — but on a different KIND of
+ * evidence than L8a's, which was offline conformance and could never establish what a gateway
+ * serves.
  *
- * WHAT THIS STILL ESTABLISHES, and why it is not merely the absence of the old claim. The declared
- * incumbent for a non-Claude unknown is BYTE LENGTH, and bytes over-credit removals against a
- * provider-measured base (CP §2.3) — so "these routes project in bytes" is a live property with a
- * known cost, not a null result. Each case is paired with a Claude control that must reach
- * `claude2x1.35` through the same fixture, because a suite that returned `bytelen` for everything
- * would pass the five cases below while telling us nothing.
+ * ⚠ AND THIS IS WHERE THE PROMOTION REACHES FURTHEST. The registration's own scope note records
+ * `known-limitation: <route>-position-fitness-final-user-only` — the campaign measured the
+ * FINAL-USER position, and whether a backend transforms TOOL BODIES is unmeasured on these
+ * transports. Overflow projection is the consumer that counts tool bodies, so this suite pins the
+ * behaviour that rests hardest on the unmeasured half. The trade is deliberate and recorded: bytes
+ * over-credit removals against a provider-measured base (CP §2.3), and no plausible body
+ * transformation is larger than the error an exact tokenizer retires. A row here turning red is
+ * the first place a wrong answer to that bet would show.
  *
- * WHAT WAS DELIBERATELY NOT RETAINED. The "no multiplier on a qualified profile" invariance rows
- * and their mutation `l8a-y` tested a property of the WITHDRAWN profiles; there is no qualified
- * non-Claude profile left for them to speak about. They return with the compact WASM core, against
- * its artifacts, not as assertions about code that no longer selects anything.
+ * Each promoted row therefore asserts three things — its OWN profile, not bytes, and not a
+ * SIBLING's table — and the suite keeps both a Claude control and an unmeasured-route control,
+ * because a fixture that answered from the outgoing route unconditionally would pass the promoted
+ * rows while telling us nothing.
+ *
+ * WHAT IS STILL NOT RETAINED. The "no multiplier on a qualified profile" invariance rows and their
+ * mutation `l8a-y` tested a property of the WITHDRAWN vendored profiles. The compact-core tables
+ * are minted under new profile ids, so those rows return against the compact artifacts when that
+ * property is re-established for them, not by inheriting an assertion about code that no longer
+ * ships.
  */
 
 /** E stays unscaled legacy: the fixture stamps this on every raw message and on the epoch. */
 const LEGACY_E = { providerId: "test", modelId: "test", apiModelId: "test-api" }
 
 /**
- * The five Phase-B routes, ALL now unqualified — and they arrive there by two different paths.
+ * The four routes B-L6 MEASURED, each with the profile its own campaign qualified.
  *
- * Kimi, GLM, DeepSeek and Gemini 3.1 are UNREGISTERED: L9-U removed their route and model entries
- * with the vocabularies they selected. Gemini 3.8 is REGISTERED AND BARE: it always carried no
- * qualification trio. Both paths must reach the same answer, and a test that drove only one would
- * leave the other free to drift.
+ * The projection basis is named per route rather than derived, because the failure this table
+ * exists to catch is a route bound to a NEIGHBOURING profile — a wrong confident number, which is
+ * worse than the declared fallback because the fallback is legible as an estimate.
  */
-const WITHDRAWN_ROUTES = [
-    { providerId: "opencode", modelId: "kimi-k3" },
-    { providerId: "opencode-go", modelId: "glm-5.3" },
-    { providerId: "opencode-go", modelId: "deepseek-v4-pro" },
-    { providerId: "google", modelId: "antigravity-gemini-3.1-pro" },
-    { providerId: "google", modelId: "antigravity-gemini-3.8-flash-high" },
+const MEASURED_ROUTES = [
+    { providerId: "opencode", modelId: "kimi-k3", projectsIn: "kimiK3Compact" },
+    { providerId: "opencode-go", modelId: "glm-5.3", projectsIn: "glm53Compact" },
+    { providerId: "opencode-go", modelId: "deepseek-v4-pro", projectsIn: "deepseekV4ProCompact" },
+    {
+        providerId: "google",
+        modelId: "antigravity-gemini-3.8-flash-high",
+        projectsIn: "gemma4E4bItCompact",
+    },
 ] as const
-/** The one that is REGISTERED and bare, called out where the distinction is the subject. */
-const BARE_GEMINI_ROUTE = { providerId: "google", modelId: "antigravity-gemini-3.8-flash-high" }
-/** The control: a route that genuinely IS qualified, through the same fixture. */
+/** Every shipped compact profile, so a row can assert it did NOT reach a sibling's table. */
+const ALL_COMPACT = MEASURED_ROUTES.map((r) => r.projectsIn)
+/**
+ * The Phase-B route B-L6 did NOT measure, and the one that keeps `bytelen` a live answer.
+ *
+ * Gemini 3.1 Pro was withdrawn at L9-U and was never a hosted-parity subject: the campaign
+ * measured the 3.8 tier actually in use. It is the same provider and the same model family as a
+ * promoted route, which is what makes it the right negative — EP-4 forbids inheriting a sibling's
+ * evidence, and this is where that refusal shows up in the overflow path.
+ */
+const UNMEASURED_ROUTE = { providerId: "google", modelId: "antigravity-gemini-3.1-pro" }
+/** The measured Gemini tier, called out where the registered/unregistered contrast is the subject. */
+const MEASURED_GEMINI_ROUTE = { providerId: "google", modelId: "antigravity-gemini-3.8-flash-high" }
+/** The control: a Claude route, qualified by a different step, through the same fixture. */
 const EXACT_OPUS_ROUTE = { providerId: "anthropic", modelId: "claude-opus-5" }
 
 async function preparedRegistry(route: { providerId: string; modelId: string }) {
@@ -126,14 +150,30 @@ async function stagedPhaseBFixture(
     return f
 }
 
-describe("CP-ctx-058 L9-U - T7/B8: a WITHDRAWN Phase-B route projects in its declared incumbent", () => {
-    for (const route of WITHDRAWN_ROUTES) {
-        it(`${route.providerId}/${route.modelId} projects in BYTES, not a neighbouring profile`, async () => {
+describe("CP-ctx-058 B-L6 - T7/B8: a MEASURED hosted route projects in its OWN profile", () => {
+    for (const route of MEASURED_ROUTES) {
+        it(`${route.providerId}/${route.modelId} projects in ${route.projectsIn}, not bytes and not a neighbour`, async () => {
             const f = await stagedPhaseBFixture(route)
             const stepKind = resolveStepOverflowCounter(f.state, f.config, f.raw).kind
-            assert.equal(stepKind, "bytelen", "an unqualified non-Claude route projects in bytes")
-            // NAMED NEGATIVES: the four profiles L8a shipped and this landing withdrew. A successor
-            // who re-registers one without re-qualifying its route shows up HERE, rather than as a
+            assert.equal(
+                stepKind,
+                route.projectsIn,
+                "a measured hosted route projects in the profile its own campaign qualified",
+            )
+            // BYTES IS NOW THE NEGATIVE, and naming it keeps the inversion legible: this is the
+            // answer the route gave before promotion, so a regression that drops the route
+            // qualification lands exactly here.
+            assert.notEqual(stepKind, "bytelen", "a measured route no longer over-projects in bytes")
+            // NO NEIGHBOURING TABLE. Four vocabularies sit on four dependencies behind one engine,
+            // so a mis-bound route produces a confident number from the wrong table rather than an
+            // error — which nothing else in this file would notice.
+            for (const sibling of ALL_COMPACT) {
+                if (sibling === route.projectsIn) continue
+                assert.notEqual(stepKind, sibling, `${route.modelId} must not reach ${sibling}`)
+            }
+            // NAMED NEGATIVES: the four profiles L8a shipped and L9-U withdrew. They are NOT the
+            // profiles promoted here — those are the compact-core tables, minted under new ids —
+            // so a successor who restores a vendored vocabulary shows up HERE rather than as a
             // silently different projection basis nobody is looking at.
             for (const withdrawn of [
                 "kimiK3Literal",
@@ -146,22 +186,53 @@ describe("CP-ctx-058 L9-U - T7/B8: a WITHDRAWN Phase-B route projects in its dec
         })
     }
 
-    it("CONTROL: an exact Claude route does NOT reach bytes through the same fixture", async () => {
-        // Without this the five cases above are equally consistent with "this fixture always
-        // returns bytelen" - which would pass while the withdrawal had also broken Claude's
-        // projection basis. A Claude route resolves either its qualified profile or the incumbent
-        // that names its scaling; neither is bytes, and that is what discriminates.
+    it(`${UNMEASURED_ROUTE.providerId}/${UNMEASURED_ROUTE.modelId} was NOT measured and still projects in BYTES`, async () => {
+        // The declared incumbent for a non-Claude unknown is BYTE LENGTH, and bytes over-credit
+        // removals against a provider-measured base (CP §2.3) — so this is a live property with a
+        // known cost, not a null result. Without it the four rows above would be equally
+        // consistent with "this fixture qualifies every non-Claude route", which is precisely the
+        // family inheritance EP-4 refuses.
+        const f = await stagedPhaseBFixture(UNMEASURED_ROUTE)
+        const stepKind = resolveStepOverflowCounter(f.state, f.config, f.raw).kind
+        assert.equal(stepKind, "bytelen", "an unmeasured non-Claude route projects in bytes")
+        for (const compact of ALL_COMPACT) {
+            assert.notEqual(stepKind, compact, `an unmeasured route must not reach ${compact}`)
+        }
+    })
+
+    it("CONTROL: an exact Claude route reaches neither bytes nor any compact table", async () => {
+        // Claude qualifies through a DIFFERENT registry step than the four rows above, so this is
+        // the arm that fails if promotion widened the route-first branch over identities it should
+        // never have touched. It also keeps the whole suite honest: without it the rows above are
+        // equally consistent with "this fixture answers from the outgoing route unconditionally".
         const f = await stagedPhaseBFixture(EXACT_OPUS_ROUTE)
         const stepKind = resolveStepOverflowCounter(f.state, f.config, f.raw).kind
         assert.notEqual(stepKind, "bytelen", "the fixture does not return bytes unconditionally")
+        for (const compact of ALL_COMPACT) {
+            assert.notEqual(stepKind, compact, `a Claude route must not reach ${compact}`)
+        }
     })
 
-    it("THE REGISTERED-BARE PATH is not the unregistered path, though both end in bytes", async () => {
-        // Gemini 3.8 has a route entry; the other four have none. The OUTCOME is identical, which
-        // is precisely why the distinction needs asserting somewhere: a successor who deletes the
-        // bare entry, or who re-adds one of the four, breaks a different thing each time and this
-        // suite would otherwise report neither.
-        const f = await stagedPhaseBFixture(BARE_GEMINI_ROUTE)
-        assert.equal(resolveStepOverflowCounter(f.state, f.config, f.raw).kind, "bytelen")
+    it("THE REGISTERED PATH AND THE UNREGISTERED PATH NOW DIVERGE, and that is the promotion", async () => {
+        // ⚠ RE-AIMED AT B-L6. This leaf used to assert that the registered-BARE route and the
+        // unregistered ones reached the SAME answer, because the distinction was invisible in the
+        // outcome and needed pinning somewhere. Promotion removed the last bare route and made the
+        // distinction visible, so the leaf now asserts the divergence instead of the coincidence.
+        //
+        // TWO GEMINI ROUTES, SAME PROVIDER, SAME FAMILY, OPPOSITE ANSWERS through one fixture. The
+        // 3.8 tier was measured; 3.1 was not. A successor who drops the 3.8 registration collapses
+        // them onto bytes, and one who adds a family-wide entry collapses them onto the compact
+        // table — different edits, both caught here, and neither visible from either route alone.
+        const measured = await stagedPhaseBFixture(MEASURED_GEMINI_ROUTE)
+        const unmeasured = await stagedPhaseBFixture(UNMEASURED_ROUTE)
+        const measuredKind = resolveStepOverflowCounter(measured.state, measured.config, measured.raw).kind
+        const unmeasuredKind = resolveStepOverflowCounter(
+            unmeasured.state,
+            unmeasured.config,
+            unmeasured.raw,
+        ).kind
+        assert.equal(measuredKind, "gemma4E4bItCompact")
+        assert.equal(unmeasuredKind, "bytelen")
+        assert.notEqual(measuredKind, unmeasuredKind, "the tier suffix is the whole qualification")
     })
 })

@@ -227,19 +227,28 @@ function basisLine(block: string): string | null {
 
 const GPT = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: null } as const
 /**
- * CP-ctx-058 L9-U — the withdrawn routes, retained here as the SILENCE control.
+ * CP-ctx-058 L9-U — the withdrawn route, retained here as the SILENCE control.
  *
  * `google/antigravity-gemini-3.1-pro` and `opencode/kimi-k3` were this file's model-level and
- * route-level class proxies. Neither is registered now, so neither renders a policy — and that is
- * worth asserting rather than simply deleting, because the failure a successor would introduce is
- * re-registering one WITHOUT its policy and shipping a basis line that names an executable.
+ * route-level class proxies, and L9-U left both unregistered. B-L6 separated them: it measured the
+ * hosted routes actually in use and promoted Kimi to `exact`, while Gemini 3.1 was never measured
+ * and stays unregistered. So this constant keeps the silence-control duty alone — worth asserting
+ * rather than deleting, because the failure a successor would introduce is re-registering it
+ * WITHOUT a policy and shipping a basis line that names an executable.
  */
 const WITHDRAWN_GEMINI_3_1 = {
     providerId: "google",
     modelId: "antigravity-gemini-3.1-pro",
     apiModelId: "gemini-3.1-pro-preview",
 } as const
-const WITHDRAWN_KIMI = { providerId: "opencode", modelId: "kimi-k3", apiModelId: null } as const
+/**
+ * CP-ctx-058 B-L6 — Kimi, PROMOTED on measured hosted-route parity.
+ *
+ * Kept in this file rather than moved out because the property it now witnesses is this file's
+ * own: it is the only identity here that reaches step 1 with an `exact` admission, which is the
+ * exact contrast the GPT class proxy needs.
+ */
+const PROMOTED_KIMI = { providerId: "opencode", modelId: "kimi-k3", apiModelId: null } as const
 const EXACT_OPUS = {
     providerId: "anthropic",
     modelId: "claude-opus-5",
@@ -251,44 +260,82 @@ const EXACT_OPUS = {
 // ---------------------------------------------------------------------------------------------
 
 describe("CP-058 L8a item 1 — the topology basis line names the POLICY, never the executable", () => {
-    for (const [label, identity] of [
-        ["model-level (Gemini 3.1 Pro)", WITHDRAWN_GEMINI_3_1],
-        ["route-level (Kimi K3)", WITHDRAWN_KIMI],
-    ] as const) {
-        it(`WITHDRAWN ${label}: falls back to LEGACY and names no policy`, async () => {
-            // L8a rendered these as `declared fallback (<policy>)` — Gemini 3.1 at registry step 2
-            // and Kimi at step 1, which is what made this file's "at both levels" claim. The
-            // 2026-09-18 ruling withdrew both vocabularies, so both identities are unregistered and
-            // reach legacy arithmetic instead.
-            //
-            // ASSERTED RATHER THAN DELETED, because deleting proves nothing about the failure a
-            // successor would actually introduce: re-registering one of these WITHOUT a
-            // `classProxyId` renders `declared fallback (<counterId>)` and puts an EXECUTABLE in
-            // front of the user — the exact L4a defect this file exists to catch.
-            const { decision } = await liveDecision(identity)
-            assert.equal(decision.kind, "declared-fallback")
-            // `counterId` is `JSON.stringify([profileId, algorithmRevision, assetId])`, so the
-            // profile is read out of the triple rather than matched as a substring of the whole.
-            assert.equal(
-                decision.kind === "declared-fallback"
-                    ? (JSON.parse(decision.counterId) as string[])[0]
-                    : "MISSING",
-                LEGACY_BODY_COUNTER.profileId,
-                "premise: the count really was taken by the legacy counter",
-            )
-            assert.equal(
-                decision.kind === "declared-fallback" ? decision.classProxyId : "MISSING",
-                null,
-                "an unregistered route names no policy",
-            )
-            const block = topologyBlockFor(decision)
-            // The withdrawn executables must appear NOWHERE. Written as literals on purpose: the
-            // constants that used to name them are gone, and a successor who reintroduces either
-            // profile id into a rendered block should fail here.
-            assert.equal(block.includes("gemma4E4bItLiteral"), false)
-            assert.equal(block.includes("kimiK3Literal"), false)
-        })
-    }
+    it("WITHDRAWN model-level (Gemini 3.1 Pro): falls back to LEGACY and names no policy", async () => {
+        // L8a rendered this as `declared fallback (<policy>)` at registry step 2. The 2026-09-18
+        // ruling withdrew the vocabulary, so the identity is unregistered and reaches legacy
+        // arithmetic instead. B-L6 did NOT measure Gemini 3.1 — only the 3.8 tier in use — so this
+        // stays withdrawn and is now also the sibling control for the promoted 3.8 route.
+        //
+        // ASSERTED RATHER THAN DELETED, because deleting proves nothing about the failure a
+        // successor would actually introduce: re-registering it WITHOUT a `classProxyId` renders
+        // `declared fallback (<counterId>)` and puts an EXECUTABLE in front of the user — the exact
+        // L4a defect this file exists to catch.
+        const { decision } = await liveDecision(WITHDRAWN_GEMINI_3_1)
+        assert.equal(decision.kind, "declared-fallback")
+        // `counterId` is `JSON.stringify([profileId, algorithmRevision, assetId])`, so the
+        // profile is read out of the triple rather than matched as a substring of the whole.
+        assert.equal(
+            decision.kind === "declared-fallback"
+                ? (JSON.parse(decision.counterId) as string[])[0]
+                : "MISSING",
+            LEGACY_BODY_COUNTER.profileId,
+            "premise: the count really was taken by the legacy counter",
+        )
+        assert.equal(
+            decision.kind === "declared-fallback" ? decision.classProxyId : "MISSING",
+            null,
+            "an unregistered route names no policy",
+        )
+        const block = topologyBlockFor(decision)
+        // The withdrawn executables must appear NOWHERE. Written as literals on purpose: the
+        // constants that used to name them are gone, and a successor who reintroduces either
+        // profile id into a rendered block should fail here.
+        assert.equal(block.includes("gemma4E4bItLiteral"), false)
+        assert.equal(block.includes("kimiK3Literal"), false)
+    })
+
+    it("PROMOTED route-level (Kimi K3): renders NO basis line, and never its executable", async () => {
+        // ⚠ RE-AIMED AT B-L6, and the new aim is sharper than the one it replaces. This case was
+        // Kimi-as-withdrawn, asserting legacy arithmetic and no policy. B-L6 measured the gateway
+        // and promoted the route to `exact`, so what it now pins is the MODEL-VISIBLE CONSEQUENCE
+        // of that promotion at the one surface that renders a basis string.
+        //
+        // WHY THIS IS THE FILE'S BEST DISCRIMINATOR. Kimi and the GPT roster both resolve at
+        // registry STEP 1 (`route-qualification`). They differ only in ADMISSION — `exact` versus
+        // `class-proxy` — and that single field decides whether a line is rendered at all. The
+        // Opus control below reaches the same silence through step 2, so it cannot tell a
+        // step-1 regression from a correct one; this case can.
+        //
+        // AND IT IS A REMOVAL, NOT AN ADDITION. Before promotion this route rendered
+        // `basis: declared fallback (legacy-claude2)`. It now renders nothing, because a validated
+        // counter is unmarked (CP-047 §3.1). That is the only model-visible change the promotion
+        // makes, and it is asserted here rather than assumed.
+        const { decision } = await liveDecision(PROMOTED_KIMI)
+        assert.equal(decision.kind, "validated")
+        assert.equal(
+            decision.kind === "validated"
+                ? (JSON.parse(decision.counterId) as string[])[0]
+                : "MISSING",
+            "kimiK3Compact",
+            "premise: the count really was taken by Kimi's own counter, not legacy arithmetic",
+        )
+        assert.equal(
+            decision.kind === "validated" ? decision.classProxyId : "MISSING",
+            null,
+            "an exact route is keyed at itself and names no policy",
+        )
+        const block = topologyBlockFor(decision)
+        assert.equal(basisLine(block), null, "a validated counter is UNMARKED")
+        assert.equal(block.includes("declared fallback"), false)
+        // The EXECUTABLE must not leak, which is this file's standing duty. Both the shipped
+        // profile id and the withdrawn L8a one are checked: the first is what could leak now, the
+        // second is what a successor restoring the old vocabulary would leak.
+        assert.equal(block.includes("kimiK3Compact"), false)
+        assert.equal(block.includes("kimiK3Literal"), false)
+        // The block itself DID render — otherwise every absence above would prove only that the
+        // producer failed.
+        assert.match(block, /^fixed/m)
+    })
 
     it("THE LIVE PROXY: the GPT generation proxy renders its policy and never its executable", async () => {
         const { decision } = await liveDecision(GPT)

@@ -572,46 +572,104 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
             ] as const,
     ),
     // ---------------------------------------------------------------------------------------------
-    // CP-ctx-058 L9-U — the three hosted OPEN-WEIGHT routes are NOT registered here.
+    // CP-ctx-058 B-L6 — the four Phase-B hosted routes, PROMOTED on measured hosted-route parity.
     //
-    // L8a registered `opencode/kimi-k3`, `opencode-go/glm-5.3` and `opencode-go/deepseek-v4-pro` as
-    // `class-proxy` selections over vendored open-weight vocabularies. The user's 2026-09-18 ruling
-    // withdrew that RUNTIME FORM on resident memory (CP §7 B1, Rev 7): the vocabularies and their
-    // two JavaScript loaders do not ship, so there is no counter for these routes to select and
-    // registering them would name a profile the registry does not carry.
+    // WHAT CHANGED, AND WHY IT IS A DIFFERENT KIND OF EVIDENCE. L8a registered `opencode/kimi-k3`,
+    // `opencode-go/glm-5.3` and `opencode-go/deepseek-v4-pro` as `class-proxy` selections over
+    // vendored vocabularies; the user's 2026-09-18 ruling withdrew that RUNTIME FORM on resident
+    // memory (CP §7 B1, Rev 7) and L9-U removed the registrations entirely, because a withdrawn
+    // vocabulary leaves no counter for a route to select. The compact WASM core (B-L1..B-L4)
+    // restored the counters in a form that ships. B-L6 then supplied the thing NONE of that work
+    // had: evidence that the GATEWAY ACTUALLY SERVES THAT TOKENIZER.
     //
-    // They therefore take the declared fallback — legacy Claude-2 for ordinary counting, bytes for
-    // overflow — and disclose it once per session through the unqualified first-use notice, which
-    // is exactly the behaviour `google/antigravity-gemini-3.8-flash-high` below already has.
+    // Offline conformance — 210 / 229 / 1,476 / 217 rows against pinned official oracles — says the
+    // RULE is right. It says nothing about what `opencode-go`, `opencode` or the Antigravity tier
+    // serve. B-L6 measured that directly, per route, by provider input-usage differencing against a
+    // fixed control (runbook §6.2): 14 requests each, every target delta equal to this profile's
+    // committed prediction, envelope constant across all three controls, repeat stable, zero
+    // provider rejections. The predictions were committed BEFORE the first request (fixture
+    // `b6a41ce`), and a blind verifier re-derived every delta and verdict from the raw runs.
     //
-    // THE OFFLINE CONFORMANCE IS NOT LOST, and that is why this is a withdrawal rather than a
-    // failure: the counting rules were conformed exactly against pinned official artifacts
-    // (210 / 229 / 1,476 / 217 rows), and those corpora are retained in the evidence home as the
-    // compact WASM core's acceptance oracle. What does not ship is the JavaScript representation of
-    // the vocabularies, not the evidence that the rules were right.
+    // DISCRIMINATION WAS BUILT IN, NOT HOPED FOR. Each row was scored against FIVE rivals — the
+    // other three compact profiles, o200k, and the legacy Claude-2 estimator — and a row no rival
+    // disagreed with was refused as blind, as was any row predicting a zero delta (indistinguishable
+    // from the body never reaching the tokenizer). So a pass says the server runs THIS rule rather
+    // than merely something BPE-shaped.
     //
-    // AND DELIBERATELY STILL NO CATCH-ALL. There is no `DEFAULT_CLASS_PROXIES` pattern member for
-    // `opencode-go/*`: a prefix policy would let ANY model that gateway names — present or future,
-    // counted or not — inherit a qualification from its provider string alone, which is the
-    // uncorroborated-proxy admission EP-B's ordering exists to refuse.
+    // EACH ROUTE CITES ITS OWN EVIDENCE. Four separate result files, one per route: a shared
+    // campaign is not a shared qualification, and §4.5 exists to keep exactly that distinction.
+    //
+    // SCOPE — `known-limitation: <route>-position-fitness-final-user-only`. The lane measured the
+    // FINAL-USER position only. Every row is deliberately position-INSENSITIVE (interior whitespace
+    // only; no row ends in whitespace), so the ENCODING IDENTITY it establishes does not depend on
+    // the position it was measured in. Whether a backend TRANSFORMS tool bodies is a different
+    // question, unmeasured on these three transports, and owed as a bounded follow-up (~8 requests
+    // per route). Promotion stands on the first question: it moves these routes off the Claude-2
+    // general-purpose estimator onto the exact tokenizer, and no plausible body transformation is
+    // larger than the error that retires.
+    //
+    // AND STILL DELIBERATELY NO CATCH-ALL. There is no `DEFAULT_CLASS_PROXIES` pattern member for
+    // `opencode-go/*` or `opencode/*`. Each route below is named because each was MEASURED; a prefix
+    // policy would let ANY model those gateways name — present or future, counted or not — inherit a
+    // qualification from its provider string alone, which is the uncorroborated-proxy admission
+    // EP-B's ordering exists to refuse. `opencode-go/deepseek-v4.1-flash`, which production moved to
+    // on 2026-09-19, is a DIFFERENT MODEL and is deliberately absent: EP-4 forbids inheriting a
+    // sibling's evidence, however plausible the family resemblance.
+    //
+    // `apiModelId: null` / `corroboration: null` throughout, and both stay null on promotion. These
+    // are proxy routes that report no trustworthy API identity — that is the open cell, and an
+    // `exact` admission here is exact about WHICH ROUTE WAS MEASURED, not about a model identity the
+    // gateway never disclosed. Granting corroboration would let a future model entry be inherited by
+    // name; stating `null` keeps each route's answer independent of what is added to the table later,
+    // which is what an explicit route override is for.
     // ---------------------------------------------------------------------------------------------
-    // CP-ctx-058 L8a (R-G2) — Gemini 3.8 Flash: a BARE route, and that is the whole registration.
+    [
+        routeKey("opencode-go", "glm-5.3"),
+        Object.freeze({
+            providerId: "opencode-go",
+            modelId: "glm-5.3",
+            apiModelId: null,
+            corroboration: null,
+            bodyProfileId: "glm53Compact",
+            admission: "exact" as const,
+            evidenceRef:
+                "testing/model-tokenizers/cp-ctx-058/results/phase-b-hosted-parity-glm53-20260919.json",
+        }),
+    ] as const,
+    [
+        routeKey("opencode-go", "deepseek-v4-pro"),
+        Object.freeze({
+            providerId: "opencode-go",
+            modelId: "deepseek-v4-pro",
+            apiModelId: null,
+            corroboration: null,
+            bodyProfileId: "deepseekV4ProCompact",
+            admission: "exact" as const,
+            evidenceRef:
+                "testing/model-tokenizers/cp-ctx-058/results/phase-b-hosted-parity-deepseek-20260919.json",
+        }),
+    ] as const,
+    [
+        routeKey("opencode", "kimi-k3"),
+        Object.freeze({
+            providerId: "opencode",
+            modelId: "kimi-k3",
+            apiModelId: null,
+            corroboration: null,
+            bodyProfileId: "kimiK3Compact",
+            admission: "exact" as const,
+            evidenceRef:
+                "testing/model-tokenizers/cp-ctx-058/results/phase-b-hosted-parity-kimi-20260919.json",
+        }),
+    ] as const,
+    // Gemini 3.8 Flash High — the route whose mapping was purest inference until B-L6. The only
+    // prior evidence was that Google's own SDK maps `gemini-3.1-pro` to Gemma-4's vocabulary; B1 §8
+    // evaluated NO public mapping for 3.8 itself, which is why L8a left it BARE. It is now measured
+    // on the 3.8 tier directly, so the registration rests on this route's own counts rather than on
+    // a sibling's documented mapping.
     //
-    // It is registered so the route is KNOWN and so its resolution is pinned by a test, and it
-    // carries no `bodyProfileId`/`admission`/`evidenceRef` trio, so `routeSelfQualification`
-    // returns null and resolution falls through to the declared legacy fallback with
-    // `admission: "unavailable"`. B1 §8 evaluated NO public tokenizer mapping for this model — it
-    // is route-level runbook work — so there is nothing to qualify it with.
-    //
-    // `corroboration: null` IS RETAINED AT L9-U, and the reason has narrowed rather than lapsed.
-    // L8a's reason was that the provider-level `google` trust would otherwise let a live host
-    // reporting a non-null `gemini-…` identity reach step 2 and pick up the Gemini 3.1 Pro
-    // registration — a different model's evidence inherited through a namespace match. That
-    // specific hazard is gone with the registration and the `google` namespace themselves. What
-    // remains is the general one: this route reports no trustworthy identity, so granting it any
-    // corroboration would let a future model entry be inherited by name. Stating `null` keeps the
-    // route's answer independent of what is added to the table later, which is what an explicit
-    // route override is for.
+    // The tier is baked into the ROUTE ID: `-low`, `-medium` and `-tiered` are separate routes with
+    // no evidence here and are deliberately absent.
     [
         routeKey("google", "antigravity-gemini-3.8-flash-high"),
         Object.freeze({
@@ -619,6 +677,10 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
             modelId: "antigravity-gemini-3.8-flash-high",
             apiModelId: null,
             corroboration: null,
+            bodyProfileId: "gemma4E4bItCompact",
+            admission: "exact" as const,
+            evidenceRef:
+                "testing/model-tokenizers/cp-ctx-058/results/phase-b-hosted-parity-gemma4-20260919.json",
         }),
     ] as const,
 ])
