@@ -1,15 +1,15 @@
 {
     "schemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
     "asset": {
-        "assetId": "vocabulary-sha256:3ab4ae0f98f9d697bcaa7a674db663dce1aff390ad58834a6e44b3821f86738e",
+        "assetId": "vocabulary-sha256:0abe84ec451c5009fa33390b58d4a9392fee89a1e7425f4a030cb81fafcbc328",
         "kind": "vocabulary",
         "ruleId": "hf-bpe-bytelevel-r1",
         "vocabulary": "deepseek-v4-pro/deepseek-v4-pro.bpec.zst",
         "bytes": 984733,
         "sha256": "005fefac19e9bf808965035729508771d27a54a111f30da6e6a8316f32d2f814",
         "dataFiles": [],
-        "loaderAssetId": "wasm-sha256:9d51b8a6c30fb7fe41d1aadb1946d60ea6acb4f8441d750e2794ac7319e03fc5",
-        "closureSha256": "3ab4ae0f98f9d697bcaa7a674db663dce1aff390ad58834a6e44b3821f86738e"
+        "loaderAssetId": "wasm-sha256:6ea63d41d418dd76d8794bf9e6872f264264dcb1ef1536c951da8cff5c59c744",
+        "closureSha256": "0abe84ec451c5009fa33390b58d4a9392fee89a1e7425f4a030cb81fafcbc328"
     },
     "profiles": [
         {

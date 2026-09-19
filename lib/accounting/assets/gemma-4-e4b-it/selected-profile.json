@@ -1,15 +1,15 @@
 {
     "schemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
     "asset": {
-        "assetId": "vocabulary-sha256:294a1d80458e689beaeadeb784561c147636a79779a9727b62e3de699466b206",
+        "assetId": "vocabulary-sha256:bc1dd4b77a91f115dd34606e6e69247e01542c776e66e04c354b2ea53be61381",
         "kind": "vocabulary",
         "ruleId": "hf-bpe-spm-r1",
         "vocabulary": "gemma-4-e4b-it/gemma-4-e4b-it.bpec.zst",
         "bytes": 4129242,
         "sha256": "68e5ce0eeba47e9be43f03ac224e21663b7cf25e8856ca8946842b96c02fc4e3",
         "dataFiles": [],
-        "loaderAssetId": "wasm-sha256:9d51b8a6c30fb7fe41d1aadb1946d60ea6acb4f8441d750e2794ac7319e03fc5",
-        "closureSha256": "294a1d80458e689beaeadeb784561c147636a79779a9727b62e3de699466b206"
+        "loaderAssetId": "wasm-sha256:6ea63d41d418dd76d8794bf9e6872f264264dcb1ef1536c951da8cff5c59c744",
+        "closureSha256": "bc1dd4b77a91f115dd34606e6e69247e01542c776e66e04c354b2ea53be61381"
     },
     "profiles": [
         {

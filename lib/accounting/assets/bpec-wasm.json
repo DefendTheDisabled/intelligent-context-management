@@ -1,11 +1,11 @@
 {
     "schemaVersion": "cp-ctx-058:ordinary-body-runtime-v2",
     "asset": {
-        "assetId": "wasm-sha256:9d51b8a6c30fb7fe41d1aadb1946d60ea6acb4f8441d750e2794ac7319e03fc5",
+        "assetId": "wasm-sha256:6ea63d41d418dd76d8794bf9e6872f264264dcb1ef1536c951da8cff5c59c744",
         "kind": "wasm",
         "artifact": "bpec_wasm.wasm",
-        "bytes": 862521,
-        "sha256": "9d51b8a6c30fb7fe41d1aadb1946d60ea6acb4f8441d750e2794ac7319e03fc5",
+        "bytes": 862191,
+        "sha256": "6ea63d41d418dd76d8794bf9e6872f264264dcb1ef1536c951da8cff5c59c744",
         "imports": [],
         "requiredExports": [
             {
@@ -43,8 +43,8 @@
     "profiles": [],
     "provenance": {
         "candidateId": "bpec-wasm-compact-core",
-        "candidateRepositoryCommit": "09d2fa0b656b0247c337d4ed9973a4076b32f556",
-        "candidateManifestSha256": "c2d16fd5679b414f71364651b20608c04bf1f8a3bfd5970bde64974bf44c0180",
+        "candidateRepositoryCommit": "437a99cd8da6a03cb00be912381112fa278aa02a",
+        "candidateManifestSha256": "7724d37ee704455be94599c4b8c4b0d7810170de5e4615a2800608abd8ca8e44",
         "sourcePath": "tools/bpec-wasm",
         "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l2-node-24-windows.json"
     },
