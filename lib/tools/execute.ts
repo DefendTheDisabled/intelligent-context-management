@@ -359,6 +359,22 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             }
                         } catch (error) {
                             withdrawUnlandedDegrade()
+                            // CP-ctx-058 L10d — THE INTERNALS' NEW HOME, at the boundary where
+                            // the agent actually receives this error. `message` is now a plain
+                            // instruction the agent can act on; the exact diagnosis — which
+                            // sibling, which form, which guard refused — is recorded here for
+                            // the operator, who is the reader who can act on THAT.
+                            //
+                            // Read structurally rather than by importing the error class: any
+                            // commit-stage error that carries a `detail` is captured the same
+                            // way, so a later guard adopting the same split needs no edit here.
+                            const detail = (error as { detail?: unknown } | null)?.detail
+                            if (typeof detail === "string") {
+                                logger.warn("Management commit refused", {
+                                    detail,
+                                    toldTheAgent: (error as Error)?.message,
+                                })
+                            }
                             settleFailedManagementAttempt(state, logger, {
                                 stage: "commit",
                                 error,

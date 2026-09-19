@@ -97,12 +97,38 @@ import { extractOverflowPresentedToolContent } from "./overflow-protection"
 export type CertifiedSiblingDelta = number
 
 /**
+ * CP-ctx-058 L10d — what the AGENT reads when this batch refuses, single-homed.
+ *
+ * These throws reach the agent VERBATIM: `execute.ts` re-throws, and the tool framework presents
+ * the message as the `execute-management` result. The text they carried was written for whoever
+ * was debugging the commit path — "certified-closure valuer", "presented representation",
+ * `(CP-ctx-058 §5.3 step 4)` — which is the class CP-038's prompt contract excludes from
+ * agent-facing text: *"transform-layer internals … never appear in agent prompts."*
+ *
+ * ONE TEXT FOR ALL THREE, deliberately. The agent's situation is identical under every one of
+ * them — the batch did not apply, the queue is intact, and the next move is to re-stage or retry
+ * — so three phrasings would be three ways of saying the one thing it can act on. That is the
+ * same reasoning that collapsed the `fixed` row's six causes to one marker in this landing.
+ *
+ * The diagnosis is not lost: each site still constructs its own exact `detail`, which the commit
+ * boundary writes to the debug log.
+ */
+export const CERTIFIED_CLOSURE_AGENT_TEXT =
+    "ICM could not commit this batch; nothing was applied and your queue is retained. " +
+    "Re-stage or run execute-management again."
+
+/**
  * Raised when a certified member's presented before- or after-form cannot be resolved. Distinct
  * from a whole-part absence, which is a valid zero — see the module docblock.
+ *
+ * CP-ctx-058 L10d — THE SPLIT IS ENFORCED BY THE CONSTRUCTOR, not by each caller remembering it.
+ * `detail` is the operator's text and is what every site already passed; `message` is always the
+ * agent's. A site cannot accidentally publish internals to the agent, because it has no way to
+ * set `message` at all.
  */
 export class CertifiedClosurePresentationError extends Error {
-    constructor(message: string, readonly cause?: unknown) {
-        super(message)
+    constructor(readonly detail: string, readonly cause?: unknown) {
+        super(CERTIFIED_CLOSURE_AGENT_TEXT)
         this.name = "CertifiedClosurePresentationError"
     }
 }

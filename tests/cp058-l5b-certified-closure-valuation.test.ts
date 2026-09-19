@@ -16,6 +16,7 @@ import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
 import {
     createCertifiedSiblingValuer,
     CertifiedClosurePresentationError,
+    CERTIFIED_CLOSURE_AGENT_TEXT,
 } from "../lib/messages/certified-closure-valuation.js"
 import { deriveOutputAuthorityCandidate } from "../lib/state/exact-candidate-topology.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
@@ -533,10 +534,62 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
                 bindWith(f, () => {
                     throw new CertifiedClosurePresentationError("injected presentation failure")
                 }),
-                /injected presentation failure/,
+                // CP-ctx-058 L10d RE-AIMED, AND STRENGTHENED. This matched the injected text
+                // against `message`, which is now the agent's plain instruction rather than the
+                // diagnosis. The leaf's SUBJECT is unchanged - that a failing valuation
+                // propagates instead of committing an unvalued closure - so rather than weaken
+                // it to a bare class check, it now pins BOTH halves of the split this landing
+                // introduced: the operator keeps the diagnosis, the agent is told only what it
+                // can act on. A change that leaked internals back into `message` fails here.
+                (error: unknown) => {
+                    assert.ok(
+                        error instanceof CertifiedClosurePresentationError,
+                        `expected the presentation error, got: ${error}`,
+                    )
+                    assert.match(error.detail, /injected presentation failure/)
+                    assert.equal(error.message, CERTIFIED_CLOSURE_AGENT_TEXT)
+                    return true
+                },
                 "bind must propagate the failure so the caller retains the queue and lets " +
                     "withholding recovery proceed, rather than committing an unvalued closure",
             )
+        })
+
+        it("CP-ctx-058 L10d — THE REAL TOOL's agent-facing result carries no transform-layer internals", async () => {
+            // Driven through `createExecuteTool`, not through bind, because the census's concern
+            // is specifically what the AGENT reads as the `execute-management` result. This is a
+            // genuine certified-closure batch — the fixture's own premise above asserts it prunes
+            // `bodyBB` in a RETAINED parent — so the valuer really runs on this path.
+            const f = await stagedSiblingFixture()
+            const result: any = await f.execute()
+            const rendered = JSON.stringify(result)
+
+            // The vocabulary CP-038's prompt contract excludes from agent-facing text. Checked
+            // over the WHOLE result rather than a chosen field, so a wrapper that serialised an
+            // error's own properties — which is how `detail` could leak — fails here too.
+            for (const internal of [
+                "certified-closure valuer",
+                "certified sibling",
+                "real-summary correction",
+                "management-anchor side",
+                "recorded anchor side",
+                "counted contribution",
+                "presented representation",
+                "bodyless current form",
+                "CP-ctx-058",
+            ]) {
+                assert.equal(
+                    rendered.includes(internal),
+                    false,
+                    `the agent-facing execute result leaks '${internal}'`,
+                )
+            }
+
+            // POSITIVE CONTROL. Without this the loop above passes against an empty or errored
+            // result, which is the degenerate-absence failure this portfolio has paid for: every
+            // `includes(...) === false` is trivially true of a result that says nothing.
+            assert.equal(result?.isError, undefined, `the batch must apply, got: ${rendered}`)
+            assert.match(rendered, /Executed/, "the real tool must have rendered an execute result")
         })
 
         it("an ABSENT valuer on a batch that prunes siblings refuses to commit", async () => {

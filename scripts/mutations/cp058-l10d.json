@@ -1,0 +1,83 @@
+{
+  "landing": "CP-ctx-058 L10d - the `fixed` tier survives the observation cap (item 1); its row renders no cause (item 2); the reachable execute-management throws speak plainly (item 3). Does anything DETECT each of those being undone?",
+  "note": "ROWS ARE GROUPED BY ITEM, and each targets the ONE line that carries its item's behaviour rather than a neighbouring symptom. Two deliberate properties of this set. (1) EVERY `expectKills` ENTRY IS ASCII-ONLY, on purpose: the harness matches by literal `.Contains` against test names read from node, and this suite's names carry em-dashes and section signs. Calibration 5 in `cp058-mutations.ps1` exists because those characters arrive mojibaked through a non-UTF-8 console and then never compare equal - an instrument reporting a miss it did not have. Choosing ASCII substrings sidesteps the whole class rather than relying on the calibration holding. (2) `l10d-c` and its sibling clear are DISAMBIGUATED BY CONTEXT LINE: `state.firstReadingIdentityMemo = null` appears twice in `state.ts` - the whole-session reset and the resume - and `Set-Mutation` uses `String.Replace`, which would silently mutate BOTH and make the row measure two lifecycle sites at once. DISCLOSED, NOT FORCED: the item-3 real-tool leaf (`THE REAL TOOL's agent-facing result...`) has no row of its own. It guards a SUCCESSFUL execute against leaked internals, and no single-line mutation of the reworded throws reaches a path that does not throw; a row aimed at it would score off-target. It is defence in depth against a future wrapper that serialises error properties, which is a change no mutation here models.",
+  "knownRed": [],
+  "mutations": [
+    {
+      "id": "l10d-a",
+      "description": "ITEM 1 - THE FIX IS REMOVED. The memo is still captured and still consulted, but yields nothing, so attribution falls back to the two recent-biased sources exactly as before the landing. This is the defect itself, restored in its purest form: from the 33rd distinct assistant message the FIFO has evicted the first reading's observation and the binding names the newest reading, so the tier goes `unavailable` permanently. It must be caught by a leaf asserting a PRESENT count after the cap - an absence assertion would pass against a block that failed to render at all.",
+      "file": "lib/messages/context-observation.ts",
+      "find": "            ? memo.identity\n            : undefined",
+      "replace": "            ? undefined\n            : undefined",
+      "type": "type-1",
+      "expectKills": [
+        "row still carries a count on the step that evicts the first reading",
+        "System row follows the same repair"
+      ]
+    },
+    {
+      "id": "l10d-b",
+      "description": "ITEM 1 - THE ABSENCE GATE BECOMES A VALUE GATE. `!observations?.has(id)` asks whether the record is MISSING; `!observed` asks whether it is falsy, which is also true of a RECORDED CONFLICT - the `null` the provenance handler writes when a message's retries disagreed about the model. Under this mutation the slot answers where ICM deliberately refuses to, converting an established `unknown` into an attribution. The distinction is the whole reason the consult is gated on `has` rather than on the value, so a control must hold it.",
+      "file": "lib/messages/context-observation.ts",
+      "find": "        !observations?.has(firstReadingInfo.id)",
+      "replace": "        !observed",
+      "type": "type-1",
+      "expectKills": ["a RECORDED CONFLICT is not answered by the slot"]
+    },
+    {
+      "id": "l10d-c",
+      "description": "ITEM 1 - THE SLOT OUTLIVES A WHOLE-SESSION RESET. `resetSessionState` clears every other piece of identity evidence beside it (`ordinaryReadingIdentity`, the observations, the binding); leaving the memo standing would let it answer for a reading the state no longer represents. Anchored on its preceding comment line because the identical assignment also appears in `restoreFromPersistence`, and a bare find would mutate both sites at once.",
+      "file": "lib/state/state.ts",
+      "find": "    // reading this state no longer represents.\n    state.firstReadingIdentityMemo = null",
+      "replace": "    // reading this state no longer represents.",
+      "type": "type-1",
+      "expectKills": ["reset discards the slot with the rest of the identity evidence"]
+    },
+    {
+      "id": "l10d-d",
+      "description": "ITEM 1 - THE SLOT STOPS BEING KEYED BY MESSAGE. Consulting it whenever it is non-null, rather than only when it names THIS first reading, is what makes a memo dangerous: after compaction or deletion the session's first reading changes, and the slot would answer for the old one - attributing a counter to a message that is no longer the endpoint. The brief's own constraint is that a changed first reading falls back to the live path, and the key check is the entire mechanism enforcing it.",
+      "file": "lib/messages/context-observation.ts",
+      "find": "        memo?.messageId === firstReadingInfo.id &&",
+      "replace": "        memo !== null &&",
+      "type": "type-1",
+      "expectKills": ["when the FIRST READING CHANGES, the live path answers"]
+    },
+    {
+      "id": "l10d-e",
+      "description": "ITEM 2 - THE CAUSE PARENTHETICAL COMES BACK on the rendered row, which is exactly what the user struck. Must be caught by byte equality against the measured golden rather than by an absence check: the six goldens were captured through the production renderer at `d084d9b` BEFORE the edit, and the pre-removal pins prove this file can tell the two forms apart. The marker leaf must die too, since `unavailable (...)` no longer matches a bare-marker row.",
+      "file": "lib/messages/topology-surface.ts",
+      "find": "    const value = fixed.kind === \"count\" ? `~${formatTopologyTokens(fixed.tokens)}` : \"unavailable\"",
+      "replace": "    const value = fixed.kind === \"count\" ? `~${formatTopologyTokens(fixed.tokens)}` : `unavailable (${fixed.cause})`",
+      "type": "type-1",
+      "expectKills": [
+        "renders the golden row, byte for byte",
+        "six causes now render ONE row",
+        "THE MARKER SURVIVES",
+        "fixed renders a bare unavailable"
+      ]
+    },
+    {
+      "id": "l10d-f",
+      "description": "ITEM 2 - THE CAUSE IS DESTROYED RATHER THAN REHOMED. Dropping the spread leaves the row correctly bare while the diagnosis reaches nobody: the debug log has nothing to record and `/icm context` is the only surviving witness. This is the failure mode that would make item 2 a loss instead of a relocation, and it is invisible to every assertion about the rendered block - which is precisely why the re-aimed leaves in `cp058-l4-fixes` and `cp058-l4b-notices-and-gates` now assert the cause on the VIEW by equality rather than by a regex over the block.",
+      "file": "lib/messages/topology-adapter.ts",
+      "find": "        ...(fixed.kind === \"unavailable\" ? { fixedCause: fixed.cause } : {}),\n",
+      "replace": "",
+      "type": "type-1",
+      "expectKills": [
+        "publishes its cause on the view",
+        "still refuses a legacy basis",
+        "an endpoint the counter cannot measure withholds the tier",
+        "NO evidence at all is UNKNOWN"
+      ]
+    },
+    {
+      "id": "l10d-g",
+      "description": "ITEM 3 - THE INTERNALS ARE PUBLISHED TO THE AGENT AGAIN. `super(detail)` restores the pre-landing behaviour in one character: the agent reads `certified sibling <callId> resolves to a bodyless current form...` instead of a plain instruction, and the split the constructor exists to enforce is gone. The class was deliberately built so a call site CANNOT set `message`, so this is the only place the regression can be reintroduced.",
+      "file": "lib/messages/certified-closure-valuation.ts",
+      "find": "        super(CERTIFIED_CLOSURE_AGENT_TEXT)",
+      "replace": "        super(detail)",
+      "type": "type-1",
+      "expectKills": ["a FAILING valuation does not install"]
+    }
+  ]
+}
