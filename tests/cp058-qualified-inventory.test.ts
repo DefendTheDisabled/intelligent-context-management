@@ -82,8 +82,19 @@ describe("CP-ctx-058 INV — the checked-in qualified inventory", () => {
         // `assetId` too, because a vocabulary's closure includes its `loaderAssetId`. That is the
         // identity rule working as designed, not churn: a re-pack or rule revision re-mints
         // automatically rather than needing anyone to notice.
-        assert.equal(QUALIFIED_INVENTORY.assets.length, 6)
-        assert.equal(QUALIFIED_INVENTORY.profiles.length, 6)
+        //
+        // ⚠ ROSE TO SEVEN AND SEVEN AT B-L3, confirming the same prediction a second time: GLM-5.3
+        // added exactly ONE asset and ONE profile (`glm53Compact`), with no second engine — and this
+        // time the model needed a FEATURE the engine did not have. `ignore_merges` arrived as a flag
+        // bit and an APPENDED table section, so Gemma's and DeepSeek's packed tables are byte-
+        // identical under the extended layout and still bind: no re-pack, no format version bump.
+        //
+        // The engine's bytes moved again (862,191 → 910,013): +972 for the whole-pre-token lookup and
+        // +46,850 for the `unicode-case` tables GLM's `(?i:…)` pattern needs, which were established
+        // by a one-variable experiment rather than inherited. So all THREE vocabularies re-mint here,
+        // which is the same identity rule doing the same work — now over three dependents.
+        assert.equal(QUALIFIED_INVENTORY.assets.length, 7)
+        assert.equal(QUALIFIED_INVENTORY.profiles.length, 7)
 
         const opus = qualifiedWasmProfile("claudeUtokV5Opus")
         const sonnet = qualifiedWasmProfile("claudeUtokV5Sonnet")

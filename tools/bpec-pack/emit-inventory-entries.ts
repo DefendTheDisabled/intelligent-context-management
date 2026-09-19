@@ -162,6 +162,16 @@ const MODELS = [
         evidenceRef: "tests/fixtures/cp058-phase-b/deepseekV4ProLiteral.json",
         licenseFiles: ["NOTICES.md", "deepseek-v4-pro-MIT.txt"],
     },
+    {
+        dir: "glm-5-3",
+        profileId: "glm53Compact",
+        ruleId: "hf-bpe-bytelevel-r1",
+        algorithmRevision: "glm-5-3-bpec-hf-bpe-bytelevel-r1",
+        repository: "zai-org/GLM-5.3",
+        revision: "aca966e4e02791568aa6a4ced368624b3d897f42",
+        evidenceRef: "tests/fixtures/cp058-phase-b/glm53Literal.json",
+        licenseFiles: ["NOTICES.md", "glm-5-3-License.txt"],
+    },
 ] as const
 
 const vocabularyAssets = []

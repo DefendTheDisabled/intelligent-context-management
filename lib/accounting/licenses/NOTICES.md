@@ -40,11 +40,20 @@ resolved versions are pinned in `tools/bpec-wasm/Cargo.lock`.
 
 ## 3. Vocabulary tables read by `bpec_wasm.wasm`
 
-Each table is **packed offline from an upstream `tokenizer.json`** and contains **token ids and merge
-ranks only — no upstream token surface forms**. That is a property of both shipped rules rather than a
-policy: `hf-bpe-spm` resolves its merges to id pairs offline and initialises from code points, and
-`hf-bpe-bytelevel` initialises from a 256-entry byte→id map, so neither engine path ever reads a
-vocabulary string. The upstream artifacts themselves are not redistributed.
+Each table is **packed offline from an upstream `tokenizer.json`**. Gemma-4 and DeepSeek V4 Pro
+contain **token ids and merge ranks only — no upstream token surface forms**, and that is a property
+of their rules rather than a policy: `hf-bpe-spm` resolves its merges to id pairs offline and
+initialises from code points, and `hf-bpe-bytelevel` initialises from a 256-entry byte→id map, so
+neither engine path reads a vocabulary string in order to count.
+
+**GLM-5.3 is an exception, recorded here rather than left to be discovered in the bytes.** Its
+vocabulary sets HuggingFace's `ignore_merges`, which emits a single token for any pre-token that is
+itself a vocabulary entry — a membership test that cannot be performed without the surface bytes. Its
+table therefore carries **893 upstream surface forms, 8,492 bytes**, stored as decoded UTF-8 in sorted
+order. That set is the count-equivalent **reduction** of the 154,820-entry vocabulary, not the
+vocabulary: an entry that plain BPE already collapses to one symbol is omitted, because both paths
+agree on it without it. What remains is overwhelmingly space-prefixed word fragments — 416 CJK, 477
+Latin — with the longest at 31 bytes. The upstream artifacts themselves are not redistributed.
 
 - **DeepSeek V4 Pro** — `deepseek-ai/DeepSeek-V4-Pro`, revision `b5968e9190ef611bbf34a7229255be88a0e937c1`;
   `tokenizer.json` 6,367,146 bytes, SHA-256 `8f9f37ca37fdc4f5fd36d5cf4d3b0e8392edb4e894fd10cc0d70b4957c8633cf`.
@@ -58,6 +67,17 @@ vocabulary string. The upstream artifacts themselves are not redistributed.
   file in the tree. Google's terms page states that Gemma 4 is governed by the Gemma 4 licence rather
   than the older custom Gemma terms, so those terms are not silently imported. If a future revision
   becomes gated or adds a differing licence file, that is a new asset identity and returns for review.
+- **GLM-5.3** — `zai-org/GLM-5.3`, revision `aca966e4e02791568aa6a4ced368624b3d897f42`;
+  `tokenizer.json` 20,217,442 bytes, SHA-256 `19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d`.
+  **GLM-5.3 License**, from the pinned repository's own `LICENSE` (4,263 bytes, SHA-256
+  `96e1622099fc9d6b70c9760f007d99e66d7497eec636b63c60fe208401e9170c`). See `glm-5-3-License.txt`.
+  **Not a standard OSI licence**, and it is the one table carrying upstream surface forms, so its terms
+  are stated rather than summarised by reference: it grants use, copy, modify, merge, publish,
+  distribute, sublicense and sell, conditioned on retaining the notice and on legal compliance. One
+  further condition reaches commercial use — a Model-as-a-Service business whose aggregate revenue
+  exceeds US$10 billion over any consecutive 12 months must pass Z.AI's security review first — which
+  does not bind this use. A future revision adding or changing a licence file is a new asset identity
+  and returns for review, on the same terms as Gemma above.
 
 ## 4. Unicode data
 

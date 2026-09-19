@@ -62,6 +62,13 @@ const MODELS = [
         expect: "deepseekV4ProLiteral.json",
         note: "B-L2. The regex split chain and ByteLevel initialisation.",
     },
+    {
+        name: "glm-5-3",
+        rule: 2,
+        table: path.join(ASSETS, "glm-5-3", "glm-5-3.bpec.zst"),
+        expect: "glm53Literal.json",
+        note: "B-L3. Rule 2 again, plus `ignore_merges` and the only pattern needing `unicode-case`.",
+    },
 ]
 
 const runtime = typeof Bun !== "undefined" ? `bun ${Bun.version}` : `node ${process.versions.node}`

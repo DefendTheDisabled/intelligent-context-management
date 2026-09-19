@@ -1,15 +1,15 @@
 {
     "schemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
     "asset": {
-        "assetId": "vocabulary-sha256:bc1dd4b77a91f115dd34606e6e69247e01542c776e66e04c354b2ea53be61381",
+        "assetId": "vocabulary-sha256:cb6731e7ac0ff88a1a6644223172f8e621d6b59742847c2292172ac26d318869",
         "kind": "vocabulary",
         "ruleId": "hf-bpe-spm-r1",
         "vocabulary": "gemma-4-e4b-it/gemma-4-e4b-it.bpec.zst",
         "bytes": 4129242,
         "sha256": "68e5ce0eeba47e9be43f03ac224e21663b7cf25e8856ca8946842b96c02fc4e3",
         "dataFiles": [],
-        "loaderAssetId": "wasm-sha256:6ea63d41d418dd76d8794bf9e6872f264264dcb1ef1536c951da8cff5c59c744",
-        "closureSha256": "bc1dd4b77a91f115dd34606e6e69247e01542c776e66e04c354b2ea53be61381"
+        "loaderAssetId": "wasm-sha256:597734f2a9555ff573fa2094fe929b9654dd58538d93c39033e74495b38616c6",
+        "closureSha256": "cb6731e7ac0ff88a1a6644223172f8e621d6b59742847c2292172ac26d318869"
     },
     "profiles": [
         {
@@ -25,8 +25,8 @@
     "licenses": [
         {
             "file": "NOTICES.md",
-            "bytes": 6113,
-            "sha256": "94d61d7953ab95b2d2ce3985b0eebc5406e12536b7de2740d8647fa675ecdd34"
+            "bytes": 7941,
+            "sha256": "1ffe7d011703038889aee18280f1dcc0f2ad408301db26682468e7196056d94a"
         },
         {
             "file": "Apache-2.0.txt",

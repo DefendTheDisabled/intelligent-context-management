@@ -35,6 +35,11 @@ import {
     loadDeepseekV4ProCompactCounterSync,
 } from "./deepseek-v4-pro-compact.js"
 import {
+    GLM_5_3_COMPACT_DESCRIPTOR,
+    loadGlm53CompactCounter,
+    loadGlm53CompactCounterSync,
+} from "./glm-5-3-compact.js"
+import {
     loadO200kBodyCounter,
     loadO200kBodyCounterSync,
     O200K_BODY_COUNTER_DESCRIPTOR,
@@ -178,6 +183,21 @@ export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegis
             descriptor: DEEPSEEK_V4_PRO_COMPACT_DESCRIPTOR,
             load: loadDeepseekV4ProCompactCounter,
             loadSync: loadDeepseekV4ProCompactCounterSync,
+        }),
+        // CP-ctx-058 B-L3 — GLM-5.3, the THIRD vocabulary on that same engine, and the first whose
+        // rule needed something the engine did not already have: `ignore_merges`, arriving as a flag
+        // bit and an appended table section rather than a second binary or a format version bump.
+        // Three vocabularies on one compiled module is now the sharing claim's strongest form.
+        //
+        // Routed by nothing, for DeepSeek's reason rather than Gemma's: `opencode-go/glm-5.3` is a
+        // proxy with no evidence either way that it serves the open-weight tokenizer this table was
+        // packed from. Offline conformance establishes the RULE, never what a host serves; B-L6
+        // settles it. Its table is also the only one carrying upstream surface forms — 893 of them,
+        // the count-equivalent reduction of 154,820 — which `licenses/NOTICES.md` §3 records.
+        Object.freeze({
+            descriptor: GLM_5_3_COMPACT_DESCRIPTOR,
+            load: loadGlm53CompactCounter,
+            loadSync: loadGlm53CompactCounterSync,
         }),
     ])
 

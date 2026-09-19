@@ -64,10 +64,14 @@ export const PACKED_LICENSE_FILES: readonly string[] = Object.freeze([
  * could only ever agree with the data it came from, so it could not notice a closure that grew by a
  * file nobody intended. The golden is what makes such growth a review decision.
  *
- * Composition today: 8 asset files (3 WebAssembly artifacts + their 3 derived manifests, plus the
- * Gemma-4 packed table and its manifest) + 7 licence texts (`NOTICES.md`, `oh-my-pi-MIT.txt`,
- * `ctok-MIT.txt`, `xutf-MIT.txt`, `ruzstd-MIT.txt`, `Unicode-License.txt`, `Apache-2.0.txt`) + the
- * inventory itself.
+ * Composition today: 12 asset files (3 WebAssembly artifacts + their 3 derived manifests, plus three
+ * packed vocabulary tables and their three manifests) + 13 licence texts + the inventory itself.
+ *
+ * ⚠ THAT LINE WAS STALE UNTIL B-L3, and it is worth naming rather than quietly fixing. It described
+ * B-L1's closure (8 + 7 + 1 = 16) and survived B-L2 unchanged while the golden below moved to 23 —
+ * so the file carried a composition that no longer added up to its own pinned number. The golden
+ * itself never drifted, because three suites assert it; the prose beside it had no such gate. Read
+ * that as the limit of a comment: the number is guarded, its explanation is not.
  *
  * ⚠ FELL FROM 27 AT L9-U, and the fall was the whole landing rather than a tidy-up. The user's
  * 2026-09-18 ruling withdrew Phase B's four vendored vocabularies on resident memory, taking with
@@ -100,8 +104,23 @@ export const PACKED_LICENSE_FILES: readonly string[] = Object.freeze([
  * per-model cost. B-L3's GLM and B-L4's Kimi should add two asset files each plus their own model
  * licence, so 23 → 26 → 29 is the shape to expect; if a later landing adds more, that is again a
  * review decision and this number is where it surfaces.
+ *
+ * ⚠ ROSE 23 → 26 AT B-L3, and the prediction on the line above is CONFIRMED EXACTLY — which is the
+ * more interesting outcome of the two. GLM added the three files that paragraph named: its
+ * `.bpec.zst` packed table, its derived manifest, and `glm-5-3-License.txt`. Nothing else moved.
+ *
+ * The contrast with B-L2 is the point. There the plan said 18 and the truth was 23, and this golden
+ * is what surfaced the five unaccounted licence texts. Here the corrected model predicted 26 and
+ * got 26 — so the same gate that caught an error now evidences that the cost model is right, and in
+ * particular that the per-model cost really is two asset files plus one licence, with the crate
+ * licences a one-time closure cost rather than a recurring one. B-L4's Kimi is the remaining test of
+ * that: 29 if the model holds, and a review decision if it does not.
+ *
+ * Note what did NOT move again: the engine is still ONE artifact and one manifest, even though B-L3
+ * is the first landing whose model needed a FEATURE the engine lacked. `ignore_merges` arrived as a
+ * flag bit and an appended table section, so it cost engine BYTES (862,191 → 910,013) and no files.
  */
-export const PACKED_FILE_COUNT = 23
+export const PACKED_FILE_COUNT = 26
 
 /**
  * CP-ctx-058 A3 — the PACKAGE dependencies, and the fixture scaffolding the copier now requires of
