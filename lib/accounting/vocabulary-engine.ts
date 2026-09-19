@@ -422,6 +422,29 @@ function bindInstance(
             `Compact vocabulary engine implements rules 0x${(mask >>> 0).toString(16)}, which does not include rule ${ruleNumber} that this vocabulary is counted by`,
         )
     }
+    // ...AND the rule the TABLE ITSELF declares must be the same rule. The mask check above asks only
+    // whether the engine implements the rule the INVENTORY names; nothing asked whether the asset
+    // agrees. `count_text` dispatches on the table's own header byte, so an asset whose declared
+    // `ruleId` is wrong-but-implemented would bind and count by its table's rule instead — silently,
+    // and the identity closure would not notice, because it pins `ruleId` and the bytes TOGETHER
+    // against later tampering rather than against the two DISAGREEING when they were authored.
+    //
+    // B-L4 is what made this worth closing: with two implemented rules a wrong declaration was
+    // usually an unimplemented rule and refused by the mask; with three, the wrong declaration is
+    // more likely to name a rule some other model really uses. The table bytes are already
+    // digest-verified by the time they arrive here, so the whole close is one comparison, pre-bind,
+    // with no ABI change and nothing added to the hot path.
+    //
+    // A table too short to hold a header is left to `init_adopt` below, which refuses it and says so
+    // accurately; diagnosing that as a rule disagreement would be a worse answer, not an earlier one.
+    const ruleDeclaredByTable = table.byteLength > 5 ? table[5] : undefined
+    if (ruleDeclaredByTable !== undefined && ruleDeclaredByTable !== ruleNumber) {
+        throw initializationError(
+            "asset-integrity",
+            profileId,
+            `Packed table declares rule ${ruleDeclaredByTable} but this vocabulary is registered as rule ${ruleNumber}; the asset and its inventory entry disagree`,
+        )
+    }
     const alloc = exports.alloc
     const memory = exports.memory
     /* c8 ignore next 3 -- the ABI gate above and `compileEngine`'s requiredExports check cover this. */
