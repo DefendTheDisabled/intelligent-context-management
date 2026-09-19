@@ -175,9 +175,18 @@ describe("CP-047 §3.3 — carrier + U2 fits the futureIcmInjection allowance", 
 
     it("FIXTURE GUARD: the maximal topology is the 4a-measured maximum, not a degenerate render", () => {
         const topo = maximalTopology()
+        // CP-ctx-058 L10d RE-MEASURED: 845 -> 766. The `fixed` row no longer renders its cause,
+        // and this fixture drove that cause at its 80-code-point cap, so the maximum loses ~79
+        // characters. A RE-DERIVATION of the true maximum, not a relaxed bound - the budget, the
+        // three counter arms and the U2 high-water are untouched, exactly as at L10c's 969 -> 845.
+        //
+        // THE GUARD STILL DISCRIMINATES, and that is why the bound is not simply deleted: the
+        // three `includes` below assert each disclosure line is present, so a render that got
+        // shorter because a disclosure FAILED TO FIRE - the case this guard exists for - still
+        // fails there rather than passing on a lowered ceiling.
         assert.ok(
-            topo.length > 800,
-            `maximal topology rendered ${topo.length} chars; L10c re-measured 845 for this variant — a shorter render means the disclosures did not fire and the gate would be measured against the wrong surface`,
+            topo.length > 700,
+            `maximal topology rendered ${topo.length} chars; L10d re-measured 766 for this variant — a shorter render means the disclosures did not fire and the gate would be measured against the wrong surface`,
         )
         for (const line of ["unattributed text:", "withheld outputs:", "fixed"]) {
             assert.ok(topo.includes(line), `maximal topology is missing the '${line}' line`)

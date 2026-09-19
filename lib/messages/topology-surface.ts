@@ -53,9 +53,13 @@ export const TOPOLOGY_CLOSE = "</context-topology>"
  * the two real cases elsewhere instead: a globally unavailable counter "suppresses the numeric
  * grid rather than repeating unavailable in every cell" (the compact template below), and a known
  * partial "can be shown only as `partial`, never as the total". Cells therefore take exactly three
- * forms, and the causes ride the `fixed` line, the `unattributed` line, or the compact template —
- * each of which is full-width. This reading is an INFERENCE from §2.6's coverage rules, not a
- * quoted rule; it is recorded to the CP as such.
+ * forms, and a cause that is rendered at all rides a full-width line — the `unattributed` line or
+ * the compact template. This reading is an INFERENCE from §2.6's coverage rules, not a quoted
+ * rule; it is recorded to the CP as such.
+ *
+ * CP-ctx-058 L10d — THE `fixed` LINE NO LONGER CARRIES A CAUSE and is struck from that list. It
+ * is full-width and could carry one; it renders a bare `unavailable` because the cause fails the
+ * recipient-action test there, not because the line cannot hold it. See `renderFixed`.
  */
 export type TopologyCell =
     | { readonly kind: "count"; readonly tokens: number }
@@ -72,7 +76,15 @@ export interface TopologyBand {
     readonly bodyProtected?: TopologyCell
 }
 
-/** §2.6/§3.1 — the `fixed` line always renders; it is a quantity, never a default (D-12). */
+/**
+ * §2.6/§3.1 — the `fixed` line always renders; it is a quantity, never a default (D-12).
+ *
+ * `cause` SURVIVES CP-ctx-058 L10d even though the block stopped rendering it. The value is still
+ * the honest one — a named absence rather than a substituted zero — and two surfaces whose
+ * readers can act on it consume the field: the adapter lifts it onto `TopologyView.fixedCause`
+ * for the debug log, and `/icm context` derives the same tier and prints the cause in full.
+ * Dropping the field to match the render would destroy the fact at its source.
+ */
 export type FixedValue =
     | { readonly kind: "count"; readonly tokens: number }
     | { readonly kind: "unavailable"; readonly cause: string }
@@ -229,11 +241,29 @@ function renderBand(label: string, band: TopologyBand, withBodyProtected: boolea
     return placeRight(line, EDGE.bodyProtected, cellText(band.bodyProtected ?? { kind: "zero" }))
 }
 
+/**
+ * CP-ctx-058 L10d — THE CAUSE PARENTHETICAL IS GONE; THE MARKER STAYS.
+ *
+ * The user's 2026-09-18 standard: a string earns its place only if its recipient can act
+ * differently for having read it. The two halves of this row answer that test oppositely, which
+ * is why one goes and one stays:
+ *
+ *  · `unavailable` ITSELF IS ACTIONABLE and must never be dropped. Without it a reader has no way
+ *    to tell a withheld tier from a tier that is genuinely zero, and would subtract a missing
+ *    number from the totals beside it. That is the fabrication D-8 removed, arriving by omission.
+ *  · THE CAUSE IS NOT. This tier is the system prompt plus tool definitions. An agent cannot
+ *    manage it, cannot re-count it, and cannot repair a counter attribution — so whether the
+ *    endpoint was uncountable, measured under another counter, or unattributable, its next action
+ *    is identical. Six different phrasings of "and you can do nothing about it" spend six
+ *    different amounts of attention for one behaviour.
+ *
+ * THE CAUSE IS NOT LOST, it is rehomed to the two surfaces whose readers CAN act on it: the debug
+ * log (`Topology fixed tier withheld`, fed by `TopologyView.fixedCause`) and `/icm context`, which
+ * a human types and which still renders `unavailable (<cause>)` in full. That is the same
+ * solicited-versus-pushed split the L10a and L10c rulings drew.
+ */
 function renderFixed(fixed: FixedValue): string {
-    const value =
-        fixed.kind === "count"
-            ? `~${formatTopologyTokens(fixed.tokens)}`
-            : `unavailable (${fixed.cause})`
+    const value = fixed.kind === "count" ? `~${formatTopologyTokens(fixed.tokens)}` : "unavailable"
     let line = placeRight("fixed", FIXED_VALUE_EDGE, value)
     if (line.length < FIXED_LABEL_COLUMN) line = line + " ".repeat(FIXED_LABEL_COLUMN - line.length)
     else line = line + "   "

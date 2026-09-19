@@ -255,6 +255,18 @@ describe("CP-ctx-047 S5 - the fixed tier selects the AUTHORED opening prompt", (
             userMessage("u_callback", [textPart("<task_result>DELIVERED</task_result>", { synthetic: true })], 50),
             assistantWithReading(200),
         ])
-        assert.match(fixedLine(block), /unavailable \(no first user message in this session\)/)
+        // CP-ctx-058 L10d — the row no longer names the cause, so this asserts the tier is
+        // WITHHELD and that no cause leaked into the block. The leaf's subject is unchanged and
+        // the discriminating pair still holds: the authored case above asserts an exact figure,
+        // this one asserts no figure at all, so a repair that admitted host content as a
+        // fallback endpoint still fails here.
+        //
+        // WHAT THIS LEAF CAN NO LONGER SEE, stated rather than left implicit: WHICH cause was
+        // recorded. This harness drives `buildTopologyBlock`, which returns only the rendered
+        // string; `TopologyView.fixedCause` carries the identity and is asserted in
+        // `cp058-l10d-fixed-cause-render.test.ts`. Converting this file's harness to the view
+        // would be a wider change than the claim warrants.
+        assert.match(fixedLine(block), /^fixed\s+unavailable\s+system prompt, tool definitions$/)
+        assert.equal(block.includes("no first user message in this session"), false)
     })
 })

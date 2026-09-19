@@ -345,13 +345,17 @@ describe("CP-047 §3.2 / §5.2 — body-protected is omitted, never a false zero
 })
 
 describe("CP-047 §2.6 — the fixed line and the compact template", () => {
-    it("fixed renders unavailable with its cause, and keeps naming the tier", () => {
-        const r = renderTopology({
-            ...EXAMPLE,
-            fixed: { kind: "unavailable", cause: "no first provider reading" },
-        })
+    it("fixed renders a bare unavailable, and keeps naming the tier", () => {
+        // CP-ctx-058 L10d — the cause parenthetical is gone from this row on the user's
+        // actionability ruling; the MARKER and the tier label stay, because a reader who cannot
+        // tell a withheld tier from an empty one would subtract a missing number.
+        const cause = "no first provider reading"
+        const r = renderTopology({ ...EXAMPLE, fixed: { kind: "unavailable", cause } })
         const fixed = gridLines(r)[6]
-        assert.match(fixed, /^fixed\s+unavailable \(no first provider reading\)\s+system prompt, tool definitions$/)
+        assert.match(fixed, /^fixed\s+unavailable\s+system prompt, tool definitions$/)
+        // Asserted against the WHOLE block, not just this row: the cause must not have been
+        // relocated into some other line rather than withheld.
+        assert.equal(r.includes(cause), false, "the cause must not appear anywhere in the block")
         assert.equal(/~0\b/.test(fixed), false, "never a clamped zero")
     })
 

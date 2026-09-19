@@ -232,6 +232,20 @@ export interface TopologyView {
     readonly block: string
     /** §4.4's observer cache, captured from the same census this block rendered. */
     readonly spine: ObservationSpine
+    /**
+     * CP-ctx-058 L10d — WHY the `fixed` tier was withheld, for the operator surface only.
+     *
+     * The block stopped rendering this (see `renderFixed`): the tier is the system prompt and
+     * tool definitions, so no cause changes what an agent can do. It is lifted out here instead
+     * of being discarded, because the operator diagnosing a withheld tier is exactly the reader
+     * who CAN act on it. Absent when the tier carries a figure, and absent on the compact
+     * template, which has no tier to withhold and states its own cause in the block.
+     *
+     * Carried on the view rather than logged in the adapter deliberately: this module takes no
+     * logger, and threading one through it to emit a single diagnostic would widen a pure
+     * rendering seam for the sake of one line the caller can already write.
+     */
+    readonly fixedCause?: string
 }
 
 export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
@@ -414,6 +428,11 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
                 ? renderTopology(observation.input)
                 : renderTopologyUnavailable(observation.cause),
         spine,
+        // CP-ctx-058 L10d — the cause the row no longer prints, handed to the caller that has a
+        // logger. Spread so the key is ABSENT rather than `undefined` when the tier is available:
+        // a present-but-undefined field would make "no cause" and "cause not derived" the same
+        // shape to any consumer that tests for the key.
+        ...(fixed.kind === "unavailable" ? { fixedCause: fixed.cause } : {}),
     }
 }
 

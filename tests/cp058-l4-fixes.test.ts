@@ -124,12 +124,26 @@ describe("CP-058 L4 fix — cold-resume evidence and the absence case (R2)", () 
         const { state, messages } = await coldResumed()
         state.modelLimitsFor = { ...INJECTED_OPUS_IDENTITY }
         const view = buildTopologyView(adapterInput(state, messages))
+        // CP-ctx-058 L10d — RE-AIMED BECAUSE IT WENT HOLLOW, not because it failed. This asked
+        // the BLOCK whether it carried a cause string. The block stopped carrying causes at all
+        // in this landing, so both assertions became trivially true and the leaf would have
+        // passed against a tier that was withheld for either reason — the degrading-absence
+        // failure this portfolio has already paid for twice.
+        //
+        // Re-aimed at the surface that now carries the fact, and STRENGTHENED to assert the
+        // positive state rather than only the two absences: the tier is published, so there is
+        // no cause at all and the row shows a figure.
         assert.equal(
-            new RegExp(FIXED_TIER_CAUSES.endpointBasisMismatch).test(view.block),
-            false,
+            view.fixedCause,
+            undefined,
             "a matching reading must not be withheld merely because a restore cleared observations",
         )
-        assert.equal(new RegExp(FIXED_TIER_CAUSES.endpointIdentityUnknown).test(view.block), false)
+        assert.match(
+            view.block,
+            /^fixed\s+~\d/m,
+            "the tier must actually render a figure; an absent cause alone would also be true " +
+                "of a block that failed to render",
+        )
     })
 
     it("the retained BINDING still refuses a legacy basis — withheld, mismatch", async () => {
@@ -141,7 +155,11 @@ describe("CP-058 L4 fix — cold-resume evidence and the absence case (R2)", () 
         // `unavailable (noCurrentRequest)` and no block at all — a different case, not this one.)
         state.ordinaryCounterEpoch = null
         const view = buildTopologyView(adapterInput(state, messages))
-        assert.match(view.block, new RegExp(FIXED_TIER_CAUSES.endpointBasisMismatch))
+        // CP-ctx-058 L10d — the cause moved off the rendered row onto the view, where the debug
+        // log reads it. Asserted by EQUALITY rather than by a regex over the block, which is
+        // strictly sharper: it distinguishes this diagnosis from the other five.
+        assert.equal(view.fixedCause, FIXED_TIER_CAUSES.endpointBasisMismatch)
+        assert.match(view.block, /^fixed\s+unavailable/m, "the row must still mark it withheld")
     })
 
     it("⚠ NO evidence at all is UNKNOWN, never legacy arithmetic", async () => {
@@ -151,12 +169,16 @@ describe("CP-058 L4 fix — cold-resume evidence and the absence case (R2)", () 
         const state: any = createSessionState(registry)
         state.sessionId = "ses_t"
         const view = buildTopologyView(adapterInput(state, conversation()))
-        assert.match(view.block, new RegExp(FIXED_TIER_CAUSES.endpointIdentityUnknown))
+        // CP-ctx-058 L10d — re-aimed to the view. Equality carries BOTH halves this leaf needs:
+        // it is the unknown diagnosis, and it is therefore not the mismatch one. The old pair of
+        // block regexes could only say "one string present, another absent", which after this
+        // landing would have been "neither present" and passed vacuously.
         assert.equal(
-            new RegExp(FIXED_TIER_CAUSES.endpointBasisMismatch).test(view.block),
-            false,
+            view.fixedCause,
+            FIXED_TIER_CAUSES.endpointIdentityUnknown,
             "an unattributable reading is a different diagnosis from a known mismatch",
         )
+        assert.match(view.block, /^fixed\s+unavailable/m, "the row must still mark it withheld")
     })
 
     it("the comparison costs no engine load — `synchronousFallbacks()` stays empty", async () => {

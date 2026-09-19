@@ -227,10 +227,18 @@ describe("CP-058 L4b — the gates hold THROUGH the adapter", () => {
         state.sessionId = "ses_t"
         const messages = conversationWithTwoPartOpening()
         const view = buildTopologyView(adapterInputWithProductionCounter(state, messages))
+        // CP-ctx-058 L10d — the cause is asserted on the view, which is where it now travels to
+        // the debug log; the ROW is asserted to still mark the tier withheld. Together these
+        // keep the leaf's original claim intact: no fabricated tier, and the diagnosis survives.
+        assert.equal(
+            view.fixedCause,
+            FIXED_TIER_CAUSES.endpointUncountable,
+            "a fabricated tier is what the `?? 0` produced; the cause must be recorded instead",
+        )
         assert.match(
             view.block,
-            new RegExp(FIXED_TIER_CAUSES.endpointUncountable),
-            "a fabricated tier is what the `?? 0` produced; the cause must appear instead",
+            /^fixed\s+unavailable/m,
+            "the row must mark the tier withheld rather than publishing a fabricated figure",
         )
     })
 
@@ -265,7 +273,11 @@ describe("CP-058 L4b — the gates hold THROUGH the adapter", () => {
         // Under the defect this was ACCEPTED and published a cross-basis subtraction.
         const { state, messages } = await opusReadingSession()
         const view = buildTopologyView(adapterInputWithProductionCounter(state, messages))
-        assert.match(view.block, new RegExp(FIXED_TIER_CAUSES.endpointBasisMismatch))
+        // CP-ctx-058 L10d — re-aimed to the view, by equality. This is the ACCEPT half of the
+        // discriminating pair the comment above describes, so naming the exact cause matters:
+        // a block regex could not distinguish a mismatch from any other withholding.
+        assert.equal(view.fixedCause, FIXED_TIER_CAUSES.endpointBasisMismatch)
+        assert.match(view.block, /^fixed\s+unavailable/m, "the row must still mark it withheld")
     })
 
     it("Opus reading, OPUS basis → the tier is PUBLISHED through the adapter", async () => {

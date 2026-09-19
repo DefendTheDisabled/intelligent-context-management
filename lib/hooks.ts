@@ -2919,6 +2919,19 @@ export function createChatMessageTransformHandler(
                 omitBodyProtected: checkpointRender,
             })
             topologyBlock = topologyView.block
+            // CP-ctx-058 L10d — THE CAUSE'S NEW HOME. The `fixed` row now prints a bare
+            // `unavailable`, because no cause changes what an agent can do about a tier made of
+            // the system prompt and tool definitions. The operator diagnosing a withheld tier is
+            // the reader who CAN act on it, so the cause is recorded here and rendered in full by
+            // `/icm context` on request — the solicited-versus-pushed split the L10a and L10c
+            // rulings drew. `currentStep` travels with it because the withholding this most
+            // often reports is step-conditioned.
+            if (topologyView.fixedCause !== undefined) {
+                logger.debug("Topology fixed tier withheld", {
+                    cause: topologyView.fixedCause,
+                    currentStep: state.currentStep,
+                })
+            }
             if (managementRender) {
                 // CP-ctx-047 §4.4 - publish the observer cache from the SAME walk that rendered
                 // the block above. Gated with the block rather than captured unconditionally
