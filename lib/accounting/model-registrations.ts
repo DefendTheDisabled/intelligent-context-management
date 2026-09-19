@@ -538,9 +538,17 @@ export const O200K_REFERENCE_EVIDENCE_REF =
  * What changed at L9-U is the POPULATION, not the rule. L8a added three self-qualifying open-weight
  * routes beside one bare route, and keyed Gemini 3.1 Pro at the model level. The user's 2026-09-18
  * ruling withdrew the vendored-vocabulary runtime form those four selections depended on, so the
- * three route entries and the Gemini 3.1 model entry are gone. `google/antigravity-gemini-3.8-flash-high`
- * is now the ONLY bare route here, and the four withdrawn routes reach the same declared fallback
- * by carrying no registration at all — which the disclosure suite pins for all five together.
+ * three route entries and the Gemini 3.1 model entry are gone. At L9-U
+ * `google/antigravity-gemini-3.8-flash-high` was the ONLY bare route here, and the four withdrawn
+ * routes reached the same declared fallback by carrying no registration at all — which the
+ * disclosure suite pinned for all five together.
+ *
+ * ⚠ THE POPULATION MOVED AGAIN AT B-L6, AND THE BARE CLASS IS NOW EMPTY — corrected at B-L6b,
+ * where the stale present tense was found. B-L6 promoted all four Phase-B routes on measured
+ * hosted parity, which included giving Gemini 3.8 the trio it deliberately lacked, so no bare
+ * route survives (`cp058-route-first-registry.test.ts` asserts exactly that). The L8a RULE above
+ * is untouched and still the design's way of saying "known, and no counter"; it simply has no
+ * member today, and a successor re-introducing one is making a real design choice.
  */
 export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immutableMap<
     string,
@@ -612,9 +620,19 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
     // `opencode-go/*` or `opencode/*`. Each route below is named because each was MEASURED; a prefix
     // policy would let ANY model those gateways name — present or future, counted or not — inherit a
     // qualification from its provider string alone, which is the uncorroborated-proxy admission
-    // EP-B's ordering exists to refuse. `opencode-go/deepseek-v4.1-flash`, which production moved to
-    // on 2026-09-19, is a DIFFERENT MODEL and is deliberately absent: EP-4 forbids inheriting a
-    // sibling's evidence, however plausible the family resemblance.
+    // EP-B's ordering exists to refuse.
+    //
+    // ⚠ B-L6b SUPERSEDES ONE SENTENCE HERE, AND IT IS WORTH READING AS A SUPERSESSION RATHER THAN A
+    // RETRACTION. B-L6 wrote that `opencode-go/deepseek-v4.1-flash` — which production moved to on
+    // 2026-09-19 — "is a DIFFERENT MODEL and is deliberately absent: EP-4 forbids inheriting a
+    // sibling's evidence". That route is now PRESENT, immediately below `deepseek-v4-pro`. Nothing
+    // in the rule changed: it is present because it ran its OWN 16-request lane and produced its
+    // OWN evidence file, not because V4 Pro passed. EP-4 is what made B-L6b cost 16 requests instead
+    // of one line. `opencode-go/glm-5.3-flash` — moved in the SAME config commit — is the sibling
+    // that remains deliberately absent, and it is the sharper example: its tokenizer table is
+    // digest-IDENTICAL to the registered `glm-5.3`'s, and it is STILL not registered, because its
+    // hosted lane is UNDETERMINED. An identical table licenses a PROFILE; only a measured route
+    // licenses a ROUTE.
     //
     // `apiModelId: null` / `corroboration: null` throughout, and both stay null on promotion. These
     // are proxy routes that report no trustworthy API identity — that is the open cell, and an
@@ -647,6 +665,62 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
             admission: "exact" as const,
             evidenceRef:
                 "testing/model-tokenizers/cp-ctx-058/results/phase-b-hosted-parity-deepseek-20260919.json",
+        }),
+    ] as const,
+    // ---------------------------------------------------------------------------------------------
+    // CP-ctx-058 B-L6b — `opencode-go/deepseek-v4.1-flash`, the route PRODUCTION ACTUALLY RUNS.
+    //
+    // WHY IT IS A SEPARATE ENTRY AND NOT A WIDENED ONE. Config `a78f6e1` (2026-09-19T00:09-05:00)
+    // moved `associate-deep` from `deepseek-v4-pro` to `deepseek-v4.1-flash` — hours before B-L6
+    // qualified the base route. So B-L6 promoted a route the roster had already left, and the route
+    // the roster arrived at was unregistered. This entry closes that gap for THIS route only.
+    //
+    // THE TAXONOMY CASE IS §7's "New exact model ID, same candidate profile", and both halves were
+    // paid. (1) The TABLE: `deepseek-ai/DeepSeek-V4.1-Flash`'s published `tokenizer.json` was run
+    // through the SHIPPED packer and produced a container digest-IDENTICAL to the one already packed
+    // for V4 Pro (`005fefac…`). The two sources differ by 111 bytes — 110 inside `added_tokens` (9 of
+    // 1,283 entries renamed at the SAME ids) and one trailing newline — while `model.vocab` (128,000),
+    // `model.merges` (127,741, order identical), `pre_tokenizer` and `normalizer` are byte-identical,
+    // and the packer reads no `added_tokens` at all (census 0 references, asserted with a firing
+    // probe). Calibrated four ways before it would report: repacking the two pinned sources
+    // reproduces both shipped digests; transposing two adjacent merge RANKS moves the digest;
+    // rewriting two `added_tokens` does not. Evidence
+    // `testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-identity-20260919.json`.
+    // (2) The ROUTE: 16 requests, 0 rejections, envelope constant at 175 across all three `x`
+    // controls, `cacheRead` 0 throughout, repeat stable, and all 12 committed rows equal to their
+    // predictions — re-derived from the raw runs by a blind verifier. Identity establishes that the
+    // two tokenizers induce the same counting function; the lane establishes that the gateway SERVES
+    // it. Neither substitutes for the other, which is why this route cites its own file below.
+    //
+    // THE ROW THAT MAKES THE SHARED PROFILE SAFE, and it was added for exactly this question. The
+    // ONE population where the two published tokenizers differ is the nine renamed `added_tokens`.
+    // Two rows put V4.1-only specials — `<｜System｜>` (id 128799) and `<｜deepseek_image｜>` (129264)
+    // — into the request BODY as ordinary text, predicted under both hypotheses before the run, and
+    // both returned the LITERAL count (6 and 8; the "special is active" arm predicted 2). The
+    // gateway treats a body-embedded special as text, exactly as this packed table does. So ICM's
+    // `added_tokens: []` policy matches the server on the only surface that could have diverged, and
+    // NO F-6-class body-fidelity limitation is owed for this route.
+    //
+    // SCOPE, unchanged from B-L6 and restated because it is per-route:
+    // `known-limitation: opencode-go-deepseek-v4-1-flash-position-fitness-final-user-only`. The lane
+    // measured the FINAL-USER position only; every row is deliberately position-INSENSITIVE. Backend
+    // identity is NOT witnessed (`backendWitness` empty on all 16 runs — the persisted assistant row
+    // holds no field carrying a resolved backend identity, and `persistedModelID` is the route label
+    // as configured). This is therefore a ROUTE-LEVEL qualification under EP-4, with the same
+    // re-qualification trigger as its four siblings: re-run the lane if the gateway's backend
+    // mapping changes. `apiModelId: null` / `corroboration: null` encode the absence.
+    // ---------------------------------------------------------------------------------------------
+    [
+        routeKey("opencode-go", "deepseek-v4.1-flash"),
+        Object.freeze({
+            providerId: "opencode-go",
+            modelId: "deepseek-v4.1-flash",
+            apiModelId: null,
+            corroboration: null,
+            bodyProfileId: "deepseekV4ProCompact",
+            admission: "exact" as const,
+            evidenceRef:
+                "testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-parity-deepseek-v41-flash-retry-20260919.json",
         }),
     ] as const,
     [

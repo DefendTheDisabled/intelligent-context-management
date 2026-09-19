@@ -1,0 +1,68 @@
+{
+    "landing": "CP-ctx-058 B-L6b - opencode-go/deepseek-v4.1-flash PROMOTED on its own measured lane; glm-5.3-flash deliberately absent",
+    "note": "knownRed is EMPTY and that is a declaration: after this landing's edits the tree runs 4554/4553 pass/0 fail/0 cancelled/1 skip with zero `not ok` at any depth, so any failing leaf under a mutation is that mutation's. EVERY `find` WAS PROVEN TO MATCH EXACTLY ONCE before this manifest was authored, and the proof was itself corrected mid-flight, which is worth recording: `model-registrations.ts` is a CRLF file, so a first uniqueness check written with LF patterns reported 0 matches for every multi-line anchor. That is not what the harness does - calibration 3 rewrites each pattern into the file's own newline before matching - so the check was measuring a different question than the one that governs. Re-run with the harness's own normalization, all four anchors resolve exactly once. WHAT MOVED SINCE l6, AND WHY NO ROW HERE USES A BARE BINDING ANCHOR. This landing makes `bodyProfileId: \"deepseekV4ProCompact\",` occur TWICE (the base route and this one) and `admission: \"exact\" as const,` occur SEVEN times (was six). Both are therefore unusable as anchors, and every row below anchors on the new route's own `evidenceRef` literal, which is unique. THE PROPERTY THIS MANIFEST EXISTS TO TEST is new to this landing: until now every registered route bound a profile no other route bound, so `cites its own evidence` and `binds its own table` were one assertion wearing two hats. This route binds the table `deepseek-v4-pro` already binds, so binding is IDENTICAL on the two rows and the evidence reference is the ONLY field separating a measured route from an inherited one. Row b6b-d commits that exact inheritance and is the sharpest row here. WHAT THIS MANIFEST DOES NOT SPEAK ABOUT: it perturbs a data table, so it says nothing about the counting RULES (compiled WASM this harness cannot rebuild, guarded by the offline conformance corpora and B-L1..B-L4's manifests) and nothing about HOSTED PARITY, which is a claim about what a gateway serves and rests on 16 metered provider requests re-derived by a blind verifier. No local mutation can reach either.",
+    "knownRed": [],
+    "mutations": [
+        {
+            "id": "b6b-a",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "wrong-profile-binding",
+            "description": "THE ROSTER ROUTE BOUND TO GLM'S TABLE - the silent-wrong-number failure route-first selection exists to prevent, and this manifest's positive calibration (row 0), so the mutate -> run -> parse -> score path is proven able to register a kill against the declared baseline before any other number is printed. Chosen to calibrate with because it is narrow and certain: nothing throws, the registry constructs cleanly, every count stays plausible - they are simply another model's, produced by a different rule. NOTE THE ANCHOR: it carries the whole trio rather than the `bodyProfileId` line alone, because that line now occurs TWICE in this file and a bare anchor would rebind the BASE route too, making the row a claim about both. PREDICTION: six named kills, spanning selection, the registration record, preparation and the shared-table measurement. DELIBERATELY NOT PREDICTED: the basis-line leaf survives, because a validated counter renders no basis line whichever profile validated it - an internal-consistency surface cannot detect a consistent substitution; the prompt census holds literals and is untouched; and the UNPROMOTED-sibling leaf is about a different route entirely.",
+            "find": "            bodyProfileId: \"deepseekV4ProCompact\",\n            admission: \"exact\" as const,\n            evidenceRef:\n                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-parity-deepseek-v41-flash-retry-20260919.json\",\n",
+            "replace": "            bodyProfileId: \"glm53Compact\",\n            admission: \"exact\" as const,\n            evidenceRef:\n                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-parity-deepseek-v41-flash-retry-20260919.json\",\n",
+            "expectKills": [
+                "opencode-go/deepseek-v4.1-flash is MEASURED and selects deepseekV4ProCompact",
+                "ships no fictitious production registration, and every admitted one carries its OWN evidence",
+                "the registration is exact, binds the shared profile, and cites its OWN campaign",
+                "THE INHERITANCE IT WOULD HAVE BEEN: it must not cite deepseek-v4-pro's file",
+                "alone, it builds EXACTLY ONE instance",
+                "MEASURED, not assumed: preparing BOTH deepseek routes loads the table ONCE"
+            ]
+        },
+        {
+            "id": "b6b-b",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "half-qualified-route",
+            "description": "THE ROSTER ROUTE'S `evidenceRef` REMOVED, leaving `bodyProfileId` and `admission` behind. The registration then claims a qualification while naming no evidence for it - the unevidenced admission EP-B's ordering exists to refuse - and `routeSelfQualification` throws at its completeness check rather than reading the absence as deference. THE POINT IS WHERE IT IS CAUGHT: at CONSTRUCTION, so no consumer ever sees a half-qualified route and the failure is a registration defect rather than a wrong count someone must later notice. PREDICTION: WIDE AND DELIBERATELY SO - every leaf that builds a registry over the real route table dies, as does every leaf running `routeSelfQualification` across it. The five named below are the certain ones, and they deliberately include a B-L6 leaf (`the four promoted routes cite four DISTINCT evidence references`) to show the blast is not confined to this landing's own additions. ONE PREDICTED SURVIVOR, and it is the discrimination that makes this more than a blast radius: both prompt-corpus censuses read files and hold their expected tokens as literals, so they never touch the registry and must stay GREEN. A row that killed even those would be telling us the suite had stopped running rather than that the guard fired.",
+            "find": "            evidenceRef:\n                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-parity-deepseek-v41-flash-retry-20260919.json\",\n",
+            "replace": "",
+            "expectKills": [
+                "the registration is exact, binds the shared profile, and cites its OWN campaign",
+                "ships no fictitious production registration, and every admitted one carries its OWN evidence",
+                "the four promoted routes cite four DISTINCT evidence references",
+                "opencode-go/deepseek-v4.1-flash is MEASURED and selects deepseekV4ProCompact",
+                "a CLAUDE-ONLY session builds ZERO compact instances"
+            ]
+        },
+        {
+            "id": "b6b-c",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "promotion-reverted",
+            "description": "THE PROMOTION REVERTED - the whole qualification trio removed, restoring the state this branch held five minutes before the landing: the route registered and BARE. This is the row that asks whether the suite can tell the PROMOTION from its absence. Unlike b6b-b nothing throws: removing the trio TOGETHER is well-formed, a bare route is a legitimate design state (`known, and no counter`), and `routeSelfQualification` simply returns null. That is what makes it a test of the ASSERTIONS rather than of the guard. It is also the row that exercises the `NO BARE ROUTE SURVIVES` invariant B-L6 established and this landing inherits - a successor re-introducing a bare route should have to change that line deliberately. PREDICTION: seven named kills spanning every surface the promotion touches - selection, the route-table record, the registration record, the inheritance leaf's own premise, both preparation leaves, and the rendered surface, which reverts to a declared fallback and so fails its `validated` premise. Seven kills from one reverted registration is the measure of how much this promotion actually changed.",
+            "find": "            bodyProfileId: \"deepseekV4ProCompact\",\n            admission: \"exact\" as const,\n            evidenceRef:\n                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-parity-deepseek-v41-flash-retry-20260919.json\",\n",
+            "replace": "",
+            "expectKills": [
+                "opencode-go/deepseek-v4.1-flash is MEASURED and selects deepseekV4ProCompact",
+                "ships no fictitious production registration, and every admitted one carries its OWN evidence",
+                "the registration is exact, binds the shared profile, and cites its OWN campaign",
+                "THE INHERITANCE IT WOULD HAVE BEEN: it must not cite deepseek-v4-pro's file",
+                "alone, it builds EXACTLY ONE instance",
+                "MEASURED, not assumed: preparing BOTH deepseek routes loads the table ONCE",
+                "a promoted roster route renders NO basis line; the refused sibling renders one"
+            ]
+        },
+        {
+            "id": "b6b-d",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "family-inheritance",
+            "description": "THE ROSTER ROUTE POINTED AT `deepseek-v4-pro`'S EVIDENCE FILE - EP-4's prohibition committed verbatim, and THE SHARPEST ROW IN THIS MANIFEST because it is the one defect this landing could most plausibly have shipped. Consider what it does NOT break: the registry constructs cleanly, the route is well-formed and complete, it binds the correct table, it selects the correct counter, and every token count it produces is RIGHT. Nothing throws, nothing degrades, no number is wrong. It is wrong only in that no measurement of THIS ROUTE stands behind it - the 16 requests that were actually spent are not the ones cited. That is precisely the inference a shared campaign must not license, and it is newly tempting this landing because the two routes share a table: with binding identical on both rows, the evidence reference is the ONLY field that distinguishes a measured route from an inherited one. PREDICTION: THREE named kills, and the narrowness IS the finding rather than a weakness - only assertions that read the evidence path can see this at all. DELIBERATELY NOT PREDICTED, and each absence is informative: `ships no fictitious production registration` survives because it asserts `evidenceRef.length > 0` and checks the PROFILE binding, both of which remain true; suite A iterates B-L6's four routes by name and computes distinctness over those four, so a fifth route's evidence is outside its population; both preparation leaves survive because binding is untouched; and the basis-line leaf survives because a validated counter renders no line regardless of which file justified it. If the three named kills were not there, this promotion would have shipped with nothing whatsoever guarding its most plausible wrong form.",
+            "find": "                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-parity-deepseek-v41-flash-retry-20260919.json\",\n",
+            "replace": "                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-hosted-parity-deepseek-20260919.json\",\n",
+            "expectKills": [
+                "the registration is exact, binds the shared profile, and cites its OWN campaign",
+                "THE INHERITANCE IT WOULD HAVE BEEN: it must not cite deepseek-v4-pro's file",
+                "opencode-go/deepseek-v4.1-flash is MEASURED and selects deepseekV4ProCompact"
+            ]
+        }
+    ]
+}

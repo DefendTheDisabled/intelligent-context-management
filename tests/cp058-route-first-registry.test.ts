@@ -375,11 +375,17 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // registrations and the Gemini 3.8 route gains the trio it deliberately lacked. The duty is
         // unchanged throughout; the set is now the GPT roster plus four measured hosted routes, and
         // NO BARE ROUTE REMAINS.
+        // SUPERSEDED by B-L6b: a FIFTH hosted route, `opencode-go/deepseek-v4.1-flash`, measured on
+        // its own 16-request lane. The duty is still unchanged. What is new is that the table now
+        // holds TWO routes bound to ONE profile, which is precisely the shape a family-inheritance
+        // defect would produce — so the entry below is admitted here only because the per-route
+        // loop that follows checks its OWN evidence file, not merely that it has one.
         assert.deepEqual(
             [...ROUTE_REGISTRATIONS.keys()].sort(),
             [
                 "google/antigravity-gemini-3.8-flash-high",
                 "opencode-go/deepseek-v4-pro",
+                "opencode-go/deepseek-v4.1-flash",
                 "opencode-go/glm-5.3",
                 "opencode/kimi-k3",
                 "openai/gpt-5.6-sol",
@@ -399,6 +405,13 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             ["opencode-go/deepseek-v4-pro", "deepseekV4ProCompact"],
             ["opencode/kimi-k3", "kimiK3Compact"],
             ["google/antigravity-gemini-3.8-flash-high", "gemma4E4bItCompact"],
+            // B-L6b, and the first row whose profile is NOT unique to it. The value column is
+            // therefore no longer a route fingerprint: two rows legitimately name one table, so
+            // "binds its own profile" is satisfied by BOTH deepseek rows and the thing that
+            // separates a measured route from an inherited one is its evidence file, asserted in
+            // `cp058-bl6-hosted-parity-promotion.test.ts`. Kept here anyway, because this loop is
+            // what decides `exact` versus `class-proxy` for every registered route.
+            ["opencode-go/deepseek-v4.1-flash", "deepseekV4ProCompact"],
         ])
         for (const [key, route] of ROUTE_REGISTRATIONS) {
             assert.equal(key, routeKey(route.providerId, route.modelId), "route key is its identity")
@@ -481,17 +494,25 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // registered by measurement, so a pattern matching it would be masked in ordinary use and
         // the probe has lost its bite. The routes that would actually be captured by a prefix
         // policy are the DELIBERATELY ABSENT SIBLINGS of the promoted ones — the most tempting
-        // inheritance EP-4 forbids. `deepseek-v4.1-flash` is production's current associate-deep
-        // route and is a DIFFERENT MODEL; the three Gemini tiers differ from the measured one only
-        // in a route-id suffix.
+        // inheritance EP-4 forbids. The three Gemini tiers differ from the measured one only in a
+        // route-id suffix.
+        //
+        // ⚠ RE-AIMED AGAIN AT B-L6b, for the same reason B-L6 re-aimed it off `glm-5.3`: the
+        // subject got measured. `deepseek-v4.1-flash` was this probe's open-weight sibling; it ran
+        // its own lane, passed, and is now registered, so a pattern matching it would be masked in
+        // ordinary use. **`glm-5.3-flash` replaces it and is a STRICTLY BETTER negative than either
+        // predecessor.** It was measured too — and REFUSED: its envelope was not constant (149 vs
+        // 148 on byte-identical control bodies), so its lane returned UNDETERMINED. A prefix policy
+        // would therefore qualify a route whose own measurement was thrown out, which is the
+        // failure this probe exists to make impossible.
         for (const policy of DEFAULT_CLASS_PROXIES) {
             for (const [providerId, modelId] of [
                 // The promoted routes themselves: keyed by measurement, never by family.
                 ["opencode-go", "glm-5.3"],
                 ["opencode", "kimi-k3"],
                 // The siblings, which is where a catch-all would silently qualify a model nobody
-                // measured.
-                ["opencode-go", "deepseek-v4.1-flash"],
+                // measured — or, for the first entry, one whose measurement did not conclude.
+                ["opencode-go", "glm-5.3-flash"],
                 ["google", "antigravity-gemini-3.8-flash-low"],
                 ["google", "antigravity-gemini-3.8-flash-medium"],
                 ["google", "antigravity-gemini-3.8-flash-tiered"],
@@ -923,6 +944,16 @@ describe("CP-ctx-058 B-L6 - T2: the measured hosted routes through observeReadin
             "deepseekV4ProCompact",
             "phase-b-hosted-parity-deepseek-20260919.json",
         ],
+        // B-L6b — the route PRODUCTION runs, measured on its own 16-request lane. It is the first
+        // row here that shares a PROFILE with the row above it, which is what makes the
+        // `evidenceFile` assertion below load-bearing rather than incidental: binding is identical
+        // on both rows, so only the evidence distinguishes a measured route from an inherited one.
+        [
+            "opencode-go",
+            "deepseek-v4.1-flash",
+            "deepseekV4ProCompact",
+            "phase-b-roster-parity-deepseek-v41-flash-retry-20260919.json",
+        ],
     ] as const) {
         it(`${providerId}/${modelId} is MEASURED and selects ${bodyProfileId}`, async () => {
             const identity = { providerId, modelId, apiModelId: null }
@@ -1029,15 +1060,28 @@ describe("CP-ctx-058 B-L6 - T2: the measured hosted routes through observeReadin
 
     it("NO FAMILY INHERITANCE: the deliberately-absent siblings of promoted routes earn nothing", async () => {
         // EP-4 where it is most tempting. Each identity below is one route-id token away from a
-        // MEASURED route, and none of them was measured.
+        // MEASURED route, and none of them earned a registration.
         //
-        //  - `opencode-go/deepseek-v4.1-flash` is production's current associate-deep route as of
-        //    2026-09-19 and a DIFFERENT MODEL from the promoted `deepseek-v4-pro`.
+        //  - `opencode-go/glm-5.3-flash` is THE case this leaf now exists for, and it is stronger
+        //    than the `deepseek-v4.1-flash` case it replaces. B-L6b established OFFLINE that its
+        //    published tokenizer packs to a container DIGEST-IDENTICAL to the registered
+        //    `glm-5.3`'s — same vocab, same merges, same pre-tokenizer, same normalizer. So the
+        //    TABLE is not in question at all, and the temptation is at its maximum: the counting
+        //    function is provably the same one. It is still unregistered, because its hosted lane
+        //    returned UNDETERMINED — the envelope was not constant (149 vs 148 on byte-identical
+        //    controls), so the differencing instrument was invalid on that route and no verdict
+        //    was taken. An identical table licenses a PROFILE; only a measured route licenses a
+        //    ROUTE. That distinction is the entire content of EP-4, and this is where it bites.
         //  - the three Gemini tiers differ from the measured `-high` only in the suffix, and the
         //    tier is baked into the route id.
         //  - `opencode-go/some-other-model` is the open-ended case: no catch-all exists at all.
+        //
+        // ⚠ `deepseek-v4.1-flash` IS NO LONGER A MEMBER, and its removal is not a weakening. It
+        // ran its own 16-request lane at B-L6b, passed, and is registered on its own evidence —
+        // asserted in the T2 block above. A route that earns a registration necessarily leaves
+        // this list; that is what earning one means.
         for (const [providerId, modelId] of [
-            ["opencode-go", "deepseek-v4.1-flash"],
+            ["opencode-go", "glm-5.3-flash"],
             ["google", "antigravity-gemini-3.8-flash-low"],
             ["google", "antigravity-gemini-3.8-flash-medium"],
             ["google", "antigravity-gemini-3.8-flash-tiered"],
