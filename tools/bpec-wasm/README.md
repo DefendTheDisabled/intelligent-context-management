@@ -23,7 +23,31 @@ rather than a second binary.
 | Rule | `ruleId` | Model | Shape |
 | --- | --- | --- | --- |
 | 1 | `hf-bpe-spm-r1` | Gemma-4 E4B | `Replace(" " → U+2581)`, whole string as one BPE word, byte fallback. **No regex.** |
-| 2 | `hf-bpe-bytelevel-r1` | DeepSeek V4 Pro (GLM-5.3 at B-L3) | Regex `Split` chain → ByteLevel → per-piece BPE. One initial symbol per **byte**. |
+| 2 | `hf-bpe-bytelevel-r1` | DeepSeek V4 Pro, GLM-5.3 | Regex `Split` chain → ByteLevel → per-piece BPE. One initial symbol per **byte**. GLM adds `ignore_merges`. |
+
+**One rule, two models, and the split chains are not alike** — DeepSeek's is **3** `Split` steps, GLM's is
+**1** (the cl100k-family alternation). B-L2 predicted 4 for GLM before its vocabulary was parsed; measured
+from the packed headers it is 1, and the engine's recursion-depth note is corrected accordingly.
+
+### `ignore_merges` (B-L3, GLM only)
+
+A pre-token whose ByteLevel surface is itself a vocabulary entry is ONE token, with no merges run. Done
+literally that needs the whole vocabulary's surface forms — the plan sized GLM's at ~1.44 MB. It does not,
+because only the surfaces where the two paths DISAGREE are load-bearing: if plain BPE already collapses a
+surface to one symbol, both answer 1 and storing it changes nothing. Measured over 154,820 entries: 1,095
+do not decode to valid UTF-8 (so can never BE a pre-token), 152,832 collapse, and **893 do not** — 8,492
+bytes of decoded UTF-8, longest 31, a 12,076-byte packed section against ~2.06 MB for a full index.
+
+It arrives as a **flag bit plus an APPENDED section**, so Gemma's and DeepSeek's packed tables are
+byte-identical under the extended layout and still bind: no re-pack, no format version bump — the same
+extension shape `preBytes` used at B-L2.
+
+⚠ **THE 229-ROW ORACLE IS BLIND TO THIS FEATURE.** Measured, not assumed: strip the flag and the section
+and the oracle still scores **229/229 with zero rows moved**, because no oracle row contains a pre-token
+whose count `ignore_merges` changes. So "disable it" is a control that reads exactly like a healthy one,
+and conformance is not evidence the feature works. What is: every one of the 893 stored surfaces must
+count 1 (a suite leaf), and every one of the 153,455 whole-pre-token vocabulary surfaces must count 1
+(`verify-ignore-merges.mjs`, against the pinned source — 0 failures, against a firing 893-failure control).
 
 Both rules share the merge engine (`merge_count`) and differ only in initialisation and
 pre-tokenization. **Rule 2's patterns travel in the table, not in this artifact**, because GLM's split
@@ -36,11 +60,25 @@ Same-host build determinism, verified: two builds from **fresh** `CARGO_TARGET_D
 byte-identical output.
 
 ```
-engine bytes   862191
-engine sha256  6ea63d41d418dd76d8794bf9e6872f264264dcb1ef1536c951da8cff5c59c744
+engine bytes   910013
+engine sha256  597734f2a9555ff573fa2094fe929b9654dd58538d93c39033e74495b38616c6
 ```
 
-B-L2's artifact was 862,521 B / `9d51b8a6…`; B-L3's streaming rewrite of rule 2's split expansion took
+**B-L3 item 1 moved it 862,191 → 910,013 B**, in two parts worth separating: **+972** for the
+`ignore_merges` lookup itself, and **+46,850** for the `unicode-case` tables GLM's `(?i:'s|'t|…)` pattern
+needs. That leaves **13.2% under the 1 MiB bound** (138,563 B of headroom), against B-L2's forward
+projection of 911,725 B — close, but the base had moved twice since, which is why each landing re-measures
+rather than inheriting.
+
+**The `unicode-case` requirement was ESTABLISHED, not assumed**, by changing one variable at a time. Built
+WITHOUT the feature, GLM's table was REFUSED at `init_adopt`. The same table with its `ignore_merges`
+section STRIPPED was still refused — so the cause is the regex, not the new section. DeepSeek's table
+carrying a SYNTHETIC section BOUND and counted through it (`count("aardvark")` = 1 via the section,
+`count("aardvarkX")` = 4 via BPE, so the short-circuit neither failed nor over-fired) — so the section code
+is sound. Adding the feature alone then bound GLM. Rejected: rewriting `(?i:` as `(?i-u:` to dodge the
+tables, because the pattern IS the counting rule and travels verbatim.
+
+B-L2's artifact was 862,521 B / `9d51b8a6…`; B-L3 item 0's streaming rewrite of rule 2's split expansion took
 330 bytes off it. Both figures were reproduced from this toolchain while calibrating that delta, and a
 build of the UNMODIFIED crate from a different absolute path reproduced B-L2's digest exactly — so the
 artifact depends on the source, not on where it is built.
@@ -148,15 +186,23 @@ otherwise silently count one model's body against the other's table, a wrong num
 Per model, Node 24.12.0 (the full Node/Bun-win32/Bun-linux matrix is measured separately and its
 results are committed under `testing/model-tokenizers/cp-ctx-058/results/`).
 
-| | Gemma-4 E4B (rule 1) | DeepSeek V4 Pro (rule 2) |
-| --- | --- | --- |
-| Upstream JSON | 32,169,626 B | 6,367,146 B |
-| Data file (zstd-19) | 4,129,242 B | 984,733 B |
-| Table, decompressed | 8,393,360 B | 2,045,092 B |
-| Linear memory, steady | 9.25 MiB | **3.69 MiB** |
-| Linear memory, after a 256-KiB ASCII body | 19.81 MiB | **6.13 MiB** |
-| Linear memory, high-water | **19.81 MiB** (20,774,912 B) | **19.88 MiB** (20,840,448 B) |
-| Conformance | **217/217** | **1,476/1,476** |
+| | Gemma-4 E4B (rule 1) | DeepSeek V4 Pro (rule 2) | GLM-5.3 (rule 2 + `ignore_merges`) |
+| --- | --- | --- | --- |
+| Upstream JSON | 32,169,626 B | 6,367,146 B | 20,217,442 B |
+| Data file (zstd-19) | 4,129,242 B | 984,733 B | 2,479,706 B |
+| Table, decompressed | 8,393,360 B | 2,045,092 B | 5,159,636 B |
+| — of which surface forms | 0 | 0 | **12,076 B** (893 entries) |
+| Split steps | none (no regex) | 3 | **1** |
+| Linear memory, steady | 9.31 MiB | **3.75 MiB** | **6.94 MiB** |
+| — steady **over** its own table | +1.25 MiB | +1.74 MiB | **+2.02 MiB** |
+| Linear memory, high-water | **109.81 MiB** | **19.25 MiB** | **22.25 MiB** |
+| Cold init | 14.1 ms | 6.6 ms | 12.6 ms |
+| Conformance | **217/217** | **1,476/1,476** | **229/229** |
+
+⚠ **"steady = table + ~1.2 MiB" DOES NOT HOLD**, and B-L3 is where that became visible. The addend is
+compiled regex state, so it rises with the pattern: Gemma compiles none, DeepSeek three patterns, and GLM
+one — but the largest, and the only one pulling in `unicode-case`. Its addend is the biggest of the three
+despite having the fewest steps. Nothing here is projectable from table size; each model is measured.
 
 Linear memory and the corpus signature are **byte-identical** across runtimes: the module owns its
 allocator, so the ~1.5× Bun penalty that dogged the JavaScript form does not exist here. Gemma's
@@ -236,3 +282,45 @@ What that leaves open, escalated rather than absorbed: **rule 1's transient peak
 
 Reaching the two-model state requires a mid-session switch between two Phase-B models, and today no
 route selects either.
+
+### Three models resident — B-L3, and the clause the bound is actually stated in
+
+The bound's first clause is **steady resident with all four models loaded ≤ 29 MiB**. Three of the four
+are now measurable, identically on Node 24, Bun 1.3.14 win32 and Bun 1.3.14 linux:
+
+| three models resident | total | vs 29 MiB |
+| --- | ---: | --- |
+| **steady** (9.31 + 3.75 + 6.94) | **20.00 MiB** | **within**, with 9 MiB left for Kimi |
+
+That headroom is the number B-L4 has to fit into, and it is not obviously comfortable: GLM's steady
+addend over its own table was +2.02 MiB, the largest of the three, so Kimi's is a measurement rather than
+a subtraction. B-L2 projected ~27 MiB for four models; this says the projection was in the right region
+but arrived at differently, since the per-model addend turned out not to be a constant.
+
+### The shape ladder is now FRESH per shape — clause (iii), and it changed the readings
+
+The harness measured all four shapes on ONE ladder instance, in `SHAPES` order, which is correct for
+attribution ("which shape was FIRST to demand this much") and **wrong as a per-shape cost**: linear memory
+never shrinks, so every later shape inherits the peak. B-L3 item 1 added a fresh bind per shape beside the
+cumulative reading — both are kept, because they answer different questions.
+
+The correction is not cosmetic. Growth in MiB for each shape alone, on an instance that has counted
+nothing else:
+
+| model | ascii 256 KiB | whitespace 256 KiB | CJK 256 KiB | join 2.35 MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Gemma-4 (rule 1) | 10.81 | 12.62 | 9.62 | 102.25 |
+| DeepSeek (rule 2) | 0.31 | 15.31 | 0.81 | 2.38 |
+| **GLM (rule 2)** | **0.00** | **15.25** | **0.81** | **2.38** |
+
+Read against the cumulative rows the same run produces — GLM `0.00 / 15.25 / 15.25 / 15.25` — the
+cumulative figure overstated CJK by **19×** and the production-realistic 2.35 MiB join by **6×**. Gemma's
+was wrong in BOTH directions (whitespace understated at 10.81 against a true 12.62, CJK overstated at
+10.81 against 9.62), because its shapes are not monotonic in `SHAPES` order. A cumulative ladder reported
+as per-shape cost is a high-water wearing a different label.
+
+Two things follow for GLM. It inherits DeepSeek's `\s+(?!\S)` lookahead cost almost exactly (15.25 against
+15.31) because they share that alternative — that peak is the backtracking stack, not BPE, and the
+instance recycle is what bounds it. And on everything that is not an adversarial whitespace run it is
+**flat in the body**: 0.00 for 256 KiB of ASCII, 2.38 MiB for a 2.35 MiB join, or ~1.0× — the property
+item 0's streaming rewrite bought, holding for a third vocabulary.

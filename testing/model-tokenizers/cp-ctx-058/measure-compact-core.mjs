@@ -360,6 +360,25 @@ function measureModel(model) {
             warm.push(performance.now() - s)
         }
         warm.sort((a, b) => a - b)
+        // ⚠ CLAUSE (iii) OF THE MEMORY BOUND — A FRESH INSTANCE PER SHAPE, added at B-L3 item 1.
+        //
+        // The cumulative reading below and this one answer DIFFERENT QUESTIONS, which is why both are
+        // kept rather than one replacing the other:
+        //
+        //   - cumulative  — "which shape was the FIRST to demand this much workspace", the attribution
+        //                   the residency figures need, and only meaningful in SHAPES order;
+        //   - fresh       — "what does THIS shape cost", which the cumulative reading CANNOT give,
+        //                   because linear memory never shrinks so every later shape inherits the peak.
+        //
+        // Measured on Node 24 at B-L3, the difference is not cosmetic: GLM's cumulative row reads
+        // 0.00 / 15.25 / 15.25 / 15.25 across the four shapes, which invites reading CJK and the
+        // 2.35 MiB join as costing 15.25 MiB each. Their fresh cost is far lower; what the cumulative
+        // row actually says is that neither exceeded the whitespace peak. Reporting only the
+        // cumulative figure silently converts a high-water into a per-shape cost.
+        const solo = bind(zstdDecompressSync(container.subarray(4)))
+        if (solo.bound !== declared) throw new Error(`fresh ${shape} instance refused the table`)
+        const soloSteady = solo.ex.memory.buffer.byteLength
+        counter(solo.ex)(text)
         shapes[shape] = {
             tokens,
             firstMs: Math.round(firstMs * 10) / 10,
@@ -367,6 +386,9 @@ function measureModel(model) {
             // Cumulative on the ladder instance, in SHAPES order — so a rise here is attributable to
             // this shape being the first to demand that much workspace.
             linearMemoryAfterBytes: ladder.ex.memory.buffer.byteLength,
+            // This shape alone, on an instance that has counted nothing else.
+            freshSteadyBytes: soloSteady,
+            freshGrowthBytes: solo.ex.memory.buffer.byteLength - soloSteady,
         }
     }
     // The upper bound: one instance that has seen the whole oracle AND every shape.
