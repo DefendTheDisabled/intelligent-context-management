@@ -192,7 +192,10 @@ describe("CP-ctx-058 B-L3 — GLM-5.3 and `ignore_merges` through the compact co
         assert.deepEqual(failures, [], `mismatched rows: ${JSON.stringify(failures.slice(0, 5))}`)
     })
 
-    it("the async facade returns the same counts as the sync one", async () => {
+    // NAMED FOR ITS MODEL, for the reason B-L2's file records: the mutation harness keys
+    // `expectKills` on leaf NAMES, so a name shared with another file makes every row that touches
+    // either of them ambiguous. B-L1 and B-L2 both carry an unqualified version of this name.
+    it("the async GLM facade returns the same counts as the sync one", async () => {
         const [a, b] = [loadGlm53CompactCounterSync(), await loadGlm53CompactCounter()]
         for (const row of expectations.expected.slice(0, 40)) {
             const text = wellFormed(byId.get(row.id)!.text)
@@ -315,7 +318,7 @@ describe("CP-ctx-058 B-L3 — GLM-5.3 and `ignore_merges` through the compact co
         assert.ok(loadClaudeUtokV5OpusCounterSync().count("the quick brown fox") > 0)
     })
 
-    it("is registered in the default registry, and routed by nothing", () => {
+    it("GLM is registered in the default registry, and routed by nothing", () => {
         // Registered-but-unrouted is the disposition, so BOTH halves are asserted. A future landing
         // that attaches `opencode-go/glm-5.3` must change this leaf deliberately rather than discover
         // it later.
