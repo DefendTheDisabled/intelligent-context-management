@@ -1,0 +1,89 @@
+{
+  "landing": "CP-ctx-058 L10e - the L10 audit's findings closed: the refusal diagnosis reaches the operator at EVERY settle site (F-1, item 1); the first-reading memo is filled by its PRODUCER and only there (F-2/F-3, item 2) and RETRACTED on a recorded conflict (F-4); compaction clears it with the store (F-5, item 3); the refusal names the output the agent can act on (F-7, item 4). Does anything DETECT each of those being undone?",
+  "note": "ONE ROW PER REQUIREMENT SENTENCE, aimed at the line that CARRIES the requirement rather than at a neighbouring symptom. Four properties of this set are deliberate.\n\n(1) EVERY `expectKills` ENTRY IS ASCII-ONLY. The harness matches test names by literal `.Contains`, and this suite's describe names carry em-dashes that arrive mojibaked through a non-UTF-8 console; calibration 5 exists for exactly that. Choosing ASCII substrings of the LEAF names sidesteps the class rather than relying on the calibration holding.\n\n(2) THE KEY-MATCH HALF OF THE MEMO GATE IS NOT DUPLICATED HERE. `cp058-l10d.json`'s `l10d-d` already mutates `memo?.messageId === firstReadingInfo.id`, that line is unchanged by L10e, and it is re-run in this landing and still on target. L10e ADDED the alias half of the same gate, so `l10e-c` aims there. A second row on the shared line would measure `l10d-d`'s target twice and report it as new coverage.\n\n(3) `l10e-g` CARRIES A PROPERTY THAT MOVED HOUSE. The absence-versus-falsiness gate (`!has(id)` rather than `!observed`) was guarded by `l10d-b` through the L10d suite's CONTROL section E. Producer-side fill changed that leaf's PATH: the producer now retracts the memo when it records the conflict, so section E reaches its assertion with an empty slot and passes whether or not the gate is mutated. The PROPERTY is unchanged and still load-bearing - an evicted conflict must not let the slot answer - so it is guarded here instead, by section F, which constructs the filled-slot-plus-present-conflict state directly. `l10d-b`'s disposition is settled by measurement in this landing's records, not by assumption.\n\n(4) `l10e-a` IS EXPECTED TO OVER-KILL, and that is reported rather than trimmed. Removing the fill leaves NO writer at all, so every leaf whose PREMISE asserts a populated slot dies alongside the three discriminators. Over-kills from a premise are genuine coverage of a different kind from a discriminator's, and the `expectKills` list names only the leaves that fail on the PROPERTY.",
+  "knownRed": [],
+  "mutations": [
+    {
+      "id": "l10e-a",
+      "description": "ITEM 2 - THE PRODUCER STOPS FILLING. The branch survives and does nothing, so the memo is never written by anyone: the consumer-side fill was removed by this landing and this is the only remaining writer. This restores the F-2 defect in its purest post-L10e form - the slot exists, is consulted, and is always null - which is exactly the state the majority of production sessions were already in, because the consumer that used to fill it is first reached after the cap has evicted the record. Must be caught by a leaf asserting a PRESENT count after the cap with NO render before it; an absence assertion would pass against a block that failed to render at all.",
+      "file": "lib/state/reading-provenance.ts",
+      "find": "        } else if (wasFirstRecord) {\n            state.firstReadingIdentityMemo = { messageId: id, identity: observation }\n        }",
+      "replace": "        } else if (wasFirstRecord) {\n        }",
+      "type": "type-1",
+      "expectKills": [
+        "the memo is captured by `chat.params` itself",
+        "a session whose FIRST render falls at step 38 still carries a count",
+        "steps 32 and 33 both carry a count, with no render in between"
+      ]
+    },
+    {
+      "id": "l10e-b",
+      "description": "ITEM 1 - THE DIAGNOSIS STOPS REACHING THE OPERATOR. The guard can never be true, so `queueFailureErrorMessage` falls back to `.message` at every settle site - which L10d made the AGENT's plain instruction. This is F-1 restored exactly: `errorMessage=` publishes the instruction, and the `error` object beside it is dropped entirely by `formatData`'s 50-character gate, so the operator learns nothing about why. Caught at the WRITTEN LOG BYTES through the real Logger rather than at a captured field, because the gate that drops the companion key lives in the formatter.",
+      "file": "lib/state/staged-queue.ts",
+      "find": "typeof detail === \"string\" && detail.length > 0",
+      "replace": "typeof detail === \"string\" && detail.length < 0",
+      "type": "type-1",
+      "expectKills": [
+        "the overflow-commit settle publishes the diagnosis through the REAL Logger",
+        "refusal settles with the diagnosis, not the agent's instruction"
+      ]
+    },
+    {
+      "id": "l10e-c",
+      "description": "ITEM 2 - THE MEMO'S ALIAS STOPS BEING CORROBORATED. The `observed` arm two lines below requires the record's provider/model to match the first reading's own alias; the memo now carries RAW preparation evidence rather than an identity this function already accepted, so without the same check it can answer where the live record would have fallen through. That is a widening wearing a relocation's clothes - the memo must be an exact stand-in for the record eviction removed, and nothing more.",
+      "file": "lib/messages/context-observation.ts",
+      "find": "        memo.identity.providerId === providerId &&\n        memo.identity.modelId === modelId &&\n",
+      "replace": "",
+      "type": "type-1",
+      "expectKills": [
+        "a slot whose provider/model disagrees with the first reading does not answer"
+      ]
+    },
+    {
+      "id": "l10e-d",
+      "description": "ITEM 3 - COMPACTION LEAVES THE SLOT STANDING. `resetOnCompaction` empties the observation store one line above; leaving the memo makes the slot answer from evidence a deliberate clear discarded, which is the F-5 finding. Anchored on the FOLLOWING line because the identical assignment appears twice in `state.ts` and `Set-Mutation` uses `String.Replace` - a bare find would be file-scoped here but the anchoring convention is worth holding across the family.",
+      "file": "lib/state/utils.ts",
+      "find": "    state.firstReadingIdentityMemo = null\n    const discardedCount = state.stagedOps.length",
+      "replace": "    const discardedCount = state.stagedOps.length",
+      "type": "type-1",
+      "expectKills": [
+        "the REAL compaction path empties the store and the slot together",
+        "THE CONSEQUENCE: the tier stops answering from evidence compaction discarded"
+      ]
+    },
+    {
+      "id": "l10e-e",
+      "description": "ITEM 4 - THE HANDLE IS DROPPED FROM THE SENTENCE. The named form keeps its shape and its two moves but stops naming WHICH output was refused, which is the F-7 regression restored: the agent is told to re-stage with `that output` preserved and has no way to say which one. The named/unnamed split is deliberately left intact, so this row measures the handle alone rather than the branch. Caught by byte equality against the sentence captured from a REAL end-to-end refusal - a regex over the prose would pass against a sentence that had lost exactly this.",
+      "file": "lib/messages/certified-closure-valuation.ts",
+      "find": "        ? `ICM could not value one tool output this compress would prune (${outputRef}); ` +",
+      "replace": "        ? `ICM could not value one tool output this compress would prune; ` +",
+      "type": "type-1",
+      "expectKills": [
+        "refusal names the output, in the agent's own grammar",
+        "an agent copying the ref into `preserve` names the output that was refused"
+      ]
+    },
+    {
+      "id": "l10e-f",
+      "description": "ITEM 2 (F-4) - THE PRODUCER STOPS RETRACTING ON CONFLICT. The comparison can never match, so a memo captured from a message's FIRST preparation survives a later retry that disagreed about the model. The `has(id)` gate in the consult refuses while the conflict RECORD survives, but that record is itself evictable - so this is a delayed fault, invisible until the cap turns the recorded conflict into an absence and the slot answers with an identity the retry already contradicted. The leaf must therefore drive PAST the cap; asserting at the conflict alone cannot see it.",
+      "file": "lib/state/reading-provenance.ts",
+      "find": "            if (state.firstReadingIdentityMemo?.messageId === id) {",
+      "replace": "            if (state.firstReadingIdentityMemo?.messageId === id + \"-never\") {",
+      "type": "type-1",
+      "expectKills": [
+        "a conflicted first reading stays unattributed after its record is evicted"
+      ]
+    },
+    {
+      "id": "l10e-g",
+      "description": "ITEM 2 - THE ABSENCE GATE BECOMES A VALUE GATE. `!observations?.has(id)` asks whether the record is MISSING; `!observed` asks whether it is falsy, which is also true of a RECORDED CONFLICT - the `null` the provenance handler writes when a message's retries disagreed. Under this mutation the slot answers where ICM deliberately refuses to, converting an established `unknown` into an attribution. See note (3): this property was `l10d-b`'s, and it moved here because producer-side retraction changed the PATH its old leaf took, not the property itself.",
+      "file": "lib/messages/context-observation.ts",
+      "find": "        !observations?.has(firstReadingInfo.id)",
+      "replace": "        !observed",
+      "type": "type-1",
+      "expectKills": [
+        "the `has` gate refuses even with the slot filled for that exact message"
+      ]
+    }
+  ]
+}
