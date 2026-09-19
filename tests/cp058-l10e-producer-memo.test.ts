@@ -43,7 +43,7 @@
 
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import { checkSession, createSessionState } from "../lib/state/state.js"
 import { analyzeTokens } from "../lib/commands/context.js"
 import { FIXED_TIER_CAUSES } from "../lib/messages/context-observation.js"
 import { MAX_ORDINARY_REQUEST_OBSERVATIONS } from "../lib/state/reading-provenance.js"
@@ -400,6 +400,85 @@ describe("CP-ctx-058 L10e §I — still process-only", () => {
             ),
             false,
             "nor under the session sub-object the sidecar actually carries",
+        )
+    })
+})
+
+describe("CP-ctx-058 L10e §J — compaction clears the slot with the store", () => {
+    /** OpenCode's native compaction marker: the assistant summary `checkSession` detects. */
+    function compactionMarker(created: number): any {
+        return {
+            info: { id: `sum-${created}`, sessionID: "ses_t", role: "assistant", summary: true, time: { created } },
+            parts: [],
+        }
+    }
+
+    const quietLogger: any = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return quietLogger } }
+
+    it("the REAL compaction path empties the store and the slot together", async () => {
+        const { state, messages } = await opusSession()
+        await observeTestReadingRequest(state, FIRST, INJECTED_OPUS_IDENTITY as any)
+        assert.notEqual(
+            state.firstReadingIdentityMemo,
+            null,
+            "premise: the slot must be populated before a clear can be shown to remove it",
+        )
+
+        // Driven through `checkSession`, the production entry, rather than by calling
+        // `resetOnCompaction` directly — a direct call would prove the function clears the slot
+        // without proving compaction reaches that function.
+        await checkSession(state, quietLogger, [...messages, compactionMarker(9_000_000_000_000)])
+
+        assert.equal(
+            state.ordinaryRequestObservations.size,
+            0,
+            "premise: compaction must have emptied the store this slot stands in for",
+        )
+        assert.equal(
+            state.firstReadingIdentityMemo,
+            null,
+            "L10d left this site alone on an inertness argument that rests on the host giving " +
+                "the first reading a new message id — a claim ICM does not control. Clearing " +
+                "removes the inference; without it a deliberate clear leaves evidence behind.",
+        )
+    })
+
+    it("THE CONSEQUENCE: the tier stops answering from evidence compaction discarded", async () => {
+        const { state, messages } = await opusSession()
+        await observeTestReadingRequest(state, FIRST, INJECTED_OPUS_IDENTITY as any)
+        assert.match(
+            buildTopologyView(adapterInput(state, messages)).block,
+            numeric,
+            "premise: the tier must derive BEFORE compaction, or its silence after proves nothing",
+        )
+
+        await checkSession(state, quietLogger, [...messages, compactionMarker(9_000_000_000_000)])
+
+        // The discriminator. Without the clear the store is empty — so `!has(id)` is true — and
+        // the slot answers unopposed, which is the measured defect: a figure derived from
+        // evidence the reset deliberately threw away.
+        assert.match(
+            buildTopologyView(adapterInput(state, messages)).block,
+            withheld,
+            "after a deliberate clear there is no evidence left for the tier to rest on",
+        )
+    })
+
+    it("and the producer re-establishes it for whatever opening the session now has", async () => {
+        // The clear is not a permanent loss of the repair: the store is empty, so the next
+        // `chat.params` takes the producer's first-record branch again and the post-compaction
+        // conversation gets its OWN memo rather than inheriting the pre-compaction one.
+        const { state, messages } = await opusSession()
+        await observeTestReadingRequest(state, FIRST, INJECTED_OPUS_IDENTITY as any)
+        await checkSession(state, quietLogger, [...messages, compactionMarker(9_000_000_000_000)])
+        assert.equal(state.firstReadingIdentityMemo, null, "premise: cleared")
+
+        await observeTestReadingRequest(state, "post-compaction-1", INJECTED_OPUS_IDENTITY as any)
+
+        assert.deepEqual(
+            state.firstReadingIdentityMemo,
+            { messageId: "post-compaction-1", identity: { ...INJECTED_OPUS_IDENTITY } },
+            "the slot follows the store: emptied, then re-established from its next first record",
         )
     })
 })

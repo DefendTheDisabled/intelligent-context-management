@@ -905,9 +905,13 @@ export interface SessionState {
      * which is management- or checkpoint-gated and therefore first runs after the record it needed
      * was already evicted in 56.4% of the production sessions that render topology at all.
      *
-     * CLEARED WITH THE STORE IT STANDS IN FOR, at every site that empties it. The message-id key
-     * makes a stale slot inert rather than wrong, but inertness is a second line: a slot whose
-     * store was deliberately emptied has no evidence left to stand in for, so it goes with it.
+     * CLEARED WITH THE STORE IT STANDS IN FOR, at all three sites that empty it - the
+     * whole-session reset and the resume in `state.ts`, and compaction in `state/utils.ts`.
+     * (`session-delete.ts` clears the store and then drops the whole state object on the next
+     * line, so it needs no clear of its own.) The message-id key makes a stale slot inert rather
+     * than wrong, but inertness is a SECOND line, and it rests on a claim about host behaviour
+     * ICM does not control: a slot whose store was deliberately emptied has no evidence left to
+     * stand in for, so it goes with it and the inference is never needed.
      */
     firstReadingIdentityMemo: {
         readonly messageId: string

@@ -185,6 +185,19 @@ export function anchorPartSide(message: WithParts, part: unknown): AnchorPartSid
 export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // Request attempts do not survive compaction; the accepted binding stays with the retained count.
     state.ordinaryRequestObservations.clear()
+    // CP-ctx-058 L10e — CLEARED WITH THE STORE IT STANDS IN FOR, completing the lifecycle L10d
+    // declared. L10d left this site alone on the argument that "the fact is immutable there and
+    // the message-id key makes a stale slot inert". The inertness half rests on the session's
+    // FIRST provider reading necessarily getting a new message id at compaction — a claim about
+    // the HOST's behaviour that ICM does not control and that the audit could not establish. A
+    // correctness property should not rest on an unverified host behaviour when one line removes
+    // the inference entirely: measured without it, the store is emptied to nothing while the slot
+    // keeps answering, which is precisely a deliberate clear leaving evidence behind.
+    //
+    // The memo is re-established by its producer on the next `chat.params`, which is the first
+    // record this now-empty store holds — so the post-compaction opening gets its own memo rather
+    // than inheriting the pre-compaction one.
+    state.firstReadingIdentityMemo = null
     const discardedCount = state.stagedOps.length
     const discardedPlanned = state.stagedOps.reduce((sum, op) => sum + op.plannedDelta, 0)
     if (discardedCount > 0) {
