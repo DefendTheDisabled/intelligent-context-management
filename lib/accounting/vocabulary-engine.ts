@@ -69,6 +69,7 @@ import {
 const RULE_NUMBERS: ReadonlyMap<string, number> = new Map([
     ["hf-bpe-spm-r1", 1],
     ["hf-bpe-bytelevel-r1", 2],
+    ["tiktoken-r1", 3],
 ])
 
 const DEFAULT_ASSET_DIRECTORY = new URL("./assets/", import.meta.url)

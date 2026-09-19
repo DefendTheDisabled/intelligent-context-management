@@ -133,7 +133,7 @@ const engineAsset = {
             .update(readFileSync(path.join(PKG, "tools", "bpec-wasm", "src", "lib.rs")))
             .digest("hex"),
         sourcePath: "tools/bpec-wasm",
-        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l2-node-24-windows.json",
+        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l4-node-24-windows.json",
     },
     licenses: engineLicenses,
 }
@@ -171,6 +171,16 @@ const MODELS = [
         revision: "aca966e4e02791568aa6a4ced368624b3d897f42",
         evidenceRef: "tests/fixtures/cp058-phase-b/glm53Literal.json",
         licenseFiles: ["NOTICES.md", "glm-5-3-License.txt"],
+    },
+    {
+        dir: "kimi-k3",
+        profileId: "kimiK3Compact",
+        ruleId: "tiktoken-r1",
+        algorithmRevision: "kimi-k3-bpec-tiktoken-r1",
+        repository: "moonshotai/Kimi-K3",
+        revision: "f831ab66814297da540d832a5235f8e904f29d06",
+        evidenceRef: "tests/fixtures/cp058-phase-b/kimiK3Literal.json",
+        licenseFiles: ["NOTICES.md", "kimi-k3-License.txt"],
     },
 ] as const
 
@@ -215,7 +225,7 @@ for (const model of MODELS) {
         profileId: model.profileId,
         algorithmRevision: model.algorithmRevision,
         assetId: asset.assetId,
-        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l2-node-24-windows.json",
+        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l4-node-24-windows.json",
     }
     vocabularyAssets.push(asset)
     vocabularyProfiles.push(profile)

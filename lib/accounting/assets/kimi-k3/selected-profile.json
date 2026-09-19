@@ -1,0 +1,37 @@
+{
+    "schemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
+    "asset": {
+        "assetId": "vocabulary-sha256:c8a806e1d8bb4fc5123bb13dc4fa8e3f9063a7a4f543a4425f714ffecd4c600e",
+        "kind": "vocabulary",
+        "ruleId": "tiktoken-r1",
+        "vocabulary": "kimi-k3/kimi-k3.bpec.zst",
+        "bytes": 1006732,
+        "sha256": "43b664a1388b348110d7e4c64fd68c2e3c440658c4331fe4313819faa0550e14",
+        "dataFiles": [],
+        "loaderAssetId": "wasm-sha256:a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
+        "closureSha256": "c8a806e1d8bb4fc5123bb13dc4fa8e3f9063a7a4f543a4425f714ffecd4c600e"
+    },
+    "profiles": [
+        {
+            "profileId": "kimiK3Compact",
+            "algorithmRevision": "kimi-k3-bpec-tiktoken-r1"
+        }
+    ],
+    "source": {
+        "repository": "moonshotai/Kimi-K3",
+        "revision": "f831ab66814297da540d832a5235f8e904f29d06",
+        "evidenceRef": "tests/fixtures/cp058-phase-b/kimiK3Literal.json"
+    },
+    "licenses": [
+        {
+            "file": "NOTICES.md",
+            "bytes": 10597,
+            "sha256": "05727c407b52f700028b79eae2475e6ed7f3807b6f1faf3bf658ea6f6e7fe8d5"
+        },
+        {
+            "file": "kimi-k3-License.txt",
+            "bytes": 3065,
+            "sha256": "20c797ce19af0c17de52c6afb144644768a591c521655f5ebf5712c9850f2887"
+        }
+    ]
+}

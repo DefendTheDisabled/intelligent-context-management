@@ -40,20 +40,34 @@ resolved versions are pinned in `tools/bpec-wasm/Cargo.lock`.
 
 ## 3. Vocabulary tables read by `bpec_wasm.wasm`
 
-Each table is **packed offline from an upstream `tokenizer.json`**. Gemma-4 and DeepSeek V4 Pro
-contain **token ids and merge ranks only — no upstream token surface forms**, and that is a property
-of their rules rather than a policy: `hf-bpe-spm` resolves its merges to id pairs offline and
-initialises from code points, and `hf-bpe-bytelevel` initialises from a 256-entry byte→id map, so
-neither engine path reads a vocabulary string in order to count.
+Each table is **packed offline from a pinned upstream vocabulary** — a `tokenizer.json` for the three
+HuggingFace models, and `tiktoken.model` plus `tokenization_kimi.py` for Kimi K3. **How much upstream
+surface text a table carries is decided by its RULE, not by policy**, and the three rules differ so
+sharply that the answer is stated per rule rather than in general.
 
-**GLM-5.3 is an exception, recorded here rather than left to be discovered in the bytes.** Its
-vocabulary sets HuggingFace's `ignore_merges`, which emits a single token for any pre-token that is
-itself a vocabulary entry — a membership test that cannot be performed without the surface bytes. Its
-table therefore carries **893 upstream surface forms, 8,492 bytes**, stored as decoded UTF-8 in sorted
-order. That set is the count-equivalent **reduction** of the 154,820-entry vocabulary, not the
-vocabulary: an entry that plain BPE already collapses to one symbol is omitted, because both paths
+**None — Gemma-4 and DeepSeek V4 Pro.** Their tables contain **token ids and merge ranks only, no
+upstream token surface forms**: `hf-bpe-spm` resolves its merges to id pairs offline and initialises
+from code points, and `hf-bpe-bytelevel` initialises from a 256-entry byte→id map, so neither engine
+path reads a vocabulary string in order to count.
+
+**A reduction — GLM-5.3.** Its vocabulary sets HuggingFace's `ignore_merges`, which emits a single
+token for any pre-token that is itself a vocabulary entry — a membership test that cannot be performed
+without the surface bytes. Its table carries **893 upstream surface forms, 8,492 bytes**, as decoded
+UTF-8 in sorted order. That set is the count-equivalent **reduction** of the 154,820-entry vocabulary,
+not the vocabulary: an entry plain BPE already collapses to one symbol is omitted, because both paths
 agree on it without it. What remains is overwhelmingly space-prefixed word fragments — 416 CJK, 477
-Latin — with the longest at 31 bytes. The upstream artifacts themselves are not redistributed.
+Latin — with the longest at 31 bytes.
+
+**The whole vocabulary — Kimi K3, and this is a difference in kind rather than degree.** tiktoken has
+no merges list to resolve offline. `mergeable_ranks` maps a **byte string** to a rank, and the merge
+loop looks up the *concatenation* of two adjacent byte strings, so the engine must be able to ask the
+rank of an arbitrary slice of the body. There is no id-pair form of that question, and therefore no
+reduction available: the table carries **all 163,584 surface forms, 1,105,983 bytes** of decoded UTF-8
+in sorted byte order, with a u32 rank each. That is the entire upstream vocabulary, and it is
+disclosed here because the reader cannot infer it from the other two rules.
+
+In every case the upstream artifacts themselves — `tokenizer.json`, `tiktoken.model`,
+`tokenization_kimi.py` — are **not** redistributed; only the packed table derived from them is.
 
 - **DeepSeek V4 Pro** — `deepseek-ai/DeepSeek-V4-Pro`, revision `b5968e9190ef611bbf34a7229255be88a0e937c1`;
   `tokenizer.json` 6,367,146 bytes, SHA-256 `8f9f37ca37fdc4f5fd36d5cf4d3b0e8392edb4e894fd10cc0d70b4957c8633cf`.
@@ -71,13 +85,32 @@ Latin — with the longest at 31 bytes. The upstream artifacts themselves are no
   `tokenizer.json` 20,217,442 bytes, SHA-256 `19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d`.
   **GLM-5.3 License**, from the pinned repository's own `LICENSE` (4,263 bytes, SHA-256
   `96e1622099fc9d6b70c9760f007d99e66d7497eec636b63c60fe208401e9170c`). See `glm-5-3-License.txt`.
-  **Not a standard OSI licence**, and it is the one table carrying upstream surface forms, so its terms
+  **Not a standard OSI licence**, and its table carries upstream surface forms, so its terms
   are stated rather than summarised by reference: it grants use, copy, modify, merge, publish,
   distribute, sublicense and sell, conditioned on retaining the notice and on legal compliance. One
   further condition reaches commercial use — a Model-as-a-Service business whose aggregate revenue
   exceeds US$10 billion over any consecutive 12 months must pass Z.AI's security review first — which
   does not bind this use. A future revision adding or changing a licence file is a new asset identity
   and returns for review, on the same terms as Gemma above.
+- **Kimi K3** — `moonshotai/Kimi-K3`, revision `f831ab66814297da540d832a5235f8e904f29d06`;
+  `tiktoken.model` 2,795,286 bytes, SHA-256
+  `b6c497a7469b33ced9c38afb1ad6e47f03f5e5dc05f15930799210ec050c5103`. The rule's other half — its
+  pre-tokenizer pattern and its two chunk constants — is extracted from the same repository's
+  `tokenization_kimi.py` (16,145 bytes, SHA-256
+  `f28ea66e2d862a2a5814970b2ce40c2f7d8296ff09aed90a7e7def689b906944`), so two pinned files, not one,
+  determine this table's contents.
+  **Kimi K3 License**, from the pinned repository's own `LICENSE` (3,065 bytes, SHA-256
+  `20c797ce19af0c17de52c6afb144644768a591c521655f5ebf5712c9850f2887`). See `kimi-k3-License.txt`.
+  **Not a standard OSI licence**, and this is the table carrying the **entire** upstream vocabulary,
+  so its terms are stated rather than summarised by reference. It expressly includes model
+  "configuration files" within "Software", and grants use, copy, modify, publish, distribute,
+  sublicense and sell, conditioned on retaining the notice and on legal compliance. Two further
+  conditions reach commercial use, and **neither binds this use**: a Model-as-a-Service business whose
+  aggregate revenue exceeds **US$20 million** over any consecutive 12 months needs a separate Moonshot
+  agreement before commercial use; and a commercial product exceeding **100 million monthly active
+  users or US$20 million monthly revenue** must prominently display "Kimi K3". Internal use and
+  official or certified inference are excepted. A future revision adding or changing a licence file is
+  a new asset identity and returns for review, on the same terms as Gemma above.
 
 ## 4. Unicode data
 

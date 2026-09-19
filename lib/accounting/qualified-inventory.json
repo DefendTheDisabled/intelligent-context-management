@@ -44,8 +44,8 @@
             "licenses": [
                 {
                     "file": "NOTICES.md",
-                    "bytes": 7941,
-                    "sha256": "1ffe7d011703038889aee18280f1dcc0f2ad408301db26682468e7196056d94a"
+                    "bytes": 10597,
+                    "sha256": "05727c407b52f700028b79eae2475e6ed7f3807b6f1faf3bf658ea6f6e7fe8d5"
                 },
                 {
                     "file": "oh-my-pi-MIT.txt",
@@ -117,8 +117,8 @@
             "licenses": [
                 {
                     "file": "NOTICES.md",
-                    "bytes": 7941,
-                    "sha256": "1ffe7d011703038889aee18280f1dcc0f2ad408301db26682468e7196056d94a"
+                    "bytes": 10597,
+                    "sha256": "05727c407b52f700028b79eae2475e6ed7f3807b6f1faf3bf658ea6f6e7fe8d5"
                 },
                 {
                     "file": "oh-my-pi-MIT.txt",
@@ -196,11 +196,11 @@
             }
         },
         {
-            "assetId": "wasm-sha256:597734f2a9555ff573fa2094fe929b9654dd58538d93c39033e74495b38616c6",
+            "assetId": "wasm-sha256:a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
             "kind": "wasm",
             "file": "bpec_wasm.wasm",
-            "bytes": 910013,
-            "sha256": "597734f2a9555ff573fa2094fe929b9654dd58538d93c39033e74495b38616c6",
+            "bytes": 934801,
+            "sha256": "a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
             "manifestFile": "bpec-wasm.json",
             "manifestSchemaVersion": "cp-ctx-058:ordinary-body-runtime-v2",
             "imports": [],
@@ -238,16 +238,16 @@
             ],
             "provenance": {
                 "candidateId": "bpec-wasm-compact-core",
-                "candidateRepositoryCommit": "8a556dcf1b60c6d35108b901867c38b5c58198f6",
-                "candidateManifestSha256": "174a337833b8007487299951658692d7dc624268512a2b106585ed77d1f146c3",
+                "candidateRepositoryCommit": "659588697e099ea5224c480cf7c6464e3eccb182",
+                "candidateManifestSha256": "4e4044999084d3a3b7a0f1def6ee5cdad28ec28787e33fcd31e91027bbda096e",
                 "sourcePath": "tools/bpec-wasm",
-                "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l2-node-24-windows.json"
+                "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l4-node-24-windows.json"
             },
             "licenses": [
                 {
                     "file": "NOTICES.md",
-                    "bytes": 7941,
-                    "sha256": "1ffe7d011703038889aee18280f1dcc0f2ad408301db26682468e7196056d94a"
+                    "bytes": 10597,
+                    "sha256": "05727c407b52f700028b79eae2475e6ed7f3807b6f1faf3bf658ea6f6e7fe8d5"
                 },
                 {
                     "file": "fancy-regex-MIT.txt",
@@ -277,17 +277,17 @@
             ]
         },
         {
-            "assetId": "vocabulary-sha256:cb6731e7ac0ff88a1a6644223172f8e621d6b59742847c2292172ac26d318869",
+            "assetId": "vocabulary-sha256:7b0ff6b7c31535c93c756e2c32ee4bdeb2eb072865ac50ff9924404ee1e92607",
             "kind": "vocabulary",
             "ruleId": "hf-bpe-spm-r1",
             "file": "gemma-4-e4b-it/gemma-4-e4b-it.bpec.zst",
             "bytes": 4129242,
             "sha256": "68e5ce0eeba47e9be43f03ac224e21663b7cf25e8856ca8946842b96c02fc4e3",
             "dataFiles": [],
-            "loaderAssetId": "wasm-sha256:597734f2a9555ff573fa2094fe929b9654dd58538d93c39033e74495b38616c6",
+            "loaderAssetId": "wasm-sha256:a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
             "manifestFile": "gemma-4-e4b-it/selected-profile.json",
             "manifestSchemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
-            "closureSha256": "cb6731e7ac0ff88a1a6644223172f8e621d6b59742847c2292172ac26d318869",
+            "closureSha256": "7b0ff6b7c31535c93c756e2c32ee4bdeb2eb072865ac50ff9924404ee1e92607",
             "source": {
                 "repository": "google/gemma-4-E4B-it",
                 "revision": "ee0ef6023621cff504d758262d4e04895a5af4a2",
@@ -296,8 +296,8 @@
             "licenses": [
                 {
                     "file": "NOTICES.md",
-                    "bytes": 7941,
-                    "sha256": "1ffe7d011703038889aee18280f1dcc0f2ad408301db26682468e7196056d94a"
+                    "bytes": 10597,
+                    "sha256": "05727c407b52f700028b79eae2475e6ed7f3807b6f1faf3bf658ea6f6e7fe8d5"
                 },
                 {
                     "file": "Apache-2.0.txt",
@@ -307,17 +307,17 @@
             ]
         },
         {
-            "assetId": "vocabulary-sha256:3b38c9005cb9186aac9e0ec42f8244c560b99eaf51ae836a38dfa367823d9f96",
+            "assetId": "vocabulary-sha256:d05c573e30b2388804c10cb0264a4da73639b9c972e8a1127efa7f6706d6148a",
             "kind": "vocabulary",
             "ruleId": "hf-bpe-bytelevel-r1",
             "file": "deepseek-v4-pro/deepseek-v4-pro.bpec.zst",
             "bytes": 984733,
             "sha256": "005fefac19e9bf808965035729508771d27a54a111f30da6e6a8316f32d2f814",
             "dataFiles": [],
-            "loaderAssetId": "wasm-sha256:597734f2a9555ff573fa2094fe929b9654dd58538d93c39033e74495b38616c6",
+            "loaderAssetId": "wasm-sha256:a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
             "manifestFile": "deepseek-v4-pro/selected-profile.json",
             "manifestSchemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
-            "closureSha256": "3b38c9005cb9186aac9e0ec42f8244c560b99eaf51ae836a38dfa367823d9f96",
+            "closureSha256": "d05c573e30b2388804c10cb0264a4da73639b9c972e8a1127efa7f6706d6148a",
             "source": {
                 "repository": "deepseek-ai/DeepSeek-V4-Pro",
                 "revision": "b5968e9190ef611bbf34a7229255be88a0e937c1",
@@ -326,8 +326,8 @@
             "licenses": [
                 {
                     "file": "NOTICES.md",
-                    "bytes": 7941,
-                    "sha256": "1ffe7d011703038889aee18280f1dcc0f2ad408301db26682468e7196056d94a"
+                    "bytes": 10597,
+                    "sha256": "05727c407b52f700028b79eae2475e6ed7f3807b6f1faf3bf658ea6f6e7fe8d5"
                 },
                 {
                     "file": "deepseek-v4-pro-MIT.txt",
@@ -337,17 +337,17 @@
             ]
         },
         {
-            "assetId": "vocabulary-sha256:d1f987b8d3d10cbbfb9006d4ade8c5a3b08864f05e2d6a318fd9f91c5ce1eb9f",
+            "assetId": "vocabulary-sha256:7e744137985c723046df20266bb83720e61efd1f69f237b5b50d735b8d2ecbab",
             "kind": "vocabulary",
             "ruleId": "hf-bpe-bytelevel-r1",
             "file": "glm-5-3/glm-5-3.bpec.zst",
             "bytes": 2479706,
             "sha256": "57732c4a4c9c03383e52b6817d0ed91139e8ec0a71e7e557eaf515e34c948665",
             "dataFiles": [],
-            "loaderAssetId": "wasm-sha256:597734f2a9555ff573fa2094fe929b9654dd58538d93c39033e74495b38616c6",
+            "loaderAssetId": "wasm-sha256:a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
             "manifestFile": "glm-5-3/selected-profile.json",
             "manifestSchemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
-            "closureSha256": "d1f987b8d3d10cbbfb9006d4ade8c5a3b08864f05e2d6a318fd9f91c5ce1eb9f",
+            "closureSha256": "7e744137985c723046df20266bb83720e61efd1f69f237b5b50d735b8d2ecbab",
             "source": {
                 "repository": "zai-org/GLM-5.3",
                 "revision": "aca966e4e02791568aa6a4ced368624b3d897f42",
@@ -356,13 +356,43 @@
             "licenses": [
                 {
                     "file": "NOTICES.md",
-                    "bytes": 7941,
-                    "sha256": "1ffe7d011703038889aee18280f1dcc0f2ad408301db26682468e7196056d94a"
+                    "bytes": 10597,
+                    "sha256": "05727c407b52f700028b79eae2475e6ed7f3807b6f1faf3bf658ea6f6e7fe8d5"
                 },
                 {
                     "file": "glm-5-3-License.txt",
                     "bytes": 4263,
                     "sha256": "96e1622099fc9d6b70c9760f007d99e66d7497eec636b63c60fe208401e9170c"
+                }
+            ]
+        },
+        {
+            "assetId": "vocabulary-sha256:c8a806e1d8bb4fc5123bb13dc4fa8e3f9063a7a4f543a4425f714ffecd4c600e",
+            "kind": "vocabulary",
+            "ruleId": "tiktoken-r1",
+            "file": "kimi-k3/kimi-k3.bpec.zst",
+            "bytes": 1006732,
+            "sha256": "43b664a1388b348110d7e4c64fd68c2e3c440658c4331fe4313819faa0550e14",
+            "dataFiles": [],
+            "loaderAssetId": "wasm-sha256:a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
+            "manifestFile": "kimi-k3/selected-profile.json",
+            "manifestSchemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
+            "closureSha256": "c8a806e1d8bb4fc5123bb13dc4fa8e3f9063a7a4f543a4425f714ffecd4c600e",
+            "source": {
+                "repository": "moonshotai/Kimi-K3",
+                "revision": "f831ab66814297da540d832a5235f8e904f29d06",
+                "evidenceRef": "tests/fixtures/cp058-phase-b/kimiK3Literal.json"
+            },
+            "licenses": [
+                {
+                    "file": "NOTICES.md",
+                    "bytes": 10597,
+                    "sha256": "05727c407b52f700028b79eae2475e6ed7f3807b6f1faf3bf658ea6f6e7fe8d5"
+                },
+                {
+                    "file": "kimi-k3-License.txt",
+                    "bytes": 3065,
+                    "sha256": "20c797ce19af0c17de52c6afb144644768a591c521655f5ebf5712c9850f2887"
                 }
             ]
         }
@@ -398,20 +428,26 @@
         {
             "profileId": "gemma4E4bItCompact",
             "algorithmRevision": "gemma-4-e4b-it-bpec-hf-bpe-spm-r1",
-            "assetId": "vocabulary-sha256:cb6731e7ac0ff88a1a6644223172f8e621d6b59742847c2292172ac26d318869",
-            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l2-node-24-windows.json"
+            "assetId": "vocabulary-sha256:7b0ff6b7c31535c93c756e2c32ee4bdeb2eb072865ac50ff9924404ee1e92607",
+            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l4-node-24-windows.json"
         },
         {
             "profileId": "deepseekV4ProCompact",
             "algorithmRevision": "deepseek-v4-pro-bpec-hf-bpe-bytelevel-r1",
-            "assetId": "vocabulary-sha256:3b38c9005cb9186aac9e0ec42f8244c560b99eaf51ae836a38dfa367823d9f96",
-            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l2-node-24-windows.json"
+            "assetId": "vocabulary-sha256:d05c573e30b2388804c10cb0264a4da73639b9c972e8a1127efa7f6706d6148a",
+            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l4-node-24-windows.json"
         },
         {
             "profileId": "glm53Compact",
             "algorithmRevision": "glm-5-3-bpec-hf-bpe-bytelevel-r1",
-            "assetId": "vocabulary-sha256:d1f987b8d3d10cbbfb9006d4ade8c5a3b08864f05e2d6a318fd9f91c5ce1eb9f",
-            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l2-node-24-windows.json"
+            "assetId": "vocabulary-sha256:7e744137985c723046df20266bb83720e61efd1f69f237b5b50d735b8d2ecbab",
+            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l4-node-24-windows.json"
+        },
+        {
+            "profileId": "kimiK3Compact",
+            "algorithmRevision": "kimi-k3-bpec-tiktoken-r1",
+            "assetId": "vocabulary-sha256:c8a806e1d8bb4fc5123bb13dc4fa8e3f9063a7a4f543a4425f714ffecd4c600e",
+            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l4-node-24-windows.json"
         }
     ]
 }

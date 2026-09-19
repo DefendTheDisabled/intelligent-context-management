@@ -54,8 +54,8 @@
     "licenses": [
         {
             "file": "NOTICES.md",
-            "bytes": 7941,
-            "sha256": "1ffe7d011703038889aee18280f1dcc0f2ad408301db26682468e7196056d94a"
+            "bytes": 10597,
+            "sha256": "05727c407b52f700028b79eae2475e6ed7f3807b6f1faf3bf658ea6f6e7fe8d5"
         },
         {
             "file": "oh-my-pi-MIT.txt",
