@@ -69,6 +69,16 @@ const MODELS = [
         expect: "glm53Literal.json",
         note: "B-L3. Rule 2 again, plus `ignore_merges` and the only pattern needing `unicode-case`.",
     },
+    {
+        name: "kimi-k3",
+        rule: 3,
+        table: path.join(ASSETS, "kimi-k3", "kimi-k3.bpec.zst"),
+        expect: "kimiK3Literal.json",
+        note:
+            "B-L4. The tiktoken rule - a different merge, not a variant. Its table carries the WHOLE " +
+            "vocabulary, so it is the largest table per byte of vocabulary; and its `maxRun` cap bounds " +
+            "the largest pre-token, so unlike rule 1 its workspace cannot grow with the body.",
+    },
 ]
 
 const runtime = typeof Bun !== "undefined" ? `bun ${Bun.version}` : `node ${process.versions.node}`

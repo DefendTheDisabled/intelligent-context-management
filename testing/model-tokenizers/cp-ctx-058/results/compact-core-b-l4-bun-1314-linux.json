@@ -1,0 +1,676 @@
+{
+  "label": "bun-1314-linux",
+  "runtime": "bun 1.3.14",
+  "platform": "linux-x64",
+  "bindingMode": "host zstd decompress + adopt-in-place",
+  "engine": {
+    "wasmBytes": 934801,
+    "sha256": "a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
+    "compiledModules": 1,
+    "boundInstances": 4
+  },
+  "models": [
+    {
+      "name": "gemma-4-e4b-it",
+      "note": "B-L1. REGRESSION CONTROL for B-L2: its corpus signature must not move.",
+      "rule": 1,
+      "ruleMask": 7,
+      "header": {
+        "magic": "BPEC",
+        "version": 1,
+        "rule": 1,
+        "flags": 3,
+        "charCount": 19227,
+        "mergeCount": 514906,
+        "preBytes": 0
+      },
+      "artifact": {
+        "dataFileBytes": 4129242,
+        "dataFileSha256": "68e5ce0eeba47e9be43f03ac224e21663b7cf25e8856ca8946842b96c02fc4e3",
+        "tableBytes": 8393360,
+        "tableSha256": "f7182ed7c82d1c00a5875658fd7910f815afa89e1854c61da70ef4b952ff138b"
+      },
+      "wasmLinearMemory": {
+        "afterInitMiB": 9.31,
+        "afterInitBytes": 9764864,
+        "ladderAfterInitBytes": 9764864,
+        "steadyIsDeterministic": true,
+        "highWaterMiB": 109.81,
+        "highWaterBytes": 115146752,
+        "tableShareOfHighWater": 0.073
+      },
+      "stageLocalization": {
+        "bound": true,
+        "decompressedBufferMiB": 8,
+        "rss": {
+          "afterCompileDeltaMiB": 6.38,
+          "afterDecompressDeltaMiB": 33.94,
+          "afterAdoptDeltaMiB": 42.61,
+          "afterReleaseDeltaMiB": 42.61,
+          "recoveredOnReleaseMiB": 0,
+          "note": "RSS counts mapped pages, not live objects; it is EXPECTED to read flat across a real release"
+        },
+        "arrayBuffers": {
+          "afterCompileDeltaMiB": 0,
+          "afterDecompressDeltaMiB": 3.94,
+          "afterAdoptDeltaMiB": 13.25,
+          "afterReleaseDeltaMiB": 13.25,
+          "recoveredOnReleaseMiB": 0
+        },
+        "canForceGc": true,
+        "calibration": {
+          "sizeMiB": 8,
+          "checksum": 180,
+          "arrayBuffersRoseMiB": 0,
+          "arrayBuffersRecoveredMiB": 0,
+          "rssRoseMiB": 0,
+          "rssRecoveredMiB": 0
+        },
+        "instrumentValid": false,
+        "hostBufferReleases": null
+      },
+      "coldInitMs": 22.5,
+      "shapes": {
+        "ascii256k": {
+          "tokens": 89130,
+          "firstMs": 69.1,
+          "warmMedianMs": 59.3,
+          "linearMemoryAfterBytes": 21102592,
+          "freshSteadyBytes": 9764864,
+          "freshGrowthBytes": 11337728
+        },
+        "whitespace256k": {
+          "tokens": 8457,
+          "firstMs": 79.3,
+          "warmMedianMs": 79.4,
+          "linearMemoryAfterBytes": 21102592,
+          "freshSteadyBytes": 9764864,
+          "freshGrowthBytes": 13238272
+        },
+        "cjk256k": {
+          "tokens": 136771,
+          "firstMs": 39.9,
+          "warmMedianMs": 38.1,
+          "linearMemoryAfterBytes": 21102592,
+          "freshSteadyBytes": 9764864,
+          "freshGrowthBytes": 10092544
+        },
+        "join2_35m": {
+          "tokens": 836597,
+          "firstMs": 744.3,
+          "warmMedianMs": 673,
+          "linearMemoryAfterBytes": 115146752,
+          "freshSteadyBytes": 9764864,
+          "freshGrowthBytes": 107216896
+        }
+      },
+      "conformance": {
+        "fixture": "gemma4E4bItLiteral.json",
+        "fixtureSha256": "492025556711c3b09f8b894b965a0af66c06dc8f4f402ff3e344900ed478235b",
+        "population": 217,
+        "premiseFailures": 0,
+        "pass": 217,
+        "fail": 0,
+        "failures": [],
+        "corpusSignature": "a896f073d4eae34495c194b9150386052336f69d4f3a9f4f64510bc471efdd7d"
+      },
+      "controls": [
+        {
+          "name": "first-keyed-merge-demoted",
+          "witness": "merges[0] by key order",
+          "entriesTouched": 1,
+          "rowsMoved": 0,
+          "discriminates": false
+        },
+        {
+          "name": "rank-zero-demoted",
+          "witness": "merge rank, earliest-learned merge only",
+          "entriesTouched": 1,
+          "rowsMoved": 0,
+          "discriminates": false
+        },
+        {
+          "name": "ranks-below-256-demoted",
+          "witness": "merge rank (the merge-order key), perturbed over a block",
+          "entriesTouched": 256,
+          "rowsMoved": 3,
+          "discriminates": true
+        },
+        {
+          "name": "ranks-below-20000-demoted",
+          "witness": "merge rank (the merge-order key), perturbed over a block",
+          "entriesTouched": 20000,
+          "rowsMoved": 17,
+          "discriminates": true
+        },
+        {
+          "name": "declared-as-rule-2",
+          "witness": "table header rule id vs the shape invariants that rule requires",
+          "refused": true,
+          "discriminates": true
+        },
+        {
+          "name": "unimplemented-rule-byte",
+          "witness": "table header rule id outside rule_mask",
+          "refused": true,
+          "discriminates": true
+        },
+        {
+          "name": "truncated-table",
+          "witness": "declared layout vs buffer length",
+          "refused": true,
+          "discriminates": true
+        }
+      ]
+    },
+    {
+      "name": "deepseek-v4-pro",
+      "note": "B-L2. The regex split chain and ByteLevel initialisation.",
+      "rule": 2,
+      "ruleMask": 7,
+      "header": {
+        "magic": "BPEC",
+        "version": 1,
+        "rule": 2,
+        "flags": 4,
+        "charCount": 0,
+        "mergeCount": 127741,
+        "preBytes": 188
+      },
+      "artifact": {
+        "dataFileBytes": 984733,
+        "dataFileSha256": "005fefac19e9bf808965035729508771d27a54a111f30da6e6a8316f32d2f814",
+        "tableBytes": 2045092,
+        "tableSha256": "fe6980965ef6dc3794f9c79374040d7868a158cff17d99c78f898f26365cbe7a"
+      },
+      "wasmLinearMemory": {
+        "afterInitMiB": 3.75,
+        "afterInitBytes": 3932160,
+        "ladderAfterInitBytes": 3932160,
+        "steadyIsDeterministic": true,
+        "highWaterMiB": 19.25,
+        "highWaterBytes": 20185088,
+        "tableShareOfHighWater": 0.101
+      },
+      "stageLocalization": {
+        "bound": true,
+        "decompressedBufferMiB": 1.95,
+        "rss": {
+          "afterCompileDeltaMiB": 7.13,
+          "afterDecompressDeltaMiB": 11.25,
+          "afterAdoptDeltaMiB": -12.53,
+          "afterReleaseDeltaMiB": -11.21,
+          "recoveredOnReleaseMiB": -1.31,
+          "note": "RSS counts mapped pages, not live objects; it is EXPECTED to read flat across a real release"
+        },
+        "arrayBuffers": {
+          "afterCompileDeltaMiB": 0,
+          "afterDecompressDeltaMiB": 0.94,
+          "afterAdoptDeltaMiB": 0.94,
+          "afterReleaseDeltaMiB": 0.94,
+          "recoveredOnReleaseMiB": 0
+        },
+        "canForceGc": true,
+        "calibration": {
+          "sizeMiB": 1.95,
+          "checksum": 180,
+          "arrayBuffersRoseMiB": 0,
+          "arrayBuffersRecoveredMiB": 0,
+          "rssRoseMiB": 0,
+          "rssRecoveredMiB": -0.19
+        },
+        "instrumentValid": false,
+        "hostBufferReleases": null
+      },
+      "coldInitMs": 45.6,
+      "shapes": {
+        "ascii256k": {
+          "tokens": 73401,
+          "firstMs": 43.4,
+          "warmMedianMs": 40.1,
+          "linearMemoryAfterBytes": 4259840,
+          "freshSteadyBytes": 3932160,
+          "freshGrowthBytes": 327680
+        },
+        "whitespace256k": {
+          "tokens": 2048,
+          "firstMs": 100.3,
+          "warmMedianMs": 96.1,
+          "linearMemoryAfterBytes": 19988480,
+          "freshSteadyBytes": 3932160,
+          "freshGrowthBytes": 16056320
+        },
+        "cjk256k": {
+          "tokens": 159565,
+          "firstMs": 75.2,
+          "warmMedianMs": 75.5,
+          "linearMemoryAfterBytes": 19988480,
+          "freshSteadyBytes": 3932160,
+          "freshGrowthBytes": 851968
+        },
+        "join2_35m": {
+          "tokens": 688962,
+          "firstMs": 373.1,
+          "warmMedianMs": 377,
+          "linearMemoryAfterBytes": 19988480,
+          "freshSteadyBytes": 3932160,
+          "freshGrowthBytes": 2490368
+        }
+      },
+      "conformance": {
+        "fixture": "deepseekV4ProLiteral.json",
+        "fixtureSha256": "34fb39668dd0a6a04f65787e9872ee688fb0fea1a8eedef2d1f2c061b446abc8",
+        "population": 1476,
+        "premiseFailures": 0,
+        "pass": 1476,
+        "fail": 0,
+        "failures": [],
+        "corpusSignature": "b27ea97863720971adae4ae12aa7e7420bc5eb36d805db1efe9be2435111583e"
+      },
+      "controls": [
+        {
+          "name": "first-keyed-merge-demoted",
+          "witness": "merges[0] by key order",
+          "entriesTouched": 1,
+          "rowsMoved": 0,
+          "discriminates": false
+        },
+        {
+          "name": "rank-zero-demoted",
+          "witness": "merge rank, earliest-learned merge only",
+          "entriesTouched": 1,
+          "rowsMoved": 1,
+          "discriminates": false
+        },
+        {
+          "name": "ranks-below-256-demoted",
+          "witness": "merge rank (the merge-order key), perturbed over a block",
+          "entriesTouched": 256,
+          "rowsMoved": 1355,
+          "discriminates": true
+        },
+        {
+          "name": "ranks-below-20000-demoted",
+          "witness": "merge rank (the merge-order key), perturbed over a block",
+          "entriesTouched": 20000,
+          "rowsMoved": 1346,
+          "discriminates": true
+        },
+        {
+          "name": "split-patterns-0-and-2-swapped",
+          "witness": "pre-tokenizer program: the ORDER of the split chain, merge table untouched",
+          "entriesTouched": 2,
+          "rowsMoved": 39,
+          "discriminates": true,
+          "supersedes": "split-patterns-0-and-1-swapped, which moved 0 rows because those two patterns match disjoint classes"
+        },
+        {
+          "name": "declared-as-rule-1",
+          "witness": "table header rule id vs the shape invariants that rule requires",
+          "refused": true,
+          "discriminates": true
+        },
+        {
+          "name": "unimplemented-rule-byte",
+          "witness": "table header rule id outside rule_mask",
+          "refused": true,
+          "discriminates": true
+        },
+        {
+          "name": "truncated-table",
+          "witness": "declared layout vs buffer length",
+          "refused": true,
+          "discriminates": true
+        }
+      ]
+    },
+    {
+      "name": "glm-5-3",
+      "note": "B-L3. Rule 2 again, plus `ignore_merges` and the only pattern needing `unicode-case`.",
+      "rule": 2,
+      "ruleMask": 7,
+      "header": {
+        "magic": "BPEC",
+        "version": 1,
+        "rule": 2,
+        "flags": 12,
+        "charCount": 0,
+        "mergeCount": 321649,
+        "preBytes": 128
+      },
+      "artifact": {
+        "dataFileBytes": 2479706,
+        "dataFileSha256": "57732c4a4c9c03383e52b6817d0ed91139e8ec0a71e7e557eaf515e34c948665",
+        "tableBytes": 5159636,
+        "tableSha256": "ec8c4344cbff7d664a9bf9ce62e910ae21fa6e6a1ad18bc8e18f2e122ec872d4"
+      },
+      "wasmLinearMemory": {
+        "afterInitMiB": 6.94,
+        "afterInitBytes": 7274496,
+        "ladderAfterInitBytes": 7274496,
+        "steadyIsDeterministic": true,
+        "highWaterMiB": 22.25,
+        "highWaterBytes": 23330816,
+        "tableShareOfHighWater": 0.221
+      },
+      "stageLocalization": {
+        "bound": true,
+        "decompressedBufferMiB": 4.92,
+        "rss": {
+          "afterCompileDeltaMiB": 7.13,
+          "afterDecompressDeltaMiB": 19.13,
+          "afterAdoptDeltaMiB": 30.5,
+          "afterReleaseDeltaMiB": 31.06,
+          "recoveredOnReleaseMiB": -0.56,
+          "note": "RSS counts mapped pages, not live objects; it is EXPECTED to read flat across a real release"
+        },
+        "arrayBuffers": {
+          "afterCompileDeltaMiB": 0,
+          "afterDecompressDeltaMiB": 2.36,
+          "afterAdoptDeltaMiB": 2.36,
+          "afterReleaseDeltaMiB": 2.36,
+          "recoveredOnReleaseMiB": 0
+        },
+        "canForceGc": true,
+        "calibration": {
+          "sizeMiB": 4.92,
+          "checksum": 180,
+          "arrayBuffersRoseMiB": 0,
+          "arrayBuffersRecoveredMiB": 0,
+          "rssRoseMiB": 0,
+          "rssRecoveredMiB": 0
+        },
+        "instrumentValid": false,
+        "hostBufferReleases": null
+      },
+      "coldInitMs": 17.6,
+      "shapes": {
+        "ascii256k": {
+          "tokens": 73401,
+          "firstMs": 36.7,
+          "warmMedianMs": 36.8,
+          "linearMemoryAfterBytes": 7274496,
+          "freshSteadyBytes": 7274496,
+          "freshGrowthBytes": 0
+        },
+        "whitespace256k": {
+          "tokens": 512,
+          "firstMs": 98.6,
+          "warmMedianMs": 97.9,
+          "linearMemoryAfterBytes": 23265280,
+          "freshSteadyBytes": 7274496,
+          "freshGrowthBytes": 15990784
+        },
+        "cjk256k": {
+          "tokens": 170962,
+          "firstMs": 66.1,
+          "warmMedianMs": 65.9,
+          "linearMemoryAfterBytes": 23265280,
+          "freshSteadyBytes": 7274496,
+          "freshGrowthBytes": 851968
+        },
+        "join2_35m": {
+          "tokens": 688962,
+          "firstMs": 344.3,
+          "warmMedianMs": 348.7,
+          "linearMemoryAfterBytes": 23265280,
+          "freshSteadyBytes": 7274496,
+          "freshGrowthBytes": 2490368
+        }
+      },
+      "conformance": {
+        "fixture": "glm53Literal.json",
+        "fixtureSha256": "ad74fa13b089ec4adc9e035e349050c8c9c22e00c1f706d2e858fc2fd7eedde5",
+        "population": 229,
+        "premiseFailures": 0,
+        "pass": 229,
+        "fail": 0,
+        "failures": [],
+        "corpusSignature": "f2b18d6c5f0d016d3280afff72e66a8d3d4f95eedc7bd1dbbf6abc6dbb1f4dcb"
+      },
+      "controls": [
+        {
+          "name": "first-keyed-merge-demoted",
+          "witness": "merges[0] by key order",
+          "entriesTouched": 1,
+          "rowsMoved": 0,
+          "discriminates": false
+        },
+        {
+          "name": "rank-zero-demoted",
+          "witness": "merge rank, earliest-learned merge only",
+          "entriesTouched": 1,
+          "rowsMoved": 2,
+          "discriminates": false
+        },
+        {
+          "name": "ranks-below-256-demoted",
+          "witness": "merge rank (the merge-order key), perturbed over a block",
+          "entriesTouched": 256,
+          "rowsMoved": 11,
+          "discriminates": true
+        },
+        {
+          "name": "ranks-below-20000-demoted",
+          "witness": "merge rank (the merge-order key), perturbed over a block",
+          "entriesTouched": 20000,
+          "rowsMoved": 23,
+          "discriminates": true
+        },
+        {
+          "name": "declared-as-rule-1",
+          "witness": "table header rule id vs the shape invariants that rule requires",
+          "refused": true,
+          "discriminates": true
+        },
+        {
+          "name": "unimplemented-rule-byte",
+          "witness": "table header rule id outside rule_mask",
+          "refused": true,
+          "discriminates": true
+        },
+        {
+          "name": "truncated-table",
+          "witness": "declared layout vs buffer length",
+          "refused": true,
+          "discriminates": true
+        }
+      ]
+    },
+    {
+      "name": "kimi-k3",
+      "note": "B-L4. The tiktoken rule - a different merge, not a variant. Its table carries the WHOLE vocabulary, so it is the largest table per byte of vocabulary; and its `maxRun` cap bounds the largest pre-token, so unlike rule 1 its workspace cannot grow with the body.",
+      "rule": 3,
+      "ruleMask": 7,
+      "header": {
+        "magic": "BPEC",
+        "version": 1,
+        "rule": 3,
+        "flags": 16,
+        "charCount": 0,
+        "mergeCount": 0,
+        "preBytes": 344
+      },
+      "artifact": {
+        "dataFileBytes": 1006732,
+        "dataFileSha256": "43b664a1388b348110d7e4c64fd68c2e3c440658c4331fe4313819faa0550e14",
+        "tableBytes": 2416068,
+        "tableSha256": "12c9aade666d6bff239d84cfd0611a74a258bb20f1187835d3a7275993897a0e"
+      },
+      "wasmLinearMemory": {
+        "afterInitMiB": 4.56,
+        "afterInitBytes": 4784128,
+        "ladderAfterInitBytes": 4784128,
+        "steadyIsDeterministic": true,
+        "highWaterMiB": 8.88,
+        "highWaterBytes": 9306112,
+        "tableShareOfHighWater": 0.26
+      },
+      "stageLocalization": {
+        "bound": true,
+        "decompressedBufferMiB": 2.3,
+        "rss": {
+          "afterCompileDeltaMiB": 6.75,
+          "afterDecompressDeltaMiB": 9.19,
+          "afterAdoptDeltaMiB": 13.16,
+          "afterReleaseDeltaMiB": 13.16,
+          "recoveredOnReleaseMiB": 0,
+          "note": "RSS counts mapped pages, not live objects; it is EXPECTED to read flat across a real release"
+        },
+        "arrayBuffers": {
+          "afterCompileDeltaMiB": 0,
+          "afterDecompressDeltaMiB": 0.96,
+          "afterAdoptDeltaMiB": 0.96,
+          "afterReleaseDeltaMiB": 0.96,
+          "recoveredOnReleaseMiB": 0
+        },
+        "canForceGc": true,
+        "calibration": {
+          "sizeMiB": 2.3,
+          "checksum": 180,
+          "arrayBuffersRoseMiB": 0,
+          "arrayBuffersRecoveredMiB": 0,
+          "rssRoseMiB": 0,
+          "rssRecoveredMiB": -0.19
+        },
+        "instrumentValid": false,
+        "hostBufferReleases": null
+      },
+      "coldInitMs": 18.3,
+      "shapes": {
+        "ascii256k": {
+          "tokens": 73401,
+          "firstMs": 24.5,
+          "warmMedianMs": 24.4,
+          "linearMemoryAfterBytes": 4784128,
+          "freshSteadyBytes": 4784128,
+          "freshGrowthBytes": 0
+        },
+        "whitespace256k": {
+          "tokens": 1039,
+          "firstMs": 170.9,
+          "warmMedianMs": 172,
+          "linearMemoryAfterBytes": 5963776,
+          "freshSteadyBytes": 4784128,
+          "freshGrowthBytes": 1179648
+        },
+        "cjk256k": {
+          "tokens": 170964,
+          "firstMs": 219.5,
+          "warmMedianMs": 219.4,
+          "linearMemoryAfterBytes": 6815744,
+          "freshSteadyBytes": 4784128,
+          "freshGrowthBytes": 851968
+        },
+        "join2_35m": {
+          "tokens": 688968,
+          "firstMs": 230.4,
+          "warmMedianMs": 230.8,
+          "linearMemoryAfterBytes": 9306112,
+          "freshSteadyBytes": 4784128,
+          "freshGrowthBytes": 2490368
+        }
+      },
+      "conformance": {
+        "fixture": "kimiK3Literal.json",
+        "fixtureSha256": "7ddf64d791d77729d1363317f1bf2a00cb1da22df55b9d72791cabedfe5368d4",
+        "population": 210,
+        "premiseFailures": 0,
+        "pass": 210,
+        "fail": 0,
+        "failures": [],
+        "corpusSignature": "0cc893ed40c16e142cae99139f99a4611522bc93866efc04505c94afd65289d5"
+      },
+      "controls": [
+        {
+          "name": "first-keyed-merge-demoted",
+          "witness": "merges[0] by key order",
+          "entriesTouched": 0,
+          "rowsMoved": 0,
+          "discriminates": false
+        },
+        {
+          "name": "rank-zero-demoted",
+          "witness": "merge rank, earliest-learned merge only",
+          "entriesTouched": 0,
+          "rowsMoved": 0,
+          "discriminates": false
+        },
+        {
+          "name": "ranks-below-256-demoted",
+          "witness": "merge rank (the merge-order key), perturbed over a block",
+          "entriesTouched": 0,
+          "rowsMoved": 0,
+          "discriminates": true
+        },
+        {
+          "name": "ranks-below-20000-demoted",
+          "witness": "merge rank (the merge-order key), perturbed over a block",
+          "entriesTouched": 0,
+          "rowsMoved": 0,
+          "discriminates": true
+        },
+        {
+          "name": "declared-as-rule-1",
+          "witness": "table header rule id vs the shape invariants that rule requires",
+          "refused": true,
+          "discriminates": true
+        },
+        {
+          "name": "unimplemented-rule-byte",
+          "witness": "table header rule id outside rule_mask",
+          "refused": true,
+          "discriminates": true
+        },
+        {
+          "name": "truncated-table",
+          "witness": "declared layout vs buffer length",
+          "refused": true,
+          "discriminates": true
+        }
+      ]
+    }
+  ],
+  "twoModelResidency": {
+    "perInstance": [
+      {
+        "name": "gemma-4-e4b-it",
+        "steadyBytes": 9764864,
+        "afterAscii256kBytes": 21102592,
+        "highWaterBytes": 115146752
+      },
+      {
+        "name": "deepseek-v4-pro",
+        "steadyBytes": 3932160,
+        "afterAscii256kBytes": 4259840,
+        "highWaterBytes": 20185088
+      },
+      {
+        "name": "glm-5-3",
+        "steadyBytes": 7274496,
+        "afterAscii256kBytes": 7274496,
+        "highWaterBytes": 23330816
+      },
+      {
+        "name": "kimi-k3",
+        "steadyBytes": 4784128,
+        "afterAscii256kBytes": 4784128,
+        "highWaterBytes": 9306112
+      }
+    ],
+    "totalSteadyMiB": 24.56,
+    "totalAfterAscii256kMiB": 35.69,
+    "totalHighWaterMiB": 160.19,
+    "sharedCompiledModuleArtifactBytes": 934801,
+    "note": "linear memory only; the one shared compiled module is code space and is excluded",
+    "ceilingMiB": 29,
+    "withinCeilingSteady": true,
+    "withinCeilingAscii": false,
+    "withinCeilingHighWater": false
+  },
+  "hostRss": {
+    "baselineMiB": 41.14,
+    "afterWorkDeltaMiB": 151.5,
+    "note": "whole-run and CONTAMINATED by harness retention; stageLocalization is the honest read"
+  }
+}

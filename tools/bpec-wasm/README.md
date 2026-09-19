@@ -360,6 +360,43 @@ addend over its own table was +2.02 MiB, the largest of the three, so Kimi's is 
 a subtraction. B-L2 projected ~27 MiB for four models; this says the projection was in the right region
 but arrived at differently, since the per-model addend turned out not to be a constant.
 
+### Four models resident — B-L4, and the clause still holds
+
+Measured on FRESH instances, identical on Node 24 / win32, Bun 1.3.14 / win32 and Bun 1.3.14 / linux
+(ELF confirmed, not the Windows binary reached through interop):
+
+| model | table (decoded) | steady | addend over table |
+|---|---:|---:|---:|
+| gemma-4-e4b-it | 8.00 MiB | 9.31 MiB | +1.31 |
+| deepseek-v4-pro | 1.95 MiB | 3.75 MiB | +1.80 |
+| glm-5-3 | 4.92 MiB | 6.94 MiB | +2.02 |
+| **kimi-k3** | **2.30 MiB** | **4.56 MiB** | **+2.26** |
+| **total steady** | | **24.56 MiB** | vs the **29 MiB** ceiling |
+
+`withinCeilingSteady = true`, with 4.44 MiB spare. The paragraph above called Kimi's addend "a
+measurement rather than a subtraction" and that was right: the series 1.31 / 1.80 / 2.02 / 2.26 is not
+constant — it tracks compiled regex state, and Kimi's single pattern is the most complex of the four
+(eight alternatives, character-class intersections, and the only one needing `unicode-script`). B-L2's
+~27 MiB projection for four models lands in the right region by a different route.
+
+**The ladder holds a result worth stating, because it was predicted from structure before it was
+measured.** Kimi's `whitespace256k` costs **1.12 MiB** against DeepSeek's 15.31 and GLM's 15.25 — yet
+all three patterns contain the same `\s+(?!\S)` lookahead whose backtracking stack B-L3 attributed
+that cost to. The difference is `maxRun`: Kimi's wrapper caps a homogeneous run at 25,000 code points
+BEFORE the regex ever sees it, so the matched run cannot scale with the body. Rules 1 and 2 have no
+such cap. This is the one rule whose workspace is bounded by its own chunking.
+
+| model | ascii256k | whitespace256k | cjk256k | join2_35m |
+|---|---:|---:|---:|---:|
+| gemma-4-e4b-it | 10.81 | 12.62 | 9.62 | **102.25** |
+| deepseek-v4-pro | 0.31 | 15.31 | 0.81 | 2.38 |
+| glm-5-3 | 0.00 | 15.25 | 0.81 | 2.38 |
+| **kimi-k3** | **0.00** | **1.12** | **0.81** | **2.38** |
+
+These figures REPRODUCE the independent audit's F-5 table exactly, which is what establishes that
+§7.77's older ladder (DeepSeek 4.00 / 19.00 / 19.00 / 19.00, steadies 9.25 / 3.69) was CUMULATIVE
+rather than per-shape. Cold init: Gemma 14.0 ms, DeepSeek 5.9, GLM 11.1, Kimi 12.6.
+
 ### The shape ladder is now FRESH per shape — clause (iii), and it changed the readings
 
 The harness measured all four shapes on ONE ladder instance, in `SHAPES` order, which is correct for
