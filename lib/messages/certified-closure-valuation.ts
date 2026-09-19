@@ -1,9 +1,12 @@
 import type {
     CompressOutputEffect,
+    RawMessageIndex,
     SessionState,
     ToolRevisionStreamJournal,
     WithParts,
 } from "../state/types"
+import { mintCallIdFragment } from "../ref-grammar"
+import { createToolOutputRefResolver } from "./tool-output-ref-resolution"
 import { materializeCandidateActiveTable } from "../state/output-authority-candidate-render"
 import { certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } from "../state/current-compression"
 import { buildCompressInducedRevisionCandidates } from "../state/output-authority-graded-revisions"
@@ -97,7 +100,7 @@ import { extractOverflowPresentedToolContent } from "./overflow-protection"
 export type CertifiedSiblingDelta = number
 
 /**
- * CP-ctx-058 L10d — what the AGENT reads when this batch refuses, single-homed.
+ * CP-ctx-058 L10d/L10e — what the AGENT reads when this batch refuses, single-homed.
  *
  * These throws reach the agent VERBATIM: `execute.ts` re-throws, and the tool framework presents
  * the message as the `execute-management` result. The text they carried was written for whoever
@@ -105,17 +108,42 @@ export type CertifiedSiblingDelta = number
  * `(CP-ctx-058 §5.3 step 4)` — which is the class CP-038's prompt contract excludes from
  * agent-facing text: *"transform-layer internals … never appear in agent prompts."*
  *
- * ONE TEXT FOR ALL THREE, deliberately. The agent's situation is identical under every one of
- * them — the batch did not apply, the queue is intact, and the next move is to re-stage or retry
- * — so three phrasings would be three ways of saying the one thing it can act on. That is the
- * same reasoning that collapsed the `fixed` row's six causes to one marker in this landing.
+ * ⚠ L10d COLLAPSED ALL THREE TO ONE FIXED SENTENCE, AND THAT WENT TOO FAR. The reasoning was the
+ * `fixed` row's: no cause changes what the reader can do, so name none. The analogy does not
+ * hold, and the audit's F-7 is right that it does not. For the `fixed` row the tier itself is
+ * unmanageable, so every cause is equally inert. HERE THE AFFECTED OUTPUT IS THE LEVER: the agent
+ * staged this compress and can re-stage it around that one output. Dropping the handle removed
+ * the only fact it could act on — the same recipient-action test the removal was made under,
+ * failed in the other direction.
  *
- * The diagnosis is not lost: each site still constructs its own exact `detail`, which the commit
- * boundary writes to the debug log.
+ * AND THE RETRY ADVICE WAS FALSE. "Re-stage or run execute-management again" is deterministic
+ * failure for both targeted guards: given the same queue they re-raise identically. Telling an
+ * agent to retry something that cannot succeed is worse than saying nothing, because it spends a
+ * management step to learn what ICM already knew.
+ *
+ * SO: TWO FORMS, SPLIT BY WHETHER THERE IS A TARGET TO NAME — not by which guard fired, which is
+ * an internal distinction the agent cannot act on. A named output gets the `preserve`/range move;
+ * the unnamed case (the outer wrap, which has no single member) gets the queue-level one. The
+ * ref is the agent's OWN grammar, minted through D-11's shared rule, never a raw CallID.
+ *
+ * The diagnosis is not lost: each site still constructs its own exact `detail`, which every
+ * settlement site writes to the debug log (L10e item 1).
  */
-export const CERTIFIED_CLOSURE_AGENT_TEXT =
-    "ICM could not commit this batch; nothing was applied and your queue is retained. " +
-    "Re-stage or run execute-management again."
+export function certifiedClosureAgentText(outputRef: string | null): string {
+    return outputRef
+        ? `ICM could not value one tool output this compress would prune (${outputRef}); ` +
+              "nothing was applied and your queue is retained. Re-stage with that output in " +
+              "`preserve`, or with its message outside the range."
+        : "ICM could not value the tool outputs a compress in this batch would prune; nothing " +
+              "was applied and your queue is retained. Clear the compress operations with " +
+              "`icm-cmd queue-clear compress`, then re-stage."
+}
+
+/**
+ * The no-target form, named. Retained as an export because it is the text the unnamed case
+ * genuinely uses, and because the suite and the mutation guards address it by name.
+ */
+export const CERTIFIED_CLOSURE_AGENT_TEXT = certifiedClosureAgentText(null)
 
 /**
  * Raised when a certified member's presented before- or after-form cannot be resolved. Distinct
@@ -124,11 +152,12 @@ export const CERTIFIED_CLOSURE_AGENT_TEXT =
  * CP-ctx-058 L10d — THE SPLIT IS ENFORCED BY THE CONSTRUCTOR, not by each caller remembering it.
  * `detail` is the operator's text and is what every site already passed; `message` is always the
  * agent's. A site cannot accidentally publish internals to the agent, because it has no way to
- * set `message` at all.
+ * set `message` at all — L10e widens what a site may CHOOSE to exactly one thing, the ref of the
+ * output it is refusing over, which is composed into the agent's sentence rather than pasted in.
  */
 export class CertifiedClosurePresentationError extends Error {
-    constructor(readonly detail: string, readonly cause?: unknown) {
-        super(CERTIFIED_CLOSURE_AGENT_TEXT)
+    constructor(readonly detail: string, outputRef?: string | null, readonly cause?: unknown) {
+        super(certifiedClosureAgentText(outputRef ?? null))
         this.name = "CertifiedClosurePresentationError"
     }
 }
@@ -151,6 +180,37 @@ export type CertifiedSiblingValuer = (
 const TOOL_OVERHEAD = 65
 
 const EMPTY_CALL_IDS: ReadonlySet<string> = new Set<string>()
+
+/**
+ * CP-ctx-058 L10e — one certified sibling's address IN THE AGENT'S OWN GRAMMAR, or `null`.
+ *
+ * COMPUTED THROUGH D-11's SHARED MINT, never invented and never a raw CallID. `enumerate` and
+ * `promote` compose the same string the same way (`occurrenceRef`, and promotion's message-ref
+ * expansion), so the ref this hands the agent is one it can type straight back into `preserve`.
+ * The uniqueness domain is the MESSAGE's outputs — every tool part in the parent, not a filtered
+ * subset — which is the disagreement D-11's shared rule exists to retire.
+ *
+ * `null` ON EVERY GAP, and the caller falls back to the queue-level sentence rather than naming
+ * something the resolver would reject. The gaps match `occurrenceRef`'s exactly: a parent this
+ * snapshot cannot locate, a message whose ref this session never minted, or a parent the index
+ * decodes no addressable output for. In practice the refs exist wherever this fires from an
+ * agent-staged compress, because `compress.ts` assigns them as it stages — but the fallback is
+ * what keeps that an observation rather than a dependency.
+ */
+function certifiedSiblingRef(
+    state: SessionState,
+    raw: RawMessageIndex,
+    siblingCallIds: (parentMessageId: string) => readonly string[],
+    callId: string,
+): string | null {
+    const parentMessageId = raw.toolsByCallId.get(callId)?.parentMessageId
+    if (!parentMessageId) return null
+    const messageRef = state.messageRefs?.byRawId?.get(parentMessageId)
+    if (!messageRef) return null
+    const siblings = siblingCallIds(parentMessageId)
+    if (siblings.length === 0) return null
+    return `${messageRef}-${mintCallIdFragment(callId, siblings)}`
+}
 
 interface SharedPresentationContext {
     compression: CurrentCompressionSnapshot
@@ -219,6 +279,16 @@ export function createCertifiedSiblingPresenter(
 
         try {
             const { compression, compactedCallIds } = resolveShared()
+            // CP-ctx-058 L10e — the ref decoder for THIS invocation, so a batch that refuses over
+            // two members decodes each parent once. Built here rather than hoisted beside the
+            // snapshot for the reason the snapshot itself is lazy: a batch with no closure must
+            // pay nothing, and this is reached only once one exists.
+            const refs = createToolOutputRefResolver({
+                messageIdsByRef: state.messageRefs.byRef,
+                raw: compression.raw,
+            })
+            const refFor = (callId: string): string | null =>
+                certifiedSiblingRef(state, compression.raw, refs.siblingCallIds, callId)
             const targetCallIds = [...induced.keys()]
             const snapshot = {
                 raw: compression.raw,
@@ -263,6 +333,7 @@ export function createCertifiedSiblingPresenter(
                     throw new CertifiedClosurePresentationError(
                         `certified sibling ${callId} has no ${activeBefore ? "successor" : "current"} ` +
                             `representation; its presented form cannot be resolved`,
+                        refFor(callId),
                     )
                 }
                 if (!("canonicalPart" in activeBefore)) {
@@ -270,6 +341,7 @@ export function createCertifiedSiblingPresenter(
                         `certified sibling ${callId} resolves to a bodyless current form ` +
                             `(${activeBefore.kind}) with withholding disabled; its presented form ` +
                             `cannot be resolved`,
+                        refFor(callId),
                     )
                 }
                 const beforeText = extractOverflowPresentedToolContent(
@@ -293,8 +365,12 @@ export function createCertifiedSiblingPresenter(
             return presented
         } catch (error) {
             if (error instanceof CertifiedClosurePresentationError) throw error
+            // NO TARGET TO NAME, and that is a fact about this guard rather than a gap: it wraps
+            // whatever the materialization raised, which is not attributable to one member. The
+            // agent gets the queue-level move instead of a handle it could not use.
             throw new CertifiedClosurePresentationError(
                 "the certified sibling closure could not be resolved at its presented representation",
+                null,
                 error,
             )
         }

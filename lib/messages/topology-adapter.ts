@@ -238,8 +238,21 @@ export interface TopologyView {
      * The block stopped rendering this (see `renderFixed`): the tier is the system prompt and
      * tool definitions, so no cause changes what an agent can do. It is lifted out here instead
      * of being discarded, because the operator diagnosing a withheld tier is exactly the reader
-     * who CAN act on it. Absent when the tier carries a figure, and absent on the compact
-     * template, which has no tier to withhold and states its own cause in the block.
+     * who CAN act on it. Absent when the tier carries a figure.
+     *
+     * CP-ctx-058 L10e — THIS PREVIOUSLY CLAIMED IT WAS ALSO "absent on the compact template,
+     * which has no tier to withhold". IT IS NOT, and the claim was never enforced: `fixed` is
+     * derived above independently of `observation.kind`, and the spread below tests only
+     * `fixed.kind === "unavailable"`. When the observation is unavailable, the ownership gate
+     * answers `unknown`, so the cause is set and this key IS present on a block that renders no
+     * `fixed` row at all — and `hooks.ts` then logs `Topology fixed tier withheld` for it.
+     *
+     * CORRECTED IN THE DOCBLOCK RATHER THAN IN THE CODE, deliberately. Gating the spread would
+     * SUPPRESS a real finding — the tier genuinely was not derivable — in exactly the case where
+     * the operator has least to go on, and it would change runtime behaviour one fast-forward
+     * from production for a claim that costs nothing to state truthfully. The log line is
+     * accurate in both cases; what was wrong was a comment asserting an invariant the code does
+     * not hold, which is the class that turns into a false premise for the next reader.
      *
      * Carried on the view rather than logged in the adapter deliberately: this module takes no
      * logger, and threading one through it to emit a single diagnostic would widen a pure

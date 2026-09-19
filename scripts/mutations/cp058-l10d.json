@@ -72,9 +72,9 @@
     },
     {
       "id": "l10d-g",
-      "description": "ITEM 3 - THE INTERNALS ARE PUBLISHED TO THE AGENT AGAIN. `super(detail)` restores the pre-landing behaviour in one character: the agent reads `certified sibling <callId> resolves to a bodyless current form...` instead of a plain instruction, and the split the constructor exists to enforce is gone. The class was deliberately built so a call site CANNOT set `message`, so this is the only place the regression can be reintroduced.",
+      "description": "ITEM 3 - THE INTERNALS ARE PUBLISHED TO THE AGENT AGAIN. `super(detail)` restores the pre-landing behaviour in one character: the agent reads `certified sibling <callId> resolves to a bodyless current form...` instead of a plain instruction, and the split the constructor exists to enforce is gone. The class was deliberately built so a call site CANNOT set `message`, so this is the only place the regression can be reintroduced. RE-AIMED BY CP-ctx-058 L10e, not weakened: that landing gave the constructor two forms (`certifiedClosureAgentText(outputRef)`), so the literal `super(CERTIFIED_CLOSURE_AGENT_TEXT)` no longer exists and this row would have become UNRESOLVABLE - which scores zero and reads exactly like 'nothing survived'. The subject, the target line and the expected kill are unchanged; only the anchor moved with the code it guards.",
       "file": "lib/messages/certified-closure-valuation.ts",
-      "find": "        super(CERTIFIED_CLOSURE_AGENT_TEXT)",
+      "find": "        super(certifiedClosureAgentText(outputRef ?? null))",
       "replace": "        super(detail)",
       "type": "type-1",
       "expectKills": ["a FAILING valuation does not install"]
