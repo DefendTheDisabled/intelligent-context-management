@@ -879,6 +879,31 @@ export interface SessionState {
     /** Forward chat.params evidence for explicit processor-owned message IDs. null = conflict. */
     ordinaryRequestObservations: Map<string, RequestModelObservation | null>
     /**
+     * CP-ctx-058 L10d - the FIRST provider reading's established identity, memoised.
+     *
+     * THE STORE ABOVE CANNOT ANSWER THIS QUESTION. It is a 32-entry FIFO
+     * (`MAX_ORDINARY_REQUEST_OBSERVATIONS`) whose eviction deletes the OLDEST key, and every other
+     * consumer keys it on the current or owning request, for which a recent window is exactly
+     * right. `firstReadingSharesBasis` is the sole consumer asking about the session's FIRST
+     * message - the one key guaranteed to be evicted first - so from the 33rd distinct assistant
+     * message onward it found nothing and the `fixed` tier was withheld permanently. Its only
+     * other evidence source leans the same way: `acceptedReadingBinding` is installed from
+     * `selectProviderReading`, which walks BACKWARDS and names the NEWEST reading.
+     *
+     * A message's identity never changes, so the fact belongs in a single slot rather than in a
+     * recency cache. Keyed by message id: if the first reading changes (compaction, deletion),
+     * this stops matching and the live evidence path answers again.
+     *
+     * PROCESS-ONLY, and deliberately not persisted - like `countedProfileIds` above. It is
+     * reconstructed evidence about a live process's readings, and `restoreFromPersistence` clears
+     * it with the observations it stands in for, so the cold-resume limitation documented at
+     * `context-observation.ts` is preserved exactly rather than quietly widened.
+     */
+    firstReadingIdentityMemo: {
+        readonly messageId: string
+        readonly identity: RequestModelObservation
+    } | null
+    /**
      * CP-ctx-058 L4 fixes 2 (R3) — profiles THIS session has actually counted with.
      *
      * The first-use disclosure asserts that a basis is doing *this session's* arithmetic, so the

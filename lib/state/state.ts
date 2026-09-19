@@ -146,6 +146,7 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         modelLimitsFor: null,
         ordinaryReadingIdentity: null,
         ordinaryRequestObservations: new Map(),
+        firstReadingIdentityMemo: null,
         countedProfileIds: new Set(),
         countedProjectionBasisIds: new Set(),
         acceptedReadingBinding: null,
@@ -297,6 +298,10 @@ export function resetSessionState(state: SessionState): void {
     state.modelLimitsFor = null
     state.ordinaryReadingIdentity = null
     state.ordinaryRequestObservations.clear()
+    // CP-ctx-058 L10d — the first-reading memo is identity evidence like the three lines around
+    // it, so it is discarded by the same whole-session reset. Left standing it would answer for a
+    // reading this state no longer represents.
+    state.firstReadingIdentityMemo = null
     state.acceptedReadingBinding = null
     state.ordinaryCounterEpoch = null
     state.contextAwareness = {
@@ -556,6 +561,14 @@ export async function restoreFromPersistence(
     state.ordinaryCounterEpoch = bindingArithmeticMatches ? persisted.ordinaryCounterEpoch! : null
     state.ordinaryReadingIdentity = null
     state.ordinaryRequestObservations.clear()
+    // CP-ctx-058 L10d — CLEARED WITH THE OBSERVATIONS IT STANDS IN FOR, deliberately.
+    //
+    // The memo repairs eviction, not resume. `context-observation.ts` states the cold-resume
+    // limitation ("a REGISTERED model whose reading predates provenance recording … resolves to no
+    // profile"), and retaining a memo here would silently widen the fix into that separate case —
+    // a behaviour change wearing a bug fix's clothes. Resume keeps exactly the evidence it kept
+    // before: the validated binding on the line above.
+    state.firstReadingIdentityMemo = null
     // Bare pre-binding v6 may carry ONLY incumbent legacy arithmetic. A malformed evidence
     // record or an old modern descriptor is not a legacy migration witness.
     const boundCurrentArithmetic = bindingArithmeticMatches

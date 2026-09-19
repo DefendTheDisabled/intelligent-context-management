@@ -233,11 +233,47 @@ export function firstReadingSharesBasis(
         binding && firstReadingInfo?.id && binding.reading?.messageId === firstReadingInfo.id
             ? binding.identity
             : undefined
+    // CP-ctx-058 L10d — THE THIRD SOURCE, and the only one that can answer after eviction.
+    //
+    // Both sources above lean toward the RECENT end of the conversation while this consumer asks
+    // about the OLDEST message: `ordinaryRequestObservations` is a 32-entry FIFO whose eviction
+    // deletes the first-inserted key, and the binding is installed from `selectProviderReading`,
+    // which walks backwards and names the newest reading. So from the 33rd distinct assistant
+    // message onward neither could answer, and the tier was withheld for the rest of the session
+    // — measured in the field as 16 of 21 renders, switching at exactly `currentStep: 33`.
+    //
+    // ABSENCE ONLY, NEVER A RECORDED CONFLICT. `createReadingProvenanceHandler` writes `null` for
+    // a message whose retries disagreed about the model, and `has(id)` is what distinguishes that
+    // recorded finding from the evidence gap eviction leaves. Gating on the falsy VALUE instead
+    // would let this slot answer for a conflicted reading, converting a deliberate `unknown` into
+    // an attribution — a semantic change wearing a bug fix's clothes.
+    //
+    // LAST IN PRECEDENCE, so live evidence always wins and this can only fill a hole.
+    const observations = state.ordinaryRequestObservations
+    const memo = state.firstReadingIdentityMemo
+    const fromMemo =
+        firstReadingInfo?.id &&
+        memo?.messageId === firstReadingInfo.id &&
+        !observations?.has(firstReadingInfo.id)
+            ? memo.identity
+            : undefined
     const identity =
         observed && observed.providerId === providerId && observed.modelId === modelId
             ? observed
-            : fromBinding
+            : (fromBinding ?? fromMemo)
     if (!identity) return "unknown"
+    // Captured on the first attribution that succeeds for THIS message id, which is what makes the
+    // fact survive its own evidence. Keyed by id rather than held unconditionally: when the first
+    // reading changes, this stops matching and the live path answers again (`state.ts` discards it
+    // outright on a whole-session reset and on resume).
+    //
+    // A WRITE INSIDE AN OTHERWISE PURE QUESTION, stated rather than hidden. The alternative was to
+    // fill at each of the two call sites (`topology-adapter.ts`, `commands/context.ts`), which is
+    // the two-homes drift this file has already paid for — the gate they share is the thing that
+    // must own its own memo.
+    if (firstReadingInfo?.id && memo?.messageId !== firstReadingInfo.id) {
+        state.firstReadingIdentityMemo = { messageId: firstReadingInfo.id, identity }
+    }
 
     // CP-ctx-058 L4 fix (2 of 2) — COMPARE METADATA, NEVER RESOLVE AN EXECUTABLE.
     //
