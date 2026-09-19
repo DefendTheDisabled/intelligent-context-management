@@ -241,17 +241,28 @@ function stageLocalization(tablePath) {
 /**
  * Body shapes used for latency and for the memory high-water.
  *
- * ⚠ `whitespace256k` IS NOT PADDING. Rule 2's workspace is meant to be bounded by the largest
- * PRE-TOKEN rather than by the body, which `ascii256k` confirms — but a 256-KiB run of spaces is
- * matched WHOLE by `\s+(?!\S)`, becomes a single BPE word, and defeats that bound. It is the shape
- * that drives rule 2's peak, and omitting it would have reported a comfortable figure that one
- * plausible input invalidates.
+ * ⚠ `whitespace256k` IS NOT PADDING. It is the shape that drives rule 2's peak: a 256-KiB run of
+ * spaces is matched WHOLE by `\s+(?!\S)`, so the ordinary bound — rule 2's workspace scaling with the
+ * largest PRE-TOKEN rather than the body, which `ascii256k` confirms — does not apply to it. B-L2
+ * attributed that peak to the resulting single BPE word; B-L3's stage ladder measured the BPE share at
+ * 3.06 MiB against 11.94 MiB inside the SPLIT CHAIN, and a control settles which part: 256 KiB matched
+ * whole by the `[\p{L}\p{M}]+` arm costs ZERO. The driver is the backtracking stack `fancy-regex`
+ * needs for the LOOKAHEAD, not unbounded repetition. Omitting the shape would report a comfortable
+ * figure that one plausible input invalidates.
+ *
+ * ⚠ `join2_35m` EXISTS BECAUSE 256 KiB WAS NEVER THE REAL INPUT. Every Phase-B figure through B-L2 was
+ * taken at 256 KiB — the largest body in the conformance oracle — and a production census showed the
+ * ordinary body counter is not handed individual bodies at all: `countBatch` is "exactly one count of
+ * `texts.join(' ')`", and the realized joined input reaches a measured 2,460,580 bytes while
+ * individual bodies never exceeded 207,198. Measuring only at the oracle's largest row confused the
+ * FIXTURE's worst case with the PRODUCT's. It goes last because the ladder is cumulative.
  */
 const pad = (s, n) => s.repeat(Math.ceil(n / s.length)).slice(0, n)
 const SHAPES = {
     ascii256k: pad("The quick brown fox, 123 jumps over 42 lazy dogs! ", 262144),
     whitespace256k: pad(" ", 262144),
     cjk256k: pad("这是一个测试，包含中文字符と日本語のテキスト。", 262144),
+    join2_35m: pad("The quick brown fox, 123 jumps over 42 lazy dogs! ", 2460580),
 }
 
 const corpusBytes = readFileSync(path.join(FIXTURES, "corpus.json"))
