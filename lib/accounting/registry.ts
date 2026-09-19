@@ -35,6 +35,11 @@ import {
     loadDeepseekV4ProCompactCounterSync,
 } from "./deepseek-v4-pro-compact.js"
 import {
+    KIMI_K3_COMPACT_DESCRIPTOR,
+    loadKimiK3CompactCounter,
+    loadKimiK3CompactCounterSync,
+} from "./kimi-k3-compact.js"
+import {
     GLM_5_3_COMPACT_DESCRIPTOR,
     loadGlm53CompactCounter,
     loadGlm53CompactCounterSync,
@@ -192,12 +197,30 @@ export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegis
         // Routed by nothing, for DeepSeek's reason rather than Gemma's: `opencode-go/glm-5.3` is a
         // proxy with no evidence either way that it serves the open-weight tokenizer this table was
         // packed from. Offline conformance establishes the RULE, never what a host serves; B-L6
-        // settles it. Its table is also the only one carrying upstream surface forms — 893 of them,
-        // the count-equivalent reduction of 154,820 — which `licenses/NOTICES.md` §3 records.
+        // settles it. Its table was the FIRST to carry upstream surface forms — 893 of them, the
+        // count-equivalent reduction of 154,820 — which `licenses/NOTICES.md` §3 records.
         Object.freeze({
             descriptor: GLM_5_3_COMPACT_DESCRIPTOR,
             load: loadGlm53CompactCounter,
             loadSync: loadGlm53CompactCounterSync,
+        }),
+        // CP-ctx-058 B-L4 — Kimi K3, the FOURTH vocabulary on that same engine and the first on a
+        // rule that is not HuggingFace BPE at all. tiktoken has no merges list: it keys ranks by BYTE
+        // STRING and merges the pair whose CONCATENATION ranks lowest, so rule 3 runs its own merge
+        // over byte offsets while sharing the engine's heap, and reproduces the pinned wrapper's
+        // chunking because that decides where pre-tokens can form.
+        //
+        // Routed by nothing, for GLM's reason: `opencode/kimi-k3` is a proxy, and offline conformance
+        // establishes the RULE, never what a host serves. B-L6 settles it.
+        //
+        // Its table carries the WHOLE vocabulary — 163,584 surfaces, 1,105,983 bytes — because the
+        // merge loop looks up arbitrary slices of the body and no reduction is available. That is the
+        // largest redistribution fact in Phase B, and `licenses/NOTICES.md` §3 now answers it per
+        // rule rather than per exception.
+        Object.freeze({
+            descriptor: KIMI_K3_COMPACT_DESCRIPTOR,
+            load: loadKimiK3CompactCounter,
+            loadSync: loadKimiK3CompactCounterSync,
         }),
     ])
 

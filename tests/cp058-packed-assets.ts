@@ -119,8 +119,25 @@ export const PACKED_LICENSE_FILES: readonly string[] = Object.freeze([
  * Note what did NOT move again: the engine is still ONE artifact and one manifest, even though B-L3
  * is the first landing whose model needed a FEATURE the engine lacked. `ignore_merges` arrived as a
  * flag bit and an appended table section, so it cost engine BYTES (862,191 → 910,013) and no files.
+ *
+ * ⚠ ROSE 26 → 29 AT B-L4, and the prediction two paragraphs above is CONFIRMED A SECOND TIME — the
+ * line that said "29 if the model holds, and a review decision if it does not" got 29. Kimi added
+ * exactly the three files the model names: its `.bpec.zst` packed table, its derived manifest, and
+ * `kimi-k3-License.txt`.
+ *
+ * That is the more interesting half, because B-L4 is the landing that could most easily have broken
+ * the model. Kimi is the first vocabulary on a rule that is NOT HuggingFace BPE — a different merge
+ * algorithm, a different table section, and the pinned wrapper's chunking constants — and the
+ * closure still grew by two asset files plus one licence. The per-model cost is therefore a property
+ * of the ARCHITECTURE (one engine, the rule travelling in each table's header) rather than of the
+ * rules happening to be similar, which is what three confirmations across three different rule
+ * shapes now evidence.
+ *
+ * The engine's bytes moved again (910,013 → 934,801): +21,952 for the `unicode-script` tables Kimi's
+ * `\p{Han}` needs, established by the same one-variable experiment B-L3 used, and +2,836 for rule 3's
+ * own code. Still ONE artifact and one manifest, so still no files.
  */
-export const PACKED_FILE_COUNT = 26
+export const PACKED_FILE_COUNT = 29
 
 /**
  * CP-ctx-058 A3 — the PACKAGE dependencies, and the fixture scaffolding the copier now requires of

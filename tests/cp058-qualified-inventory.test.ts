@@ -93,8 +93,20 @@ describe("CP-ctx-058 INV — the checked-in qualified inventory", () => {
         // +46,850 for the `unicode-case` tables GLM's `(?i:…)` pattern needs, which were established
         // by a one-variable experiment rather than inherited. So all THREE vocabularies re-mint here,
         // which is the same identity rule doing the same work — now over three dependents.
-        assert.equal(QUALIFIED_INVENTORY.assets.length, 7)
-        assert.equal(QUALIFIED_INVENTORY.profiles.length, 7)
+        // ROSE TO EIGHT AND EIGHT AT B-L4, confirming the same prediction a THIRD time and under the
+        // hardest case for it: Kimi K3 added exactly ONE asset and ONE profile (`kimiK3Compact`) with
+        // no second engine, even though it is the first vocabulary whose rule is NOT HuggingFace BPE.
+        // tiktoken keys ranks by byte string rather than by id pair, so rule 3 brought its own merge,
+        // its own table section and the pinned wrapper's chunking constants - and still cost one asset
+        // and one profile. That the per-model cost survived a change of rule FAMILY is what makes it a
+        // property of the architecture rather than of the rules resembling each other.
+        //
+        // The engine's bytes moved again (910,013 -> 934,801): +21,952 for the `unicode-script` tables
+        // Kimi's `\p{Han}` needs, established by a one-variable experiment as `unicode-case` was, and
+        // +2,836 for rule 3's own code. So all FOUR vocabularies re-mint here - the identity rule
+        // doing the same work over four dependents.
+        assert.equal(QUALIFIED_INVENTORY.assets.length, 8)
+        assert.equal(QUALIFIED_INVENTORY.profiles.length, 8)
 
         const opus = qualifiedWasmProfile("claudeUtokV5Opus")
         const sonnet = qualifiedWasmProfile("claudeUtokV5Sonnet")
