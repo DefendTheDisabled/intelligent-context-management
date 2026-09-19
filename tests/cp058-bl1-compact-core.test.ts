@@ -117,7 +117,7 @@ describe("CP-ctx-058 B-L1 — Gemma-4 through the compact core facade", () => {
         assert.deepEqual(failures, [], `mismatched rows: ${JSON.stringify(failures.slice(0, 5))}`)
     })
 
-    it("the async facade returns the same counts as the sync one", async () => {
+    it("the async Gemma facade returns the same counts as the sync one", async () => {
         const [a, b] = [loadGemma4E4bItCompactCounterSync(), await loadGemma4E4bItCompactCounter()]
         for (const row of expectations.expected.slice(0, 40)) {
             const text = wellFormed(byId.get(row.id)!.text)

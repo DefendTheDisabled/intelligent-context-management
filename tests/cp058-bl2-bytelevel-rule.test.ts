@@ -138,7 +138,7 @@ describe("CP-ctx-058 B-L2 — DeepSeek V4 Pro and rule 2 through the compact cor
         assert.deepEqual(failures, [], `mismatched rows: ${JSON.stringify(failures.slice(0, 5))}`)
     })
 
-    it("the async facade returns the same counts as the sync one", async () => {
+    it("the async DeepSeek facade returns the same counts as the sync one", async () => {
         const [a, b] = [loadDeepseekV4ProCompactCounterSync(), await loadDeepseekV4ProCompactCounter()]
         for (const row of expectations.expected.slice(0, 40)) {
             const text = wellFormed(byId.get(row.id)!.text)

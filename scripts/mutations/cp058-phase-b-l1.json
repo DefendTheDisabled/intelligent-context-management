@@ -25,12 +25,12 @@
             "id": "b1c",
             "file": "lib/accounting/vocabulary-engine.ts",
             "type": "rule-binding",
-            "description": "RULE BINDING BROKEN AT THE INVENTORY SIDE: the map says this vocabulary is rule 2, the artifact reports rule 1. This is the direction that DISCRIMINATES at B-L1. The opposite direction - deleting the `reported !== ruleNumber` comparison - is SEMANTICALLY INERT while exactly one rule exists, because the only pairing available is the correct one; it would score as a survivor while proving nothing. So the gate's presence is established by perturbing the quantity it compares, and B-L2's second rule is what first makes the removal direction observable. Named here so B-L2 inherits the reason rather than rediscovering it.",
-            "find": "const RULE_NUMBERS: ReadonlyMap<string, number> = new Map([[\"hf-bpe-spm-r1\", 1]])",
-            "replace": "const RULE_NUMBERS: ReadonlyMap<string, number> = new Map([[\"hf-bpe-spm-r1\", 2]])",
+            "description": "RULE BINDING BROKEN AT THE INVENTORY SIDE: the map says this vocabulary is rule 2, the artifact reports rule 1. This is the direction that DISCRIMINATES at B-L1. The opposite direction - deleting the `reported !== ruleNumber` comparison - is SEMANTICALLY INERT while exactly one rule exists, because the only pairing available is the correct one; it would score as a survivor while proving nothing. So the gate's presence is established by perturbing the quantity it compares, and B-L2's second rule is what first makes the removal direction observable. Named here so B-L2 inherits the reason rather than rediscovering it. ** RE-AIMED AT B-L4 (2026-09-19), and the reason is instrument decay rather than a changed claim.** The original anchor was the SINGLE-ENTRY `RULE_NUMBERS` literal, which B-L2 obsoleted by adding `hf-bpe-bytelevel-r1`; the whole-manifest run has therefore thrown `MUTATION TARGET NOT FOUND` at this row since B-L2, ABORTING rows b1d..b1j with it (independent audit F-2, 2026-09-19). The harness fail-closes loudly rather than scoring zero, so no record was falsified - SS7.75/SS7.77/SS7.79 each re-ran only l2/l3/l3-glm. The new anchor is the SPM ENTRY LINE ALONE rather than the whole map literal, deliberately: the map gains an entry at every rule landing, so an anchor over the literal decays by construction while an anchor over the one entry this row perturbs does not. ** AND THE RE-AIM FOUND THAT THE PERTURBATION ITSELF HAD GONE INERT, which is the more useful half.** Re-aimed to `2` and run, this row killed NOTHING. Source-verified cause: `ruleNumber` reaches exactly two consumers - a 1..32 range check (vocabulary-engine.ts:415) and a MASK-MEMBERSHIP test against `rule_mask()` (:418). It is never compared against the bound table's own header rule byte; the engine dispatches on `t.rule` read from the table (lib.rs:765). So once the mask carries more than one bit, ANY implemented rule number passes, Gemma's table still counts by its header's rule 1, and nothing refuses. B-L1's `1 -> 2` discriminated only because the mask then had a single bit. This is the SAME inertness b1c's own original text warned about, arriving from the other direction - and it widens at every landing, so it was found here rather than at rule 4. The row is therefore aimed at the gate that DOES exist: an UNIMPLEMENTED rule number (9), which the mask test must refuse. The inert `1 -> 2` case is retained as its own declared-survivor row b1k, so the gap is measured rather than merely noted. PREDICTION: Gemma's loader throws `wasm-abi` at :418, so every leaf that loads a Gemma counter dies and the DeepSeek/GLM leaves live.",
+            "find": "    [\"hf-bpe-spm-r1\", 1],",
+            "replace": "    [\"hf-bpe-spm-r1\", 9],",
             "expectKills": [
                 "counts all 217 oracle rows exactly, through the registered facade",
-                "the async facade returns the same counts as the sync one",
+                "the async Gemma facade returns the same counts as the sync one",
                 "shares ONE compiled module per engine while binding ONE instance per vocabulary",
                 "DISCRIMINATES: a one-byte change to the packed table is refused, not counted"
             ]
@@ -95,7 +95,7 @@
             "replace": "    void declared\n    return container.subarray(4)",
             "expectKills": [
                 "counts all 217 oracle rows exactly, through the registered facade",
-                "the async facade returns the same counts as the sync one"
+                "the async Gemma facade returns the same counts as the sync one"
             ]
         },
         {
@@ -106,6 +106,15 @@
             "find": "        return result as number",
             "replace": "        return (result as number) + 1",
             "expectKills": ["counts all 217 oracle rows exactly, through the registered facade"]
+        },
+        {
+            "id": "b1k",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "gate-absence",
+            "description": "DECLARED SURVIVOR, ADDED AT B-L4 (2026-09-19) - and it exists to MEASURE A GAP the re-aim of b1c uncovered, rather than to guard a claim. The inventory declares each vocabulary's rule as a string inside the identity closure; the packed table declares it again as a header byte the engine dispatches on. NOTHING COMPARES THE TWO. `ruleNumber` reaches only a 1..32 range check and a mask-MEMBERSHIP test (vocabulary-engine.ts:415, :418), so an asset whose declared rule is wrong but IMPLEMENTED binds and counts by whatever its table header says. This row states Gemma's rule as 2 while its table header says 1: the mask test passes (bit 1 is set), `init_adopt` validates the table against its OWN header, `count_text` dispatches rule 1, and 217/217 still pass. PREDICTED TO SURVIVE. What the closure DOES cover, and why this is a gap rather than an exposure: `assetId` is minted over ruleId + bytes together, so neither can be changed after the fact without the closure recompute firing (b1d/b1e). What it does not cover is the two DISAGREEING at authoring time - a table packed by the wrong packer, or an entry given the wrong ruleId - which would count confidently and wrongly for that vocabulary alone. REACHABILITY IS AUTHORING-TIME, NOT INPUT-TIME, so nothing shipped is affected and this is not a live defect. OWNER: B-L4 item 1, where rule 3 widens the surface from two implemented rules to three and the cheapest close is host-side - the table bytes are already digest-verified at this point, so comparing the verified buffer's byte 5 against `ruleNumber` costs one comparison and no ABI change. When that lands, this row becomes a KILL and must be moved out of the declared-survivor class with its prediction inverted.",
+            "find": "    [\"hf-bpe-spm-r1\", 1],",
+            "replace": "    [\"hf-bpe-spm-r1\", 2],",
+            "expectKills": []
         }
     ]
 }
