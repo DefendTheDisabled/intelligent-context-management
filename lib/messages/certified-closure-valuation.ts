@@ -336,6 +336,58 @@ export function createCertifiedSiblingPresenter(
                         refFor(callId),
                     )
                 }
+                // CP-ctx-058 L10f — AN ALREADY-COMPRESSED-AWAY PARENT'S SIBLING IS WORTH EXACTLY
+                // ZERO, AND THAT IS A PROOF RATHER THAN A CONCESSION.
+                //
+                // `resolveRange` addresses the RAW transcript, so a later compress's range covers
+                // messages an earlier compress removed. When such a parent still holds a currently
+                // protected output — a `task` output whose per-phase promotion grant lapsed is the
+                // field case — `compress.ts`'s `hasProtectedPart` keeps it, the evidence pass gives
+                // it `configured-protection`, and its ordinary siblings are certified
+                // `surviving-revision`. They are then materialized here, and
+                // `renderActiveOutputForTarget` answers `external-bodyless{compressed-parent}`.
+                //
+                // Valuing that is not merely hard, it is meaningless: the occurrence's removal
+                // ALREADY HAPPENED and was already credited to the earlier block. And the induced
+                // prune this compress would add CANNOT change what is presented — the
+                // `compressed-parent` test is the FIRST branch of `renderActiveOutputForTarget`
+                // (`active-representation.ts:449`) and returns BEFORE `resolveRepresentation()` is
+                // ever called (`:469`). So before and after are the same form by construction, the
+                // differential is exactly 0, and skipping is the exact answer rather than a
+                // fail-open. The invariant is asserted below, not assumed.
+                //
+                // ⚠ THIS IS NOT A SECOND MEMBERSHIP RULE. Membership still comes wholly from
+                // `buildCompressInducedRevisionCandidates`; the record still carries the effect and
+                // bind still writes its revision, so the effect/revision bijection
+                // (`output-authority-candidate-graph.ts:220`) and the persisted topology are
+                // untouched. What is decided here is VALUE, and only for occurrences whose value is
+                // provably zero.
+                //
+                // The other bodyless reasons deliberately keep failing closed. `overflow-withheld`
+                // and `storage-only` are unreachable in this algebra (D2b disables withholding
+                // above), and `native-compacted` is a different question this landing does not open.
+                //
+                // REGRESSION PROVENANCE: before `99088f8` nothing valued CI-1 siblings, so no such
+                // member was ever materialized and these compresses applied. This restores that
+                // outcome without restoring the omission b2-ii closed — a sibling in a LIVE
+                // retained parent is untouched by the test below.
+                if (
+                    activeBefore.kind === "external-bodyless" &&
+                    activeBefore.reason === "compressed-parent"
+                ) {
+                    if (
+                        activeAfter.kind !== "external-bodyless" ||
+                        activeAfter.reason !== "compressed-parent"
+                    ) {
+                        throw new CertifiedClosurePresentationError(
+                            `certified sibling ${callId} is presented as ${activeBefore.reason} ` +
+                                `before this compress but as ${activeAfter.kind} after it; the ` +
+                                `zero-delta invariant for an already-removed parent does not hold`,
+                            refFor(callId),
+                        )
+                    }
+                    continue
+                }
                 if (!("canonicalPart" in activeBefore)) {
                     throw new CertifiedClosurePresentationError(
                         `certified sibling ${callId} resolves to a bodyless current form ` +

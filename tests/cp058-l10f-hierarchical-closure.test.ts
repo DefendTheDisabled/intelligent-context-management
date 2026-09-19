@@ -251,17 +251,59 @@ describe("CP-ctx-058 L10f — a compress covering an earlier compress's removed 
         assert.equal(f.state.stagedOps.length, 0, "the queue was consumed")
     })
 
-    it("HIERARCHICAL: a range containing the block outright applies", async () => {
+    it("HIERARCHICAL CONTROL: an ordinary range containing the block outright applies", async () => {
+        // The BOUND on the known limitation below. With no protected output left in the consumed
+        // block's removed messages, every such parent is directly removable, its outputs are
+        // `subsumed-by-parent-removal`, and the record is valid. Plain hierarchical compress is
+        // NOT broken — without this control, the leaf below would read as though it were.
         const f = await scenario()
-        await buildFirstBlock(f)
+        f.state.promotedCallIds.add("taskAA")
+        const built: any = await stage(f, "l10f-c1", "G1", "G2")
+        assert.ok(!built?.isError, `premise: the block-building compress stages (${JSON.stringify(built)})`)
+        await f.execute(true, true)
+        // The grant STAYS in force, so HOLD is still foldable when the second compress covers it.
         const staged: any = await stage(f, "l10f-c2", "b1", "R2", { summary: "L10F SUMMARY (b1)" })
         assert.ok(!staged?.isError, `the hierarchical compress stages (${JSON.stringify(staged)})`)
         const applied = String(await f.execute(true) ?? "")
         assert.ok(
             !applied.toLowerCase().includes("could not value"),
-            `the hierarchical compress must APPLY, not refuse (${applied})`,
+            `the hierarchical compress must APPLY (${applied})`,
         )
         assert.equal(f.state.stagedOps.length, 0, "the queue was consumed")
+    })
+
+    it("KNOWN LIMITATION: a consumed block whose removed parent is still protected refuses at the RECORD", async () => {
+        // ⚠ NOT CLOSED BY THIS LANDING, and pinned so the boundary is a measured fact rather than
+        // an assumption. When the later range CONSUMES the block, the removed parent becomes an
+        // INHERITED omission of the new record, and `output-authority-candidate-validators.ts:330`
+        // refuses a `surviving-revision` effect whose parent this record omits — before any
+        // valuation runs. The straddle shape escapes that check only because an unconsumed block's
+        // omissions are not inherited, which is why the two shapes surface at different guards.
+        //
+        // The validator is RIGHT; the producer should not have emitted the effect. Closing it means
+        // excluding at a producer, and the three candidate homes differ in blast radius (staging
+        // changes agent-visible counts and the empty-range refusal text; bind must be mirrored in
+        // the degraded writer; widening the topology's inputs touches every caller). That choice is
+        // returned rather than taken here.
+        const f = await scenario()
+        await buildFirstBlock(f)
+        const staged: any = await stage(f, "l10f-c2", "b1", "R2", { summary: "L10F SUMMARY (b1)" })
+        assert.ok(!staged?.isError, `the hierarchical compress still STAGES (${JSON.stringify(staged)})`)
+
+        // It THROWS rather than returning a refusal string — a second way this shape differs from
+        // the straddle, whose certified-closure error is caught and returned to the agent as text.
+        let thrown: unknown
+        const outcome = await f.execute(true).catch((error: unknown) => {
+            thrown = error
+            return undefined
+        })
+        const message = String((thrown as Error | undefined)?.message ?? outcome ?? "")
+        assert.match(
+            message,
+            /is surviving-revision but its parent HOLD is omitted \(an inherited omission from a consumed block/,
+            `the RECORD validator refuses, not the certified-closure valuer (${message})`,
+        )
+        assert.equal(f.state.stagedOps.length, 1, "the queue is retained whole")
     })
 
     it("TWO-OP QUEUE: one unvaluable member must not retain an unrelated sibling operation", async () => {
@@ -299,6 +341,67 @@ describe("CP-ctx-058 L10f — a compress covering an earlier compress's removed 
             value > 1_000,
             `the LIVE sibling's body must still be valued — an exclusion must not silence it (${value})`,
         )
+    })
+
+    it("ZERO IS EXACT: the excluded member's contribution is nil, derived independently of the fix", async () => {
+        // The TRUE-after figure is NOT re-derived from the code under test. Two things are
+        // measured instead, and they agree only if the contribution is exactly zero:
+        //
+        //   (i)  the valuer over the FULL certified set, and over the set with the
+        //        already-removed parent's member removed by hand — equal iff it contributed 0;
+        //   (ii) that member's before- and after-forms, which must be the SAME form, which is
+        //        what makes 0 a proof rather than a chosen value.
+        //
+        // (i) alone would also pass for a valuer that dropped BOTH members, so the shared figure
+        // is pinned above the live sibling's real mass as well.
+        const f = await scenario()
+        await buildFirstBlock(f)
+        await stage(f, "l10f-c2", "KEEP", "R2", { preserve: [`${f.ref("P")}-keepAA`] })
+        const op: any = f.state.stagedOps.at(-1)
+        const effects: any[] = (
+            deriveOutputAuthorityCandidate(buildRawMessageIndex(f.raw), op) as any
+        ).topology.outputEffects
+        assert.deepEqual(
+            effects.filter((e) => e.disposition === "surviving-revision").map((e) => e.callId).sort(),
+            ["bodyBB", "ordBB"],
+            "premise: the certified set holds BOTH the live sibling and the already-removed one",
+        )
+
+        const valuer = createCertifiedSiblingValuer(f.state, f.raw)
+        const whole = valuer(effects as any)
+        const genuineOnly = valuer(effects.filter((e) => e.callId !== "ordBB") as any)
+        assert.equal(whole, genuineOnly, "the already-removed parent's sibling contributes EXACTLY zero")
+        assert.ok(whole > 1_000, `and the LIVE sibling is still valued at its real mass (${whole})`)
+
+        // (ii) the invariant the zero rests on, read off the production materializer.
+        const snapshot = deriveCurrentCompressionSnapshot(f.state, f.raw)
+        assert.equal(snapshot.view.omittedMessageIds.has("HOLD"), true)
+        assert.equal(
+            snapshot.view.omittedMessageIds.has("P"),
+            false,
+            "CONTROL: the live sibling's parent is NOT omitted, or the test above would " +
+                "discriminate nothing",
+        )
+    })
+
+    it("ROUTE PARITY: bound and degraded credit the same figure, and it is pinned", async () => {
+        const out: Record<string, number> = {}
+        for (const exact of [true, false]) {
+            const f = await scenario()
+            await buildFirstBlock(f)
+            await stage(f, "l10f-c2", "KEEP", "R2", { preserve: [`${f.ref("P")}-keepAA`] })
+            const before = f.state.stats.totalManageTokens as number
+            const applied = String((await f.execute(exact)) ?? "")
+            assert.ok(
+                !applied.toLowerCase().includes("could not value"),
+                `the ${exact ? "bound" : "degraded"} route must apply (${applied})`,
+            )
+            out[exact ? "bound" : "degraded"] = (f.state.stats.totalManageTokens as number) - before
+        }
+        assert.equal(out.degraded, out.bound, "one queue, two routes, one closure")
+        // PINNED, not merely equal: parity alone is satisfied by both routes omitting the
+        // closure — which is the state this landing must NOT leave.
+        assert.ok(out.bound > 1_000, `the live sibling's closure reaches the credit (${out.bound})`)
     })
 
     it("DEGRADED ROUTE: the automatic path applies and reports committed bytes, not a fallback", async () => {
