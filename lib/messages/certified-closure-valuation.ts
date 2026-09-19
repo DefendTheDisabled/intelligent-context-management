@@ -129,15 +129,48 @@ export type CertifiedSiblingDelta = number
  * The diagnosis is not lost: each site still constructs its own exact `detail`, which every
  * settlement site writes to the debug log (L10e item 1).
  */
-export function certifiedClosureAgentText(outputRef: string | null): string {
-    return outputRef
+export function certifiedClosureAgentText(
+    outputRef: string | null,
+    reach: CertifiedSiblingReach = "addressable",
+): string {
+    if (!outputRef) {
+        return (
+            "ICM could not value the tool outputs a compress in this batch would prune; nothing " +
+            "was applied and your queue is retained. Clear the compress operations with " +
+            "`icm-cmd queue-clear compress`, then re-stage."
+        )
+    }
+    // CP-ctx-058 L10f — THE SAME RECIPIENT-ACTION TEST L10e APPLIED, ONE STEP FURTHER.
+    //
+    // L10e split this text by whether there is a target to NAME. Naming one is not enough: the
+    // move offered has to be one the agent can actually make. For an output whose message has
+    // left the conversation — compressed away by an earlier block, or behind a host compaction —
+    // `preserve` is not merely unhelpful, compress REJECTS it: `parentIsSelectedAndCurrent`
+    // (`compress.ts:255`) requires the parent to be in the model view, so the agent would spend a
+    // management step to be told `preserve ref <ref>: not found`. That is precisely the failure
+    // L10e removed in the other direction ("telling an agent to retry something that cannot
+    // succeed is worse than saying nothing").
+    //
+    // The range move survives, and it is genuinely actionable: `msgNNNN` is ordinal, so the agent
+    // can re-stage around it without being able to see it in `enumerate`.
+    return reach === "out-of-view"
         ? `ICM could not value one tool output this compress would prune (${outputRef}); ` +
+              "nothing was applied and your queue is retained. That output's message is no " +
+              "longer in the conversation, so `preserve` cannot name it — re-stage with a range " +
+              "that excludes it."
+        : `ICM could not value one tool output this compress would prune (${outputRef}); ` +
               "nothing was applied and your queue is retained. Re-stage with that output in " +
               "`preserve`, or with its message outside the range."
-        : "ICM could not value the tool outputs a compress in this batch would prune; nothing " +
-              "was applied and your queue is retained. Clear the compress operations with " +
-              "`icm-cmd queue-clear compress`, then re-stage."
 }
+
+/**
+ * Whether the agent can still address the output being refused over.
+ *
+ * `out-of-view` means its parent has left the model view — `isMessageOutsideModelView`'s two
+ * causes, an earlier compress's omission or a host compaction. Those are exactly the cases in
+ * which `preserve` cannot resolve, so they are exactly the cases that must not be offered it.
+ */
+export type CertifiedSiblingReach = "addressable" | "out-of-view"
 
 /**
  * The no-target form, named. Retained as an export because it is the text the unnamed case
@@ -154,10 +187,19 @@ export const CERTIFIED_CLOSURE_AGENT_TEXT = certifiedClosureAgentText(null)
  * agent's. A site cannot accidentally publish internals to the agent, because it has no way to
  * set `message` at all — L10e widens what a site may CHOOSE to exactly one thing, the ref of the
  * output it is refusing over, which is composed into the agent's sentence rather than pasted in.
+ *
+ * CP-ctx-058 L10f widens it by exactly one more: `reach`, which selects WHICH move the sentence
+ * offers. Still not free text — a site chooses between two authored sentences, and the default
+ * preserves every existing caller's wording unchanged.
  */
 export class CertifiedClosurePresentationError extends Error {
-    constructor(readonly detail: string, outputRef?: string | null, readonly cause?: unknown) {
-        super(certifiedClosureAgentText(outputRef ?? null))
+    constructor(
+        readonly detail: string,
+        outputRef?: string | null,
+        readonly cause?: unknown,
+        reach: CertifiedSiblingReach = "addressable",
+    ) {
+        super(certifiedClosureAgentText(outputRef ?? null, reach))
         this.name = "CertifiedClosurePresentationError"
     }
 }
@@ -289,6 +331,19 @@ export function createCertifiedSiblingPresenter(
             })
             const refFor = (callId: string): string | null =>
                 certifiedSiblingRef(state, compression.raw, refs.siblingCallIds, callId)
+            // CP-ctx-058 L10f — can the agent still ADDRESS this output? The two causes are
+            // `isMessageOutsideModelView`'s own two (`shared-utils.ts:61`): an earlier compress's
+            // omission, and a host compaction. Asked here from the same two sets the
+            // materialization below is driven by, so the sentence the agent reads and the form the
+            // renderer resolved cannot disagree about whether the parent is still there.
+            const reachFor = (callId: string): CertifiedSiblingReach => {
+                const parentMessageId = compression.raw.toolsByCallId.get(callId)?.parentMessageId
+                const gone =
+                    (parentMessageId !== undefined &&
+                        compression.view.omittedMessageIds.has(parentMessageId)) ||
+                    compactedCallIds.has(callId)
+                return gone ? "out-of-view" : "addressable"
+            }
             const targetCallIds = [...induced.keys()]
             const snapshot = {
                 raw: compression.raw,
@@ -334,6 +389,8 @@ export function createCertifiedSiblingPresenter(
                         `certified sibling ${callId} has no ${activeBefore ? "successor" : "current"} ` +
                             `representation; its presented form cannot be resolved`,
                         refFor(callId),
+                        undefined,
+                        reachFor(callId),
                     )
                 }
                 // CP-ctx-058 L10f — AN ALREADY-COMPRESSED-AWAY PARENT'S SIBLING IS WORTH EXACTLY
@@ -363,9 +420,16 @@ export function createCertifiedSiblingPresenter(
                 // untouched. What is decided here is VALUE, and only for occurrences whose value is
                 // provably zero.
                 //
-                // The other bodyless reasons deliberately keep failing closed. `overflow-withheld`
-                // and `storage-only` are unreachable in this algebra (D2b disables withholding
-                // above), and `native-compacted` is a different question this landing does not open.
+                // The other bodyless reasons deliberately keep FAILING CLOSED, and only their
+                // wording changes here. `overflow-withheld` and `storage-only` are unreachable in
+                // this algebra (D2b disables withholding above). `native-compacted` IS reachable by
+                // the identical route — a compacted parent is equally in range, equally retained by
+                // `hasProtectedPart`, equally given `configured-protection` by the view-blind
+                // evidence pass — and it keeps refusing, because whether a host compaction's
+                // successor view is a valid zero is a question this landing has not established.
+                // What it does fix is the MOVE that refusal offers: a compacted parent is also
+                // outside the model view, so `reachFor` marks it `out-of-view` and the agent is
+                // told to re-range rather than to `preserve` something compress would reject.
                 //
                 // REGRESSION PROVENANCE: before `99088f8` nothing valued CI-1 siblings, so no such
                 // member was ever materialized and these compresses applied. This restores that
@@ -384,6 +448,8 @@ export function createCertifiedSiblingPresenter(
                                 `before this compress but as ${activeAfter.kind} after it; the ` +
                                 `zero-delta invariant for an already-removed parent does not hold`,
                             refFor(callId),
+                            undefined,
+                            reachFor(callId),
                         )
                     }
                     continue
@@ -394,6 +460,8 @@ export function createCertifiedSiblingPresenter(
                             `(${activeBefore.kind}) with withholding disabled; its presented form ` +
                             `cannot be resolved`,
                         refFor(callId),
+                        undefined,
+                        reachFor(callId),
                     )
                 }
                 const beforeText = extractOverflowPresentedToolContent(

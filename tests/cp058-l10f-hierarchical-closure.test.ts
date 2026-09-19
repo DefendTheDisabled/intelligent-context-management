@@ -78,7 +78,10 @@ import { setContextCount } from "../lib/state/context-count.js"
 import { createCompressTool } from "../lib/tools/compress.js"
 import { deriveOutputAuthorityCandidate } from "../lib/state/exact-candidate-topology.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
-import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
+import {
+    certifiedClosureAgentText,
+    createCertifiedSiblingValuer,
+} from "../lib/messages/certified-closure-valuation.js"
 import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression.js"
 
 const IDENTITY = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "claude-opus-5" }
@@ -402,6 +405,60 @@ describe("CP-ctx-058 L10f — a compress covering an earlier compress's removed 
         // PINNED, not merely equal: parity alone is satisfied by both routes omitting the
         // closure — which is the state this landing must NOT leave.
         assert.ok(out.bound > 1_000, `the live sibling's closure reaches the credit (${out.bound})`)
+    })
+
+    it("ITEM 3 — the refusal's two sentences, pinned, and they differ only in the MOVE", async () => {
+        // Asserted at the text function as well as through a live refusal, because the live case
+        // alone cannot show that the ADDRESSABLE wording is preserved — and silently regressing
+        // the ordinary sentence would be the same class of defect in the other direction.
+        const addressable = certifiedClosureAgentText("msg0007-bodyBB")
+        assert.match(addressable, /Re-stage with that output in `preserve`, or with its message outside the range\./)
+        const gone = certifiedClosureAgentText("msg0003-ordBB", "out-of-view")
+        assert.match(gone, /That output's message is no longer in the conversation, so `preserve` cannot name it — re-stage with a range that excludes it\./)
+        assert.doesNotMatch(
+            gone,
+            /Re-stage with that output in `preserve`/,
+            "the move compress would REJECT must not be the one offered",
+        )
+        assert.equal(
+            certifiedClosureAgentText(null, "out-of-view"),
+            certifiedClosureAgentText(null),
+            "the no-target sentence is unaffected by reach — it names no output to be out of view",
+        )
+    })
+
+    it("ITEM 3 — a live refusal over an out-of-view parent offers the range move, not `preserve`", async () => {
+        // `native-compacted` is the one out-of-view cause that still REACHES the bodyless refusal
+        // after this landing: compressed-parent now skips, and withholding is disabled in the
+        // algebra. Reached by the identical mechanism, so it is the right shape to pin.
+        const f = await scenario()
+        // G1 (1.1), KEEP (1.2) and HOLD (1.3) fall before this; G2 (1.4) onward do not.
+        f.state.lastCompaction = 1.35
+        const staged: any = await stage(f, "l10f-c2", "KEEP", "R2")
+        assert.ok(!staged?.isError, `premise: the compress stages (${JSON.stringify(staged)})`)
+        const op: any = f.state.stagedOps.at(-1)
+        assert.deepEqual(
+            certified(f, op).sort(),
+            ["ordBB"],
+            "premise: the compacted parent's ordinary sibling is certified, exactly as the " +
+                "compressed-parent case was",
+        )
+
+        // This one still REFUSES (native compaction keeps failing closed); only the move it
+        // offers is at issue. The refusal reaches the caller as a throw, so it is caught here.
+        let thrown: unknown
+        const outcome = await f.execute(true).catch((error: unknown) => {
+            thrown = error
+            return undefined
+        })
+        const applied = String((thrown as Error | undefined)?.message ?? outcome ?? "")
+        assert.equal((thrown as Error | undefined)?.name, "CertifiedClosurePresentationError")
+        assert.match(
+            applied,
+            /re-stage with a range that excludes it/,
+            `the refusal must offer the move that works (${applied})`,
+        )
+        assert.doesNotMatch(applied, /Re-stage with that output in `preserve`/, applied)
     })
 
     it("DEGRADED ROUTE: the automatic path applies and reports committed bytes, not a fallback", async () => {
