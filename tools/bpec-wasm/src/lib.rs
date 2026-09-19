@@ -537,13 +537,49 @@ fn count_spm(t: &Table, text: &str, s: &mut Scratch) -> u32 {
     merge_count(t, s)
 }
 
-/// HuggingFace `SplitDelimiterBehavior::Isolated`: every piece survives — matched and unmatched
-/// alike — in order, with empties dropped.
+/// BPE one fully-split pre-token and add its token count to the running total.
 ///
-/// The zero-width guard is defensive rather than reachable by the shipped patterns: every
-/// alternative in DeepSeek's chain requires at least one character. Left out, a future vocabulary
-/// whose pattern CAN match empty would spin here forever instead of counting.
-fn split_isolated<'a>(re: &Regex, piece: &'a str, out: &mut Vec<&'a str>) {
+/// ByteLevel maps each byte to a distinct scalar the vocabulary carries as a single-scalar entry, so
+/// the packer resolved that mapping offline into `byteIds` and this path never decodes a character
+/// or touches a vocabulary string: one initial symbol per BYTE, looked up by index.
+fn count_piece(t: &Table, piece: &str, s: &mut Scratch, total: &mut u32) {
+    if piece.is_empty() {
+        return;
+    }
+    s.ids.clear();
+    s.ids.reserve(piece.len());
+    for &b in piece.as_bytes() {
+        s.ids.push(t.byte_id(b));
+    }
+    *total = total.saturating_add(merge_count(t, s));
+}
+
+/// Apply split step `depth` to `piece`, and hand every resulting sub-piece STRAIGHT DOWN the rest of
+/// the chain — HuggingFace `SplitDelimiterBehavior::Isolated` semantics (every piece survives,
+/// matched and unmatched alike, in order, with empties dropped), expanded depth-first.
+///
+/// WHY DEPTH-FIRST, AND WHY IT IS THE SAME COUNT. B-L2 ran the chain a LEVEL AT A TIME, holding every
+/// pre-token of the whole body in two `Vec<&str>` before any BPE began. That contradicted the
+/// invariant `Scratch` already documents — "capacity settles at the LARGEST pre-token rather than
+/// growing with the body" — which was true of the merge workspace and false of the pre-token lists
+/// beside it. B-L3 measured the gap: 2.13 MiB of a 256-KiB mixed-ASCII body's 2.44 MiB growth, and
+/// 2.69 of 3.00 for a digit run, was those two vectors and nothing else. Depth-first expansion is
+/// count-identical — the leaves under a piece are exactly what the remaining patterns would have
+/// produced from it, visited in the same order — and no level ever holds more than the sub-pieces of
+/// ONE parent, so the vectors disappear entirely rather than shrinking.
+///
+/// Recursion depth is the length of the split chain (3 for DeepSeek, 4 for GLM), NOT the piece count:
+/// each call expands one piece and returns. There is no input that can deepen it.
+///
+/// The zero-width guard is defensive rather than reachable by the shipped patterns: every alternative
+/// in both chains requires at least one character. Left out, a future vocabulary whose pattern CAN
+/// match empty would spin here forever instead of counting.
+fn emit_split(t: &Table, piece: &str, depth: usize, s: &mut Scratch, total: &mut u32) {
+    if depth == t.pre.len() {
+        count_piece(t, piece, s, total);
+        return;
+    }
+    let re = &t.pre[depth];
     let mut last = 0usize;
     let mut from = 0usize;
     while from <= piece.len() {
@@ -562,50 +598,24 @@ fn split_isolated<'a>(re: &Regex, piece: &'a str, out: &mut Vec<&'a str>) {
             continue;
         }
         if start > last {
-            out.push(&piece[last..start]);
+            emit_split(t, &piece[last..start], depth + 1, s, total);
         }
-        out.push(&piece[start..end]);
+        emit_split(t, &piece[start..end], depth + 1, s, total);
         last = end;
         from = end;
     }
     if last < piece.len() {
-        out.push(&piece[last..]);
+        emit_split(t, &piece[last..], depth + 1, s, total);
     }
 }
 
 /// Rule 2 (`hf-bpe-bytelevel`, DeepSeek V4 Pro; GLM-5.3 at B-L3).
-///
-/// Split chain, then ByteLevel initialisation per piece, then BPE per piece. ByteLevel maps each
-/// byte to a distinct scalar the vocabulary carries as a single-scalar entry, so the packer resolved
-/// that mapping offline into `byteIds` and this path never decodes a character or touches a
-/// vocabulary string: one initial symbol per BYTE, looked up by index.
 fn count_bytelevel(t: &Table, text: &str, s: &mut Scratch) -> u32 {
     if text.is_empty() {
         return 0;
     }
-    let mut cur: Vec<&str> = Vec::with_capacity(16);
-    let mut next: Vec<&str> = Vec::with_capacity(16);
-    cur.push(text);
-    for re in t.pre.iter() {
-        next.clear();
-        for piece in cur.iter() {
-            split_isolated(re, piece, &mut next);
-        }
-        std::mem::swap(&mut cur, &mut next);
-    }
-
     let mut total: u32 = 0;
-    for piece in cur.iter() {
-        if piece.is_empty() {
-            continue;
-        }
-        s.ids.clear();
-        s.ids.reserve(piece.len());
-        for &b in piece.as_bytes() {
-            s.ids.push(t.byte_id(b));
-        }
-        total = total.saturating_add(merge_count(t, s));
-    }
+    emit_split(t, text, 0, s, &mut total);
     total
 }
 

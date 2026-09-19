@@ -35,6 +35,10 @@ crate-type = ["cdylib"]
 # +`unicode-case` (B-L3's GLM `(?i:)`) = 911,725 B; +`unicode-script` too (B-L4's Kimi `\p{Han}`)
 # = 933,675 B. Each landing adds only the feature its rule needs, and re-measures.
 #
+# ? Those two were measured against B-L2's 862,521-byte base. B-L3's streaming rewrite of rule 2's
+# split expansion moved the base to 862,191, so treat them as accurate to ~330 bytes and re-measure
+# rather than inherit — which each landing is told to do anyway.
+#
 # Dropping `perf` as well reaches 604,183 B but costs 10-25% on a 256-KiB body across three body
 # shapes (isolated-process medians). Not taken: the bound is met without it, and latency here is
 # borne per body counted.

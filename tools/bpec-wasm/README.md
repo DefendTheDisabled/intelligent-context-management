@@ -36,9 +36,14 @@ Same-host build determinism, verified: two builds from **fresh** `CARGO_TARGET_D
 byte-identical output.
 
 ```
-engine bytes   862521
-engine sha256  9d51b8a6c30fb7fe41d1aadb1946d60ea6acb4f8441d750e2794ac7319e03fc5
+engine bytes   862191
+engine sha256  6ea63d41d418dd76d8794bf9e6872f264264dcb1ef1536c951da8cff5c59c744
 ```
+
+B-L2's artifact was 862,521 B / `9d51b8a6…`; B-L3's streaming rewrite of rule 2's split expansion took
+330 bytes off it. Both figures were reproduced from this toolchain while calibrating that delta, and a
+build of the UNMODIFIED crate from a different absolute path reproduced B-L2's digest exactly — so the
+artifact depends on the source, not on where it is built.
 
 B-L1's artifact was 22,357 B / `e5e0ddb1b921def84e4d84688bb529255a48be612b61c6ea51f497bec6386e07`,
 and that build is still reproducible from this toolchain — it was re-run byte-identically while
@@ -161,31 +166,73 @@ repurposing the header's reserved u32 moved nothing about rule 1.
 
 ### What the regex layer cost, localized
 
-The engine grew 22,357 → 862,521 B, but **only 131,072 B of that reaches linear memory**: instantiate
+The engine grew 22,357 → 862,191 B, but **only 131,072 B of that reaches linear memory**: instantiate
 goes 1.06 → 1.19 MiB. That is what Gemma pays for a regex engine it never uses, and it is the price of
 the one-artifact architecture — recorded rather than hidden.
 
-### The whitespace shape, and an honest bound problem
+### Where per-call memory actually goes — B-L3 attributed it, and corrected this file
 
-Rule 2's workspace is bounded by the largest **pre-token**, so a 256-KiB ASCII body costs it 6.13 MiB
-against rule 1's 19.81 MiB. One shape defeats that: a 256-KiB run of spaces is matched **whole** by
-`\s+(?!\S)`, becomes a single BPE word, and takes rule 2 to 19.88 MiB. It is also the slowest input
-for both rules (123 / 178 ms). Not a leak — the rule's own mechanism, and **not reducible without
-changing counts**, since that pre-token cannot be split.
+B-L2 reported aggregates and named a cause: a 256-KiB run of spaces "becomes a single BPE word", and
+was therefore "**not reducible without changing counts**". **B-L3 measured the stages and both halves
+of that were wrong.** Four builds of this source, each an early return at a stage boundary, on a FRESH
+instance per reading (linear memory never shrinks, so a second shape on one instance reports the
+high-water rather than its own cost). Growth for a 256-KiB body, in MiB:
 
-Consequence for the stated ceiling (Claude WASM ~1 MiB *proper*, o200k ~29 MiB *acceptable*), summing
-the two instances' linear memory because each instance owns its own:
+| shape | rule | input copy | normalise / split | symbol arrays | merge heap | total |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| ASCII | 1 | 0.31 | 0.88 | 5.00 | 4.63 | 10.81 |
+| whitespace | 1 | 0.31 | 1.94 | 5.75 | 4.63 | 12.63 |
+| ASCII | 2 | 0.31 | 2.13 | 0 | 0 | 2.44 |
+| whitespace | 2 | 0.31 | **11.94** | 0 | 3.06 | 15.31 |
+
+Rule 2's whitespace peak is **not** the BPE word — that is the 3.06 column. It is 11.94 MiB inside the
+split chain, and a control discriminates which part: a 256-KiB run matched whole by the `[\p{L}\p{M}]+`
+arm costs **0**, while the same length matched by `\s+(?!\S)` costs 11.94. So the driver is the
+**backtracking stack `fancy-regex` needs for the LOOKAHEAD**, not unbounded repetition, and not BPE.
+It scales with the matched run: 4 KiB → 0, 16 KiB → 0.44, 64 KiB → 3.06, 256 KiB → 11.94.
+
+The other 2.13 MiB — the whole of rule 2's cost on ordinary text — was the two `Vec<&str>` holding
+every pre-token of the body. **That part was reducible, and B-L3 reduced it to nothing** by expanding
+the split chain depth-first (`emit_split`), which makes true the invariant `Scratch` already claimed.
+
+### Why the size range moved, and what it changed
+
+Every Phase-B figure through B-L2 was taken at 256 KiB, the largest body in the conformance oracle. A
+production census showed the ordinary body counter is not handed individual bodies at all —
+`countBatch` is "exactly one count of `texts.join(' ')`" — and the realized joined input reaches a
+measured **2.35 MiB**. Re-measured there, on the streamed engine:
+
+| body | rule 2 growth | × body | rule 1 growth | × body |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 KiB | 0.31 MiB | 1.3 | 10.81 MiB | 43.3 |
+| 1 MiB | 1.06 MiB | 1.1 | 41.81 MiB | 41.8 |
+| 2.35 MiB | **2.38 MiB** | **1.0** | **102.25 MiB** | **43.6** |
+
+Rule 2 is now flat in the body — 20.56 MiB before the rewrite, 2.38 after, and 14% faster. **Rule 1 is
+not, and cannot be**: Gemma's pre-tokenizer is a no-op, so the body *is* one BPE word, and ~43× is what
+that costs. That is a property of Gemma's published tokenizer, not of this engine; HuggingFace's own
+implementation would pay it with a heap `String` per token on top.
+
+For scale, the counter the 29 MiB figure comes from: **o200k on that same 2.35 MiB body spends 45.37
+MiB RSS peak and still holds 30.43 MiB after a forced GC.** The ceiling was a resident figure, never a
+per-count one.
+
+### Consequence, and the mechanism that bounds it
+
+Linear memory never returns on its own — measured: a second large body costs nothing, and a later
+small one never brings the figure down. So the host loader recycles: when an instance sits more than
+4 MiB above its own post-`init_adopt` steady state, the next count re-binds it into a fresh instance of
+the cached module (18.0 ms for Gemma's 4.1 MB table, 6.1 ms for DeepSeek's 985 KB). Steady is the
+envelope; a peak is transient rather than pinned.
+
+What that leaves open, escalated rather than absorbed: **rule 1's transient peak on a real input is
+102 MiB.** It returns, but it is reached. Two models resident, measured on the streamed engine:
 
 | two models resident | total | vs 29 MiB |
 | --- | ---: | --- |
 | steady | 12.94 MiB | within |
-| after a 256-KiB ASCII body each | 25.94 MiB | within |
-| after a 256-KiB whitespace body each | **39.69 MiB** | **exceeded** |
+| after a 256-KiB ASCII body each | 24.06 MiB | within (was 26.19) |
+| after a 256-KiB whitespace body each | **41.00 MiB** | **exceeded**, then recycled to steady |
 
-**This is escalated, not absorbed.** The breach is not caused by B-L2: B-L1's Gemma alone was already
-19.81 MiB, so two Phase-B models were always going to sum past 29 MiB on adversarial input, and
-withdrawing `fancy-regex` would not move it. The plan's `~22.8 MB for all four resident` projection
-counted **table bytes only** and said so, so this supplements that figure with the term it omitted
-rather than contradicting it. Four models resident would be worse, which makes it a B-L3/B-L4
-constraint as well. Reaching the two-model state also requires a mid-session switch between two
-Phase-B models, and today no route selects either.
+Reaching the two-model state requires a mid-session switch between two Phase-B models, and today no
+route selects either.
