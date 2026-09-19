@@ -30,7 +30,13 @@ import type { OrdinaryCounterProfileRegistration } from "../lib/accounting/ordin
  * path. This is what makes "failure is keyed on the DEPENDENCY" testable rather than merely asserted.
  */
 
-const GPT_IDENTITY = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: null }
+// Moved at L7 from `gpt-6-astra` to `gpt-5.6-terra`. This case's claim is about DEPENDENCY
+// isolation — a corrupt Claude artifact must leave o200k counting — and any o200k route carries
+// that claim equally. What it must not do is quietly change its own subject's admission: the case
+// asserts `class-proxy` below, and L7 promoted astra and sol to `exact` on their own route
+// evidence. Terra is unmeasured and still a class proxy, so the assertion stays literally true and
+// the isolation claim is untouched.
+const GPT_IDENTITY = { providerId: "openai", modelId: "gpt-5.6-terra", apiModelId: null }
 const CLAUDE_IDENTITY = {
     providerId: "anthropic",
     modelId: "claude-opus-5",

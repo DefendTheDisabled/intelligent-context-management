@@ -199,7 +199,16 @@ async function liveDecision(identity: {
     return { state, sessionId, registry, decision: decideObservationCounter(state) }
 }
 
-const GPT = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: null } as const
+/**
+ * The live GPT CLASS PROXY — moved at L7 from `gpt-6-astra` to `gpt-5.6-terra`.
+ *
+ * Section C below asserts that a class-proxy count is described by its POLICY and never by the
+ * o200k executable, so this constant must name a route that actually carries a `classProxyId`.
+ * L7 promoted astra and sol to `exact` on their own route evidence; terra was not measured and
+ * is now the only GPT route that still carries the policy. Re-pointing this at a promoted route
+ * would make section C assert the policy property of a route that has none.
+ */
+const GPT = { providerId: "openai", modelId: "gpt-5.6-terra", apiModelId: null } as const
 // ---------------------------------------------------------------------------------------------
 // A. The topology basis line — REMOVED AT L10c, with its four leaves
 // ---------------------------------------------------------------------------------------------
@@ -218,7 +227,8 @@ const GPT = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: null } a
 //     registration levels in `cp058-route-first-registry.test.ts` (`:399` route-level,
 //     `:468-472` model-level).
 //   * "the withdrawn routes are unregistered and inherit no policy" —
-//     `cp058-route-first-registry.test.ts:415-420` pins the policy roster as exactly the GPT trio,
+//     `cp058-route-first-registry.test.ts` pins the policy roster exactly (at L7 that is
+//     `gpt-5.6-terra` alone, astra and sol having been promoted out of the policy),
 //     and `:434-440` pins that no class pattern catches a hosted open-weight route. That is a
 //     stronger guard than this section's: it fails on the registration, not on a render.
 //   * "an exact registration is validated and names no policy" —

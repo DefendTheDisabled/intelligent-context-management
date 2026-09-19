@@ -506,15 +506,70 @@ export const O200K_REFERENCE_EVIDENCE_REF =
     "testing/model-tokenizers/cp-ctx-058/results/o200k-reference-conformance.json"
 
 /**
+ * The committed ROUTE evidence — CP-ctx-058 L7, 2026-09-19.
+ *
+ * DISTINCT FROM `O200K_REFERENCE_EVIDENCE_REF` ABOVE, and the distinction is the whole point of
+ * the exact/class-proxy split. That record proves the o200k ADAPTER against the package's own
+ * reference plans (57/57 + 8/8); it says nothing about which encoding a proprietary hosted route
+ * actually serves, and the runbook says so outright: it "deliberately does not identify a
+ * proprietary route's server encoding". This record is the other half — paired same-topology
+ * generation requests on the live OAuth routes, differenced against a fixed `x` control.
+ *
+ * An exact route names ITS OWN evidence. Fable set the pattern at L7 by sharing Opus's *rule*
+ * while citing its own measurements; these routes share the o200k *rule* and cite theirs.
+ *
+ * ⚠ SCOPE, CARRIED DELIBERATELY: this evidence is FINAL-USER BODY POSITION ONLY —
+ * `known-limitation: gpt-position-fitness-final-user-only`. Non-final-user and tool-result
+ * positions were not measured for any GPT route. That limit is real: CP-ctx-058's paired
+ * known-family controls showed Opus 5 and Sonnet 5 BOTH returning [2,3,2,3,2,3] in tool-result
+ * position where their rules predict [1,1,1,1,1,1] and [1,2,1,2,2,2], so provider-side framing
+ * can change an observed body delta with identical body bytes. What these routes' `exact`
+ * admission claims is the narrower thing it is defined to claim — WHICH ENCODING the route
+ * serves, which a server does not vary by message position — not that the profile's count equals
+ * the provider's marginal charge in every position. Closing that second question needs a
+ * position lane with its own authorization, exactly as Fable's did.
+ *
+ * Informational only, like its sibling: product code must not dereference it.
+ */
+export const GPT_EXACT_ROUTE_EVIDENCE_REF =
+    "testing/model-tokenizers/cp-ctx-058/results/gpt-exact-route-post-relogin-20260919.json"
+
+/**
+ * The identity shell shared by every `openai` roster route, extracted at L7 when the roster
+ * stopped being uniform. Holding it in one place keeps the promoted and unpromoted entries
+ * differing ONLY in the three fields that carry the evidence claim — admission, evidenceRef and
+ * the presence or absence of classProxyId — so the split below cannot hide an unintended
+ * difference in identity or corroboration.
+ *
+ * `apiModelId` stays null for all three. L7 measured what these routes COUNT, not what they are
+ * called: no trustworthy API model identity is reported for them, which is why they remain
+ * route-keyed and why the class-proxy trio cannot be deleted even now.
+ */
+const gptRouteIdentity = (modelId: string) =>
+    ({
+        providerId: "openai" as const,
+        modelId,
+        apiModelId: null,
+        corroboration: Object.freeze({
+            source: "configured-provider-id",
+            scope: "reported-api-model-id",
+            namespace: "gpt",
+        } as const),
+    }) as const
+
+/**
  * Configured routes/aliases.
  *
- * CP-ctx-058 A3 — the GPT roster's three route-keyed entries. Each SELF-QUALIFIES as a
- * `class-proxy`: the o200k rule is qualified by reference evidence, but **which** encoding these
- * specific routes serve is an open cell until L7's walkthrough confirms it, so they must select the
- * counter without claiming exact-model validation (CP A3: "a class match is not promoted to
- * exact-model validation"). They are keyed at the ROUTE rather than the model level because no
- * trustworthy API model identity is reported for them — exactly the case CP A1 reserves route
- * qualification for.
+ * CP-ctx-058 A3, AS RESOLVED BY L7 — the GPT roster's three route-keyed entries no longer share
+ * one admission. A3 registered all three as `class-proxy` because, while the o200k rule was
+ * qualified by reference evidence, "**which** encoding these specific routes serve is an open cell
+ * until L7's walkthrough confirms it". L7 ran that walkthrough on 2026-09-19 and the cell is now
+ * closed for two of the three: `gpt-6-astra` and `gpt-5.6-sol` are `exact` on their own route
+ * evidence, and `gpt-5.6-terra` — never measured — remains `class-proxy`.
+ *
+ * All three stay keyed at the ROUTE rather than the model level, because no trustworthy API model
+ * identity is reported for any of them; that is the case CP A1 reserves route qualification for,
+ * and L7 did not change it. Measuring what a route COUNTS is not learning what it is CALLED.
  *
  * WHY REGISTER THEM WHEN THE CLASS PATTERN ALREADY MATCHES. The pattern is a catch-all for
  * unregistered successors; these are NAMED roster routes carrying their own evidence reference, which
@@ -522,12 +577,23 @@ export const O200K_REFERENCE_EVIDENCE_REF =
  * the same admission — they differ only in `basis` (`route-qualification` vs `class-proxy`), which is
  * the diagnostic distinction between "we registered this route" and "a generation rule caught it".
  *
- * ⚠ FOR L7, WHICH PROMOTES THESE: resolution is route-FIRST, so a self-qualifying route SHORT-CIRCUITS
- * step 2 and wins over any model-level registration for the same identity. Adding an `openai` entry to
- * `MODEL_REGISTRATIONS` beside these would therefore change nothing. Promote by editing these
- * entries — or by deleting each trio, which is safe precisely because `corroboration` below is the
- * provider-level value rather than `null`: step 2 then reaches the new model registration instead of
- * falling through to the class proxy.
+ * ⚠ HOW L7 PROMOTED THESE, recorded because the same mechanic governs the next onboarding:
+ * resolution is route-FIRST, so a self-qualifying route SHORT-CIRCUITS step 2 and wins over any
+ * model-level registration for the same identity. Adding an `openai` entry to
+ * `MODEL_REGISTRATIONS` beside these would therefore have changed nothing, which is why promotion
+ * was done by editing these entries in place. The alternative route — deleting an entry so step 2
+ * reaches a new model registration — stays available and is safe because `corroboration` below is
+ * the provider-level value rather than `null`; it was NOT taken, because deletion additionally
+ * requires a non-null corroborated API model identity and all three still report
+ * `apiModelId: null`.
+ *
+ * ⚠ WHAT PROMOTION DID AND DID NOT CHANGE. Nothing about counting: all three routes selected
+ * `o200kBaseLiteral` before L7 and all three select it now, so no token figure moves for any
+ * route in any position. What moves is the CLAIM — `selectPreferred`'s admission decides whether
+ * `context-observation.ts` labels the resulting counter decision `validated` or
+ * `declared-fallback`, and `classProxyId` travels with the latter. The label is the deliverable
+ * here, which is why its scope is stated on `GPT_EXACT_ROUTE_EVIDENCE_REF` rather than left to be
+ * inferred.
  *
  * ⚠ CORRECTED AT L8a (design Rev 2 §6), THEN NARROWED AT L9-U. The L8a correction still holds and
  * is worth keeping: a bare route carrying no `bodyProfileId`/`admission`/`evidenceRef` trio IS the
@@ -546,31 +612,53 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
     string,
     RouteRegistration
 >([
-    ...(["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"] as const).map(
+    // CP-ctx-058 L7 — the roster SPLITS HERE, and the split is the evidence.
+    //
+    // `gpt-6-astra` and `gpt-5.6-sol` were measured on their own OAuth routes on
+    // 2026-09-19: 12 requests each, envelope constant across all three `x` controls, and all 8
+    // committed rows equal to the o200k prediction — including six that separate o200k from
+    // cl100k by wide margins (emoji/ZWJ 30 vs 43, long-mixed 115 vs 136, CJK 19 vs 24, the
+    // o200k special-string set 31 vs 34, TypeScript 35 vs 37, a 64-LF trailing run 4 vs 2).
+    // The two literal-marker rows returned 6 and 5, so `<|endoftext|>` is counted as TEXT
+    // rather than admitted as a structural special token, which is the encoding POLICY the
+    // fixture isolates. That closes the open cell A3 opened: "**which** encoding these
+    // specific routes serve". They are therefore `exact` and name their OWN route evidence.
+    //
+    // `gpt-5.6-terra` was NOT measured and stays `class-proxy` on the shared policy evidence.
+    // Promotion is route-specific; a family verdict is exactly what `class-proxy` exists to
+    // refuse, so a tested sibling must never carry an untested one with it.
+    ...(["gpt-6-astra", "gpt-5.6-sol"] as const).map(
         (modelId) =>
             [
                 routeKey("openai", modelId),
                 Object.freeze({
-                    providerId: "openai",
-                    modelId,
-                    // No trustworthy API identity is reported for these routes; that is the open cell.
-                    apiModelId: null,
-                    corroboration: Object.freeze({
-                        source: "configured-provider-id",
-                        scope: "reported-api-model-id",
-                        namespace: "gpt",
-                    } as const),
+                    ...gptRouteIdentity(modelId),
                     bodyProfileId: O200K_BODY_PROFILE_ID,
-                    admission: "class-proxy" as const,
-                    evidenceRef: O200K_REFERENCE_EVIDENCE_REF,
-                    // CP-ctx-058 L4 — these routes are REGISTERED, but they are admitted on the
-                    // generation-class policy's evidence, not on exact-model evidence. Naming the policy
-                    // is what lets a reader tell this apart from an exact registration that would select
-                    // the very same o200k executable.
-                    classProxyId: GPT_GENERATION_CLASS_POLICY_ID,
+                    admission: "exact" as const,
+                    evidenceRef: GPT_EXACT_ROUTE_EVIDENCE_REF,
+                    // NO `classProxyId`, and its ABSENCE is load-bearing rather than incidental:
+                    // `routeSelfQualification` throws on any non-undefined value here for a
+                    // non-class-proxy admission, because an exact route is keyed at itself and has
+                    // no policy to name. Writing `null` would throw too — the guard tests
+                    // `!== undefined`, so the field must be omitted, not emptied.
                 }),
             ] as const,
     ),
+    [
+        routeKey("openai", "gpt-5.6-terra"),
+        Object.freeze({
+            ...gptRouteIdentity("gpt-5.6-terra"),
+            bodyProfileId: O200K_BODY_PROFILE_ID,
+            admission: "class-proxy" as const,
+            evidenceRef: O200K_REFERENCE_EVIDENCE_REF,
+            // CP-ctx-058 L4 — this route is REGISTERED, but it is admitted on the
+            // generation-class policy's evidence, not on exact-model evidence. Naming the policy
+            // is what lets a reader tell this apart from an exact registration that would select
+            // the very same o200k executable — now a live distinction rather than a hypothetical
+            // one, since its two siblings above are exactly that exact registration.
+            classProxyId: GPT_GENERATION_CLASS_POLICY_ID,
+        }),
+    ] as const,
     // ---------------------------------------------------------------------------------------------
     // CP-ctx-058 L9-U — the three hosted OPEN-WEIGHT routes are NOT registered here.
     //

@@ -423,6 +423,14 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         )
         /** The one route that must NOT self-qualify — R-G2's bare route. */
         const BARE_ROUTE = "google/antigravity-gemini-3.8-flash-high"
+        /**
+         * The routes L7 measured on their own OAuth routes on 2026-09-19 (12 requests each, all 8
+         * committed rows exact, envelope constant, repeat stable). Named as a SET rather than
+         * derived from the registry, so this case states what the roster ought to be and fails if
+         * the roster drifts — deriving it from `ROUTE_REGISTRATIONS` would make the assertion agree
+         * with whatever ships.
+         */
+        const L7_EXACT_ROUTES = new Set(["openai/gpt-6-astra", "openai/gpt-5.6-sol"])
         for (const [key, route] of ROUTE_REGISTRATIONS) {
             assert.equal(key, routeKey(route.providerId, route.modelId), "route key is its identity")
             const own = routeSelfQualification(route)
@@ -436,10 +444,36 @@ describe("CP-ctx-058 L1 — representation guards", () => {
                 continue
             }
             assert.ok(own, `${key} must qualify itself; it reports no trustworthy API identity`)
-            assert.equal(own.admission, "class-proxy", `${key} must not claim exact validation`)
             assert.ok(own.evidenceRef.length > 0)
-            // A class-proxy route MUST name its policy — the L4a guard, covering four routes.
-            assert.ok(own.classProxyId && own.classProxyId.length > 0, `${key} must name its policy`)
+            // SUPERSEDED by L7: the set used to be uniformly class-proxy, so this asserted that no
+            // route "claims exact validation". L7 EARNED that claim for two of them by measuring
+            // their own OAuth routes, so the duty splits rather than relaxes — each route must be
+            // on the admission its evidence supports, and neither answer is acceptable for the
+            // other route.
+            if (L7_EXACT_ROUTES.has(key)) {
+                assert.equal(own.admission, "exact", `${key} was measured; it must claim exact`)
+                // An exact route is keyed at itself and has NO policy to name. This is the
+                // type-level guard restated as behaviour: `routeSelfQualification` throws on any
+                // non-undefined `classProxyId` for a non-class-proxy admission, so a null here is
+                // the discriminated return, not an omission.
+                assert.equal(own.classProxyId, null, `${key} must name no class policy`)
+                assert.match(
+                    own.evidenceRef,
+                    /gpt-exact-route-post-relogin/,
+                    `${key} must cite its OWN route evidence, not the shared adapter record`,
+                )
+            } else {
+                assert.equal(
+                    own.admission,
+                    "class-proxy",
+                    `${key} was not measured; it must not claim exact validation`,
+                )
+                // A class-proxy route MUST name its policy — the L4a guard.
+                assert.ok(
+                    own.classProxyId && own.classProxyId.length > 0,
+                    `${key} must name its policy`,
+                )
+            }
             // The open cell, asserted rather than assumed: an exact API identity would let step 2
             // qualify the model, and claiming one here is what L7/L8b must EARN, not inherit.
             assert.equal(route.apiModelId, null)
@@ -456,11 +490,18 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             byPolicy.set(own.classProxyId, [...(byPolicy.get(own.classProxyId) ?? []), key].sort())
         }
         assert.deepEqual([...byPolicy.keys()], [GPT_GENERATION_CLASS_POLICY_ID])
-        assert.deepEqual(byPolicy.get(GPT_GENERATION_CLASS_POLICY_ID), [
-            "openai/gpt-5.6-sol",
-            "openai/gpt-5.6-terra",
-            "openai/gpt-6-astra",
-        ])
+        // SUPERSEDED by L7: the policy's membership was all three GPT roster routes. Promotion
+        // REMOVES a route from its class policy — that is what promotion means — so the two
+        // measured routes have left and only the unmeasured one remains. The policy itself stays
+        // declared, and must: it still has this member, and it still catches unregistered
+        // generation-class successors. One member is not the same as none.
+        assert.deepEqual(byPolicy.get(GPT_GENERATION_CLASS_POLICY_ID), ["openai/gpt-5.6-terra"])
+        for (const promoted of L7_EXACT_ROUTES) {
+            assert.ok(
+                !(byPolicy.get(GPT_GENERATION_CLASS_POLICY_ID) ?? []).includes(promoted),
+                `${promoted} is exact and must no longer be counted as a policy member`,
+            )
+        }
         // NO SURVIVING REFERENCE TO THE WITHDRAWN FIXTURES. The three open-weight routes cited
         // `tests/fixtures/cp058-phase-b/<profile>.json`, which moved to the evidence home with the
         // rest of the compact core's acceptance oracle. A registration still citing that path would
@@ -1314,22 +1355,52 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
 describe("CP-ctx-058 L3 — T2: the GPT roster, the class policy, and their confusables", () => {
     const O200K = "o200kBaseLiteral"
 
-    it("selects o200k for each registered roster route, at step 1 and as a CLASS PROXY", async () => {
-        for (const modelId of ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"]) {
+    it("selects o200k for every roster route at step 1, but NOT on the same admission", async () => {
+        // RE-AIMED AT L7, and deliberately made stronger rather than merely made to pass.
+        //
+        // This case used to loop all three routes asserting ONE admission, which it could only do
+        // while no registered GPT route was exact: with a uniform roster it could not distinguish
+        // "route-qualified at step 1" from "class-proxy", because every route answered both the
+        // same way. L7 measured `gpt-6-astra` and `gpt-5.6-sol` on their own OAuth routes and left
+        // `gpt-5.6-terra` unmeasured, so the roster now carries a real contrast and this case
+        // asserts the CONTRAST. A future change that collapsed the roster back onto one admission —
+        // in either direction — now fails here, which the previous form could not detect.
+        //
+        // Everything the routes still SHARE is asserted for all three, unchanged: step-1
+        // route-qualification, the o200k profile, no fallback cause, a non-empty evidenceRef, and
+        // an epoch proving o200k really did the counting rather than merely being reported.
+        const shared = async (modelId: string) => {
             const identity = { providerId: "openai", modelId, apiModelId: null }
             const { registry, observed, decision } = await readThrough(identity)
             const selection = registry.selectPreferred(identity)
 
             assert.equal(selection.basis, "route-qualification", modelId)
-            assert.equal(selection.admission, "class-proxy", modelId)
             assert.equal(selection.counter.profileId, O200K, modelId)
             assert.equal(selection.fallbackCause, null, modelId)
             assert.ok((selection.evidenceRef ?? "").length > 0, modelId)
             // It really counted with o200k, not merely reported it.
             assert.equal(parseOrdinaryCounterEpoch(observed.epoch)?.bodyProfileId, O200K, modelId)
-            // EP-G: modern-counted, and still NOT validated — the exact cell is L7's to close.
-            assert.equal(decision.kind, "declared-fallback", modelId)
+            return { selection, decision }
         }
+
+        // The two routes L7 measured: exact, `validated`, and citing their OWN route evidence
+        // rather than the shared o200k adapter record.
+        for (const modelId of ["gpt-6-astra", "gpt-5.6-sol"]) {
+            const { selection, decision } = await shared(modelId)
+            assert.equal(selection.admission, "exact", modelId)
+            assert.equal(decision.kind, "validated", modelId)
+            assert.equal(selection.classProxyId, null, modelId)
+            assert.match(selection.evidenceRef ?? "", /gpt-exact-route-post-relogin/, modelId)
+        }
+
+        // THE DISCRIMINATING NEGATIVE: same provider, same profile, same step-1 basis, never
+        // measured. It must still be a class proxy that names its policy, or "exact" above would
+        // be indistinguishable from "whatever the registry happens to return".
+        const terra = await shared("gpt-5.6-terra")
+        assert.equal(terra.selection.admission, "class-proxy")
+        assert.equal(terra.decision.kind, "declared-fallback")
+        assert.equal(terra.selection.classProxyId, "gpt-generation-class-o200k")
+        assert.match(terra.selection.evidenceRef ?? "", /o200k-reference-conformance/)
     })
 
     it("catches an UNREGISTERED generation-class successor, by a different basis", async () => {

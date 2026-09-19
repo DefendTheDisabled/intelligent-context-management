@@ -167,8 +167,20 @@ function blockFor(decision: CounterDecision): string {
 
 /** Unregistered → declared fallback whose `counterId` is the legacy DESCRIPTOR TRIPLE. */
 const LEGACY = { providerId: "opencode", modelId: "kimi-k3", apiModelId: null } as const
-/** Registered as a generation-class proxy → declared fallback carrying a `classProxyId`. */
-const GPT_PROXY = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: null } as const
+/**
+ * Registered as a generation-class proxy → declared fallback carrying a `classProxyId`.
+ *
+ * MOVED AT L7 from `gpt-6-astra` to `gpt-5.6-terra`, and the move is the point rather than a
+ * detail. This constant's job is to be a GENUINE class proxy, because the fixture guard below
+ * needs three routes on three different arms — without one, "all three render the same block"
+ * could be true because all three took the same path. L7 promoted `gpt-6-astra` and
+ * `gpt-5.6-sol` to `exact` on their own route evidence and left `gpt-5.6-terra` unmeasured, so
+ * astra can no longer play this part and terra is the only GPT route that can.
+ *
+ * ⚠ Do NOT "restore" this to astra. Re-pointing it at a promoted route silently collapses the
+ * guard's proxy arm onto its exact arm, and every assertion here would still pass.
+ */
+const GPT_PROXY = { providerId: "openai", modelId: "gpt-5.6-terra", apiModelId: null } as const
 /** Exact registration → validated; this route NEVER carried a basis line, before or after. */
 const EXACT = {
     providerId: "anthropic",
