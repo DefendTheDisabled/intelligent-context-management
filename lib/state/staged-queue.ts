@@ -2123,7 +2123,32 @@ const QUEUE_FAILURE_ERROR_MESSAGE_TRUNCATED = "…[truncated]"
 function queueFailureErrorMessage(error: unknown): string {
     let message: string
     try {
-        message = error instanceof Error ? String(error.message) : String(error)
+        // CP-ctx-058 L10e — THE DIAGNOSIS FIRST; `message` is now only the fallback.
+        //
+        // L10d split `CertifiedClosurePresentationError` so the agent reads a plain instruction
+        // while the operator keeps the exact diagnosis — but it rehomed that diagnosis at ONE of
+        // the six sites that settle a failed attempt (`execute.ts`'s commit catch). Every other
+        // site reaches the operator only through this function, which read `message` — now the
+        // AGENT's text — so `errorMessage=` published the instruction and the diagnosis reached
+        // nobody. Measured on the overflow-preflight path, which has no bespoke warn beside it:
+        // the operator got `opCount=N` and nothing about why.
+        //
+        // The `error` field beside this one cannot cover the gap either, and the reason is the
+        // same serialization fact the docblock above records: `detail` is an own ENUMERABLE
+        // property, so adding it pushed `JSON.stringify(error)` past `formatData`'s
+        // 50-character gate (measured 44 → 204) and the key is now dropped ENTIRELY, with no
+        // truncation and no marker. Restoring the primitive is therefore the whole remedy.
+        //
+        // Read STRUCTURALLY, exactly as `execute.ts` reads it at its own boundary: any error
+        // carrying a non-empty string `detail` is one that has separated its operator text from
+        // its agent text, so a later guard adopting the same split needs no edit here.
+        const detail = (error as { detail?: unknown } | null | undefined)?.detail
+        message =
+            typeof detail === "string" && detail.length > 0
+                ? detail
+                : error instanceof Error
+                  ? String(error.message)
+                  : String(error)
     } catch {
         // A thrown value whose own string conversion throws must not add a second failure
         // to settlement. Settlement is the recovery path; it does not get to fail here.
