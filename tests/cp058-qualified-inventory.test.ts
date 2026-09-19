@@ -69,8 +69,21 @@ describe("CP-ctx-058 INV — the checked-in qualified inventory", () => {
         // artifact rather than a 32 MB vendored `tokenizer.json` parsed at runtime. Measured cost is
         // 19.81 MiB of linear memory against the withdrawn form's 130–410 MiB resident per model.
         // B-L2..B-L4 add one asset and one profile each; the engine count does not move again.
-        assert.equal(QUALIFIED_INVENTORY.assets.length, 5)
-        assert.equal(QUALIFIED_INVENTORY.profiles.length, 5)
+        //
+        // ⚠ ROSE TO SIX AND SIX AT B-L2, and the prediction on the line above is what it confirms:
+        // DeepSeek V4 Pro added exactly ONE asset (its packed table) and ONE profile
+        // (`deepseekV4ProCompact`), with NO second engine — rule 2 `hf-bpe-bytelevel` landed inside
+        // the same `bpec_wasm.wasm`, because the rule travels in each table's header rather than in
+        // the artifact. That is the architectural claim made observable: a second vocabulary on one
+        // engine, sharing one compiled module and binding its own instance.
+        //
+        // The engine's own bytes DID move (22,357 → 862,521) since rule 2's split chain compiles in a
+        // regex engine, and its `assetId` is a digest over those bytes — which re-mints Gemma's
+        // `assetId` too, because a vocabulary's closure includes its `loaderAssetId`. That is the
+        // identity rule working as designed, not churn: a re-pack or rule revision re-mints
+        // automatically rather than needing anyone to notice.
+        assert.equal(QUALIFIED_INVENTORY.assets.length, 6)
+        assert.equal(QUALIFIED_INVENTORY.profiles.length, 6)
 
         const opus = qualifiedWasmProfile("claudeUtokV5Opus")
         const sonnet = qualifiedWasmProfile("claudeUtokV5Sonnet")

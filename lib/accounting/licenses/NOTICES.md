@@ -67,8 +67,11 @@ tables, and `regex-syntax`'s `General_Category` and Perl character-class tables 
 
 ## 5. Provenance
 
-The product drivers are `lib/accounting/wasm-body-counter.ts` (shared) with
-`lib/accounting/wasm-asset-engine.ts` and `lib/accounting/vocabulary-engine.ts` as the two loaders.
+The product driver is `lib/accounting/wasm-body-counter.ts`; the Phase-B research CLI
+`count-body.mjs` is not imported or packaged as the driver. One driver serves both engines — the two
+*loaders* in front of it are `lib/accounting/wasm-asset-engine.ts` (Claude artifacts, one shared
+instance per artifact) and `lib/accounting/vocabulary-engine.ts` (the compact core, one instance per
+vocabulary), and both return counters built by that single driver rather than reimplementing one.
 Durable source, generators, candidate manifests, licence provenance, and conformance evidence remain
 in the outer context-management repository under `testing/estimator-accounting/cp-ctx-053/candidates/utok-wasm-v5/`
 and `testing/model-tokenizers/cp-ctx-058/`. Both runtimes require only the checked WebAssembly assets,

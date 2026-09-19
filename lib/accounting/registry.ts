@@ -30,6 +30,11 @@ import {
     loadGemma4E4bItCompactCounterSync,
 } from "./gemma-4-e4b-it-compact.js"
 import {
+    DEEPSEEK_V4_PRO_COMPACT_DESCRIPTOR,
+    loadDeepseekV4ProCompactCounter,
+    loadDeepseekV4ProCompactCounterSync,
+} from "./deepseek-v4-pro-compact.js"
+import {
     loadO200kBodyCounter,
     loadO200kBodyCounterSync,
     O200K_BODY_COUNTER_DESCRIPTOR,
@@ -158,6 +163,21 @@ export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegis
             descriptor: GEMMA_4_E4B_IT_COMPACT_DESCRIPTOR,
             load: loadGemma4E4bItCompactCounter,
             loadSync: loadGemma4E4bItCompactCounterSync,
+        }),
+        // CP-ctx-058 B-L2 — DeepSeek V4 Pro, the SECOND vocabulary on the SAME compact engine. That
+        // is the architectural point rather than a second entry: adding a model shipped a data file
+        // and an inventory row, not another binary, because the counting rule travels in each table's
+        // header. Two vocabularies on one engine is also what makes the sharing claim testable —
+        // one compiled module, two bound instances.
+        //
+        // Routed by nothing, and for a DIFFERENT reason than Gemma's. Gemma has mapping evidence
+        // that covers the wrong version (gemini-3.1, not the 3.8 route in use); DeepSeek has none at
+        // all — whether the `opencode-go` proxy serves the open-weight tokenizer is unestablished.
+        // Offline conformance matches the RULE, never what a host serves. B-L6 settles both.
+        Object.freeze({
+            descriptor: DEEPSEEK_V4_PRO_COMPACT_DESCRIPTOR,
+            load: loadDeepseekV4ProCompactCounter,
+            loadSync: loadDeepseekV4ProCompactCounterSync,
         }),
     ])
 

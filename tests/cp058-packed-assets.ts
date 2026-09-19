@@ -82,8 +82,26 @@ export const PACKED_LICENSE_FILES: readonly string[] = Object.freeze([
  * the 32 MB upstream `tokenizer.json` is not vendored at any point; it is fetched from Git for an
  * offline pack and the 4.1 MB packed table is what ships. So the closure grows by five files for a
  * whole model, where the withdrawn form spent eleven on four.
+ *
+ * ⚠ ROSE 16 → 23 AT B-L2, and the planned figure was 18 — so this golden did its job. The landing
+ * brief expected `16 → 18`, counting DeepSeek's two files: its `.bpec.zst` packed table and its
+ * derived manifest. The other FIVE are licence texts the plan did not account for, and they are owed
+ * rather than optional:
+ *
+ *   - `deepseek-v4-pro-MIT.txt` — the model's own licence, for the second vocabulary; and
+ *   - `fancy-regex-MIT.txt`, `rust-regex-MIT.txt`, `aho-corasick-memchr-MIT.txt`,
+ *     `bit-set-bit-vec-MIT.txt` — the four texts covering the SEVEN Rust crates B-L2 compiles into
+ *     the shared engine for rule 2's regex split chain. Four files for seven crates because three of
+ *     the texts are byte-identical across their pairs (see `NOTICES.md` §2).
+ *
+ * Note where the cost did NOT land: the engine is still ONE artifact and one manifest, because the
+ * rule travels in each table's header. A second model therefore added two asset files, not a second
+ * binary — and the licence growth is a one-time cost of introducing a dependency closure, not a
+ * per-model cost. B-L3's GLM and B-L4's Kimi should add two asset files each plus their own model
+ * licence, so 23 → 26 → 29 is the shape to expect; if a later landing adds more, that is again a
+ * review decision and this number is where it surfaces.
  */
-export const PACKED_FILE_COUNT = 16
+export const PACKED_FILE_COUNT = 23
 
 /**
  * CP-ctx-058 A3 — the PACKAGE dependencies, and the fixture scaffolding the copier now requires of

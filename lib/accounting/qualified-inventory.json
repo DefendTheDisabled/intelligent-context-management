@@ -44,8 +44,8 @@
             "licenses": [
                 {
                     "file": "NOTICES.md",
-                    "bytes": 1423,
-                    "sha256": "ad811df2dce4aefcbfe85ef1d4a413b03decca73894bf1467900b2a790adf5a8"
+                    "bytes": 6113,
+                    "sha256": "94d61d7953ab95b2d2ce3985b0eebc5406e12536b7de2740d8647fa675ecdd34"
                 },
                 {
                     "file": "oh-my-pi-MIT.txt",
@@ -117,8 +117,8 @@
             "licenses": [
                 {
                     "file": "NOTICES.md",
-                    "bytes": 1423,
-                    "sha256": "ad811df2dce4aefcbfe85ef1d4a413b03decca73894bf1467900b2a790adf5a8"
+                    "bytes": 6113,
+                    "sha256": "94d61d7953ab95b2d2ce3985b0eebc5406e12536b7de2740d8647fa675ecdd34"
                 },
                 {
                     "file": "oh-my-pi-MIT.txt",
@@ -196,11 +196,11 @@
             }
         },
         {
-            "assetId": "wasm-sha256:e5e0ddb1b921def84e4d84688bb529255a48be612b61c6ea51f497bec6386e07",
+            "assetId": "wasm-sha256:9d51b8a6c30fb7fe41d1aadb1946d60ea6acb4f8441d750e2794ac7319e03fc5",
             "kind": "wasm",
             "file": "bpec_wasm.wasm",
-            "bytes": 22357,
-            "sha256": "e5e0ddb1b921def84e4d84688bb529255a48be612b61c6ea51f497bec6386e07",
+            "bytes": 862521,
+            "sha256": "9d51b8a6c30fb7fe41d1aadb1946d60ea6acb4f8441d750e2794ac7319e03fc5",
             "manifestFile": "bpec-wasm.json",
             "manifestSchemaVersion": "cp-ctx-058:ordinary-body-runtime-v2",
             "imports": [],
@@ -226,7 +226,7 @@
                     "kind": "function"
                 },
                 {
-                    "name": "rule_id",
+                    "name": "rule_mask",
                     "kind": "function"
                 }
             ],
@@ -238,31 +238,56 @@
             ],
             "provenance": {
                 "candidateId": "bpec-wasm-compact-core",
-                "candidateRepositoryCommit": "fc785acabdfb80b0d936779b8588595c10fc4177",
-                "candidateManifestSha256": "6610ae0699d1acb13817bbd61a5588f63b8a9c5631e25e3cad7a041cd7bfa8f7",
+                "candidateRepositoryCommit": "09d2fa0b656b0247c337d4ed9973a4076b32f556",
+                "candidateManifestSha256": "c2d16fd5679b414f71364651b20608c04bf1f8a3bfd5970bde64974bf44c0180",
                 "sourcePath": "tools/bpec-wasm",
-                "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-node-24-windows.json"
+                "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l2-node-24-windows.json"
             },
             "licenses": [
                 {
                     "file": "NOTICES.md",
-                    "bytes": 1423,
-                    "sha256": "ad811df2dce4aefcbfe85ef1d4a413b03decca73894bf1467900b2a790adf5a8"
+                    "bytes": 6113,
+                    "sha256": "94d61d7953ab95b2d2ce3985b0eebc5406e12536b7de2740d8647fa675ecdd34"
+                },
+                {
+                    "file": "fancy-regex-MIT.txt",
+                    "bytes": 1081,
+                    "sha256": "3bc70e239e91272782006c638fc0452a714d384224f11f0923036b7be07cf9b5"
+                },
+                {
+                    "file": "rust-regex-MIT.txt",
+                    "bytes": 1071,
+                    "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+                },
+                {
+                    "file": "aho-corasick-memchr-MIT.txt",
+                    "bytes": 1081,
+                    "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+                },
+                {
+                    "file": "bit-set-bit-vec-MIT.txt",
+                    "bytes": 1071,
+                    "sha256": "f51ac2c59a222f7476ce507ca879960e2b64ea64bb2786eefdbeb7b0b538d1b7"
+                },
+                {
+                    "file": "Unicode-License.txt",
+                    "bytes": 1995,
+                    "sha256": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
                 }
             ]
         },
         {
-            "assetId": "vocabulary-sha256:aea9f9e6b38f4f6aa8267e137bfba9d842b907047a716cf8676744da3204277c",
+            "assetId": "vocabulary-sha256:294a1d80458e689beaeadeb784561c147636a79779a9727b62e3de699466b206",
             "kind": "vocabulary",
             "ruleId": "hf-bpe-spm-r1",
             "file": "gemma-4-e4b-it/gemma-4-e4b-it.bpec.zst",
             "bytes": 4129242,
             "sha256": "68e5ce0eeba47e9be43f03ac224e21663b7cf25e8856ca8946842b96c02fc4e3",
             "dataFiles": [],
-            "loaderAssetId": "wasm-sha256:e5e0ddb1b921def84e4d84688bb529255a48be612b61c6ea51f497bec6386e07",
+            "loaderAssetId": "wasm-sha256:9d51b8a6c30fb7fe41d1aadb1946d60ea6acb4f8441d750e2794ac7319e03fc5",
             "manifestFile": "gemma-4-e4b-it/selected-profile.json",
             "manifestSchemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
-            "closureSha256": "aea9f9e6b38f4f6aa8267e137bfba9d842b907047a716cf8676744da3204277c",
+            "closureSha256": "294a1d80458e689beaeadeb784561c147636a79779a9727b62e3de699466b206",
             "source": {
                 "repository": "google/gemma-4-E4B-it",
                 "revision": "ee0ef6023621cff504d758262d4e04895a5af4a2",
@@ -271,13 +296,43 @@
             "licenses": [
                 {
                     "file": "NOTICES.md",
-                    "bytes": 1423,
-                    "sha256": "ad811df2dce4aefcbfe85ef1d4a413b03decca73894bf1467900b2a790adf5a8"
+                    "bytes": 6113,
+                    "sha256": "94d61d7953ab95b2d2ce3985b0eebc5406e12536b7de2740d8647fa675ecdd34"
                 },
                 {
                     "file": "Apache-2.0.txt",
                     "bytes": 11357,
                     "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+                }
+            ]
+        },
+        {
+            "assetId": "vocabulary-sha256:3ab4ae0f98f9d697bcaa7a674db663dce1aff390ad58834a6e44b3821f86738e",
+            "kind": "vocabulary",
+            "ruleId": "hf-bpe-bytelevel-r1",
+            "file": "deepseek-v4-pro/deepseek-v4-pro.bpec.zst",
+            "bytes": 984733,
+            "sha256": "005fefac19e9bf808965035729508771d27a54a111f30da6e6a8316f32d2f814",
+            "dataFiles": [],
+            "loaderAssetId": "wasm-sha256:9d51b8a6c30fb7fe41d1aadb1946d60ea6acb4f8441d750e2794ac7319e03fc5",
+            "manifestFile": "deepseek-v4-pro/selected-profile.json",
+            "manifestSchemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
+            "closureSha256": "3ab4ae0f98f9d697bcaa7a674db663dce1aff390ad58834a6e44b3821f86738e",
+            "source": {
+                "repository": "deepseek-ai/DeepSeek-V4-Pro",
+                "revision": "b5968e9190ef611bbf34a7229255be88a0e937c1",
+                "evidenceRef": "tests/fixtures/cp058-phase-b/deepseekV4ProLiteral.json"
+            },
+            "licenses": [
+                {
+                    "file": "NOTICES.md",
+                    "bytes": 6113,
+                    "sha256": "94d61d7953ab95b2d2ce3985b0eebc5406e12536b7de2740d8647fa675ecdd34"
+                },
+                {
+                    "file": "deepseek-v4-pro-MIT.txt",
+                    "bytes": 1084,
+                    "sha256": "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040"
                 }
             ]
         }
@@ -313,8 +368,14 @@
         {
             "profileId": "gemma4E4bItCompact",
             "algorithmRevision": "gemma-4-e4b-it-bpec-hf-bpe-spm-r1",
-            "assetId": "vocabulary-sha256:aea9f9e6b38f4f6aa8267e137bfba9d842b907047a716cf8676744da3204277c",
-            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-node-24-windows.json"
+            "assetId": "vocabulary-sha256:294a1d80458e689beaeadeb784561c147636a79779a9727b62e3de699466b206",
+            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l2-node-24-windows.json"
+        },
+        {
+            "profileId": "deepseekV4ProCompact",
+            "algorithmRevision": "deepseek-v4-pro-bpec-hf-bpe-bytelevel-r1",
+            "assetId": "vocabulary-sha256:3ab4ae0f98f9d697bcaa7a674db663dce1aff390ad58834a6e44b3821f86738e",
+            "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l2-node-24-windows.json"
         }
     ]
 }

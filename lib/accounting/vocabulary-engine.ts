@@ -57,15 +57,18 @@ import {
  */
 
 /**
- * Inventory `ruleId` → the rule number the engine reports from `rule_id()`.
+ * Inventory `ruleId` → the rule number whose bit the engine sets in `rule_mask()`.
  *
  * This map IS the rule binding. The inventory names a rule as a string inside the identity closure;
- * the artifact reports a number. Neither alone proves they agree, and an adapter that simply
+ * the artifact reports a set of numbers. Neither alone proves they agree, and an adapter that simply
  * trusted the pairing would be the "verification and execution are two independent claims" defect
- * the inventory exists to remove. Every entry here must be matched by a `rule_id()` case in
- * `tools/bpec-wasm/src/lib.rs`; B-L2…B-L4 extend both together.
+ * the inventory exists to remove. Every entry here must be matched by a bit in `RULE_MASK` in
+ * `tools/bpec-wasm/src/lib.rs`; B-L3/B-L4 extend both together.
  */
-const RULE_NUMBERS: ReadonlyMap<string, number> = new Map([["hf-bpe-spm-r1", 1]])
+const RULE_NUMBERS: ReadonlyMap<string, number> = new Map([
+    ["hf-bpe-spm-r1", 1],
+    ["hf-bpe-bytelevel-r1", 2],
+])
 
 const DEFAULT_ASSET_DIRECTORY = new URL("./assets/", import.meta.url)
 
@@ -326,27 +329,37 @@ function bindInstance(
     table: Uint8Array,
 ): BoundVocabulary {
     const exports = instance.exports as WasmExports & {
-        rule_id?: () => number
+        rule_mask?: () => number
         init_adopt?: (pointer: number, length: number) => number
         alloc?: (length: number) => number
         memory?: { buffer: ArrayBuffer }
     }
-    if (typeof exports.rule_id !== "function" || typeof exports.init_adopt !== "function") {
+    if (typeof exports.rule_mask !== "function" || typeof exports.init_adopt !== "function") {
         throw initializationError(
             "wasm-abi",
             profileId,
-            "Compact vocabulary engine is missing the `rule_id` / `init_adopt` ABI",
+            "Compact vocabulary engine is missing the `rule_mask` / `init_adopt` ABI",
         )
     }
-    // RULE BINDING — the inventory's rule string and the artifact's rule number must agree before a
-    // single body is counted. An engine implementing a different rule would otherwise be confidently
-    // wrong rather than detectably wrong.
-    const reported = exports.rule_id()
-    if (reported !== ruleNumber) {
+    // RULE BINDING — the inventory's rule string and the artifact's implemented rule SET must agree
+    // before a single body is counted. An engine that does not implement this vocabulary's rule would
+    // otherwise be confidently wrong rather than detectably wrong.
+    //
+    // B-L2 made this a set membership rather than an equality. One engine now serves two rules with
+    // each table's header naming the member it needs, so `rule_mask()` reports a bitmask and the
+    // check asks whether THIS vocabulary's rule is in it. The query stays PRE-BIND, which is what
+    // keeps rule binding first in the trust order: asking the engine which rule it had bound would
+    // require binding before it could be checked.
+    const mask = exports.rule_mask()
+    /* c8 ignore next 3 -- `RULE_NUMBERS` is a source literal; this guards a future typo, not input. */
+    if (!Number.isInteger(ruleNumber) || ruleNumber < 1 || ruleNumber > 32) {
+        throw initializationError("manifest-invalid", profileId, `Rule number ${ruleNumber} is out of range`)
+    }
+    if (((mask >>> (ruleNumber - 1)) & 1) !== 1) {
         throw initializationError(
             "wasm-abi",
             profileId,
-            `Compact vocabulary engine implements rule ${reported}, but this vocabulary is counted by rule ${ruleNumber}`,
+            `Compact vocabulary engine implements rules 0x${(mask >>> 0).toString(16)}, which does not include rule ${ruleNumber} that this vocabulary is counted by`,
         )
     }
     const alloc = exports.alloc
