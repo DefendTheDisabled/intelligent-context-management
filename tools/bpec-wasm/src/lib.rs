@@ -48,6 +48,10 @@
 //! ..  whole:  present only under FLAG_IGNORE_MERGES (B-L3, GLM-5.3) —
 //!             0 wholeCount u32 | 4 blobBytes u32 | 8 (wholeCount+1) x u32 offsets
 //!             .. blob bytes, zero-padded to a 4-byte boundary
+//! ..  surfs:  present only under FLAG_TIKTOKEN_RANKS (B-L4, Kimi K3) —
+//!             0 surfCount u32 | 4 blobBytes u32 | 8 outerChunk u32 | 12 maxRun u32
+//!             .. (surfCount+1) x u32 offsets | surfCount x u32 ranks
+//!             .. blob bytes, zero-padded to a 4-byte boundary
 //! ```
 //!
 //! `preBytes` (B-L2) occupies the u32 B-L1 wrote as a reserved zero, so **Gemma's already-packed
@@ -78,6 +82,46 @@
 //! - **Rule 2 `hf-bpe-bytelevel`** (B-L2, DeepSeek V4 Pro; B-L3, GLM-5.3). Run the table's regex
 //!   `Split` chain, ByteLevel-encode each piece, then BPE each piece independently. Every initial
 //!   symbol is one BYTE, so no character table is needed at all. GLM adds `ignore_merges` — below.
+//! - **Rule 3 `tiktoken`** (B-L4, Kimi K3). A DIFFERENT BPE, not a variant of the other two —
+//!   see "Why rule 3 cannot share the merge engine" below.
+//!
+//! # Why rule 3 cannot share the merge engine
+//!
+//! Rules 1 and 2 are HuggingFace BPE: a merge is a **(left id, right id)** pair looked up in a
+//! merges table that the packer materialises. tiktoken has no merges table at all. Its
+//! `mergeable_ranks` maps a **byte string** to a rank, and its merge loop repeatedly takes the
+//! adjacent pair whose *concatenation* has the lowest rank
+//! (`tiktoken/_educational.py:98-99`, `mergeable_ranks.get(pair[0] + pair[1])`). The selection
+//! policy is the same — lowest rank, leftmost on ties — so the heap below is reused; the RANK
+//! SOURCE is what differs, and it is why rule 3's table carries surface forms where rules 1 and 2
+//! carry ids.
+//!
+//! Two consequences fall out of that, and both were measured rather than assumed:
+//!
+//! 1. **Every merge candidate is a contiguous slice of the pre-token**, because symbols never move
+//!    — a symbol is identified by its starting BYTE OFFSET and merging only unlinks the next one.
+//!    So no concatenation is ever materialised; the lookup key is `piece[i..end]`.
+//! 2. **The whole-piece short-circuit is FREE and, for this vocabulary, COUNT-INERT.**
+//!    `_encode_ordinary_native` looks each pre-token up whole before running BPE. That is the same
+//!    semantics HuggingFace buys with `ignore_merges` — but here it needs no extra section,
+//!    because the byte-string→rank map the merge loop already requires *is* the lookup. It is also
+//!    count-inert: all **163,584** Kimi surfaces reconstruct to exactly one symbol under plain BPE
+//!    (0 load-bearing, against GLM's 893), which is structural for a tiktoken-TRAINED vocabulary —
+//!    every entry was created by merging two existing entries, so the merge sequence can always
+//!    rebuild it. It is retained because it is what the reference does and because it skips the
+//!    merge loop entirely on the common case. **The error is asymmetric and that settles the
+//!    guard**: an over-firing lookup returns 1 where BPE would return more and conformance catches
+//!    it (955 of the corpus's 1,203 pre-tokens are NOT in the vocabulary); an under-firing lookup
+//!    is invisible *and* count-safe, because plain BPE returns the same 1.
+//!
+//! Rule 3 also reproduces the pinned wrapper's CHUNKING (`tokenization_kimi.py:154-186`), which is
+//! part of the counting rule rather than a performance detail: it changes where pre-tokens can
+//! form. Both seams DISCRIMINATE on the shipped corpus — perturbing `outerChunk` by ±1 moves
+//! `kimi-official-400k-seam`, and perturbing `maxRun` by ±1 moves `long-cjk-256k-plus`. The two
+//! constants travel in the TABLE, not in this artifact, so a tiktoken model without the wrapper
+//! ships 0/0 and is not chunked. The run cap is also what BOUNDS this rule's workspace: it caps a
+//! homogeneous run at `maxRun` code points, so the largest pre-token — and therefore the merge
+//! workspace — cannot grow with the body the way rule 1's does.
 //!
 //! # `ignore_merges`, and why the table stores 893 surfaces rather than 154,820
 //!
@@ -107,9 +151,11 @@
 //! depend on the packer's regex agreeing with this engine's, and the reduction it buys is a few
 //! hundred bytes. Keyed only on `BPE(P) > 1`, the section stays correct under ANY split chain.
 //!
-//! The two rules SHARE the merge engine and differ only in initialisation and pre-tokenization —
-//! `merge_count` below is the shared half. The tiktoken rule lands at B-L4 with its own merge
-//! algorithm.
+//! Rules 1 and 2 SHARE the merge engine and differ only in initialisation and pre-tokenization —
+//! `merge_count` below is the shared half. **Rule 3 shares the HEAP and not the merge engine**, for
+//! the reason given above: it keys ranks by byte string rather than by id pair, so it runs its own
+//! `merge_tiktoken` over byte offsets. The ordering comparison is the one thing all three share,
+//! and it lives in exactly one place (`Heap::less`) because that comparison IS the counting rule.
 //!
 //! # ABI — raw `extern "C"`, no wasm-bindgen
 //!
@@ -133,6 +179,8 @@ const HEAD: usize = 24 + 1024;
 const RULE_HF_BPE_SPM: u8 = 1;
 /// DeepSeek's rule: regex `Split` chain, ByteLevel init, per-piece BPE.
 const RULE_HF_BPE_BYTELEVEL: u8 = 2;
+/// Kimi K3's rule: wrapper chunking, `find_iter` pre-tokenization, byte-string-keyed BPE.
+const RULE_TIKTOKEN: u8 = 3;
 /// The rules this artifact implements, as the bitmask `rule_mask()` reports.
 ///
 /// ONE ARTIFACT IMPLEMENTING A SET, NOT A SINGLE RULE — which is why B-L2 replaced `rule_id()`.
@@ -140,10 +188,18 @@ const RULE_HF_BPE_BYTELEVEL: u8 = 2;
 /// a scalar "the rule this artifact implements" became false the moment a second rule landed. A
 /// mask keeps the loader's check where it must be — BEFORE a table is bound, first in the trust
 /// order — while saying something true.
-const RULE_MASK: u32 = (1 << (RULE_HF_BPE_SPM - 1)) | (1 << (RULE_HF_BPE_BYTELEVEL - 1));
+const RULE_MASK: u32 = (1 << (RULE_HF_BPE_SPM - 1))
+    | (1 << (RULE_HF_BPE_BYTELEVEL - 1))
+    | (1 << (RULE_TIKTOKEN - 1));
 
-/// `SplitDelimiterBehavior::Isolated` — the only behavior rule 2 implements.
+/// `SplitDelimiterBehavior::Isolated` — the behavior rule 2 implements. Every piece survives,
+/// matched and unmatched alike.
 const BEHAVIOR_ISOLATED: u8 = 1;
+/// tiktoken's `regex.find_iter`: only MATCHED text is encoded and any gap between matches is
+/// DROPPED (`_encode_ordinary_native`). Reproduced rather than approximated by `Isolated`, which
+/// would agree only while the pattern is exhaustive — measured true on all 210 corpus rows (zero
+/// gap bytes) and an unproven premise for any other input. Rule 3 only.
+const BEHAVIOR_MATCHED_ONLY: u8 = 2;
 
 const FLAG_BYTE_FALLBACK: u8 = 1;
 const FLAG_FUSE_UNK: u8 = 2;
@@ -152,6 +208,11 @@ const FLAG_BYTELEVEL_INIT: u8 = 4;
 /// Rule 2, B-L3: a trailing section of whole pre-token surfaces that bypass BPE (GLM's
 /// `ignore_merges`). Absent tables are unaffected, which is why DeepSeek's did not need a re-pack.
 const FLAG_IGNORE_MERGES: u8 = 8;
+/// Rule 3, B-L4: the trailing section carries the WHOLE vocabulary as byte-string → rank, plus the
+/// wrapper's two chunk constants. Extends the layout the same way every earlier section did —
+/// appended and flag-gated — so Gemma's, DeepSeek's and GLM's packed tables stay byte-identical and
+/// still bind, with no format version bump and no re-pack.
+const FLAG_TIKTOKEN_RANKS: u8 = 16;
 
 /// What `validate` derived from a candidate header, handed to `bind` so nothing is re-parsed — and
 /// so the offsets the hot loops index with are the same ones validation proved in bounds.
@@ -160,12 +221,19 @@ struct Layout {
     chars_off: usize,
     merges_off: usize,
     pre_bytes: usize,
-    /// `ignore_merges` section. `whole_count == 0` means the section is absent.
+    /// Trailing lookup section — `ignore_merges` (rule 2) or the tiktoken ranks (rule 3).
+    /// `whole_count == 0` means the section is absent.
     whole_count: usize,
     /// Start of the `(whole_count + 1)` u32 offsets.
     offsets_off: usize,
     /// Start of the concatenated surface blob the offsets index into.
     blob_off: usize,
+    /// Start of the `whole_count` u32 ranks. 0 when the section carries none, which is what
+    /// distinguishes rule 2's membership-only section from rule 3's byte-string → rank map.
+    ranks_off: usize,
+    /// Rule 3's wrapper chunking, in CODE POINTS. 0 disables that stage.
+    outer_chunk: usize,
+    max_run: usize,
 }
 
 struct Table {
@@ -181,6 +249,12 @@ struct Table {
     whole_count: usize,
     offsets_off: usize,
     blob_off: usize,
+    ranks_off: usize,
+    outer_chunk: usize,
+    max_run: usize,
+    /// Read from the pre-tokenizer program's step headers, not inferred from the rule: the
+    /// behavior is a property of the table's program, the same way its patterns are.
+    matched_only: bool,
     /// Compiled once at bind time. Empty for a rule with no pre-tokenizer program.
     pre: Vec<Regex>,
 }
@@ -219,7 +293,7 @@ impl Table {
             return None;
         }
         let rule = buf[5];
-        if rule != RULE_HF_BPE_SPM && rule != RULE_HF_BPE_BYTELEVEL {
+        if rule != RULE_HF_BPE_SPM && rule != RULE_HF_BPE_BYTELEVEL && rule != RULE_TIKTOKEN {
             return None;
         }
         let flags = buf[6];
@@ -235,22 +309,53 @@ impl Table {
         // confidently and wrongly rather than refusing.
         let bytelevel_init = flags & FLAG_BYTELEVEL_INIT != 0;
         let ignore_merges = flags & FLAG_IGNORE_MERGES != 0;
+        let tiktoken_ranks = flags & FLAG_TIKTOKEN_RANKS != 0;
         match rule {
             RULE_HF_BPE_SPM => {
-                // `ignore_merges` is a rule-2 feature: rule 1 has no pre-tokens to look up, so a
-                // rule-1 table carrying the flag is a table shaped like a rule it does not claim.
-                if pre_bytes != 0 || char_count == 0 || bytelevel_init || ignore_merges {
+                // `ignore_merges` is a rule-2 feature and the ranks section a rule-3 one: rule 1
+                // has no pre-tokens to look up, so a rule-1 table carrying either flag is a table
+                // shaped like a rule it does not claim.
+                if pre_bytes != 0
+                    || char_count == 0
+                    || bytelevel_init
+                    || ignore_merges
+                    || tiktoken_ranks
+                {
                     return None;
                 }
             }
-            _ => {
+            RULE_HF_BPE_BYTELEVEL => {
                 if pre_bytes == 0
                     || char_count != 0
                     || !bytelevel_init
+                    || tiktoken_ranks
                     || flags & (FLAG_BYTE_FALLBACK | FLAG_FUSE_UNK) != 0
                     || unk_id != NO
                 {
                     return None;
+                }
+            }
+            _ => {
+                // Rule 3. `mergeCount == 0` is the DEFINING shape check: tiktoken has no merges
+                // table at all, so a rule-3 table carrying one is claiming a structure its rule
+                // cannot consult. `byteIds` is likewise unused here — rule 3's initial symbols are
+                // byte POSITIONS, not ids — so it must be explicitly unused rather than merely
+                // ignored, or a table could bind carrying an array nothing reads.
+                if pre_bytes == 0
+                    || char_count != 0
+                    || merge_count != 0
+                    || bytelevel_init
+                    || ignore_merges
+                    || !tiktoken_ranks
+                    || flags & (FLAG_BYTE_FALLBACK | FLAG_FUSE_UNK) != 0
+                    || unk_id != NO
+                {
+                    return None;
+                }
+                for b in 0..256usize {
+                    if rd_u32(buf, 24 + b * 4) != NO {
+                        return None;
+                    }
                 }
             }
         }
@@ -274,10 +379,19 @@ impl Table {
             if used > pre_bytes {
                 return None;
             }
+            // The behavior a rule implements, checked against the table's own step headers rather
+            // than assumed from the rule id. Mixing the two within one program is refused: the two
+            // semantics differ on exactly the bytes between matches, and a chain that dropped a gap
+            // at one level and kept it at another would be a rule nobody qualified.
+            let want_behavior = if rule == RULE_TIKTOKEN {
+                BEHAVIOR_MATCHED_ONLY
+            } else {
+                BEHAVIOR_ISOLATED
+            };
             for i in 0..step_count {
                 let at = HEAD + 4 + i * 8;
                 let len = rd_u32(buf, at) as usize;
-                if len == 0 || buf[at + 4] != BEHAVIOR_ISOLATED || buf[at + 5] != 0 {
+                if len == 0 || buf[at + 4] != want_behavior || buf[at + 5] != 0 {
                     return None;
                 }
                 used = used.checked_add(len)?;
@@ -293,12 +407,20 @@ impl Table {
         let merges_off = chars_off.checked_add(char_count.checked_mul(8)?)?;
         let merges_end = merges_off.checked_add(merge_count.checked_mul(16)?)?;
 
-        // The `ignore_merges` section, when the flag claims one. Its own layout must close exactly
-        // for the same reason the table's does, and its ORDERING is validated here rather than
-        // trusted from the packer: `contains_whole` binary-searches it, so an unsorted or duplicated
-        // section would not fail — it would silently miss lookups and count a GLM body wrong.
-        let (whole_count, offsets_off, blob_off, end) = if ignore_merges {
-            if buf.len() < merges_end.checked_add(8)? {
+        // The trailing lookup section, when a flag claims one — `ignore_merges` (rule 2) or the
+        // tiktoken ranks (rule 3). Its own layout must close exactly for the same reason the
+        // table's does, and its ORDERING is validated here rather than trusted from the packer:
+        // both `contains_whole` and `surface_rank` binary-search it, so an unsorted or duplicated
+        // section would not fail — it would silently miss lookups and count a body wrong.
+        //
+        // The two shapes differ only in a wider header and a ranks array: rule 2 needs MEMBERSHIP,
+        // rule 3 needs the RANK. Everything after that — offsets closing exactly on the declared
+        // blob length, strict ascent, byte-lexicographic order — is identical and is checked once.
+        let (whole_count, offsets_off, blob_off, ranks_off, outer_chunk, max_run, end) = if
+            ignore_merges || tiktoken_ranks
+        {
+            let sect_head = if tiktoken_ranks { 16usize } else { 8usize };
+            if buf.len() < merges_end.checked_add(sect_head)? {
                 return None;
             }
             let whole_count = rd_u32(buf, merges_end) as usize;
@@ -307,11 +429,33 @@ impl Table {
             if whole_count == 0 || blob_bytes == 0 {
                 return None;
             }
-            let offsets_off = merges_end + 8;
-            let blob_off = offsets_off.checked_add(whole_count.checked_add(1)?.checked_mul(4)?)?;
+            let (outer_chunk, max_run) = if tiktoken_ranks {
+                (rd_u32(buf, merges_end + 8) as usize, rd_u32(buf, merges_end + 12) as usize)
+            } else {
+                (0, 0)
+            };
+            let offsets_off = merges_end + sect_head;
+            let after_offsets =
+                offsets_off.checked_add(whole_count.checked_add(1)?.checked_mul(4)?)?;
+            let ranks_off = if tiktoken_ranks { after_offsets } else { 0 };
+            let blob_off = if tiktoken_ranks {
+                after_offsets.checked_add(whole_count.checked_mul(4)?)?
+            } else {
+                after_offsets
+            };
             let end = blob_off.checked_add(blob_bytes.checked_next_multiple_of(4)?)?;
             if end != buf.len() {
                 return None;
+            }
+            // A stored rank may never be the absent-sentinel, so a lookup's "found" and "not
+            // found" can never be confused by the data. Ranks are ids in `0..count`, so this is
+            // the packer's own invariant checked rather than assumed.
+            if tiktoken_ranks {
+                for i in 0..whole_count {
+                    if rd_u32(buf, ranks_off + i * 4) == NO {
+                        return None;
+                    }
+                }
             }
             // Offsets: start at 0, STRICTLY increase (so no entry is empty and none repeats), and
             // finish exactly at the declared blob length.
@@ -341,9 +485,9 @@ impl Table {
                     return None;
                 }
             }
-            (whole_count, offsets_off, blob_off, end)
+            (whole_count, offsets_off, blob_off, ranks_off, outer_chunk, max_run, end)
         } else {
-            (0, 0, 0, merges_end)
+            (0, 0, 0, 0, 0, 0, merges_end)
         };
 
         // Exact equality, not `<=`: a padded buffer is as much a layout disagreement as a
@@ -351,7 +495,18 @@ impl Table {
         if end != buf.len() {
             return None;
         }
-        Some(Layout { rule, chars_off, merges_off, pre_bytes, whole_count, offsets_off, blob_off })
+        Some(Layout {
+            rule,
+            chars_off,
+            merges_off,
+            pre_bytes,
+            whole_count,
+            offsets_off,
+            blob_off,
+            ranks_off,
+            outer_chunk,
+            max_run,
+        })
     }
 
     /// Compile the pre-tokenizer program on a BORROW, before any ownership is taken.
@@ -382,6 +537,10 @@ impl Table {
         let unk_id = rd_u32(&buf, 8);
         let char_count = rd_u32(&buf, 12) as usize;
         let merge_count = rd_u32(&buf, 16) as usize;
+        // Read from the program's first step header, which `validate` has already proved uniform
+        // across steps and legal for the rule. Taken from the TABLE rather than from the rule id,
+        // so the behavior stays a property of the packed program like its patterns are.
+        let matched_only = layout.pre_bytes > 0 && buf[HEAD + 4 + 4] == BEHAVIOR_MATCHED_ONLY;
         Self {
             buf,
             rule: layout.rule,
@@ -395,6 +554,10 @@ impl Table {
             whole_count: layout.whole_count,
             offsets_off: layout.offsets_off,
             blob_off: layout.blob_off,
+            ranks_off: layout.ranks_off,
+            outer_chunk: layout.outer_chunk,
+            max_run: layout.max_run,
+            matched_only,
             pre,
         }
     }
@@ -418,16 +581,36 @@ impl Table {
     /// ascending. The key is the pre-token's RAW bytes — `count_piece` is handed a slice of the
     /// original body — so nothing here decodes a character or touches a ByteLevel surface string.
     fn contains_whole(&self, piece: &[u8]) -> bool {
+        self.find_surface(piece).is_some()
+    }
+
+    /// The index of `piece` in the trailing section, or `None`.
+    ///
+    /// ONE search serving both sections, because the ordering precondition and the comparison are
+    /// the same; only what the caller reads out of the hit differs — rule 2 needs membership, rule
+    /// 3 needs the rank stored beside it.
+    fn find_surface(&self, piece: &[u8]) -> Option<usize> {
         let (mut lo, mut hi) = (0usize, self.whole_count);
         while lo < hi {
             let mid = (lo + hi) / 2;
             match self.whole(mid).cmp(piece) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Equal => return Some(mid),
             }
         }
-        false
+        None
+    }
+
+    /// Rule 3's rank lookup: tiktoken's `mergeable_ranks.get(bytes)`.
+    ///
+    /// The whole counting rule turns on this being keyed by BYTE STRING. `piece` is always a
+    /// contiguous slice of the body — a merge candidate spans from one symbol's start to the next
+    /// symbol's end — so no concatenation is ever built to ask the question.
+    #[inline]
+    fn surface_rank(&self, piece: &[u8]) -> Option<u32> {
+        let i = self.find_surface(piece)?;
+        Some(rd_u32(&self.buf, self.ranks_off + i * 4))
     }
 
     /// Sorted-array lookup of a single-character initial symbol.
@@ -717,18 +900,30 @@ fn count_piece(t: &Table, piece: &str, s: &mut Scratch, total: &mut u32) {
 /// match empty would spin here forever instead of counting.
 fn emit_split(t: &Table, piece: &str, depth: usize, s: &mut Scratch, total: &mut u32) {
     if depth == t.pre.len() {
-        count_piece(t, piece, s, total);
+        if t.rule == RULE_TIKTOKEN {
+            count_tiktoken_piece(t, piece, s, total);
+        } else {
+            count_piece(t, piece, s, total);
+        }
         return;
     }
     let re = &t.pre[depth];
     let mut last = 0usize;
     let mut from = 0usize;
+    let mut errored = false;
     while from <= piece.len() {
         let found = match re.find_from_pos(piece, from) {
             Ok(Some(m)) => m,
+            Ok(None) => break,
             // A regex error mid-scan (backtrack limit) must not silently truncate the split: the
-            // remainder is emitted below, so the body is still counted in full.
-            _ => break,
+            // remainder is emitted below, so the body is still counted in full. This is the ONE
+            // place `matched_only` does not drop a gap, and the asymmetry is deliberate — the
+            // reference PANICS here, so there is no faithful behavior to reproduce, and counting
+            // the remainder is the safer of the two available failures.
+            Err(_) => {
+                errored = true;
+                break;
+            }
         };
         let (start, end) = (found.start(), found.end());
         if end == start {
@@ -738,14 +933,15 @@ fn emit_split(t: &Table, piece: &str, depth: usize, s: &mut Scratch, total: &mut
             };
             continue;
         }
-        if start > last {
+        // `Isolated` keeps the unmatched text between matches; tiktoken's `find_iter` DROPS it.
+        if start > last && !t.matched_only {
             emit_split(t, &piece[last..start], depth + 1, s, total);
         }
         emit_split(t, &piece[start..end], depth + 1, s, total);
         last = end;
         from = end;
     }
-    if last < piece.len() {
+    if last < piece.len() && (!t.matched_only || errored) {
         emit_split(t, &piece[last..], depth + 1, s, total);
     }
 }
@@ -760,10 +956,179 @@ fn count_bytelevel(t: &Table, text: &str, s: &mut Scratch) -> u32 {
     total
 }
 
+/// CPython `str.isspace()` for one code point.
+///
+/// Enumerated rather than approximated by `char::is_whitespace` or by the regex engine's `\s`,
+/// because all three genuinely disagree and the disagreement is invisible on short inputs — it can
+/// only move a chunk seam, and seams only exist above `maxRun`. Python's set is exactly these 29
+/// code points, verified against CPython 3.12.10 by sweeping all of `0..0x110000`; JS `\s` omits
+/// U+001C–U+001F and U+0085 and adds U+FEFF.
+#[inline]
+fn py_is_space(c: char) -> bool {
+    matches!(c as u32,
+        0x09..=0x0d | 0x1c..=0x20 | 0x85 | 0xa0 | 0x1680
+        | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000)
+}
+
+/// Byte offset `n` CODE POINTS after `from`, clamped to the end.
+///
+/// Code points, not bytes and not UTF-16 units, because the wrapper slices a Python `str`
+/// (`text[i:i + TIKTOKEN_MAX_ENCODE_CHARS]`) and Python strings are sequences of code points.
+/// Walking continuation bytes is cheaper than decoding characters and answers the same question.
+fn advance_code_points(text: &str, from: usize, n: usize) -> usize {
+    let b = text.as_bytes();
+    let mut at = from;
+    let mut seen = 0usize;
+    while at < b.len() && seen < n {
+        at += 1;
+        while at < b.len() && (b[at] & 0xc0) == 0x80 {
+            at += 1;
+        }
+        seen += 1;
+    }
+    at
+}
+
+/// Rule 3's leaf: tiktoken's `_byte_pair_merge` over BYTE OFFSETS.
+///
+/// A symbol IS its starting byte offset — merging only unlinks the following symbol, so starts
+/// never move. That is what lets every merge candidate be a contiguous slice `piece[i..end]` and
+/// keeps `mergeable_ranks.get(left + right)` a lookup rather than a concatenation.
+fn count_tiktoken_piece(t: &Table, piece: &str, s: &mut Scratch, total: &mut u32) {
+    let b = piece.as_bytes();
+    let n = b.len();
+    if n == 0 {
+        return;
+    }
+    // `_encode_ordinary_native`'s whole-piece short-circuit. Count-inert for this vocabulary and
+    // retained anyway — see the module docblock; it is what the reference does, it skips the merge
+    // loop on the common case, and its error direction is the safe one.
+    if t.whole_count > 0 && t.find_surface(b).is_some() {
+        *total = total.saturating_add(1);
+        return;
+    }
+    if n == 1 {
+        // Unreachable for a vocabulary carrying all 256 single bytes (Kimi does, checked at pack
+        // time). The reference ASSERTS here; counting one symbol is the truthful answer and costs
+        // nothing, so a future vocabulary missing a byte degrades rather than misbehaves.
+        *total = total.saturating_add(1);
+        return;
+    }
+
+    s.prev.clear();
+    s.next.clear();
+    s.q.a.clear();
+    s.prev.reserve(n);
+    s.next.reserve(n);
+    for i in 0..n {
+        s.prev.push(i as i32 - 1);
+        s.next.push(if i + 1 == n { -1 } else { i as i32 + 1 });
+    }
+    for i in 0..n - 1 {
+        if let Some(rank) = t.surface_rank(&b[i..i + 2]) {
+            s.q.push((rank, i as u32, 0));
+        }
+    }
+
+    let mut removed = 0usize;
+    while let Some((rank, at_u, _)) = s.q.pop() {
+        let i = at_u as usize;
+        if s.prev[i] == -2 {
+            continue;
+        }
+        let j = s.next[i];
+        if j == -1 {
+            continue;
+        }
+        let j = j as usize;
+        let k = s.next[j];
+        let end = if k == -1 { n } else { k as usize };
+        // Expired-entry guard, exactly as `merge_count`'s. Lazy deletion leaves stale entries
+        // behind, so the span actually present at `i` must still be the one this entry described.
+        // Acting on a stale entry whose rank coincides is harmless: the span is recomputed from
+        // the CURRENT list, so what is merged is always what is there now.
+        match t.surface_rank(&b[i..end]) {
+            Some(r) if r == rank => {}
+            _ => continue,
+        }
+        s.next[i] = k;
+        s.prev[j] = -2;
+        removed += 1;
+        if k != -1 {
+            s.prev[k as usize] = i as i32;
+        }
+        // Only two spans changed: the pair ENDING at `i` and the pair STARTING at `i`.
+        let p = s.prev[i];
+        if p >= 0
+            && let Some(r) = t.surface_rank(&b[p as usize..end])
+        {
+            s.q.push((r, p as u32, 0));
+        }
+        if k != -1 {
+            let k2 = s.next[k as usize];
+            let e2 = if k2 == -1 { n } else { k2 as usize };
+            if let Some(r) = t.surface_rank(&b[i..e2]) {
+                s.q.push((r, i as u32, 0));
+            }
+        }
+    }
+    *total = total.saturating_add((n - removed) as u32);
+}
+
+/// Rule 3 (`tiktoken`, Kimi K3): the pinned wrapper's chunking, then the split chain, then BPE.
+///
+/// `_encode_text_piece` (`tokenization_kimi.py:154-186`): outer chunks of `outerChunk` code
+/// points, each split so no homogeneous whitespace / non-whitespace run exceeds `maxRun`, each
+/// resulting piece encoded independently. The run counter RESETS at every outer boundary because
+/// the wrapper calls the splitter on the chunk, not on the body — reproduced here rather than
+/// approximated, since a seam moves counts.
+fn count_tiktoken(t: &Table, text: &str, s: &mut Scratch) -> u32 {
+    if text.is_empty() {
+        return 0;
+    }
+    let mut total: u32 = 0;
+    let mut lo = 0usize;
+    while lo < text.len() {
+        let hi = if t.outer_chunk == 0 {
+            text.len()
+        } else {
+            advance_code_points(text, lo, t.outer_chunk)
+        };
+        let seg = &text[lo..hi];
+        if t.max_run == 0 {
+            emit_split(t, seg, 0, s, &mut total);
+        } else {
+            // `_split_whitespaces_or_nonwhitespaces`, including its quirk that a homogeneity FLIP
+            // resets the run length WITHOUT cutting a piece — the cut happens only on the cap.
+            let mut start = 0usize;
+            let mut cur = 0usize;
+            let mut is_sp = seg.chars().next().map(py_is_space).unwrap_or(false);
+            for (i, ch) in seg.char_indices() {
+                let now = py_is_space(ch);
+                if is_sp != now {
+                    cur = 1;
+                    is_sp = now;
+                } else {
+                    cur += 1;
+                    if cur > t.max_run {
+                        emit_split(t, &seg[start..i], 0, s, &mut total);
+                        start = i;
+                        cur = 1;
+                    }
+                }
+            }
+            emit_split(t, &seg[start..], 0, s, &mut total);
+        }
+        lo = hi;
+    }
+    total
+}
+
 fn count_text(t: &Table, text: &str) -> u32 {
     let mut s = Scratch::new();
     match t.rule {
         RULE_HF_BPE_BYTELEVEL => count_bytelevel(t, text, &mut s),
+        RULE_TIKTOKEN => count_tiktoken(t, text, &mut s),
         _ => count_spm(t, text, &mut s),
     }
 }

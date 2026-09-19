@@ -41,11 +41,23 @@ crate-type = ["cdylib"]
 # pattern IS the counting rule and travels verbatim: rewriting `(?i:` as `(?i-u:` would dodge the
 # tables by changing the rule.
 #
-# Forward number for B-L4, NOT re-measured here: +`unicode-script` (Kimi's `\p{Han}`) cost 21,950 B
-# on B-L2's base. Each landing adds only the feature its rule needs, and re-measures rather than
-# inheriting — B-L2 projected 911,725 B for this landing against its own 862,521-byte base, and the
-# realized figure differs because the base moved twice since: item 0's streaming rewrite took 330
-# bytes off, and item 1's `ignore_merges` lookup added 972 back.
+# B-L4 ADDED `unicode-script`, RE-MEASURED AGAINST ITS OWN BASE RATHER THAN INHERITED. Kimi's first
+# alternative is `[\p{Han}]+`, and regex-syntax refuses script classes without those tables. The
+# discrimination was again one variable: built WITHOUT the feature the Kimi pattern is REFUSED at
+# compile ("error parsing pattern 0"); restored, it compiles. Rejected on the standing rule that the
+# pattern IS the counting rule and travels verbatim — rewriting `\p{Han}` to dodge the tables would
+# change the rule, exactly as rewriting `(?i:` as `(?i-u:` would have at B-L3.
+#
+# Measured on the 910,013-byte B-L3 base, which was itself reproduced byte-identically first so the
+# delta had a calibrated zero: +21,952 for the feature and +2,836 for rule 3's own code, reaching
+# 934,801 B = 88.88% then 89.15% of the 1 MiB bound. B-L2's forward figure for this feature was
+# 21,950 on ITS base — agreeing within 2 bytes, which is corroboration of the measurement rather
+# than a substitute for it.
+#
+# ⚠ `fancy-regex` is what tiktoken ITSELF uses: the marker string is present in the compiled
+# `_tiktoken` extension, so the oracle and this engine share a regex crate. That is why Kimi's `&&`
+# character-class intersections compile here unchanged while no ECMAScript engine will parse them —
+# the fact that forced B1 to reject `js-tiktoken` and select a WASM subpath.
 #
 # Dropping `perf` as well reaches 604,183 B but costs 10-25% on a 256-KiB body across three body
 # shapes (isolated-process medians). Not taken: the bound is met without it, and latency here is
@@ -67,12 +79,14 @@ regex-automata = { version = "0.4", default-features = false, features = [
     "unicode-case",
     "unicode-gencat",
     "unicode-perl",
+    "unicode-script",
 ] }
 regex-syntax = { version = "0.8", default-features = false, features = [
     "std",
     "unicode-case",
     "unicode-gencat",
     "unicode-perl",
+    "unicode-script",
 ] }
 
 [profile.release]

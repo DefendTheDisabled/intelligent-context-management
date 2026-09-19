@@ -1,6 +1,6 @@
 # `bpec-wasm` — the compact count-only WebAssembly BPE core
 
-CP-ctx-058 Phase B, landings B-L1 (rule 1) and B-L2 (rule 2). Build tooling, **not** part of the
+CP-ctx-058 Phase B, landings B-L1 (rule 1), B-L2 (rule 2) and B-L4 (rule 3). Build tooling, **not** part of the
 published npm package: `files` in `package.json` is `dist/ bin/ README.md LICENSE`, so nothing under
 `tools/` is published. Proved rather than asserted — `npm pack --dry-run` matches **0** entries on
 root-anchored `^tools/`, with `^dist/` = 604 and `^bin/` = 4 as the positive control showing the
@@ -24,6 +24,7 @@ rather than a second binary.
 | --- | --- | --- | --- |
 | 1 | `hf-bpe-spm-r1` | Gemma-4 E4B | `Replace(" " → U+2581)`, whole string as one BPE word, byte fallback. **No regex.** |
 | 2 | `hf-bpe-bytelevel-r1` | DeepSeek V4 Pro, GLM-5.3 | Regex `Split` chain → ByteLevel → per-piece BPE. One initial symbol per **byte**. GLM adds `ignore_merges`. |
+| 3 | `tiktoken-r1` | Kimi K3 | Wrapper chunking → `find_iter` pre-tokenization → BPE keyed by **byte string**, not by id pair. |
 
 **One rule, two models, and the split chains are not alike** — DeepSeek's is **3** `Split` steps, GLM's is
 **1** (the cl100k-family alternation). B-L2 predicted 4 for GLM before its vocabulary was parsed; measured
@@ -49,10 +50,55 @@ and conformance is not evidence the feature works. What is: every one of the 893
 count 1 (a suite leaf), and every one of the 153,455 whole-pre-token vocabulary surfaces must count 1
 (`verify-ignore-merges.mjs`, against the pinned source — 0 failures, against a firing 893-failure control).
 
-Both rules share the merge engine (`merge_count`) and differ only in initialisation and
+Rules 1 and 2 share the merge engine (`merge_count`) and differ only in initialisation and
 pre-tokenization. **Rule 2's patterns travel in the table, not in this artifact**, because GLM's split
 chain is not DeepSeek's — hard-coding one model's patterns would need a rule per model and defeat the
 "add a model, ship a data file" property.
+
+### `tiktoken` (B-L4, Kimi K3) — the rule that cannot share the merge engine
+
+Rules 1 and 2 are HuggingFace BPE: a merge is a **(left id, right id)** pair, resolved offline by the
+packer, which is why their tables carry ids and ranks and no upstream surface strings. tiktoken has no
+merges list at all. `mergeable_ranks` maps a **byte string** to a rank and the loop merges the adjacent
+pair whose *concatenation* ranks lowest (`tiktoken/_educational.py:98-99`). The selection policy is the
+same — lowest rank, leftmost on ties, so `Heap` is reused — but the **rank source** differs, and that is
+why rule 3 runs its own `merge_tiktoken` over byte offsets and why its table carries surface forms.
+
+A symbol IS its starting byte offset: merging unlinks the following symbol and never moves a start, so
+every merge candidate is a contiguous slice `piece[i..end]` and no concatenation is ever materialised.
+
+**DD-4, and it is the largest redistribution fact in Phase B.** The table carries the **whole**
+vocabulary — **163,584** surfaces, **1,105,983** decoded bytes — where GLM carries 893 and the other two
+carry none. Section 2,414,676 B, table **2,416,068 B**, packed **1,006,732 B**. The packer's figure and an
+independently pre-computed projection agree to the byte (**delta 0**). Kimi's licence is **non-OSI**, so
+`NOTICES.md` §3 must be re-stated again, as GLM already forced once.
+
+**The whole-piece short-circuit needs no section of its own, and for a stronger reason than "the map is
+shared": it is COUNT-INERT for this vocabulary.** All 163,584 surfaces reconstruct to exactly one symbol
+under plain BPE — **0** load-bearing against GLM's 893 — which is structural for a tiktoken-*trained*
+vocabulary, since every entry was made by merging two existing entries. Measured with two firing
+controls: a synthetic unreachable entry scores 3, and deleting one 2-byte entry makes 97 surfaces
+load-bearing. It is retained because it is what the reference does and it skips the merge loop on the
+common case. **The error is asymmetric**: over-firing returns 1 where BPE returns more and conformance
+catches it (955 of the corpus's 1,203 pre-tokens are not in the vocabulary); under-firing is invisible
+*and* count-safe, because plain BPE returns the same 1.
+
+**Chunking is part of the rule, not a performance detail**, and both seams DISCRIMINATE — contradicting
+the expectation that a corpus averaging 17 code points could not reach them. `kimi-official-400k-seam` is
+**400,100** code points, exactly 100 past the outer seam; `long-cjk-256k-plus` holds a **90,000**-code-point
+run against the 25,000 cap. Perturbing `outerChunk` by ±1 moves 1 row, `maxRun` by ±1 moves 1 row, and
+disabling chunking moves 2 — each figure reproduced **identically by the Python oracle and by this
+engine**. The two constants travel in the table, so a tiktoken model without the wrapper ships 0/0.
+
+The run cap is also what **bounds this rule's workspace**: a homogeneous run cannot exceed `maxRun` code
+points, so the largest pre-token — and with it the merge workspace — cannot grow with the body the way
+rule 1's does.
+
+⚠ **`BEHAVIOR_MATCHED_ONLY` reproduces `find_iter`, which DROPS the text between matches**; HuggingFace's
+`Isolated` keeps it. The two agree only while the pattern is exhaustive, which is measured true on all 210
+corpus rows (**zero** gap bytes) and is an unproven premise for any other input — so the algorithm is
+reproduced rather than approximated. The validator refuses `Isolated` on a rule-3 table outright, so the
+wrong behavior is **unrepresentable** rather than merely untaken.
 
 ## Reproduction
 
@@ -60,9 +106,26 @@ Same-host build determinism, verified: two builds from **fresh** `CARGO_TARGET_D
 byte-identical output.
 
 ```
-engine bytes   910013
-engine sha256  597734f2a9555ff573fa2094fe929b9654dd58538d93c39033e74495b38616c6
+engine bytes   934801
+engine sha256  a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c
 ```
+
+**B-L4 moved it 910,013 → 934,801 B**, in two parts worth separating: **+21,952** for the `unicode-script`
+tables Kimi's `\p{Han}` needs, and **+2,836** for rule 3's own code. That is **89.15%** of the 1 MiB bound
+(113,775 B of headroom). B-L2's forward figure for this feature was +21,950 on its own base — within **2
+bytes**, which is corroboration rather than inheritance: the base was re-measured here first, and the
+910,013-byte artifact was reproduced byte-identically before any delta was trusted.
+
+**`unicode-script` necessity was ESTABLISHED, not assumed**, by the same one-variable method B-L3 used for
+`unicode-case`: built without the feature, the Kimi pattern is **refused at compile** (`error parsing
+pattern 0`); restored, it compiles. Rejected on the standing rule that the pattern IS the counting rule and
+travels verbatim — rewriting `\p{Han}` to dodge the tables would change the rule.
+
+**`fancy-regex` is not merely adequate here, it is what the reference itself uses.** tiktoken's compiled
+core carries the `fancy-regex` marker string, so the oracle's regex engine and this engine's are the same
+crate — which is why the `&&` character-class intersections (`[\p{Lu}…&&[^\p{Han}]]`) that no ECMAScript
+engine will parse compile unchanged here, and why the B1 report had to reject `js-tiktoken` over exactly
+that construct.
 
 **B-L3 item 1 moved it 862,191 → 910,013 B**, in two parts worth separating: **+972** for the
 `ignore_merges` lookup itself, and **+46,850** for the `unicode-case` tables GLM's `(?i:'s|'t|…)` pattern
