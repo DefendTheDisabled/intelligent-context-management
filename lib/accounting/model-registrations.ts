@@ -630,14 +630,34 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
  * runtime availability, and there is no family/alias inheritance: each id is admitted on its own
  * evidence.
  *
- * TWO ADMITTED, ONE NOT. Opus and Sonnet select the two all-family facades — one artifact, two
+ * THREE ADMITTED. Opus and Sonnet select the two all-family facades — one artifact, two
  * counting rules — and EACH NAMES ITS OWN CONFORMANCE RESULT rather than sharing one. That is not
  * bookkeeping: they are different rules over the same asset, qualified against different reference
  * populations (3,095 body rows at family 2; 63 full-message rows at family 3), and a shared
  * evidence reference would let one rule's qualification stand in for the other's.
  *
- * Fable remains registered and NOT admitted: its qualification is A5/L7's, pending its own
- * campaign. Its presence records that the id is known, not that it is supported.
+ * CP-ctx-058 L7 — FABLE IS NOW ADMITTED, and it is the case that shows why the rule above is about
+ * EVIDENCE rather than about profiles. Fable selects `claudeUtokV5Opus`, the same family-2 rule
+ * Opus selects; what it does not do is borrow Opus's qualification. It names its own
+ * `evidenceRef`, and that file is the reason it is admitted. Sharing a profile is a finding;
+ * sharing an evidence reference would be inheritance, which is the thing this table refuses.
+ *
+ * What qualified it, in two parts. The BODY rule came from the narrowed shared-core campaign:
+ * family 2 on every tested row, 46/46 callable rows passed, 54 ordinary rows in agreement with the
+ * shared candidate, with `known-limitation: unicode-16-data` (U+0897, observed delta 4 against a
+ * candidate 2) labelled and carried rather than waived. That campaign explicitly placed
+ * non-final-user and tool-result PLACEMENTS outside its own scope, and those were what remained.
+ *
+ * The POSITION gates closed them, and the second closed in an unexpected way. Non-final-user is
+ * clean family 2 — six deltas of 1 against a constant envelope. Tool-result returned
+ * `[2,3,2,3,2,3]`, matching NEITHER candidate family vector, which looked like a Fable defect until
+ * the paired known-family controls were run on the identical fixture: Opus 5 (the reference
+ * implementation of family 2) and Sonnet 5 (of family 3) each returned the SAME `[2,3,2,3,2,3]`,
+ * row for row, at their own constant envelopes (270/262/266 — the envelope cancels within a pair,
+ * which is what differencing is for). Inside the provider's `tool_result` rendering the whitespace
+ * run is INTERIOR — followed by frame or by the next text — so the trailing-whitespace rules that
+ * distinguish the families never apply, and there is nothing in that position for them to differ
+ * about. The gap was in the position PREDICTION MODEL, never in Fable's rule.
  *
  * ⚠ THE MODEL LEVEL IS NOT CLAUDE-ONLY BY DESIGN — L9-U. L8a added `gemini-3.1-pro-preview` here
  * as the first non-Anthropic and first model-level `class-proxy` row, precisely to demonstrate
@@ -661,5 +681,10 @@ export const MODEL_REGISTRATIONS: ReadonlyMap<string, ModelProfileRegistration> 
         bodyProfileId: "claudeUtokV5Sonnet",
         evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/sonnet-profile3-conformance.json",
     })],
-    ["claude-fable-5-1", Object.freeze({ apiModelId: "claude-fable-5-1", admission: "unavailable" as const })],
+    ["claude-fable-5-1", Object.freeze({
+        apiModelId: "claude-fable-5-1",
+        admission: "exact" as const,
+        bodyProfileId: "claudeUtokV5Opus",
+        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/fable-5-1-shared-core.json",
+    })],
 ])

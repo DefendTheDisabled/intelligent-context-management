@@ -426,10 +426,21 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
             // name-inheritance. The duty needs a gateway model nothing registers.
             { providerId: "opencode-go", modelId: "unregistered-gateway-model", apiModelId: "claude-opus-5" },
             { providerId: "anthropic", modelId: "opus-5-thinking", apiModelId: "opus-5-thinking" },
-            // SUPERSEDED ROW: `claude-sonnet-5` sat here as a registered-but-unadmitted id. L2b
-            // admits it on its own conformance evidence, so it is no longer a fallback case at
-            // all; Fable below carries the registered-but-unadmitted duty this row had.
-            { providerId: "anthropic", modelId: "claude-fable-5-1", apiModelId: "claude-fable-5-1" },
+            // SUPERSEDED ROW, AND NOT REPLACED THIS TIME. `claude-sonnet-5` sat here as a
+            // registered-but-unadmitted id until L2b admitted it on its own conformance evidence;
+            // `claude-fable-5-1` inherited the duty and held it until CP-ctx-058 L7 admitted that
+            // one too. Every shipped registration is now `exact`, so the registered-but-unadmitted
+            // CAUSE has no specimen left to put in this list - a row for it would assert
+            // `declared-fallback` about a model that now resolves to a profile, which is simply
+            // false.
+            //
+            // The list's DUTY is intact: it proves that identities reaching the legacy counter do
+            // so for a named, discriminable reason, and the surviving rows still cover an
+            // uncorroborated provider (`other`, `openrouter`), a gateway model nothing registers,
+            // an unregistered API id (`opus-5-thinking`, `claude-opus-5.1`), and an unresolved id
+            // (`apiModelId: null`). Only one cause lost its example, and it is the cause that no
+            // longer occurs. See `ordinary-counter-epoch.test.ts` for the same finding stated
+            // where `isUnadmittedRegisteredModel` is pinned.
             { providerId: "anthropic", modelId: "claude-opus-5.1", apiModelId: "claude-opus-5.1" },
             { providerId: "anthropic", modelId: "claude-opus-5", apiModelId: null },
         ]

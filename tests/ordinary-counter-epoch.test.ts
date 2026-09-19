@@ -174,14 +174,44 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
             admitted["claude-sonnet-5"].evidenceRef,
         )
 
-        for (const apiModelId of ["claude-fable-5-1"]) {
-            assert.equal(isUnadmittedRegisteredModel(exact("alias", apiModelId)), true)
-            assert.deepEqual(MODEL_REGISTRATIONS.get(apiModelId), {
-                apiModelId,
-                admission: "unavailable",
-            })
-        }
+        // CP-ctx-058 L7 - FABLE IS NOW ADMITTED, and it pins a principle the two rows above cannot.
+        // Opus and Sonnet differ in BOTH profile and evidence, so they cannot show which of the two
+        // carries a qualification. Fable selects the SAME family-2 profile as Opus while naming its
+        // OWN evidence, so it separates them: sharing a rule is a finding, sharing an evidence
+        // reference would be inheritance, and this table admits on evidence.
+        const fable = MODEL_REGISTRATIONS.get("claude-fable-5-1")
+        assert.deepEqual(fable, {
+            apiModelId: "claude-fable-5-1",
+            admission: "exact",
+            bodyProfileId: "claudeUtokV5Opus",
+            evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/fable-5-1-shared-core.json",
+        })
+        assert.equal(
+            (fable as { bodyProfileId: string }).bodyProfileId,
+            admitted["claude-opus-5"].bodyProfileId,
+            "Fable counts by the Opus rule - that is what `exact` on this profile means",
+        )
+        assert.notEqual(
+            (fable as { evidenceRef: string }).evidenceRef,
+            admitted["claude-opus-5"].evidenceRef,
+            "...and is admitted on its OWN campaign, never on Opus's",
+        )
+
+        // ⚠ NO REGISTERED-BUT-UNADMITTED ID REMAINS. All three registrations are now `exact`, so
+        // `isUnadmittedRegisteredModel` cannot return true for anything the product ships, and the
+        // `unadmitted-model-profile` limb it guards (see the warning case below) has no live
+        // subject. The function and that limb are NOT dead: the next model onboarded lands there on
+        // the day it is registered and before its campaign completes, which is precisely the state
+        // Fable occupied from L2b until L7. Left uncovered DELIBERATELY rather than covered by
+        // giving product code a test-only registrations parameter - a seam that exists only so a
+        // fixture can manufacture a specimen is a worse trade than a named gap. Reported to the
+        // caller as a finding of this landing.
+        //
+        // Fable therefore MOVES to the false list, and it is the interesting member: it answers
+        // false because it is ADMITTED, where the others answer false because they are unregistered
+        // or uncorroborated. That is the discrimination the function exists to make.
         for (const identity of [
+            exact("alias", "claude-fable-5-1"),
             exact("alias", "claude-sonnet-5.1"),
             exact("alias", "claude-fable-5"),
             exact("alias", "claude-future-6"),
@@ -235,10 +265,20 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
         }
         const unresolved = { providerId: "anthropic", modelId: "opus-alias", apiModelId: null }
         const validated = exact()
-        // SUPERSEDED SUBJECT, SAME DUTY: this used `claude-sonnet-5`, which L2b admits, so it no
-        // longer produces an `unadmitted-model-profile` reason at all. Fable is now the registry's
-        // only registered-but-unadmitted id, and it carries the case unchanged.
-        const unadmitted = exact("fable-alias", "claude-fable-5-1")
+        // SUPERSEDED SUBJECT, THIRD TIME - AND THE SUBJECT HAS RUN OUT. This used `claude-sonnet-5`
+        // until L2b admitted it, then `claude-fable-5-1` until L7 admitted that too. With every
+        // shipped registration now `exact`, NO identity can reach the `unadmitted-model-profile`
+        // limb through the real table: `logOrdinaryEpochObservation` calls
+        // `isUnadmittedRegisteredModel` live and consults the module-level registrations, and the
+        // `counterEpoch` passed in is only echoed into the payload - it cannot steer the branch. So
+        // the limb is not reachable by a hand-built epoch either.
+        //
+        // The case is KEPT and re-aimed rather than deleted, because what it can still prove is
+        // worth pinning: the `unresolved-api-model-id` limb is unchanged, and a now-ADMITTED model
+        // on the identical path is SILENT. That silence is the L7 change observed from the logging
+        // surface, and it would fail loudly if the promotion were ever reverted without updating
+        // this suite.
+        const nowAdmitted = exact("fable-alias", "claude-fable-5-1")
 
         logOrdinaryEpochObservation(logger, {
             source: "ordinary-accounting",
@@ -258,20 +298,19 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
             source: "ordinary-accounting",
             relation: "transition",
             requestMismatch: false,
-            identity: unadmitted,
-            counterEpoch: buildOrdinaryCounterEpoch(unadmitted)!,
+            identity: nowAdmitted,
+            counterEpoch: buildOrdinaryCounterEpoch(nowAdmitted)!,
         })
 
+        // ONE warning, not two. The third observation above is an admitted model on the same
+        // relation and the same path, and it contributes NOTHING here - that absence is the
+        // assertion. Before L7 this array carried a second `unadmitted-model-profile` entry.
         assert.deepEqual(
             warnings.map(({ message, details }) => ({ message, reason: details.reason })),
             [
                 {
                     message: "Ordinary accounting is using the declared fallback counter",
                     reason: "unresolved-api-model-id",
-                },
-                {
-                    message: "Ordinary accounting is using the declared fallback counter",
-                    reason: "unadmitted-model-profile",
                 },
             ],
         )

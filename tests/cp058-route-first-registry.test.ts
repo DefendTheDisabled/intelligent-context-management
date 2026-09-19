@@ -66,6 +66,28 @@ function sonnetCounter() {
     )
 }
 
+/**
+ * A deliberately unadmitted registration, and the production table with it layered on top.
+ *
+ * CP-ctx-058 L7 admitted `claude-fable-5-1`, which was the last registered-but-unadmitted id in
+ * `MODEL_REGISTRATIONS` — opus, sonnet and fable are now all `exact`. The cases that prove
+ * "registered and declined" is discriminable from "never heard of it" still have a real product
+ * behaviour to check; what they no longer have is a shipped specimen to check it with.
+ *
+ * `claude-unadmitted-probe-0` is NOT a model and must never become one. It exists so the registry
+ * has something to answer `unavailable` about. It is layered OVER the production table rather than
+ * replacing it, so every genuine registration still resolves exactly as production resolves it and
+ * the only difference is the specimen itself.
+ */
+const UNADMITTED_PROBE_ID = "claude-unadmitted-probe-0"
+const REGISTRATIONS_WITH_UNADMITTED: ReadonlyMap<string, ModelProfileRegistration> = new Map([
+    ...MODEL_REGISTRATIONS,
+    [
+        UNADMITTED_PROBE_ID,
+        Object.freeze({ apiModelId: UNADMITTED_PROBE_ID, admission: "unavailable" as const }),
+    ] as const,
+])
+
 async function registryWith(
     options: {
         routes?: ReadonlyMap<string, RouteRegistration>
@@ -82,6 +104,22 @@ async function registryWith(
          * profile, route and registration exactly as production has them.
          */
         profiles?: readonly OrdinaryCounterProfileRegistration[]
+        /**
+         * CP-ctx-058 L7 — override the registered model table.
+         *
+         * Added because promoting Fable to `exact` leaves NO registered-but-unadmitted id in
+         * `MODEL_REGISTRATIONS`: opus, sonnet and fable are now all admitted. Two cases below exist
+         * to prove that "registered and declined" stays discriminable from "never heard of it", and
+         * that duty belongs to the REGISTRY'S BEHAVIOUR, not to any particular model — it already
+         * rode on `claude-sonnet-5` until L2b admitted that one, and moved to Fable then.
+         *
+         * The alternative moves were both worse. Deleting the cases would drop a real behaviour
+         * that product code still implements. Holding some model unadmitted so a fixture has a
+         * specimen would let the test table dictate the product's qualification state. Injecting an
+         * unadmitted id keeps the duty under test and leaves every other registration, route and
+         * profile exactly as production has them.
+         */
+        registrations?: ReadonlyMap<string, ModelProfileRegistration>
     } = {},
 ) {
     const selected = modernCounter()
@@ -92,7 +130,7 @@ async function registryWith(
         // Declared, so a loader that FAILS is still attributable to a dependency. Inference works
         // only on the success path, and with two registered dependencies there is nothing to guess.
         selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
-        registrations: MODEL_REGISTRATIONS,
+        registrations: options.registrations ?? MODEL_REGISTRATIONS,
         routes: options.routes,
         classProxies: options.classProxies,
         profiles: options.profiles,
@@ -290,14 +328,19 @@ describe("CP-ctx-058 L1 — route-first resolution and scoped corroboration", ()
     })
 
     it("reports a registered-but-unadmitted model differently from an entirely unknown one", async () => {
-        // SUPERSEDED SUBJECT, SAME DUTY: this case used `claude-sonnet-5`, which L2b ADMITS. The
-        // duty — that "registered and declined" is discriminable from "never heard of it" — is
-        // unchanged, and Fable is now the registry's only registered-but-unadmitted id.
-        const { registry } = await registryWith()
+        // SUPERSEDED SUBJECT, SAME DUTY - FOR THE SECOND TIME. This case used `claude-sonnet-5`
+        // until L2b admitted it, then `claude-fable-5-1` until L7 admitted that too. The duty -
+        // that "registered and declined" is discriminable from "never heard of it" - has not
+        // changed once; only the specimen has. With every shipped registration now admitted, the
+        // specimen is injected rather than borrowed from the product, so qualifying another model
+        // can never again silently retire this case.
+        const { registry } = await registryWith({
+            registrations: REGISTRATIONS_WITH_UNADMITTED,
+        })
         const registered = registry.selectPreferred({
             providerId: "anthropic",
-            modelId: "claude-fable-5-1",
-            apiModelId: "claude-fable-5-1",
+            modelId: UNADMITTED_PROBE_ID,
+            apiModelId: UNADMITTED_PROBE_ID,
         })
         const unknown = registry.selectPreferred({
             providerId: "anthropic",
@@ -450,7 +493,15 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // provider IDs corroborate a reported API identity.
         assert.deepEqual([...PROVIDER_CORROBORATION.keys()].sort(), ["anthropic", "openai"])
         const admitted: string[] = []
-        const evidence = new Map<string, string>()
+        // KEYED BY MODEL, NOT BY PROFILE — changed at CP-ctx-058 L7, and the change is the point.
+        // This was `Map<bodyProfileId, evidenceRef>`, which silently assumed one admitted model per
+        // rule. Fable is the first model to share another model's rule, so under the old shape its
+        // row OVERWROTE Opus's and the `opus-profile2-conformance` assertion below began checking
+        // Fable's reference while still reading as though it checked Opus's. Keying by model makes
+        // "every admitted one carries its OWN evidence" — this test's actual name — checkable for
+        // every row instead of for every profile.
+        const evidenceByModel = new Map<string, string>()
+        const profileByModel = new Map<string, string>()
         for (const [key, registration] of MODEL_REGISTRATIONS) {
             assert.equal(key, registration.apiModelId, "registration key is its API model id")
             // EVERY row is validated, not only the admitted ones — the construction-time guard as a
@@ -470,7 +521,8 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             } else {
                 assert.equal(own.classProxyId, null, `${key} is keyed at its own identity`)
             }
-            evidence.set(own.bodyProfileId, own.evidenceRef)
+            evidenceByModel.set(key, own.evidenceRef)
+            profileByModel.set(key, own.bodyProfileId)
         }
         // SUPERSEDED TWICE: first "the one admitted profile"; then L2b's Opus+Sonnet. L8a added
         // `gemini-3.1-pro-preview` as the first MODEL-LEVEL class proxy — admitted on a documented
@@ -478,20 +530,56 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // SUPERSEDED by L9-U, back to Opus+Sonnet: the ruling withdrew the Gemma-4 vocabulary that
         // row selected. The model level remains open to any provider — that is A1's design and the
         // machinery is untouched — but no non-Anthropic row is admitted today.
-        assert.deepEqual(admitted, ["claude-opus-5", "claude-sonnet-5"])
+        // SUPERSEDED AGAIN by CP-ctx-058 L7, which admits Fable on its own position-gate and
+        // shared-core evidence. THREE models, still only TWO rules — the first time those counts
+        // differ, and the reason the evidence checks below are now per-model.
+        assert.deepEqual(admitted, ["claude-opus-5", "claude-sonnet-5", "claude-fable-5-1"])
 
         // TWO RULES OVER ONE ASSET, so each cites ITS OWN conformance result. Sharing one reference
         // would let either rule's qualification stand in for the other's — which is precisely what
         // A2 qualifies the facades separately to prevent (3,095 body rows at family 2; 63
         // full-message rows at family 3 are different populations, not one).
-        assert.deepEqual([...evidence.keys()].sort(), ["claudeUtokV5Opus", "claudeUtokV5Sonnet"])
+        assert.deepEqual(
+            [...new Set(profileByModel.values())].sort(),
+            ["claudeUtokV5Opus", "claudeUtokV5Sonnet"],
+        )
         assert.notEqual(
-            evidence.get("claudeUtokV5Opus"),
-            evidence.get("claudeUtokV5Sonnet"),
+            evidenceByModel.get("claude-opus-5"),
+            evidenceByModel.get("claude-sonnet-5"),
             "two rules over one asset must not share one evidence reference",
         )
-        assert.match(evidence.get("claudeUtokV5Opus") ?? "", /opus-profile2-conformance\.json$/)
-        assert.match(evidence.get("claudeUtokV5Sonnet") ?? "", /sonnet-profile3-conformance\.json$/)
+        assert.match(evidenceByModel.get("claude-opus-5") ?? "", /opus-profile2-conformance\.json$/)
+        assert.match(
+            evidenceByModel.get("claude-sonnet-5") ?? "",
+            /sonnet-profile3-conformance\.json$/,
+        )
+
+        // ONE RULE, TWO MODELS, TWO EVIDENCE FILES — the L7 case, and the one that distinguishes
+        // "shares a counting rule" from "inherits a qualification". Fable counts by the Opus rule
+        // because its own campaign measured that rule; it does not ride on Opus's conformance run.
+        assert.equal(
+            profileByModel.get("claude-fable-5-1"),
+            profileByModel.get("claude-opus-5"),
+            "Fable is admitted onto the family-2 rule, the same rule Opus selects",
+        )
+        assert.notEqual(
+            evidenceByModel.get("claude-fable-5-1"),
+            evidenceByModel.get("claude-opus-5"),
+            "sharing a rule is a finding; sharing an evidence reference would be inheritance",
+        )
+        assert.match(
+            evidenceByModel.get("claude-fable-5-1") ?? "",
+            /fable-5-1-shared-core\.json$/,
+        )
+
+        // THE GENERAL INVARIANT, which the three named checks above are instances of. Stated over
+        // the whole table so a fourth admitted model cannot quietly reuse an existing reference:
+        // every admitted row's evidence is distinct, whatever rule it counts by.
+        assert.equal(
+            new Set(evidenceByModel.values()).size,
+            evidenceByModel.size,
+            "no two admitted models may cite the same evidence reference",
+        )
 
         // COHERENCE ACROSS THE TWO TABLES, which nothing else checks. The qualification table may
         // admit only a profile the registry actually REGISTERS. Admitting a name no loader provides
@@ -499,7 +587,7 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // mismatch would reach production as a silent legacy fallback for a model we believe is
         // qualified. This is the assertion that would have caught a half-done L2b flip.
         const registeredProfiles = DEFAULT_PROFILE_REGISTRATIONS.map((p) => p.descriptor.profileId)
-        for (const profileId of evidence.keys()) {
+        for (const profileId of new Set(profileByModel.values())) {
             assert.ok(
                 registeredProfiles.includes(profileId),
                 `${profileId} is admitted but not registered`,
@@ -523,7 +611,10 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // a persisted epoch can still resolve its descriptor, admitted by nothing so no fresh
         // selection can reach it.
         assert.ok(registeredProfiles.includes(SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId))
-        assert.equal(evidence.has(SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId), false)
+        assert.equal(
+            new Set(profileByModel.values()).has(SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId),
+            false,
+        )
         // And it sits on its OWN dependency, so neither artifact's failure can disable the other,
         // while the two facades share theirs — the asymmetry A2 and T8 both turn on.
         assert.notEqual(
@@ -962,15 +1053,22 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
         // table, so the same route, same executable and same admission answered differently
         // according to which `apiModelId` the provider happened to echo. The route qualified
         // itself; it relies on no API identity at all, so no API name may revoke it.
-        // SUPERSEDED SUBJECT: the echoed unadmitted name was `claude-sonnet-5`, which L2b admits.
-        // Fable is now the registry's only registered-but-unadmitted id, so it carries this case.
+        // SUPERSEDED SUBJECT, TWICE: the echoed unadmitted name was `claude-sonnet-5` until L2b
+        // admitted it, then `claude-fable-5-1` until L7 admitted that too. The echoed name only
+        // ever needed to be an id the GLOBAL table declines, so it is now injected rather than
+        // borrowed from the product - the defect this case pins is about consulting that table at
+        // all, and it must stay checkable when every shipped model is admitted.
         const unadmittedEcho = await readThrough(
-            { providerId: "anthropic", modelId: "house-alias-5", apiModelId: "claude-fable-5-1" },
-            { routes },
+            { providerId: "anthropic", modelId: "house-alias-5", apiModelId: UNADMITTED_PROBE_ID },
+            { routes, registrations: REGISTRATIONS_WITH_UNADMITTED },
         )
+        // Same registry as the unadmitted arm, deliberately. The assertion below is an INVARIANCE
+        // between these two paths, so they must differ in exactly one thing - the echoed name. The
+        // injected table is production plus one entry `claude-opus-5` never consults, so passing it
+        // to both removes a confound rather than adding one.
         const admittedEcho = await readThrough(
             { providerId: "anthropic", modelId: "house-alias-5", apiModelId: "claude-opus-5" },
-            { routes },
+            { routes, registrations: REGISTRATIONS_WITH_UNADMITTED },
         )
 
         // Both really did resolve through the ROUTE, with the modern counter.
@@ -998,11 +1096,14 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
         // into that disagreement on demand — it needs an injected pair — so it is staged in
         // `cp047-census-valuation.test.ts`'s PAIR test, which this landing updated to reach the
         // limb through `fallbackCause` and which now also pins the limb ORDER.
-        const genuinelyUnadmitted = await readThrough({
-            providerId: "anthropic",
-            modelId: "claude-fable-5-1",
-            apiModelId: "claude-fable-5-1",
-        })
+        const genuinelyUnadmitted = await readThrough(
+            {
+                providerId: "anthropic",
+                modelId: UNADMITTED_PROBE_ID,
+                apiModelId: UNADMITTED_PROBE_ID,
+            },
+            { registrations: REGISTRATIONS_WITH_UNADMITTED },
+        )
         assert.equal(genuinelyUnadmitted.decision.kind, "declared-fallback")
         assert.notEqual(
             genuinelyUnadmitted.decision.kind,
