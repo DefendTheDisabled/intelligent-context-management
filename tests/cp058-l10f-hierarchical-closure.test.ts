@@ -1,0 +1,320 @@
+/**
+ * CP-ctx-058 L10f — A LATER COMPRESS WHOSE RANGE COVERS A MESSAGE AN EARLIER COMPRESS REMOVED.
+ *
+ * Field-observed on the production build (`5479b99`; the certified-closure code is unchanged
+ * through `47221be`), in the Principal's own session `ses_f6dcdbfc3ffejLFt6PuyjGc3b2`:
+ *
+ *     certified sibling toolu_01GyrvVjh5BTWeNRrNarxUrK resolves to a bodyless current form
+ *     (external-bodyless) with withholding disabled; its presented form cannot be resolved
+ *
+ * `Queue execution failed — nothing applied, queue retained whole | stage=commit attempted=[1,2]
+ * retained=[1,2] … error={"name":"CertifiedClosurePresentationError"}`. Two compresses, 107
+ * messages and 132 tool calls, lost to one unvaluable output.
+ *
+ * ============================================================================================
+ * THE MECHANISM — three independent facts that only compose into a defect together
+ * ============================================================================================
+ *
+ * 1. `resolveRange` (`compress-utils.ts:303`) walks `context.rawMessages` by RAW INDEX. It
+ *    applies no compression-view filter, so a message an EARLIER compress already removed is
+ *    still in range — and so are its tool outputs. That is deliberate and unchanged: the raw
+ *    transcript is the addressing domain.
+ *
+ * 2. `compress.ts`'s per-message walk keeps such a parent when it holds a currently protected
+ *    output (`:599` `hasProtectedPart`), so the parent is absent from `manageableMessageIds`
+ *    while its ORDINARY siblings are present in `manageableToolIds`. The evidence pass records
+ *    `configured-protection` for it (`:393`), so `deriveExactCandidateTopology` (`:167`) finds a
+ *    basis and classifies those siblings `surviving-revision` — CI-1 members.
+ *
+ * 3. `renderActiveOutputForTarget` (`active-representation.ts:449`) resolves any output whose
+ *    parent is in `compressionView.omittedMessageIds` to `external-bodyless{compressed-parent}`.
+ *
+ * So the certified-closure valuer is handed a member that HAS no current form, and fails closed
+ * (`certified-closure-valuation.ts:340`) — correctly, by its own contract. The defect is the
+ * MEMBERSHIP: an output whose removal already happened, and was already credited to the earlier
+ * block, is not a sibling this compress prunes.
+ *
+ * THE LAPSED GRANT IS WHAT MAKES FACT 2 REACHABLE, and it is ordinary operation. A promotion
+ * grant is per-phase. Phase N promotes a `task` output so its parent folds; phase N+1 does not
+ * re-promote it, so the same parent is protected again — now as a RETAINED parent, inside a
+ * block. Production shows exactly that: `promote … successes=16` in the phase that built b36,
+ * then a different `successes=2` set in the phase that failed.
+ *
+ * ============================================================================================
+ * THIS IS A CP-ctx-058 REGRESSION, NOT A PRE-EXISTING LIMIT
+ * ============================================================================================
+ *
+ * Before `99088f8` nothing valued CI-1 siblings, so no member was ever materialized and the
+ * shape applied. The same session compressed four such straddle spans on `636ae06` (2026-09-17)
+ * and ranges containing blocks on `54a33bc` (2026-09-12). The bisect is bounded to
+ * `54a33bc..99088f8`; `scripts/cp058-l10f-pre-regression-control.md` records the measured
+ * `636ae06` control.
+ *
+ * ============================================================================================
+ * THE TWO SHAPES, AND WHY BOTH ARE HERE
+ * ============================================================================================
+ *
+ *  - STRADDLE (the confirmed one): the later range STARTS at an anchor the earlier compress
+ *    retained and runs past that block's raw end. The block's own summary is outside the range,
+ *    so no `(bN)` placeholder is involved. This is what production hit.
+ *  - HIERARCHICAL (predicted by the same mechanism, established here): the later range CONTAINS
+ *    the earlier block outright and carries it as a `(bN)` placeholder. Production never reached
+ *    it — the queue failed on seq 1 — so it is established by construction rather than observed.
+ *
+ * ============================================================================================
+ * THE POSITIVE CONTROL IS IN THE SAME RANGE, DELIBERATELY
+ * ============================================================================================
+ *
+ * `bodyBB` sits in `P`, a parent this compress retains by compound `preserve` and which NO
+ * earlier compress removed. It is a genuine CI-1 sibling and must still be valued, nonzero,
+ * folded into `before`. An exclusion that silenced it too would pass every red-to-green
+ * assertion below while re-opening the transport-floor omission b2-ii closed.
+ */
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { productionFixture, message, toolPart, text } from "./cp054-production-fixture.js"
+import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
+import { setContextCount } from "../lib/state/context-count.js"
+import { createCompressTool } from "../lib/tools/compress.js"
+import { deriveOutputAuthorityCandidate } from "../lib/state/exact-candidate-topology.js"
+import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
+import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression.js"
+
+const IDENTITY = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "claude-opus-5" }
+
+/** Large enough that its omission or inclusion cannot hide inside a summary's own cost. */
+const LARGE = "ORDINARY SIBLING BODY IN AN ALREADY-REMOVED PARENT ".repeat(400)
+const LARGE_LIVE = "ORDINARY SIBLING BODY IN A LIVE RETAINED PARENT ".repeat(400)
+
+/**
+ * The transcript, spliced into the shared production fixture in raw order:
+ *
+ *   0  opening        user
+ *   1  G1             text                      ← compress-1 START (becomes b1's anchor)
+ *   2  KEEP           protAA (task)             ← RETAINED by compress 1 (unpromoted task)
+ *   3  HOLD           taskAA (task), ordBB      ← REMOVED by compress 1 (taskAA promoted there)
+ *   4  G2             text                      ← compress-1 END
+ *   5  G3             text
+ *   6  R1             text
+ *   7  P              keepAA, bodyBB            ← live parent; the positive control's home
+ *   8  R2             text                      ← compress-2 END
+ *   9  instruction    user
+ *  10  body-author …  11 prior-execute …  12 compress-author …
+ *  13  l10f-author    four spare compress/execute call parts
+ *  14  execute-author  (kept last; carries the fixture's reading)
+ *
+ * Spliced rather than rebuilt: the fixture has already recorded an accepted reading against the
+ * `execute-author` OBJECT, and replacing the array would leave that evidence pointing at a
+ * message no longer present.
+ */
+async function scenario() {
+    const { registry } = await injectedModernRegistry()
+    const f = productionFixture({ identity: IDENTITY, ordinaryCounters: registry })
+    setContextCount(f.state, {
+        count: 100_000,
+        usagePct: 10,
+        provenance: "measured",
+        basis: { kind: "establish" },
+    })
+    // `task` is the production default for the compress relation; the shared fixture clears it.
+    f.config.tools.compress.protectedTools = ["task"]
+
+    const identityFields = (m: any) => {
+        m.info.sessionID = f.state.sessionId
+        m.info.providerID = IDENTITY.providerId
+        m.info.modelID = IDENTITY.modelId
+        m.info.model = { providerID: IDENTITY.providerId, modelID: IDENTITY.modelId }
+        return m
+    }
+    const before = [
+        message("G1", 1.1, [text("g1-text", "gap one ".repeat(20))]),
+        message("KEEP", 1.2, [toolPart("protAA", "task", "RETAINED TASK OUTPUT ".repeat(40))]),
+        message("HOLD", 1.3, [
+            toolPart("taskAA", "task", "FOLDED TASK OUTPUT ".repeat(40)),
+            toolPart("ordBB", "read", LARGE),
+        ]),
+        message("G2", 1.4, [text("g2-text", "gap two ".repeat(20))]),
+        message("G3", 1.5, [text("g3-text", "gap three ".repeat(20))]),
+    ].map(identityFields)
+    const authoring = identityFields(
+        message("l10f-author", 8.5, [
+            toolPart("l10f-c1", "compress", ""),
+            toolPart("l10f-c2", "compress", ""),
+            toolPart("l10f-c3", "compress", ""),
+            toolPart("l10f-x1", "execute-management", ""),
+        ]),
+    )
+    f.raw.splice(f.raw.findIndex((m: any) => m.info.id === "R1"), 0, ...before)
+    f.raw.splice(f.raw.findIndex((m: any) => m.info.id === "execute-author"), 0, authoring)
+    f.raw.find((m: any) => m.info.id === "P")!.parts[1] = toolPart("bodyBB", "read", LARGE_LIVE) as any
+    return f
+}
+
+/** Stage a compress through the REAL tool, on a named authoring call so several can coexist. */
+async function stage(
+    f: any,
+    callID: string,
+    start: string,
+    end: string,
+    options: { preserve?: string[]; summary?: string } = {},
+) {
+    f.ready()
+    await f.own("l10f-author")
+    return createCompressTool(f.context).execute(
+        {
+            topic: "L10f",
+            content: {
+                startId: start.startsWith("b") ? start : f.ref(start),
+                endId: f.ref(end),
+                summary: options.summary ?? "L10F SUMMARY PROOF",
+            },
+            preserve: options.preserve ?? [],
+        },
+        f.callContext("l10f-author", callID),
+    )
+}
+
+/**
+ * Build block b1: compress `G1..G2` with `taskAA` promoted, then execute. HOLD folds (its task
+ * output is granted), KEEP is retained (its task output is not).
+ *
+ * The grant is then cleared, which is what a management-phase close does to `promotedCallIds`.
+ * Modelled rather than driven because `icm-cmd promote` is an out-of-process command surface;
+ * the STATE it leaves is exactly this, and the premises below assert the outcome rather than
+ * trusting the model.
+ */
+async function buildFirstBlock(f: any) {
+    f.state.promotedCallIds.add("taskAA")
+    const staged: any = await stage(f, "l10f-c1", "G1", "G2")
+    assert.ok(!staged?.isError, `premise: the block-building compress stages (${JSON.stringify(staged)})`)
+    const applied = await f.execute(true, true)
+    assert.ok(
+        !String(applied ?? "").toLowerCase().includes("fail"),
+        `premise: the block-building compress COMMITS (${applied})`,
+    )
+    f.state.promotedCallIds.clear()
+
+    // PREMISES, asserted against the product's own view rather than assumed from the plan above.
+    const view = deriveCurrentCompressionSnapshot(f.state, f.raw).view
+    assert.equal(view.omittedMessageIds.has("HOLD"), true, "premise: HOLD is inside the block")
+    assert.equal(view.omittedMessageIds.has("KEEP"), false, "premise: KEEP was RETAINED — the straddle anchor")
+    assert.equal(view.omittedMessageIds.has("P"), false, "premise: the control's parent is untouched")
+    assert.equal(f.state.outputAuthority.records.length, 1, "premise: exactly one block exists")
+    assert.equal(f.state.outputAuthority.records[0].createdBlockId, 1, "premise: it is b1")
+    return view
+}
+
+/** The certifier's own verdict for a staged op, through the real producer. */
+const certified = (f: any, op: any): string[] => {
+    const derived: any = deriveOutputAuthorityCandidate(buildRawMessageIndex(f.raw), op)
+    assert.ok(derived.valid, `the topology certifies (${derived.error?.message ?? ""})`)
+    return derived.topology.outputEffects
+        .filter((e: any) => e.disposition === "surviving-revision")
+        .map((e: any) => e.callId)
+}
+
+const queueExecuted = (f: any) =>
+    f.events.filter((e: any) => String(e.message).startsWith("Queue executed")).at(-1)
+
+const queueFailed = (f: any) =>
+    f.events.filter((e: any) => String(e.message).startsWith("Queue execution failed")).at(-1)
+
+describe("CP-ctx-058 L10f — a compress covering an earlier compress's removed messages", () => {
+    it("PREMISE: the straddle range really does cover a removed parent that is still protected", async () => {
+        const f = await scenario()
+        await buildFirstBlock(f)
+
+        const staged: any = await stage(f, "l10f-c2", "KEEP", "R2")
+        assert.ok(!staged?.isError, `the straddle compress stages (${JSON.stringify(staged)})`)
+        const op: any = f.state.stagedOps.at(-1)
+
+        assert.equal(op.manageableMessageIds.includes("HOLD"), false, "HOLD is RETAINED by this compress")
+        assert.equal(op.manageableToolIds.includes("ordBB"), true, "its ordinary sibling is a target")
+        assert.deepEqual(
+            certified(f, op).sort(),
+            ["ordBB"],
+            "ordBB is certified as a CI-1 sibling of a parent that is already inside b1",
+        )
+    })
+
+    it("STRADDLE: the queue applies", async () => {
+        const f = await scenario()
+        await buildFirstBlock(f)
+        await stage(f, "l10f-c2", "KEEP", "R2")
+        const applied = String(await f.execute(true) ?? "")
+        assert.ok(
+            !applied.toLowerCase().includes("could not value"),
+            `the straddle compress must APPLY, not refuse (${applied})`,
+        )
+        assert.equal(queueFailed(f), undefined, "nothing settled as a failed attempt")
+        assert.equal(f.state.stagedOps.length, 0, "the queue was consumed")
+    })
+
+    it("HIERARCHICAL: a range containing the block outright applies", async () => {
+        const f = await scenario()
+        await buildFirstBlock(f)
+        const staged: any = await stage(f, "l10f-c2", "b1", "R2", { summary: "L10F SUMMARY (b1)" })
+        assert.ok(!staged?.isError, `the hierarchical compress stages (${JSON.stringify(staged)})`)
+        const applied = String(await f.execute(true) ?? "")
+        assert.ok(
+            !applied.toLowerCase().includes("could not value"),
+            `the hierarchical compress must APPLY, not refuse (${applied})`,
+        )
+        assert.equal(f.state.stagedOps.length, 0, "the queue was consumed")
+    })
+
+    it("TWO-OP QUEUE: one unvaluable member must not retain an unrelated sibling operation", async () => {
+        // Production's own shape: two staged compresses, `attempted=[1,2] retained=[1,2]`. The
+        // ranges are DISJOINT (`validateNoStagedCompressOverlap` refuses anything else), so the
+        // benign operation's loss is attributable to the other one's refusal and nothing else.
+        const f = await scenario()
+        await buildFirstBlock(f)
+        const benign: any = await stage(f, "l10f-c2", "R1", "R2")
+        assert.ok(!benign?.isError, `premise: the benign compress stages (${JSON.stringify(benign)})`)
+        const straddle: any = await stage(f, "l10f-c3", "KEEP", "G3")
+        assert.ok(!straddle?.isError, `premise: the straddle compress stages (${JSON.stringify(straddle)})`)
+        assert.equal(f.state.stagedOps.length, 2, "premise: two compresses are staged")
+        await f.execute(true)
+        assert.equal(f.state.stagedOps.length, 0, "BOTH operations applied; neither was retained")
+    })
+
+    it("POSITIVE CONTROL: a genuine CI-1 sibling in the same range is still valued, nonzero", async () => {
+        const f = await scenario()
+        await buildFirstBlock(f)
+        const staged: any = await stage(f, "l10f-c2", "KEEP", "R2", {
+            preserve: [`${f.ref("P")}-keepAA`],
+        })
+        assert.ok(!staged?.isError, `the compress stages with a compound preserve (${JSON.stringify(staged)})`)
+        const op: any = f.state.stagedOps.at(-1)
+        assert.deepEqual(
+            certified(f, op).sort(),
+            ["bodyBB", "ordBB"],
+            "premise: BOTH the live sibling and the already-removed one are certified today",
+        )
+        const value = createCertifiedSiblingValuer(f.state, f.raw)(
+            (deriveOutputAuthorityCandidate(buildRawMessageIndex(f.raw), op) as any).topology.outputEffects,
+        )
+        assert.ok(
+            value > 1_000,
+            `the LIVE sibling's body must still be valued — an exclusion must not silence it (${value})`,
+        )
+    })
+
+    it("DEGRADED ROUTE: the automatic path applies and reports committed bytes, not a fallback", async () => {
+        const f = await scenario()
+        await buildFirstBlock(f)
+        await stage(f, "l10f-c2", "KEEP", "R2")
+        await f.execute(false)
+        assert.equal(f.state.stagedOps.length, 0, "the degraded route consumed the queue")
+        assert.equal(
+            f.events.find((e: any) =>
+                String(e.message).includes("could not be denominated in committed bytes"),
+            ),
+            undefined,
+            "and it did so WITHOUT falling back to the staged plan",
+        )
+        const executed: any = queueExecuted(f)
+        assert.ok(executed, "the degraded route reported a Queue executed record")
+    })
+})
