@@ -98,7 +98,10 @@ function stageAssets(label: string): string {
 }
 
 describe("CP-ctx-058 B-L2 — DeepSeek V4 Pro and rule 2 through the compact core facade", () => {
-    it("PREMISE: the oracle is the population and the text it declares", () => {
+    // NAMED FOR ITS MODEL, not "the oracle", because B-L1's file carries a leaf whose name would
+    // otherwise be byte-identical. The mutation harness keys `expectKills` on leaf NAMES, so two
+    // leaves sharing one name make every row that touches either of them ambiguous.
+    it("PREMISE: the DeepSeek oracle is the population and the text it declares", () => {
         // Asserted BEFORE any consumer assertion. A truncated or re-generated fixture must fail as a
         // FIXTURE here, never read downstream as a conformance pass over fewer rows.
         assert.equal(expectations.expected.length, expectations.population)

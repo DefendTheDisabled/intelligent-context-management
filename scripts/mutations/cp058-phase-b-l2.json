@@ -1,0 +1,69 @@
+{
+    "landing": "CP-ctx-058 B-L2 - rule 2 (hf-bpe-bytelevel) and DeepSeek V4 Pro: one restoring mutation per REACHABLE requirement sentence",
+    "note": "knownRed is EMPTY and that is a declaration, not an omission: the clean tree at 2815d6e runs 4506/4505 pass/0 fail/0 cancelled/1 skip, so any failing leaf under a mutation is that mutation's. Rows are derived from the requirement sentences of the three B-L2 commit bodies. EVERY `find` STRING WAS PROVEN TO MATCH EXACTLY ONCE before this manifest was authored - a find that matches zero times is a silent no-op scoring as survival (the harness's own calibration 3), and one that matches twice mutates more than its row claims. WHAT IS DELIBERATELY NOT HERE, and why, because a manufactured row measures the mutation rather than the product: (1) EVERY ENGINE-INTERNAL RULE - the preBytes layout, the rule-shape invariants, ByteLevel per-byte initialisation, Isolated split semantics, compile-the-chain-on-a-borrow, and the shared merge_count - is unreachable, because the engine is a compiled 862,521-byte wasm artifact this harness cannot rebuild (B-L1's b1j established the boundary). Those claims are guarded instead by the measurement harness's controls, which drive the engine directly: the split-chain reorder moves 39 rows, a table declaring the other rule is refused on shape, an unimplemented rule byte is refused, and a truncated table is refused - all identically on Node 24, Bun/win32 and Bun/linux. (2) THE GENERATOR'S licence re-pin and manifest derivation: tools/bpec-pack/emit-inventory-entries.ts is build tooling that no test imports, so mutating it changes nothing the suite can observe; its guard is that its OUTPUT is checked in and validated by the inventory parser and the copier. (3) A ROW FOR ruleId-vs-table-header DISAGREEMENT: structurally prevented rather than checked, because ruleId is inside the closure digest that mints assetId - changing it breaks the pin before any rule check runs. Recorded as a finding rather than written as an inert row.",
+    "knownRed": [],
+    "mutations": [
+        {
+            "id": "b2a",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "gate-removal",
+            "description": "THE RULE BINDING'S REMOVAL DIRECTION, TESTABLE FOR THE FIRST TIME - and this row is why B-L1 recorded a boundary rather than a result. B-L1's b1c established that with exactly one rule implemented, deleting the binding is SEMANTICALLY INERT: the only pairing available is the correct one, so a removal mutation scores as a survivor while proving nothing. A second rule is what makes it observable, so this restores the pre-B-L2 map by dropping `hf-bpe-bytelevel-r1 -> 2`. Also the harness's positive calibration (row 0), so the whole mutate -> run -> parse -> score path is proven before any other number is printed. PREDICTION: exactly the five leaves that load a DeepSeek counter die; the three that only read the inventory, the registrations or the fixtures survive.",
+            "find": "const RULE_NUMBERS: ReadonlyMap<string, number> = new Map([\n    [\"hf-bpe-spm-r1\", 1],\n    [\"hf-bpe-bytelevel-r1\", 2],\n])",
+            "replace": "const RULE_NUMBERS: ReadonlyMap<string, number> = new Map([\n    [\"hf-bpe-spm-r1\", 1],\n])",
+            "expectKills": [
+                "counts all 1,476 oracle rows exactly, through the registered facade",
+                "the async facade returns the same counts as the sync one",
+                "shares ONE compiled module across TWO vocabularies, binding an instance for each",
+                "DISPATCHES PER TABLE: the two rules disagree on the same text",
+                "FAILURE IS VOCABULARY-LOCAL even when the engine is SHARED"
+            ]
+        },
+        {
+            "id": "b2b",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "arithmetic",
+            "description": "THE MASK ARITHMETIC, as an INDEPENDENT surface from b2a's map. B-L2 replaced a scalar equality (`rule_id() === n`) with a bit test over a set, and the shift is the whole of that change; an off-by-one leaves rule 1 passing by luck - (3 >>> 1) & 1 is still 1 - while rule 2 reads the wrong bit and fails. That asymmetry is the point: a single wrong character in the arithmetic silently keeps the OLD model working and breaks only the NEW one, which is the shape of defect a per-model suite is least able to see. Killing the same five leaves as b2a from a different surface is what makes 'the rule binding is guarded' a claim rather than a hope, exactly as b1d/b1e did for the two closure readers. PREDICTION: the same five as b2a; Gemma untouched. || SCORED OFF-TARGET AS RUN - 4 of 5, and the PREDICTION was wrong rather than the coverage. The row is kept exactly as executed rather than having its expectation rewritten to match its result, because a prediction edited after the fact is how a mutation row stops being an instrument. WHAT ACTUALLY HAPPENS, source-verified: `verifyDigest(..., \"table\", ...)` runs at vocabulary-engine.ts:478 and `bindInstance` - which is where `rule_mask()` is consulted, at :353 - only at :499 (the async path has the same order, :430 before :444). The missed leaf 'FAILURE IS VOCABULARY-LOCAL even when the engine is SHARED' feeds a 64-byte garbage table, so it fails its DIGEST and throws 'integrity mismatch' before the rule binding is ever reached; its assertion is satisfied either way, and Gemma then loads because rule 1 survives this off-by-one by luck. I had assumed the rule check would intercept a corrupt table; it cannot, because the table never gets that far. This is a DESIGN FINDING rather than a gap - the digest gate and the rule binding are independently attributable, so a refusal's cause is never ambiguous between them - and the row still did its job, killing four leaves from a surface wholly independent of b2a's map.",
+            "find": "    if (((mask >>> (ruleNumber - 1)) & 1) !== 1) {",
+            "replace": "    if (((mask >>> ruleNumber) & 1) !== 1) {",
+            "expectKills": [
+                "counts all 1,476 oracle rows exactly, through the registered facade",
+                "the async facade returns the same counts as the sync one",
+                "shares ONE compiled module across TWO vocabularies, binding an instance for each",
+                "DISPATCHES PER TABLE: the two rules disagree on the same text",
+                "FAILURE IS VOCABULARY-LOCAL even when the engine is SHARED"
+            ]
+        },
+        {
+            "id": "b2c",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "cache-key",
+            "description": "ENGINE SHARING, re-keyed per vocabulary so each model compiles its own module. THIS ROW'S VALUE IS ITS ASYMMETRY, and it is the sharpest demonstration B-L2 has that its own suite reaches something B-L1's could not: with ONE model, `modules:1, instances:1` is produced whether the module is shared or compiled per vocabulary - the two hypotheses are indistinguishable, so B-L1's sharing leaf CANNOT detect this mutation and must survive it. With two, sharing predicts 1 and 2 while per-vocabulary compilation predicts 2 and 2. PREDICTION: exactly one kill, B-L2's sharing leaf; B-L1's same-named-in-spirit leaf survives, and a survival there is the expected reading rather than a gap.",
+            "find": "    const key = cacheKey(p.engine.assetId, assetDirectory)\n    const cached = modules.get(key)",
+            "replace": "    const key = cacheKey(p.asset.assetId, assetDirectory)\n    const cached = modules.get(key)",
+            "expectKills": [
+                "shares ONE compiled module across TWO vocabularies, binding an instance for each"
+            ]
+        },
+        {
+            "id": "b2d",
+            "file": "lib/accounting/registry.ts",
+            "type": "gate-removal",
+            "description": "THE REGISTRATION ITSELF removed from DEFAULT_PROFILE_REGISTRATIONS. Registered-but-unrouted is the disposition B-L2 shipped, and a disposition with no test is a comment: nothing else in the suite would notice the profile quietly failing to register, because every other leaf reaches it through its own module's loader functions rather than through the registry. PREDICTION: exactly one kill.",
+            "find": "        Object.freeze({\n            descriptor: DEEPSEEK_V4_PRO_COMPACT_DESCRIPTOR,\n            load: loadDeepseekV4ProCompactCounter,\n            loadSync: loadDeepseekV4ProCompactCounterSync,\n        }),",
+            "replace": "",
+            "expectKills": ["is registered in the default registry, and routed by nothing"]
+        },
+        {
+            "id": "b2e",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "gate-removal",
+            "description": "THE VOCABULARY DIGEST GATE removed on the sync path - B-L1's b1a surface, re-run here for a DIFFERENT claim. B-L1 proved the gate refuses a corrupt table; B-L2's isolation leaf additionally requires that the refusal stays LOCAL to one vocabulary while a second vocabulary on the SAME engine binary keeps counting. That is a property B-L1 could not state, because its isolation leaf crossed engine KINDS, where separate binaries make isolation nearly structural. PREDICTION: two kills, one from each landing's suite - which is also the check that the two leaves are independent rather than one testing the other's subject.",
+            "find": "    const container = read(p.asset.file, \"table\")\n    verifyDigest(profileId, \"table\", container, p.asset.bytes, p.asset.sha256)",
+            "replace": "    const container = read(p.asset.file, \"table\")\n    void p.asset.sha256",
+            "expectKills": [
+                "DISCRIMINATES: a one-byte change to the packed table is refused, not counted",
+                "FAILURE IS VOCABULARY-LOCAL even when the engine is SHARED"
+            ]
+        }
+    ]
+}
