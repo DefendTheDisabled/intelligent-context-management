@@ -45,12 +45,17 @@
 //! ..  pre-tokenizer program: preBytes bytes, 4-byte aligned (0 for a rule that has none)
 //! ..  chars:  charCount  x { u32 codepoint, u32 id }                    sorted by codepoint
 //! ..  merges: mergeCount x { u64 (left<<32|right), u32 rank, u32 newId } sorted by key
+//! ..  whole:  present only under FLAG_IGNORE_MERGES (B-L3, GLM-5.3) —
+//!             0 wholeCount u32 | 4 blobBytes u32 | 8 (wholeCount+1) x u32 offsets
+//!             .. blob bytes, zero-padded to a 4-byte boundary
 //! ```
 //!
 //! `preBytes` (B-L2) occupies the u32 B-L1 wrote as a reserved zero, so **Gemma's already-packed
 //! table is valid under this layout unchanged** — the extension cost no re-pack and no format
 //! version bump. `byteIds` is likewise one field with two rule-determined uses: byte FALLBACK under
-//! rule 1, and the PRIMARY per-byte initialisation under rule 2.
+//! rule 1, and the PRIMARY per-byte initialisation under rule 2. B-L3's `whole` section extends the
+//! layout the same way: it is APPENDED and gated by a flag bit, so **DeepSeek's and Gemma's packed
+//! tables are byte-identical under it and still bind** — again no re-pack and no version bump.
 //!
 //! The pre-tokenizer program, when present:
 //!
@@ -70,9 +75,37 @@
 //!   normalized string as one word, with byte fallback. Its serialized pre-tokenizer
 //!   `Split(" ", MergedWithPrevious)` is a no-op because the normalizer has already removed every
 //!   space, which is why this rule needs no regex engine at all.
-//! - **Rule 2 `hf-bpe-bytelevel`** (B-L2, DeepSeek V4 Pro; GLM-5.3 joins at B-L3). Run the table's
-//!   regex `Split` chain, ByteLevel-encode each piece, then BPE each piece independently. Every
-//!   initial symbol is one BYTE, so no character table is needed at all.
+//! - **Rule 2 `hf-bpe-bytelevel`** (B-L2, DeepSeek V4 Pro; B-L3, GLM-5.3). Run the table's regex
+//!   `Split` chain, ByteLevel-encode each piece, then BPE each piece independently. Every initial
+//!   symbol is one BYTE, so no character table is needed at all. GLM adds `ignore_merges` — below.
+//!
+//! # `ignore_merges`, and why the table stores 893 surfaces rather than 154,820
+//!
+//! GLM sets HuggingFace's `ignore_merges`: if a pre-token's ByteLevel surface is itself a vocabulary
+//! entry, it is ONE token and no merges run. Implemented literally that needs the whole vocabulary's
+//! surface forms — the plan sized it at ~1.44 MB and it would have been the first Phase-B table to
+//! carry surface strings at all.
+//!
+//! **It does not, because the count-equivalent set is far smaller.** For a pre-token `P`, by cases:
+//!
+//! | case | HuggingFace | this engine, storing nothing | agree? |
+//! |---|---|---|---|
+//! | `P ∈ vocab`, `BPE(P) = 1` | 1 | 1 | yes — storing `P` is redundant |
+//! | `P ∈ vocab`, `BPE(P) > 1` | 1 | `BPE(P)` | **no — `P` must be stored** |
+//! | `P ∉ vocab` | `BPE(P)` | `BPE(P)` | yes |
+//!
+//! Only the middle row is load-bearing. Measured over GLM's 154,820 entries: 1,095 do not decode to
+//! valid UTF-8 (so can never BE a pre-token — every pre-token is a substring of a valid-UTF-8 body at
+//! character boundaries), 152,832 collapse to one symbol under plain BPE, and **893 do not**. Those
+//! 893 are **8,492 bytes** of decoded UTF-8, longest 31 — about 12 KB packed with its offsets against
+//! ~2.06 MB for a full index, a **170×** reduction, and the whole of what `ignore_merges` needs.
+//!
+//! The stored key is the **decoded** byte form, not the ByteLevel-encoded string: `count_piece`
+//! receives a slice of the original body and maps raw bytes through `byteIds`, so raw bytes are what
+//! a lookup can compare against. The set is deliberately NOT filtered by "could the split chain emit
+//! this whole", although 268 entries fail that: such a filter would make the table's correctness
+//! depend on the packer's regex agreeing with this engine's, and the reduction it buys is a few
+//! hundred bytes. Keyed only on `BPE(P) > 1`, the section stays correct under ANY split chain.
 //!
 //! The two rules SHARE the merge engine and differ only in initialisation and pre-tokenization —
 //! `merge_count` below is the shared half. The tiktoken rule lands at B-L4 with its own merge
@@ -116,6 +149,9 @@ const FLAG_BYTE_FALLBACK: u8 = 1;
 const FLAG_FUSE_UNK: u8 = 2;
 /// Rule 2: initial symbols come from `byteIds` per BYTE rather than from the character table.
 const FLAG_BYTELEVEL_INIT: u8 = 4;
+/// Rule 2, B-L3: a trailing section of whole pre-token surfaces that bypass BPE (GLM's
+/// `ignore_merges`). Absent tables are unaffected, which is why DeepSeek's did not need a re-pack.
+const FLAG_IGNORE_MERGES: u8 = 8;
 
 /// What `validate` derived from a candidate header, handed to `bind` so nothing is re-parsed — and
 /// so the offsets the hot loops index with are the same ones validation proved in bounds.
@@ -124,6 +160,12 @@ struct Layout {
     chars_off: usize,
     merges_off: usize,
     pre_bytes: usize,
+    /// `ignore_merges` section. `whole_count == 0` means the section is absent.
+    whole_count: usize,
+    /// Start of the `(whole_count + 1)` u32 offsets.
+    offsets_off: usize,
+    /// Start of the concatenated surface blob the offsets index into.
+    blob_off: usize,
 }
 
 struct Table {
@@ -136,6 +178,9 @@ struct Table {
     merge_count: usize,
     chars_off: usize,
     merges_off: usize,
+    whole_count: usize,
+    offsets_off: usize,
+    blob_off: usize,
     /// Compiled once at bind time. Empty for a rule with no pre-tokenizer program.
     pre: Vec<Regex>,
 }
@@ -189,9 +234,12 @@ impl Table {
         // a rule-1 table with a pre-tokenizer program nothing runs — either of which counts
         // confidently and wrongly rather than refusing.
         let bytelevel_init = flags & FLAG_BYTELEVEL_INIT != 0;
+        let ignore_merges = flags & FLAG_IGNORE_MERGES != 0;
         match rule {
             RULE_HF_BPE_SPM => {
-                if pre_bytes != 0 || char_count == 0 || bytelevel_init {
+                // `ignore_merges` is a rule-2 feature: rule 1 has no pre-tokens to look up, so a
+                // rule-1 table carrying the flag is a table shaped like a rule it does not claim.
+                if pre_bytes != 0 || char_count == 0 || bytelevel_init || ignore_merges {
                     return None;
                 }
             }
@@ -243,13 +291,67 @@ impl Table {
             }
         }
         let merges_off = chars_off.checked_add(char_count.checked_mul(8)?)?;
-        let end = merges_off.checked_add(merge_count.checked_mul(16)?)?;
+        let merges_end = merges_off.checked_add(merge_count.checked_mul(16)?)?;
+
+        // The `ignore_merges` section, when the flag claims one. Its own layout must close exactly
+        // for the same reason the table's does, and its ORDERING is validated here rather than
+        // trusted from the packer: `contains_whole` binary-searches it, so an unsorted or duplicated
+        // section would not fail — it would silently miss lookups and count a GLM body wrong.
+        let (whole_count, offsets_off, blob_off, end) = if ignore_merges {
+            if buf.len() < merges_end.checked_add(8)? {
+                return None;
+            }
+            let whole_count = rd_u32(buf, merges_end) as usize;
+            let blob_bytes = rd_u32(buf, merges_end + 4) as usize;
+            // A flag claiming a section, over an empty one, is a disagreement like any other.
+            if whole_count == 0 || blob_bytes == 0 {
+                return None;
+            }
+            let offsets_off = merges_end + 8;
+            let blob_off = offsets_off.checked_add(whole_count.checked_add(1)?.checked_mul(4)?)?;
+            let end = blob_off.checked_add(blob_bytes.checked_next_multiple_of(4)?)?;
+            if end != buf.len() {
+                return None;
+            }
+            // Offsets: start at 0, STRICTLY increase (so no entry is empty and none repeats), and
+            // finish exactly at the declared blob length.
+            if rd_u32(buf, offsets_off) != 0 {
+                return None;
+            }
+            let mut prev = 0u32;
+            for i in 1..=whole_count {
+                let at = rd_u32(buf, offsets_off + i * 4);
+                if at <= prev {
+                    return None;
+                }
+                prev = at;
+            }
+            if prev as usize != blob_bytes {
+                return None;
+            }
+            // Entries in strictly ascending byte-lexicographic order — the precondition the binary
+            // search below depends on, checked once at bind rather than assumed at every lookup.
+            let entry = |i: usize| -> &[u8] {
+                let s = rd_u32(buf, offsets_off + i * 4) as usize;
+                let e = rd_u32(buf, offsets_off + (i + 1) * 4) as usize;
+                &buf[blob_off + s..blob_off + e]
+            };
+            for i in 1..whole_count {
+                if entry(i - 1) >= entry(i) {
+                    return None;
+                }
+            }
+            (whole_count, offsets_off, blob_off, end)
+        } else {
+            (0, 0, 0, merges_end)
+        };
+
         // Exact equality, not `<=`: a padded buffer is as much a layout disagreement as a
         // truncated one, and admitting either would let a partially-correct table bind.
         if end != buf.len() {
             return None;
         }
-        Some(Layout { rule, chars_off, merges_off, pre_bytes })
+        Some(Layout { rule, chars_off, merges_off, pre_bytes, whole_count, offsets_off, blob_off })
     }
 
     /// Compile the pre-tokenizer program on a BORROW, before any ownership is taken.
@@ -290,6 +392,9 @@ impl Table {
             merge_count,
             chars_off: layout.chars_off,
             merges_off: layout.merges_off,
+            whole_count: layout.whole_count,
+            offsets_off: layout.offsets_off,
+            blob_off: layout.blob_off,
             pre,
         }
     }
@@ -297,6 +402,32 @@ impl Table {
     #[inline]
     fn byte_id(&self, b: u8) -> u32 {
         rd_u32(&self.buf, 24 + usize::from(b) * 4)
+    }
+
+    /// One entry of the `ignore_merges` section, by index.
+    #[inline]
+    fn whole(&self, i: usize) -> &[u8] {
+        let s = rd_u32(&self.buf, self.offsets_off + i * 4) as usize;
+        let e = rd_u32(&self.buf, self.offsets_off + (i + 1) * 4) as usize;
+        &self.buf[self.blob_off + s..self.blob_off + e]
+    }
+
+    /// Is this whole pre-token one of the surfaces `ignore_merges` emits as a single token?
+    ///
+    /// Byte-lexicographic binary search, sound because `validate` proved the section strictly
+    /// ascending. The key is the pre-token's RAW bytes — `count_piece` is handed a slice of the
+    /// original body — so nothing here decodes a character or touches a ByteLevel surface string.
+    fn contains_whole(&self, piece: &[u8]) -> bool {
+        let (mut lo, mut hi) = (0usize, self.whole_count);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            match self.whole(mid).cmp(piece) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return true,
+            }
+        }
+        false
     }
 
     /// Sorted-array lookup of a single-character initial symbol.
@@ -546,6 +677,14 @@ fn count_piece(t: &Table, piece: &str, s: &mut Scratch, total: &mut u32) {
     if piece.is_empty() {
         return;
     }
+    // `ignore_merges` (GLM): a pre-token that is itself a vocabulary entry is ONE token and no
+    // merges run. Checked BEFORE initialisation because on a hit none of the work below happens —
+    // and because the table stores only the surfaces where the two paths would disagree, a miss
+    // here is the common case and costs one binary search over ~893 entries.
+    if t.whole_count > 0 && t.contains_whole(piece.as_bytes()) {
+        *total = total.saturating_add(1);
+        return;
+    }
     s.ids.clear();
     s.ids.reserve(piece.len());
     for &b in piece.as_bytes() {
@@ -568,8 +707,10 @@ fn count_piece(t: &Table, piece: &str, s: &mut Scratch, total: &mut u32) {
 /// produced from it, visited in the same order — and no level ever holds more than the sub-pieces of
 /// ONE parent, so the vectors disappear entirely rather than shrinking.
 ///
-/// Recursion depth is the length of the split chain (3 for DeepSeek, 4 for GLM), NOT the piece count:
-/// each call expands one piece and returns. There is no input that can deepen it.
+/// Recursion depth is the length of the split chain, NOT the piece count: each call expands one
+/// piece and returns. There is no input that can deepen it. Measured from the packed table headers:
+/// **3 for DeepSeek, 1 for GLM** — B-L2 predicted 4 for GLM before its vocabulary was parsed, and
+/// GLM in fact carries a single `Split` step whose one pattern is the cl100k-family alternation.
 ///
 /// The zero-width guard is defensive rather than reachable by the shipped patterns: every alternative
 /// in both chains requires at least one character. Left out, a future vocabulary whose pattern CAN

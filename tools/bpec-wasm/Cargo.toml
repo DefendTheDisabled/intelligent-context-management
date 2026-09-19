@@ -31,13 +31,21 @@ crate-type = ["cdylib"]
 # have to fit their own engine code into it; this leaves 17.5%. The gating was verified to change
 # SIZE ONLY: all five measured variants split the 1,553-row corpus to a byte-identical signature.
 #
-# Forward numbers, measured here so later landings inherit a figure rather than an unknown:
-# +`unicode-case` (B-L3's GLM `(?i:)`) = 911,725 B; +`unicode-script` too (B-L4's Kimi `\p{Han}`)
-# = 933,675 B. Each landing adds only the feature its rule needs, and re-measures.
+# B-L3 ADDED `unicode-case`, AND ESTABLISHED THE NEED RATHER THAN INHERITING IT. GLM's single split
+# pattern opens `(?i:'s|'t|'re|'ve|'m|'ll|'d)`, and regex-syntax refuses Unicode-aware case folding
+# without those tables. The discrimination was a one-variable experiment rather than an inference:
+# built WITHOUT the feature, GLM's table was REFUSED at `init_adopt`; the same table with its
+# `ignore_merges` section STRIPPED was still refused, so the cause is the regex and not the new
+# section; DeepSeek's table carrying a SYNTHETIC section bound and counted through it, so the section
+# code is sound. Adding the feature alone then bound GLM. Rejected on the standing rule that the
+# pattern IS the counting rule and travels verbatim: rewriting `(?i:` as `(?i-u:` would dodge the
+# tables by changing the rule.
 #
-# ? Those two were measured against B-L2's 862,521-byte base. B-L3's streaming rewrite of rule 2's
-# split expansion moved the base to 862,191, so treat them as accurate to ~330 bytes and re-measure
-# rather than inherit — which each landing is told to do anyway.
+# Forward number for B-L4, NOT re-measured here: +`unicode-script` (Kimi's `\p{Han}`) cost 21,950 B
+# on B-L2's base. Each landing adds only the feature its rule needs, and re-measures rather than
+# inheriting — B-L2 projected 911,725 B for this landing against its own 862,521-byte base, and the
+# realized figure differs because the base moved twice since: item 0's streaming rewrite took 330
+# bytes off, and item 1's `ignore_merges` lookup added 972 back.
 #
 # Dropping `perf` as well reaches 604,183 B but costs 10-25% on a 256-KiB body across three body
 # shapes (isolated-process medians). Not taken: the bound is met without it, and latency here is
@@ -56,11 +64,13 @@ regex-automata = { version = "0.4", default-features = false, features = [
     "dfa",
     "hybrid",
     "perf",
+    "unicode-case",
     "unicode-gencat",
     "unicode-perl",
 ] }
 regex-syntax = { version = "0.8", default-features = false, features = [
     "std",
+    "unicode-case",
     "unicode-gencat",
     "unicode-perl",
 ] }

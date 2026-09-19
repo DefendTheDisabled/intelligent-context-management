@@ -43,6 +43,7 @@ const BEHAVIORS = { Isolated: 1 }
 const FLAG_BYTE_FALLBACK = 1
 const FLAG_FUSE_UNK = 2
 const FLAG_BYTELEVEL_INIT = 4
+const FLAG_IGNORE_MERGES = 8
 
 function fail(message) {
     console.error(`pack-hf-bpe-bytelevel: ${message}`)
@@ -84,7 +85,6 @@ if (m?.type !== "BPE") fail(`unexpected model.type ${m?.type}`)
 // reaching a digest. Each rejection names the landing that owns the feature, so a future packer run
 // against GLM or a byte-fallback model fails with a direction rather than a puzzle.
 if (m.dropout != null) fail("dropout is not supported by this rule")
-if (m.ignore_merges) fail("ignore_merges (GLM's whole-pre-token lookup) lands at B-L3, not here")
 if (m.byte_fallback) fail("byte_fallback is an hf-bpe-spm feature; ByteLevel init cannot miss")
 if (m.unk_token != null) fail(`unk_token ${JSON.stringify(m.unk_token)}: ByteLevel init has no unknown`)
 if (m.continuing_subword_prefix) fail("continuing_subword_prefix is not supported by this rule")
@@ -214,6 +214,162 @@ for (let i = 1; i < entries.length; i++) {
     if (entries[i][0] === entries[i - 1][0]) fail("duplicate merge key — rule ambiguity")
 }
 
+// --- `ignore_merges`: the load-bearing surfaces, and only those ------------------------------------
+//
+// HuggingFace's `ignore_merges` emits ONE token for a pre-token whose ByteLevel surface is a
+// vocabulary entry. Implemented literally that is a whole-vocabulary surface index — the plan sized
+// GLM's at ~1.44 MB, and it would be the first Phase-B table to carry surface forms at all.
+//
+// IT IS NOT NEEDED, because for a pre-token `P`: if `P ∈ vocab` and plain BPE already collapses `P`
+// to one symbol, both paths answer 1 and storing `P` changes nothing; if `P ∉ vocab`, both run BPE.
+// Only `P ∈ vocab` with `BPE(P) > 1` is load-bearing. GLM: 893 of 154,820, 8,492 decoded bytes.
+//
+// TWO THINGS MAKE THIS SOUND RATHER THAN CLEVER.
+//   1. THE SIMULATION IS DERIVED FROM `entries` — the merges AS PACKED, after resolution and the
+//      duplicate check — not from `m.merges`. A merge the table does not carry must not be one this
+//      reduction assumes the engine can make.
+//   2. THE MERGE ORDER MIRRORS THE ENGINE: lowest rank, and among equal ranks the leftmost ORIGINAL
+//      index (`Heap::less` in tools/bpec-wasm/src/lib.rs). If it did not, the reduction would drop a
+//      surface the engine cannot collapse. That is exactly what B-L3's exhaustive engine check
+//      exists to catch: every decodable vocabulary surface is fed to the BUILT engine and must count
+//      1, which fails ~893 times if this section is missing and fails here if this order is wrong.
+//
+// The key stored is the DECODED byte form. `count_piece` receives a slice of the original body and
+// maps raw bytes through `byteIds`, so raw bytes are what a lookup can compare. A surface that does
+// not decode to valid UTF-8 can never BE a pre-token — every pre-token is a substring of a
+// valid-UTF-8 body at character boundaries — so those are excluded, provably rather than heuristically.
+const charToByte = new Map()
+for (let b = 0; b < 256; b++) charToByte.set(alphabet[b], b)
+/** `left * 2^32 + right` stays exact below 2^53 for these id ranges, so no BigInt in the hot loop. */
+const mergeByPair = new Map()
+for (const [key, rank, nid] of entries) {
+    mergeByPair.set(Number(key >> 32n) * 4294967296 + Number(key & 0xffffffffn), [rank, nid])
+}
+
+/**
+ * Merge `initial` to exhaustion and return how many symbols stand — LOWEST RANK GLOBALLY, with the
+ * leftmost original index only as the tie-break. That is `Heap::less` in the engine, and getting it
+ * wrong is the one way this whole computation is wrong while looking healthy.
+ */
+function bpeSymbolCount(initial, pairs) {
+    const n = initial.length
+    if (n === 0) return 0
+    const ids = new Int32Array(initial)
+    const next = new Int32Array(n)
+    for (let i = 0; i < n; i++) next[i] = i + 1 === n ? -1 : i + 1
+    let live = n
+    for (;;) {
+        let bestRank = Infinity
+        let bestPos = -1
+        let bestNew = -1
+        for (let i = 0; i !== -1; i = next[i]) {
+            const k = next[i]
+            if (k === -1) break
+            const e = pairs.get(ids[i] * 4294967296 + ids[k])
+            if (e !== undefined && (e[0] < bestRank || (e[0] === bestRank && i < bestPos))) {
+                bestRank = e[0]
+                bestPos = i
+                bestNew = e[1]
+            }
+        }
+        if (bestPos === -1) break
+        const k = next[bestPos]
+        ids[bestPos] = bestNew
+        next[bestPos] = next[k]
+        live -= 1
+    }
+    return live
+}
+
+// CALIBRATE THE MERGE ORDER BEFORE TRUSTING IT ON 154,820 SURFACES — in the same spirit as the
+// container round-trip below, and for a sharper reason: a merge order that resolved LEFTMOST-FIRST
+// instead of lowest-rank-first would omit load-bearing surfaces, and CONFORMANCE CANNOT SEE IT (the
+// 229-row oracle contains no row whose count `ignore_merges` changes — measured, not assumed).
+//
+// The fixture is the smallest vocabulary that separates the two orders. `{a,b,c,ab,bc,abc}` with
+// rules ranked `(b,c)` < `(a,b)` < `(ab,c)`, on input `abc`:
+//   lowest-rank-first: (b,c) fires -> [a,bc] -> no rule for (a,bc) -> 2 symbols -> `abc` IS stored
+//   leftmost-first:    (a,b) fires -> [ab,c] -> (ab,c) fires      -> 1 symbol  -> `abc` is DROPPED
+// Runtime would then count 2 where the real tokenizer counts 1. Both arms are asserted, so a fixture
+// that stopped discriminating fails here rather than passing vacuously.
+{
+    const ids = { a: 1, b: 2, c: 3, ab: 4, bc: 5, abc: 6 }
+    const probe = new Map([
+        [ids.b * 4294967296 + ids.c, [0, ids.bc]],
+        [ids.a * 4294967296 + ids.b, [1, ids.ab]],
+        [ids.ab * 4294967296 + ids.c, [2, ids.abc]],
+    ])
+    const correct = bpeSymbolCount([ids.a, ids.b, ids.c], probe)
+    // Leftmost-first on the same fixture, computed here so the fixture's DISCRIMINATION is proven
+    // rather than assumed: if both orders agreed, a passing calibration would mean nothing.
+    let leftmost = [ids.a, ids.b, ids.c]
+    for (let again = true; again; ) {
+        again = false
+        for (let i = 0; i < leftmost.length - 1; i++) {
+            const e = probe.get(leftmost[i] * 4294967296 + leftmost[i + 1])
+            if (e) {
+                leftmost.splice(i, 2, e[1])
+                again = true
+                break
+            }
+        }
+    }
+    if (correct !== 2 || leftmost.length !== 1) {
+        fail(`merge-order calibration failed: lowest-rank=${correct} (want 2), leftmost-first=${leftmost.length} (want 1)`)
+    }
+}
+
+// `ignoreBOM: true` is deliberate. This decoder is a VALIDITY PROBE — the bytes are what gets
+// stored, never the decoder's output — but the default strips a leading U+FEFF, so a future reader
+// who used the decoded text would silently lose three bytes from any surface beginning with a BOM.
+// GLM has such entries (`ï»¿ï»¿ï»¿ï»¿`, 4 x EF BB BF), and that exact defect produced a false
+// failure in B-L3's first exhaustive run. Disabling the strip keeps probe and payload the same bytes.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+const wholeSurfaces = []
+let wholeUndecodable = 0
+let wholeCollapsing = 0
+if (m.ignore_merges) {
+    for (const surface of Object.keys(vocab)) {
+        const chars = Array.from(surface)
+        const bytes = Buffer.alloc(chars.length)
+        let decoded = true
+        for (let i = 0; i < chars.length; i++) {
+            const b = charToByte.get(chars[i])
+            if (b === undefined) {
+                decoded = false
+                break
+            }
+            bytes[i] = b
+        }
+        if (!decoded) {
+            wholeUndecodable++
+            continue
+        }
+        try {
+            utf8.decode(bytes)
+        } catch {
+            wholeUndecodable++
+            continue
+        }
+        const ids = new Int32Array(bytes.length)
+        for (let i = 0; i < bytes.length; i++) ids[i] = byteIds[bytes[i]]
+        // `!== 1`, NOT `> 1`. The set is "every surface whose runtime count disagrees with the one
+        // token `ignore_merges` emits". `> 1` would be correct only by a separate argument that no
+        // vocabulary entry is empty — true here (GLM has no zero-length entry, and `count_piece`
+        // guards `is_empty` independently) but the predicate should be right on its own terms rather
+        // than right because of an argument made elsewhere.
+        if (bpeSymbolCount(ids, mergeByPair) !== 1) wholeSurfaces.push(bytes)
+        else wholeCollapsing++
+    }
+    wholeSurfaces.sort(Buffer.compare)
+    for (let i = 1; i < wholeSurfaces.length; i++) {
+        // The engine binary-searches this section and refuses a non-ascending one, so a duplicate
+        // here would be a table that cannot bind. Caught at the source instead.
+        if (Buffer.compare(wholeSurfaces[i - 1], wholeSurfaces[i]) >= 0) fail("whole-surface set is not strictly ascending")
+    }
+    if (wholeSurfaces.length === 0) fail("ignore_merges is set but no surface is load-bearing; the reduction is suspect")
+}
+
 // --- the pre-tokenizer program -------------------------------------------------------------------
 //   0  u32 stepCount
 //   4  stepCount x { u32 patternLen, u8 behavior, u8 invert, u16 rsv }
@@ -239,11 +395,16 @@ if (po !== preUnpadded) fail("pre-tokenizer program arithmetic mismatch")
 const HEAD = 24 + 1024
 const CHARS = 0 // ByteLevel initialisation needs no character table.
 const MERGES = entries.length * 16
-const table = Buffer.alloc(HEAD + preBytes + CHARS + MERGES)
+// The `ignore_merges` section: header, one more offset than entries so each entry is a [i, i+1)
+// slice, then the blob padded to keep the table's own closure 4-aligned.
+const blob = Buffer.concat(wholeSurfaces)
+const WHOLE = m.ignore_merges ? 8 + (wholeSurfaces.length + 1) * 4 + ((blob.length + 3) & ~3) : 0
+const flags = FLAG_BYTELEVEL_INIT | (m.ignore_merges ? FLAG_IGNORE_MERGES : 0)
+const table = Buffer.alloc(HEAD + preBytes + CHARS + MERGES + WHOLE)
 table.write("BPEC", 0, "ascii")
 table.writeUInt8(1, 4)
 table.writeUInt8(ruleByte, 5)
-table.writeUInt8(FLAG_BYTELEVEL_INIT, 6)
+table.writeUInt8(flags, 6)
 table.writeUInt8(0, 7)
 table.writeUInt32LE(0xffffffff, 8)
 table.writeUInt32LE(0, 12)
@@ -258,8 +419,22 @@ for (const [key, rank, nid] of entries) {
     table.writeUInt32LE(nid, o + 12)
     o += 16
 }
+if (m.ignore_merges) {
+    table.writeUInt32LE(wholeSurfaces.length, o)
+    table.writeUInt32LE(blob.length, o + 4)
+    let at = o + 8
+    let cursor = 0
+    table.writeUInt32LE(0, at)
+    for (let i = 0; i < wholeSurfaces.length; i++) {
+        cursor += wholeSurfaces[i].length
+        table.writeUInt32LE(cursor, at + (i + 1) * 4)
+    }
+    if (cursor !== blob.length) fail("whole-surface offset arithmetic mismatch")
+    blob.copy(table, at + (wholeSurfaces.length + 1) * 4)
+    o += WHOLE
+}
 if (o !== table.length) fail("layout arithmetic mismatch")
-if ((FLAG_BYTELEVEL_INIT & (FLAG_BYTE_FALLBACK | FLAG_FUSE_UNK)) !== 0) fail("flag bits collide")
+if ((FLAG_BYTELEVEL_INIT & (FLAG_BYTE_FALLBACK | FLAG_FUSE_UNK | FLAG_IGNORE_MERGES)) !== 0) fail("flag bits collide")
 
 const frame = zstdCompressSync(table, { params: { 100: 19 } }) // 100 = ZSTD_c_compressionLevel
 const container = Buffer.alloc(4 + frame.length)
@@ -290,10 +465,22 @@ console.log(
                 steps: steps.map((s) => ({ behavior: s.behavior, patternBytes: s.bytes.length })),
                 programBytes: preBytes,
             },
+            ignoreMerges: m.ignore_merges
+                ? {
+                      vocabEntries: Object.keys(vocab).length,
+                      undecodableOrNotUtf8: wholeUndecodable,
+                      collapseToOneUnderPlainBpe: wholeCollapsing,
+                      loadBearingSurfaces: wholeSurfaces.length,
+                      blobBytes: blob.length,
+                      longestSurfaceBytes: wholeSurfaces.reduce((a, b) => Math.max(a, b.length), 0),
+                      sectionBytes: WHOLE,
+                      blobSha256: createHash("sha256").update(blob).digest("hex"),
+                  }
+                : null,
             table: {
                 bytes: table.length,
                 sha256: createHash("sha256").update(table).digest("hex"),
-                breakdown: { header: HEAD, preTokenizer: preBytes, chars: CHARS, merges: MERGES },
+                breakdown: { header: HEAD, preTokenizer: preBytes, chars: CHARS, merges: MERGES, whole: WHOLE },
             },
             output: {
                 file: path.basename(OUT),
