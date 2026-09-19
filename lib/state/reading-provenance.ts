@@ -177,7 +177,53 @@ export function createReadingProvenanceHandler(sessions: Map<string, SessionStat
                     accepted.identity.modelId !== observation.modelId ||
                     (accepted.identity.apiModelId !== null &&
                         accepted.identity.apiModelId !== observation.apiModelId)))
+        // CP-ctx-058 L10e — THE FIRST READING'S IDENTITY IS MEMOISED HERE, BY ITS PRODUCER, AND
+        // NOWHERE ELSE.
+        //
+        // WHY IT MOVED. L10d filled the memo at the CONSUMER, on the first attribution that
+        // succeeded. That consumer is management- or checkpoint-gated, so in the configuration
+        // that actually runs it is first reached well after the session opens — measured over 371
+        // production sessions, 79 of the 140 that render topology at all (56.4%) first render
+        // AFTER step 32, median step 38. By then this store has already evicted the first
+        // reading's record, so there was nothing left for the consumer to capture and the memo
+        // never filled for the MAJORITY of the sessions it exists to serve. §7.74 named that
+        // residual and set its own reversal condition — "reversible by evidence that sessions
+        // first rendering after step 32 are common" — which the audit's census met.
+        //
+        // The producer has no such gate: it runs on every `chat.params`, so it sees the first
+        // record at the moment it is written, before anything can be evicted.
+        //
+        // THE RULE IS "THE FIRST RECORD THIS STORE HOLDS", not "the first provider reading" —
+        // this handler has no message array and cannot ask `findFirstProviderReading`. The two
+        // coincide in an ordinary session, and where they DIVERGE the memo is INERT rather than
+        // wrong: the consult is keyed by message id, so a memo naming a preparation that never
+        // produced usage simply never matches, and the live evidence path answers exactly as it
+        // did before. That inertness is what lets a producer-side rule be safe without the
+        // consumer's knowledge.
+        //
+        // IT FOLLOWS THE STORE, deliberately. Size reaches zero only through a deliberate clear
+        // (reset, resume, compaction, delete), each of which drops the memo beside it; taking the
+        // branch again after such a clear re-establishes the memo for whatever opening the
+        // session now has. A cold resume still answers `unknown`, because the reading it asks
+        // about predates every record this process holds — the documented limitation is preserved
+        // rather than quietly widened.
+        //
+        // A CONFLICT RETRACTS IT. The handler writes `null` for a message whose retries disagreed
+        // about the model; if that message is the one memoised, the identity captured from the
+        // FIRST preparation is no longer a fact about who served the reading. The `has(id)` gate
+        // in the consult refuses while the record survives, but the record is itself evictable —
+        // so without this retraction an evicted conflict would let the memo answer with a guess.
+        // Producer-fill makes that ordering reachable (the memo is now filled BEFORE any retry
+        // can disagree), which is precisely why the retraction ships with it.
+        const wasFirstRecord = observations.size === 0
         observations.set(id, conflict ? null : observation)
+        if (conflict) {
+            if (state.firstReadingIdentityMemo?.messageId === id) {
+                state.firstReadingIdentityMemo = null
+            }
+        } else if (wasFirstRecord) {
+            state.firstReadingIdentityMemo = { messageId: id, identity: observation }
+        }
         while (observations.size > MAX_ORDINARY_REQUEST_OBSERVATIONS) {
             observations.delete(observations.keys().next().value!)
         }

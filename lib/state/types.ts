@@ -898,6 +898,16 @@ export interface SessionState {
      * reconstructed evidence about a live process's readings, and `restoreFromPersistence` clears
      * it with the observations it stands in for, so the cold-resume limitation documented at
      * `context-observation.ts` is preserved exactly rather than quietly widened.
+     *
+     * CP-ctx-058 L10e - WRITTEN BY ONE PRODUCER, `createReadingProvenanceHandler`, on the first
+     * record the store holds since it was last emptied; retracted there if that message's retries
+     * later disagree. `firstReadingSharesBasis` only READS it. L10d filled it at that consumer,
+     * which is management- or checkpoint-gated and therefore first runs after the record it needed
+     * was already evicted in 56.4% of the production sessions that render topology at all.
+     *
+     * CLEARED WITH THE STORE IT STANDS IN FOR, at every site that empties it. The message-id key
+     * makes a stale slot inert rather than wrong, but inertness is a second line: a slot whose
+     * store was deliberately emptied has no evidence left to stand in for, so it goes with it.
      */
     firstReadingIdentityMemo: {
         readonly messageId: string

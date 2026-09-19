@@ -249,11 +249,26 @@ export function firstReadingSharesBasis(
     // an attribution — a semantic change wearing a bug fix's clothes.
     //
     // LAST IN PRECEDENCE, so live evidence always wins and this can only fill a hole.
+    //
+    // CP-ctx-058 L10e — READ-ONLY NOW. The fill moved to `createReadingProvenanceHandler`, which
+    // is the only writer; this function is a pure question again. L10d filled here, on the first
+    // successful attribution, and that could not serve the majority case: this consumer is
+    // management- or checkpoint-gated, and 56.4% of the production sessions that render topology
+    // at all first render after step 32 — by which point the record it would have captured is
+    // already evicted. See the handler for the producer-side rule and its inertness argument.
+    //
+    // THE ALIAS IS CORROBORATED, exactly as the `observed` arm above corroborates it. The memo now
+    // carries raw preparation evidence rather than an identity this function already accepted, so
+    // without this check it could answer where the live record would have fallen through — a
+    // widening wearing a relocation's clothes. With it the memo is an exact stand-in for the
+    // record eviction removed, and nothing more.
     const observations = state.ordinaryRequestObservations
     const memo = state.firstReadingIdentityMemo
     const fromMemo =
         firstReadingInfo?.id &&
         memo?.messageId === firstReadingInfo.id &&
+        memo.identity.providerId === providerId &&
+        memo.identity.modelId === modelId &&
         !observations?.has(firstReadingInfo.id)
             ? memo.identity
             : undefined
@@ -262,18 +277,6 @@ export function firstReadingSharesBasis(
             ? observed
             : (fromBinding ?? fromMemo)
     if (!identity) return "unknown"
-    // Captured on the first attribution that succeeds for THIS message id, which is what makes the
-    // fact survive its own evidence. Keyed by id rather than held unconditionally: when the first
-    // reading changes, this stops matching and the live path answers again (`state.ts` discards it
-    // outright on a whole-session reset and on resume).
-    //
-    // A WRITE INSIDE AN OTHERWISE PURE QUESTION, stated rather than hidden. The alternative was to
-    // fill at each of the two call sites (`topology-adapter.ts`, `commands/context.ts`), which is
-    // the two-homes drift this file has already paid for — the gate they share is the thing that
-    // must own its own memo.
-    if (firstReadingInfo?.id && memo?.messageId !== firstReadingInfo.id) {
-        state.firstReadingIdentityMemo = { messageId: firstReadingInfo.id, identity }
-    }
 
     // CP-ctx-058 L4 fix (2 of 2) — COMPARE METADATA, NEVER RESOLVE AN EXECUTABLE.
     //
