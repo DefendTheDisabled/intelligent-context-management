@@ -380,6 +380,13 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // holds TWO routes bound to ONE profile, which is precisely the shape a family-inheritance
         // defect would produce — so the entry below is admitted here only because the per-route
         // loop that follows checks its OWN evidence file, not merely that it has one.
+        // SUPERSEDED by B-L6c: a SIXTH hosted route, `opencode-go/glm-5.3-flash`. The duty is still
+        // unchanged, and this entry is the one that most needed the per-route evidence check below,
+        // because BOTH of its distinguishing marks are shared: it binds `glm-5.3`'s profile AND its
+        // published tokenizer is byte-identical to `glm-5.3`'s. Its evidence file is the only field
+        // that separates it from an inherited row. It is also the first route qualified on a
+        // DIFFERENT INSTRUMENT from its siblings — a frame-consistency rule, because this gateway's
+        // envelope drifts and envelope-differencing was refuted for it.
         assert.deepEqual(
             [...ROUTE_REGISTRATIONS.keys()].sort(),
             [
@@ -387,6 +394,7 @@ describe("CP-ctx-058 L1 — representation guards", () => {
                 "opencode-go/deepseek-v4-pro",
                 "opencode-go/deepseek-v4.1-flash",
                 "opencode-go/glm-5.3",
+                "opencode-go/glm-5.3-flash",
                 "opencode/kimi-k3",
                 "openai/gpt-5.6-sol",
                 "openai/gpt-5.6-terra",
@@ -412,6 +420,10 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             // `cp058-bl6-hosted-parity-promotion.test.ts`. Kept here anyway, because this loop is
             // what decides `exact` versus `class-proxy` for every registered route.
             ["opencode-go/deepseek-v4.1-flash", "deepseekV4ProCompact"],
+            // B-L6c, and the SECOND shared-profile row — so the value column is now doubly not a
+            // fingerprint. This row is also the one a "rebind GLM to Kimi's table" defect would
+            // have to get past twice, since both glm rows name `glm53Compact` independently here.
+            ["opencode-go/glm-5.3-flash", "glm53Compact"],
         ])
         for (const [key, route] of ROUTE_REGISTRATIONS) {
             assert.equal(key, routeKey(route.providerId, route.modelId), "route key is its identity")
@@ -497,22 +509,27 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // inheritance EP-4 forbids. The three Gemini tiers differ from the measured one only in a
         // route-id suffix.
         //
-        // ⚠ RE-AIMED AGAIN AT B-L6b, for the same reason B-L6 re-aimed it off `glm-5.3`: the
-        // subject got measured. `deepseek-v4.1-flash` was this probe's open-weight sibling; it ran
-        // its own lane, passed, and is now registered, so a pattern matching it would be masked in
-        // ordinary use. **`glm-5.3-flash` replaces it and is a STRICTLY BETTER negative than either
-        // predecessor.** It was measured too — and REFUSED: its envelope was not constant (149 vs
-        // 148 on byte-identical control bodies), so its lane returned UNDETERMINED. A prefix policy
-        // would therefore qualify a route whose own measurement was thrown out, which is the
-        // failure this probe exists to make impossible.
+        // ⚠ RE-AIMED A THIRD TIME AT B-L6c, and the repetition is the finding. B-L6 aimed this
+        // probe off `glm-5.3`, B-L6b off `deepseek-v4.1-flash`, and now B-L6c off `glm-5.3-flash`
+        // — every time for the SAME reason: the subject got measured and registered, so a pattern
+        // matching it would be masked in ordinary use. A real-but-unmeasured route is a wasting
+        // asset as a negative, because this CP's whole trajectory is to measure them.
+        //
+        // **The replacement is therefore FICTITIOUS.** `glm-5.3-air` is not a route anyone runs and
+        // never will be; it has no registration and no asset, and it shares the `opencode-go/glm-`
+        // prefix that a catch-all would swallow. It cannot be promoted out from under this probe,
+        // which is the property the three previous subjects all lacked.
         for (const policy of DEFAULT_CLASS_PROXIES) {
             for (const [providerId, modelId] of [
                 // The promoted routes themselves: keyed by measurement, never by family.
                 ["opencode-go", "glm-5.3"],
                 ["opencode", "kimi-k3"],
-                // The siblings, which is where a catch-all would silently qualify a model nobody
-                // measured — or, for the first entry, one whose measurement did not conclude.
+                // Promoted at B-L6c on a frame-consistency lane after its envelope-differencing
+                // lane was refuted — it must be matched by NO policy either, for the same reason.
                 ["opencode-go", "glm-5.3-flash"],
+                // The siblings, which is where a catch-all would silently qualify a model nobody
+                // measured. The first is fictitious by design; see above.
+                ["opencode-go", "glm-5.3-air"],
                 ["google", "antigravity-gemini-3.8-flash-low"],
                 ["google", "antigravity-gemini-3.8-flash-medium"],
                 ["google", "antigravity-gemini-3.8-flash-tiered"],
@@ -954,6 +971,20 @@ describe("CP-ctx-058 B-L6 - T2: the measured hosted routes through observeReadin
             "deepseekV4ProCompact",
             "phase-b-roster-parity-deepseek-v41-flash-retry-20260919.json",
         ],
+        // B-L6c — the SECOND shared-profile row, and the strongest case for the `evidenceFile`
+        // assertion above it. This route shares `glm-5.3`'s profile AND its published tokenizer is
+        // byte-identical to `glm-5.3`'s, so BOTH of the marks that usually distinguish a route are
+        // shared and only the evidence file separates measured from inherited. It is also the first
+        // row qualified on a DIFFERENT INSTRUMENT from every other row here: this gateway's envelope
+        // drifts (~2 tokens/hour, measured), which refutes envelope-differencing outright, so it was
+        // qualified by a frame-consistency rule committed before the run — target spread 1 against
+        // the nearest rival's 30.
+        [
+            "opencode-go",
+            "glm-5.3-flash",
+            "glm53Compact",
+            "phase-b-roster-frame-consistency-glm53-flash-20260919.json",
+        ],
     ] as const) {
         it(`${providerId}/${modelId} is MEASURED and selects ${bodyProfileId}`, async () => {
             const identity = { providerId, modelId, apiModelId: null }
@@ -1062,26 +1093,27 @@ describe("CP-ctx-058 B-L6 - T2: the measured hosted routes through observeReadin
         // EP-4 where it is most tempting. Each identity below is one route-id token away from a
         // MEASURED route, and none of them earned a registration.
         //
-        //  - `opencode-go/glm-5.3-flash` is THE case this leaf now exists for, and it is stronger
-        //    than the `deepseek-v4.1-flash` case it replaces. B-L6b established OFFLINE that its
-        //    published tokenizer packs to a container DIGEST-IDENTICAL to the registered
-        //    `glm-5.3`'s — same vocab, same merges, same pre-tokenizer, same normalizer. So the
-        //    TABLE is not in question at all, and the temptation is at its maximum: the counting
-        //    function is provably the same one. It is still unregistered, because its hosted lane
-        //    returned UNDETERMINED — the envelope was not constant (149 vs 148 on byte-identical
-        //    controls), so the differencing instrument was invalid on that route and no verdict
-        //    was taken. An identical table licenses a PROFILE; only a measured route licenses a
-        //    ROUTE. That distinction is the entire content of EP-4, and this is where it bites.
+        //  - `opencode-go/glm-5.3-air` is THE case this leaf now exists for, and it is FICTITIOUS
+        //    by design. It preserves the maximum-temptation shape its predecessors had — one
+        //    route-id token from a measured route, sharing the `opencode-go/glm-` prefix — without
+        //    the defect that cost this leaf two subjects in two landings: a real route can be
+        //    measured, and once measured and registered it stops being a negative. A fictitious
+        //    one cannot be promoted out from under the probe.
         //  - the three Gemini tiers differ from the measured `-high` only in the suffix, and the
         //    tier is baked into the route id.
         //  - `opencode-go/some-other-model` is the open-ended case: no catch-all exists at all.
         //
-        // ⚠ `deepseek-v4.1-flash` IS NO LONGER A MEMBER, and its removal is not a weakening. It
-        // ran its own 16-request lane at B-L6b, passed, and is registered on its own evidence —
-        // asserted in the T2 block above. A route that earns a registration necessarily leaves
-        // this list; that is what earning one means.
+        // ⚠ `glm-5.3-flash` IS NO LONGER A MEMBER, for exactly the reason `deepseek-v4.1-flash`
+        // stopped being one at B-L6b, and neither removal is a weakening. Its envelope-differencing
+        // lane really was refuted — the envelope was not constant (149 vs 148 on byte-identical
+        // controls) — but B-L6c then measured it on a FRAME-CONSISTENCY rule built for a drifting
+        // envelope, committed before the run, and it passed with a margin of 29 over the nearest
+        // rival. It is registered on its own evidence and asserted in the B-L6c block above. A
+        // route that earns a registration necessarily leaves this list; that is what earning one
+        // means. What did NOT change is the rule this leaf guards: its table was digest-identical
+        // to `glm-5.3`'s throughout, and that never qualified it — the measurement did.
         for (const [providerId, modelId] of [
-            ["opencode-go", "glm-5.3-flash"],
+            ["opencode-go", "glm-5.3-air"],
             ["google", "antigravity-gemini-3.8-flash-low"],
             ["google", "antigravity-gemini-3.8-flash-medium"],
             ["google", "antigravity-gemini-3.8-flash-tiered"],

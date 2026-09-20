@@ -628,11 +628,13 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
     // sibling's evidence". That route is now PRESENT, immediately below `deepseek-v4-pro`. Nothing
     // in the rule changed: it is present because it ran its OWN 16-request lane and produced its
     // OWN evidence file, not because V4 Pro passed. EP-4 is what made B-L6b cost 16 requests instead
-    // of one line. `opencode-go/glm-5.3-flash` — moved in the SAME config commit — is the sibling
-    // that remains deliberately absent, and it is the sharper example: its tokenizer table is
-    // digest-IDENTICAL to the registered `glm-5.3`'s, and it is STILL not registered, because its
-    // hosted lane is UNDETERMINED. An identical table licenses a PROFILE; only a measured route
-    // licenses a ROUTE.
+    // of one line. `opencode-go/glm-5.3-flash` — moved in the SAME config commit — made the same
+    // point twice, and B-L6c SUPERSEDES the second half rather than retracting it. At B-L6b it was
+    // the sharper example of the rule: its tokenizer table is digest-IDENTICAL to the registered
+    // `glm-5.3`'s and it was STILL not registered, because its hosted lane was UNDETERMINED. It is
+    // now registered — immediately below `glm-5.3` — and the rule is untouched, because what
+    // changed is that the route was MEASURED, on an instrument built for it. An identical table
+    // still licenses a PROFILE; only a measured route licenses a ROUTE.
     //
     // `apiModelId: null` / `corroboration: null` throughout, and both stay null on promotion. These
     // are proxy routes that report no trustworthy API identity — that is the open cell, and an
@@ -652,6 +654,81 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
             admission: "exact" as const,
             evidenceRef:
                 "testing/model-tokenizers/cp-ctx-058/results/phase-b-hosted-parity-glm53-20260919.json",
+        }),
+    ] as const,
+    // ---------------------------------------------------------------------------------------------
+    // CP-ctx-058 B-L6c — `opencode-go/glm-5.3-flash`, qualified on a DIFFERENT INSTRUMENT because
+    // the usual one was refuted for this route.
+    //
+    // (ii) WHY ENVELOPE-DIFFERENCING HAS NO VERDICT HERE, and this is the load-bearing fact. Every
+    // other route in this block was qualified by usage-differencing against a fixed one-byte `x`
+    // control, which presupposes a CONSTANT envelope. This gateway's is not: B-L6b saw 149 vs 148 on
+    // byte-identical controls, and B-L6c measured the frame centre moving ~147.5 → ~147 → ~145.5 →
+    // ~146.5 across four phases — roughly 2 tokens/hour, server-side, with the harness exonerated by
+    // measurement (the suspect per-request title counts 5 under the shipped facade on both controls;
+    // caching and reasoning 0). A fixed envelope had already failed twice. So the lane STOPPED rather
+    // than absorb ±1 into a differencing instrument whose fixture carries rows at `minMargin` 0 and 1.
+    //
+    // (i) THE RULE THAT REPLACED IT — frame consistency, five clauses, committed at `d538f5f` BEFORE
+    // the first request and deep-compared at `--execute`. For each run, `frame_p = inputTotal −
+    // count_p(body)`: the residue left when a candidate profile's own count of the body is subtracted
+    // from the provider's reported input total. A profile that IS the server's tokenizer leaves a
+    // frame that is stable even while the envelope drifts, because the drift lives in the frame and
+    // cancels; a wrong profile leaves a frame that scatters with the body. Drift therefore stops being
+    // the confound and becomes the thing the instrument tolerates. 13 requests, 13 measured, 0
+    // rejections, 0 retries, `persistedModelID` `glm-5.3-flash` on every run:
+    //
+    //   glm53Compact (target)          {146, 147} — 147×10, 146×3     spread  1
+    //   glm53CompactIgnoreMergesOff    {117,118,121,122,146,147}      spread 30   margin 29
+    //   gemma4E4bItCompact             {139,141,142,144,147,150}      spread 11   margin 10
+    //   kimiK3Compact                  9 values, 99–147               spread 48   margin 47
+    //   deepseekV4ProCompact           8 values, 100–151              spread 51   margin 50
+    //   o200kBaseLiteral               8 values, 98–151               spread 53   margin 52
+    //   legacy-claude2                 9 values, 98–154               spread 56   margin 55
+    //
+    // A blind verifier re-derives every frame, spread, margin and clause from the raw runs and the
+    // committed preflight, refusing the driver's own summary and verdict, and agrees; 6/6 arms fired,
+    // including the DIRECTION-REVERSING one — the arm that fails if the rule would accept a rival.
+    //
+    // (iv) WHY THE DECISIVE RIVAL WAS COUNTED BY THE OFFICIAL TOKENIZER AND NOT THIS FACADE. The
+    // rival that matters is `ignore_merges`-off on the SAME table — the one GLM's composites were
+    // built to exclude, and the only one whose exclusion is not obvious. It cannot be served from
+    // here: the loader gates a table at `verifyDigest` AND at `parseAndValidateManifest`, both
+    // compiled in, so a deliberately-degraded variant cannot be loaded through the shipped path at
+    // all. Its counts therefore come from the OFFICIAL tokenizer (`37d0b5d`). That oracle also
+    // repaired an epistemic departure rather than merely filling a gap: it reproduces this facade on
+    // all 10 bodies, so the constructed composite rows are now oracle-verified BY CONSTRUCTION
+    // instead of facade-predicted.
+    //
+    // (iii) IDENTITY, established independently of the lane. `zai-org/GLM-5.3-Flash`'s published
+    // `tokenizer.json` is BYTE-IDENTICAL to the pinned GLM-5.3's (B-L6b item 1; re-fetched and
+    // re-hashed independently by B-L6c — 20,217,442 B, `19e77364…`), and it packs to `57732c4a…`,
+    // the shipped container. That is why this row binds `glm53Compact` rather than earning a table:
+    // §7's "New exact model ID, same candidate profile". Identity establishes that the two tokenizers
+    // induce the same counting function; the lane establishes that the gateway SERVES it. Neither
+    // substitutes for the other, which is why this route cites its OWN evidence file — now the only
+    // field distinguishing it from an inherited row, since the binding no longer does.
+    //
+    // SCOPE, per-route and unchanged in kind from B-L6:
+    // `known-limitation: opencode-go-glm-5-3-flash-position-fitness-final-user-only`. The lane
+    // measured the FINAL-USER position only. Backend identity is NOT ESTABLISHED — `backendWitness`
+    // is empty on every run, because the persisted assistant row holds no field carrying a resolved
+    // backend identity and `persistedModelID` is the route label as configured, i.e. what was
+    // requested rather than what answered. This is a ROUTE-LEVEL qualification under EP-4 with the
+    // same re-qualification trigger as its siblings: re-run the lane if the gateway's backend mapping
+    // changes. `apiModelId: null` / `corroboration: null` encode the absence.
+    // ---------------------------------------------------------------------------------------------
+    [
+        routeKey("opencode-go", "glm-5.3-flash"),
+        Object.freeze({
+            providerId: "opencode-go",
+            modelId: "glm-5.3-flash",
+            apiModelId: null,
+            corroboration: null,
+            bodyProfileId: "glm53Compact",
+            admission: "exact" as const,
+            evidenceRef:
+                "testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-frame-consistency-glm53-flash-20260919.json",
         }),
     ] as const,
     [

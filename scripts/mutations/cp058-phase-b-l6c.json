@@ -1,0 +1,66 @@
+{
+    "landing": "CP-ctx-058 B-L6c - opencode-go/glm-5.3-flash PROMOTED on a frame-consistency lane after envelope-differencing was REFUTED for this gateway; glm-5.3-air is the new fictitious negative",
+    "note": "knownRed is EMPTY and that is a declaration: after this landing's edits the tree runs 4558 tests / 4557 pass / 0 fail / 0 cancelled / 1 skip with zero `not ok` at ANY depth, so any failing leaf under a mutation is that mutation's. Baseline reconciliation from B-L5's 4554: +3 (the B-L6c describe in cp058-bl6-hosted-parity-promotion.test.ts) +1 (the glm-5.3-flash row added to T2's hand-maintained route table in cp058-route-first-registry.test.ts) = 4558. EVERY `find` WAS PROVEN TO MATCH EXACTLY ONCE before this manifest was authored, measured with the harness's own newline normalization because `model-registrations.ts` is a CRLF file and an LF pattern against it silently matches nothing - which scores as SURVIVAL, the one failure this harness cannot detect for itself (the same trap B-L6b hit and recorded). WHY EVERY ROW ANCHORS ON THE evidenceRef LITERAL. This landing makes `bodyProfileId: \"glm53Compact\",` occur TWICE (the base `glm-5.3` route and this one) and `admission: \"exact\" as const,` occur EIGHT times (was seven). Both are therefore unusable as anchors - a bare one would rebind the BASE route too and make the row a claim about both - so every row below anchors on `phase-b-roster-frame-consistency-glm53-flash-20260919.json`, which is unique in the file. THE PROPERTY THIS MANIFEST EXISTS TO TEST, and it is strictly sharper than B-L6b's. There, two routes shared a PROFILE. Here the two routes share a profile AND their published tokenizers are BYTE-IDENTICAL, so both marks that normally distinguish a route are shared and the evidence file is the ONLY field separating a measured route from an inherited one. Row l6c-d commits that inheritance verbatim and is the sharpest row here. ONE FURTHER DISTINCTION THIS LANDING ADDS: this route was qualified on a DIFFERENT INSTRUMENT from every other registered route - a frame-consistency rule, because the gateway's envelope drifts ~2 tokens/hour and envelope-differencing was refuted for it - so a successor must not assume the sibling rows' method transfers. WHAT THIS MANIFEST DOES NOT SPEAK ABOUT: it perturbs a data table, so it says nothing about the counting RULES (compiled WASM this harness cannot rebuild, guarded by the offline conformance corpora and B-L1..B-L4's manifests) and nothing about HOSTED PARITY, which is a claim about what a gateway serves and rests on 13 metered provider requests recorded in the evidence file, not on any test here.",
+    "knownRed": [],
+    "mutations": [
+        {
+            "id": "l6c-a",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "wrong-profile-binding",
+            "description": "THE FLASH ROUTE BOUND TO DEEPSEEK'S TABLE - the silent-wrong-number failure route-first selection exists to prevent, and this manifest's POSITIVE CALIBRATION (row 0), so the mutate -> run -> parse -> score path is proven able to register a kill against the declared baseline before any other number is printed. Chosen to calibrate with because it is narrow and certain: nothing throws, the registry constructs cleanly, every count stays plausible - they are simply another model's, produced by a different rule. NOTE THE ANCHOR: it carries the whole trio rather than the `bodyProfileId` line alone, because that line now occurs TWICE in this file and a bare anchor would rebind the BASE `glm-5.3` route too. PREDICTION: five named kills, spanning the registration record, the inheritance leaf's own premise, preparation/selection, the route-table record and T2. DELIBERATELY NOT PREDICTED: both prompt-corpus censuses hold literals and never touch the registry; the B-L6 `four promoted routes cite four DISTINCT evidence references` leaf computes over B-L6's four routes by name, so a fifth route is outside its population; and the UNPROMOTED-sibling leaf is about `glm-5.3-air`, a different route entirely.",
+            "find": "            bodyProfileId: \"glm53Compact\",\n            admission: \"exact\" as const,\n            evidenceRef:\n                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-frame-consistency-glm53-flash-20260919.json\",\n",
+            "replace": "            bodyProfileId: \"deepseekV4ProCompact\",\n            admission: \"exact\" as const,\n            evidenceRef:\n                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-frame-consistency-glm53-flash-20260919.json\",\n",
+            "expectKills": [
+                "is exact, binds the SHARED glm table, and cites its OWN frame-consistency evidence",
+                "THE INHERITANCE IT WOULD HAVE BEEN: it must not cite glm-5.3's campaign",
+                "costs a Claude session nothing, and costs ITSELF exactly one shared instance",
+                "ships no fictitious production registration, and every admitted one carries its OWN evidence",
+                "opencode-go/glm-5.3-flash is MEASURED and selects glm53Compact"
+            ]
+        },
+        {
+            "id": "l6c-b",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "half-qualified-route",
+            "description": "THE FLASH ROUTE'S `evidenceRef` REMOVED, leaving `bodyProfileId` and `admission` behind. The registration then claims a qualification while naming no evidence for it - the unevidenced admission EP-B's ordering exists to refuse - and `routeSelfQualification` fails at its completeness check rather than reading the absence as deference. THE POINT IS WHERE IT IS CAUGHT: at CONSTRUCTION, so no consumer ever sees a half-qualified route and the failure is a registration defect rather than a wrong count someone must later notice. PREDICTION: WIDE AND DELIBERATELY SO - every leaf that builds a registry over the real route table dies, as does every leaf running `routeSelfQualification` across it. The six named below are the certain ones, and they deliberately include a B-L6 leaf (`a CLAUDE-ONLY session builds ZERO compact instances`) to show the blast is not confined to this landing's own additions. PREDICTED SURVIVORS, and they are the discrimination that makes this more than a blast radius: both prompt-corpus censuses read files and hold their expected tokens as literals, so they never touch the registry and must stay GREEN. A row that killed even those would be telling us the suite had stopped running rather than that the guard fired.",
+            "find": "            evidenceRef:\n                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-frame-consistency-glm53-flash-20260919.json\",\n",
+            "replace": "",
+            "expectKills": [
+                "is exact, binds the SHARED glm table, and cites its OWN frame-consistency evidence",
+                "THE INHERITANCE IT WOULD HAVE BEEN: it must not cite glm-5.3's campaign",
+                "costs a Claude session nothing, and costs ITSELF exactly one shared instance",
+                "ships no fictitious production registration, and every admitted one carries its OWN evidence",
+                "opencode-go/glm-5.3-flash is MEASURED and selects glm53Compact",
+                "a CLAUDE-ONLY session builds ZERO compact instances"
+            ]
+        },
+        {
+            "id": "l6c-c",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "promotion-reverted",
+            "description": "THE PROMOTION REVERTED - the whole qualification trio removed, restoring the state this branch held at 45e7fb7: the route KNOWN and BARE. This is the row that asks whether the suite can tell the PROMOTION from its absence. Unlike l6c-b nothing throws: removing the trio TOGETHER is well-formed, a bare route is a legitimate design state (`known, and no counter`), and `routeSelfQualification` simply returns null. That is what makes it a test of the ASSERTIONS rather than of the guard. It is the sharpest available check that this landing's claim is actually load-bearing rather than decorative, because the reverted state is not a corruption - it is exactly what the tree shipped one commit ago. PREDICTION: five named kills spanning every surface the promotion touches - the registration record, the inheritance leaf's premise, preparation/selection, the route-table record and T2. Five kills from one reverted registration is the measure of how much this promotion actually changed.",
+            "find": "            bodyProfileId: \"glm53Compact\",\n            admission: \"exact\" as const,\n            evidenceRef:\n                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-frame-consistency-glm53-flash-20260919.json\",\n",
+            "replace": "",
+            "expectKills": [
+                "is exact, binds the SHARED glm table, and cites its OWN frame-consistency evidence",
+                "THE INHERITANCE IT WOULD HAVE BEEN: it must not cite glm-5.3's campaign",
+                "costs a Claude session nothing, and costs ITSELF exactly one shared instance",
+                "ships no fictitious production registration, and every admitted one carries its OWN evidence",
+                "opencode-go/glm-5.3-flash is MEASURED and selects glm53Compact"
+            ]
+        },
+        {
+            "id": "l6c-d",
+            "file": "lib/accounting/model-registrations.ts",
+            "type": "family-inheritance",
+            "description": "THE FLASH ROUTE POINTED AT `glm-5.3`'S EVIDENCE FILE - EP-4's prohibition committed verbatim, and THE SHARPEST ROW IN THIS MANIFEST because it is the one defect this landing could most plausibly have shipped. Consider what it does NOT break: the registry constructs cleanly, the route is well-formed and complete, it binds the correct table, it selects the correct counter, and every token count it produces is RIGHT. Nothing throws, nothing degrades, no number is wrong. It is wrong only in that no measurement of THIS ROUTE stands behind it - the 13 requests that were actually spent are not the ones cited. AND IT IS SHARPER HERE THAN AT B-L6b: there the two routes shared a profile, so binding could not distinguish them; here they share a profile AND byte-identical published tokenizers, so the two routes are indistinguishable by EVERY field except this one. The temptation is at its absolute maximum - the counting function is provably the same one - which is exactly why only a measurement licenses the route. PREDICTION: THREE named kills, and the narrowness IS the finding rather than a weakness - only assertions that read the evidence path can see this at all. DELIBERATELY NOT PREDICTED, and each absence is informative: `ships no fictitious production registration` survives because it asserts `evidenceRef.length > 0` and checks the PROFILE binding, both of which remain true; `costs a Claude session nothing` survives because binding is untouched; and the B-L6 `four DISTINCT evidence references` leaf iterates B-L6's four routes by name, so a fifth route's evidence is outside its population. If the three named kills were not there, this promotion would have shipped with nothing whatsoever guarding its most plausible wrong form.",
+            "find": "                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-roster-frame-consistency-glm53-flash-20260919.json\",\n",
+            "replace": "                \"testing/model-tokenizers/cp-ctx-058/results/phase-b-hosted-parity-glm53-20260919.json\",\n",
+            "expectKills": [
+                "is exact, binds the SHARED glm table, and cites its OWN frame-consistency evidence",
+                "THE INHERITANCE IT WOULD HAVE BEEN: it must not cite glm-5.3's campaign",
+                "opencode-go/glm-5.3-flash is MEASURED and selects glm53Compact"
+            ]
+        }
+    ]
+}

@@ -372,16 +372,35 @@ const BASE_DEEPSEEK = {
     evidenceFile: "phase-b-hosted-parity-deepseek-20260919.json",
 } as const
 /**
- * The sibling that was measured and REFUSED, and it is a better negative than an unmeasured one.
+ * The unpromoted sibling, and this subject has now been re-aimed TWICE for the same good reason.
  *
- * `glm-5.3-flash` moved in the SAME config commit as `deepseek-v4.1-flash`. Its published
- * tokenizer packs to a container digest-IDENTICAL to the registered `glm-5.3`'s, so its TABLE is
- * not in question at all. Its hosted lane nonetheless returned UNDETERMINED — the envelope was not
- * constant (149 vs 148 on byte-identical one-byte control bodies), which invalidates a differencing
- * instrument outright — so no verdict was taken and nothing was registered. An identical table
- * licenses a PROFILE; only a measured route licenses a ROUTE.
+ * ⚠ RE-AIMED AT B-L6c. This probe previously used `glm-5.3-flash`, which was measured and REFUSED
+ * at B-L6b — an excellent negative precisely because its table was never in question. B-L6c then
+ * measured it again on an instrument built for a DRIFTING envelope and it PASSED, so it is now
+ * registered (see `model-registrations.ts`). A negative that gets promoted stops being a negative:
+ * left here, every assertion below would be masked in ordinary use.
+ *
+ * The replacement is deliberately FICTITIOUS. `glm-5.3-air` is not a route anyone runs, has no
+ * registration and no packed asset, and shares the `opencode-go/glm-5.3` prefix — which is exactly
+ * the shape a catch-all would swallow. A real-but-unmeasured route would drift into registration
+ * the moment someone measured it, which is how this probe lost its subject twice; a fictitious one
+ * cannot, so the assertions keep a stable subject while remaining a live test of the rule.
  */
-const UNPROMOTED_ROSTER_ROUTE = { providerId: "opencode-go", modelId: "glm-5.3-flash" } as const
+const UNPROMOTED_ROSTER_ROUTE = { providerId: "opencode-go", modelId: "glm-5.3-air" } as const
+
+/** B-L6c: the route this file previously used as its negative, now measured and promoted. */
+const GLM_FLASH = {
+    providerId: "opencode-go",
+    modelId: "glm-5.3-flash",
+    profileId: "glm53Compact",
+    evidenceFile: "phase-b-roster-frame-consistency-glm53-flash-20260919.json",
+} as const
+/** Its base route: same gateway, same packed table, a DIFFERENT campaign and a different rule. */
+const BASE_GLM = {
+    providerId: "opencode-go",
+    modelId: "glm-5.3",
+    evidenceFile: "phase-b-hosted-parity-glm53-20260919.json",
+} as const
 
 describe("CP-ctx-058 B-L6b — a shared TABLE is not a shared qualification", () => {
     it("the registration is exact, binds the shared profile, and cites its OWN campaign", () => {
@@ -434,14 +453,15 @@ describe("CP-ctx-058 B-L6b — a shared TABLE is not a shared qualification", ()
     })
 
     it("the UNPROMOTED sibling earns nothing, through the real registry", async () => {
-        // Measured and refused is not the same as unmeasured, but the REGISTRY must treat them
-        // identically — an undetermined lane leaves a route exactly as unqualified as an untouched
-        // one. This is the arm that would fail if someone registered it "since the table matches".
+        // An unmeasured route is exactly as unqualified as a measured-and-refused one, and the
+        // registry must treat them identically. This is the arm that would fail if someone
+        // registered a route "since the table matches" — the inference EP-4 exists to refuse, and
+        // the one a shared-profile landing is most tempted by.
         const identity = { ...UNPROMOTED_ROSTER_ROUTE, apiModelId: null }
         assert.equal(
             ROUTE_REGISTRATIONS.has(routeKey(identity.providerId, identity.modelId)),
             false,
-            "glm-5.3-flash must carry no registration",
+            `${identity.modelId} must carry no registration`,
         )
         const { decision } = await liveDecision(identity)
         assert.equal(decision.kind, "declared-fallback")
@@ -457,6 +477,112 @@ describe("CP-ctx-058 B-L6b — a shared TABLE is not a shared qualification", ()
             null,
             "and names no policy, because no policy caught it either",
         )
+    })
+})
+
+describe("CP-ctx-058 B-L6c — the refused route, re-measured on an instrument built for drift", () => {
+    it("is exact, binds the SHARED glm table, and cites its OWN frame-consistency evidence", () => {
+        const key = routeKey(GLM_FLASH.providerId, GLM_FLASH.modelId)
+        const registration = ROUTE_REGISTRATIONS.get(key)
+        assert.ok(registration, `${key} must be registered after B-L6c`)
+        const own = routeSelfQualification(registration)
+        assert.ok(own, `${key} must qualify itself`)
+        assert.equal(own.admission, "exact", "measured on its own frame-consistency lane")
+        assert.equal(own.bodyProfileId, GLM_FLASH.profileId)
+        // THE WHOLE STRING. Binding no longer distinguishes this row from an inherited one — the
+        // base route binds the very same profile — so the evidence path is the ONLY field that does.
+        assert.equal(
+            own.evidenceRef,
+            `testing/model-tokenizers/cp-ctx-058/results/${GLM_FLASH.evidenceFile}`,
+        )
+        // EP-4: this gateway disclosed no API identity, so claiming one would let a future model
+        // row be inherited by name.
+        assert.equal(registration.apiModelId, null)
+        assert.equal(registration.corroboration, null)
+        assert.equal(own.classProxyId, null, "an exact route names no class policy")
+    })
+
+    it("THE INHERITANCE IT WOULD HAVE BEEN: it must not cite glm-5.3's campaign", () => {
+        // This landing's most plausible wrong ship. Pointing the new row at the base route's file
+        // would bind the right table, select the right counter, produce the right numbers, and be
+        // WRONG — no measurement of THIS route would stand behind it, and every other assertion in
+        // this describe would still pass. It is also the sharper case than the deepseek pair's,
+        // because here the two lanes used DIFFERENT INSTRUMENTS: the base route was qualified by
+        // envelope-differencing, which was refuted for this one.
+        const flashOwn = routeSelfQualification(
+            ROUTE_REGISTRATIONS.get(routeKey(GLM_FLASH.providerId, GLM_FLASH.modelId))!,
+        )
+        const baseOwn = routeSelfQualification(
+            ROUTE_REGISTRATIONS.get(routeKey(BASE_GLM.providerId, BASE_GLM.modelId))!,
+        )
+        assert.ok(flashOwn && baseOwn)
+        // PREMISE, asserted rather than assumed: without this the distinctness below is trivially
+        // true of any two unrelated routes.
+        assert.equal(
+            flashOwn.bodyProfileId,
+            baseOwn.bodyProfileId,
+            "premise: these two routes bind the SAME packed table",
+        )
+        assert.notEqual(flashOwn.evidenceRef, baseOwn.evidenceRef)
+        assert.ok(baseOwn.evidenceRef.endsWith(BASE_GLM.evidenceFile))
+        assert.equal(
+            flashOwn.evidenceRef.includes(BASE_GLM.evidenceFile),
+            false,
+            "the flash route must not rest on the base route's campaign",
+        )
+    })
+
+    it("costs a Claude session nothing, and costs ITSELF exactly one shared instance", async () => {
+        // Three claims in one leaf because they are one property: a fifth exact route must not move
+        // the lazy-preparation cost for anyone, including itself.
+        const { profiles, loaded } = recordingProfiles()
+        const registry = await createOrdinaryCounterRegistry({
+            legacyCounter: LEGACY_BODY_COUNTER,
+            logger: noopLogger,
+            profiles,
+        })
+        assert.equal(loaded.length, 0, "constructing the registry must build nothing")
+
+        // (1) A Claude-only session still builds ZERO compact instances — restated at B-L6c rather
+        // than inherited, because the registration count grew again and this is the cost that must
+        // not grow with it.
+        await registry.prepareFor(DIRECT_OPUS)
+        assert.equal(registry.selectPreferred(DIRECT_OPUS).counter.profileId, "claudeUtokV5Opus")
+        for (const profileId of COMPACT_PROFILE_IDS) {
+            assert.equal(
+                loaded.includes(profileId),
+                false,
+                `a Claude session must not build ${profileId}`,
+            )
+        }
+        assert.deepEqual([...loaded].sort(), [...CLAUDE_FACADES].sort())
+
+        // (2) The flash route then builds EXACTLY ONE more — the glm table.
+        const flash = { ...GLM_FLASH, apiModelId: null }
+        await registry.prepareFor(flash)
+        assert.equal(registry.selectPreferred(flash).counter.profileId, GLM_FLASH.profileId)
+        assert.deepEqual(
+            [...loaded].sort(),
+            [...CLAUDE_FACADES, GLM_FLASH.profileId].sort(),
+            `exactly one compact instance, got ${JSON.stringify(loaded)}`,
+        )
+
+        // (3) MEASURED, not assumed: the BASE route now reuses it. Preparation is keyed by
+        // DEPENDENCY (`descriptor.assetId`) and short-circuits on `dependencyReady`; installation
+        // is keyed by `profileId`. Both glm routes resolve to one assetId, so this is a no-op —
+        // the same mechanism the deepseek pair established, asserted here through the real registry
+        // rather than carried over by analogy.
+        const base = { ...BASE_GLM, apiModelId: null }
+        await registry.prepareFor(base)
+        assert.deepEqual(
+            [...loaded].sort(),
+            [...CLAUDE_FACADES, GLM_FLASH.profileId].sort(),
+            `the base route must reuse the prepared table, got ${JSON.stringify(loaded)}`,
+        )
+        // AND IT REALLY SELECTS IT — otherwise "no second load" would be equally satisfied by a
+        // route that silently fell back to the incumbent.
+        assert.equal(registry.selectPreferred(base).counter.profileId, GLM_FLASH.profileId)
+        assert.equal(registry.synchronousFallbacks().length, 0, "the ingress beat the sync path")
     })
 })
 
