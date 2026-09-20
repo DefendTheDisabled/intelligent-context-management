@@ -511,8 +511,9 @@ export function validateSummaryPlaceholders(
     const requiredSet = new Set(requiredBlockIds)
 
     // `replace` is validated BEFORE the carried set. A duplicate or out-of-range entry there
-    // would otherwise surface as a confusing "Block not handled" naming a block the author
-    // did name — reporting the cause rather than its downstream symptom.
+    // would otherwise surface as a confusing "blocks in the range are neither carried nor
+    // replaced" naming a block the author DID name — reporting the cause rather than its
+    // downstream symptom. (String updated by CP-ctx-063 C3, which rewrote that arm.)
     const replaceSet = new Set<number>()
     const duplicateReplaceIds = new Set<number>()
     for (const id of replaceBlockIds) {
