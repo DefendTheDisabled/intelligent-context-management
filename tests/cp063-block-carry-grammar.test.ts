@@ -34,7 +34,12 @@ import { readFileSync, existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Logger, flushLogs, __resetSessionLogState } from "../lib/logger.js"
-import { renderSystemPrompt, loadPrompt, type ToolFlags } from "../lib/prompts/index"
+import {
+    renderSystemPrompt,
+    renderResetPrompt,
+    loadPrompt,
+    type ToolFlags,
+} from "../lib/prompts/index"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import { createCompressTool } from "../lib/tools/compress.js"
@@ -71,6 +76,22 @@ function tailAfter(summary: string, marker: string): string {
 }
 
 const ids = (summary: string): number[] => parseBlockPlaceholders(summary).map((p) => p.blockId)
+
+/**
+ * Premise for a NEGATIVE fixture: the marker is PRESENT, and non-whitespace follows it on its
+ * line. Both halves are load-bearing. Without the presence half, a fixture whose marker was
+ * accidentally deleted still yields "zero directives" and still earns the same refusal — the
+ * test passes for the wrong reason and stops being a statement about POSITION at all. That is
+ * the gap the audit found in the corpus and producer negatives.
+ */
+function assertMidLineMarker(summary: string, marker: string): void {
+    assert.ok(summary.includes(marker), `FIXTURE GUARD: ${marker} is present in the fixture`)
+    assert.notEqual(
+        tailAfter(summary, marker).trim(),
+        "",
+        `FIXTURE GUARD: non-whitespace follows ${marker} on its line`,
+    )
+}
 
 // ===========================================================================
 // C1 — a carry instruction must END ITS LINE
@@ -199,7 +220,10 @@ describe("CP-ctx-063 C1 — corpus fixtures, verbatim", () => {
         // `Invalid block placeholders for selected range: (b34), (b35)` — three days after
         // CP-ctx-060 §16 recorded this class as removed.
         const summary = "the session carried `(b34)`/`(b35)` placeholders into the summary"
-        assert.notEqual(tailAfter(summary, "(b34)").trim(), "", "FIXTURE GUARD: a backtick follows")
+        // BOTH markers are guarded: the incident's whole point is that two out-of-range blocks
+        // were named, and a fixture that silently lost `(b35)` would still yield zero directives.
+        assertMidLineMarker(summary, "(b34)")
+        assertMidLineMarker(summary, "(b35)")
         assert.deepEqual(ids(summary), [])
     })
 
@@ -209,6 +233,9 @@ describe("CP-ctx-063 C1 — corpus fixtures, verbatim", () => {
         // sentence. It now fails loudly instead.
         const summary =
             "The earlier evidence are retained in (b4). All work remained uncommitted at a69608d."
+        // Without this premise the test would pass identically if `(b4)` were deleted from the
+        // fixture: no marker also yields zero directives and the same arm-e refusal.
+        assertMidLineMarker(summary, "(b4)")
         assert.deepEqual(ids(summary), [], "a reference, not an instruction")
         assert.throws(
             () => validateSummaryPlaceholders(parseBlockPlaceholders(summary), [4], blockMap(4), []),
@@ -490,6 +517,18 @@ describe("CP-ctx-063 C5 / C5a / C5b — compress.md", () => {
         assert.ok(!compressSpec().toLowerCase().includes("placeholder"))
     })
 
+    it("queue-result's staged-overlap guidance says CARRYING, not referencing", () => {
+        // Audit SHOULD-FIX 1. `STAGED_COMPRESS_OVERLAP_GUIDANCE` is thrown at `queue-result.ts:252`,
+        // so it is model-visible, and it was the ONE surviving instance of the retired vocabulary
+        // in shipped text. Under C1 a *reference* is exactly what does not carry, so an agent
+        // following it literally wrote a prose mention, left the block undisposed and earned
+        // arm e. CP §3 listed this file:line as a read-only check surface with the criterion
+        // "verify none implies free-position carry"; it failed that criterion.
+        const source = readFileSync(new URL("../lib/tools/queue-result.ts", import.meta.url), "utf8")
+        assert.ok(source.includes("compress the combined region carrying (bN)"))
+        assert.ok(!source.includes("region referencing (bN)"), "the retired verb is gone")
+    })
+
     it("C6 — the schema description ships exactly the pinned bytes", () => {
         const source = readFileSync(new URL("../lib/tools/compress.ts", import.meta.url), "utf8")
         assert.ok(source.includes(SCHEMA_SUMMARY_DESCRIPTION))
@@ -510,15 +549,40 @@ describe("CP-ctx-063 C5 / C5a / C5b — compress.md", () => {
 // The invariant adopted: ONE token for the rule — *end(s) a line with `(bN)`* — homed at
 // `compress.md:55`, CALLED by the schema description and by arm e, and stated nowhere else.
 //
-// The corpus is built from RUNTIME VALUES, not raw source, which is what makes it faithful: the
-// arm clauses are driven through the real validator and the prompts through the real loaders, so
-// developer-facing comments (which are in no model channel, and which legitimately discuss the
-// rule) cannot contaminate the count.
+// THE CORPUS IS FAITHFUL BY TWO DIFFERENT MECHANISMS, and a future author extending it needs to
+// know which one a given entry relies on:
+//
+//   1. DRIVEN AT RUNTIME - the eight prompt surfaces come through the real loaders and the eight
+//      arm clauses through the real validator, so what is scanned is literally what ships.
+//   2. SOURCE-SCANNED, comments excluded - the schema description and every other model-visible
+//      compress/queue refusal are read from their source files with comment lines filtered out.
+//      This is not runtime-driven, and saying so matters: the exclusion is what keeps
+//      developer-facing prose (which is in no model channel, and which legitimately discusses
+//      the rule - these very docblocks do) from contaminating the count.
+//
+// The schema description additionally holds by a third route: it is carried here as a literal
+// and pinned byte-for-byte against `compress.ts` by the C6 test, so a drifted literal fails
+// there rather than silently weakening the scan here.
 // ===========================================================================
 
 describe("CP-ctx-063 — the single-home invariant", () => {
-    const ruleHits = (text: string): number =>
-        (text.match(/\b(?:end|ends|ending)\b[^.\n]{0,24}\ba line\b/gi) ?? []).length
+    // MARKER-ANCHORED PROXIMITY, not a phrasing match.
+    //
+    // The governing property is "does this surface teach POSITION". A phrase list can only
+    // recognise wordings someone anticipated, so it fails OPEN on the unanticipated fourth
+    // statement - which is the only thing a guard for this defect class exists to catch. The
+    // previous regex was measured against ten realistic alternatives and missed nine, including
+    // `ends its line`, the phrasing THIS FILE's own docblocks already use three lines above the
+    // code. It also false-positived on `can end a line of inquiry`, prose stating no rule.
+    //
+    // This fails CLOSED instead: any `(bN)`-shaped marker sharing a line with the word `line`.
+    // The marker alternation covers the rendered forms an agent sees (`(b1)`, `(bN)`) AND the
+    // TEMPLATE form the error strings are written in (`(b${blockId})`) - without that third
+    // branch the compress.ts surfaces would be scanned but unscannable, which is precisely the
+    // near-miss the audit named.
+    const MARKER = /\(b(?:\d+|N|\$\{[^}]*\})\)/
+    const ruleLines = (text: string): string[] =>
+        text.split("\n").filter((l) => MARKER.test(l) && /\bline\b/i.test(l))
 
     const fire = (call: () => void): string => {
         try {
@@ -540,34 +604,132 @@ describe("CP-ctx-063 — the single-home invariant", () => {
         fire(() => validateSummaryPlaceholders(parseBlockPlaceholders("(b3)\n(b3)"), [3], blockMap(3), [])),
     ]
 
+    /**
+     * Non-comment lines of a shipped source file - the surface its model-visible refusal strings
+     * are DEFINED on. Comments are excluded deliberately: developer-facing prose legitimately
+     * discusses the rule (this file's own docblocks do, at length), and scanning it would make
+     * the guard fire on documentation instead of on shipped text.
+     */
+    const sourceStrings = (relPath: string): string =>
+        readFileSync(new URL(`../lib/${relPath}`, import.meta.url), "utf8")
+            .split("\n")
+            .filter((l) => !/^\s*(\*|\/\/|\/\*)/.test(l))
+            .join("\n")
+
     const corpus = (): Array<[string, string]> => [
-        ["system", renderSystemPrompt(ALL_TOOLS)],
+        // All EIGHT shipped prompt files. `renderSystemPrompt` selects mode-optimize OR
+        // mode-cyclic through one ternary (`prompts/index.ts:124`), so a single render can never
+        // reach both - and cyclic is a DEPLOYED mode running the same compress machinery, so a
+        // rule statement added there would ship unguarded. `reset.md` is a separate export that
+        // is not in the PROMPTS map at all.
+        ["system (mode-optimize)", renderSystemPrompt(ALL_TOOLS)],
+        ["system (mode-cyclic)", renderSystemPrompt({ ...ALL_TOOLS, modeOptimize: false })],
+        ["reset", renderResetPrompt()],
         ["compress-tool-spec", compressSpec()],
         ["prune-tool-spec", loadPrompt("prune-tool-spec")],
         ["extract-distill-tool-spec", loadPrompt("extract-distill-tool-spec")],
         ["execute-management-tool-spec", loadPrompt("execute-management-tool-spec")],
         ["content.summary schema description", SCHEMA_SUMMARY_DESCRIPTION],
         ...armClauses().map((message, i) => [`arm ${"abcdefgh"[i]}`, message] as [string, string]),
+        // Every OTHER model-visible compress/queue refusal, scanned from SOURCE rather than
+        // hand-copied, so the guard runs against current bytes and drift cannot slip past a
+        // stale sample. `compress.ts` is the file carrying the surface v0.4 nearly appended the
+        // rejected formulation to - the gap that made the old guard miss its own near-miss.
+        ["compress.ts (source strings)", sourceStrings("tools/compress.ts")],
+        ["compress-utils.ts (source strings)", sourceStrings("tools/compress-utils.ts")],
+        ["queue-result.ts (source strings)", sourceStrings("tools/queue-result.ts")],
     ]
 
     it("POSITIVE CONTROL: every surface in the corpus is real and non-empty", () => {
         // Without this, both assertions below would pass vacuously against an empty corpus.
         const all = corpus()
-        assert.equal(all.length, 14, "five prompts, one schema description, eight arm clauses")
+        assert.equal(
+            all.length,
+            19,
+            "8 prompt surfaces, 1 schema description, 8 arm clauses, 3 source files",
+        )
         for (const [name, text] of all) {
             assert.ok(text.length > 20, `${name} is empty or failed to load`)
         }
+
+        // DISCRIMINATION: the two system renders must genuinely differ, or the mode-cyclic entry
+        // is a duplicate of mode-optimize and covers nothing. This is the check that proves the
+        // corpus gap is actually closed rather than nominally listed.
+        const optimize = all.find(([n]) => n === "system (mode-optimize)")![1]
+        const cyclic = all.find(([n]) => n === "system (mode-cyclic)")![1]
+        assert.notEqual(optimize, cyclic, "the mode ternary really did select a different body")
     })
 
-    it("the carry rule is stated at EXACTLY three surfaces, exactly once each", () => {
-        const stating = corpus().filter(([, text]) => ruleHits(text) > 0)
-        assert.deepEqual(
-            stating.map(([name]) => name).sort(),
-            ["arm e", "compress-tool-spec", "content.summary schema description"],
+    it("the carry rule is stated at exactly the FIVE expected entries, and nowhere else", () => {
+        // SURFACES, not occurrences. `compress.md:55` legitimately carries a marker beside the
+        // word `line` TWICE - once stating the rule, once granting the mention affordance - and
+        // a markdown paragraph is a single line, so an occurrence count would either miscount it
+        // or force the sentence to be split for the guard's convenience.
+        //
+        // FIVE entries, THREE statements. The three model-visible homes are `compress.md:55`,
+        // the `content.summary` schema description, and arm e. The other two entries are the
+        // SOURCE FILES THOSE LAST TWO ARE DEFINED IN - `compress-utils.ts` defines arm e,
+        // `compress.ts` defines the schema description - so each is the same statement seen a
+        // second time through the source lens, not a fourth and fifth home.
+        //
+        // That redundancy is the deliberate price of scanning those files WHOLE. Scanning them
+        // whole is what lets the guard cover every other refusal string they contain, including
+        // `compress.ts`'s eligibility refusal - the exact surface v0.4 nearly appended the
+        // rejected formulation to, and the one the previous corpus could not see at all.
+        // Allowlisted by STATEMENT, not by surface. Allowlisting a whole surface was the first
+        // shape of this guard and it was too coarse: `compress.ts` has to be on any surface-level
+        // allowlist because it DEFINES the schema description, and that entry would then excuse
+        // any further positional statement added anywhere else in the same file - including at
+        // the eligibility refusal, the exact near-miss surface. Verified by falsification: with
+        // v0.4's wording re-committed there, the surface-allowlisted form did not fire.
+        //
+        // Matching each flagged LINE against the three genuine statements removes that shelter.
+        // A new statement fails because its line matches none of them, wherever it is written.
+        const KNOWN: Array<[string, RegExp]> = [
+            ["compress.md:55", /end a line with `\(bN\)` where its text belongs/],
+            ["schema description", /carries any block in the range whose \(bN\) ends a line/],
+            ["arm e", /Carry each by ending a line with \(bN\) where its text belongs/],
+        ]
+
+        const flagged = corpus().flatMap(([surface, text]) =>
+            ruleLines(text).map((line) => ({ surface, line: line.trim() })),
         )
-        for (const [name, text] of stating) {
-            assert.equal(ruleHits(text), 1, `${name} states the rule once, not twice`)
+
+        // A failure NAMES the offending surface and quotes the line, because the whole purpose
+        // of this guard is to find a statement nobody anticipated.
+        const unclassified = flagged
+            .filter(({ line }) => !KNOWN.some(([, re]) => re.test(line)))
+            .map(({ surface, line }) => `${surface}: ${line}`)
+        assert.deepEqual(unclassified, [], "a line states the rule in an unrecognised form")
+
+        // And each genuine statement is still present, so the guard cannot pass by the rule
+        // having quietly disappeared from the corpus altogether.
+        for (const [name, re] of KNOWN) {
+            assert.ok(
+                flagged.some(({ line }) => re.test(line)),
+                `${name} still states the rule`,
+            )
         }
+    })
+
+    it("FALSE-POSITIVE LOAD: the broadened detector stays quiet across the closed corpus", () => {
+        // A fail-closed detector is only usable if it is also QUIET, so the load is measured
+        // rather than assumed. Every flagged line across all 19 surfaces must be one of the
+        // three genuine statements; anything else is noise this detector would cost us.
+        //
+        // Measured today: 5 flagged lines, 3 distinct statements, 0 noise. The five are the
+        // three model-visible homes plus the two SOURCE DEFINITION lines of the latter two -
+        // the same statements seen a second time through the source lens.
+        const KNOWN =
+            /end a line with `\(bN\)` where its text belongs|carries any block in the range whose \(bN\) ends a line|Carry each by ending a line with \(bN\) where its text belongs/
+
+        const flagged = corpus().flatMap(([surface, text]) =>
+            ruleLines(text).map((l) => `${surface}: ${l.trim()}`),
+        )
+        const noise = flagged.filter((entry) => !KNOWN.test(entry))
+
+        assert.deepEqual(noise, [], "zero false positives across the closed corpus")
+        assert.equal(flagged.length, 5, "and the flagged set is exactly the five known lines")
     })
 
     it("the REJECTED stricter rule reaches no shipped prompt or error text", () => {
@@ -760,6 +922,13 @@ function compressHarness(
     return { state, logged, run }
 }
 
+/**
+ * The mid-sentence mention that USED to be accepted and silently spliced — the exact shape of
+ * `call_FUKRX3o`. Hoisted so both the producer negative and the C4 refusal test can state their
+ * premise against the same bytes rather than repeating an unguarded literal.
+ */
+const MID_LINE_MENTION = "Carrying (b1) forward into a genuinely new conclusion."
+
 describe("CP-ctx-063 — the production path, end to end", () => {
     it("a line-final carry with genuine synthesis stages, and the stored text is spliced in", async () => {
         const f = compressHarness()
@@ -776,10 +945,11 @@ describe("CP-ctx-063 — the production path, end to end", () => {
         // the shape that used to be accepted with the block's whole body compiled into the
         // middle of the sentence.
         const f = compressHarness()
-        await assert.rejects(
-            () => f.run("Carrying (b1) forward into a genuinely new conclusion."),
-            /neither carried nor replaced/,
-        )
+        // Premise first: this fixture really does carry a MID-LINE marker. Without it the test
+        // would pass unchanged against a summary with no marker at all, and would no longer be
+        // a statement about position.
+        assertMidLineMarker(MID_LINE_MENTION, "(b1)")
+        await assert.rejects(() => f.run(MID_LINE_MENTION), /neither carried nor replaced/)
         assert.equal(f.state.stagedOps.length, 0, "nothing staged")
     })
 
@@ -788,7 +958,8 @@ describe("CP-ctx-063 — the production path, end to end", () => {
         // INFO that is itself conditional on the range holding a protected output. Without this
         // line C1's effect cannot be confirmed in the field at all.
         const f = compressHarness()
-        await assert.rejects(() => f.run("Carrying (b1) forward into a genuinely new conclusion."))
+        assertMidLineMarker(MID_LINE_MENTION, "(b1)")
+        await assert.rejects(() => f.run(MID_LINE_MENTION), /neither carried nor replaced/)
 
         const lines = f.logged.filter((l) => l.message === "compress refused - block placeholder")
         assert.equal(lines.length, 1, "exactly one line, not one per arm")
