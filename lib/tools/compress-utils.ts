@@ -407,6 +407,18 @@ export function parseBlockPlaceholders(summary: string): ParsedBlockPlaceholder[
             continue
         }
 
+        // A carry marker is a block-level instruction: it splices a whole stored summary at
+        // its position. It therefore counts only when it ends its line. Anywhere else the
+        // same characters are prose about a block, which compress summaries write constantly.
+        const lineEnd = summary.indexOf("\n", match.index + full.length)
+        const rest = summary.slice(
+            match.index + full.length,
+            lineEnd === -1 ? summary.length : lineEnd,
+        )
+        if (rest.trim().length > 0) {
+            continue
+        }
+
         placeholders.push({
             raw: full,
             blockId: parsed,
