@@ -1,0 +1,84 @@
+{
+    "landing": "CP-ctx-058 B-L4 - Kimi K3 and the `tiktoken` rule",
+    "note": "knownRed is EMPTY and that is a declaration: the clean tree runs 4536/4535 pass/0 fail/0 cancelled/1 skip across three identical forced-TAP runs, so any failing leaf under a mutation is that mutation's. Every `find` WAS PROVEN TO MATCH EXACTLY ONCE before this manifest was authored, which is a correctness precondition rather than a nicety - the harness replaces ALL occurrences, so a second match would mutate more than the row claims. WHAT IS DELIBERATELY NOT HERE, AND WHY IT IS NOT A GAP. (1) THE RULE ITSELF is engine-internal: the tiktoken merge, the whole-piece short-circuit, the byte-string rank lookup, the pre-tokenizer pattern and the two chunk constants all live inside a compiled 934,801-byte wasm artifact this harness cannot rebuild. That is b1j's standing boundary. They are guarded instead by evidence this manifest cannot express: conformance 210/210 through two independent instruments that share no code (a minimal ABI harness and the production dist/ facade, agreeing on signature 0cc893ed), and twelve table-level controls of which five refuse at bind and six move rows - with FIVE of those six reproducing the Python tiktoken oracle's row movement EXACTLY on the same population (Han alternative removed 83/83, outerChunk +-1 1/1, maxRun +-1 1/1, maxRun halved 1/1, chunking disabled 2/2). (2) THE PACKER is unreachable - no test runs `pack-tiktoken.mjs` - and carries its guards at the point of use: it asserts both pinned digests before interpreting either file, extracts the pattern and both chunk constants from the pinned wrapper rather than retyping them, requires all 256 single-byte entries and a contiguous rank permutation, and round-trips its own container before publishing. (3) CONFORMANCE IS NOT A GUARD FOR THE WHOLE-PIECE SHORT-CIRCUIT, and unlike GLM's case the reason is that the feature is COUNT-INERT rather than that the corpus is blind: all 163,584 surfaces reconstruct to exactly one symbol under plain BPE (0 load-bearing, against GLM's 893), measured with two firing controls - a synthetic unreachable entry scores 3, and deleting one 2-byte entry makes 97 load-bearing. So removing the short-circuit kills nothing, no row here claims otherwise, and the suite leaf that records it says so in as many words. (4) BOTH CHUNK SEAMS ARE GUARDED BY CONFORMANCE rather than by a row here, and that is measured too: the oracle's `kimi-official-400k-seam` row is 400,100 code points and `long-cjk-256k-plus` holds a 90,000-point run, so perturbing either constant moves rows. That contradicts the expectation that a corpus of median 17 code points could not reach either seam.",
+    "knownRed": [],
+    "mutations": [
+        {
+            "id": "b4a",
+            "file": "lib/accounting/registry.ts",
+            "type": "registration-removal",
+            "description": "KIMI'S REGISTRATION REMOVED from `DEFAULT_PROFILE_REGISTRATIONS`, which is this manifest's positive calibration (row 0), so the whole mutate -> run -> parse -> score path is proven able to register a kill against the declared baseline before any other number is printed. It also re-runs the exact defect the B-L4 facade check caught in item 2, where the profile and its inventory entry existed and nothing could reach them. PREDICTION: exactly ONE kill. Every other leaf in the B-L4 file reaches Kimi through the facade (`loadKimiK3CompactCounterSync`) rather than through the registry, so they are indifferent to this - which is what makes a single kill meaningful rather than a wide blast.",
+            "find": "        Object.freeze({\n            descriptor: KIMI_K3_COMPACT_DESCRIPTOR,\n            load: loadKimiK3CompactCounter,\n            loadSync: loadKimiK3CompactCounterSync,\n        }),\n",
+            "replace": "",
+            "expectKills": ["Kimi is registered in the default registry, and routed by nothing"]
+        },
+        {
+            "id": "b4b",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "rule-binding",
+            "description": "KIMI DECLARED AS RULE 2 - the Kimi-side twin of b1k, and the row that establishes item 1's rule-binding close covers rule 3 and not only the rule it was found on. Rule 2 IS implemented, so the `rule_mask()` membership test PASSES and the mutation survives every check that existed before B-L4; it is stopped only by the new comparison of the verified table's header byte against the declared rule number. That is precisely the gap item 0 measured and item 1 closed. PREDICTION: every leaf that LOADS Kimi dies with an `asset-integrity` refusal - the four leaves that read the shipped TABLE BYTES directly survive, because `table()` reads the file rather than going through the loader, and so do the premise leaf and the registry leaf. MEASURED 5, AND THE PREDICTION WAS WRONG IN A WAY WORTH KEEPING. It also named the two ISOLATION leaves, on the reasoning that they load Kimi and would see a rule-disagreement message where they expect `/integrity mismatch/`. They survive, and the reason is the trust order: those leaves deliberately corrupt the asset first, so `verifyDigest` refuses BEFORE `bindInstance` is ever called and the rule comparison is never reached. That is b2b's precedent exactly - the digest gate runs before bind, so the two refusal causes are independently attributable - and it means a rule-binding mutation CANNOT reach a leaf whose asset is already corrupt. `expectKills` is corrected to the measured five; the wrong prediction is recorded here rather than erased, because it is the evidence for the ordering claim.",
+            "find": "[\"tiktoken-r1\", 3],",
+            "replace": "[\"tiktoken-r1\", 2],",
+            "expectKills": [
+                "counts all 210 oracle rows exactly, through the registered facade",
+                "the async Kimi facade returns the same counts as the sync one",
+                "BOTH CHUNK SEAMS ARE EXERCISED BY THE ORACLE, and their counts are pinned",
+                "THE WHOLE-PIECE SHORT-CIRCUIT IS COUNT-INERT, which is why nothing below guards it",
+                "shares ONE compiled module across FOUR vocabularies, binding an instance for each"
+            ]
+        },
+        {
+            "id": "b4c",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "gate-inversion",
+            "description": "THE RULE-BINDING COMPARISON INVERTED so that a table whose header AGREES with its inventory entry is refused and only a disagreeing one binds. b4b proves the guard catches a wrong declaration; this proves the guard is actually REACHED on the correct path rather than sitting in dead code - a distinction a removal mutation cannot draw, because deleting a guard that nothing violates changes no outcome. PREDICTION: wide and deliberately so. Every compact profile loads through `bindInstance`, so all four models fail to load and every leaf that loads any of them dies. Kills in B-L1's, B-L2's and B-L3's files are EXPECTED TOO and are not named here, because naming a leaf that lives in another landing's file would re-report its coverage as this row's. MEASURED 28 ACROSS ALL FOUR LANDINGS' FILES, which is the blast the prediction described, and it reaches the recycle suite too because a re-bind goes through `bindInstance` as a first bind does. The six named below are the B-L4 leaves. ONE PREDICTED LEAF SURVIVES and the reason is the same trust order b4b ran into: the DEPENDENCY-LOCAL leaf corrupts the ENGINE, so `verifyDigest` refuses before `bindInstance` is reached. Its sibling the VOCABULARY-LOCAL leaf IS killed, because after asserting the corrupt-table refusal it goes on to load the other three models from INTACT assets - which is exactly where an inverted rule check bites.",
+            "find": "ruleDeclaredByTable !== ruleNumber",
+            "replace": "ruleDeclaredByTable === ruleNumber",
+            "expectKills": [
+                "counts all 210 oracle rows exactly, through the registered facade",
+                "the async Kimi facade returns the same counts as the sync one",
+                "BOTH CHUNK SEAMS ARE EXERCISED BY THE ORACLE, and their counts are pinned",
+                "THE WHOLE-PIECE SHORT-CIRCUIT IS COUNT-INERT, which is why nothing below guards it",
+                "shares ONE compiled module across FOUR vocabularies, binding an instance for each",
+                "FAILURE IS VOCABULARY-LOCAL across FOUR vocabularies on one engine"
+            ]
+        },
+        {
+            "id": "b4d",
+            "file": "lib/accounting/kimi-k3-compact.ts",
+            "type": "wrong-vocabulary",
+            "description": "KIMI'S FACADE POINTED AT GLM'S PROFILE - the silent-wrong-number failure the per-vocabulary-instance architecture exists to prevent, reproduced at the one place a typo could actually cause it. The counts would all remain plausible; they would simply be another model's, and under a DIFFERENT RULE, which is new at B-L4. PREDICTION: the widest row here, because it measures whether the B-L4 file can tell WHICH vocabulary it is counting. Note one leaf it does NOT kill: the async-vs-sync leaf compares the two load paths against each other, and both would return GLM's counts, so they still AGREE - a reminder that an internal-consistency check cannot detect a consistent substitution.",
+            "find": "const PROFILE_ID = \"kimiK3Compact\"",
+            "replace": "const PROFILE_ID = \"glm53Compact\"",
+            "expectKills": [
+                "counts all 210 oracle rows exactly, through the registered facade",
+                "THE WHOLE VOCABULARY IS PACKED: 163,584 surfaces and 1,105,983 bytes, pinned from the shipped table",
+                "RULE 3 CARRIES NO MERGES TABLE AND NO BYTE IDS, pinned from the shipped table",
+                "THE CHUNK CONSTANTS TRAVEL IN THE TABLE: 400,000 code points and a 25,000 run cap",
+                "BOTH CHUNK SEAMS ARE EXERCISED BY THE ORACLE, and their counts are pinned",
+                "THE WHOLE-PIECE SHORT-CIRCUIT IS COUNT-INERT, which is why nothing below guards it",
+                "THE TABLE'S OWN RULE BYTE AGREES WITH ITS INVENTORY ENTRY",
+                "shares ONE compiled module across FOUR vocabularies, binding an instance for each",
+                "FAILURE IS VOCABULARY-LOCAL across FOUR vocabularies on one engine",
+                "Kimi is registered in the default registry, and routed by nothing"
+            ]
+        },
+        {
+            "id": "b4e",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "rule-binding",
+            "description": "THE `tiktoken-r1` ENTRY REMOVED FROM `RULE_NUMBERS` ENTIRELY, so the inventory names a rule the host cannot map to any number. This is not a duplicate of b4b: b4b supplies a WRONG but implemented number and is caught by the table-header comparison, while this supplies NONE and is caught earlier, at `requiredRuleNumber`, with a `manifest-invalid` code rather than `asset-integrity`. The b2b precedent is the reason both are worth rows - two refusal causes reaching the same leaves are independently attributable only if each is exercised. It also reproduces verbatim the defect the item 2 facade check found, where the crate and packer were complete and only the host's half of the rule declaration was missing. PREDICTION: the same seven loading leaves as b4b, refused with a different message.",
+            "find": "    [\"tiktoken-r1\", 3],\n",
+            "replace": "",
+            "expectKills": [
+                "counts all 210 oracle rows exactly, through the registered facade",
+                "the async Kimi facade returns the same counts as the sync one",
+                "BOTH CHUNK SEAMS ARE EXERCISED BY THE ORACLE, and their counts are pinned",
+                "THE WHOLE-PIECE SHORT-CIRCUIT IS COUNT-INERT, which is why nothing below guards it",
+                "shares ONE compiled module across FOUR vocabularies, binding an instance for each",
+                "FAILURE IS VOCABULARY-LOCAL across FOUR vocabularies on one engine",
+                "FAILURE IS DEPENDENCY-LOCAL: a broken ENGINE disables all four, and not Claude"
+            ]
+        }
+    ]
+}

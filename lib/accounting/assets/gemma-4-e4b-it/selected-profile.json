@@ -1,0 +1,37 @@
+{
+    "schemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
+    "asset": {
+        "assetId": "vocabulary-sha256:7b0ff6b7c31535c93c756e2c32ee4bdeb2eb072865ac50ff9924404ee1e92607",
+        "kind": "vocabulary",
+        "ruleId": "hf-bpe-spm-r1",
+        "vocabulary": "gemma-4-e4b-it/gemma-4-e4b-it.bpec.zst",
+        "bytes": 4129242,
+        "sha256": "68e5ce0eeba47e9be43f03ac224e21663b7cf25e8856ca8946842b96c02fc4e3",
+        "dataFiles": [],
+        "loaderAssetId": "wasm-sha256:a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
+        "closureSha256": "7b0ff6b7c31535c93c756e2c32ee4bdeb2eb072865ac50ff9924404ee1e92607"
+    },
+    "profiles": [
+        {
+            "profileId": "gemma4E4bItCompact",
+            "algorithmRevision": "gemma-4-e4b-it-bpec-hf-bpe-spm-r1"
+        }
+    ],
+    "source": {
+        "repository": "google/gemma-4-E4B-it",
+        "revision": "ee0ef6023621cff504d758262d4e04895a5af4a2",
+        "evidenceRef": "tests/fixtures/cp058-phase-b/gemma4E4bItLiteral.json"
+    },
+    "licenses": [
+        {
+            "file": "NOTICES.md",
+            "bytes": 11942,
+            "sha256": "7c0485da9f6c951ac57a9fb66c0447aeeb2a8e5a39f53bce502830c534e3061d"
+        },
+        {
+            "file": "Apache-2.0.txt",
+            "bytes": 11357,
+            "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+    ]
+}

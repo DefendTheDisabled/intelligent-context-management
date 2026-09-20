@@ -1,0 +1,902 @@
+{
+ "schemaVersion": "cp-ctx-058:phase-b-expectation-v1",
+ "generated": "2026-09-17T17:26:59-05:00",
+ "profileId": "gemma4E4bItLiteral",
+ "oracleRoute": "gemma-4",
+ "source": {
+  "b1Relay": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md",
+  "scratchRoot": "C:/Users/Sean/AppData/Local/Temp/opencode/cp058-b1-20260911",
+  "fixtureSet": {
+   "file": "fixtures/raw-body-fixtures.json",
+   "bytes": 2726115,
+   "sha256": "1ec42bb149f53b0f5e1e1eb331eadcd2b819b48cf917092417377e26b90b71dd"
+  },
+  "expectedCounts": {
+   "file": "results/oracle-counts.json",
+   "bytes": 377245,
+   "sha256": "95786c171b93e9d54f78bc94c8f8184fad8ed2a4ecf66210780bfd9e60865915"
+  },
+  "oracle": {
+   "python": "3.12.10",
+   "implementation": "CPython",
+   "tiktoken": "0.14.0",
+   "tokenizers": "0.23.2",
+   "transformers": "5.17.0",
+   "policy": "raw body; no chat template/BOS/EOS/post-processor specials; all serialized added-token strings handled as ordinary text; ECMAScript ToWellFormed before UTF-8 conversion",
+   "kimiImplementation": "pinned tokenization_kimi.py _encode_text_piece(..., allow_special_tokens=False)",
+   "jsonImplementation": "Hugging Face tokenizers Tokenizer loaded from pinned tokenizer.json with added_tokens cleared, encode(..., add_special_tokens=False)"
+  }
+ },
+ "note": "Expected literal raw-body token counts from B1's local official Python oracle. population is asserted before a zero-mismatch result is accepted, so an empty or truncated selector cannot read as a pass.",
+ "population": 217,
+ "expected": [
+  {
+   "id": "empty",
+   "count": 0
+  },
+  {
+   "id": "ascii-00",
+   "count": 1
+  },
+  {
+   "id": "ascii-01",
+   "count": 1
+  },
+  {
+   "id": "ascii-02",
+   "count": 2
+  },
+  {
+   "id": "ascii-03",
+   "count": 4
+  },
+  {
+   "id": "ascii-04",
+   "count": 10
+  },
+  {
+   "id": "ascii-05",
+   "count": 10
+  },
+  {
+   "id": "ascii-06",
+   "count": 26
+  },
+  {
+   "id": "ascii-07",
+   "count": 12
+  },
+  {
+   "id": "ascii-08",
+   "count": 13
+  },
+  {
+   "id": "ascii-09",
+   "count": 11
+  },
+  {
+   "id": "ascii-10",
+   "count": 18
+  },
+  {
+   "id": "ascii-11",
+   "count": 8
+  },
+  {
+   "id": "whitespace-00",
+   "count": 1
+  },
+  {
+   "id": "whitespace-01",
+   "count": 1
+  },
+  {
+   "id": "whitespace-02",
+   "count": 1
+  },
+  {
+   "id": "whitespace-03",
+   "count": 1
+  },
+  {
+   "id": "whitespace-04",
+   "count": 1
+  },
+  {
+   "id": "whitespace-05",
+   "count": 2
+  },
+  {
+   "id": "whitespace-06",
+   "count": 3
+  },
+  {
+   "id": "whitespace-07",
+   "count": 4
+  },
+  {
+   "id": "whitespace-08",
+   "count": 5
+  },
+  {
+   "id": "whitespace-09",
+   "count": 2
+  },
+  {
+   "id": "whitespace-10",
+   "count": 133
+  },
+  {
+   "id": "whitespace-11",
+   "count": 133
+  },
+  {
+   "id": "whitespace-12",
+   "count": 8192
+  },
+  {
+   "id": "code-00",
+   "count": 14
+  },
+  {
+   "id": "code-01",
+   "count": 20
+  },
+  {
+   "id": "code-02",
+   "count": 29
+  },
+  {
+   "id": "code-03",
+   "count": 22
+  },
+  {
+   "id": "code-04",
+   "count": 24
+  },
+  {
+   "id": "cjk-00",
+   "count": 1
+  },
+  {
+   "id": "cjk-01",
+   "count": 1
+  },
+  {
+   "id": "cjk-02",
+   "count": 2
+  },
+  {
+   "id": "cjk-03",
+   "count": 1
+  },
+  {
+   "id": "cjk-04",
+   "count": 1
+  },
+  {
+   "id": "cjk-05",
+   "count": 6
+  },
+  {
+   "id": "cjk-06",
+   "count": 10
+  },
+  {
+   "id": "cjk-07",
+   "count": 7
+  },
+  {
+   "id": "cjk-08",
+   "count": 3
+  },
+  {
+   "id": "cjk-09",
+   "count": 3
+  },
+  {
+   "id": "cjk-10",
+   "count": 4
+  },
+  {
+   "id": "cjk-11",
+   "count": 1
+  },
+  {
+   "id": "cjk-12",
+   "count": 5
+  },
+  {
+   "id": "cjk-13",
+   "count": 3
+  },
+  {
+   "id": "cjk-14",
+   "count": 12
+  },
+  {
+   "id": "cjk-15",
+   "count": 8
+  },
+  {
+   "id": "cjk-16",
+   "count": 6
+  },
+  {
+   "id": "cjk-17",
+   "count": 6
+  },
+  {
+   "id": "cjk-18",
+   "count": 4
+  },
+  {
+   "id": "unicode-00",
+   "count": 1
+  },
+  {
+   "id": "unicode-01",
+   "count": 2
+  },
+  {
+   "id": "unicode-02",
+   "count": 3
+  },
+  {
+   "id": "unicode-03",
+   "count": 2
+  },
+  {
+   "id": "unicode-04",
+   "count": 4
+  },
+  {
+   "id": "unicode-05",
+   "count": 2
+  },
+  {
+   "id": "unicode-06",
+   "count": 4
+  },
+  {
+   "id": "unicode-07",
+   "count": 2
+  },
+  {
+   "id": "unicode-08",
+   "count": 2
+  },
+  {
+   "id": "unicode-09",
+   "count": 3
+  },
+  {
+   "id": "unicode-10",
+   "count": 60
+  },
+  {
+   "id": "unicode-11",
+   "count": 16
+  },
+  {
+   "id": "unicode-12",
+   "count": 22
+  },
+  {
+   "id": "unicode-13",
+   "count": 9
+  },
+  {
+   "id": "unicode16-00",
+   "count": 4
+  },
+  {
+   "id": "unicode16-01",
+   "count": 4
+  },
+  {
+   "id": "unicode16-02",
+   "count": 4
+  },
+  {
+   "id": "unicode16-03",
+   "count": 4
+  },
+  {
+   "id": "unicode16-04",
+   "count": 4
+  },
+  {
+   "id": "unicode16-05",
+   "count": 4
+  },
+  {
+   "id": "unicode16-06",
+   "count": 11
+  },
+  {
+   "id": "emoji-00",
+   "count": 1
+  },
+  {
+   "id": "emoji-01",
+   "count": 2
+  },
+  {
+   "id": "emoji-02",
+   "count": 7
+  },
+  {
+   "id": "emoji-03",
+   "count": 4
+  },
+  {
+   "id": "emoji-04",
+   "count": 4
+  },
+  {
+   "id": "emoji-05",
+   "count": 2
+  },
+  {
+   "id": "emoji-06",
+   "count": 2
+  },
+  {
+   "id": "emoji-07",
+   "count": 3
+  },
+  {
+   "id": "emoji-08",
+   "count": 4
+  },
+  {
+   "id": "emoji-09",
+   "count": 4
+  },
+  {
+   "id": "malformed-00",
+   "count": 3
+  },
+  {
+   "id": "malformed-01",
+   "count": 1
+  },
+  {
+   "id": "malformed-02",
+   "count": 1
+  },
+  {
+   "id": "malformed-03",
+   "count": 1
+  },
+  {
+   "id": "malformed-04",
+   "count": 1
+  },
+  {
+   "id": "malformed-05",
+   "count": 3
+  },
+  {
+   "id": "malformed-06",
+   "count": 3
+  },
+  {
+   "id": "marker-explicit-000",
+   "count": 6
+  },
+  {
+   "id": "marker-embedded-000",
+   "count": 8
+  },
+  {
+   "id": "marker-explicit-001",
+   "count": 6
+  },
+  {
+   "id": "marker-embedded-001",
+   "count": 8
+  },
+  {
+   "id": "marker-explicit-002",
+   "count": 6
+  },
+  {
+   "id": "marker-embedded-002",
+   "count": 8
+  },
+  {
+   "id": "marker-explicit-003",
+   "count": 4
+  },
+  {
+   "id": "marker-embedded-003",
+   "count": 6
+  },
+  {
+   "id": "marker-explicit-004",
+   "count": 3
+  },
+  {
+   "id": "marker-embedded-004",
+   "count": 5
+  },
+  {
+   "id": "marker-explicit-005",
+   "count": 3
+  },
+  {
+   "id": "marker-embedded-005",
+   "count": 5
+  },
+  {
+   "id": "marker-explicit-006",
+   "count": 3
+  },
+  {
+   "id": "marker-embedded-006",
+   "count": 5
+  },
+  {
+   "id": "marker-explicit-007",
+   "count": 6
+  },
+  {
+   "id": "marker-embedded-007",
+   "count": 8
+  },
+  {
+   "id": "marker-explicit-008",
+   "count": 5
+  },
+  {
+   "id": "marker-embedded-008",
+   "count": 7
+  },
+  {
+   "id": "marker-explicit-009",
+   "count": 4
+  },
+  {
+   "id": "marker-embedded-009",
+   "count": 6
+  },
+  {
+   "id": "marker-explicit-010",
+   "count": 8
+  },
+  {
+   "id": "marker-embedded-010",
+   "count": 10
+  },
+  {
+   "id": "marker-explicit-011",
+   "count": 4
+  },
+  {
+   "id": "marker-embedded-011",
+   "count": 6
+  },
+  {
+   "id": "marker-explicit-012",
+   "count": 3
+  },
+  {
+   "id": "marker-embedded-012",
+   "count": 5
+  },
+  {
+   "id": "marker-explicit-013",
+   "count": 7
+  },
+  {
+   "id": "marker-embedded-013",
+   "count": 9
+  },
+  {
+   "id": "marker-explicit-014",
+   "count": 7
+  },
+  {
+   "id": "marker-embedded-014",
+   "count": 9
+  },
+  {
+   "id": "marker-explicit-015",
+   "count": 4
+  },
+  {
+   "id": "marker-embedded-015",
+   "count": 6
+  },
+  {
+   "id": "marker-explicit-016",
+   "count": 3
+  },
+  {
+   "id": "marker-embedded-016",
+   "count": 5
+  },
+  {
+   "id": "marker-explicit-017",
+   "count": 3
+  },
+  {
+   "id": "marker-embedded-017",
+   "count": 5
+  },
+  {
+   "id": "marker-explicit-018",
+   "count": 3
+  },
+  {
+   "id": "marker-embedded-018",
+   "count": 5
+  },
+  {
+   "id": "gemma-4-added-0000",
+   "count": 5
+  },
+  {
+   "id": "gemma-4-added-0001",
+   "count": 5
+  },
+  {
+   "id": "gemma-4-added-0002",
+   "count": 5
+  },
+  {
+   "id": "gemma-4-added-0003",
+   "count": 5
+  },
+  {
+   "id": "gemma-4-added-0004",
+   "count": 5
+  },
+  {
+   "id": "gemma-4-added-0005",
+   "count": 6
+  },
+  {
+   "id": "gemma-4-added-0006",
+   "count": 5
+  },
+  {
+   "id": "gemma-4-added-0007",
+   "count": 8
+  },
+  {
+   "id": "gemma-4-added-0008",
+   "count": 7
+  },
+  {
+   "id": "gemma-4-added-0009",
+   "count": 8
+  },
+  {
+   "id": "gemma-4-added-0010",
+   "count": 7
+  },
+  {
+   "id": "gemma-4-added-0011",
+   "count": 5
+  },
+  {
+   "id": "gemma-4-added-0012",
+   "count": 6
+  },
+  {
+   "id": "gemma-4-added-0013",
+   "count": 6
+  },
+  {
+   "id": "gemma-4-added-0014",
+   "count": 5
+  },
+  {
+   "id": "gemma-4-added-0015",
+   "count": 6
+  },
+  {
+   "id": "gemma-4-added-0016",
+   "count": 5
+  },
+  {
+   "id": "gemma-4-added-0017",
+   "count": 6
+  },
+  {
+   "id": "gemma-4-added-0018",
+   "count": 6
+  },
+  {
+   "id": "gemma-4-added-0019",
+   "count": 6
+  },
+  {
+   "id": "gemma-4-added-0020",
+   "count": 6
+  },
+  {
+   "id": "gemma-4-added-0021",
+   "count": 5
+  },
+  {
+   "id": "gemma-4-added-0022",
+   "count": 5
+  },
+  {
+   "id": "gemma-4-added-0023",
+   "count": 6
+  },
+  {
+   "id": "fuzz-000",
+   "count": 333
+  },
+  {
+   "id": "fuzz-001",
+   "count": 458
+  },
+  {
+   "id": "fuzz-002",
+   "count": 332
+  },
+  {
+   "id": "fuzz-003",
+   "count": 341
+  },
+  {
+   "id": "fuzz-004",
+   "count": 139
+  },
+  {
+   "id": "fuzz-005",
+   "count": 257
+  },
+  {
+   "id": "fuzz-006",
+   "count": 117
+  },
+  {
+   "id": "fuzz-007",
+   "count": 200
+  },
+  {
+   "id": "fuzz-008",
+   "count": 310
+  },
+  {
+   "id": "fuzz-009",
+   "count": 442
+  },
+  {
+   "id": "fuzz-010",
+   "count": 18
+  },
+  {
+   "id": "fuzz-011",
+   "count": 337
+  },
+  {
+   "id": "fuzz-012",
+   "count": 269
+  },
+  {
+   "id": "fuzz-013",
+   "count": 156
+  },
+  {
+   "id": "fuzz-014",
+   "count": 444
+  },
+  {
+   "id": "fuzz-015",
+   "count": 31
+  },
+  {
+   "id": "fuzz-016",
+   "count": 200
+  },
+  {
+   "id": "fuzz-017",
+   "count": 358
+  },
+  {
+   "id": "fuzz-018",
+   "count": 178
+  },
+  {
+   "id": "fuzz-019",
+   "count": 67
+  },
+  {
+   "id": "fuzz-020",
+   "count": 192
+  },
+  {
+   "id": "fuzz-021",
+   "count": 341
+  },
+  {
+   "id": "fuzz-022",
+   "count": 15
+  },
+  {
+   "id": "fuzz-023",
+   "count": 225
+  },
+  {
+   "id": "fuzz-024",
+   "count": 366
+  },
+  {
+   "id": "fuzz-025",
+   "count": 420
+  },
+  {
+   "id": "fuzz-026",
+   "count": 16
+  },
+  {
+   "id": "fuzz-027",
+   "count": 123
+  },
+  {
+   "id": "fuzz-028",
+   "count": 283
+  },
+  {
+   "id": "fuzz-029",
+   "count": 190
+  },
+  {
+   "id": "fuzz-030",
+   "count": 139
+  },
+  {
+   "id": "fuzz-031",
+   "count": 467
+  },
+  {
+   "id": "fuzz-032",
+   "count": 48
+  },
+  {
+   "id": "fuzz-033",
+   "count": 432
+  },
+  {
+   "id": "fuzz-034",
+   "count": 420
+  },
+  {
+   "id": "fuzz-035",
+   "count": 72
+  },
+  {
+   "id": "fuzz-036",
+   "count": 373
+  },
+  {
+   "id": "fuzz-037",
+   "count": 385
+  },
+  {
+   "id": "fuzz-038",
+   "count": 414
+  },
+  {
+   "id": "fuzz-039",
+   "count": 350
+  },
+  {
+   "id": "fuzz-040",
+   "count": 234
+  },
+  {
+   "id": "fuzz-041",
+   "count": 272
+  },
+  {
+   "id": "fuzz-042",
+   "count": 211
+  },
+  {
+   "id": "fuzz-043",
+   "count": 325
+  },
+  {
+   "id": "fuzz-044",
+   "count": 438
+  },
+  {
+   "id": "fuzz-045",
+   "count": 332
+  },
+  {
+   "id": "fuzz-046",
+   "count": 432
+  },
+  {
+   "id": "fuzz-047",
+   "count": 136
+  },
+  {
+   "id": "fuzz-048",
+   "count": 101
+  },
+  {
+   "id": "fuzz-049",
+   "count": 179
+  },
+  {
+   "id": "fuzz-050",
+   "count": 382
+  },
+  {
+   "id": "fuzz-051",
+   "count": 289
+  },
+  {
+   "id": "fuzz-052",
+   "count": 215
+  },
+  {
+   "id": "fuzz-053",
+   "count": 448
+  },
+  {
+   "id": "fuzz-054",
+   "count": 293
+  },
+  {
+   "id": "fuzz-055",
+   "count": 429
+  },
+  {
+   "id": "fuzz-056",
+   "count": 391
+  },
+  {
+   "id": "fuzz-057",
+   "count": 332
+  },
+  {
+   "id": "fuzz-058",
+   "count": 351
+  },
+  {
+   "id": "fuzz-059",
+   "count": 204
+  },
+  {
+   "id": "fuzz-060",
+   "count": 228
+  },
+  {
+   "id": "fuzz-061",
+   "count": 432
+  },
+  {
+   "id": "fuzz-062",
+   "count": 73
+  },
+  {
+   "id": "fuzz-063",
+   "count": 395
+  },
+  {
+   "id": "long-ascii-256k",
+   "count": 139264
+  },
+  {
+   "id": "long-cjk-256k-plus",
+   "count": 56250
+  },
+  {
+   "id": "long-whitespace-256k",
+   "count": 8457
+  }
+ ]
+}

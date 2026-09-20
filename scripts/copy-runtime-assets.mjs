@@ -671,9 +671,15 @@ async function readAndValidateInventory(path) {
                 `asset ${asset.assetId} names loaderAssetId ${JSON.stringify(asset.loaderAssetId)}, which is not a registered asset`,
             )
         }
-        if (loaderKind !== "package") {
+        // ⚠ CP-ctx-058 B-L1 widened this from `package` to `package | wasm`, IN LOCKSTEP with
+        // `qualified-inventory.ts`. The rule is deliberately stated in both readers — that is what
+        // "in both readers" in the pinning test's name means — so the two must move together or the
+        // build and the runtime disagree about what a legal inventory is. See the parser's copy for
+        // why the widening is a widening and not a new schema; this comment is intentionally short
+        // so the reason has one home rather than two drifting ones.
+        if (loaderKind !== "package" && loaderKind !== "wasm") {
             inventoryInvalid(
-                `asset ${asset.assetId} names loaderAssetId ${JSON.stringify(asset.loaderAssetId)}, which is kind ${JSON.stringify(loaderKind)} rather than a package dependency`,
+                `asset ${asset.assetId} names loaderAssetId ${JSON.stringify(asset.loaderAssetId)}, which is kind ${JSON.stringify(loaderKind)} rather than a package dependency or a shipped wasm engine`,
             )
         }
     }

@@ -1,0 +1,203 @@
+{
+  "landing": "CP-ctx-058 B-L3 item 1",
+  "generated": "2026-09-19T00:48:45.8157601-05:00",
+  "purpose": "Independent confirmation from the OFFICIAL HuggingFace tokenizer for bodies whose counts ignore_merges changes - exactly the class the 229-row oracle structurally cannot contain (stripping the feature moves 0 of its rows).",
+  "oracle": {
+    "ignore_merges": true,
+    "version": "0.23.2",
+    "policy": "added_tokens cleared; encode(add_special_tokens=False)",
+    "library": "tokenizers",
+    "python": "3.12"
+  },
+  "source": {
+    "file": "glm.tokenizer.json",
+    "sha256": "19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d",
+    "bytes": 20217442
+  },
+  "composition": {
+    "loadBearingSurfaces": 15,
+    "total": 29,
+    "cjkSurfaces": 9,
+    "composites": 5
+  },
+  "result": {
+    "agreed": 29,
+    "mismatched": 0
+  },
+  "rows": [
+    {
+      "text": " Asociación",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " Bedeutung",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " Begriff",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " milyon",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " альтернатив",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " ознаком",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 具有",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 情",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 深圳市",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 茶",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 齐",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": "ланиров",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": "шествия",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": "メーカー",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": "ーション",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 做",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 做法",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 健康",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 像",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 儿童",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 免费",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 具体",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 具有",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 农业",
+      "engine": 1,
+      "oracle": 1,
+      "agree": true
+    },
+    {
+      "text": " 做 做法 健康 像",
+      "engine": 4,
+      "oracle": 4,
+      "agree": true
+    },
+    {
+      "text": " 做， 做法， 健康。",
+      "engine": 6,
+      "oracle": 6,
+      "agree": true
+    },
+    {
+      "text": "前文 做后文",
+      "engine": 7,
+      "oracle": 7,
+      "agree": true
+    },
+    {
+      "text": "The quick brown fox 做法jumps 1234 times!",
+      "engine": 15,
+      "oracle": 15,
+      "agree": true
+    },
+    {
+      "text": " 做  做法  健康  像  儿童  免费  具体  具有  农业",
+      "engine": 17,
+      "oracle": 17,
+      "agree": true
+    }
+  ]
+}

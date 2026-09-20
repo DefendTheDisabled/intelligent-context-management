@@ -1,0 +1,97 @@
+[package]
+name = "bpec-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "CP-ctx-058 Phase B: compact count-only WebAssembly BPE core reading a table packed offline."
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# STILL NO DECOMPRESSOR — and that part is the point. B-L2 adds a REGEX ENGINE and nothing else.
+#
+# The prototype carried `ruzstd` so the module could decompress its own table. Measurement retired
+# that path: in-module decompression cost 46.31 MiB of linear memory against 9.13 MiB for a
+# host-decompressed table adopted in place, and WebAssembly linear memory never shrinks, so the
+# decoder's transient working set becomes permanent. Dropping it removes the capability rather than
+# merely discouraging its use.
+#
+# ⚠ B-L1's README and this comment both claimed "no vendor tree and no registry index are needed",
+# and B-L2 FALSIFIES THAT. Rule 2's split chain needs lookaround (`\s+(?!\S)` in both DeepSeek's and
+# GLM's patterns), which the lighter `regex` crate cannot express, so `fancy-regex` is load-bearing
+# rather than a convenience. `--offline` now requires the pinned closure in `CARGO_HOME`; see the
+# README's Reproduction section for the exact recipe and the reason it changed.
+#
+# WHY THE FEATURE SET IS SPELLED OUT RATHER THAN LEFT AT DEFAULT — measured, not assumed. Default
+# features build a 1,011,484-byte artifact; DeepSeek's patterns need only General_Category
+# (`\p{L} \p{N} \p{P} \p{S} \p{M}`) and Perl (`\s \S`) tables, and naming just those builds 864,875 B.
+# Against the user's ceiling (Claude's compiled WASM ~1 MiB is *proper*, o200k's ~29 MiB the
+# acceptable limit), default leaves only 3.5% headroom under 1 MiB while the remaining landings still
+# have to fit their own engine code into it; this leaves 17.5%. The gating was verified to change
+# SIZE ONLY: all five measured variants split the 1,553-row corpus to a byte-identical signature.
+#
+# B-L3 ADDED `unicode-case`, AND ESTABLISHED THE NEED RATHER THAN INHERITING IT. GLM's single split
+# pattern opens `(?i:'s|'t|'re|'ve|'m|'ll|'d)`, and regex-syntax refuses Unicode-aware case folding
+# without those tables. The discrimination was a one-variable experiment rather than an inference:
+# built WITHOUT the feature, GLM's table was REFUSED at `init_adopt`; the same table with its
+# `ignore_merges` section STRIPPED was still refused, so the cause is the regex and not the new
+# section; DeepSeek's table carrying a SYNTHETIC section bound and counted through it, so the section
+# code is sound. Adding the feature alone then bound GLM. Rejected on the standing rule that the
+# pattern IS the counting rule and travels verbatim: rewriting `(?i:` as `(?i-u:` would dodge the
+# tables by changing the rule.
+#
+# B-L4 ADDED `unicode-script`, RE-MEASURED AGAINST ITS OWN BASE RATHER THAN INHERITED. Kimi's first
+# alternative is `[\p{Han}]+`, and regex-syntax refuses script classes without those tables. The
+# discrimination was again one variable: built WITHOUT the feature the Kimi pattern is REFUSED at
+# compile ("error parsing pattern 0"); restored, it compiles. Rejected on the standing rule that the
+# pattern IS the counting rule and travels verbatim — rewriting `\p{Han}` to dodge the tables would
+# change the rule, exactly as rewriting `(?i:` as `(?i-u:` would have at B-L3.
+#
+# Measured on the 910,013-byte B-L3 base, which was itself reproduced byte-identically first so the
+# delta had a calibrated zero: +21,952 for the feature and +2,836 for rule 3's own code, reaching
+# 934,801 B = 88.88% then 89.15% of the 1 MiB bound. B-L2's forward figure for this feature was
+# 21,950 on ITS base — agreeing within 2 bytes, which is corroboration of the measurement rather
+# than a substitute for it.
+#
+# ⚠ `fancy-regex` is what tiktoken ITSELF uses: the marker string is present in the compiled
+# `_tiktoken` extension, so the oracle and this engine share a regex crate. That is why Kimi's `&&`
+# character-class intersections compile here unchanged while no ECMAScript engine will parse them —
+# the fact that forced B1 to reject `js-tiktoken` and select a WASM subpath.
+#
+# Dropping `perf` as well reaches 604,183 B but costs 10-25% on a 256-KiB body across three body
+# shapes (isolated-process medians). Not taken: the bound is met without it, and latency here is
+# borne per body counted.
+#
+# The direct `regex-automata`/`regex-syntax` entries exist ONLY to reach `fancy-regex`'s transitive
+# features, whose own `unicode` feature is an all-or-nothing umbrella. Cargo unifies features across
+# the graph, so naming them here is what makes granular control possible at all.
+[dependencies]
+fancy-regex = { version = "0.19.2", default-features = false, features = ["std", "perf"] }
+regex-automata = { version = "0.4", default-features = false, features = [
+    "std",
+    "syntax",
+    "meta",
+    "nfa",
+    "dfa",
+    "hybrid",
+    "perf",
+    "unicode-case",
+    "unicode-gencat",
+    "unicode-perl",
+    "unicode-script",
+] }
+regex-syntax = { version = "0.8", default-features = false, features = [
+    "std",
+    "unicode-case",
+    "unicode-gencat",
+    "unicode-perl",
+    "unicode-script",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+strip = true
+codegen-units = 1

@@ -1,0 +1,37 @@
+{
+    "schemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
+    "asset": {
+        "assetId": "vocabulary-sha256:d05c573e30b2388804c10cb0264a4da73639b9c972e8a1127efa7f6706d6148a",
+        "kind": "vocabulary",
+        "ruleId": "hf-bpe-bytelevel-r1",
+        "vocabulary": "deepseek-v4-pro/deepseek-v4-pro.bpec.zst",
+        "bytes": 984733,
+        "sha256": "005fefac19e9bf808965035729508771d27a54a111f30da6e6a8316f32d2f814",
+        "dataFiles": [],
+        "loaderAssetId": "wasm-sha256:a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
+        "closureSha256": "d05c573e30b2388804c10cb0264a4da73639b9c972e8a1127efa7f6706d6148a"
+    },
+    "profiles": [
+        {
+            "profileId": "deepseekV4ProCompact",
+            "algorithmRevision": "deepseek-v4-pro-bpec-hf-bpe-bytelevel-r1"
+        }
+    ],
+    "source": {
+        "repository": "deepseek-ai/DeepSeek-V4-Pro",
+        "revision": "b5968e9190ef611bbf34a7229255be88a0e937c1",
+        "evidenceRef": "tests/fixtures/cp058-phase-b/deepseekV4ProLiteral.json"
+    },
+    "licenses": [
+        {
+            "file": "NOTICES.md",
+            "bytes": 11942,
+            "sha256": "7c0485da9f6c951ac57a9fb66c0447aeeb2a8e5a39f53bce502830c534e3061d"
+        },
+        {
+            "file": "deepseek-v4-pro-MIT.txt",
+            "bytes": 1084,
+            "sha256": "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040"
+        }
+    ]
+}

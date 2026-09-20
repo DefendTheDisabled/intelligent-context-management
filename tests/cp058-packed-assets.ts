@@ -64,18 +64,80 @@ export const PACKED_LICENSE_FILES: readonly string[] = Object.freeze([
  * could only ever agree with the data it came from, so it could not notice a closure that grew by a
  * file nobody intended. The golden is what makes such growth a review decision.
  *
- * Composition today: 4 asset files (2 WebAssembly artifacts + their 2 derived manifests) + 6 licence
- * texts (`NOTICES.md`, `oh-my-pi-MIT.txt`, `ctok-MIT.txt`, `xutf-MIT.txt`, `ruzstd-MIT.txt`,
- * `Unicode-License.txt`) + the inventory itself.
+ * Composition today: 12 asset files (3 WebAssembly artifacts + their 3 derived manifests, plus three
+ * packed vocabulary tables and their three manifests) + 13 licence texts + the inventory itself.
  *
- * ⚠ FELL FROM 27 AT L9-U, and the fall is the whole landing rather than a tidy-up. The user's
+ * ⚠ THAT LINE WAS STALE UNTIL B-L3, and it is worth naming rather than quietly fixing. It described
+ * B-L1's closure (8 + 7 + 1 = 16) and survived B-L2 unchanged while the golden below moved to 23 —
+ * so the file carried a composition that no longer added up to its own pinned number. The golden
+ * itself never drifted, because three suites assert it; the prose beside it had no such gate. Read
+ * that as the limit of a comment: the number is guarded, its explanation is not.
+ *
+ * ⚠ FELL FROM 27 AT L9-U, and the fall was the whole landing rather than a tidy-up. The user's
  * 2026-09-18 ruling withdrew Phase B's four vendored vocabularies on resident memory, taking with
  * them 11 asset files (4 primaries + 3 tokenizer configurations + 4 vocabulary manifests) and 5
  * licence texts. Nothing about the COUNTING RULES those vocabularies implemented was found wrong;
  * the runtime form was. The golden is the review gate on that, in both directions: the compact WASM
  * core returns here and must move this number deliberately.
+ *
+ * ⚠ ROSE 11 → 16 AT B-L1, deliberately, and this is that return. The compact core adds FIVE files:
+ * the shared `bpec_wasm.wasm` engine and its derived manifest, Gemma-4's `.bpec.zst` packed table
+ * and its manifest, and `Apache-2.0.txt` for Gemma's licence record. Note what did NOT come back —
+ * the 32 MB upstream `tokenizer.json` is not vendored at any point; it is fetched from Git for an
+ * offline pack and the 4.1 MB packed table is what ships. So the closure grows by five files for a
+ * whole model, where the withdrawn form spent eleven on four.
+ *
+ * ⚠ ROSE 16 → 23 AT B-L2, and the planned figure was 18 — so this golden did its job. The landing
+ * brief expected `16 → 18`, counting DeepSeek's two files: its `.bpec.zst` packed table and its
+ * derived manifest. The other FIVE are licence texts the plan did not account for, and they are owed
+ * rather than optional:
+ *
+ *   - `deepseek-v4-pro-MIT.txt` — the model's own licence, for the second vocabulary; and
+ *   - `fancy-regex-MIT.txt`, `rust-regex-MIT.txt`, `aho-corasick-memchr-MIT.txt`,
+ *     `bit-set-bit-vec-MIT.txt` — the four texts covering the SEVEN Rust crates B-L2 compiles into
+ *     the shared engine for rule 2's regex split chain. Four files for seven crates because three of
+ *     the texts are byte-identical across their pairs (see `NOTICES.md` §2).
+ *
+ * Note where the cost did NOT land: the engine is still ONE artifact and one manifest, because the
+ * rule travels in each table's header. A second model therefore added two asset files, not a second
+ * binary — and the licence growth is a one-time cost of introducing a dependency closure, not a
+ * per-model cost. B-L3's GLM and B-L4's Kimi should add two asset files each plus their own model
+ * licence, so 23 → 26 → 29 is the shape to expect; if a later landing adds more, that is again a
+ * review decision and this number is where it surfaces.
+ *
+ * ⚠ ROSE 23 → 26 AT B-L3, and the prediction on the line above is CONFIRMED EXACTLY — which is the
+ * more interesting outcome of the two. GLM added the three files that paragraph named: its
+ * `.bpec.zst` packed table, its derived manifest, and `glm-5-3-License.txt`. Nothing else moved.
+ *
+ * The contrast with B-L2 is the point. There the plan said 18 and the truth was 23, and this golden
+ * is what surfaced the five unaccounted licence texts. Here the corrected model predicted 26 and
+ * got 26 — so the same gate that caught an error now evidences that the cost model is right, and in
+ * particular that the per-model cost really is two asset files plus one licence, with the crate
+ * licences a one-time closure cost rather than a recurring one. B-L4's Kimi is the remaining test of
+ * that: 29 if the model holds, and a review decision if it does not.
+ *
+ * Note what did NOT move again: the engine is still ONE artifact and one manifest, even though B-L3
+ * is the first landing whose model needed a FEATURE the engine lacked. `ignore_merges` arrived as a
+ * flag bit and an appended table section, so it cost engine BYTES (862,191 → 910,013) and no files.
+ *
+ * ⚠ ROSE 26 → 29 AT B-L4, and the prediction two paragraphs above is CONFIRMED A SECOND TIME — the
+ * line that said "29 if the model holds, and a review decision if it does not" got 29. Kimi added
+ * exactly the three files the model names: its `.bpec.zst` packed table, its derived manifest, and
+ * `kimi-k3-License.txt`.
+ *
+ * That is the more interesting half, because B-L4 is the landing that could most easily have broken
+ * the model. Kimi is the first vocabulary on a rule that is NOT HuggingFace BPE — a different merge
+ * algorithm, a different table section, and the pinned wrapper's chunking constants — and the
+ * closure still grew by two asset files plus one licence. The per-model cost is therefore a property
+ * of the ARCHITECTURE (one engine, the rule travelling in each table's header) rather than of the
+ * rules happening to be similar, which is what three confirmations across three different rule
+ * shapes now evidence.
+ *
+ * The engine's bytes moved again (910,013 → 934,801): +21,952 for the `unicode-script` tables Kimi's
+ * `\p{Han}` needs, established by the same one-variable experiment B-L3 used, and +2,836 for rule 3's
+ * own code. Still ONE artifact and one manifest, so still no files.
  */
-export const PACKED_FILE_COUNT = 11
+export const PACKED_FILE_COUNT = 29
 
 /**
  * CP-ctx-058 A3 — the PACKAGE dependencies, and the fixture scaffolding the copier now requires of

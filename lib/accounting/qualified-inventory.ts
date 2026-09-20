@@ -161,7 +161,7 @@ export interface QualifiedVocabularySource {
 
 /**
  * A VENDORED VOCABULARY: checked-in bytes this package ships and verifies, whose counting rule is
- * executed by a npm loader named through `loaderAssetId`.
+ * executed by the loader named through `loaderAssetId` — an npm package, or a shipped WASM engine.
  *
  * WHY A THIRD KIND RATHER THAN EITHER EXISTING ONE (CP-ctx-058 L8a). A Phase-B profile needs both
  * halves at once and each existing kind supplies exactly one: `wasm` ships bytes but has no npm
@@ -199,7 +199,11 @@ export interface QualifiedVocabularyAsset {
     readonly sha256: string
     /** Further checked-in bytes the rule loads (tokenizer configuration); ship and are packed. */
     readonly dataFiles: readonly QualifiedFilePin[]
-    /** The `kind: "package"` asset whose module executes this vocabulary. */
+    /**
+     * The asset whose module executes this vocabulary — a `kind: "package"` npm dependency, or a
+     * `kind: "wasm"` shipped engine (CP-ctx-058 B-L1's compact core; see the loader edge in
+     * `parseQualifiedInventory` for why that widening is a widening and not a new schema).
+     */
     readonly loaderAssetId: string
     /** Ships beside the vocabulary as data CHECKED against this inventory, never as authority. */
     readonly manifestFile: string
@@ -810,9 +814,33 @@ export function parseQualifiedInventory(text: string): QualifiedInventory {
         profileIds.add(profile.profileId)
         return profile
     })
-    // THE LOADER EDGE, RESOLVED HERE rather than at preparation. A vocabulary names the package
-    // whose module executes it; a dangling or wrong-kind reference is a registration defect that
-    // should fail the build and construction, not surface as a puzzling runtime condition later.
+    // THE LOADER EDGE, RESOLVED HERE rather than at preparation. A vocabulary names the asset whose
+    // module executes it; a dangling or wrong-kind reference is a registration defect that should
+    // fail the build and construction, not surface as a puzzling runtime condition later.
+    //
+    // ⚠ CP-ctx-058 B-L1 WIDENED THIS FROM `package` TO `package | wasm`, AND THAT IS A REAL CHANGE
+    // TO WHAT THIS INVENTORY ACCEPTS — flagged for ratification rather than slipped in.
+    //
+    // The `package` restriction was an artifact of Phase B's FIRST form, where every vocabulary was
+    // executed by an npm tokenizer (`@huggingface/tokenizers`, `tiktoken`). The user withdrew that
+    // form on measured memory (130-410 MiB resident per model) and its replacement is a compiled
+    // WASM core reading an offline-packed table. That core is a SHIPPED ARTIFACT, not an installed
+    // dependency, so under the original predicate no compact-core vocabulary could be registered at
+    // all. There is no schema-neutral encoding: `loaderAssetId` is required, non-empty, inside the
+    // closure digest, and previously had to resolve to a `package`; and a `wasm` asset carrying no
+    // profile is legal ONLY as a live vocabulary's loader (the liveness arm just below), which is
+    // exactly what the engine is.
+    //
+    // WHAT DID NOT CHANGE, which is why this is a widening and not a new schema: the field set, the
+    // closure-digest identity rule (`loaderAssetId` was always hashed as a string), the liveness
+    // arm, the shipped-closure partition, and the copier. Every document valid before remains valid.
+    // The field's stated meaning — "the asset whose module executes this vocabulary" — is satisfied
+    // by a wasm engine exactly; only the accident of which kinds existed made it read as "package".
+    //
+    // The alternative, deliberately not taken here: bump `schemaVersion` to `-v3`. Declined because
+    // the document SHAPE is unchanged and the version string has exactly one producer and two
+    // in-repo readers that move together, so a bump would buy churn rather than safety. If a future
+    // reader ever lives outside this repository, that calculus inverts and the bump is owed.
     for (const asset of assets) {
         if (asset.kind !== "vocabulary") continue
         const loaderKind = assetKinds.get(asset.loaderAssetId)
@@ -821,9 +849,9 @@ export function parseQualifiedInventory(text: string): QualifiedInventory {
                 `asset ${asset.assetId} names loaderAssetId ${JSON.stringify(asset.loaderAssetId)}, which is not a registered asset`,
             )
         }
-        if (loaderKind !== "package") {
+        if (loaderKind !== "package" && loaderKind !== "wasm") {
             invalid(
-                `asset ${asset.assetId} names loaderAssetId ${JSON.stringify(asset.loaderAssetId)}, which is kind ${JSON.stringify(loaderKind)} rather than a package dependency`,
+                `asset ${asset.assetId} names loaderAssetId ${JSON.stringify(asset.loaderAssetId)}, which is kind ${JSON.stringify(loaderKind)} rather than a package dependency or a shipped wasm engine`,
             )
         }
     }
@@ -1004,20 +1032,33 @@ export function qualifiedVocabularyProfile(profileId: string): QualifiedVocabula
 }
 
 /**
- * The package dependency a vocabulary executes through.
+ * The dependency a vocabulary executes through — an npm `package`, or a shipped `wasm` engine.
  *
- * THE POINT OF THIS ACCESSOR IS THAT AN ADAPTER CANNOT HAND-ROLL THE LOOKUP. A Phase-B adapter must
- * verify AND import the same package, so it takes both from this one resolved asset — never from a
- * module specifier written as a source literal beside it. Two independent expressions of "which
- * backend" is exactly how an inventory comes to verify one package while the count is produced by
- * another; the o200k precedent has that shape today, hard-coding its import at module scope while
+ * THE POINT OF THIS ACCESSOR IS THAT AN ADAPTER CANNOT HAND-ROLL THE LOOKUP. An adapter must verify
+ * AND execute the same loader, so it takes both from this one resolved asset — never from a module
+ * specifier or a filename written as a source literal beside it. Two independent expressions of
+ * "which backend" is exactly how an inventory comes to verify one loader while the count is produced
+ * by another; the o200k precedent has that shape today, hard-coding its import at module scope while
  * `entry` serves only diagnostics.
  *
+ * Returns the UNION deliberately, so callers must discriminate on `kind` rather than receive a
+ * silently-narrowed type. A compact-core adapter wants the wasm arm; a package adapter wants the
+ * other; neither should be able to reach the wrong one without saying so.
+ *
  * Total by construction: `parseQualifiedInventory` has already established that every vocabulary's
- * `loaderAssetId` resolves to a registered `package` asset, so this cannot fail on a parsed inventory.
+ * `loaderAssetId` resolves to a registered `package` or `wasm` asset, so this cannot fail on a
+ * parsed inventory.
  */
-export function qualifiedVocabularyLoader(assetId: string): QualifiedPackageAsset {
-    return qualifiedPackageAsset(qualifiedVocabularyAsset(assetId).loaderAssetId)
+export function qualifiedVocabularyLoader(
+    assetId: string,
+): QualifiedPackageAsset | QualifiedWasmAsset {
+    const loaderId = qualifiedVocabularyAsset(assetId).loaderAssetId
+    const loader = qualifiedAsset(loaderId)
+    if (loader.kind === "package" || loader.kind === "wasm") return loader
+    /* c8 ignore next 3 -- unreachable: the loader edge admits only `package` and `wasm`. */
+    throw new QualifiedInventoryError(
+        `Qualified inventory asset ${JSON.stringify(loaderId)} is kind ${JSON.stringify(loader.kind)}, which cannot execute a vocabulary`,
+    )
 }
 
 /**
@@ -1056,9 +1097,24 @@ export function expectedRuntimeManifest(assetId: string): unknown {
         // wasm profile. The filter is what narrows the type; it is not a guard against a real case.
         (entry): entry is QualifiedWasmProfile => entry.kind === "wasm",
     )
-    if (profiles.length === 0) {
+    // AN ENGINE SHARED BY VOCABULARIES CARRIES NO PROFILE OF ITS OWN, and that is legal — the
+    // liveness arm in `parseQualifiedInventory` has said so since the `vocabulary` kind existed
+    // ("carries no profile AND is no live vocabulary's loader"). CP-ctx-058 B-L1 made the case real:
+    // the compact core's engine is a `wasm` asset that every Phase-B vocabulary executes through,
+    // counted through indirectly rather than directly.
+    //
+    // This guard predates that and tested only the first half, so it would have refused a manifest
+    // for an artifact the parser and the copier both accept — three derivations of one rule, two
+    // agreeing and one not. Nothing calls it on that path today (its only production consumer is
+    // `wasm-asset-engine.ts`, which loads profiled assets), so this is a latent divergence rather
+    // than a live defect; it is corrected here because a later landing would otherwise meet it as a
+    // puzzling throw, and because a rule stated three ways must be stated the same way each time.
+    const isLiveVocabularyLoader = QUALIFIED_INVENTORY.assets.some(
+        (entry) => entry.kind === "vocabulary" && entry.loaderAssetId === assetId,
+    )
+    if (profiles.length === 0 && !isLiveVocabularyLoader) {
         throw new QualifiedInventoryError(
-            `Qualified inventory asset ${assetId} carries no profile; an artifact nothing counts through must not ship`,
+            `Qualified inventory asset ${assetId} carries no profile and is no live vocabulary's loader; an artifact nothing counts through must not ship`,
         )
     }
     // CP-ctx-058 A2 — the manifest describes ONE ASSET and the N PROFILES that count through it.

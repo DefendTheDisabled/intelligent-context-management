@@ -1,0 +1,34 @@
+{
+    "landing": "CP-ctx-058 B-L1b RECHECK - the two declared survivors, against the two leaves that close them",
+    "note": "`cp058-phase-b-l1.json` is kept EXACTLY as run and is not edited: it is the record of a campaign in which b1b and b1h were predicted survivors and measured as survivors. This file re-runs those two rows ALONE against the two leaves B-L1b added in response, so the closure is a separate measurement rather than a rewritten one. b1a leads as the harness's positive calibration (unchanged from the main manifest, and it must still kill its own leaf and ONLY its own leaf - the engine and table gates emit the same sentence under different labels, and keeping them independent is what the label-keyed assertion buys). knownRed is empty; the clean tree is 4498/4497 pass/0 fail/1 skip after the two additions.",
+    "knownRed": [],
+    "mutations": [
+        {
+            "id": "b1a",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "calibration",
+            "description": "CALIBRATION, carried verbatim from the main manifest: the vocabulary digest gate removed on the sync path. It must kill the TABLE leaf and must NOT kill the new ENGINE leaf - if it killed both, the two rows would not be independent and the label-keyed assertion would have failed to discriminate.",
+            "find": "    const container = read(p.asset.file, \"table\")\n    verifyDigest(profileId, \"table\", container, p.asset.bytes, p.asset.sha256)",
+            "replace": "    const container = read(p.asset.file, \"table\")\n    void p.asset.sha256",
+            "expectKills": ["DISCRIMINATES: a one-byte change to the packed table is refused, not counted"]
+        },
+        {
+            "id": "b1b",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "gate-removal",
+            "description": "WAS A MEASURED SURVIVOR (0 kills). The ENGINE digest gate removed on the sync path - the gate protecting bytes about to be compiled and executed. The new leaf corrupts the engine artifact's last byte in a copied asset directory and requires the refusal to name `Vocabulary engine integrity mismatch`, so this mutation now has a discriminator that the table gate cannot satisfy on its behalf.",
+            "find": "    const engineBytes = read(p.engine.file, \"engine\")\n    verifyDigest(profileId, \"engine\", engineBytes, p.engine.bytes, p.engine.sha256)",
+            "replace": "    const engineBytes = read(p.engine.file, \"engine\")\n    void p.engine.sha256",
+            "expectKills": ["a one-byte change to the ENGINE is refused BEFORE it is compiled"]
+        },
+        {
+            "id": "b1h",
+            "file": "lib/accounting/qualified-inventory.ts",
+            "type": "gate-narrowing",
+            "description": "WAS A MEASURED SURVIVOR (0 kills) - AND THE MAIN CAMPAIGN'S ROW WAS MIS-AIMED, WHICH IS WHY IT SURVIVED TWICE BEFORE THIS. That row replaced the guard with `profiles.length === 0 && false`, which DISABLES the guard rather than re-narrowing it; disabling is inert here because nothing shipped legitimately trips it, so the row could never have killed anything and its survival established NOTHING about coverage. It is the same inertness I correctly diagnosed for b1c's removal direction and then shipped anyway one row later. The first recheck caught it only because the new leaf made the correct direction observable and the row STILL survived - a survivor that should have turned green is what exposed the instrument. Corrected here to the actual re-narrowing: drop the `!isLiveVocabularyLoader` conjunct, so an engine carrying no direct profile is refused a manifest even though a live vocabulary counts through it.",
+            "find": "    if (profiles.length === 0 && !isLiveVocabularyLoader) {",
+            "replace": "    if (profiles.length === 0) {",
+            "expectKills": ["derives a runtime manifest for the profile-less engine"]
+        }
+    ]
+}

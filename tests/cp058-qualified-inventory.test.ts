@@ -58,8 +58,55 @@ describe("CP-ctx-058 INV — the checked-in qualified inventory", () => {
         // on resident memory, not on any fault in the counting rules it implemented: the offline
         // conformance those profiles passed is retained as the compact WASM core's acceptance
         // oracle. This assertion is what makes their return a review decision rather than a diff.
-        assert.equal(QUALIFIED_INVENTORY.assets.length, 3)
-        assert.equal(QUALIFIED_INVENTORY.profiles.length, 4)
+        //
+        // ⚠ ROSE TO FIVE AND FIVE AT B-L1, and this is the first instalment of that return — ONE
+        // model, not four. Two assets: the shared `bpec_wasm.wasm` engine (live only through a
+        // vocabulary edge, exactly as the withdrawn loader packages were) and Gemma-4's packed
+        // table. One profile, `gemma4E4bItCompact`, counting through the table.
+        //
+        // The shape differs from the withdrawn form in the way the ruling asked for: the engine is
+        // 22,357 bytes and serves every future Phase-B model, and the table is a 4.1 MB compiled
+        // artifact rather than a 32 MB vendored `tokenizer.json` parsed at runtime. Measured cost is
+        // 19.81 MiB of linear memory against the withdrawn form's 130–410 MiB resident per model.
+        // B-L2..B-L4 add one asset and one profile each; the engine count does not move again.
+        //
+        // ⚠ ROSE TO SIX AND SIX AT B-L2, and the prediction on the line above is what it confirms:
+        // DeepSeek V4 Pro added exactly ONE asset (its packed table) and ONE profile
+        // (`deepseekV4ProCompact`), with NO second engine — rule 2 `hf-bpe-bytelevel` landed inside
+        // the same `bpec_wasm.wasm`, because the rule travels in each table's header rather than in
+        // the artifact. That is the architectural claim made observable: a second vocabulary on one
+        // engine, sharing one compiled module and binding its own instance.
+        //
+        // The engine's own bytes DID move (22,357 → 862,521) since rule 2's split chain compiles in a
+        // regex engine, and its `assetId` is a digest over those bytes — which re-mints Gemma's
+        // `assetId` too, because a vocabulary's closure includes its `loaderAssetId`. That is the
+        // identity rule working as designed, not churn: a re-pack or rule revision re-mints
+        // automatically rather than needing anyone to notice.
+        //
+        // ⚠ ROSE TO SEVEN AND SEVEN AT B-L3, confirming the same prediction a second time: GLM-5.3
+        // added exactly ONE asset and ONE profile (`glm53Compact`), with no second engine — and this
+        // time the model needed a FEATURE the engine did not have. `ignore_merges` arrived as a flag
+        // bit and an APPENDED table section, so Gemma's and DeepSeek's packed tables are byte-
+        // identical under the extended layout and still bind: no re-pack, no format version bump.
+        //
+        // The engine's bytes moved again (862,191 → 910,013): +972 for the whole-pre-token lookup and
+        // +46,850 for the `unicode-case` tables GLM's `(?i:…)` pattern needs, which were established
+        // by a one-variable experiment rather than inherited. So all THREE vocabularies re-mint here,
+        // which is the same identity rule doing the same work — now over three dependents.
+        // ROSE TO EIGHT AND EIGHT AT B-L4, confirming the same prediction a THIRD time and under the
+        // hardest case for it: Kimi K3 added exactly ONE asset and ONE profile (`kimiK3Compact`) with
+        // no second engine, even though it is the first vocabulary whose rule is NOT HuggingFace BPE.
+        // tiktoken keys ranks by byte string rather than by id pair, so rule 3 brought its own merge,
+        // its own table section and the pinned wrapper's chunking constants - and still cost one asset
+        // and one profile. That the per-model cost survived a change of rule FAMILY is what makes it a
+        // property of the architecture rather than of the rules resembling each other.
+        //
+        // The engine's bytes moved again (910,013 -> 934,801): +21,952 for the `unicode-script` tables
+        // Kimi's `\p{Han}` needs, established by a one-variable experiment as `unicode-case` was, and
+        // +2,836 for rule 3's own code. So all FOUR vocabularies re-mint here - the identity rule
+        // doing the same work over four dependents.
+        assert.equal(QUALIFIED_INVENTORY.assets.length, 8)
+        assert.equal(QUALIFIED_INVENTORY.profiles.length, 8)
 
         const opus = qualifiedWasmProfile("claudeUtokV5Opus")
         const sonnet = qualifiedWasmProfile("claudeUtokV5Sonnet")

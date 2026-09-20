@@ -1,0 +1,83 @@
+{
+    "schemaVersion": "cp-ctx-058:ordinary-body-runtime-v2",
+    "asset": {
+        "assetId": "wasm-sha256:a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
+        "kind": "wasm",
+        "artifact": "bpec_wasm.wasm",
+        "bytes": 934801,
+        "sha256": "a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
+        "imports": [],
+        "requiredExports": [
+            {
+                "name": "memory",
+                "kind": "memory"
+            },
+            {
+                "name": "alloc",
+                "kind": "function"
+            },
+            {
+                "name": "dealloc",
+                "kind": "function"
+            },
+            {
+                "name": "count",
+                "kind": "function"
+            },
+            {
+                "name": "init_adopt",
+                "kind": "function"
+            },
+            {
+                "name": "rule_mask",
+                "kind": "function"
+            }
+        ],
+        "conformanceOnlyExports": [
+            {
+                "name": "table_bytes",
+                "kind": "function"
+            }
+        ]
+    },
+    "profiles": [],
+    "provenance": {
+        "candidateId": "bpec-wasm-compact-core",
+        "candidateRepositoryCommit": "659588697e099ea5224c480cf7c6464e3eccb182",
+        "candidateManifestSha256": "4e4044999084d3a3b7a0f1def6ee5cdad28ec28787e33fcd31e91027bbda096e",
+        "sourcePath": "tools/bpec-wasm",
+        "evidenceRef": "testing/model-tokenizers/cp-ctx-058/results/compact-core-b-l4-node-24-windows.json"
+    },
+    "licenses": [
+        {
+            "file": "NOTICES.md",
+            "bytes": 11942,
+            "sha256": "7c0485da9f6c951ac57a9fb66c0447aeeb2a8e5a39f53bce502830c534e3061d"
+        },
+        {
+            "file": "fancy-regex-MIT.txt",
+            "bytes": 1081,
+            "sha256": "3bc70e239e91272782006c638fc0452a714d384224f11f0923036b7be07cf9b5"
+        },
+        {
+            "file": "rust-regex-MIT.txt",
+            "bytes": 1071,
+            "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        },
+        {
+            "file": "aho-corasick-memchr-MIT.txt",
+            "bytes": 1081,
+            "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+        },
+        {
+            "file": "bit-set-bit-vec-MIT.txt",
+            "bytes": 1071,
+            "sha256": "f51ac2c59a222f7476ce507ca879960e2b64ea64bb2786eefdbeb7b0b538d1b7"
+        },
+        {
+            "file": "Unicode-License.txt",
+            "bytes": 1995,
+            "sha256": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
+        }
+    ]
+}

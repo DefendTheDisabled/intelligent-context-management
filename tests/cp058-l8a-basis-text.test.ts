@@ -213,6 +213,25 @@ const GPT = { providerId: "openai", modelId: "gpt-5.6-terra", apiModelId: null }
 // A. The topology basis line — REMOVED AT L10c, with its four leaves
 // ---------------------------------------------------------------------------------------------
 //
+// ⚠ THE PHASE-B MERGE RE-AIMED THIS SECTION ON THE PHASE-B SIDE AND THE RE-AIM DOES NOT SURVIVE,
+// because it asserts against a renderer this merge's other parent deleted. B-L6 rewrote leaf 2
+// here as "PROMOTED route-level (Kimi K3): renders NO basis line" — `assert.equal(basisLine(block),
+// null)` — which is a TRUE statement about a promoted route and a VACUOUS one after L10c, since
+// `basisLine` now returns null for every route including the class proxy. Leaf 3 (the live GPT
+// proxy rendering `basis: declared fallback (<policy>)`) asserts text that no longer exists at all.
+// Taking the deletion is therefore the conservative resolution, not the lossy one: keeping the
+// Phase-B section would have kept four assertions that pass against an empty block.
+//
+// WHERE THE PHASE-B SIDE'S OWN PROPERTIES LIVE, checked rather than assumed:
+//
+//   * "a promoted route's decision is `validated`, binds its own profile, and leaks neither its
+//     profile id nor its evidence" — `cp058-bl6-hosted-parity-promotion.test.ts` holds this for
+//     Kimi and for the two later-promoted roster routes, through the same real
+//     `decideObservationCounter` path this file uses, and with its own local `basisLine` helper.
+//   * "Gemini 3.1 stays unregistered and inherits no policy" —
+//     `cp058-route-first-registry.test.ts`'s class-pattern loop, which refuses every Gemini tier
+//     sibling by name. That is a registration-level guard and strictly stronger than a render one.
+//
 // Section A pinned the TEXT of `topology-surface.ts`'s `basis:` line across four leaves: the two
 // withdrawn routes falling back to legacy and naming no policy, the live GPT proxy rendering its
 // policy and never the o200k executable, and an exact Claude route rendering no line at all. The

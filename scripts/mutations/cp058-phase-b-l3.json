@@ -1,0 +1,61 @@
+{
+    "landing": "CP-ctx-058 B-L3 item 0 - the memory envelope: streaming the split chain, and recycling an outgrown instance",
+    "note": "knownRed is EMPTY and that is a declaration: the clean tree runs 4512/4511 pass/0 fail/0 cancelled/1 skip, so any failing leaf under a mutation is that mutation's. Rows are derived from the requirement sentences of item 0's commit bodies, and EVERY `find` WAS PROVEN TO MATCH EXACTLY ONCE before this manifest was authored. WHAT IS DELIBERATELY NOT HERE, and why. (1) THE STREAMING REWRITE ITSELF - `emit_split` replacing the level-at-a-time `Vec<&str>` expansion - is ENGINE-INTERNAL and therefore unreachable by this harness, which cannot rebuild a compiled 862,191-byte wasm artifact (b1j's boundary, and the same exclusion B-L2 recorded for every engine-internal rule). It is NOT unguarded: the CONTROL leaf below is its guard, and the guard is measured rather than asserted. That leaf counts a 1 MiB body on rule 2 and requires ZERO recycles; the pre-streaming engine grows 9.88 MiB on exactly that body against 1.06 MiB after, so a revert crosses the 4 MiB margin, fires a recycle, and fails the leaf. The measurement establishing both figures is in testing/model-tokenizers/cp-ctx-058 and was run on the B-L2 artifact and the B-L3 artifact through the identical path. (2) THE 43x GROWTH OF RULE 1 is not a defect to guard but a property of Gemma's published tokenizer (its pre-tokenizer is a no-op, so the body IS one BPE word); there is no mutation that could restore a behaviour the engine never had. (3) THE REBIND'S TRUST ORDER - re-verifying the table while deliberately not re-reading the engine or the manifest - is covered by b3d's surface only for the failure path; the digest gate itself is B-L1's b1a and B-L2's b2e, already guarded, and repeating it here would report coverage twice rather than add any.",
+    "knownRed": [],
+    "mutations": [
+        {
+            "id": "b3a",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "threshold",
+            "description": "THE RECYCLE ITSELF, disabled by putting its margin out of reach - which restores exactly the pre-item-0 behaviour, where an outgrown instance simply stays outgrown. This is the harness's positive calibration (row 0), so the whole mutate -> run -> parse -> score path is proven able to register kills against the declared baseline before any other number is printed. PREDICTION: four kills - every leaf that requires a recycle to have HAPPENED. The CONTROL leaf survives because it requires the opposite (zero recycles), and the caller-owned leaf survives because it never recycles either way; a survival in both is the expected reading rather than a gap, and it is what makes this row's direction meaningful.",
+            "find": "const RECYCLE_MARGIN_BYTES = 4 * 1024 * 1024",
+            "replace": "const RECYCLE_MARGIN_BYTES = 4 * 1024 * 1024 * 1024",
+            "expectKills": [
+                "recycles an instance that crosses the margin, returning it to steady",
+                "re-binds an INSTANCE without recompiling the MODULE",
+                "counts identically across a recycle, and keeps counting through the replacement",
+                "STANDS DOWN rather than failing the count when a re-bind cannot succeed"
+            ]
+        },
+        {
+            "id": "b3b",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "threshold",
+            "description": "THE SAME THRESHOLD FROM THE OTHER DIRECTION - margin zero, so any growth at all pays for a re-bind. b3a and b3b together are what make 'the threshold is guarded' a claim rather than a hope: a suite that only ever checked that recycling HAPPENS would be perfectly satisfied by a policy that recycles on every count, which is the version that would quietly add a re-bind to ordinary work. PREDICTION: exactly one kill, the CONTROL leaf - its 1 MiB rule-2 body grows about 1.06 MiB, which is over zero and under four MiB, so it is precisely the case the two margins disagree about. Every leaf that requires a recycle still gets one and survives.",
+            "find": "const RECYCLE_MARGIN_BYTES = 4 * 1024 * 1024\n",
+            "replace": "const RECYCLE_MARGIN_BYTES = 0\n",
+            "expectKills": ["CONTROL: growth below the margin is VISIBLE and is deliberately not recycled"]
+        },
+        {
+            "id": "b3c",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "stale-reference",
+            "description": "THE COUNTER CAPTURES ITS INSTANCE instead of resolving the current one - the defect this indirection exists to prevent, and a genuinely subtle one because it produces CORRECT COUNTS. A captured counter keeps answering from an instance the loader has already replaced, so the process holds both the retired instance's grown memory and the replacement's table: the recycle pays its cost and recovers nothing. PREDICTION: exactly one kill. The recovery leaf survives, because telemetry reads the map and the map does hold a fresh instance - so the leaf that looks like it should catch this cannot, and the leaf that does catch it is the one that counts through the SAME counter across two recycles and finds a third.",
+            "find": "        const entry = bound.get(key) ?? initial",
+            "replace": "        const entry = initial",
+            "expectKills": [
+                "counts identically across a recycle, and keeps counting through the replacement"
+            ]
+        },
+        {
+            "id": "b3d",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "gate-removal",
+            "description": "THE FAIL-SAFE REMOVED, so a re-bind failure propagates out of a count that already succeeded. A recycle recovers memory; it establishes nothing about the answer just computed, so surfacing its failure trades a correct result the caller already has for an exception about housekeeping. PREDICTION: exactly one kill - only the stand-down leaf ever induces a failing re-bind, and it does so by breaking the staged table AFTER binding, which is the one arrangement where the re-bind's own read is the only thing that can fail.",
+            "find": "    } catch {\n        recycleStoodDown.add(key)\n    }",
+            "replace": "    } catch (cause) {\n        throw cause\n    }",
+            "expectKills": [
+                "STANDS DOWN rather than failing the count when a re-bind cannot succeed"
+            ]
+        },
+        {
+            "id": "b3e",
+            "file": "lib/accounting/vocabulary-engine.ts",
+            "type": "blind-instrument",
+            "description": "THE OBSERVABLE MADE BLIND - `residentBytes` reports the steady figure instead of reading live linear memory. THIS ROW EXISTS TO PROVE THE CONTROL LEAF IS LOAD-BEARING, and it is the sharpest thing in this manifest. Under it the recovery leaf's central assertion, `residentBytes === steadyBytes` after a recycle, becomes TRIVIALLY TRUE and the leaf passes: a suite built only of recovery leaves would report that recycling works while measuring nothing at all. That is the negative-control defect this whole harness exists to prevent, reproduced deliberately. PREDICTION: exactly one kill, the CONTROL leaf - the only leaf that requires the instrument to SEE un-recovered growth, and therefore the only one that can tell a working recycle from a blind counter.",
+            "find": "        resident += instanceMemoryBytes(entry) ?? entry.steadyBytes",
+            "replace": "        resident += entry.steadyBytes",
+            "expectKills": ["CONTROL: growth below the margin is VISIBLE and is deliberately not recycled"]
+        }
+    ]
+}

@@ -1,0 +1,33 @@
+{
+    "landing": "CP-ctx-058 B-L3 item 1",
+    "generated": "2026-09-19T04:51:45.575Z",
+    "source": {
+        "file": "glm.tokenizer.json",
+        "bytes": 20217442,
+        "sha256": "19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d"
+    },
+    "engine": {
+        "bytes": 910013,
+        "sha256": "597734f2a9555ff573fa2094fe929b9654dd58538d93c39033e74495b38616c6"
+    },
+    "table": {
+        "container": 2479706,
+        "decompressed": 5159636
+    },
+    "oracleBlindness": {
+        "note": "The 229-row oracle contains NO row whose count `ignore_merges` changes, so disabling the feature is a control that reads exactly like a healthy one.",
+        "withFeature": "229/229",
+        "withoutFeature": "229/229",
+        "rowsMoved": 0
+    },
+    "exhaustive": {
+        "vocabEntries": 154820,
+        "undecodableOrNotUtf8": 1095,
+        "notAWholePreToken": 270,
+        "wholePreTokensChecked": 153455,
+        "failuresWithFeature": 0,
+        "failuresWithFeatureStripped": 893,
+        "note": "`failuresWithFeatureStripped` is the FIRING CONTROL: it must be ~893, or this check is blind and its zero means nothing.",
+        "sample": []
+    }
+}

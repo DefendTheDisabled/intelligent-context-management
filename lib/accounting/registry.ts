@@ -25,6 +25,26 @@ import {
     SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
 } from "./selected-ctok-v5-opus.js"
 import {
+    GEMMA_4_E4B_IT_COMPACT_DESCRIPTOR,
+    loadGemma4E4bItCompactCounter,
+    loadGemma4E4bItCompactCounterSync,
+} from "./gemma-4-e4b-it-compact.js"
+import {
+    DEEPSEEK_V4_PRO_COMPACT_DESCRIPTOR,
+    loadDeepseekV4ProCompactCounter,
+    loadDeepseekV4ProCompactCounterSync,
+} from "./deepseek-v4-pro-compact.js"
+import {
+    KIMI_K3_COMPACT_DESCRIPTOR,
+    loadKimiK3CompactCounter,
+    loadKimiK3CompactCounterSync,
+} from "./kimi-k3-compact.js"
+import {
+    GLM_5_3_COMPACT_DESCRIPTOR,
+    loadGlm53CompactCounter,
+    loadGlm53CompactCounterSync,
+} from "./glm-5-3-compact.js"
+import {
     loadO200kBodyCounter,
     loadO200kBodyCounterSync,
     O200K_BODY_COUNTER_DESCRIPTOR,
@@ -138,6 +158,69 @@ export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegis
             descriptor: O200K_BODY_COUNTER_DESCRIPTOR,
             load: loadO200kBodyCounter,
             loadSync: loadO200kBodyCounterSync,
+        }),
+        // CP-ctx-058 B-L1 — Gemma-4 on the compact WASM core: a THIRD engine kind, on its own
+        // dependency. Registered but routed by nothing, exactly as `selectedCtokV5Opus` is: the
+        // profile is packaged and conformant, while `google/antigravity-gemini-3.8-flash-high`
+        // stays on the declared fallback until B-L6 establishes hosted parity. The only mapping
+        // evidence covers gemini-3.1, not the 3.8 route in use, and offline conformance
+        // establishes the RULE rather than what a host serves.
+        //
+        // It also completes the failure-isolation matrix for real: three engine kinds now sit on
+        // three dependencies, so a corrupt packed table can disable this profile alone while both
+        // Claude facades and the o200k package keep counting.
+        Object.freeze({
+            descriptor: GEMMA_4_E4B_IT_COMPACT_DESCRIPTOR,
+            load: loadGemma4E4bItCompactCounter,
+            loadSync: loadGemma4E4bItCompactCounterSync,
+        }),
+        // CP-ctx-058 B-L2 — DeepSeek V4 Pro, the SECOND vocabulary on the SAME compact engine. That
+        // is the architectural point rather than a second entry: adding a model shipped a data file
+        // and an inventory row, not another binary, because the counting rule travels in each table's
+        // header. Two vocabularies on one engine is also what makes the sharing claim testable —
+        // one compiled module, two bound instances.
+        //
+        // Routed by nothing, and for a DIFFERENT reason than Gemma's. Gemma has mapping evidence
+        // that covers the wrong version (gemini-3.1, not the 3.8 route in use); DeepSeek has none at
+        // all — whether the `opencode-go` proxy serves the open-weight tokenizer is unestablished.
+        // Offline conformance matches the RULE, never what a host serves. B-L6 settles both.
+        Object.freeze({
+            descriptor: DEEPSEEK_V4_PRO_COMPACT_DESCRIPTOR,
+            load: loadDeepseekV4ProCompactCounter,
+            loadSync: loadDeepseekV4ProCompactCounterSync,
+        }),
+        // CP-ctx-058 B-L3 — GLM-5.3, the THIRD vocabulary on that same engine, and the first whose
+        // rule needed something the engine did not already have: `ignore_merges`, arriving as a flag
+        // bit and an appended table section rather than a second binary or a format version bump.
+        // Three vocabularies on one compiled module is now the sharing claim's strongest form.
+        //
+        // Routed by nothing, for DeepSeek's reason rather than Gemma's: `opencode-go/glm-5.3` is a
+        // proxy with no evidence either way that it serves the open-weight tokenizer this table was
+        // packed from. Offline conformance establishes the RULE, never what a host serves; B-L6
+        // settles it. Its table was the FIRST to carry upstream surface forms — 893 of them, the
+        // count-equivalent reduction of 154,820 — which `licenses/NOTICES.md` §3 records.
+        Object.freeze({
+            descriptor: GLM_5_3_COMPACT_DESCRIPTOR,
+            load: loadGlm53CompactCounter,
+            loadSync: loadGlm53CompactCounterSync,
+        }),
+        // CP-ctx-058 B-L4 — Kimi K3, the FOURTH vocabulary on that same engine and the first on a
+        // rule that is not HuggingFace BPE at all. tiktoken has no merges list: it keys ranks by BYTE
+        // STRING and merges the pair whose CONCATENATION ranks lowest, so rule 3 runs its own merge
+        // over byte offsets while sharing the engine's heap, and reproduces the pinned wrapper's
+        // chunking because that decides where pre-tokens can form.
+        //
+        // Routed by nothing, for GLM's reason: `opencode/kimi-k3` is a proxy, and offline conformance
+        // establishes the RULE, never what a host serves. B-L6 settles it.
+        //
+        // Its table carries the WHOLE vocabulary — 163,584 surfaces, 1,105,983 bytes — because the
+        // merge loop looks up arbitrary slices of the body and no reduction is available. That is the
+        // largest redistribution fact in Phase B, and `licenses/NOTICES.md` §3 now answers it per
+        // rule rather than per exception.
+        Object.freeze({
+            descriptor: KIMI_K3_COMPACT_DESCRIPTOR,
+            load: loadKimiK3CompactCounter,
+            loadSync: loadKimiK3CompactCounterSync,
         }),
     ])
 

@@ -1,0 +1,37 @@
+{
+    "schemaVersion": "cp-ctx-058:vocabulary-manifest-v1",
+    "asset": {
+        "assetId": "vocabulary-sha256:7e744137985c723046df20266bb83720e61efd1f69f237b5b50d735b8d2ecbab",
+        "kind": "vocabulary",
+        "ruleId": "hf-bpe-bytelevel-r1",
+        "vocabulary": "glm-5-3/glm-5-3.bpec.zst",
+        "bytes": 2479706,
+        "sha256": "57732c4a4c9c03383e52b6817d0ed91139e8ec0a71e7e557eaf515e34c948665",
+        "dataFiles": [],
+        "loaderAssetId": "wasm-sha256:a94b831dec2f02663206f7c7e384086185ee251cc03925b0f826e720a4ecc19c",
+        "closureSha256": "7e744137985c723046df20266bb83720e61efd1f69f237b5b50d735b8d2ecbab"
+    },
+    "profiles": [
+        {
+            "profileId": "glm53Compact",
+            "algorithmRevision": "glm-5-3-bpec-hf-bpe-bytelevel-r1"
+        }
+    ],
+    "source": {
+        "repository": "zai-org/GLM-5.3",
+        "revision": "aca966e4e02791568aa6a4ced368624b3d897f42",
+        "evidenceRef": "tests/fixtures/cp058-phase-b/glm53Literal.json"
+    },
+    "licenses": [
+        {
+            "file": "NOTICES.md",
+            "bytes": 11942,
+            "sha256": "7c0485da9f6c951ac57a9fb66c0447aeeb2a8e5a39f53bce502830c534e3061d"
+        },
+        {
+            "file": "glm-5-3-License.txt",
+            "bytes": 4263,
+            "sha256": "96e1622099fc9d6b70c9760f007d99e66d7497eec636b63c60fe208401e9170c"
+        }
+    ]
+}
