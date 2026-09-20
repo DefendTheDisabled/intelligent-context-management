@@ -477,4 +477,49 @@ describe("CP-ctx-058 L10f — a compress covering an earlier compress's removed 
         const executed: any = queueExecuted(f)
         assert.ok(executed, "the degraded route reported a Queue executed record")
     })
+
+    // ========================================================================================
+    // L10g — THE PRODUCER FIX FOR THE HIERARCHICAL ARM
+    //
+    // The leaf above this block ("KNOWN LIMITATION") was L10f's deliberate red pin. L10g closes
+    // the arm it pinned, at the producer: `bind.ts` drops every `surviving-revision` effect whose
+    // parent is in the record's COMPLETED `omitted` set — the validator's own predicate. The pin
+    // is rewritten below rather than loosened; its premises survive verbatim.
+    //
+    // The probe leaf comes FIRST because it decided the shape. The repair-home assessment
+    // (`2026-09-20T15-32_report_hierarchical-compress-repair-home-assessment.md` §1.2) held, from
+    // source alone, that the DEGRADED writer already enforces the rule at `staged-queue.ts:1789`
+    // and therefore needs no mirror. That claim was source-established and NOT executed, and the
+    // whole single-site verdict rests on it. It is measured here, at the unmodified base, before
+    // any `lib/` line was touched.
+    // ========================================================================================
+
+    it("L10g PROBE: the DEGRADED route already applies the hierarchical shape — measured, not inferred", async () => {
+        const f = await scenario()
+        await buildFirstBlock(f)
+        const staged: any = await stage(f, "l10f-c2", "b1", "R2", { summary: "L10G SUMMARY (b1)" })
+        assert.ok(!staged?.isError, `premise: the hierarchical compress stages (${JSON.stringify(staged)})`)
+        const op: any = f.state.stagedOps.at(-1)
+
+        // PREMISES — the fixture must express the defect's shape, or a green result proves
+        // nothing. Asserted against the staged op and the real producer, not assumed.
+        assert.deepEqual(op.consumedBlockIds, [1], "premise: the range CONSUMES b1 (hierarchical, not straddle)")
+        assert.equal(op.manageableMessageIds.includes("HOLD"), false, "premise: HOLD is RETAINED by this compress")
+        assert.equal(op.manageableToolIds.includes("ordBB"), true, "premise: its ordinary sibling is a target")
+        assert.deepEqual(
+            certified(f, op).sort(),
+            ["ordBB"],
+            "premise: the producer still certifies ordBB — this route is not spared by a different derivation",
+        )
+
+        await f.execute(false)
+        assert.equal(f.state.stagedOps.length, 0, "the degraded route consumed the queue — it does NOT refuse this shape")
+        assert.equal(queueFailed(f), undefined, "nothing settled as a failed attempt")
+        assert.equal(
+            f.state.outputAuthority.outputs.revisions["ordBB"],
+            undefined,
+            "and it wrote NO induced revision for the inherited-omitted parent's sibling " +
+                "(`staged-queue.ts:1789` filters it against the consumed-block ancestry)",
+        )
+    })
 })
