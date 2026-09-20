@@ -424,18 +424,38 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
                     blockMap(3),
                     [],
                 ),
-            /Block not handled/,
+            /neither carried nor replaced/,
         )
     })
 
     it("POSITIVE CONTROL: the same call passes once the block is carried", () => {
+        // RE-AIMED by CP-ctx-063 C1. This fixture's axis is the DISPOSITION rule — that a carry
+        // satisfies the requirement — and the inline syntax was incidental to it. The carry now
+        // has to end its line, so the fixture moves; what it proves does not.
         assert.doesNotThrow(() =>
             validateSummaryPlaceholders(
-                parseBlockPlaceholders("before (b3) after"),
+                parseBlockPlaceholders("before, and then:\n(b3)"),
                 [3],
                 blockMap(3),
                 [],
             ),
+        )
+    })
+
+    it("NEGATIVE CONTROL: the former mid-sentence form no longer carries (CP-ctx-063 C1)", () => {
+        // The same block, the same range, the same call — differing ONLY in where the marker
+        // sits. That one-variable contrast is what makes the assertion above a statement about
+        // position rather than about disposition in general. This exact string validated before
+        // C1, which is the silent-capture branch the CP closes.
+        assert.throws(
+            () =>
+                validateSummaryPlaceholders(
+                    parseBlockPlaceholders("before (b3) after"),
+                    [3],
+                    blockMap(3),
+                    [],
+                ),
+            /neither carried nor replaced/,
         )
     })
 
@@ -486,7 +506,9 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
     it("A3-2 CONTRAST THAT MUST SURVIVE: a genuine lowercase carry still parses and validates", () => {
         // The control against over-correction. If removing `i` had broken the real grammar, this
         // is what would catch it — and it is the whole point of the feature.
-        const parsed = parseBlockPlaceholders("summary carrying (b1) forward")
+        // RE-AIMED by CP-ctx-063 C1 — the axis here is *lowercase still works*, which must
+        // survive; only the marker's position moves to satisfy the new anchoring rule.
+        const parsed = parseBlockPlaceholders("summary carrying forward:\n(b1)")
         assert.equal(parsed.length, 1)
         assert.equal(parsed[0].blockId, 1)
         assert.equal(parsed[0].raw, "(b1)", "the matched text is the canonical form")
@@ -500,25 +522,63 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
         // what to do about it. Before the fix this same input produced `Invalid`/`Duplicate`
         // errors naming a string the agent never wrote.
         assert.throws(
-            () => validateSummaryPlaceholders(parseBlockPlaceholders("carrying (B1) forward"), [1], blockMap(1), []),
-            /Block not handled: \(b1\)\. Carry each as \(bN\) in your summary, or name it in replace\./,
+            // RE-AIMED by CP-ctx-063 C1 to a LINE-FINAL uppercase marker. Left mid-sentence this
+            // would have passed for the wrong reason after C1 — position, not case — and the
+            // case axis this test exists for would have gone silently untested.
+            () => validateSummaryPlaceholders(parseBlockPlaceholders("carrying forward:\n(B1)"), [1], blockMap(1), []),
+            // RE-PINNED by CP-ctx-063 C3, and asserted as an EXACT `error.message` rather than a
+            // regex: this is arm e, one of exactly three model-visible surfaces licensed to
+            // state the line-final rule, and the bare `b1` ref is deliberate — the agent wrote
+            // no marker for this block, so showing it `(b1)` would report text it never authored.
+            //
+            // A validation function, not a RegExp: `assert.throws` matches a RegExp against the
+            // error's STRING FORM (`Error: <message>`), so an anchored `^Compress failed:` can
+            // never match. Exact equality on `.message` is what makes this a byte pin.
+            (error: Error) => {
+                assert.equal(
+                    error.message,
+                    "Compress failed: blocks in the range are neither carried nor replaced: b1. Carry each by ending a line with (bN) where its text belongs, or name it in replace. No changes applied.",
+                )
+                return true
+            },
         )
     })
 
-    it("A3-4 CASE AXIS on BOTH alternatives", () => {
-        // `{block_N}` is dead grammar — no prompt, schema, README or test uses it, and a scan of
-        // 79,482 context snapshots found zero genuine occurrences. It is retained lowercase-only
-        // rather than removed, so its case behaviour is pinned alongside the live alternative.
-        assert.equal(parseBlockPlaceholders("x {block_1} y").length, 1, "lowercase second alternative parses")
-        assert.deepEqual(parseBlockPlaceholders("x {BLOCK_1} y"), [], "uppercase does not")
-        assert.deepEqual(parseBlockPlaceholders("x (B1) y"), [], "nor does uppercase on the first")
-        assert.equal(parseBlockPlaceholders("x (b1) y").length, 1, "lowercase first alternative parses")
+    it("A3-4 INVERTED by CP-ctx-063 C2 — `{block_N}` is retired, and the CASE axis moves to line-final markers", () => {
+        // INVERTED, not re-aimed: this fixture's axis IS the grammar, and the grammar changed.
+        // C2 retires `{block_N}` outright — a capture path no prompt, schema or README ever
+        // stated, and which `formatBlockPlaceholder` never emitted, so it could only ever have
+        // captured an agent that never asked for it. Zero genuine uses in 656 corpus calls.
+        assert.deepEqual(
+            parseBlockPlaceholders("{block_1}"),
+            [],
+            "the retired alternative parses nothing even in the most favourable position",
+        )
+        assert.deepEqual(parseBlockPlaceholders("x {block_1} y"), [], "nor mid-line")
+        assert.deepEqual(parseBlockPlaceholders("x {BLOCK_1} y"), [], "and neither case survives")
+
+        // The CASE axis survives, measured where POSITION IS HELD CONSTANT. Both markers below
+        // end their line, so case is the only variable between them — which is what makes the
+        // negative discriminating rather than merely true. Under the `i` flag the first parses.
+        assert.deepEqual(
+            parseBlockPlaceholders("carried here: (B1)"),
+            [],
+            "uppercase is prose wherever it sits",
+        )
+        assert.equal(
+            parseBlockPlaceholders("carried here: (b1)").length,
+            1,
+            "CONTROL: the identical position in lowercase IS a directive, so the line above fails on CASE and not on position",
+        )
     })
 
     it("A3-5 MIXED: real carries survive beside capital-B prose in one summary", () => {
         // The composite the field case would actually produce once an agent carries correctly
         // while still citing option labels. Only the lowercase directive is a directive.
-        const parsed = parseBlockPlaceholders(`carrying (b2) forward. ${FIELD_PROSE}`)
+        // RE-AIMED by CP-ctx-063 C1 — the axis is *a carry survives beside prose*, so only the
+        // marker's position moves. The capital-B lines of FIELD_PROSE are themselves line-final,
+        // which keeps the contrast on CASE rather than on position.
+        const parsed = parseBlockPlaceholders(`carrying forward:\n(b2)\n${FIELD_PROSE}`)
         assert.deepEqual(parsed.map((p) => p.blockId), [2], "one carry, and the prose stays prose")
         assert.doesNotThrow(() => validateSummaryPlaceholders(parsed, [2], blockMap(2), []))
     })
@@ -532,12 +592,16 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
         assert.throws(
             () =>
                 validateSummaryPlaceholders(
-                    parseBlockPlaceholders("(b1) only"),
+                    // RE-AIMED by CP-ctx-063 C1. The former `"(b1) only"` stopped carrying b1
+                    // at all once the rule became line-final, so the throw would have been
+                    // driven by b1 AND b3 and the message below would have been FALSE — the
+                    // test passing while asserting something untrue.
+                    parseBlockPlaceholders("(b1)"),
                     [1, 2, 3],
                     blockMap(1, 2, 3),
                     [2],
                 ),
-            /Block not handled/,
+            /neither carried nor replaced/,
             "b3 is unhandled even though b1 is carried and b2 is replaced",
         )
     })
@@ -561,7 +625,7 @@ describe("CP-033 §4.2 — replace is affirmative, never by omission", () => {
         assert.throws(
             () =>
                 validateSummaryPlaceholders(parseBlockPlaceholders(""), [3], blockMap(3), [3, 3]),
-            /Duplicate entries in replace/,
+            /replace names blocks more than once/,
         )
     })
 
@@ -569,7 +633,7 @@ describe("CP-033 §4.2 — replace is affirmative, never by omission", () => {
         assert.throws(
             () =>
                 validateSummaryPlaceholders(parseBlockPlaceholders(""), [3], blockMap(3), [9]),
-            /Unknown blocks in replace/,
+            /replace names blocks that do not exist in this conversation/,
         )
     })
 
@@ -589,9 +653,11 @@ describe("CP-033 §4.2 — replace is affirmative, never by omission", () => {
 
 describe("CP-033 §4.2 — consumption: carried expands, replaced does not", () => {
     it("a carried block's stored text is expanded into the summary", () => {
+        // RE-AIMED by CP-ctx-063 C1 — the axis is EXPANSION (a carried block's stored text is
+        // spliced at the marker's position), and the inline syntax was incidental to it.
         const result = injectBlockPlaceholders(
-            "start (b3) end",
-            parseBlockPlaceholders("start (b3) end"),
+            "start:\n(b3)\nend",
+            parseBlockPlaceholders("start:\n(b3)\nend"),
             blockMap(3),
             [],
         )
@@ -611,7 +677,9 @@ describe("CP-033 §4.2 — consumption: carried expands, replaced does not", () 
     })
 
     it("mixed dispositions consume both, expanding only the carried one", () => {
-        const summary = "keeping (b1), dropping the other"
+        // RE-AIMED by CP-ctx-063 C1 — the axis is MIXED DISPOSITION (both consumed, only the
+        // carried one expanded), which the marker's position has no bearing on.
+        const summary = "keeping:\n(b1)\ndropping the other"
         const result = injectBlockPlaceholders(summary, parseBlockPlaceholders(summary), blockMap(1, 2), [2])
 
         assert.match(result.expandedSummary, /BODY-1/)

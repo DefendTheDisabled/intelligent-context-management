@@ -107,7 +107,10 @@ async function mixedChain(middle: "exact" | "CB3" = "exact", last: "carry" | "re
         })).success, true)
         await createCompressTool(f.context).execute({ topic: "historical descendant", content: {
             startId: `b${block - 1}`, endId: f.ref(source),
-            summary: `${replace ? "REPLACED" : `(b${block - 1})`} NEW DESCENDANT ${block}`,
+            // RE-AIMED by CP-ctx-063 C1 — the carry marker moves to its own line. The axis here
+            // is historical-record production across a real compress/execute chain; the replace
+            // arm's bytes are unchanged.
+            summary: `${replace ? "REPLACED " : `(b${block - 1})\n`}NEW DESCENDANT ${block}`,
         }, ...(replace ? { replace: ["b2"] } : {}) }, f.callContext(author, `new-compress-${block}`))
         await createExecuteTool(f.context).execute({}, f.callContext(
             executor,

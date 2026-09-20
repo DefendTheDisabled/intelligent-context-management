@@ -29,7 +29,7 @@ import {
 import { createToolOutputRefResolver } from "../messages/tool-output-ref-resolution"
 import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import { sendCompressNotification } from "../ui/notification"
-import { assignMessageRefs } from "../message-ids"
+import { assignMessageRefs, parseBoundaryId } from "../message-ids"
 import {
     applyManagement,
     deriveCurrentCompressionSnapshot,
@@ -80,6 +80,46 @@ const PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE = 999999
 
 const COMPRESS_TOOL_DESCRIPTION = loadPrompt("compress-tool-spec")
 
+/**
+ * CP-ctx-063 C4 — ONE refusal must write exactly ONE physical log line.
+ *
+ * `Logger.formatData` interpolates string values verbatim (`logger.ts:169-170`) and `write`
+ * composes a single record terminated by one newline (`:206`). A C3 multi-arm refusal message
+ * carries embedded newlines BY DESIGN, so passing it raw turns one event into four physical
+ * lines — three of them orphaned continuations with no timestamp, level or component prefix.
+ * That corrupts line-oriented reading of the daily log, which is the one thing C4 was admitted
+ * to provide: this class cannot be counted from the operator log at all without it.
+ *
+ * Escaped HERE rather than in the logger. The general logging contract belongs to the successor
+ * observability CP, and changing the shared formatter would widen this CP's blast radius across
+ * every call site in the plugin.
+ *
+ * ESCAPED, NOT COLLAPSED. The two-character `\n` is lossless and reversible, so a reader can
+ * reconstruct the exact multi-arm message and the markers themselves disclose the arm structure.
+ * Truncation would hide the very clauses the measurement needs.
+ */
+function toSingleLogLine(value: string): string {
+    return value
+        .replace(/\r\n|\r|\n/g, "\\n")
+        .replace(
+            /[\u0000-\u001f\u007f]/g,
+            (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`,
+        )
+}
+
+/**
+ * The canonical ref for a boundary argument, FOR LOGGING ONLY.
+ *
+ * `parseBoundaryId` trims before resolving (`message-ids.ts`), so an argument ICM legitimately
+ * accepts can still carry surrounding whitespace — including newlines. Logging the raw argument
+ * therefore gives a model-authored value a second route to inject physical lines. Both
+ * boundaries have already resolved by the time C4 runs, so the canonical form is always
+ * available here; the fallback sanitizes rather than trusting.
+ */
+function boundaryRefForLog(raw: string): string {
+    return parseBoundaryId(raw)?.ref ?? toSingleLogLine(raw)
+}
+
 export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof tool> {
     return tool({
         description: COMPRESS_TOOL_DESCRIPTION,
@@ -102,7 +142,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     summary: tool.schema
                         .string()
                         .describe(
-                            "Complete technical summary replacing the range's eligible messages; carries any block you name with (bN)",
+                            "Complete technical summary replacing the range's eligible messages; carries any block in the range whose (bN) ends a line",
                         ),
                 })
                 .describe("Compression details: ID boundaries and replacement summary"),
@@ -699,12 +739,46 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
 
             // 9-10. Parse and validate block placeholders from summary
             const parsedPlaceholders = parseBlockPlaceholders(compressArgs.content.summary)
-            validateSummaryPlaceholders(
-                parsedPlaceholders,
-                range.requiredBlockIds,
-                searchContext.summaryByBlockId,
-                replaceBlockIds,
-            )
+            // CP-ctx-063 C4 — the ONLY logging this CP adds, deliberately in the shape the
+            // successor observability CP's R1 proposes, so that general contract absorbs it
+            // without a rewrite. The 17 silent tool classes and 8 silent CLI classes its sweep
+            // enumerated are the successor's, not this CP's. `compress-utils.ts` imports no
+            // logger and should not start; the session-scoped logger already exists here.
+            //
+            // MEASUREMENT as much as diagnosis. Compress writes no invocation line and no
+            // refusal line, so the only trace of a placeholder rejection is an orphaned
+            // `preserved N protected/preserved tool(s)` INFO — itself conditional on the range
+            // holding a protected output, so a rejection in a clean range leaves literally no
+            // line. This class's frequency is therefore unmeasurable from the operator log, and
+            // C1's effect could not be confirmed in the field without this.
+            //
+            // WHAT IT CANNOT COUNT, so the log is not over-read: the C1 residual. A line-final
+            // prose reference naming an IN-RANGE block validates, stages, and throws nothing —
+            // it emits no refusal and is indistinguishable here from an intended carry. This
+            // counts refusals, which is what shows the rule being misapplied in the LOUD
+            // direction; the silent direction would need the authored summary compared against
+            // the agent's intent, which no log line can do.
+            try {
+                validateSummaryPlaceholders(
+                    parsedPlaceholders,
+                    range.requiredBlockIds,
+                    searchContext.summaryByBlockId,
+                    replaceBlockIds,
+                )
+            } catch (error) {
+                const refusal = (error as Error)?.message
+                logger.info("compress refused - block placeholder", {
+                    range: `${boundaryRefForLog(compressArgs.content.startId)}→${boundaryRefForLog(compressArgs.content.endId)}`,
+                    required: range.requiredBlockIds,
+                    carried: parsedPlaceholders.map((p) => p.blockId),
+                    replace: replaceBlockIds,
+                    // `undefined` rather than `""` when absent, so `formatData`'s skip-on-nullish
+                    // branch still drops the field exactly as it did before C4 was made
+                    // one-line-safe.
+                    message: typeof refusal === "string" ? toSingleLogLine(refusal) : undefined,
+                })
+                throw error
+            }
 
             // 11. Inject block placeholders, and consume replaced blocks
             const injected = injectBlockPlaceholders(

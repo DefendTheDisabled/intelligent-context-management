@@ -50,15 +50,14 @@ An anchor passes through any compress range while the eligible surrounding messa
 
 ### Compressed Blocks
 
-When your compress range contains previously compressed blocks, you **must** reference them in your summary using `(bN)` placeholders, or name them in `replace`. The system validates that all required block references are present and expands them to the stored summary text.
+When your compress range contains previously compressed blocks, you **must** carry each in your summary or name it in `replace`. The system validates that every block in the range is carried or replaced and expands each carried block to its stored text.
 
-A block is already dense, deliberately curated text — while its text still serves, carry it: include `(bN)` where its text belongs. To replace one instead, make it eligible with `icm-cmd promote bN`; its text is not carried, so write what still serves into your summary.
+A block is already dense, deliberately curated text — while its text still serves, carry it: end a line with `(bN)` where its text belongs. Anywhere else on a line, `(bN)` is ordinary prose — so you can mention a block without carrying it. To replace one instead, make it eligible with `icm-cmd promote bN`; its text is not carried, so write what still serves into your summary.
 
 ### Recovery
 
 - **"Invalid ID"**: The ID doesn't match the expected format. Use `msgNNNN` or `bN`.
 - **"ID not found"**: The message or block doesn't exist in the current conversation. Verify the ID from the `<icm-id>` tags.
-- **"Block not handled"**: A block in the range appears neither as `(bN)` in your summary nor in `replace`. Carry it or replace it.
 
 The `startId` boundary must resolve **at or before** the `endId` boundary. Compress supports hierarchical summarization: a range containing a previous summary can itself be compressed.
 

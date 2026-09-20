@@ -5,9 +5,9 @@ import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
 import type { CompressionSnapshot } from "../state/compress-journal"
 
 /**
- * The block-carry grammar — CASE-SENSITIVE, deliberately.
+ * The block-carry grammar — LINE-ANCHORED and CASE-SENSITIVE, both deliberately.
  *
- * THE `i` FLAG MADE ORDINARY PROSE PARSE AS A DIRECTIVE. An agent summarizing a document whose
+ * THE `i` FLAG MADE UPPERCASE PROSE PARSE AS A DIRECTIVE. An agent summarizing a document whose
  * items are labelled `B1`/`B2` writes `(B1)` as an ordinary citation, and this captured it as a
  * carry of block 1. Field incident, session `ses_f5cfa4865ffeCME0Onmk7CRrWv` (compress call
  * `toolu_016Zqdzhwr2M8n1B5fmjTaTv`, range msg0193→msg0217): the summary contained fifteen
@@ -15,6 +15,14 @@ import type { CompressionSnapshot } from "../state/compress-journal"
  * `(b\d+)`. The call failed with `Invalid block placeholders for selected range: (b1), (b2)` and
  * `Duplicate block placeholders are not allowed: (b1), (b2)`, naming blocks that exist in the
  * session but were outside the selected range.
+ *
+ * THAT WAS HALF THE CLASS — CP-ctx-063 corrects the heading's causal framing. Case-sensitivity
+ * closed the UPPERCASE half. Lowercase prose parsed as a directive before the `i` flag ever
+ * existed and kept doing so after it was removed, and since `bN` is ICM's own documented
+ * spelling, that was the LARGER half. It fired again three days after the case fix landed:
+ * session `ses_f6dcdbfc3ffejLFt6PuyjGc3b2`, 2026-09-19, whose summary read ``carried `(b34)`/
+ * `(b35)` placeholders`` — lowercase, in code spans, both blocks out of range. The
+ * line-anchoring rule below is what closes that half.
  *
  * THE FAILURE WAS ALSO UNDIAGNOSABLE, which is why the incident cost so much. Those messages
  * re-render from the parsed integer through `formatBlockPlaceholder`, so they displayed `(b1)` —
@@ -26,18 +34,57 @@ import type { CompressionSnapshot } from "../state/compress-journal"
  * `bN`", `icm-cmd promote b3`, and `formatBlockPlaceholder`'s own `(b${id})` output. Case
  * insensitivity was over-permissive and never specified.
  *
- * `{block_N}` IS RETAINED, lowercase-only, and it is dead grammar rather than a second contract:
- * it appears in no prompt, no schema, no README and no test, `formatBlockPlaceholder` never emits
- * it, and a scan of 79,482 context snapshots found zero genuine uses — every corpus hit was an
- * echo of this source line or of the incident report itself. It is left in place because removing
- * an alternative is a larger grammar change than removing a flag, and a lowercase-only dead
- * alternative is harmless.
+ * `{block_N}` IS RETIRED (CP-ctx-063 C2). It was a capture path NO agent-facing surface stated —
+ * not the prompt, not the schema description, not the README, and `formatBlockPlaceholder` never
+ * emitted it — so an agent that wrote it (quoting a template, pasting a fixture) would have been
+ * captured by a grammar it was never told exists. That is this file's own thesis applied to the
+ * alternative itself. It was provably unused: zero occurrences inside the summaries of all 656
+ * compress calls in the plain snapshot corpus, on a summary-scoped instrument independent of the
+ * snapshot-wide 79,482-snapshot scan that also found none.
+ *
+ * With ONE surface form per block ID remaining, `formatBlockPlaceholder`'s re-render from the
+ * parsed integer is faithful by construction — the string ICM echoes is the string the agent
+ * wrote. That retires the undiagnosability defect above WITHOUT adding lexeme-quoting machinery;
+ * the need dissolves rather than being met. Residual, named rather than mechanised: leading zeros
+ * (`(b07)` parses to 7 and would echo `(b7)`); unobserved in 92 corpus occurrences.
+ *
+ * A CARRY INSTRUCTION MUST END ITS LINE (CP-ctx-063 C1). `parseBlockPlaceholders` admits a match
+ * only when nothing but whitespace follows it on that line; anywhere else the same characters are
+ * prose ABOUT a block, which compress summaries — agents writing about their own management
+ * history — produce constantly. The marker is two things at once, a disposition ("carry it") and
+ * a position ("put it here"), and nothing else in ICM's agent-facing vocabulary is embedded in
+ * free prose this way. That is the root of the class.
+ *
+ * MEASURED, NOT GUESSED. Across the whole plain snapshot corpus — 58,379 snapshots, 32.09 GiB,
+ * 656 distinct compress calls — 92 `(bN)` occurrences appear in 50 calls. Of the 49 in ACCEPTED
+ * calls, 48 end their line and NONE sits in a code span; of the 37 in calls rejected on a
+ * placeholder arm, 30 sit in running prose. 25 of 656 calls (3.8%) — exactly half of those
+ * writing a marker at all — were rejected by this grammar. The rule promotes what agents already
+ * do into what ICM actually checks.
+ *
+ * LINE-FINAL, NOT "ALONE ON ITS LINE". Both rescue the same 21 of those 25, but the stricter rule
+ * breaks a genuine carry form agents use (`carried forward: (b4)` followed by a newline) while
+ * line-final breaks 0 of the 20 completed calls. The mechanism justifies it independently of
+ * frequency: the splice inserts a whole multi-paragraph stored summary, which is coherent at the
+ * end of a line and never coherent inside a sentence.
+ *
+ * THE PREDICATE IS POSITIONAL, NOT SEMANTIC — and the boundary is narrower than it looks. No
+ * Markdown, quotation or fence analysis happens here. An inline code span is handled
+ * INCIDENTALLY: `` `(b34)` `` is ignored because the closing backtick is non-whitespace, not
+ * because ICM recognises code. A bare marker ending its line inside a FENCE or a BLOCK QUOTE is
+ * still admitted — the residual, stated precisely: a line-final `(bN)` naming an in-range block
+ * is read as a carry regardless of what surrounds it. Zero occurrences in the 92 observed; it
+ * fails loudly whenever the named block is out of range, which is the common case. The bound is
+ * CORPUS-CONDITIONAL — measured on management summaries, which rarely quote outside material at
+ * length — so read it as "not observed here", not "rare in general". Detecting it would mean
+ * adding the Markdown parser this design declines; the cheapest revision if a field instance
+ * appears is narrowing to markers ALONE on their line, not a parser.
  *
  * Introduced with the `i` flag at `c8697da` (2026-02-25). **Pre-existing, and present verbatim in
  * canonical `54a33bc`** — so this is not a field-build regression, and canonical needs the same
  * fix wherever it is served.
  */
-const BLOCK_PLACEHOLDER_REGEX = /\(b(\d+)\)|\{block_(\d+)\}/g
+const BLOCK_PLACEHOLDER_REGEX = /\(b(\d+)\)/g
 
 export interface CompressToolArgs {
     topic: string
@@ -395,9 +442,20 @@ export function parseBlockPlaceholders(summary: string): ParsedBlockPlaceholder[
     let match: RegExpExecArray | null
     while ((match = regex.exec(summary)) !== null) {
         const full = match[0]
-        const blockIdPart = match[1] || match[2]
-        const parsed = Number.parseInt(blockIdPart, 10)
+        const parsed = Number.parseInt(match[1], 10)
         if (!Number.isInteger(parsed)) {
+            continue
+        }
+
+        // A carry marker is a block-level instruction: it splices a whole stored summary at
+        // its position. It therefore counts only when it ends its line. Anywhere else the
+        // same characters are prose about a block, which compress summaries write constantly.
+        const lineEnd = summary.indexOf("\n", match.index + full.length)
+        const rest = summary.slice(
+            match.index + full.length,
+            lineEnd === -1 ? summary.length : lineEnd,
+        )
+        if (rest.trim().length > 0) {
             continue
         }
 
@@ -415,6 +473,14 @@ export function parseBlockPlaceholders(summary: string): ParsedBlockPlaceholder[
 /**
  * CP-033 §4.2/§4.4 — every in-range block gets an EXPLICIT disposition: carried as `(bN)`, or
  * named in `replace`. There is no third meaning and no positional exception.
+ *
+ * TWO DIFFERENT AXES, kept apart because they are easy to conflate. "No positional exception"
+ * here is about position in the RANGE: no block is exempt from needing a disposition because of
+ * where it sits (§4.4 removed the boundary exemption that once made `startId`/`endId` blocks
+ * auto-carry). CP-ctx-063's anchoring rule is about position on a LINE: it decides which written
+ * `(bN)` COUNTS as a carry at all, and it runs upstream in `parseBlockPlaceholders`. A marker
+ * written mid-sentence never reaches this function as a placeholder, so the block it names
+ * arrives here undisposed and is refused — which is the intended, legible outcome.
  *
  * §4.4 removed the boundary exemption that used to live here. A block supplied as an explicit
  * `bN` range boundary was exempt from the placeholder requirement and then silently
@@ -445,8 +511,9 @@ export function validateSummaryPlaceholders(
     const requiredSet = new Set(requiredBlockIds)
 
     // `replace` is validated BEFORE the carried set. A duplicate or out-of-range entry there
-    // would otherwise surface as a confusing "Block not handled" naming a block the author
-    // did name — reporting the cause rather than its downstream symptom.
+    // would otherwise surface as a confusing "blocks in the range are neither carried nor
+    // replaced" naming a block the author DID name — reporting the cause rather than its
+    // downstream symptom. (String updated by CP-ctx-063 C3, which rewrote that arm.)
     const replaceSet = new Set<number>()
     const duplicateReplaceIds = new Set<number>()
     for (const id of replaceBlockIds) {
@@ -458,14 +525,14 @@ export function validateSummaryPlaceholders(
     }
     if (duplicateReplaceIds.size > 0) {
         issues.push(
-            `Duplicate entries in replace: ${[...duplicateReplaceIds].map(formatBlockPlaceholder).join(", ")}`,
+            `replace names blocks more than once: ${[...duplicateReplaceIds].map(formatBlockRef).join(", ")}. Name each block once.`,
         )
     }
 
     const unknownReplace = [...replaceSet].filter((id) => !summaryByBlockId.has(id))
     if (unknownReplace.length > 0) {
         issues.push(
-            `Unknown blocks in replace: ${unknownReplace.map(formatBlockPlaceholder).join(", ")}`,
+            `replace names blocks that do not exist in this conversation: ${unknownReplace.map(formatBlockRef).join(", ")}. Use block IDs visible in context.`,
         )
     }
 
@@ -474,7 +541,7 @@ export function validateSummaryPlaceholders(
     )
     if (outOfRangeReplace.length > 0) {
         issues.push(
-            `Blocks named in replace are outside the selected range: ${outOfRangeReplace.map(formatBlockPlaceholder).join(", ")}`,
+            `replace names blocks outside the selected range: ${outOfRangeReplace.map(formatBlockRef).join(", ")}. Replace only blocks the range contains, or widen the range to include them.`,
         )
     }
 
@@ -495,7 +562,7 @@ export function validateSummaryPlaceholders(
     const bothWays = [...replaceSet].filter((id) => placeholderSet.has(id))
     if (bothWays.length > 0) {
         issues.push(
-            `Blocks are both carried and replaced: ${bothWays.map(formatBlockPlaceholder).join(", ")}. Choose one disposition for each.`,
+            `blocks are both carried and replaced: ${bothWays.map(formatBlockPlaceholder).join(", ")}. Choose one disposition for each.`,
         )
     }
 
@@ -506,7 +573,7 @@ export function validateSummaryPlaceholders(
     )
     if (missing.length > 0) {
         issues.push(
-            `Block not handled: ${missing.map(formatBlockPlaceholder).join(", ")}. Carry each as (bN) in your summary, or name it in replace.`,
+            `blocks in the range are neither carried nor replaced: ${missing.map(formatBlockRef).join(", ")}. Carry each by ending a line with (bN) where its text belongs, or name it in replace.`,
         )
     }
 
@@ -514,7 +581,7 @@ export function validateSummaryPlaceholders(
     if (unknown.length > 0) {
         const uniqueUnknown = [...new Set(unknown)]
         issues.push(
-            `Unknown block placeholders: ${uniqueUnknown.map(formatBlockPlaceholder).join(", ")}`,
+            `your summary carries blocks that do not exist in this conversation: ${uniqueUnknown.map(formatBlockPlaceholder).join(", ")}. Use block IDs visible in context.`,
         )
     }
 
@@ -522,25 +589,30 @@ export function validateSummaryPlaceholders(
     if (invalid.length > 0) {
         const uniqueInvalid = [...new Set(invalid)]
         issues.push(
-            `Invalid block placeholders for selected range: ${uniqueInvalid.map(formatBlockPlaceholder).join(", ")}`,
+            `your summary carries blocks outside the selected range: ${uniqueInvalid.map(formatBlockPlaceholder).join(", ")}. Carry only blocks the range contains, or widen the range to include them.`,
         )
     }
 
     if (duplicateIds.size > 0) {
         issues.push(
-            `Duplicate block placeholders are not allowed: ${[...duplicateIds]
+            `your summary carries blocks more than once: ${[...duplicateIds]
                 .map(formatBlockPlaceholder)
-                .join(", ")}`,
+                .join(", ")}. Carry each once, where its text belongs.`,
         )
     }
 
     if (issues.length > 0) {
-        throwCombinedIssues(issues)
+        throwCombinedIssues(issues, { prefix: "Compress failed:", suffix: "No changes applied." })
     }
 }
 
 /**
  * CP-033 §4.2 — expand carried blocks, and record replaced ones as consumed.
+ *
+ * WHICH matches count as carried is settled upstream, by CP-ctx-063's anchoring rule in
+ * `parseBlockPlaceholders`: only a `(bN)` that ends its line arrives here. This function is
+ * unchanged by that — it splices at `startIndex`/`endIndex`, whose semantics C1 deliberately
+ * left alone, so the rule filters WHICH placeholders exist and never where their text lands.
  *
  * THE TWO DISPOSITIONS ARE IDENTICAL AT THE JOURNAL LEVEL, which is the finding that makes
  * replacement cheap: both `(bN)` and `replace` consume the block. The ONLY difference is
@@ -718,10 +790,27 @@ function restoreStoredCompressedSummary(summary: string): string {
 // this CP removes it. Reinstating the behavior silently reopens a prompt-truth question that
 // was closed structurally rather than textually.
 
-function throwCombinedIssues(issues: string[]): never {
-    if (issues.length === 1) {
-        throw new Error(issues[0])
+/**
+ * CP-ctx-063 C3 — the `Compress failed: … No changes applied.` frame lives HERE, not in each arm.
+ *
+ * Compress's other refusals all carry that frame (`compress.ts:654`, `:685`, `:690`, `:747`,
+ * `:798` — every occurrence of it). The placeholder arms emitted a bare fragment, so an agent
+ * could not tell from the text whether anything had been applied.
+ *
+ * It cannot live in the arms: this function joins two or more issues as `- `-prefixed lines, so a
+ * per-arm frame would repeat both the prefix and the suffix on EVERY line of a combined refusal.
+ * Framing at the assembler renders it exactly once at either cardinality.
+ *
+ * The `frame` parameter is optional because the two BOUNDARY-RESOLUTION call sites (`:191`,
+ * `:213`) must keep throwing byte-identical strings — those belong to the successor
+ * observability CP, not this one. That property is pinned in `cp063-block-carry-grammar.test.ts`.
+ */
+function throwCombinedIssues(issues: string[], frame?: { prefix: string; suffix: string }): never {
+    const body = issues.length === 1 ? issues[0] : issues.map((issue) => `- ${issue}`).join("\n")
+    if (!frame) {
+        throw new Error(body)
     }
 
-    throw new Error(issues.map((issue) => `- ${issue}`).join("\n"))
+    const sep = issues.length === 1 ? " " : "\n"
+    throw new Error(`${frame.prefix}${sep}${body}${sep}${frame.suffix}`)
 }

@@ -744,7 +744,9 @@ describe("compress tool staging", () => {
                     topic: "Bad Placeholder",
                     content: { startId: "msg0001", endId: "msg0002", summary: "bad (b99)" },
                 }),
-            /Unknown block placeholders|Invalid block placeholders/,
+            // RE-PINNED by CP-ctx-063 C3. `(b99)` is both nonexistent and out of range, so arms
+            // f and g BOTH fire and this refusal renders through the multi-issue framed path.
+            /your summary carries blocks that do not exist in this conversation|your summary carries blocks outside the selected range/,
         )
         assert.equal(state.stagedOps.length, 0)
         assert.equal(badPlaceholderState.stagedOps.length, 0)
@@ -2038,7 +2040,9 @@ describe("CP-033 §4.7 — semantic effect guard at the compress tool", () => {
 
         const { result } = await runCompress(state, messages, makeConfig(), {
             topic: "Real",
-            content: { startId: "b1", endId: "b1", summary: "(b1) and a genuinely new conclusion" },
+            // RE-AIMED by CP-ctx-063 C1 — the axis is 4.7's conjunction (genuine synthesis
+            // around a carried body defeats the identity-only guard), not the marker's position.
+            content: { startId: "b1", endId: "b1", summary: "(b1)\nand a genuinely new conclusion" },
         })
 
         assert.equal(state.stagedOps.length, 1, result)
@@ -2164,7 +2168,7 @@ describe("CP-033 §4.2 — staged block ownership is BIDIRECTIONAL and covers ca
             () =>
                 runCompress(state, messages, makeConfig(), {
                     topic: "Carry",
-                    content: { startId: "b1", endId: "b1", summary: "(b1) plus new synthesis" },
+                    content: { startId: "b1", endId: "b1", summary: "(b1)\nplus new synthesis" },
                 }),
             /b1 is already targeted by a queued prune operation/,
         )
@@ -2221,7 +2225,7 @@ describe("CP-033 §4.2 — staged block ownership is BIDIRECTIONAL and covers ca
 
         const { result } = await runCompress(state, messages, makeConfig(), {
             topic: "Carry",
-            content: { startId: "b1", endId: "b1", summary: "(b1) plus new synthesis" },
+            content: { startId: "b1", endId: "b1", summary: "(b1)\nplus new synthesis" },
         })
 
         assert.equal(state.stagedOps.length, 1, result)

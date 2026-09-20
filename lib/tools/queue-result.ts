@@ -37,7 +37,12 @@ export interface QueueResultRegionTarget {
 export type PrimaryQueueTool = "prune" | "extract-distill"
 
 const STAGED_COMPRESS_OVERLAP_GUIDANCE =
-    "Overlaps a queued compress range. Execute the queue first and compress the combined region referencing (bN), or re-queue one compress covering the union; to correct a staged compress, run `icm-cmd queue-clear compress` then re-queue."
+    // CP-ctx-063: `referencing` → `carrying`. Under C1 a *reference* is exactly what does NOT
+    // carry — a prose mention leaves the block undisposed and earns arm e — so this model-visible
+    // guidance was telling the agent to do the one thing that fails. `carrying` is the verb
+    // `compress.md:53`/`:55` already own. It states no POSITION, so the single-home invariant is
+    // untouched and the rule's token stays at exactly three surfaces.
+    "Overlaps a queued compress range. Execute the queue first and compress the combined region carrying (bN), or re-queue one compress covering the union; to correct a staged compress, run `icm-cmd queue-clear compress` then re-queue."
 
 /**
  * A target a management operation succeeded on, for the inline result line.
