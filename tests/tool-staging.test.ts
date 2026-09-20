@@ -744,7 +744,9 @@ describe("compress tool staging", () => {
                     topic: "Bad Placeholder",
                     content: { startId: "msg0001", endId: "msg0002", summary: "bad (b99)" },
                 }),
-            /Unknown block placeholders|Invalid block placeholders/,
+            // RE-PINNED by CP-ctx-063 C3. `(b99)` is both nonexistent and out of range, so arms
+            // f and g BOTH fire and this refusal renders through the multi-issue framed path.
+            /your summary carries blocks that do not exist in this conversation|your summary carries blocks outside the selected range/,
         )
         assert.equal(state.stagedOps.length, 0)
         assert.equal(badPlaceholderState.stagedOps.length, 0)

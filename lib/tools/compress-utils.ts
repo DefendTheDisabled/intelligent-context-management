@@ -476,14 +476,14 @@ export function validateSummaryPlaceholders(
     }
     if (duplicateReplaceIds.size > 0) {
         issues.push(
-            `Duplicate entries in replace: ${[...duplicateReplaceIds].map(formatBlockPlaceholder).join(", ")}`,
+            `replace names blocks more than once: ${[...duplicateReplaceIds].map(formatBlockRef).join(", ")}. Name each block once.`,
         )
     }
 
     const unknownReplace = [...replaceSet].filter((id) => !summaryByBlockId.has(id))
     if (unknownReplace.length > 0) {
         issues.push(
-            `Unknown blocks in replace: ${unknownReplace.map(formatBlockPlaceholder).join(", ")}`,
+            `replace names blocks that do not exist in this conversation: ${unknownReplace.map(formatBlockRef).join(", ")}. Use block IDs visible in context.`,
         )
     }
 
@@ -492,7 +492,7 @@ export function validateSummaryPlaceholders(
     )
     if (outOfRangeReplace.length > 0) {
         issues.push(
-            `Blocks named in replace are outside the selected range: ${outOfRangeReplace.map(formatBlockPlaceholder).join(", ")}`,
+            `replace names blocks outside the selected range: ${outOfRangeReplace.map(formatBlockRef).join(", ")}. Replace only blocks the range contains, or widen the range to include them.`,
         )
     }
 
@@ -513,7 +513,7 @@ export function validateSummaryPlaceholders(
     const bothWays = [...replaceSet].filter((id) => placeholderSet.has(id))
     if (bothWays.length > 0) {
         issues.push(
-            `Blocks are both carried and replaced: ${bothWays.map(formatBlockPlaceholder).join(", ")}. Choose one disposition for each.`,
+            `blocks are both carried and replaced: ${bothWays.map(formatBlockPlaceholder).join(", ")}. Choose one disposition for each.`,
         )
     }
 
@@ -524,7 +524,7 @@ export function validateSummaryPlaceholders(
     )
     if (missing.length > 0) {
         issues.push(
-            `Block not handled: ${missing.map(formatBlockPlaceholder).join(", ")}. Carry each as (bN) in your summary, or name it in replace.`,
+            `blocks in the range are neither carried nor replaced: ${missing.map(formatBlockRef).join(", ")}. Carry each by ending a line with (bN) where its text belongs, or name it in replace.`,
         )
     }
 
@@ -532,7 +532,7 @@ export function validateSummaryPlaceholders(
     if (unknown.length > 0) {
         const uniqueUnknown = [...new Set(unknown)]
         issues.push(
-            `Unknown block placeholders: ${uniqueUnknown.map(formatBlockPlaceholder).join(", ")}`,
+            `your summary carries blocks that do not exist in this conversation: ${uniqueUnknown.map(formatBlockPlaceholder).join(", ")}. Use block IDs visible in context.`,
         )
     }
 
@@ -540,20 +540,20 @@ export function validateSummaryPlaceholders(
     if (invalid.length > 0) {
         const uniqueInvalid = [...new Set(invalid)]
         issues.push(
-            `Invalid block placeholders for selected range: ${uniqueInvalid.map(formatBlockPlaceholder).join(", ")}`,
+            `your summary carries blocks outside the selected range: ${uniqueInvalid.map(formatBlockPlaceholder).join(", ")}. Carry only blocks the range contains, or widen the range to include them.`,
         )
     }
 
     if (duplicateIds.size > 0) {
         issues.push(
-            `Duplicate block placeholders are not allowed: ${[...duplicateIds]
+            `your summary carries blocks more than once: ${[...duplicateIds]
                 .map(formatBlockPlaceholder)
-                .join(", ")}`,
+                .join(", ")}. Carry each once, where its text belongs.`,
         )
     }
 
     if (issues.length > 0) {
-        throwCombinedIssues(issues)
+        throwCombinedIssues(issues, { prefix: "Compress failed:", suffix: "No changes applied." })
     }
 }
 
@@ -736,10 +736,27 @@ function restoreStoredCompressedSummary(summary: string): string {
 // this CP removes it. Reinstating the behavior silently reopens a prompt-truth question that
 // was closed structurally rather than textually.
 
-function throwCombinedIssues(issues: string[]): never {
-    if (issues.length === 1) {
-        throw new Error(issues[0])
+/**
+ * CP-ctx-063 C3 — the `Compress failed: … No changes applied.` frame lives HERE, not in each arm.
+ *
+ * Compress's other refusals all carry that frame (`compress.ts:654`, `:685`, `:690`, `:747`,
+ * `:798` — every occurrence of it). The placeholder arms emitted a bare fragment, so an agent
+ * could not tell from the text whether anything had been applied.
+ *
+ * It cannot live in the arms: this function joins two or more issues as `- `-prefixed lines, so a
+ * per-arm frame would repeat both the prefix and the suffix on EVERY line of a combined refusal.
+ * Framing at the assembler renders it exactly once at either cardinality.
+ *
+ * The `frame` parameter is optional because the two BOUNDARY-RESOLUTION call sites (`:191`,
+ * `:213`) must keep throwing byte-identical strings — those belong to the successor
+ * observability CP, not this one. That property is pinned in `cp063-block-carry-grammar.test.ts`.
+ */
+function throwCombinedIssues(issues: string[], frame?: { prefix: string; suffix: string }): never {
+    const body = issues.length === 1 ? issues[0] : issues.map((issue) => `- ${issue}`).join("\n")
+    if (!frame) {
+        throw new Error(body)
     }
 
-    throw new Error(issues.map((issue) => `- ${issue}`).join("\n"))
+    const sep = issues.length === 1 ? " " : "\n"
+    throw new Error(`${frame.prefix}${sep}${body}${sep}${frame.suffix}`)
 }

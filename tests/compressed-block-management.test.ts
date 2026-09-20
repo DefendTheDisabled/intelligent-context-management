@@ -424,7 +424,7 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
                     blockMap(3),
                     [],
                 ),
-            /Block not handled/,
+            /neither carried nor replaced/,
         )
     })
 
@@ -455,7 +455,7 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
                     blockMap(3),
                     [],
                 ),
-            /Block not handled/,
+            /neither carried nor replaced/,
         )
     })
 
@@ -526,7 +526,21 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
             // would have passed for the wrong reason after C1 — position, not case — and the
             // case axis this test exists for would have gone silently untested.
             () => validateSummaryPlaceholders(parseBlockPlaceholders("carrying forward:\n(B1)"), [1], blockMap(1), []),
-            /Block not handled: \(b1\)\. Carry each as \(bN\) in your summary, or name it in replace\./,
+            // RE-PINNED by CP-ctx-063 C3, and asserted as an EXACT `error.message` rather than a
+            // regex: this is arm e, one of exactly three model-visible surfaces licensed to
+            // state the line-final rule, and the bare `b1` ref is deliberate — the agent wrote
+            // no marker for this block, so showing it `(b1)` would report text it never authored.
+            //
+            // A validation function, not a RegExp: `assert.throws` matches a RegExp against the
+            // error's STRING FORM (`Error: <message>`), so an anchored `^Compress failed:` can
+            // never match. Exact equality on `.message` is what makes this a byte pin.
+            (error: Error) => {
+                assert.equal(
+                    error.message,
+                    "Compress failed: blocks in the range are neither carried nor replaced: b1. Carry each by ending a line with (bN) where its text belongs, or name it in replace. No changes applied.",
+                )
+                return true
+            },
         )
     })
 
@@ -587,7 +601,7 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
                     blockMap(1, 2, 3),
                     [2],
                 ),
-            /Block not handled/,
+            /neither carried nor replaced/,
             "b3 is unhandled even though b1 is carried and b2 is replaced",
         )
     })
@@ -611,7 +625,7 @@ describe("CP-033 §4.2 — replace is affirmative, never by omission", () => {
         assert.throws(
             () =>
                 validateSummaryPlaceholders(parseBlockPlaceholders(""), [3], blockMap(3), [3, 3]),
-            /Duplicate entries in replace/,
+            /replace names blocks more than once/,
         )
     })
 
@@ -619,7 +633,7 @@ describe("CP-033 §4.2 — replace is affirmative, never by omission", () => {
         assert.throws(
             () =>
                 validateSummaryPlaceholders(parseBlockPlaceholders(""), [3], blockMap(3), [9]),
-            /Unknown blocks in replace/,
+            /replace names blocks that do not exist in this conversation/,
         )
     })
 

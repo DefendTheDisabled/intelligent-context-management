@@ -207,7 +207,7 @@ describe("CP-ctx-063 C1 — corpus fixtures, verbatim", () => {
         assert.deepEqual(ids(summary), [], "a reference, not an instruction")
         assert.throws(
             () => validateSummaryPlaceholders(parseBlockPlaceholders(summary), [4], blockMap(4), []),
-            /Block not handled/,
+            /neither carried nor replaced/,
             "the silent branch becomes a legible refusal",
         )
     })
@@ -242,7 +242,7 @@ describe("CP-ctx-063 C1 — genuine authoring errors still reject", () => {
                     blockMap(3),
                     [],
                 ),
-            /Block not handled/,
+            /neither carried nor replaced/,
         )
     })
 
@@ -257,7 +257,7 @@ describe("CP-ctx-063 C1 — genuine authoring errors still reject", () => {
                     blockMap(1, 34, 35),
                     [],
                 ),
-            /Invalid block placeholders for selected range/,
+            /outside the selected range/,
         )
     })
 
@@ -273,7 +273,7 @@ describe("CP-ctx-063 C1 — genuine authoring errors still reject", () => {
         assert.deepEqual(ids(summary), [3, 3], "FIXTURE GUARD: both are line-final directives")
         assert.throws(
             () => validateSummaryPlaceholders(parseBlockPlaceholders(summary), [3], blockMap(3), []),
-            /Duplicate block placeholders are not allowed/,
+            /more than once/,
         )
     })
 })
@@ -291,6 +291,129 @@ describe("CP-ctx-063 C2 — the retired alternative captures nothing", () => {
 
     it("CONTROL: the surviving form in the same positions DOES parse", () => {
         assert.deepEqual(ids("carried here:\n(b1)"), [1])
+    })
+})
+
+// ===========================================================================
+// C3 — the eight arm clauses, and the frame
+//
+// Each fixture below is constructed to fire EXACTLY ONE arm, so a byte-exact assertion on the
+// whole message attributes to that arm and to nothing else. The assertions are full strings
+// rather than fragments because these are model-visible text: a fragment would pass against a
+// string that had silently grown a second sentence, and one of these (arm e) is a licensed home
+// of the line-final rule.
+//
+// REFERENCE FORM is the axis that made the old text wrong. An arm naming a block the agent did
+// NOT mark renders the bare ref `bN`; only an arm naming a marker the agent DID write renders
+// `(bN)`. The old `Block not handled: (b4)` showed marker syntax for a block that had no marker
+// — telling the agent it had written something it never wrote.
+// ===========================================================================
+
+describe("CP-ctx-063 C3 — each arm's exact framed text", () => {
+    const framed = (
+        label: string,
+        call: () => void,
+        expected: string,
+    ): void => {
+        it(label, () => {
+            assert.throws(call, (error: Error) => {
+                assert.equal(error.message, expected)
+                return true
+            })
+        })
+    }
+
+    framed(
+        "arm a — replace names a block twice (bare ref)",
+        () => validateSummaryPlaceholders(parseBlockPlaceholders(""), [1], blockMap(1), [1, 1]),
+        "Compress failed: replace names blocks more than once: b1. Name each block once. No changes applied.",
+    )
+
+    framed(
+        "arm b — replace names a nonexistent block (bare ref)",
+        () => validateSummaryPlaceholders(parseBlockPlaceholders(""), [], blockMap(1), [42]),
+        "Compress failed: replace names blocks that do not exist in this conversation: b42. Use block IDs visible in context. No changes applied.",
+    )
+
+    framed(
+        "arm c — replace names a block outside the range (bare ref)",
+        () => validateSummaryPlaceholders(parseBlockPlaceholders(""), [], blockMap(7), [7]),
+        "Compress failed: replace names blocks outside the selected range: b7. Replace only blocks the range contains, or widen the range to include them. No changes applied.",
+    )
+
+    framed(
+        "arm d — both dispositions on one block (marker ref: the agent DID write it)",
+        () => validateSummaryPlaceholders(parseBlockPlaceholders("(b1)"), [1], blockMap(1), [1]),
+        "Compress failed: blocks are both carried and replaced: (b1). Choose one disposition for each. No changes applied.",
+    )
+
+    framed(
+        "arm e — an in-range block with no disposition (bare ref, and the rule's token)",
+        () => validateSummaryPlaceholders(parseBlockPlaceholders("no marker"), [4], blockMap(4), []),
+        "Compress failed: blocks in the range are neither carried nor replaced: b4. Carry each by ending a line with (bN) where its text belongs, or name it in replace. No changes applied.",
+    )
+
+    framed(
+        "arm f — the summary carries a nonexistent block (marker ref)",
+        () => validateSummaryPlaceholders(parseBlockPlaceholders("(b42)"), [42], blockMap(), []),
+        "Compress failed: your summary carries blocks that do not exist in this conversation: (b42). Use block IDs visible in context. No changes applied.",
+    )
+
+    framed(
+        "arm g — the summary carries out-of-range blocks (marker ref; the anchor incident)",
+        () => validateSummaryPlaceholders(parseBlockPlaceholders("(b34)\n(b35)"), [], blockMap(34, 35), []),
+        "Compress failed: your summary carries blocks outside the selected range: (b34), (b35). Carry only blocks the range contains, or widen the range to include them. No changes applied.",
+    )
+
+    framed(
+        "arm h — the summary carries one block twice (marker ref)",
+        () => validateSummaryPlaceholders(parseBlockPlaceholders("(b3)\n(b3)"), [3], blockMap(3), []),
+        "Compress failed: your summary carries blocks more than once: (b3). Carry each once, where its text belongs. No changes applied.",
+    )
+})
+
+describe("CP-ctx-063 C3 — the assembled renderings, at both cardinalities", () => {
+    // The observed `Invalid` + `Duplicate` pairing on one block, which is what forced the frame
+    // to the assembler: a per-arm frame would repeat BOTH the prefix and the suffix on every
+    // line of this refusal.
+    const twoIssues = (): void => {
+        validateSummaryPlaceholders(parseBlockPlaceholders("(b2)\n(b2)"), [], blockMap(2), [])
+    }
+
+    it("two issues render as prefix, newline, `- `-prefixed clauses, newline, suffix", () => {
+        assert.throws(twoIssues, (error: Error) => {
+            assert.equal(
+                error.message,
+                "Compress failed:\n" +
+                    "- your summary carries blocks outside the selected range: (b2). Carry only blocks the range contains, or widen the range to include them.\n" +
+                    "- your summary carries blocks more than once: (b2). Carry each once, where its text belongs.\n" +
+                    "No changes applied.",
+            )
+            return true
+        })
+    })
+
+    it("the frame appears EXACTLY ONCE in a two-arm refusal — the defect the relocation prevents", () => {
+        assert.throws(twoIssues, (error: Error) => {
+            const prefixes = error.message.split("Compress failed:").length - 1
+            const suffixes = error.message.split("No changes applied.").length - 1
+            assert.equal(prefixes, 1, "one prefix, not one per clause")
+            assert.equal(suffixes, 1, "one suffix, not one per clause")
+            // FIXTURE GUARD: two clauses genuinely rendered, or "exactly once" is vacuous.
+            assert.equal(error.message.split("\n- ").length - 1, 2, "two clauses are present")
+            return true
+        })
+    })
+
+    it("one issue renders SPACE-separated on a single line, with no `- ` bullet", () => {
+        assert.throws(
+            () => validateSummaryPlaceholders(parseBlockPlaceholders("no marker"), [4], blockMap(4), []),
+            (error: Error) => {
+                assert.doesNotMatch(error.message, /\n/, "a single issue stays on one line")
+                assert.doesNotMatch(error.message, /- /, "and carries no bullet")
+                return true
+            },
+        )
     })
 })
 
@@ -459,7 +582,7 @@ describe("CP-ctx-063 — the production path, end to end", () => {
         const f = compressHarness()
         await assert.rejects(
             () => f.run("Carrying (b1) forward into a genuinely new conclusion."),
-            /Block not handled/,
+            /neither carried nor replaced/,
         )
         assert.equal(f.state.stagedOps.length, 0, "nothing staged")
     })
