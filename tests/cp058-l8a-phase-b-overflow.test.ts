@@ -19,14 +19,36 @@ import { productionFixture } from "./cp054-production-fixture.js"
  * evidence than L8a's, which was offline conformance and could never establish what a gateway
  * serves.
  *
- * ⚠ AND THIS IS WHERE THE PROMOTION REACHES FURTHEST. The registration's own scope note records
- * `known-limitation: <route>-position-fitness-final-user-only` — the campaign measured the
- * FINAL-USER position, and whether a backend transforms TOOL BODIES is unmeasured on these
- * transports. Overflow projection is the consumer that counts tool bodies, so this suite pins the
- * behaviour that rests hardest on the unmeasured half. The trade is deliberate and recorded: bytes
- * over-credit removals against a provider-measured base (CP §2.3), and no plausible body
- * transformation is larger than the error an exact tokenizer retires. A row here turning red is
- * the first place a wrong answer to that bet would show.
+ * ⚠ AND THIS IS WHERE THE PROMOTION REACHES FURTHEST. Overflow projection is the consumer that
+ * counts TOOL BODIES, so this suite pins the behaviour that rested hardest on the half of the
+ * position bound the B-L6 campaign did not measure.
+ *
+ * ⚠ THAT HALF IS NO LONGER UNMEASURED — corrected at the Phase-B merge, and the correction cuts
+ * both ways. This paragraph read "whether a backend transforms TOOL BODIES is unmeasured on these
+ * transports." B-L6d measured exactly that, on the four routes a ROSTER AGENT ACTUALLY RUNS, and
+ * the result is not uniform:
+ *
+ *   * `opencode/kimi-k3` CONFIRMED H1 — frames {296}×10, spread 0 — so its tool-result bound is
+ *     RETIRED. It is the one row in the table below with its own tool-result lane.
+ *   * `opencode-go/deepseek-v4.1-flash` (spread 1) and `opencode-go/glm-5.3-flash` (spread 1) also
+ *     confirmed. Neither is a row here: this table holds their BASE routes.
+ *   * `google/antigravity-gemini-3.8-flash-high` did NOT confirm, and the row below is therefore
+ *     the one to read carefully. The Antigravity transport STRIPS CARRIAGE RETURNS from a
+ *     tool-result body, so ICM over-counts a CR-bearing tool output on that route by the CR count
+ *     (`known-limitation: google-antigravity-gemini-3-8-flash-high-tool-result-cr-stripped`).
+ *     Conservative for overflow ENTRY — it fires early — and unsafe for removal CREDIT.
+ *
+ * WHAT STAYS BOUND, stated rather than left to be inferred from the list above. `opencode-go/glm-5.3`
+ * and `opencode-go/deepseek-v4-pro` — two of the four rows below — carry the tool-result bound
+ * WHOLE, because no roster agent runs them and EP-4 forbids inheriting the Flash sibling's lane
+ * even though it binds the same packed table. And the NON-FINAL-USER position is unmeasured on
+ * every route, on both sides of this file.
+ *
+ * The trade this suite records is unchanged: bytes over-credit removals against a provider-measured
+ * base (CP §2.3), and no plausible body transformation is larger than the error an exact tokenizer
+ * retires. The Gemini measurement is the first evidence that a transformation exists at all — it is
+ * bounded, and it is smaller than that error. A row here turning red is still the first place a
+ * wrong answer to the bet would show.
  *
  * Each promoted row therefore asserts three things — its OWN profile, not bytes, and not a
  * SIBLING's table — and the suite keeps both a Claude control and an unmeasured-route control,

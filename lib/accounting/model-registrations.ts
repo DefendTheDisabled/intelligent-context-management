@@ -942,7 +942,7 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
     //
     // ⚠ AND THIS ROUTE IS THE CROSS-TRANSPORT CONTROL THAT LOCALIZED THE GEMINI FINDING, which is
     // worth recording here because it is what makes that finding attributable rather than anecdotal.
-    // Both routes predicted H1 = 18 for the 16-CRLF row. DeepSeek's frame held at 213 — identical to
+    // Both routes predicted H1 = 18 for the `crlf-run` row. DeepSeek's frame held at 213 — identical to
     // its own 16-LF frame — while Gemini's fell 15. The same prediction matching on one transport
     // and failing on the other eliminates a defect in this CP's own CRLF counting, which would have
     // failed BOTH. See the Gemini entry below.
@@ -1002,9 +1002,19 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
     //
     // THE MEASUREMENT. 10 requests, 10 measured, 0 rejections. Nine of ten frames sit at exactly
     // 301: both controls, both `newline-17` repeats, `cjk-run`, `quote-backslash`. The entire H1
-    // spread of 15 is ONE row — `crlf-run`, whose 16-CRLF body returned the SAME `inputTotal` (304)
-    // as the 16-LF `newline-16` body. The carriage returns contributed exactly zero tokens. THE
-    // ANTIGRAVITY TRANSPORT STRIPS CR FROM A TOOL-RESULT BODY.
+    // spread of 15 is ONE row — `crlf-run`, whose body is `"L" + "\r\n"×8 + "R"`: 18 characters,
+    // 18 UTF-8 bytes, EIGHT carriage returns and SIXTEEN whitespace characters. That whitespace
+    // count is what makes it comparable to the 16-LF `newline-16` body, which is also 18 characters
+    // — and it returned the SAME `inputTotal` (304) as that body. The carriage returns contributed
+    // exactly zero tokens. THE ANTIGRAVITY TRANSPORT STRIPS CR FROM A TOOL-RESULT BODY.
+    //
+    // ⚠ THE COUNT IN THIS PARAGRAPH WAS WRONG UNTIL THE PHASE-B MERGE, and it is corrected here
+    // rather than propagated because the error is load-bearing for the re-run owed below. Four
+    // sites in this docblock called it "the 16-CRLF row", conflating its sixteen WHITESPACE
+    // CHARACTERS with a count of CRLF PAIRS. The fixture is right in its own words — its
+    // `witnesses` field reads "8 CRLFs" — and re-reading the row's bytes confirms eight. A
+    // successor building the owed lone-CR row "by analogy with this one" from the prose would have
+    // constructed a body with twice the whitespace of the one actually measured.
     //
     // CONTROLLED, NOT A LONE OBSERVATION — which is what attributes it to the transport rather than
     // to our own counting. `opencode-go/deepseek-v4.1-flash` predicted H1 = 18 for that same row and
@@ -1014,14 +1024,14 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
     // SIGN, BOUND AND CONSEQUENCE — what an F-6-class finding owes. ICM OVER-counts a CR-bearing
     // tool body on this route: 18 where the provider charged 3. The error is bounded above by this
     // profile's count of the body minus its count of the same body with every CR removed — 15
-    // tokens on the measured 16-CRLF run, and ZERO on a CR-free body. It is therefore CONSERVATIVE
+    // tokens on the measured 8-CRLF run, and ZERO on a CR-free body. It is therefore CONSERVATIVE
     // FOR OVERFLOW ENTRY, which fires early on an over-count, and UNSAFE FOR REMOVAL CREDIT, where
     // ICM would credit itself 18 tokens for freeing 3. CRLF is ordinary in tool output on this
     // platform, so the class is not exotic.
     //
     // WHAT IS DELIBERATELY NOT CLAIMED. `H1-with-CR-stripped` fits all ten rows at spread 0 and is
     // NOT adopted: it was formed after seeing the data. This lane cannot separate CR DELETED from
-    // CRLF NORMALIZED TO LF — both predict 3 for a 16-CRLF body — so the mechanism is characterised,
+    // CRLF NORMALIZED TO LF — both predict 3 for an 8-CRLF body — so the mechanism is characterised,
     // not settled. It is carried as H3, owed a committed re-run whose decisive row this lane did not
     // carry: a LONE-CR RUN WITH NO LF, which counts as the empty body under deletion and as the
     // equivalent LF run under normalization. The BOUND above is usable before that re-run because
