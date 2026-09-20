@@ -6,6 +6,7 @@ import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
 import type { OrdinaryCounterProfileRegistration } from "../lib/accounting/ordinary-body-counter.js"
 import {
     GPT_GENERATION_CLASS_POLICY_ID,
+    O200K_BODY_PROFILE_ID,
     ROUTE_REGISTRATIONS,
     routeKey,
     routeSelfQualification,
@@ -320,18 +321,46 @@ describe("CP-ctx-058 B-L6 — the promotion adds no model-visible string", () =>
         }
     })
 
-    it("CONTROL: the surface still renders a basis line when one is owed", async () => {
-        // Without this the silences above are equally consistent with "this renderer emits no
-        // basis line for anything" — which would pass while the GPT class proxy had gone silent
-        // and stopped disclosing that its count is a generation-class guess.
+    it("CONTROL: the DECISION still discriminates, though the render no longer can", async () => {
+        // ⚠ RE-AIMED AT THE PHASE-B MERGE, and BOTH halves of the original had to move.
+        //
+        // This leaf was written to answer a real objection: the silences above are equally
+        // consistent with "this renderer emits no basis line for anything". On the Phase-B branch
+        // that objection was answerable, because the GPT class proxy still rendered
+        // `basis: declared fallback (<policy>)`. The merge's other parent makes the objection
+        // TRUE — L10c removed the `basis:` line from `topology-surface.ts` for every route on the
+        // user's 2026-09-18 ruling — so a control asserting that line is asserting text that no
+        // longer exists, and no re-pointing of the route could save it.
+        //
+        // ITS SUBJECT ALSO MOVED. The control used `gpt-6-astra`, which L7 promoted to `exact` on
+        // its own OAuth-route evidence. `gpt-5.6-terra` is the only GPT route still carrying a
+        // classProxyId, exactly as `cp058-l10c-basis-line.test.ts` and
+        // `cp058-l8a-basis-text.test.ts` both had to move for the same reason.
+        //
+        // WHAT SURVIVES IS THE REAL PROPERTY. The discrimination did not disappear with the line;
+        // it moved to the COUNTER DECISION, which is where the silences above are actually
+        // decided. `validated` versus `declared-fallback` still separates a promoted route from an
+        // unqualified one, and this arm can still fail — if the registry stopped admitting the
+        // class policy, `classProxyId` would go null here while every silence above kept passing.
         const { decision } = await liveDecision({
             providerId: "openai",
-            modelId: "gpt-6-astra",
+            modelId: "gpt-5.6-terra",
             apiModelId: null,
         })
-        assert.equal(decision.kind, "declared-fallback")
+        assert.equal(decision.kind, "declared-fallback", "the surviving class proxy is not validated")
+        assert.equal(
+            decision.kind === "declared-fallback" ? decision.classProxyId : "MISSING",
+            GPT_GENERATION_CLASS_POLICY_ID,
+            "the proxy still discloses that its count is a generation-class guess",
+        )
+        // AND THE RENDER IS SILENT FOR IT TOO — the L10c fact, asserted here rather than left to
+        // be inferred from the promoted routes' silence. This is what makes the promoted routes'
+        // `basisLine === null` above honest about its own reach: it is a fact about the renderer,
+        // not about promotion. `cp058-l10c-basis-line.test.ts` holds the byte-exact form.
         const block = topologyBlockFor(decision)
-        assert.equal(basisLine(block), `basis: declared fallback (${GPT_GENERATION_CLASS_POLICY_ID})`)
+        assert.equal(basisLine(block), null, "L10c removed the line from the class proxy as well")
+        assert.equal(block.includes(O200K_BODY_PROFILE_ID), false, "and it never leaked its executable")
+        assert.match(block, /^fixed/m, "the block itself did render")
     })
 })
 
@@ -690,11 +719,22 @@ describe("CP-ctx-058 B-L6b — the promotion adds no model-visible string", () =
         }
     })
 
-    it("a promoted roster route renders NO basis line; the refused sibling renders one", async () => {
+    it("a promoted roster route is VALIDATED; the refused sibling still counts with the incumbent", async () => {
         // THE CONTRAST IS THE TEST. Both routes sit on the same gateway and the same table; only
-        // one was measured. A validated counter is unmarked (CP-047 §3.1), so the promoted route
-        // goes silent while the unqualified sibling keeps disclosing that its count is an estimate.
-        // Asserting only the silence would pass equally well if the surface had stopped rendering.
+        // one was measured.
+        //
+        // ⚠ RE-AIMED AT THE PHASE-B MERGE, and the leaf's TITLE moved with its assertions. It read
+        // "a promoted roster route renders NO basis line; the refused sibling renders one" — a
+        // contrast at the RENDER, which the merge's other parent abolished: L10c removed the
+        // `basis:` line from `topology-surface.ts` for every route, so the refused sibling renders
+        // no line either and `assert.ok(refusedLine)` asserted text that no longer exists.
+        //
+        // THE CONTRAST ITSELF IS UNHARMED, because it was never really about the line. What the
+        // line reported was the COUNTER DECISION, and that still separates these two routes
+        // exactly as before: the measured one is `validated`, the unmeasured one falls back to the
+        // declared incumbent. Reading it at the decision is also strictly better evidence than
+        // parsing it back out of a rendered string — see the triple note below, whose own
+        // `npm ci` fragility this retires.
         const promoted = await liveDecision({ ...ROSTER_ROUTE, apiModelId: null })
         assert.equal(promoted.decision.kind, "validated")
         const promotedBlock = topologyBlockFor(promoted.decision)
@@ -705,24 +745,29 @@ describe("CP-ctx-058 B-L6b — the promotion adds no model-visible string", () =
 
         const refused = await liveDecision({ ...UNPROMOTED_ROSTER_ROUTE, apiModelId: null })
         assert.equal(refused.decision.kind, "declared-fallback")
-        const refusedLine = basisLine(topologyBlockFor(refused.decision))
-        assert.ok(refusedLine, "the refused sibling must still disclose its basis")
-        // ⚠ READ THE PROFILE OUT OF THE TRIPLE, don't substring-match the whole line. An
-        // UNREGISTERED route names no class policy, so this arm renders the descriptor triple
-        // `["legacy-claude2","<algorithmRevision>","lock-closure-sha256:…"]` rather than the
-        // `(<policy>)` form a class proxy renders — and that third element is a LOCKFILE-DERIVED
-        // digest which changes whenever dependencies do. Pinning the whole string would make this
-        // leaf fail on an unrelated `npm ci`, which is a decaying assertion, not a strict one.
-        // `cp058-l8a-basis-text.test.ts` established this exact discipline for the same reason.
-        const payload = refusedLine.slice(
-            refusedLine.indexOf("(") + 1,
-            refusedLine.lastIndexOf(")"),
+        // ⚠ READ THE PROFILE OUT OF THE TRIPLE, don't substring-match the whole thing. `counterId`
+        // is `JSON.stringify([profileId, algorithmRevision, assetId])`, and that third element is a
+        // LOCKFILE-DERIVED digest which changes whenever dependencies do. Matching the whole string
+        // would make this leaf fail on an unrelated `npm ci`, which is a decaying assertion, not a
+        // strict one. An UNREGISTERED route also names no class policy, so this arm carries the
+        // descriptor triple rather than the `(<policy>)` form a class proxy carries — asserted
+        // below, because it is what separates this arm from the proxy control's arm.
+        assert.equal(
+            refused.decision.kind === "declared-fallback"
+                ? (JSON.parse(refused.decision.counterId) as string[])[0]
+                : "MISSING",
+            LEGACY_BODY_COUNTER.profileId,
+            "the refused sibling counts with the declared incumbent",
         )
         assert.equal(
-            (JSON.parse(payload) as string[])[0],
-            LEGACY_BODY_COUNTER.profileId,
-            `the refused sibling counts with the declared incumbent (${refusedLine})`,
+            refused.decision.kind === "declared-fallback" ? refused.decision.classProxyId : "MISSING",
+            null,
+            "an unregistered route inherits no class policy from its measured sibling",
         )
+        // BOTH blocks are now silent, and that is the L10c fact rather than a promotion effect.
+        // Asserted here so the promoted route's silence above is not read as meaning more than it
+        // does; `cp058-l10c-basis-line.test.ts` holds the byte-exact form for all three arms.
+        assert.equal(basisLine(topologyBlockFor(refused.decision)), null)
     })
 })
 

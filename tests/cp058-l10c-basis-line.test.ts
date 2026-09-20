@@ -165,8 +165,30 @@ function blockFor(decision: CounterDecision): string {
 // The three routes the ruling names
 // ---------------------------------------------------------------------------------------------
 
-/** Unregistered → declared fallback whose `counterId` is the legacy DESCRIPTOR TRIPLE. */
-const LEGACY = { providerId: "opencode", modelId: "kimi-k3", apiModelId: null } as const
+/**
+ * Unregistered → declared fallback whose `counterId` is the legacy DESCRIPTOR TRIPLE.
+ *
+ * MOVED AT THE PHASE-B MERGE from `opencode/kimi-k3` to `google/antigravity-gemini-3.1-pro`,
+ * for exactly the reason the proxy arm below was moved at L7: B-L6 measured Kimi's gateway and
+ * promoted the route to `exact`, so Kimi now reaches a VALIDATED counter and can no longer play
+ * the unregistered part. Leaving it here would have collapsed this guard's legacy arm onto its
+ * exact arm — the same silent-degradation failure the note below warns about, arriving from the
+ * other side.
+ *
+ * Gemini 3.1 Pro is the right successor rather than a convenient one: it is a REAL roster route
+ * (`principal-gemini` runs it), it is deliberately left unqualified — the Gemma-4 profile ships
+ * and is conformant, but 3.1 is not the route B-L6 measured and EP-4 forbids inheriting 3.8's
+ * evidence — and `google` is not a corroborated provider, so neither registry step can reach it.
+ * Its `apiModelId` is carried rather than nulled because that is the adversarial shape: it proves
+ * the fallback is reached even when the route DOES report an API identity.
+ *
+ * ⚠ Do NOT "restore" this to a measured route. Every assertion in this file would still pass.
+ */
+const LEGACY = {
+    providerId: "google",
+    modelId: "antigravity-gemini-3.1-pro",
+    apiModelId: "gemini-3.1-pro-preview",
+} as const
 /**
  * Registered as a generation-class proxy → declared fallback carrying a `classProxyId`.
  *
