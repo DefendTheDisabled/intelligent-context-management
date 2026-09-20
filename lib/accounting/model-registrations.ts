@@ -616,6 +616,47 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
     // general-purpose estimator onto the exact tokenizer, and no plausible body transformation is
     // larger than the error that retires.
     //
+    // ⚠ B-L6e — THAT FOLLOW-UP HAS BEEN RUN (B-L6d's lanes, 2026-09-19), AND ITS LAST CLAUSE NEEDS
+    // NARROWING RATHER THAN WITHDRAWAL. As a claim about MAGNITUDE it stands: the exact tokenizer
+    // still retires far more error than anything measured here introduces. What it quietly assumed
+    // is that a body transformation would be small AND UNDIRECTED. On one of these transports it is
+    // neither — it is systematic and SIGNED, and a signed error is not made safe by being small,
+    // because it accumulates in one direction and lands on removal credit.
+    //
+    // THE LANE. 40 requests, 40 measured, 0 provider rejections, 0 transport failures, route
+    // identity correct on every run. The instrument is a FRAME rule committed before the first
+    // request — `frame_H = inputTotal − count_H(body)` under the route's own compact profile —
+    // scored on two hypotheses: H1, the raw body as ICM counts it, and H2, the JSON-string-escaped
+    // form the body travels in inside a JSON value. Clause (ii) is scored on the H1/H2 pair ONLY:
+    // two tokenizers agreeing on these rows say nothing about whether the body was transformed, so
+    // rival profiles are carried as diagnostics that cannot fail a lane.
+    //
+    //   opencode/kimi-k3                            H1 spread  0   H2 spread  60   CONFIRMED H1
+    //   opencode-go/deepseek-v4.1-flash             H1 spread  1   H2 spread  60   CONFIRMED H1
+    //   opencode-go/glm-5.3-flash                   H1 spread  1   H2 spread  62   CONFIRMED H1
+    //   google/antigravity-gemini-3.8-flash-high    H1 spread 15   H2 spread 124   NOT ESTABLISHED
+    //
+    // `opencode/kimi-k3`: the TOOL-RESULT HALF OF ITS LIMITATION IS RETIRED ON MEASUREMENT. Ten
+    // runs, every frame 296, spread 0 — the gateway counts a body carried in a tool result exactly
+    // as this profile does. Evidence
+    // `testing/model-tokenizers/cp-ctx-058/results/phase-b-tool-result-kimi-20260919.json`. The two
+    // Flash routes carry the same retirement at their own entries below, each citing its own file.
+    // `google/antigravity-gemini-3.8-flash-high` is MEASURED AND NOT CLEAN — see its entry.
+    //
+    // THE TWO BASE `opencode-go` ROUTES WERE NOT RUN — no roster agent points at them — so
+    // `opencode-go-glm-5-3-position-fitness-final-user-only` and
+    // `opencode-go-deepseek-v4-pro-position-fitness-final-user-only` STAY WHOLE. A reader will
+    // reach for the sibling result, so state the reasoning exactly rather than leave it to be
+    // guessed: body fidelity is a property of the TRANSPORT, not of the table, and the
+    // `opencode-go` gateway measured clean on BOTH of its Flash routes. That is a real expectation
+    // and it is still a BOUND BY REASONING, not a measurement. The byte-identical tokenizer tables
+    // each pair shares bear on COUNTING and say nothing about RENDERING, so they do not shorten the
+    // argument; and EP-4 forbids a route inheriting a sibling's evidence. ~10 requests each closes
+    // it.
+    //
+    // NON-FINAL-USER REMAINS UNMEASURED ON ALL SIX ROUTES. B-L6d moved one half of one bound; the
+    // rest is recorded as a bound, not sold as coverage.
+    //
     // AND STILL DELIBERATELY NO CATCH-ALL. There is no `DEFAULT_CLASS_PROXIES` pattern member for
     // `opencode-go/*` or `opencode/*`. Each route below is named because each was MEASURED; a prefix
     // policy would let ANY model those gateways name — present or future, counted or not — inherit a
@@ -709,9 +750,18 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
     // substitutes for the other, which is why this route cites its OWN evidence file — now the only
     // field distinguishing it from an inherited row, since the binding no longer does.
     //
-    // SCOPE, per-route and unchanged in kind from B-L6:
-    // `known-limitation: opencode-go-glm-5-3-flash-position-fitness-final-user-only`. The lane
-    // measured the FINAL-USER position only. Backend identity is NOT ESTABLISHED — `backendWitness`
+    // SCOPE, per-route — and B-L6e RETIRES ITS TOOL-RESULT HALF ON MEASUREMENT.
+    // `known-limitation: opencode-go-glm-5-3-flash-position-fitness-final-user-only` was recorded
+    // because the qualifying lane measured the FINAL-USER position only. B-L6d ran the tool-result
+    // lane for this route on 2026-09-19 — 10 requests, 10 measured, 0 rejections — and it confirms
+    // H1: frames 161×9 and 160×1, spread 1 against H2's 62. The single deviating frame is
+    // `quote-backslash`, whose intrinsic offline seam spread is itself 1, so it is the seam and not
+    // a transformation. The gateway counts a body carried in a tool result as this profile does.
+    // Evidence
+    // `testing/model-tokenizers/cp-ctx-058/results/phase-b-tool-result-glm53-flash-20260919.json`.
+    // The NON-FINAL-USER position stays unmeasured and stays a bound by reasoning.
+    //
+    // Backend identity is unchanged by that lane and still NOT ESTABLISHED — `backendWitness`
     // is empty on every run, because the persisted assistant row holds no field carrying a resolved
     // backend identity and `persistedModelID` is the route label as configured, i.e. what was
     // requested rather than what answered. This is a ROUTE-LEVEL qualification under EP-4 with the
@@ -778,14 +828,27 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
     // `added_tokens: []` policy matches the server on the only surface that could have diverged, and
     // NO F-6-class body-fidelity limitation is owed for this route.
     //
-    // SCOPE, unchanged from B-L6 and restated because it is per-route:
-    // `known-limitation: opencode-go-deepseek-v4-1-flash-position-fitness-final-user-only`. The lane
-    // measured the FINAL-USER position only; every row is deliberately position-INSENSITIVE. Backend
-    // identity is NOT witnessed (`backendWitness` empty on all 16 runs — the persisted assistant row
-    // holds no field carrying a resolved backend identity, and `persistedModelID` is the route label
-    // as configured). This is therefore a ROUTE-LEVEL qualification under EP-4, with the same
-    // re-qualification trigger as its four siblings: re-run the lane if the gateway's backend
-    // mapping changes. `apiModelId: null` / `corroboration: null` encode the absence.
+    // SCOPE, per-route — and B-L6e RETIRES ITS TOOL-RESULT HALF ON MEASUREMENT.
+    // `known-limitation: opencode-go-deepseek-v4-1-flash-position-fitness-final-user-only` was
+    // recorded because the qualifying lane measured the FINAL-USER position only; every row there is
+    // deliberately position-INSENSITIVE. B-L6d ran the tool-result lane on 2026-09-19 — 10 requests,
+    // 10 measured, 0 rejections — and it confirms H1: frames 213×7 and 212×3, spread 1 against H2's
+    // 60. The NON-FINAL-USER position stays unmeasured and stays a bound by reasoning. Evidence
+    // `testing/model-tokenizers/cp-ctx-058/results/phase-b-tool-result-deepseek-v41-flash-20260919.json`.
+    //
+    // ⚠ AND THIS ROUTE IS THE CROSS-TRANSPORT CONTROL THAT LOCALIZED THE GEMINI FINDING, which is
+    // worth recording here because it is what makes that finding attributable rather than anecdotal.
+    // Both routes predicted H1 = 18 for the 16-CRLF row. DeepSeek's frame held at 213 — identical to
+    // its own 16-LF frame — while Gemini's fell 15. The same prediction matching on one transport
+    // and failing on the other eliminates a defect in this CP's own CRLF counting, which would have
+    // failed BOTH. See the Gemini entry below.
+    //
+    // Backend identity is unchanged by that lane and still NOT witnessed (`backendWitness` empty on
+    // all 16 qualifying runs — the persisted assistant row holds no field carrying a resolved
+    // backend identity, and `persistedModelID` is the route label as configured). This is therefore
+    // a ROUTE-LEVEL qualification under EP-4, with the same re-qualification trigger as its four
+    // siblings: re-run the lane if the gateway's backend mapping changes. `apiModelId: null` /
+    // `corroboration: null` encode the absence.
     // ---------------------------------------------------------------------------------------------
     [
         routeKey("opencode-go", "deepseek-v4.1-flash"),
@@ -821,6 +884,48 @@ export const ROUTE_REGISTRATIONS: ReadonlyMap<string, RouteRegistration> = immut
     //
     // The tier is baked into the ROUTE ID: `-low`, `-medium` and `-tiered` are separate routes with
     // no evidence here and are deliberately absent.
+    //
+    // ⚠ B-L6e — ITS TOOL-RESULT POSITION IS NOW MEASURED (B-L6d, 2026-09-19) AND IT IS NOT CLEAN.
+    // READ THIS AS A LIMITATION ON AN `exact` ROUTE, NOT A NOTE FOR SOME FUTURE QUALIFICATION: the
+    // entry below has carried the full qualification trio since B-L6 (`774e8bd`). Records written
+    // while the lane ran describe this route as "bare/unregistered — nothing to edit"; that was true
+    // of L8a and is FALSE here, and it is corrected in CP §1.2 and runbook §6.17 alongside this.
+    //
+    // `known-limitation: google-antigravity-gemini-3-8-flash-high-tool-result-cr-stripped`. The
+    // `<route>-position-fitness-final-user-only` bound above is DISCHARGED for this route's
+    // tool-result half — by measurement, with a NEGATIVE result — and what that measurement found
+    // travels under the label just named. Non-final-user stays under the original bound.
+    //
+    // THE MEASUREMENT. 10 requests, 10 measured, 0 rejections. Nine of ten frames sit at exactly
+    // 301: both controls, both `newline-17` repeats, `cjk-run`, `quote-backslash`. The entire H1
+    // spread of 15 is ONE row — `crlf-run`, whose 16-CRLF body returned the SAME `inputTotal` (304)
+    // as the 16-LF `newline-16` body. The carriage returns contributed exactly zero tokens. THE
+    // ANTIGRAVITY TRANSPORT STRIPS CR FROM A TOOL-RESULT BODY.
+    //
+    // CONTROLLED, NOT A LONE OBSERVATION — which is what attributes it to the transport rather than
+    // to our own counting. `opencode-go/deepseek-v4.1-flash` predicted H1 = 18 for that same row and
+    // MATCHED, its frame holding at 213; Gemini's fell to 286 against 301. A defect in this CP's
+    // CRLF counting would have failed both.
+    //
+    // SIGN, BOUND AND CONSEQUENCE — what an F-6-class finding owes. ICM OVER-counts a CR-bearing
+    // tool body on this route: 18 where the provider charged 3. The error is bounded above by this
+    // profile's count of the body minus its count of the same body with every CR removed — 15
+    // tokens on the measured 16-CRLF run, and ZERO on a CR-free body. It is therefore CONSERVATIVE
+    // FOR OVERFLOW ENTRY, which fires early on an over-count, and UNSAFE FOR REMOVAL CREDIT, where
+    // ICM would credit itself 18 tokens for freeing 3. CRLF is ordinary in tool output on this
+    // platform, so the class is not exotic.
+    //
+    // WHAT IS DELIBERATELY NOT CLAIMED. `H1-with-CR-stripped` fits all ten rows at spread 0 and is
+    // NOT adopted: it was formed after seeing the data. This lane cannot separate CR DELETED from
+    // CRLF NORMALIZED TO LF — both predict 3 for a 16-CRLF body — so the mechanism is characterised,
+    // not settled. It is carried as H3, owed a committed re-run whose decisive row this lane did not
+    // carry: a LONE-CR RUN WITH NO LF, which counts as the empty body under deletion and as the
+    // equivalent LF run under normalization. The BOUND above is usable before that re-run because
+    // both hypotheses predict the same thing for a CRLF body — that the backend charges the LF-only
+    // form — and a lone-CR body is exactly where they diverge.
+    //
+    // The FINAL-USER position is unaffected: B-L6 measured it and this route passed. Evidence
+    // `testing/model-tokenizers/cp-ctx-058/results/phase-b-tool-result-gemma4-20260919.json`.
     [
         routeKey("google", "antigravity-gemini-3.8-flash-high"),
         Object.freeze({
