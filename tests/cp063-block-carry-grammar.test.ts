@@ -28,9 +28,12 @@
  * malformed fixture fails as a FIXTURE rather than as a defect, and every absence assertion is
  * paired with a positive control on the same axis.
  */
-import { describe, it } from "node:test"
+import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readFileSync, existsSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Logger, flushLogs, __resetSessionLogState } from "../lib/logger.js"
 import { renderSystemPrompt, loadPrompt, type ToolFlags } from "../lib/prompts/index"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
@@ -629,7 +632,9 @@ describe("CP-ctx-063 C3 — the shared assembler's UNFRAMED branch is byte-uncha
 // threading, the eligibility gate and the effect guard are all in the path.
 // ===========================================================================
 
-function compressHarness() {
+function compressHarness(
+    options: { outOfRangeBlock?: boolean; logger?: any; sessionId?: string } = {},
+) {
     const state: any = createTestSessionState()
     state.contextAwareness.managementPhaseActive = true
     state.contextAwareness.lastTokenCount = 800
@@ -638,9 +643,21 @@ function compressHarness() {
     state.modelInputLimit = 1_000
     state.managementEntryTokenCount = 800
     state.manageableIdMapFrozen = true
-    seedCurrentLegacyBlocks(state, [
+    // A SECOND block anchored OUTSIDE the compressed range is what makes a multi-arm refusal
+    // reachable through the real producer: carrying b2 twice from a b1..b1 range fires arm g
+    // (out of range) AND arm h (carried twice) — the exact pairing the field incident produced,
+    // and the shape whose embedded newlines B-1 is about.
+    const blocks: any[] = [
         { blockId: 1, anchorMessageId: "a1", summary: "[Compressed conversation b1] STORED BODY" },
-    ])
+    ]
+    if (options.outOfRangeBlock) {
+        blocks.push({
+            blockId: 2,
+            anchorMessageId: "a2",
+            summary: "[Compressed conversation b2] SECOND BODY",
+        })
+    }
+    seedCurrentLegacyBlocks(state, blocks)
 
     const messages: any[] = [
         {
@@ -665,6 +682,13 @@ function compressHarness() {
             parts: [{ type: "text", text: "anchor message" }],
         },
     ]
+
+    if (options.outOfRangeBlock) {
+        messages.push({
+            info: { id: "a2", sessionID: "ses_cp063", role: "assistant", time: { created: 300 } },
+            parts: [{ type: "text", text: "second anchor, outside the compressed range" }],
+        })
+    }
 
     const logged: Array<{ message: string; fields: any }> = []
     const logger: any = {
@@ -706,17 +730,30 @@ function compressHarness() {
         tui: { showToast: async () => {} },
     }
 
-    const run = async (summary: string): Promise<unknown> => {
+    const run = async (
+        summary: string,
+        boundaries: { startId?: string; endId?: string } = {},
+    ): Promise<unknown> => {
         const tool = createCompressTool({
             client,
             config,
             workingDirectory: "",
-            logger,
+            // A REAL `Logger` can be injected, so an assertion can reach the production
+            // serializer (`formatData` + `write`) — which is where B-1 actually lives. The
+            // in-memory capture below cannot see a physical-line defect at all.
+            logger: options.logger ?? logger,
             getState: () => state,
         } as any) as any
         return await tool.execute(
-            { topic: "CP-063 producer", content: { startId: "b1", endId: "b1", summary } },
-            { sessionID: null as any, ask: async () => {}, messageID: "" },
+            {
+                topic: "CP-063 producer",
+                content: {
+                    startId: boundaries.startId ?? "b1",
+                    endId: boundaries.endId ?? "b1",
+                    summary,
+                },
+            },
+            { sessionID: (options.sessionId ?? null) as any, ask: async () => {}, messageID: "" },
         )
     }
 
@@ -784,5 +821,138 @@ describe("CP-ctx-063 — the production path, end to end", () => {
         const f = compressHarness()
         await assert.rejects(() => f.run("(b1)"), /would only re-wrap b1/)
         assert.equal(f.state.stagedOps.length, 0)
+    })
+})
+
+// ===========================================================================
+// C4 SERIALIZATION — one refusal must write ONE PHYSICAL LOG LINE (audit BLOCKER B-1)
+//
+// The tests above capture the logger's ARGUMENTS through an in-memory mock, which by
+// construction cannot see this defect: the corruption happens downstream, when `Logger.formatData`
+// interpolates a string value verbatim (`logger.ts:169-170`) into a record that `write` terminates
+// with a single newline (`:206`). A C3 multi-arm refusal carries embedded newlines BY DESIGN, so
+// the raw form turned one event into four physical lines — three of them orphaned continuations
+// with no timestamp, level or component prefix.
+//
+// These drive the REAL `Logger` to a REAL file in a temp XDG home, so `formatData` and `write` are
+// both in the path and the assertion is about the bytes an operator and the corpus reader see.
+//
+// The discriminator is the ORPHAN CHECK rather than a raw line count: every legitimate record
+// begins with an ISO timestamp, so a continuation line is exactly a line that does not. That
+// stays valid even if the compress path legitimately emits other records.
+// ===========================================================================
+
+const createdLogHomes: string[] = []
+const ORIGINAL_XDG = process.env.XDG_CONFIG_HOME
+
+/** Point the Logger at a fresh temp config home — resolved in its constructor, so call first. */
+function freshLogHome(): string {
+    const dir = mkdtempSync(join(tmpdir(), "icm-cp063-log-"))
+    createdLogHomes.push(dir)
+    process.env.XDG_CONFIG_HOME = dir
+    return dir
+}
+
+after(() => {
+    if (ORIGINAL_XDG === undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME = ORIGINAL_XDG
+    for (const dir of createdLogHomes) {
+        try {
+            rmSync(dir, { recursive: true, force: true })
+        } catch {
+            /* best-effort cleanup */
+        }
+    }
+})
+
+/**
+ * The physical lines ICM wrote — the bytes an operator and the corpus reader actually see.
+ *
+ * Read from the unscoped daily file, because these fixtures run with `sessionID: null` exactly
+ * as every other producer test here does. `getLogFilePath` only chooses WHICH file; `formatData`
+ * and `write` — where B-1 lives — are identical on both paths. Holding the fixture byte-identical
+ * to the passing producer tests isolates the single variable under test, the logger itself.
+ */
+function readDailyLogLines(home: string): string[] {
+    const date = new Date().toISOString().split("T")[0]
+    const p = join(home, "opencode", "logs", "icm", "daily", `${date}.log`)
+    assert.ok(existsSync(p), `expected a daily log at ${p}`)
+    return readFileSync(p, "utf8")
+        .split("\n")
+        .filter((l) => l.length > 0)
+}
+
+const ORPHAN = (lines: string[]): string[] =>
+    lines.filter((l) => !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(l))
+
+describe("CP-ctx-063 C4 — one refusal, one physical log line", () => {
+    // Carrying an out-of-range block TWICE fires arm g and arm h together: the exact pairing the
+    // field incident produced, and the shape whose embedded newlines B-1 is about.
+    const MULTI_ARM = "(b1)\n(b2)\n(b2)"
+
+    it("PREMISE: the fixture really does produce a multi-arm refusal carrying newlines", async () => {
+        // Without this the serialization assertions below could pass against a one-arm refusal,
+        // which is precisely how the original C4 test missed the defect.
+        const f = compressHarness({ outOfRangeBlock: true })
+        await assert.rejects(
+            () => f.run(MULTI_ARM),
+            (error: Error) => {
+                assert.match(error.message, /outside the selected range/, "arm g fired")
+                assert.match(error.message, /more than once/, "arm h fired")
+                assert.ok(error.message.includes("\n"), "and the message genuinely carries newlines")
+                return true
+            },
+        )
+    })
+
+    it("the REAL logger writes that refusal as exactly ONE physical line", async () => {
+        __resetSessionLogState()
+        const home = freshLogHome()
+        const f = compressHarness({ outOfRangeBlock: true, logger: new Logger(true) })
+
+        // Matched, not bare: a bare `rejects` accepts ANY rejection, including one thrown
+        // before C4 ever runs — which would make every assertion below vacuous.
+        await assert.rejects(() => f.run(MULTI_ARM), /outside the selected range/)
+        await flushLogs()
+
+        const lines = readDailyLogLines(home)
+        const refusals = lines.filter((l) => l.includes("compress refused - block placeholder"))
+
+        assert.equal(refusals.length, 1, "exactly one refusal event")
+        assert.deepEqual(
+            ORPHAN(lines),
+            [],
+            `no orphaned continuation lines — every record must carry its own timestamp prefix.\nGot:\n${lines.join("\n")}`,
+        )
+
+        // Escaped, NOT truncated: both clauses survive in the single record.
+        assert.match(refusals[0], /outside the selected range/)
+        assert.match(refusals[0], /more than once/)
+        assert.match(refusals[0], /\\n/, "the newlines are escaped into the record, not emitted")
+    })
+
+    it("an accepted whitespace-padded range ref is NORMALIZED, not logged raw", async () => {
+        __resetSessionLogState()
+        const home = freshLogHome()
+        const f = compressHarness({ logger: new Logger(true) })
+
+        // `parseBoundaryId` trims before resolving, so this is an argument ICM legitimately
+        // ACCEPTS — the refusal comes from the undisposed block, not from the ref. Logged raw,
+        // its newlines were a second line-injection route available to a model-authored value.
+        await assert.rejects(
+            () => f.run("no marker at all", { startId: "\nb1\n" }),
+            /neither carried nor replaced/,
+        )
+        await flushLogs()
+
+        const lines = readDailyLogLines(home)
+        assert.deepEqual(
+            ORPHAN(lines),
+            [],
+            `no orphaned continuation lines.\nGot:\n${lines.join("\n")}`,
+        )
+        const refusal = lines.find((l) => l.includes("compress refused - block placeholder"))
+        assert.ok(refusal, "the refusal was logged")
+        assert.match(refusal, /range=b1\u2192b1/, "canonical refs, not the raw padded argument")
     })
 })

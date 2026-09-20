@@ -29,7 +29,7 @@ import {
 import { createToolOutputRefResolver } from "../messages/tool-output-ref-resolution"
 import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import { sendCompressNotification } from "../ui/notification"
-import { assignMessageRefs } from "../message-ids"
+import { assignMessageRefs, parseBoundaryId } from "../message-ids"
 import {
     applyManagement,
     deriveCurrentCompressionSnapshot,
@@ -79,6 +79,46 @@ import {
 const PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE = 999999
 
 const COMPRESS_TOOL_DESCRIPTION = loadPrompt("compress-tool-spec")
+
+/**
+ * CP-ctx-063 C4 — ONE refusal must write exactly ONE physical log line.
+ *
+ * `Logger.formatData` interpolates string values verbatim (`logger.ts:169-170`) and `write`
+ * composes a single record terminated by one newline (`:206`). A C3 multi-arm refusal message
+ * carries embedded newlines BY DESIGN, so passing it raw turns one event into four physical
+ * lines — three of them orphaned continuations with no timestamp, level or component prefix.
+ * That corrupts line-oriented reading of the daily log, which is the one thing C4 was admitted
+ * to provide: this class cannot be counted from the operator log at all without it.
+ *
+ * Escaped HERE rather than in the logger. The general logging contract belongs to the successor
+ * observability CP, and changing the shared formatter would widen this CP's blast radius across
+ * every call site in the plugin.
+ *
+ * ESCAPED, NOT COLLAPSED. The two-character `\n` is lossless and reversible, so a reader can
+ * reconstruct the exact multi-arm message and the markers themselves disclose the arm structure.
+ * Truncation would hide the very clauses the measurement needs.
+ */
+function toSingleLogLine(value: string): string {
+    return value
+        .replace(/\r\n|\r|\n/g, "\\n")
+        .replace(
+            /[\u0000-\u001f\u007f]/g,
+            (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`,
+        )
+}
+
+/**
+ * The canonical ref for a boundary argument, FOR LOGGING ONLY.
+ *
+ * `parseBoundaryId` trims before resolving (`message-ids.ts`), so an argument ICM legitimately
+ * accepts can still carry surrounding whitespace — including newlines. Logging the raw argument
+ * therefore gives a model-authored value a second route to inject physical lines. Both
+ * boundaries have already resolved by the time C4 runs, so the canonical form is always
+ * available here; the fallback sanitizes rather than trusting.
+ */
+function boundaryRefForLog(raw: string): string {
+    return parseBoundaryId(raw)?.ref ?? toSingleLogLine(raw)
+}
 
 export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof tool> {
     return tool({
@@ -726,12 +766,16 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     replaceBlockIds,
                 )
             } catch (error) {
+                const refusal = (error as Error)?.message
                 logger.info("compress refused - block placeholder", {
-                    range: `${compressArgs.content.startId}→${compressArgs.content.endId}`,
+                    range: `${boundaryRefForLog(compressArgs.content.startId)}→${boundaryRefForLog(compressArgs.content.endId)}`,
                     required: range.requiredBlockIds,
                     carried: parsedPlaceholders.map((p) => p.blockId),
                     replace: replaceBlockIds,
-                    message: (error as Error)?.message,
+                    // `undefined` rather than `""` when absent, so `formatData`'s skip-on-nullish
+                    // branch still drops the field exactly as it did before C4 was made
+                    // one-line-safe.
+                    message: typeof refusal === "string" ? toSingleLogLine(refusal) : undefined,
                 })
                 throw error
             }
