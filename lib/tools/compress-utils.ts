@@ -5,9 +5,9 @@ import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
 import type { CompressionSnapshot } from "../state/compress-journal"
 
 /**
- * The block-carry grammar — CASE-SENSITIVE, deliberately.
+ * The block-carry grammar — LINE-ANCHORED and CASE-SENSITIVE, both deliberately.
  *
- * THE `i` FLAG MADE ORDINARY PROSE PARSE AS A DIRECTIVE. An agent summarizing a document whose
+ * THE `i` FLAG MADE UPPERCASE PROSE PARSE AS A DIRECTIVE. An agent summarizing a document whose
  * items are labelled `B1`/`B2` writes `(B1)` as an ordinary citation, and this captured it as a
  * carry of block 1. Field incident, session `ses_f5cfa4865ffeCME0Onmk7CRrWv` (compress call
  * `toolu_016Zqdzhwr2M8n1B5fmjTaTv`, range msg0193→msg0217): the summary contained fifteen
@@ -15,6 +15,14 @@ import type { CompressionSnapshot } from "../state/compress-journal"
  * `(b\d+)`. The call failed with `Invalid block placeholders for selected range: (b1), (b2)` and
  * `Duplicate block placeholders are not allowed: (b1), (b2)`, naming blocks that exist in the
  * session but were outside the selected range.
+ *
+ * THAT WAS HALF THE CLASS — CP-ctx-063 corrects the heading's causal framing. Case-sensitivity
+ * closed the UPPERCASE half. Lowercase prose parsed as a directive before the `i` flag ever
+ * existed and kept doing so after it was removed, and since `bN` is ICM's own documented
+ * spelling, that was the LARGER half. It fired again three days after the case fix landed:
+ * session `ses_f6dcdbfc3ffejLFt6PuyjGc3b2`, 2026-09-19, whose summary read ``carried `(b34)`/
+ * `(b35)` placeholders`` — lowercase, in code spans, both blocks out of range. The
+ * line-anchoring rule below is what closes that half.
  *
  * THE FAILURE WAS ALSO UNDIAGNOSABLE, which is why the incident cost so much. Those messages
  * re-render from the parsed integer through `formatBlockPlaceholder`, so they displayed `(b1)` —
@@ -39,6 +47,38 @@ import type { CompressionSnapshot } from "../state/compress-journal"
  * wrote. That retires the undiagnosability defect above WITHOUT adding lexeme-quoting machinery;
  * the need dissolves rather than being met. Residual, named rather than mechanised: leading zeros
  * (`(b07)` parses to 7 and would echo `(b7)`); unobserved in 92 corpus occurrences.
+ *
+ * A CARRY INSTRUCTION MUST END ITS LINE (CP-ctx-063 C1). `parseBlockPlaceholders` admits a match
+ * only when nothing but whitespace follows it on that line; anywhere else the same characters are
+ * prose ABOUT a block, which compress summaries — agents writing about their own management
+ * history — produce constantly. The marker is two things at once, a disposition ("carry it") and
+ * a position ("put it here"), and nothing else in ICM's agent-facing vocabulary is embedded in
+ * free prose this way. That is the root of the class.
+ *
+ * MEASURED, NOT GUESSED. Across the whole plain snapshot corpus — 58,379 snapshots, 32.09 GiB,
+ * 656 distinct compress calls — 92 `(bN)` occurrences appear in 50 calls. Of the 49 in ACCEPTED
+ * calls, 48 end their line and NONE sits in a code span; of the 37 in calls rejected on a
+ * placeholder arm, 30 sit in running prose. 25 of 656 calls (3.8%) — exactly half of those
+ * writing a marker at all — were rejected by this grammar. The rule promotes what agents already
+ * do into what ICM actually checks.
+ *
+ * LINE-FINAL, NOT "ALONE ON ITS LINE". Both rescue the same 21 of those 25, but the stricter rule
+ * breaks a genuine carry form agents use (`carried forward: (b4)` followed by a newline) while
+ * line-final breaks 0 of the 20 completed calls. The mechanism justifies it independently of
+ * frequency: the splice inserts a whole multi-paragraph stored summary, which is coherent at the
+ * end of a line and never coherent inside a sentence.
+ *
+ * THE PREDICATE IS POSITIONAL, NOT SEMANTIC — and the boundary is narrower than it looks. No
+ * Markdown, quotation or fence analysis happens here. An inline code span is handled
+ * INCIDENTALLY: `` `(b34)` `` is ignored because the closing backtick is non-whitespace, not
+ * because ICM recognises code. A bare marker ending its line inside a FENCE or a BLOCK QUOTE is
+ * still admitted — the residual, stated precisely: a line-final `(bN)` naming an in-range block
+ * is read as a carry regardless of what surrounds it. Zero occurrences in the 92 observed; it
+ * fails loudly whenever the named block is out of range, which is the common case. The bound is
+ * CORPUS-CONDITIONAL — measured on management summaries, which rarely quote outside material at
+ * length — so read it as "not observed here", not "rare in general". Detecting it would mean
+ * adding the Markdown parser this design declines; the cheapest revision if a field instance
+ * appears is narrowing to markers ALONE on their line, not a parser.
  *
  * Introduced with the `i` flag at `c8697da` (2026-02-25). **Pre-existing, and present verbatim in
  * canonical `54a33bc`** — so this is not a field-build regression, and canonical needs the same
@@ -434,6 +474,14 @@ export function parseBlockPlaceholders(summary: string): ParsedBlockPlaceholder[
  * CP-033 §4.2/§4.4 — every in-range block gets an EXPLICIT disposition: carried as `(bN)`, or
  * named in `replace`. There is no third meaning and no positional exception.
  *
+ * TWO DIFFERENT AXES, kept apart because they are easy to conflate. "No positional exception"
+ * here is about position in the RANGE: no block is exempt from needing a disposition because of
+ * where it sits (§4.4 removed the boundary exemption that once made `startId`/`endId` blocks
+ * auto-carry). CP-ctx-063's anchoring rule is about position on a LINE: it decides which written
+ * `(bN)` COUNTS as a carry at all, and it runs upstream in `parseBlockPlaceholders`. A marker
+ * written mid-sentence never reaches this function as a placeholder, so the block it names
+ * arrives here undisposed and is refused — which is the intended, legible outcome.
+ *
  * §4.4 removed the boundary exemption that used to live here. A block supplied as an explicit
  * `bN` range boundary was exempt from the placeholder requirement and then silently
  * auto-carried, which consumed the block's identity on an act the agent never authored and
@@ -559,6 +607,11 @@ export function validateSummaryPlaceholders(
 
 /**
  * CP-033 §4.2 — expand carried blocks, and record replaced ones as consumed.
+ *
+ * WHICH matches count as carried is settled upstream, by CP-ctx-063's anchoring rule in
+ * `parseBlockPlaceholders`: only a `(bN)` that ends its line arrives here. This function is
+ * unchanged by that — it splices at `startIndex`/`endIndex`, whose semantics C1 deliberately
+ * left alone, so the rule filters WHICH placeholders exist and never where their text lands.
  *
  * THE TWO DISPOSITIONS ARE IDENTICAL AT THE JOURNAL LEVEL, which is the finding that makes
  * replacement cheap: both `(bN)` and `replace` consume the block. The ONLY difference is
