@@ -699,12 +699,42 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
 
             // 9-10. Parse and validate block placeholders from summary
             const parsedPlaceholders = parseBlockPlaceholders(compressArgs.content.summary)
-            validateSummaryPlaceholders(
-                parsedPlaceholders,
-                range.requiredBlockIds,
-                searchContext.summaryByBlockId,
-                replaceBlockIds,
-            )
+            // CP-ctx-063 C4 — the ONLY logging this CP adds, deliberately in the shape the
+            // successor observability CP's R1 proposes, so that general contract absorbs it
+            // without a rewrite. The 17 silent tool classes and 8 silent CLI classes its sweep
+            // enumerated are the successor's, not this CP's. `compress-utils.ts` imports no
+            // logger and should not start; the session-scoped logger already exists here.
+            //
+            // MEASUREMENT as much as diagnosis. Compress writes no invocation line and no
+            // refusal line, so the only trace of a placeholder rejection is an orphaned
+            // `preserved N protected/preserved tool(s)` INFO — itself conditional on the range
+            // holding a protected output, so a rejection in a clean range leaves literally no
+            // line. This class's frequency is therefore unmeasurable from the operator log, and
+            // C1's effect could not be confirmed in the field without this.
+            //
+            // WHAT IT CANNOT COUNT, so the log is not over-read: the C1 residual. A line-final
+            // prose reference naming an IN-RANGE block validates, stages, and throws nothing —
+            // it emits no refusal and is indistinguishable here from an intended carry. This
+            // counts refusals, which is what shows the rule being misapplied in the LOUD
+            // direction; the silent direction would need the authored summary compared against
+            // the agent's intent, which no log line can do.
+            try {
+                validateSummaryPlaceholders(
+                    parsedPlaceholders,
+                    range.requiredBlockIds,
+                    searchContext.summaryByBlockId,
+                    replaceBlockIds,
+                )
+            } catch (error) {
+                logger.info("compress refused - block placeholder", {
+                    range: `${compressArgs.content.startId}→${compressArgs.content.endId}`,
+                    required: range.requiredBlockIds,
+                    carried: parsedPlaceholders.map((p) => p.blockId),
+                    replace: replaceBlockIds,
+                    message: (error as Error)?.message,
+                })
+                throw error
+            }
 
             // 11. Inject block placeholders, and consume replaced blocks
             const injected = injectBlockPlaceholders(

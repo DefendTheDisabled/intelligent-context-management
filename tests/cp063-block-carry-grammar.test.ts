@@ -587,6 +587,37 @@ describe("CP-ctx-063 — the production path, end to end", () => {
         assert.equal(f.state.stagedOps.length, 0, "nothing staged")
     })
 
+    it("C4: a placeholder refusal leaves exactly ONE operator-log line, with its diagnostic fields", async () => {
+        // Today this class is invisible in the operator log — the only trace is an orphaned
+        // INFO that is itself conditional on the range holding a protected output. Without this
+        // line C1's effect cannot be confirmed in the field at all.
+        const f = compressHarness()
+        await assert.rejects(() => f.run("Carrying (b1) forward into a genuinely new conclusion."))
+
+        const lines = f.logged.filter((l) => l.message === "compress refused - block placeholder")
+        assert.equal(lines.length, 1, "exactly one line, not one per arm")
+        assert.equal(lines[0].fields.range, "b1\u2192b1")
+        assert.deepEqual(lines[0].fields.required, [1], "the block the range required")
+        assert.deepEqual(
+            lines[0].fields.carried,
+            [],
+            "and NOTHING carried — which is the whole diagnostic: the agent believed it had",
+        )
+        assert.match(lines[0].fields.message, /neither carried nor replaced/)
+    })
+
+    it("C4 POSITIVE CONTROL: a successful compress in the same fixture emits no such line", async () => {
+        // Without this, the assertion above would pass equally against a logger that emitted the
+        // line unconditionally.
+        const f = compressHarness()
+        await f.run("(b1)\nAnd a genuinely new conclusion drawn across the range.")
+        assert.equal(f.state.stagedOps.length, 1, "premise: this call really did succeed")
+        assert.equal(
+            f.logged.filter((l) => l.message === "compress refused - block placeholder").length,
+            0,
+        )
+    })
+
     it("PRESERVED: a summary of nothing but a line-final marker still trips the re-wrap guard", async () => {
         // §5's AT-RISK row. C1 stops stripping PROSE `(bN)` from the authored remainder, so the
         // remainder is larger and the guard fires less often — direction-safe, but the identity
