@@ -102,7 +102,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     summary: tool.schema
                         .string()
                         .describe(
-                            "Complete technical summary replacing the range's eligible messages; carries any block you name with (bN)",
+                            "Complete technical summary replacing the range's eligible messages; carries any block in the range whose (bN) ends a line",
                         ),
                 })
                 .describe("Compression details: ID boundaries and replacement summary"),

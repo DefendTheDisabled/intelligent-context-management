@@ -118,7 +118,8 @@ describe("CP-038 4.15.2 + CP-ctx-048 - compress.md", () => {
         // Retained prompt method: protected anchors and compressed-block disposition remain taught.
         assert.ok(c.includes("Protected anchors are retained"))
         assert.ok(c.includes("When your compress range contains previously compressed blocks"))
-        assert.ok(c.includes("include `(bN)` where its text belongs"))
+        // RE-PINNED by CP-ctx-063 C5 — the carry form is now positional.
+        assert.ok(c.includes("end a line with `(bN)` where its text belongs"))
 
         // Registered schema remains the argument-shape home; these are top-level siblings in source.
         const schema = src("lib/tools/compress.ts")
@@ -167,9 +168,18 @@ describe("CP-038 4.15.2 + CP-ctx-048 - compress.md", () => {
             ),
             "superseded default-Task claim is absent",
         )
-        // C-9 rules :53 NO CHANGE; both halves of that line must remain byte-present.
-        assert.ok(c.includes("you **must** reference them in your summary using"), "C-9 :53")
-        assert.ok(c.includes("The system validates that all required block references are present"), "C-9 :53")
+        // RE-PINNED by CP-ctx-063 C5a. C-9's ":53 NO CHANGE" premise is SUPERSEDED: under C1 a
+        // *reference* is exactly what does NOT carry, so the sentence that told the agent to
+        // "reference them ... using `(bN)` placeholders" had to go. Both halves of the line are
+        // still pinned byte-present — only their text moved.
+        //
+        // NOTE: these two assertions are surfaces CP-ctx-063's §3 fixture census did not
+        // enumerate; found during implementation and reported rather than silently fixed.
+        assert.ok(c.includes("you **must** carry each in your summary or name it in `replace`"), "C-9 :53")
+        assert.ok(
+            c.includes("The system validates that every block in the range is carried or replaced"),
+            "C-9 :53",
+        )
     })
 })
 

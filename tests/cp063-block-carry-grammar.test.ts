@@ -30,6 +30,8 @@
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { renderSystemPrompt, loadPrompt, type ToolFlags } from "../lib/prompts/index"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import { createCompressTool } from "../lib/tools/compress.js"
@@ -414,6 +416,163 @@ describe("CP-ctx-063 C3 — the assembled renderings, at both cardinalities", ()
                 return true
             },
         )
+    })
+})
+
+// ===========================================================================
+// C5 / C5a / C5b — the prompt surfaces, and C6's schema description
+//
+// These assert the GENERATED corpus, because that is what the model receives: `compress.md` IS
+// the compress tool description (`compress.ts:85`), so it ships in EVERY provider request and an
+// un-regenerated edit ships nothing.
+// ===========================================================================
+
+const ALL_TOOLS: ToolFlags = {
+    distill: true,
+    compress: true,
+    prune: true,
+    executeManagement: true,
+    contextAwareness: true,
+    modeOptimize: true,
+    promotionEnabled: true,
+    taskCompressAnchored: true,
+}
+
+const compressSpec = (): string => loadPrompt("compress-tool-spec")
+
+const SCHEMA_SUMMARY_DESCRIPTION =
+    "Complete technical summary replacing the range's eligible messages; carries any block in the range whose (bN) ends a line"
+
+describe("CP-ctx-063 C5 / C5a / C5b — compress.md", () => {
+    it("C5 — `:55` is the single home of the carry rule, pinned byte-exact", () => {
+        assert.ok(
+            compressSpec().includes(
+                "A block is already dense, deliberately curated text \u2014 while its text still serves, " +
+                    "carry it: end a line with `(bN)` where its text belongs. Anywhere else on a line, " +
+                    "`(bN)` is ordinary prose \u2014 so you can mention a block without carrying it.",
+            ),
+        )
+    })
+
+    it("C5a — `:53` states the OBLIGATION, and no longer says *reference*", () => {
+        const c = compressSpec()
+        assert.ok(c.includes("you **must** carry each in your summary or name it in `replace`"))
+        assert.ok(
+            c.includes(
+                "The system validates that every block in the range is carried or replaced and expands each carried block to its stored text.",
+            ),
+        )
+        // Under C1 a *reference* is exactly what does NOT carry, which is why this had to go.
+        assert.ok(!c.includes("reference them in your summary"))
+    })
+
+    it("C5b — the Recovery bullet is CUT; the other two survive byte-unchanged", () => {
+        const c = compressSpec()
+        // It was keyed on the literal "Block not handled", which C3 deletes — a recovery entry
+        // keyed to a string the same CP removes is dead text shipped in every request.
+        assert.ok(!c.includes("Block not handled"))
+        assert.ok(
+            c.includes(
+                "- **\"Invalid ID\"**: The ID doesn't match the expected format. Use `msgNNNN` or `bN`.",
+            ),
+        )
+        assert.ok(
+            c.includes(
+                "- **\"ID not found\"**: The message or block doesn't exist in the current conversation. Verify the ID from the `<icm-id>` tags.",
+            ),
+        )
+    })
+
+    it("the retired *placeholder* vocabulary is gone from compress.md", () => {
+        assert.ok(!compressSpec().toLowerCase().includes("placeholder"))
+    })
+
+    it("C6 — the schema description ships exactly the pinned bytes", () => {
+        const source = readFileSync(new URL("../lib/tools/compress.ts", import.meta.url), "utf8")
+        assert.ok(source.includes(SCHEMA_SUMMARY_DESCRIPTION))
+        // `in the range` is the v0.6 scope fix: the unscoped form claimed the system carries ANY
+        // line-final block, which is false at the boundary — arm g refuses an out-of-range one.
+        assert.ok(!source.includes("carries any block you name with (bN)"))
+    })
+})
+
+// ===========================================================================
+// The SINGLE-HOME invariant — a regression guard for the defect v0.4 shipped
+//
+// v0.4 of this CP stated the carry rule in FIVE places in THREE formulations, two of them the
+// stricter "on its own line" rule C1 explicitly rejects — so two shipped strings would have
+// taught behaviour the code does not implement. Nothing in the suite could have caught that: a
+// normal test does not detect strings that merely contradict one another.
+//
+// The invariant adopted: ONE token for the rule — *end(s) a line with `(bN)`* — homed at
+// `compress.md:55`, CALLED by the schema description and by arm e, and stated nowhere else.
+//
+// The corpus is built from RUNTIME VALUES, not raw source, which is what makes it faithful: the
+// arm clauses are driven through the real validator and the prompts through the real loaders, so
+// developer-facing comments (which are in no model channel, and which legitimately discuss the
+// rule) cannot contaminate the count.
+// ===========================================================================
+
+describe("CP-ctx-063 — the single-home invariant", () => {
+    const ruleHits = (text: string): number =>
+        (text.match(/\b(?:end|ends|ending)\b[^.\n]{0,24}\ba line\b/gi) ?? []).length
+
+    const fire = (call: () => void): string => {
+        try {
+            call()
+            return ""
+        } catch (error) {
+            return (error as Error).message
+        }
+    }
+
+    const armClauses = (): string[] => [
+        fire(() => validateSummaryPlaceholders(parseBlockPlaceholders(""), [1], blockMap(1), [1, 1])),
+        fire(() => validateSummaryPlaceholders(parseBlockPlaceholders(""), [], blockMap(1), [42])),
+        fire(() => validateSummaryPlaceholders(parseBlockPlaceholders(""), [], blockMap(7), [7])),
+        fire(() => validateSummaryPlaceholders(parseBlockPlaceholders("(b1)"), [1], blockMap(1), [1])),
+        fire(() => validateSummaryPlaceholders(parseBlockPlaceholders("no marker"), [4], blockMap(4), [])),
+        fire(() => validateSummaryPlaceholders(parseBlockPlaceholders("(b42)"), [42], blockMap(), [])),
+        fire(() => validateSummaryPlaceholders(parseBlockPlaceholders("(b34)"), [], blockMap(34), [])),
+        fire(() => validateSummaryPlaceholders(parseBlockPlaceholders("(b3)\n(b3)"), [3], blockMap(3), [])),
+    ]
+
+    const corpus = (): Array<[string, string]> => [
+        ["system", renderSystemPrompt(ALL_TOOLS)],
+        ["compress-tool-spec", compressSpec()],
+        ["prune-tool-spec", loadPrompt("prune-tool-spec")],
+        ["extract-distill-tool-spec", loadPrompt("extract-distill-tool-spec")],
+        ["execute-management-tool-spec", loadPrompt("execute-management-tool-spec")],
+        ["content.summary schema description", SCHEMA_SUMMARY_DESCRIPTION],
+        ...armClauses().map((message, i) => [`arm ${"abcdefgh"[i]}`, message] as [string, string]),
+    ]
+
+    it("POSITIVE CONTROL: every surface in the corpus is real and non-empty", () => {
+        // Without this, both assertions below would pass vacuously against an empty corpus.
+        const all = corpus()
+        assert.equal(all.length, 14, "five prompts, one schema description, eight arm clauses")
+        for (const [name, text] of all) {
+            assert.ok(text.length > 20, `${name} is empty or failed to load`)
+        }
+    })
+
+    it("the carry rule is stated at EXACTLY three surfaces, exactly once each", () => {
+        const stating = corpus().filter(([, text]) => ruleHits(text) > 0)
+        assert.deepEqual(
+            stating.map(([name]) => name).sort(),
+            ["arm e", "compress-tool-spec", "content.summary schema description"],
+        )
+        for (const [name, text] of stating) {
+            assert.equal(ruleHits(text), 1, `${name} states the rule once, not twice`)
+        }
+    })
+
+    it("the REJECTED stricter rule reaches no shipped prompt or error text", () => {
+        // `on its own line` is the rule C1 weighed and declined: it rescues no additional call
+        // and breaks a genuine carry form agents use (`carried forward: (b4)`).
+        for (const [name, text] of corpus()) {
+            assert.ok(!text.includes("on its own line"), `${name} must not teach the stricter rule`)
+        }
     })
 })
 
