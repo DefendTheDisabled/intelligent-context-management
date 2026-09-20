@@ -1,6 +1,7 @@
 # Third-party notices — ICM ordinary body counters
 
-The ICM product package ships **two** count-only WebAssembly engines and the data tables they read.
+The ICM product package ships **three** count-only WebAssembly artifacts — two Claude-family engines
+(§1) and one compact BPE engine (§2) — and the data tables they read.
 Every artifact below is checked in, byte-pinned in `lib/accounting/qualified-inventory.json`, and
 verified against that pin before it is executed or interpreted.
 
@@ -79,7 +80,21 @@ In every case the upstream artifacts themselves — `tokenizer.json`, `tiktoken.
   `LICENSE` file**. The basis is the model card's `license: apache-2.0` together with Google's retained
   Apache License 2.0 page for Gemma, which is an inference from two external artifacts rather than a
   file in the tree. Google's terms page states that Gemma 4 is governed by the Gemma 4 licence rather
-  than the older custom Gemma terms, so those terms are not silently imported. If a future revision
+  than the older custom Gemma terms, so those terms are not silently imported.
+  **When that external evidence was consulted, because an inference from external artifacts is only
+  as good as its provenance:** on **2026-09-11**, anonymously (**no `Authorization` header**), during
+  the B1 backend-selection pass. `https://ai.google.dev/gemma/docs/gemma_4_license` returned **200**
+  and redirected to `https://ai.google.dev/gemma/apache_2`; the retained page is **259,127 bytes**,
+  SHA-256 `7c6d6cc608a14c2f3539d008dd2b177628e8cf9e249c483fe040a423171e5fee`. The terms page
+  (`https://ai.google.dev/gemma/terms`, 200, 143,792 bytes, SHA-256
+  `5eb557d4488da3f2635f873b271a982152e2a1a44142b4e439d2aed067758232`) is the source of the
+  preceding sentence. The absent licence file is not an assumption either: the exact-revision
+  Hugging Face tree response enumerated **9 paths with `licenseSiblingPresent: false`**, and the
+  model card reported `license: apache-2.0` with `gated: false`. Recorded in
+  `results/governance-evidence-manifest.json` in this CP's evidence home. **The retrieval carries no
+  recorded timestamp** — the date is established by three independent lines (CDN signed-URL expiry
+  epochs embedded in the responses, artifact mtimes, and the B1 report), so the day is solid and the
+  time of day is deliberately not stated. If a future revision
   becomes gated or adds a differing licence file, that is a new asset identity and returns for review.
 - **GLM-5.3** — `zai-org/GLM-5.3`, revision `aca966e4e02791568aa6a4ced368624b3d897f42`;
   `tokenizer.json` 20,217,442 bytes, SHA-256 `19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d`.
