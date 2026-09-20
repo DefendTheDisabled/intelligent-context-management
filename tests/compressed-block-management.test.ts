@@ -505,14 +505,32 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
         )
     })
 
-    it("A3-4 CASE AXIS on BOTH alternatives", () => {
-        // `{block_N}` is dead grammar — no prompt, schema, README or test uses it, and a scan of
-        // 79,482 context snapshots found zero genuine occurrences. It is retained lowercase-only
-        // rather than removed, so its case behaviour is pinned alongside the live alternative.
-        assert.equal(parseBlockPlaceholders("x {block_1} y").length, 1, "lowercase second alternative parses")
-        assert.deepEqual(parseBlockPlaceholders("x {BLOCK_1} y"), [], "uppercase does not")
-        assert.deepEqual(parseBlockPlaceholders("x (B1) y"), [], "nor does uppercase on the first")
-        assert.equal(parseBlockPlaceholders("x (b1) y").length, 1, "lowercase first alternative parses")
+    it("A3-4 INVERTED by CP-ctx-063 C2 — `{block_N}` is retired, and the CASE axis moves to line-final markers", () => {
+        // INVERTED, not re-aimed: this fixture's axis IS the grammar, and the grammar changed.
+        // C2 retires `{block_N}` outright — a capture path no prompt, schema or README ever
+        // stated, and which `formatBlockPlaceholder` never emitted, so it could only ever have
+        // captured an agent that never asked for it. Zero genuine uses in 656 corpus calls.
+        assert.deepEqual(
+            parseBlockPlaceholders("{block_1}"),
+            [],
+            "the retired alternative parses nothing even in the most favourable position",
+        )
+        assert.deepEqual(parseBlockPlaceholders("x {block_1} y"), [], "nor mid-line")
+        assert.deepEqual(parseBlockPlaceholders("x {BLOCK_1} y"), [], "and neither case survives")
+
+        // The CASE axis survives, measured where POSITION IS HELD CONSTANT. Both markers below
+        // end their line, so case is the only variable between them — which is what makes the
+        // negative discriminating rather than merely true. Under the `i` flag the first parses.
+        assert.deepEqual(
+            parseBlockPlaceholders("carried here: (B1)"),
+            [],
+            "uppercase is prose wherever it sits",
+        )
+        assert.equal(
+            parseBlockPlaceholders("carried here: (b1)").length,
+            1,
+            "CONTROL: the identical position in lowercase IS a directive, so the line above fails on CASE and not on position",
+        )
     })
 
     it("A3-5 MIXED: real carries survive beside capital-B prose in one summary", () => {

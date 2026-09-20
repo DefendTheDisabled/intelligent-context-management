@@ -26,18 +26,25 @@ import type { CompressionSnapshot } from "../state/compress-journal"
  * `bN`", `icm-cmd promote b3`, and `formatBlockPlaceholder`'s own `(b${id})` output. Case
  * insensitivity was over-permissive and never specified.
  *
- * `{block_N}` IS RETAINED, lowercase-only, and it is dead grammar rather than a second contract:
- * it appears in no prompt, no schema, no README and no test, `formatBlockPlaceholder` never emits
- * it, and a scan of 79,482 context snapshots found zero genuine uses — every corpus hit was an
- * echo of this source line or of the incident report itself. It is left in place because removing
- * an alternative is a larger grammar change than removing a flag, and a lowercase-only dead
- * alternative is harmless.
+ * `{block_N}` IS RETIRED (CP-ctx-063 C2). It was a capture path NO agent-facing surface stated —
+ * not the prompt, not the schema description, not the README, and `formatBlockPlaceholder` never
+ * emitted it — so an agent that wrote it (quoting a template, pasting a fixture) would have been
+ * captured by a grammar it was never told exists. That is this file's own thesis applied to the
+ * alternative itself. It was provably unused: zero occurrences inside the summaries of all 656
+ * compress calls in the plain snapshot corpus, on a summary-scoped instrument independent of the
+ * snapshot-wide 79,482-snapshot scan that also found none.
+ *
+ * With ONE surface form per block ID remaining, `formatBlockPlaceholder`'s re-render from the
+ * parsed integer is faithful by construction — the string ICM echoes is the string the agent
+ * wrote. That retires the undiagnosability defect above WITHOUT adding lexeme-quoting machinery;
+ * the need dissolves rather than being met. Residual, named rather than mechanised: leading zeros
+ * (`(b07)` parses to 7 and would echo `(b7)`); unobserved in 92 corpus occurrences.
  *
  * Introduced with the `i` flag at `c8697da` (2026-02-25). **Pre-existing, and present verbatim in
  * canonical `54a33bc`** — so this is not a field-build regression, and canonical needs the same
  * fix wherever it is served.
  */
-const BLOCK_PLACEHOLDER_REGEX = /\(b(\d+)\)|\{block_(\d+)\}/g
+const BLOCK_PLACEHOLDER_REGEX = /\(b(\d+)\)/g
 
 export interface CompressToolArgs {
     topic: string
@@ -395,8 +402,7 @@ export function parseBlockPlaceholders(summary: string): ParsedBlockPlaceholder[
     let match: RegExpExecArray | null
     while ((match = regex.exec(summary)) !== null) {
         const full = match[0]
-        const blockIdPart = match[1] || match[2]
-        const parsed = Number.parseInt(blockIdPart, 10)
+        const parsed = Number.parseInt(match[1], 10)
         if (!Number.isInteger(parsed)) {
             continue
         }
