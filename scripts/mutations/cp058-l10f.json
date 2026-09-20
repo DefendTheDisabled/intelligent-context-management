@@ -1,0 +1,71 @@
+{
+  "landing": "CP-ctx-058 L10f - a later compress whose RAW range covers a message an earlier compress removed. Item 2: a certified member whose current form is external-bodyless{compressed-parent} is worth exactly zero and is skipped. Item 3: a refusal naming an output the agent cannot address offers the range move, never `preserve`. Does anything DETECT each of those being undone - and, just as importantly, detect the exclusion OVER-reaching into genuine siblings?",
+  "note": "FIVE ROWS, AND THE SECOND IS THE ONE THAT MATTERS MOST. An exclusion is only half a requirement: the other half is that it excludes NOTHING ELSE. `l10f-a` restores the defect (does the suite see the refusal return?); `l10f-b` restores the opposite defect (does the suite see genuine CI-1 siblings silenced?). A manifest carrying only `l10f-a` would be satisfied by a valuer that skipped every member, which is exactly the transport-floor omission b2-ii closed - and `l10f-b` is the row that refuses that.\n\nASCII-ONLY `expectKills`, per `cp058-l10e.json` note (1): the harness matches leaf names with a literal `.Contains`, and this suite's leaf names carry em-dashes that arrive mojibaked through a non-UTF-8 console. Every entry below is an ASCII substring of a leaf name.\n\nWHAT IS DELIBERATELY ABSENT. The before/after invariant throw inside the skip (`activeAfter` must also be compressed-parent) carries NO row. It is a defensive guard whose protective claim I cannot currently demonstrate: the two forms are decided by the same predicate over the same snapshot, so no fixture I can build makes them disagree. Per the project's own calibration rule - a guard's protective claim must be demonstrated against the failure it exists to catch before it is asserted - it is recorded as an undemonstrated guard in the landing's residuals rather than given a hollow zero-kill row.\n\nTHE HIERARCHICAL SHAPE IS NOT GUARDED HERE EITHER, and that is correct: it fails at `output-authority-candidate-validators.ts:330` before any valuation runs, it failed identically at `636ae06` (pre-CP-058, file byte-identical), and this landing does not close it. Its leaf PINS that refusal, so a future producer-side fix will turn that leaf red and be forced to update it deliberately.",
+  "knownRed": [],
+  "mutations": [
+    {
+      "id": "l10f-a",
+      "description": "ITEM 2 - THE EXCLUSION IS REMOVED. The reason test can never match, so a member whose parent an earlier compress already removed falls through to the bodyless throw exactly as it did at 47221be. This is the field defect restored in its exact form: the certified-closure valuer refuses, nothing is applied, and the WHOLE queue is retained - including any unrelated compress staged beside it. Caught through the real producers end to end (a real compress creating a real block, then a second real compress over a range covering its removed messages), not at the valuer alone, because the population only arises from that sequence.",
+      "file": "lib/messages/certified-closure-valuation.ts",
+      "find": "                    activeBefore.reason === \"compressed-parent\"\n                ) {",
+      "replace": "                    activeBefore.reason === \"compressed-parent-never\"\n                ) {",
+      "type": "type-1",
+      "expectKills": [
+        "STRADDLE: the queue applies",
+        "TWO-OP QUEUE: one unvaluable member must not retain an unrelated sibling operation",
+        "POSITIVE CONTROL: a genuine CI-1 sibling in the same range is still valued, nonzero",
+        "ZERO IS EXACT: the excluded member's contribution is nil, derived independently of the fix",
+        "ROUTE PARITY: bound and degraded credit the same figure, and it is pinned",
+        "DEGRADED ROUTE: the automatic path applies and reports committed bytes, not a fallback"
+      ]
+    },
+    {
+      "id": "l10f-b",
+      "description": "ITEM 2 INVERTED - THE EXCLUSION OVER-REACHES AND SILENCES EVERY MEMBER. The outer test always fires and the inner invariant never does, so every certified sibling is skipped and priced at zero - including one in a LIVE retained parent, which is precisely the CI-1 closure b2-ii exists to value. The batch then under-states what it recovers and, for a short sibling, under-states what REMAINS, which is the one error direction the transport floor cannot absorb. This row is why the positive control sits in the same range as the excluded member rather than in a fixture of its own: a control elsewhere would not be reached by this mutation.",
+      "file": "lib/messages/certified-closure-valuation.ts",
+      "find": "                if (\n                    activeBefore.kind === \"external-bodyless\" &&\n                    activeBefore.reason === \"compressed-parent\"\n                ) {\n                    if (\n                        activeAfter.kind !== \"external-bodyless\" ||\n                        activeAfter.reason !== \"compressed-parent\"\n                    ) {",
+      "replace": "                if (\n                    true\n                ) {\n                    if (\n                        false\n                    ) {",
+      "type": "type-1",
+      "expectKills": [
+        "POSITIVE CONTROL: a genuine CI-1 sibling in the same range is still valued, nonzero",
+        "ZERO IS EXACT: the excluded member's contribution is nil, derived independently of the fix",
+        "ROUTE PARITY: bound and degraded credit the same figure, and it is pinned",
+        "a live refusal over an out-of-view parent offers the range move"
+      ]
+    },
+    {
+      "id": "l10f-c",
+      "description": "ITEM 3 - THE REACH IS NOT WIRED TO THE BODYLESS REFUSAL. The throw stops passing `reachFor`, so it falls back to the addressable default and an out-of-view member is once again told to put the output in `preserve` - a call compress REJECTS at `parentIsSelectedAndCurrent`, costing the agent a management step to learn what ICM already knew. The sentence itself is untouched by this row, which is the point: it measures the WIRING, and `l10f-d` measures the words.",
+      "file": "lib/messages/certified-closure-valuation.ts",
+      "find": "                            `cannot be resolved`,\n                        refFor(callId),\n                        undefined,\n                        reachFor(callId),",
+      "replace": "                            `cannot be resolved`,\n                        refFor(callId),",
+      "type": "type-1",
+      "expectKills": [
+        "a live refusal over an out-of-view parent offers the range move"
+      ]
+    },
+    {
+      "id": "l10f-d",
+      "description": "ITEM 3 - THE OUT-OF-VIEW SENTENCE IS NEVER SELECTED. The branch can never be taken, so both reaches return the addressable wording. Distinct from `l10f-c`: the argument still arrives correctly and is still computed correctly, and the text function still ignores it. Caught at the text function AND through a live refusal, so a regression is visible whether it is introduced in the composition or in the caller.",
+      "file": "lib/messages/certified-closure-valuation.ts",
+      "find": "    return reach === \"out-of-view\"",
+      "replace": "    return reach === \"out-of-view-never\"",
+      "type": "type-1",
+      "expectKills": [
+        "the refusal's two sentences, pinned, and they differ only in the MOVE",
+        "a live refusal over an out-of-view parent offers the range move"
+      ]
+    },
+    {
+      "id": "l10f-e",
+      "description": "ITEM 3 - THE REACH PREDICATE LOSES ITS COMPACTION HALF. `reachFor` keeps asking about an earlier compress's omission and stops asking about a host compaction, so a natively-compacted parent - the one out-of-view cause that still REACHES this refusal after item 2 - is reported as addressable. This is the half most likely to be lost to a later simplification, because after item 2 the compress half looks like the only one that can fire; the leaf exists to say that it is not.",
+      "file": "lib/messages/certified-closure-valuation.ts",
+      "find": "                        compression.view.omittedMessageIds.has(parentMessageId)) ||\n                    compactedCallIds.has(callId)",
+      "replace": "                        compression.view.omittedMessageIds.has(parentMessageId)) ||\n                    false",
+      "type": "type-1",
+      "expectKills": [
+        "a live refusal over an out-of-view parent offers the range move"
+      ]
+    }
+  ]
+}

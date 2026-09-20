@@ -53,10 +53,10 @@
     },
     {
       "id": "l10e-e",
-      "description": "ITEM 4 - THE HANDLE IS DROPPED FROM THE SENTENCE. The named form keeps its shape and its two moves but stops naming WHICH output was refused, which is the F-7 regression restored: the agent is told to re-stage with `that output` preserved and has no way to say which one. The named/unnamed split is deliberately left intact, so this row measures the handle alone rather than the branch. Caught by byte equality against the sentence captured from a REAL end-to-end refusal - a regex over the prose would pass against a sentence that had lost exactly this.",
+      "description": "ITEM 4 - THE HANDLE IS DROPPED FROM THE SENTENCE. The named form keeps its shape and its two moves but stops naming WHICH output was refused, which is the F-7 regression restored: the agent is told to re-stage with `that output` preserved and has no way to say which one. The named/unnamed split is deliberately left intact, so this row measures the handle alone rather than the branch. Caught by byte equality against the sentence captured from a REAL end-to-end refusal - a regex over the prose would pass against a sentence that had lost exactly this.\n\nRE-AIMED AT CP-ctx-058 L10f, AND THE REASON IS THE ROW'S OWN LESSON. L10f added a THIRD authored sentence (the out-of-view move), which briefly duplicated this opening clause across two ternary arms. The old anchor carried a leading `? `, so after that change it matched the OUT-OF-VIEW arm and no longer guarded the ADDRESSABLE one it was written for: measured 2 kills -> 0, a clean survivor, with the property itself still intact. L10f then single-homed the shared opening, and this anchor now points at that one home - so it guards BOTH sentences and over-kills L10f's own two leaves. `expectKills` is deliberately NOT widened to claim them: this row's duty is L10e's, and L10f's `l10f-d` carries its own.",
       "file": "lib/messages/certified-closure-valuation.ts",
-      "find": "        ? `ICM could not value one tool output this compress would prune (${outputRef}); ` +",
-      "replace": "        ? `ICM could not value one tool output this compress would prune; ` +",
+      "find": "        `ICM could not value one tool output this compress would prune (${outputRef}); ` +",
+      "replace": "        `ICM could not value one tool output this compress would prune; ` +",
       "type": "type-1",
       "expectKills": [
         "refusal names the output, in the agent's own grammar",

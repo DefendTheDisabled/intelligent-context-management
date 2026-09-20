@@ -153,14 +153,20 @@ export function certifiedClosureAgentText(
     //
     // The range move survives, and it is genuinely actionable: `msgNNNN` is ordinal, so the agent
     // can re-stage around it without being able to see it in `enumerate`.
+    // SINGLE-HOMED OPENING. The two forms differ only in the MOVE they offer, so the clause that
+    // names the output and the batch's disposition is written once. Not cosmetic: while it was
+    // duplicated, `cp058-l10e.json`'s `l10e-e` — the row guarding that this sentence NAMES the
+    // refused output — matched only one of the two copies and silently stopped guarding the other
+    // (measured: 2 kills → 0, a survivor). One home means one anchor and no half-guarded text.
+    const opening =
+        `ICM could not value one tool output this compress would prune (${outputRef}); ` +
+        "nothing was applied and your queue is retained. "
     return reach === "out-of-view"
-        ? `ICM could not value one tool output this compress would prune (${outputRef}); ` +
-              "nothing was applied and your queue is retained. That output's message is no " +
-              "longer in the conversation, so `preserve` cannot name it — re-stage with a range " +
-              "that excludes it."
-        : `ICM could not value one tool output this compress would prune (${outputRef}); ` +
-              "nothing was applied and your queue is retained. Re-stage with that output in " +
-              "`preserve`, or with its message outside the range."
+        ? opening +
+              "That output's message is no longer in the conversation, so `preserve` cannot " +
+              "name it — re-stage with a range that excludes it."
+        : opening +
+              "Re-stage with that output in `preserve`, or with its message outside the range."
 }
 
 /**
