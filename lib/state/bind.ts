@@ -783,13 +783,60 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         // instead of reporting only that some topology no longer resolves.
         if (!derived.valid) throw new UnboundDraftError(derived.error.message)
         const exactTopology = derived.topology
+        // CP-ctx-058 L10g — THE PRODUCER SIDE OF THE VALIDATOR'S OWN RULE.
+        //
+        // `deriveOutputAuthorityCandidate` above receives `raw` and the staged op, and nothing
+        // else. It classifies every selected output against THIS operation's own `removableSet`
+        // (`exact-candidate-topology.ts:156`), which is DIRECT removals only. The record this
+        // bind assembles omits more than that: the union completed at `:771` also carries every
+        // omission INHERITED from a consumed block. A parent in that gap is invisible to the
+        // derivation — so when a currently-protected occurrence keeps it out of
+        // `manageableMessageIds`, the view-blind evidence pass mints a `configured-protection`
+        // basis for it and its ordinary siblings come back classified `surviving-revision`: an
+        // effect claiming a transition inside a message this very record removes from view.
+        //
+        // `validateExactCompressCommitRecordCandidateTopology` refuses precisely that at
+        // `output-authority-candidate-validators.ts:330`, and the whole queue is retained at
+        // commit — the expensive failure class, because it strands every unrelated operation
+        // staged beside it. The VALIDATOR is right; the producer should never have emitted the
+        // effect. So the producer now applies the validator's own predicate, here, against the
+        // completed `omitted` set — the one place where the derivation's output and the record's
+        // full omission set are both in scope.
+        //
+        // DROP, NOT RE-LABEL. The only other disposition, `subsumed-by-parent-removal`, is closed
+        // to these members by `:302`: it requires the parent to be in `removableMessageIds`, and
+        // an inherited-omitted parent never is. There is no third option to weigh.
+        //
+        // IT COSTS NO CREDIT. The dropped member has no current form — its parent is already in
+        // `compressionView.omittedMessageIds`, so `renderActiveOutputForTarget`
+        // (`active-representation.ts:449`) resolves it `external-bodyless{compressed-parent}`
+        // before and after alike, and L10f's guarded skip prices it at exactly 0. Its mass was
+        // credited to the earlier block that removed the parent; crediting it again would
+        // double-count. This filter removes an impossible CLAIM, not a quantity.
+        //
+        // NO MIRROR IS NEEDED IN THE DEGRADED WRITER. It already filters its own effects against
+        // the same set — `staged-queue.ts:1789` against `removedParents`, which carries
+        // `collectExactAncestryOmissions`'s ids (`:1725`, `:1741`) — and degraded records are
+        // `legacy-compress`, which `output-authority-candidate-graph.ts:148` never puts through
+        // this validator. MEASURED, not inferred: the L10g probe leaf runs that route green at
+        // the pre-fix base and red with `:1789`'s filter removed.
+        //
+        // THE BIJECTION SURVIVES because both sides drop together: the induced revisions below
+        // are written from this same filtered array, so `output-authority-candidate-graph.ts:233`
+        // still sees exactly one revision per `surviving-revision` effect. Dropping the effect
+        // also stops its parent joining that graph's `held` set (`:247-249`), which can only
+        // relieve the `removed`/`held` contradiction check at `:252-254`, never provoke it.
+        const outputEffects = exactTopology.outputEffects.filter(
+            (effect) =>
+                !(effect.disposition === "surviving-revision" && omitted.has(effect.parentMessageId)),
+        )
         // CP-ctx-058 §5.3 step 4 — this walk is ALSO the closure's sibling membership: every
         // `surviving-revision` here is an output this commit prunes in a parent it keeps.
         //
         // ⚠ CORRECTED CLAIM. This note used to end "and nothing values it. See the note beside
         // `summaryCorrection` below for why that term is not closed in this landing." Both halves
         // are now false: the term IS valued, here, and the note below no longer defers it.
-        for (const effect of exactTopology.outputEffects) {
+        for (const effect of outputEffects) {
             if (effect.disposition === "surviving-revision") {
                 inducedRevisions.push({ callID: effect.callId, authoredKey: draft.authoredKey })
             }
@@ -799,7 +846,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         // genuinely prunes siblings and cannot price them must retain the queue (the caller's
         // §5.4 disposition), because a silent zero here is the under-statement of what remains
         // that the transport floor cannot absorb.
-        const certifiedSiblings = exactTopology.outputEffects.some(
+        const certifiedSiblings = outputEffects.some(
             (effect) => effect.disposition === "surviving-revision",
         )
         if (certifiedSiblings && !input.valueCertifiedSiblings) {
@@ -811,7 +858,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
             )
         }
         const siblingDelta = input.valueCertifiedSiblings
-            ? input.valueCertifiedSiblings(exactTopology.outputEffects)
+            ? input.valueCertifiedSiblings(outputEffects)
             : 0
         siblingDeltasBySeq.set(seq, siblingDelta)
 
@@ -861,7 +908,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
             omittedMessageIds: [...omitted],
             retainedMessageIds: exactTopology.retainedMessageIds,
             marginallyNewlyOmittedMessageIds: marginal,
-            outputEffects: exactTopology.outputEffects,
+            outputEffects,
             createdBlockId: blockId,
             anchorMessageId: draft.anchorMessageId,
             consumedBlocks,

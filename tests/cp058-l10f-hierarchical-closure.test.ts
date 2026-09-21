@@ -275,38 +275,176 @@ describe("CP-ctx-058 L10f — a compress covering an earlier compress's removed 
         assert.equal(f.state.stagedOps.length, 0, "the queue was consumed")
     })
 
-    it("KNOWN LIMITATION: a consumed block whose removed parent is still protected refuses at the RECORD", async () => {
-        // ⚠ NOT CLOSED BY THIS LANDING, and pinned so the boundary is a measured fact rather than
-        // an assumption. When the later range CONSUMES the block, the removed parent becomes an
-        // INHERITED omission of the new record, and `output-authority-candidate-validators.ts:330`
-        // refuses a `surviving-revision` effect whose parent this record omits — before any
-        // valuation runs. The straddle shape escapes that check only because an unconsumed block's
-        // omissions are not inherited, which is why the two shapes surface at different guards.
+    it("L10g CLOSED (was KNOWN LIMITATION): a consumed block whose removed parent is still protected now APPLIES", async () => {
+        // ⚠ THIS LEAF WAS L10f's DELIBERATE RED PIN, and L10g closes what it pinned. It is
+        // REWRITTEN, not loosened: L10f's premises are kept verbatim and still asserted first,
+        // and the assertion that changes is the outcome — refusal became application.
         //
-        // The validator is RIGHT; the producer should not have emitted the effect. Closing it means
-        // excluding at a producer, and the three candidate homes differ in blast radius (staging
-        // changes agent-visible counts and the empty-range refusal text; bind must be mirrored in
-        // the degraded writer; widening the topology's inputs touches every caller). That choice is
-        // returned rather than taken here.
+        // The shape: when the later range CONSUMES the block, the removed parent becomes an
+        // INHERITED omission of the new record. Before L10g, bind emitted a `surviving-revision`
+        // effect for that parent's ordinary sibling and
+        // `output-authority-candidate-validators.ts:330` refused it at commit, retaining the whole
+        // queue. The validator was RIGHT; the producer should not have emitted the effect. L10g
+        // applies the validator's own predicate at the producer (`bind.ts`, after the inherited
+        // union completes), so the effect is never minted.
+        //
+        // The validator is UNTOUCHED and stays in force as an internal-invariant guard.
         const f = await scenario()
         await buildFirstBlock(f)
         const staged: any = await stage(f, "l10f-c2", "b1", "R2", { summary: "L10F SUMMARY (b1)" })
         assert.ok(!staged?.isError, `the hierarchical compress still STAGES (${JSON.stringify(staged)})`)
+        const op: any = f.state.stagedOps.at(-1)
+        assert.deepEqual(op.consumedBlockIds, [1], "premise: this range CONSUMES b1 — the inherited-omission shape")
+        assert.deepEqual(
+            certified(f, op).sort(),
+            ["ordBB"],
+            "premise: the DERIVATION still certifies ordBB — L10g filters at bind and changes no topology",
+        )
 
-        // It THROWS rather than returning a refusal string — a second way this shape differs from
-        // the straddle, whose certified-closure error is caught and returned to the agent as text.
         let thrown: unknown
         const outcome = await f.execute(true).catch((error: unknown) => {
             thrown = error
             return undefined
         })
-        const message = String((thrown as Error | undefined)?.message ?? outcome ?? "")
-        assert.match(
-            message,
-            /is surviving-revision but its parent HOLD is omitted \(an inherited omission from a consumed block/,
-            `the RECORD validator refuses, not the certified-closure valuer (${message})`,
+        assert.equal(
+            thrown,
+            undefined,
+            `the commit must no longer throw (${String((thrown as Error | undefined)?.message ?? "")})`,
         )
-        assert.equal(f.state.stagedOps.length, 1, "the queue is retained whole")
+        assert.doesNotMatch(String(outcome ?? ""), /surviving-revision but its parent/, String(outcome ?? ""))
+        assert.equal(f.state.stagedOps.length, 0, "the queue was CONSUMED, not retained whole")
+
+        // Both sides of the bijection are absent together: no effect, therefore no revision.
+        assert.equal(
+            f.state.outputAuthority.outputs.revisions["ordBB"],
+            undefined,
+            "no induced revision exists for the inherited-omitted parent's sibling",
+        )
+        const record: any = f.state.outputAuthority.records.at(-1)
+        assert.equal(record.kind, "exact-compress")
+        assert.equal(
+            record.outputEffects.some((e: any) => e.callId === "ordBB"),
+            false,
+            "and the impossible effect is absent from the COMMITTED record",
+        )
+        // The body does not reappear. Inherited omissions are read by the filter, never narrowed
+        // by it — an over-reaching fix that touched `omitted` would surface exactly here.
+        assert.ok(record.omittedMessageIds.includes("HOLD"), "the record still carries the inherited omission")
+        assert.equal(
+            deriveCurrentCompressionSnapshot(f.state, f.raw).view.omittedMessageIds.has("HOLD"),
+            true,
+            "HOLD remains out of view — the sibling's body cannot render",
+        )
+    })
+
+    it("L10g MIXED QUEUE: a hierarchical compress no longer strands an unrelated operation", async () => {
+        // The expensive failure class this landing exists to remove: the refusal fired at COMMIT,
+        // after a whole queue was planned and staged, so every unrelated operation beside it was
+        // retained too. `TWO-OP QUEUE` above covers that for the straddle; this covers it for the
+        // shape that actually threw.
+        const f = await scenario()
+        await buildFirstBlock(f)
+        const benign: any = await stage(f, "l10f-c2", "R1", "R2")
+        assert.ok(!benign?.isError, `premise: the benign compress stages (${JSON.stringify(benign)})`)
+        const hierarchical: any = await stage(f, "l10f-c3", "b1", "G3", { summary: "L10G SUMMARY (b1)" })
+        assert.ok(!hierarchical?.isError, `premise: the hierarchical compress stages (${JSON.stringify(hierarchical)})`)
+        assert.equal(f.state.stagedOps.length, 2, "premise: two compresses are staged")
+        assert.deepEqual(
+            (f.state.stagedOps.at(-1) as any).consumedBlockIds,
+            [1],
+            "premise: the second operation CONSUMES b1",
+        )
+        await f.execute(true)
+        assert.equal(f.state.stagedOps.length, 0, "BOTH operations applied; neither was retained")
+        assert.equal(queueFailed(f), undefined, "nothing settled as a failed attempt")
+    })
+
+    it("L10g ARITHMETIC: the credit is route-invariant and rests on an independently derived TRUE-after", async () => {
+        // The TRUE-after is NOT read back from the code under test. Two things are measured:
+        //
+        //   (i)  the valuer over the UNFILTERED derivation — which L10g does not touch — and over
+        //        the same set with the inherited-omitted parent's member removed by hand. Equal
+        //        iff that member contributes exactly 0.
+        //   (ii) route parity. The DEGRADED arm never enters bind's exact loop, so its figure is
+        //        the pre-fix figure by construction; the bound arm's equality with it is what
+        //        establishes that L10g changed no quantity.
+        //
+        // (i) alone would also pass for a valuer that silenced BOTH members, so the shared figure
+        // is additionally pinned above the live sibling's real mass — the `l10f-b` lesson: an
+        // exclusion is only half a requirement.
+        const credit: Record<string, number> = {}
+        const planned: Record<string, number> = {}
+        const trueAfter: Record<string, number> = {}
+        for (const exact of [false, true]) {
+            const arm = exact ? "bound" : "degraded"
+            const f = await scenario()
+            await buildFirstBlock(f)
+            await stage(f, "l10f-c2", "b1", "R2", {
+                summary: "L10F SUMMARY (b1)",
+                preserve: [`${f.ref("P")}-keepAA`],
+            })
+            const op: any = f.state.stagedOps.at(-1)
+            const effects: any[] = (
+                deriveOutputAuthorityCandidate(buildRawMessageIndex(f.raw), op) as any
+            ).topology.outputEffects
+            assert.deepEqual(
+                effects.filter((e) => e.disposition === "surviving-revision").map((e) => e.callId).sort(),
+                ["bodyBB", "ordBB"],
+                "premise: the derivation certifies BOTH the live sibling and the inherited-omitted one",
+            )
+            const valuer = createCertifiedSiblingValuer(f.state, f.raw)
+            const whole = valuer(effects as any)
+            assert.equal(
+                whole,
+                valuer(effects.filter((e) => e.callId !== "ordBB") as any),
+                "the inherited-omitted parent's sibling contributes EXACTLY zero",
+            )
+            assert.ok(whole > 1_000, `and the LIVE sibling is valued at its real mass (${whole})`)
+            trueAfter[arm] = whole
+
+            const before = f.state.stats.totalManageTokens as number
+            const out = String((await f.execute(exact)) ?? "")
+            assert.equal(f.state.stagedOps.length, 0, `the ${arm} route applied (${out})`)
+            credit[arm] = (f.state.stats.totalManageTokens as number) - before
+            planned[arm] = Number(queueExecuted(f)?.fields?.plannedTokens ?? -1)
+        }
+        assert.equal(credit.bound, credit.degraded, "one queue, two routes, one closure — the fix moved no credit")
+        assert.ok(credit.bound > 1_000, `the live sibling's closure reaches the credit (${credit.bound})`)
+        assert.equal(planned.bound, planned.degraded, `the planned figure is route-invariant (${JSON.stringify(planned)})`)
+        assert.ok(planned.bound > 0, `and it is a real figure, not an absent field (${planned.bound})`)
+        assert.equal(trueAfter.bound, trueAfter.degraded, "the independently derived TRUE-after agrees across arms")
+    })
+
+    it("L10g UNDO: undoing the outer block leaves the inner block's omissions standing, with no orphan revision", async () => {
+        const f = await scenario()
+        await buildFirstBlock(f)
+        await stage(f, "l10f-c2", "b1", "R2", {
+            summary: "L10F SUMMARY (b1)",
+            preserve: [`${f.ref("P")}-keepAA`],
+        })
+        await f.execute(true)
+        assert.equal(f.state.stagedOps.length, 0, "premise: the hierarchical compress applied")
+        const committed = deriveCurrentCompressionSnapshot(f.state, f.raw).view
+        assert.deepEqual([...committed.activeBlocks.keys()].sort(), [2], "premise: b2 is active, b1 consumed")
+        assert.equal(committed.omittedMessageIds.has("HOLD"), true, "premise: HOLD is omitted under b2's inherited set")
+
+        // UNDO b2 through the REAL mechanism: its commit boundary is the `execute-author` tool
+        // call, and `commitSurvives` fails once that message leaves the raw transcript. b1 was
+        // committed on a DIFFERENT boundary (`prior-execute`), so it is untouched by this.
+        const undone = f.raw.filter((m: any) => m.info.id !== "execute-author")
+        const after = deriveCurrentCompressionSnapshot(f.state, undone).view
+        assert.deepEqual([...after.activeBlocks.keys()].sort(), [1], "b1 REACTIVATES; b2 retracts whole")
+        assert.equal(
+            after.omittedMessageIds.has("HOLD"),
+            true,
+            "HOLD stays omitted — through b1, exactly as before b2 existed; inheritance is not resurrection",
+        )
+        assert.equal(after.omittedMessageIds.has("P"), false, "and the live retained parent returns to view")
+        assert.equal(
+            f.state.outputAuthority.outputs.revisions["ordBB"],
+            undefined,
+            "no orphan revision survives for the inherited-omitted sibling — none was ever written",
+        )
     })
 
     it("TWO-OP QUEUE: one unvaluable member must not retain an unrelated sibling operation", async () => {
@@ -479,14 +617,15 @@ describe("CP-ctx-058 L10f — a compress covering an earlier compress's removed 
     })
 
     // ========================================================================================
-    // L10g — THE PRODUCER FIX FOR THE HIERARCHICAL ARM
+    // L10g — THE PROBE THAT DECIDED THE FIX'S SHAPE
     //
-    // The leaf above this block ("KNOWN LIMITATION") was L10f's deliberate red pin. L10g closes
-    // the arm it pinned, at the producer: `bind.ts` drops every `surviving-revision` effect whose
-    // parent is in the record's COMPLETED `omitted` set — the validator's own predicate. The pin
-    // is rewritten below rather than loosened; its premises survive verbatim.
+    // L10g closes the hierarchical arm L10f pinned red, at the producer: `bind.ts` drops every
+    // `surviving-revision` effect whose parent is in the record's COMPLETED `omitted` set — the
+    // validator's own predicate. Its leaves are grouped above, where L10f's pin stood
+    // ("L10g CLOSED", "L10g MIXED QUEUE", "L10g ARITHMETIC", "L10g UNDO").
     //
-    // The probe leaf comes FIRST because it decided the shape. The repair-home assessment
+    // This probe is recorded apart from them because it ran FIRST, red-first, and decided the
+    // shape of everything above. The repair-home assessment
     // (`2026-09-20T15-32_report_hierarchical-compress-repair-home-assessment.md` §1.2) held, from
     // source alone, that the DEGRADED writer already enforces the rule at `staged-queue.ts:1789`
     // and therefore needs no mirror. That claim was source-established and NOT executed, and the
