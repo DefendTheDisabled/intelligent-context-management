@@ -33,13 +33,62 @@ import type {
     ToolRevisionStream,
 } from "./types"
 
-/** Raised by every validator in this module on a structurally invalid candidate shape. */
+/**
+ * CP-ctx-058 L10g — the agent-facing sentence for a commit-stage candidate refusal.
+ *
+ * Single-homed as a function so it has ONE definition to anchor and one place to change, the
+ * shape `certifiedClosureAgentText` already established for the sibling refusal next door.
+ *
+ * Composed under the recipient-action standard: a model-visible string earns its place only if
+ * the reader can act differently because of it. Each clause is here on that test —
+ *
+ *   - WHICH class of operation failed, so the agent knows what to clear;
+ *   - that NOTHING was applied and the queue is RETAINED, which the raw diagnostic never said
+ *     and without which an agent cannot tell whether its planned work survived;
+ *   - the ONE move that exists, in the agent's own grammar (`icm-cmd queue-clear compress` is
+ *     the exact accepted form — `lib/commands/queue-clear.ts:46`).
+ *
+ * Deliberately absent: the callId, the parent, the guard, the disposition vocabulary. After L10g
+ * the reachable causes of this refusal are internal invariants the agent did not create and
+ * cannot repair by re-ranging, so naming them would spend the agent's attention on a move that
+ * cannot succeed — the same defect L10f removed in the other direction.
+ */
+export function candidateCommitRefusalAgentText(): string {
+    return (
+        "ICM could not commit one compress in this batch; nothing was applied and your queue " +
+        "is retained. Clear the compress operations with `icm-cmd queue-clear compress`, then " +
+        "re-stage."
+    )
+}
+
+/**
+ * Raised by every validator in this module on a structurally invalid candidate shape.
+ *
+ * CP-ctx-058 L10g — OPTIONALLY carries the L10e `detail`/`message` split. Pass `agentMessage`
+ * and the composed diagnostic moves to `detail`, where `execute.ts:371-377` picks it up
+ * STRUCTURALLY for the operator log while the agent receives the plain instruction instead.
+ * Omit it — as all but one of this class's throws do — and the error behaves exactly as before,
+ * with no `detail` and the diagnostic as its message.
+ *
+ * WHY OPT-IN RATHER THAN CLASS-WIDE. The repair-home assessment's blast-radius table proposed
+ * the split at the constructor for every throw. Census refused that: this class is raised from
+ * 106 sites across six modules, including `output-authority-migration-candidate.ts` (load and
+ * restore) and `output-authority-fork-candidate.ts` (fork projection). Those are not commit-stage
+ * failures — there is no batch, no staged queue, and no compress to clear — so giving them
+ * "clear the compress operations" would offer a move the product would reject, which is exactly
+ * the failure L10f's item 3 removed. The capability lives on the class so a later commit-stage
+ * guard adopting the split needs one argument and no boundary edit; the POLICY stays per-throw.
+ */
 export class OutputAuthorityCandidateError extends Error {
+    readonly detail?: string
     constructor(
         message: string,
         readonly context?: Readonly<Record<string, unknown>>,
+        agentMessage?: string,
     ) {
-        super(context ? `${message} ${JSON.stringify(context)}` : message)
+        const diagnostic = context ? `${message} ${JSON.stringify(context)}` : message
+        super(agentMessage ?? diagnostic)
+        if (agentMessage !== undefined) this.detail = diagnostic
         this.name = "OutputAuthorityCandidateError"
     }
 }
@@ -328,11 +377,18 @@ export function validateExactCompressCommitRecordCandidateTopology(
             )
         }
         if (omitted.has(parentMessageId)) {
+            // CP-ctx-058 L10g — THE ONE THROW IN THIS CLASS THAT TAKES THE AGENT SPLIT, because
+            // it is the one an agent was actually reaching. The producer no longer emits this
+            // effect (`bind.ts`, after the inherited-omission union completes), so this guard is
+            // now an internal invariant protecting journal integrity: if it fires, the agent did
+            // not cause it and cannot fix it by re-ranging. The diagnosis goes to the operator,
+            // who can act on it; the agent gets the move that exists.
             throw new OutputAuthorityCandidateError(
                 `output ${callId} is surviving-revision but its parent ${parentMessageId} is ` +
                     `omitted (an inherited omission from a consumed block, not a direct ` +
                     `removal), so it cannot host a surviving revision`,
                 ctx(),
+                candidateCommitRefusalAgentText(),
             )
         }
         validateParentBasesCanonicalOrder(effect.parentBases, ctx({ callId }))

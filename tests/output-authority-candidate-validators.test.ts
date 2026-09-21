@@ -341,9 +341,39 @@ describe("validateExactCompressCommitRecordCandidateTopology — negative (outpu
                 parentBases: ["configured-protection"],
             },
         ]
+        // CP-ctx-058 L10g — the diagnostic MOVED, it was not deleted. It is now `detail`, read
+        // structurally by `execute.ts:371-377` for the operator log, while the agent receives the
+        // plain instruction as `message`. Both halves are pinned, because asserting only one
+        // would let the other regress silently in either direction: publishing internals to the
+        // agent again, or losing the diagnosis the operator needs.
+        //
+        // PINNED HERE, BY DIRECT VALIDATOR INVOCATION, deliberately. After L10g no producer
+        // reaches this throw for the shape that used to reach it, so there is no live tool result
+        // to capture; this is the closest reachable shape, and it drives the real validator.
+        let thrown: any
         assert.throws(
             () => validateExactCompressCommitRecordCandidateTopology(record),
+            (error: any) => {
+                thrown = error
+                return error instanceof OutputAuthorityCandidateError
+            },
+        )
+        assert.match(
+            thrown.detail,
             /is omitted \(an inherited omission from a consumed block, not a direct removal\)/,
+            "the operator still gets the exact diagnosis",
+        )
+        assert.equal(
+            thrown.message,
+            "ICM could not commit one compress in this batch; nothing was applied and your " +
+                "queue is retained. Clear the compress operations with `icm-cmd queue-clear " +
+                "compress`, then re-stage.",
+            "and the agent gets the move that exists, byte for byte",
+        )
+        assert.doesNotMatch(
+            thrown.message,
+            /surviving-revision|call-extra|m-inherited|omittedMessageIds/,
+            "with no internals, no ref and no vocabulary the agent cannot act on",
         )
     })
 
