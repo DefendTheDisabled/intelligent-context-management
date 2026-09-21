@@ -1,0 +1,57 @@
+{
+  "landing": "CP-ctx-058 L10g - the hierarchical-compress PRODUCER defect. Item 1: bind drops every `surviving-revision` effect whose parent is in the record's completed `omitted` set, which is the candidate validator's own predicate. Item 2: that validator's throw takes the L10e `detail`/`message` split, so the operator keeps the diagnosis and the agent gets the one move that exists. Does anything DETECT each of those being undone - and, just as importantly, detect the new exclusion OVER-reaching into genuine siblings in LIVE retained parents?",
+  "note": "FOUR ROWS. `l10g-a` restores the defect; `l10g-b` restores the OPPOSITE defect. An exclusion is only half a requirement, the other half being that it excludes nothing else - a manifest carrying only `l10g-a` would be perfectly satisfied by a bind that dropped EVERY certified sibling, which is the transport-floor omission b2-ii closed and which `l10f-b` already had to refuse once. `l10g-b` is the row that refuses it here.\n\n`l10g-c` IS THE ROW THAT GUARDS THIS LANDING'S CENTRAL PREMISE. The whole single-site verdict rests on the degraded writer already enforcing the same rule at `staged-queue.ts:1789`, so that bind needs no mirror. The repair-home assessment established that from source and could not execute it; item 0's probe measured it GREEN at the unmodified base, and this row is that hand calibration made durable - remove the degraded filter and the probe must go red, or the probe was passing for some reason other than the filter.\n\nASCII-ONLY `expectKills`, per `cp058-l10e.json` note (1): the harness matches leaf names with a literal `.Contains`, and this suite's leaf names carry em-dashes that arrive mojibaked through a non-UTF-8 console. Every entry below is an ASCII substring of a leaf name; the PROBE and the validators leaf are deliberately truncated before their em-dash.\n\nWHAT IS DELIBERATELY ABSENT. No row anchors `candidateCommitRefusalAgentText`'s WORDS the way `l10f-d` anchors its neighbour's. The split's two halves are what this landing changed, and `l10g-d` measures the split; pinning the sentence's prose a second time would add a row that can only re-kill the same leaf. The leaf itself asserts the sentence byte for byte, which is where a wording regression belongs.\n\nl10d-g IS NOT AFFECTED BY THIS LANDING, contrary to the repair-home assessment's expectation that it would need re-aiming. It anchors `certified-closure-valuation.ts`'s `CertifiedClosurePresentationError` constructor - a DIFFERENT class in a DIFFERENT file. This landing changes `OutputAuthorityCandidateError` in `output-authority-candidate-validators.ts`, which no manifest row anchors. The four coupled manifests are re-run anyway, because that expectation was wrong in a way only a re-run can prove.",
+  "knownRed": "",
+  "mutations": [
+    {
+      "id": "l10g-a",
+      "description": "ITEM 1 - THE FILTER IS REMOVED. `&& false` makes the omission test unreachable, so every `surviving-revision` effect the derivation minted survives into the record - including one whose parent this record omits through consumed-block ancestry. That is the field defect restored in its exact form: `output-authority-candidate-validators.ts:330` refuses the candidate at COMMIT, `execute-management` throws, NOTHING is applied and the whole staged queue is retained, stranding any unrelated operation beside it. Caught through the real producers end to end - a real compress creating a real block, the grant then cleared, then a second real compress whose range CONSUMES that block - because the population only arises from that sequence. Five field events in the production corpus had exactly this shape.",
+      "file": "lib/state/bind.ts",
+      "find": "                !(effect.disposition === \"surviving-revision\" && omitted.has(effect.parentMessageId)),",
+      "replace": "                !(effect.disposition === \"surviving-revision\" && omitted.has(effect.parentMessageId) && false),",
+      "type": "type-1",
+      "expectKills": [
+        "L10g CLOSED (was KNOWN LIMITATION): a consumed block whose removed parent is still protected now APPLIES",
+        "L10g MIXED QUEUE: a hierarchical compress no longer strands an unrelated operation",
+        "L10g ARITHMETIC: the credit is route-invariant and rests on an independently derived TRUE-after",
+        "L10g UNDO: undoing the outer block leaves the inner block's omissions standing, with no orphan revision"
+      ]
+    },
+    {
+      "id": "l10g-b",
+      "description": "THE LOAD-BEARING ROW - ITEM 1's EXCLUSION OVER-REACHES. The omission test is dropped from the predicate entirely, so bind silences EVERY certified sibling instead of only the impossible ones: a genuine `surviving-revision` in a LIVE retained parent, which no compress ever removed, is discarded along with the inherited-omitted one. The record then carries no sibling effects, the `certifiedSiblings` gate goes quiet, no valuer is demanded, and the closure credit collapses to zero on the bound route while the untouched degraded route still credits it - so route parity breaks and the transport floor under-states what remains. This is the defect in the OPPOSITE direction from `l10g-a`, and the reason a single restoring row would not have been enough.",
+      "file": "lib/state/bind.ts",
+      "find": "                !(effect.disposition === \"surviving-revision\" && omitted.has(effect.parentMessageId)),",
+      "replace": "                !(effect.disposition === \"surviving-revision\"),",
+      "type": "type-1",
+      "expectKills": [
+        "ROUTE PARITY: bound and degraded credit the same figure, and it is pinned",
+        "L10g ARITHMETIC: the credit is route-invariant and rests on an independently derived TRUE-after",
+        "COMMITS: the preserved parent is retained, evidence names it, siblings are compress-induced, and the render keeps the preserved body",
+        "EXECUTES: named output and text survive, the ordinary sibling is compress-induced, the rest becomes the summary"
+      ]
+    },
+    {
+      "id": "l10g-c",
+      "description": "THE DEGRADED MIRROR IS REMOVED - the premise the single-site verdict rests on. `|| true` makes the ancestry test unreachable while leaving `removedParents` read, so the degraded revision writer stops filtering effects against the consumed-block ancestry and writes an induced revision for a parent that route's record omits. If the probe leaf stays GREEN under this, it was never measuring the filter and item 0's whole conclusion - that bind needs no mirror - would be resting on an instrument that cannot fail. Run by hand before item 1 was written; this row is that calibration made durable so a later edit to `staged-queue.ts:1789` cannot silently reopen the arm bind now closes.",
+      "file": "lib/state/staged-queue.ts",
+      "find": "            const surviving = result.topology.outputEffects.filter((effect) => !removedParents.has(effect.parentMessageId))",
+      "replace": "            const surviving = result.topology.outputEffects.filter((effect) => !removedParents.has(effect.parentMessageId) || true)",
+      "type": "type-1",
+      "expectKills": [
+        "L10g PROBE: the DEGRADED route already applies the hierarchical shape"
+      ]
+    },
+    {
+      "id": "l10g-d",
+      "description": "ITEM 2 - THE INTERNALS ARE PUBLISHED TO THE AGENT AGAIN. `diagnostic ?? agentMessage` always yields the diagnostic, because `diagnostic` is always a string - so the split the constructor exists to enable is gone in one token and the agent reads `output <callId> is surviving-revision but its parent <messageId> is omitted (an inherited omission from a consumed block...)` instead of a plain instruction it can act on. `detail` is still populated, so ONLY the agent-facing half regresses, which is precisely the half that cannot be noticed by a test asserting the diagnosis. That is why the leaf asserts BOTH halves and why this row exists: the operator's diagnosis surviving is exactly what makes this regression invisible to a weaker test.",
+      "file": "lib/state/output-authority-candidate-validators.ts",
+      "find": "        super(agentMessage ?? diagnostic)",
+      "replace": "        super(diagnostic ?? agentMessage)",
+      "type": "type-1",
+      "expectKills": [
+        "rejects a surviving-revision effect whose parent is an INHERITED omission"
+      ]
+    }
+  ]
+}
