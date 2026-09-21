@@ -749,8 +749,14 @@ export async function createOrdinaryCounterRegistry(
                         // for every current admission here. The propagation is kept, not reverted:
                         // `modelQualificationOf` types it non-null for `class-proxy` and null
                         // otherwise, so the next model-level class proxy cannot read as exact.
-                        // (Route-level class proxies — the three `openai/gpt-*` entries — are live
-                        // and reach step 3, not this branch.)
+                        // (CP-ctx-058 L10g corrects two defects this sentence carried. There is
+                        // ONE route-level class proxy, not three — `openai/gpt-5.6-terra`, the
+                        // only one left after L7 measured `gpt-6-astra` and `gpt-5.6-sol` and
+                        // promoted both to `exact`; the comment became false without being
+                        // edited, which is how it survived. And it resolves at STEP 1 through
+                        // `routeSelfQualification`, not step 3: step 3 is where an UNREGISTERED
+                        // successor lands on the generation-class pattern. Either way it does
+                        // not reach this branch.)
                         classProxyId: own.classProxyId,
                     },
                 }

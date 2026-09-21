@@ -906,18 +906,35 @@ export type CounterDecision =
            * reader whether this count rests on exact-model evidence or on a generation-class
            * guess, which is precisely the distinction `declared-fallback` exists to report.
            *
-           * RENDERED AT BOTH SURFACES THAT DESCRIBE A COUNT, and nowhere else. L4b took the
-           * prompt-craft review CP §9 required and ruled for the policy, so `topology-surface.ts`
-           * prints `basis: declared fallback (<classProxyId ?? counterId>)` and A4's first-use
-           * notice names the proxy inside its plain-language sentence. The three amount surfaces
-           * — the tool cache, promote, `/icm context` — take this decision to COUNT and render no
-           * basis text at all, which is why there is no third phrasing to keep in step.
+           * RENDERED NOWHERE TODAY — and keeping the field is still right. L4b took the
+           * prompt-craft review CP §9 required and ruled for the policy, giving it two readers:
+           * `messages/topology-surface.ts` printed `basis: declared fallback (<classProxyId ??
+           * counterId>)`, and A4's first-use notice named the proxy in its plain-language
+           * sentence. BOTH are gone. L10c deleted the `basis` line on the user's 2026-09-18
+           * recipient-action ruling (`topology-surface.ts:97`), and EP-12's reversal withdrew the
+           * notice (`accounting/basis-notice.ts:4`). The three amount surfaces — the tool cache,
+           * promote, `/icm context` — always took this decision to COUNT and rendered no basis
+           * text, so nothing was left behind when the other two went.
            *
-           * ⚠ THIS PARAGRAPH SAID "NOT YET RENDERED" UNTIL L8a, nine commits after the render
-           * landed. The stale comment was then read as evidence about the renderer and recorded as
-           * such in a landing report — a claim about behaviour verified against a neighbouring
-           * artifact instead of against the mechanism. Correct this line with the behaviour, not
-           * after it.
+           * WHAT IT DOES NOW. It is the machine-readable discriminator on the decision itself:
+           * the required field that makes every construction site answer whether this count rests
+           * on exact-model evidence or on a generation-class policy, after `counterId` has
+           * collapsed both onto the same engine. Its live readers are the conformance suite,
+           * which uses it as the registry's own witness that the two admissions stay
+           * distinguishable. It is NOT logged — `ordinaryBodyProfileId` is what a debug log
+           * carries — and it reaches no agent- or user-facing surface. Keep it because the
+           * distinction is real and costs one nullable field: the moment a surface again needs to
+           * say WHY a count is a declared fallback, this is the only place that can answer.
+           *
+           * ⚠ THIS PARAGRAPH HAS NOW GONE STALE TWICE, IN OPPOSITE DIRECTIONS. It said "NOT YET
+           * RENDERED" until L8a, nine commits after the render landed, and that stale line was
+           * then read as evidence ABOUT the renderer and recorded as such in a landing report — a
+           * claim about behaviour verified against a neighbouring artifact instead of against the
+           * mechanism. It then said "rendered at both surfaces" through L10c and EP-12's
+           * reversal, which removed both. The lesson is not "check harder": a docblock that
+           * narrates OTHER files' behaviour will drift every time one of them moves. Correct this
+           * line against the mechanism, and prefer describing what THIS field is to describing
+           * what someone else does with it.
            */
           readonly classProxyId: string | null
       }
