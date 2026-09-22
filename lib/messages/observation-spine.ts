@@ -45,6 +45,7 @@ import {
     type BodyOperability,
 } from "./body-protected"
 import type { ActiveAsyncRegion } from "./async-task-return"
+import { isIcmGeneratedMessage } from "./utils"
 import {
     CHANNEL_COLUMN,
     COUNTER_CAUSES,
@@ -213,6 +214,15 @@ export interface SpineMessage {
      * presented array carries — the occurrence itself has no role of its own.
      */
     readonly role: string
+    /**
+     * CP-ctx-064 C2 — an ordinary host-stored user record with no served part.
+     *
+     * This is source structure, never inferred from valued mass or boundary authority. Generated
+     * carriers stay false even when certification yields zero, while empty/all-ignored ordinary
+     * user records are true. The complete spine retains both; only enumerate's default coarse view
+     * decides whether to publish the row.
+     */
+    readonly storedOnlyUser: boolean
     /**
      * Every tool-part CallID in this message — D-11's uniqueness domain (§4.2), captured whole.
      *
@@ -413,6 +423,7 @@ export function buildObservationSpine(input: {
     const partOrdinalById = new Map<string, Map<string, number>>()
     const partCountById = new Map<string, number>()
     const roleById = new Map<string, string>()
+    const storedOnlyUserById = new Map<string, boolean>()
     const toolCallIdsById = new Map<string, string[]>()
     // callID → issuing step, resolved HERE because this is the one walk holding the part objects
     // the chronology is keyed by. `SpineOccurrence.step` documents why it has to be carried.
@@ -420,11 +431,26 @@ export function buildObservationSpine(input: {
     presented.forEach((message, ordinal) => {
         const id = message.info.id
         ordinalById.set(id, ordinal)
-        roleById.set(id, String((message.info as { role?: unknown }).role ?? ""))
+        const role = String((message.info as { role?: unknown }).role ?? "")
+        roleById.set(id, role)
         const parts =
-            (message as { parts?: readonly { id?: string; type?: string; callID?: string }[] })
-                .parts ?? []
+            (
+                message as {
+                    parts?: readonly {
+                        id?: string
+                        type?: string
+                        callID?: string
+                        ignored?: boolean
+                    }[]
+                }
+            ).parts ?? []
         partCountById.set(id, parts.length)
+        storedOnlyUserById.set(
+            id,
+            role === "user" &&
+                !isIcmGeneratedMessage(message) &&
+                !parts.some((part) => !part.ignored),
+        )
         const byPart = new Map<string, number>()
         const callIds: string[] = []
         parts.forEach((part, index) => {
@@ -554,6 +580,7 @@ export function buildObservationSpine(input: {
             messageId: id,
             ordinal,
             role: roleById.get(id) ?? "",
+            storedOnlyUser: storedOnlyUserById.get(id) ?? false,
             toolCallIds: toolCallIdsById.get(id) ?? [],
             partCount: partCountById.get(id) ?? 0,
             columns,

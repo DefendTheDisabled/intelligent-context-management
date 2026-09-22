@@ -495,9 +495,11 @@ export function buildScope(
     }
     const inSet = (messageId: string): boolean => set.ids === null || set.ids.has(messageId)
 
-    // The messages view: one row per presented message, in presented order.
+    // The coarse messages view omits only ordinary host user records with no served part. The
+    // complete spine and `messageIds` coordinate remain available to explicit read-only selectors.
     if (selector.klass === null) {
         const members = spine.messages
+            .filter((m) => !m.storedOnlyUser)
             .filter((m) => inSet(m.messageId) && bandOk(m.messageId))
             .filter((m) => !selector.managedOnly || m.managed > 0)
             .sort((a, b) =>
@@ -668,7 +670,9 @@ export function liveMemberKeys(
     spine: Extract<ObservationSpine, { kind: "available" }>,
     view: "messages" | EnumerateClass,
 ): ReadonlySet<string> {
-    if (view === "messages") return new Set(spine.messages.map((m) => m.messageId))
+    if (view === "messages") {
+        return new Set(spine.messages.filter((m) => !m.storedOnlyUser).map((m) => m.messageId))
+    }
     const wantKind = view === "tools" ? "tool" : view === "regions" ? "region" : "block"
     return new Set(spine.occurrences.filter((o) => o.kind === wantKind).map((o) => occurrenceKey(o)))
 }

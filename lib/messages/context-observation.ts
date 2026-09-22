@@ -714,6 +714,18 @@ export function censusComposition(input: CensusInput): CensusComposition {
 
         const parts = Array.isArray(message.parts) ? (message.parts as any[]) : []
         for (const part of parts) {
+            // CP-ctx-064 C1 — OpenCode does not serialize ignored USER text to the provider
+            // (`message-v2.ts:263`). Exclude it before any ordinary ownership decision so an
+            // ignored callback lookalike cannot fall through to prose. Block carriers were handled
+            // above and assistant text has different host semantics, hence the exact role/type gate.
+            const partFlags = part as { type?: unknown; ignored?: unknown }
+            if (
+                message.info.role === "user" &&
+                partFlags.type === "text" &&
+                Boolean(partFlags.ignored)
+            )
+                continue
+
             const partId: string | undefined = part?.id
             const owner = (extra?: Partial<UnitOwner>): UnitOwner => ({ messageId, partId, ...extra })
 
