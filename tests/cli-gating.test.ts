@@ -373,7 +373,7 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         const result = handleContextStatus({ state, config })
 
         assert.equal(result.success, true)
-        assert.match(result.message, /^\[context: 250\.0K\/1000\.0K tokens \(25%\)/)
+        assert.match(result.message, /^ICM · \[context: 250\.0K\/1000\.0K tokens \(25%\)/)
         assert.match(result.message, /Next assessment checkpoint: ~110\.0K more tokens/)
         assert.deepEqual(
             {
@@ -446,7 +446,7 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
             assert.match(result.message, testCase.reason, testCase.label)
             assert.match(
                 result.message,
-                /\n\[context: 250\.0K\/1000\.0K tokens \(25%\)/,
+                /\nICM · \[context: 250\.0K\/1000\.0K tokens \(25%\)/,
                 `${testCase.label}: figure appended`,
             )
             assert.equal(
@@ -514,7 +514,7 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         assert.doesNotMatch(result.message, /after ~\d+K/)
         assert.ok(
             result.message.endsWith(
-                "[context: 250.0K/1000.0K tokens (25%) | ~750.0K before model input limit]",
+                "ICM · [context: 250.0K/1000.0K tokens (25%) | ~750.0K before model input limit]",
             ),
         )
         assert.equal(state.accumulationNeedsDerive, true)

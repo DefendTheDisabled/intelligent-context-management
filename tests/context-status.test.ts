@@ -63,7 +63,10 @@ describe("CP-045 pure context-figure formatter", () => {
         const first = formatContextFigure(state, config)
         const second = formatContextFigure(state, config)
 
-        assert.equal(first, "[context: 84.2K/258.4K tokens (33%) | ~174.2K before model input limit]")
+        assert.equal(
+            first,
+            "ICM · [context: 84.2K/258.4K tokens (33%) | ~174.2K before model input limit]",
+        )
         assert.equal(second, first, "repeat reads are byte-stable")
         assert.deepEqual(
             {
@@ -81,9 +84,9 @@ describe("CP-045 pure context-figure formatter", () => {
         const state = makeState()
         const config = makeConfig()
         const measured =
-            "[context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]"
+            "ICM · [context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]"
         const expected =
-            "[context: ~240.0K/1000.0K tokens (~24%) | ~760.0K before model input limit, ICM-derived estimate]"
+            "ICM · [context: ~240.0K/1000.0K tokens (~24%) | ~760.0K before model input limit, ICM-derived estimate]"
 
         state.lastStepHadManagementTool = true
         state.contextAwareness.postManagementBaseline = { active: true }
@@ -113,7 +116,7 @@ describe("CP-045 context-status command output", () => {
         assert.deepEqual(result, {
             success: true,
             message:
-                "[context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]\nNext assessment checkpoint: ~110.0K more tokens of accumulated work",
+                "ICM · [context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]\nNext assessment checkpoint: ~110.0K more tokens of accumulated work",
         })
         assert.doesNotMatch(result.message, /(?:WORK|MANAGEMENT) PHASE|ASSESSMENT OPEN|cycle 8/)
         assert.doesNotMatch(result.message, /msg0007|aBc123|manageable-outputs/)
@@ -150,7 +153,7 @@ describe("CP-045 context-status command output", () => {
 
         const complete = makeState()
         const before = structuredClone(complete.contextAwareness)
-        assert.match(formatContextReadout(complete, config), /^\[context:/)
+        assert.match(formatContextReadout(complete, config), /^ICM · \[context:/)
         assert.deepEqual(complete.contextAwareness, before)
     })
 
@@ -225,7 +228,8 @@ describe("CP-045 context-status command output", () => {
 
         assert.deepEqual(result, {
             success: true,
-            message: "[context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]",
+            message:
+                "ICM · [context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]",
         })
     })
 
@@ -242,7 +246,7 @@ describe("CP-045 context-status command output", () => {
         const result = handleContextStatus({ state, config: makeConfig() })
 
         assert.equal(result.success, true)
-        assert.match(result.message, /^\[context: 240\.0K\/1000\.0K tokens \(24%\)/)
+        assert.match(result.message, /^ICM · \[context: 240\.0K\/1000\.0K tokens \(24%\)/)
         assert.match(result.message, /No assessment checkpoint is scheduled for this session\.$/)
         assert.doesNotMatch(result.message, /cyclic|effective mode|accumulation checkpoint/)
     })
@@ -257,7 +261,7 @@ describe("CP-045 context-status command output", () => {
 
         assert.equal(
             result.message,
-            `[context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]\n${CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE}`,
+            `ICM · [context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]\n${CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE}`,
         )
         assert.doesNotMatch(result.message, /~175(?:\.0)?K/)
         assert.equal(state.accumulationNeedsDerive, true, "pure read does not consume derive state")

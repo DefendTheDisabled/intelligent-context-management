@@ -1105,7 +1105,11 @@ describe("CP-045 context-status read remains injection-neutral", () => {
 
         const result = handleContextStatus({ state, config })
         assert.equal(result.success, true)
-        assert.match(result.message, /^\[context:/, "the pull itself returns a context figure")
+        assert.match(
+            result.message,
+            /^ICM · \[context:/,
+            "the pull itself returns a context figure",
+        )
         assert.equal(state.managementStatusDueThisStep, false)
 
         const messages = inLoopMessages()
@@ -1161,7 +1165,9 @@ describe("CP-045 PT-4 byte-exact buildContextStatus composition", () => {
     const injectStatus = (state: any, config: any): string => {
         const messages = inLoopMessages()
         insertManagementContext(state, config, noopLogger, messages)
-        const statuses = collectInjectedText(messages).match(/\[context:[^\n]+\]/g) ?? []
+        // CP-ctx-062 DD-2: every injected status carries the `ICM ·` label, so the capture
+        // requires it - an unlabelled status is counted as no status at all.
+        const statuses = collectInjectedText(messages).match(/ICM · \[context:[^\n]+\]/g) ?? []
         assert.equal(statuses.length, 1, "real injection path emits exactly one context status")
         return statuses[0]
     }
@@ -1174,7 +1180,7 @@ describe("CP-045 PT-4 byte-exact buildContextStatus composition", () => {
             status,
             // CP-ctx-060 BLOCK 25 — the gloss goes; `model input limit` is defined at
             // `system.md:113`, outside every conditional tag, so it renders wherever this fires.
-            "[context: 950.0K/1000.0K tokens (95%) | ~50.0K before model input limit — approaching the model input limit. Consider whether any completed work can be optimized now — to keep your context serving the work ahead, and to recover capacity. Otherwise, continue with your task.]",
+            "ICM · [context: 950.0K/1000.0K tokens (95%) | ~50.0K before model input limit — approaching the model input limit. Consider whether any completed work can be optimized now — to keep your context serving the work ahead, and to recover capacity. Otherwise, continue with your task.]",
         )
         assert.equal(state.contextAwareness.criticalShown, true)
     })
@@ -1212,7 +1218,7 @@ describe("CP-045 PT-4 byte-exact buildContextStatus composition", () => {
             // `~120.0K before model input limit`, computed from the same
             // `getRemainingBeforeCompaction` call. The agent was reading ONE quantity twice, in
             // two grammars; the deletion removes the duplicate, not the figure.
-            "[context: 880.0K/1000.0K tokens (88%) | ~120.0K before model input limit — context approaching the advisory threshold. Consider whether your current context allocation serves your goals.]",
+            "ICM · [context: 880.0K/1000.0K tokens (88%) | ~120.0K before model input limit — context approaching the advisory threshold. Consider whether your current context allocation serves your goals.]",
         )
         assert.equal(
             status.slice(0, status.indexOf(advisorySeparator)),
@@ -1228,7 +1234,7 @@ describe("CP-045 PT-4 byte-exact buildContextStatus composition", () => {
 
         assert.equal(
             injectStatus(state, makeConfig("event-gated")),
-            "[context: 200.0K/1000.0K tokens (20%) | ~800.0K before model input limit]",
+            "ICM · [context: 200.0K/1000.0K tokens (20%) | ~800.0K before model input limit]",
         )
     })
 
@@ -2525,7 +2531,6 @@ describe("Option-2 vehicle: U1/U2 trailing user messages", () => {
 // ================================================================
 describe("directive framing: <system-reminder> + ICM · (A7/B3)", () => {
     const SYSREMINDER = /<system-reminder>/
-    const ICM_PREFIX = /ICM ·/
 
     it("E.1 assessment checkpoint is a <system-reminder> directive prefixed ICM ·", () => {
         const state = makeActivatedState(200_000)
@@ -2577,7 +2582,10 @@ describe("directive framing: <system-reminder> + ICM · (A7/B3)", () => {
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status present at turn start")
         assert.doesNotMatch(injected, SYSREMINDER, "status is not a <system-reminder>")
-        assert.doesNotMatch(injected, ICM_PREFIX, "status has no ICM · prefix")
+        // CP-ctx-062 DD-2 labels the status `ICM ·` too (S11: status, phase and directive
+        // surfaces all carry it), so the label no longer tells a directive from a status - the
+        // <system-reminder> wrapper does, and the negative above keeps that. The label is pinned.
+        assert.match(injected, /\nICM · \[context:/, "the status carries the ICM · label")
     })
 })
 

@@ -80,7 +80,7 @@ const FUTURE_ICM_INJECTION_BUDGET = 3_000
  * (inject.ts:89-109), `buildQueueStatusLine` (inject.ts:830-833), §3.5's three footer strings.
  */
 const BOUND = {
-    /** `MANAGEMENT PHASE · cycle 12 · overflow` = 38 */
+    /** `ICM · MANAGEMENT PHASE · cycle 12 · overflow` = 44 */
     phaseIndicator: 60,
     /** The real producer's figure is measured by AUDIT S8 (`maximalFigure`). */
     figure: 120,
@@ -281,7 +281,7 @@ describe("CP-047 §3.3 — carrier + U2 fits the futureIcmInjection allowance", 
      */
     it("reports the REALISTIC margin and the incumbent payload it replaces", () => {
         // Real formats, at their maxima. Sources named in BOUND's docblock.
-        const phase = "MANAGEMENT PHASE \u00b7 cycle 12 \u00b7 overflow"
+        const phase = "ICM \u00b7 MANAGEMENT PHASE \u00b7 cycle 12 \u00b7 overflow"
         const figure = maximalFigure()
         const queue =
             "Queued: 12 operations (~123K planned) - execute-management applies; icm-cmd queue-clear [tool] revises."

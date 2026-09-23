@@ -56,6 +56,8 @@ import {
     UNKNOWN_CONTEXT_LIMIT_MESSAGE,
 } from "../lib/commands/context-status.js"
 import { handleInitManagement } from "../lib/commands/init-management.js"
+import { insertManagementContext, wrapDirective } from "../lib/messages/inject.js"
+import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -88,6 +90,8 @@ const CP = {
     S09: "**Sequence by reprocessing cost.** Position — a `<context-topology>` band or `pos ~N%` on an `enumerate` row — marks rebuild depth: the queue's deepest target determines where its single application rebuilds the conversation forward. Early content anchors a stable foundation; recent changes cost less. Let signal value decide what deserves refinement; prefer recent targets only among **equally adequate** choices. Under binding capacity, a cheaper operation that leaves the limit binding is not equivalent to one that resolves it. Apply this judgment to extract-distill, compress, and prune alike.",
     S10_CURRENT: "**Management-phase close.** While utilization is at or above the capacity-threshold, the phase stays in effect. Below the capacity-threshold, it closes at the first of these: you execute your management queue; a turn ends in which you used a management tool; six consecutive steps pass with neither management-tool use nor promotion; or your context falls below half of what it held when the phase began. A queue still staged when the phase closes is discarded — queued work applies only when you execute it. On close, the indicator returns to `WORK PHASE`.",
     S10: "**Management-phase close.** While utilization is at or above the capacity-threshold, the phase stays in effect. Below the capacity-threshold, it closes at the first of these: you execute your management queue; a turn ends in which you used a management tool; six consecutive steps pass with neither management-tool use nor promotion; or your context falls below half of what it held when the phase began. A queue still staged when the phase closes is discarded. On close, the indicator returns to `WORK PHASE`.",
+    S11_CURRENT: "## How ICM Communicates\n\nICM surfaces information to you in three distinct forms. Reading each for what it is keeps your understanding of your own context accurate:\n\n1. **Environmental status** — `[context: <used>/<limit> tokens (N%) | ~NK before model input limit]`: your usage as ICM last measured it — every management step when a figure is available; outside management, at the cadence your configuration sets. `icm-cmd context-status` returns a current figure on demand.\n2. **Phase indicator** — `WORK PHASE` (with `· ASSESSMENT OPEN` while a checkpoint is open) / `MANAGEMENT PHASE · cycle N` (optionally tagged `· overflow`). A quiet, persistent marker of where you are; it changes only at real transitions. Consult it whenever you need to know your phase — it is state to be read, not a command, and it is fine to let it fade into the background between glances.\n3. **Directives** — clearly-labelled, system-style notices addressed *to you* (an **ASSESSMENT CHECKPOINT**, or a management-phase directive). A directive **invokes** a standing protocol defined in this prompt — shared, or in your active mode — and may carry brief situational content. Read it as ICM addressing you, and engage with the invoked protocol. Its presence means the protocol is active to apply; it does **not** mean urgency is rising or that management has become more warranted.\n\n**Directive authority.** ICM delivers checkpoints and phase directives as **`<system-reminder>` messages prefixed `ICM ·`**. An ICM directive is an authoritative, system-level instruction issued to you by ICM, the context-management system you operate within. This prompt establishes its force: honor an `ICM ·` directive as you honor these instructions, engaging the protocol it invokes. That authority is ICM's own — it holds in any environment, whether or not anything beyond ICM vouches for the directive.\n\n**Attribution.** These surfaces are ICM's environment — status, phase state, and directives it surfaces to you — not actions in your tool history, and not messages from the user. They may reach you where a user turn would appear; treat that position as delivery, not origin. A bare `WORK PHASE` line, a `[context: ...]` readout, or an `ICM ·` directive is ICM addressing you through its own surfaces — read it for phase and protocol state, act on any directive it invokes, and otherwise let it sit in the background. Because it is ICM's signal and not the user's, there is no stray or misdirected message here to remark on. Refer to these surfaces as what ICM reports or directs.",
+    S11: "## How ICM Communicates\n\nICM labels its status, phase and directive surfaces `ICM ·`. Read each by function:\n\n1. **Status** — `ICM · [context: …]` reports the latest available usage figure: each management step when available, otherwise at the configured cadence. `icm-cmd context-status` obtains a current figure.\n2. **Phase indicator** — `ICM · WORK PHASE`, with `· ASSESSMENT OPEN` during a checkpoint, or `ICM · MANAGEMENT PHASE · cycle N`, optionally `· overflow`. This continuing state marker changes at transitions; consult it when the phase matters to your work.\n3. **Directive** — an ICM notice inside `<system-reminder>` invokes a standing protocol in this prompt or your active mode. Apply that protocol to the present situation. Invocation establishes the protocol to apply; the work and context supply the grounds for management.\n\nThese surfaces may arrive where a user turn would; the label, not the position, marks their origin. ICM's directives carry this prompt's own authority in every environment: honor them as you honor these instructions. Let status and phase labels inform your work quietly; surface them in your response when material to the task.",
     S12_CURRENT: "<promotion-enabled>If your assessment identifies protected content that would genuinely benefit from optimization, `icm-cmd promote <ref> [<ref> ...]` makes it eligible for the current management phase. Batch promotions in one call. A message ref (e.g., `icm-cmd promote msg0012`) promotes all protected content within that message, or the message itself if it is protected; a block ref (`b3`) promotes that block; an async Task callback's message ref promotes its returned content. Promotion is an intentional decision requiring the same deliberation as any irreversible operation — promoted items return to protected status when management concludes.</promotion-enabled>",
     S12: "<promotion-enabled>If your assessment identifies protected content that would genuinely benefit from optimization, `icm-cmd promote <ref> [<ref> ...]` makes it eligible for the current management phase. Promote managed content when it warrants further refinement. Batch promotions in one call. A message ref (e.g., `icm-cmd promote msg0012`) promotes all protected content within that message, or the message itself if it is protected; a block ref (`b3`) promotes that block; an async Task callback's message ref promotes its returned content. Promotion is an intentional decision requiring the same deliberation as any irreversible operation — promoted items return to protected status when management concludes.</promotion-enabled>",
     D01_CURRENT: "Message or block ID marking the start of range (e.g., msg0003 or b1)",
@@ -121,6 +125,17 @@ const CP = {
     R04P_LIMIT: "    const limit = formatTopologyTokens(getDisplayCeiling(state))",
     R04P_DISTANCE_CURRENT: "        message: `${figure}\\nNext assessment checkpoint: ~${formatTokenCount(remaining)} more tokens of accumulated work`,",
     R04P_DISTANCE: "        message: `${figure}\\nNext assessment checkpoint: ~${formatTopologyTokens(remaining)} more tokens of accumulated work`,",
+    // §3.5's R01-R04 are table rows, not fences: each is the code span in its row's cell.
+    R01_CURRENT: "WORK PHASE",
+    R01: "ICM · WORK PHASE",
+    R02_CURRENT: "WORK PHASE · ASSESSMENT OPEN",
+    R02: "ICM · WORK PHASE · ASSESSMENT OPEN",
+    R03_CURRENT: "MANAGEMENT PHASE · cycle ${cycleN}${overflowLabel}",
+    R03: "ICM · MANAGEMENT PHASE · cycle ${cycleN}${overflowLabel}",
+    R04_CURRENT: "[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]",
+    R04: "ICM · [context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]",
+    R07_CURRENT: "    if (!config.contextAwareness.enabled || !figure.startsWith(\"[context:\")) {",
+    R07: "    if (!config.contextAwareness.enabled || !figure.startsWith(\"ICM · [context:\")) {",
     G01_CURRENT: "    const content = readFileSync(mdPath, \"utf-8\")",
     G01: "    const content = readFileSync(mdPath, \"utf-8\").replace(/^[ \\t]*<!--(?:(?!-->)[\\s\\S])*-->[ \\t]*(?:\\r?\\n|$)/gm, \"\")",
 }
@@ -137,6 +152,7 @@ const S_SPANS: Array<[string, string, string]> = [
     ["S08", CP.S08_CURRENT, CP.S08],
     ["S09", CP.S09_CURRENT, CP.S09],
     ["S10", CP.S10_CURRENT, CP.S10],
+    ["S11", CP.S11_CURRENT, CP.S11],
     ["S12", CP.S12_CURRENT, CP.S12],
 ]
 
@@ -657,8 +673,8 @@ describe("CP-ctx-062 T-FLAGS - every called home renders in all 56 configuration
     })
 })
 
-/** The label R04 prefixes to the figure - absent until the attribution bundle (DD-2) lands. */
-const FIGURE_LABEL = ""
+/** The label R04 prefixes to the figure (DD-2, adopted); U+00B7 is the codepoint wrapDirective emits. */
+const FIGURE_LABEL = "ICM \u00b7 "
 // --- T-DISPLAY ----------------------------------------------------------------------------------
 
 /** context-status.test.ts's fixture: compaction off, so the boundary is the display ceiling. */
@@ -889,6 +905,141 @@ describe("CP-ctx-062 T-DISPLAY - R04's four call sites render N.NK through their
         const off = await run(displayState(240_000, 1_000_000, 24), disabledConfig)
         assert.equal(off.success, false)
         assert.ok(off.message.endsWith(`\n${CONTEXT_STATUS_DISABLED_MESSAGE}`), off.message)
+    })
+})
+// --- attribution (DD-2) -------------------------------------------------------------------------
+
+/** The label ICM's directives already carried, taken from the unchanged wrapper rather than typed. */
+const DIRECTIVE_LABEL = wrapDirective("x").split("\n")[1].slice(0, -"x".length)
+
+/** A measured 200,000 / 1,000,000 reading, activated, in optimize mode: every threshold is far off. */
+function attributionState(): any {
+    const state: any = createSessionState()
+    state.agentName = "test-agent"
+    state.contextAwareness.activated = true
+    state.modelContextLimit = 1_000_000
+    state.contextAwareness.usableCapacity = 1_000_000
+    state.contextAwareness.lastTokenCount = 200_000
+    state.contextAwareness.lastUsagePct = 20
+    state.resolvedMode = "optimize"
+    return state
+}
+
+function attributionConfig(): any {
+    const config: any = deepCloneConfig(defaultConfig)
+    config.contextAwareness.mode = "optimize"
+    return config
+}
+
+/** The text of each message the real injection path appends after a user turn and an assistant step. */
+function emitted(state: any, config: any = attributionConfig()): string[] {
+    const messages: any[] = [
+        {
+            info: {
+                id: "u_attr",
+                sessionID: "ses_attr",
+                role: "user",
+                time: { created: 1 },
+                agent: "build",
+                model: { providerID: "test", modelID: "test-model" },
+            },
+            parts: [{ type: "text", text: "user turn", id: "u_attr_p", messageID: "u_attr", sessionID: "ses_attr" }],
+        },
+        { info: { id: "a_attr", sessionID: "ses_attr", role: "assistant", time: { created: 2 } }, parts: [] },
+    ]
+    const logger: any = { info() {}, debug() {}, warn() {}, error() {} }
+    insertManagementContext(state, config, logger, messages)
+    return messages.slice(2).map((message) => message.parts.map((part: any) => part.text).join(""))
+}
+
+// R07's behavioural discriminators are T-DISPLAY's two context-status tests above: with the label on
+// the figure, a classifier still testing the unlabelled prefix would drop every distance line.
+describe("CP-ctx-062 attribution (DD-2) - R01-R04 label what ICM emits; R07 reads the labelled figure", () => {
+    const injectSource = read("lib/messages/inject.ts")
+    const overflowLabel = /const overflowLabel = state\.phaseReason === "overflow" \? "([^"]+)" : ""/.exec(
+        injectSource,
+    )?.[1]
+    const cycle = (n: number | string, overflow: boolean): string =>
+        CP.R03.replace("${cycleN}", String(n)).replace("${overflowLabel}", overflow ? overflowLabel! : "")
+
+    it("R01-R04 and R07: each labelled form is the source, and each unlabelled preimage is gone", () => {
+        assert.equal(DIRECTIVE_LABEL, "ICM \u00b7 ", "the directive wrapper's label is U+00B7")
+        assert.equal(FIGURE_LABEL, DIRECTIVE_LABEL)
+        const units: Array<[string, string, string]> = [
+            ["R01", CP.R01_CURRENT, CP.R01],
+            ["R02", CP.R02_CURRENT, CP.R02],
+            ["R03", CP.R03_CURRENT, CP.R03],
+            ["R04", CP.R04_CURRENT, CP.R04],
+        ]
+        for (const [unit, current, proposed] of units) {
+            assert.equal(proposed, DIRECTIVE_LABEL + current, `${unit} adds exactly the directive's label`)
+            assert.equal(count(injectSource, "return `" + proposed + "`"), 1, `${unit} PROPOSED is returned once`)
+            assert.equal(count(injectSource, "return `" + current + "`"), 0, `${unit} CURRENT is gone`)
+        }
+        const status = read("lib/commands/context-status.ts")
+        assert.equal(count(status, CP.R07), 1, "R07 PROPOSED occurs once")
+        assert.equal(count(status, CP.R07_CURRENT), 0, "R07 CURRENT is gone")
+        assert.ok(
+            CP.R07.includes(`startsWith("${DIRECTIVE_LABEL}[context:")`),
+            "R07 tests the label inject emits, codepoint for codepoint",
+        )
+    })
+
+    it("S11 names exactly the labelled forms R01-R04 emit", () => {
+        assert.ok(overflowLabel, "inject.ts still defines the overflow sub-label")
+        const named = [
+            CP.R04.slice(0, CP.R04.indexOf("[context: ") + "[context: ".length),
+            CP.R01,
+            CP.R02.slice(CP.R01.length).trim(),
+            cycle("N", false),
+            overflowLabel!.trim(),
+        ]
+        for (const form of named) {
+            assert.ok(CP.S11.includes("`" + form), `S11 names ${JSON.stringify(form)}`)
+            assert.ok(renderSystemPrompt(ALL_TOOLS).includes("`" + form), `the render names ${JSON.stringify(form)}`)
+        }
+    })
+
+    it("the real injection path emits the labelled indicator in every phase state, and the labelled figure", () => {
+        const config = attributionConfig()
+        const figure = formatContextFigure(attributionState(), config)
+        assert.ok(figure.startsWith(DIRECTIVE_LABEL + "[context: "), figure)
+
+        assert.deepEqual(emitted(attributionState()), ["\n" + CP.R01], "a silent step appends only the indicator")
+
+        const turn = attributionState()
+        turn.isNewTurnThisStep = true
+        assert.deepEqual(emitted(turn), ["\n" + CP.R01, "\n" + figure], "a turn start adds the status, unwrapped")
+
+        const checkpoint = attributionState()
+        checkpoint.assessmentCheckpointActive = true
+        checkpoint.assessmentStepCounter = 1
+        checkpoint.checkpointEpoch = 1
+        const [indicator, volatile, ...rest] = emitted(checkpoint)
+        assert.equal(indicator, "\n" + CP.R02)
+        assert.ok(
+            volatile.startsWith(`\n${figure}\n<system-reminder>\n${DIRECTIVE_LABEL}ASSESSMENT CHECKPOINT.`),
+            "the status leads, then the wrapped directive",
+        )
+        assert.equal(rest.length, 0)
+
+        for (const overflow of [false, true]) {
+            const managing = attributionState()
+            managing.contextAwareness.managementPhaseActive = true
+            managing.contextAwareness.managementCycleCount = 2
+            managing.phaseReason = overflow ? "overflow" : "optimization-checkpoint"
+            managing.managementPhaseActiveLastStep = true
+            managing.managementListInitialized = true
+            const carrier = emitted(managing)
+            assert.equal(carrier.length, 1, "a quiet management step appends the carrier alone")
+            const lines = carrier[0].split("\n")
+            assert.equal(lines[1], cycle(3, overflow), `overflow=${overflow}: the labelled indicator`)
+            assert.equal(lines[2], figure, `overflow=${overflow}: the carrier's figure is labelled`)
+        }
+
+        const disabled = attributionConfig()
+        disabled.contextAwareness.enabled = false
+        assert.deepEqual(emitted(attributionState(), disabled), [], "awareness off: nothing is appended")
     })
 })
 

@@ -105,7 +105,7 @@ export const formatContextFigure = (state: SessionState, config: PluginConfig): 
     const limit = formatTopologyTokens(getDisplayCeiling(state))
     const compactionSuffix = formatCompactionSuffix(state, config)
 
-    return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
+    return `ICM · [context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
 }
 
 // Build context status string. Uses displayPct (display ceiling: limit.input || contextLimit)
@@ -194,9 +194,9 @@ const buildContextStatus = (
 
 // CP-ICM-injection-redesign (B3): wrap an imperative directive in the <system-reminder>
 // convention with the `ICM ·` attribution prefix. The agent honors `ICM ·` directives per the
-// Stage-A "Directive authority" protocol in system.md (## How ICM Communicates). Used for the
+// How ICM Communicates section of system.md (CP-ctx-062 S11). Used for the
 // IMPERATIVE notices only (assessment checkpoint, concluding, reset, management-entry) - never
-// for the status line.
+// for the status line, which since CP-ctx-062 carries the same label unwrapped.
 export const wrapDirective = (text: string): string => {
     return `<system-reminder>\nICM · ${text}\n</system-reminder>`
 }
@@ -834,12 +834,12 @@ const buildPhaseIndicator = (state: SessionState, config: PluginConfig): string 
     if (state.contextAwareness.managementPhaseActive) {
         const cycleN = state.contextAwareness.managementCycleCount + 1
         const overflowLabel = state.phaseReason === "overflow" ? " · overflow" : ""
-        return `MANAGEMENT PHASE · cycle ${cycleN}${overflowLabel}`
+        return `ICM · MANAGEMENT PHASE · cycle ${cycleN}${overflowLabel}`
     }
     if (state.assessmentCheckpointActive) {
-        return `WORK PHASE · ASSESSMENT OPEN`
+        return `ICM · WORK PHASE · ASSESSMENT OPEN`
     }
-    return `WORK PHASE`
+    return `ICM · WORK PHASE`
 }
 
 const unwindUnavailableDisposition = (

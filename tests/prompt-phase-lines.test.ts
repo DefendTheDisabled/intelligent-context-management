@@ -56,7 +56,8 @@ describe("Pass 3: no static WORK PHASE line in the rendered mode prompts", () =>
 // Stage B audit-remediation: mode-prompt three-surface coherence.
 //   (1) mode-cyclic.md no longer cites the RETIRED "context status line" as the
 //       management signal — Stage B made phase state live in the U1 phase
-//       indicator + the `ICM ·` entry directive; status is now a plain bracket.
+//       indicator + the `ICM ·` entry directive; status became a plain bracket (labelled
+//       `ICM ·` since CP-ctx-062 DD-2).
 //   (2) mode-optimize.md gives the Assessment-Checkpoint Protocol a titled home
 //       so system.md's "your mode's Assessment-Checkpoint Protocol" invocation
 //       has a keystone match (M-4).
@@ -214,12 +215,18 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         // regex, and the Block 5 wording is pinned absent so it cannot return as a second home.
         const positionSentence =
             "**Sequence by reprocessing cost.** Position — a `<context-topology>` band or `pos ~N%` on an `enumerate` row — marks rebuild depth: the queue's deepest target determines where its single application rebuilds the conversation forward. Early content anchors a stable foundation; recent changes cost less. Let signal value decide what deserves refinement; prefer recent targets only among **equally adequate** choices. Under binding capacity, a cheaper operation that leaves the limit binding is not equivalent to one that resolves it. Apply this judgment to extract-distill, compress, and prune alike."
+        // CP-ctx-062 S11 (DD-2) replaced this passage whole: the status item is `**Status**`,
+        // labelled `ICM ·`. The pre-CP item is pinned absent below so it cannot return.
         const statusLine =
-            "1. **Environmental status** — `[context: <used>/<limit> tokens (N%) | ~NK before model input limit]`: your usage as ICM last measured it — every management step when a figure is available; outside management, at the cadence your configuration sets. `icm-cmd context-status` returns a current figure on demand."
+            "1. **Status** — `ICM · [context: …]` reports the latest available usage figure: each management step when available, otherwise at the configured cadence. `icm-cmd context-status` obtains a current figure."
 
         assert.ok(rendered.includes(positionSentence), "position-hint disambiguation is exact")
         assert.doesNotMatch(rendered, /An item's position — its band in `<context-topology>`/)
-        assert.ok(rendered.includes(statusLine), "environmental-status passage is exact")
+        assert.ok(rendered.includes(statusLine), "status passage is exact")
+        assert.ok(
+            !rendered.includes("1. **Environmental status**"),
+            "the pre-CP-ctx-062 status item is gone",
+        )
         assert.doesNotMatch(rendered, /the figure reflects the previous turn and may lag/)
         // CP-ctx-047 Block 10: retired phrasings, asserted negatively so a revert fails loudly
         assert.doesNotMatch(rendered, /When an item shows a position/)
@@ -246,12 +253,22 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         assert.doesNotMatch(rendered, /when the environment surfaces management targets/)
     })
 
-    it("renders the Attribution exemplar handles byte-exactly", () => {
+    it("renders the attribution handles byte-exactly, at their CP-ctx-062 S11 homes", () => {
         const rendered = renderSystemPrompt(allTools)
-        const exemplarClause =
+        // CP-ctx-062 S11 (DD-2) retired the Attribution paragraph and its bare exemplars: the
+        // status, phase and directive surfaces are labelled `ICM ·`, and the label - not the
+        // delivery position - marks their origin.
+        const handles = [
+            "ICM labels its status, phase and directive surfaces `ICM ·`. Read each by function:",
+            "2. **Phase indicator** — `ICM · WORK PHASE`, with `· ASSESSMENT OPEN` during a checkpoint, or `ICM · MANAGEMENT PHASE · cycle N`, optionally `· overflow`. This continuing state marker changes at transitions; consult it when the phase matters to your work.",
+            "These surfaces may arrive where a user turn would; the label, not the position, marks their origin. ICM's directives carry this prompt's own authority in every environment: honor them as you honor these instructions. Let status and phase labels inform your work quietly; surface them in your response when material to the task.",
+        ]
+        for (const handle of handles) {
+            assert.ok(rendered.includes(handle), `handle is exact: ${handle.slice(0, 40)}`)
+        }
+        const retiredExemplar =
             "A bare `WORK PHASE` line, a `[context: ...]` readout, or an `ICM ·` directive is ICM addressing you through its own surfaces"
-
-        assert.ok(rendered.includes(exemplarClause), "Attribution recognition handles are exact")
+        assert.ok(!rendered.includes(retiredExemplar), "the retired exemplar clause is gone")
         assert.doesNotMatch(rendered, /A bare `WORK PHASE` line, a `\[context: N%\]` readout/)
     })
 

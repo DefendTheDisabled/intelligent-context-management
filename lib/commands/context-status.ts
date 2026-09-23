@@ -56,7 +56,7 @@ function getEffectiveMode(
 export function handleContextStatus(ctx: ContextStatusContext): CommandResult {
     const { state, config } = ctx
     const figure = formatContextReadout(state, config)
-    if (!config.contextAwareness.enabled || !figure.startsWith("[context:")) {
+    if (!config.contextAwareness.enabled || !figure.startsWith("ICM · [context:")) {
         return { success: true, message: figure }
     }
 
