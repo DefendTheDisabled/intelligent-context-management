@@ -470,45 +470,60 @@ const ALL_TOOLS: ToolFlags = {
 
 const compressSpec = (): string => loadPrompt("compress-tool-spec")
 
+// CP-ctx-062 §3.4 D03 replaced CP-063's C6 value: it calls **Summary quality**, keeps CP-063's
+// guarded carry token byte-exact (the single-home guard's K2), and states the must-carry-or-
+// replace obligation at the argument that discharges it.
 const SCHEMA_SUMMARY_DESCRIPTION =
-    "Complete technical summary replacing the range's eligible messages; carries any block in the range whose (bN) ends a line"
+    "Replacement synthesis for the range's eligible content, per **Summary quality**; carries any block in the range whose (bN) ends a line. Every block in the range must be carried or named in `replace`."
 
 describe("CP-ctx-063 C5 / C5a / C5b — compress.md", () => {
-    it("C5 — `:55` is the single home of the carry rule, pinned byte-exact", () => {
-        assert.ok(
-            compressSpec().includes(
-                "A block is already dense, deliberately curated text \u2014 while its text still serves, " +
-                    "carry it: end a line with `(bN)` where its text belongs. Anywhere else on a line, " +
-                    "`(bN)` is ordinary prose \u2014 so you can mention a block without carrying it.",
-            ),
-        )
-    })
-
-    it("C5a — `:53` states the OBLIGATION, and no longer says *reference*", () => {
+    it("C5 — compress.md is the single home of the carry rule, pinned byte-exact (CP-ctx-062 C)", () => {
+        // CP-ctx-062 §3.2 C reduced the description to its definition, this rule and **Anchors**.
+        // The rule keeps CP-063's guarded token byte-exact and is still stated ONCE, here; the
+        // single-home guard below needed no change to recognise it (K1).
         const c = compressSpec()
-        assert.ok(c.includes("you **must** carry each in your summary or name it in `replace`"))
         assert.ok(
             c.includes(
-                "The system validates that every block in the range is carried or replaced and expands each carried block to its stored text.",
+                "To carry a block, end a line with `(bN)` where its text belongs. Anywhere else on a " +
+                    "line, `(bN)` is ordinary prose \u2014 a block can be mentioned without carrying it.",
             ),
         )
+        // The CP-063 sentence it replaces is gone, not kept beside it as a second statement.
+        assert.ok(!c.includes("A block is already dense, deliberately curated text"))
+    })
+
+    it("C5a — the OBLIGATION is stated on `content.summary` (D03), and never says *reference*", () => {
+        // CP-ctx-062 §3.4 D03 moved the must-carry-or-replace obligation from compress.md:53 to
+        // the argument that discharges it; the form rule stays homed in C (C5 above), and the
+        // system's validation is the refusal arms' job (C3), not standing prose.
+        const source = readFileSync(new URL("../lib/tools/compress.ts", import.meta.url), "utf8")
+        assert.ok(source.includes("Every block in the range must be carried or named in `replace`."))
+        const c = compressSpec()
+        assert.ok(!c.includes("you **must** carry each in your summary or name it in `replace`"))
         // Under C1 a *reference* is exactly what does NOT carry, which is why this had to go.
         assert.ok(!c.includes("reference them in your summary"))
     })
 
-    it("C5b — the Recovery bullet is CUT; the other two survive byte-unchanged", () => {
+    it("C5b — the Recovery section is CUT whole; each refusal now carries its own recovery", () => {
         const c = compressSpec()
         // It was keyed on the literal "Block not handled", which C3 deletes — a recovery entry
         // keyed to a string the same CP removes is dead text shipped in every request.
         assert.ok(!c.includes("Block not handled"))
+        // CP-ctx-062 §11.1 (C:59–60) cut the other two bullets: the runtime refusal owns the cause
+        // and fix at the failure moment, the schema owns the contract. The positives below keep
+        // that from being a silent loss — each bullet's recovery is asserted in the refusal that
+        // now ships it.
+        assert.ok(!c.includes("### Recovery"))
+        assert.ok(!c.includes("\"Invalid ID\""))
+        assert.ok(!c.includes("\"ID not found\""))
+        const utils = readFileSync(new URL("../lib/tools/compress-utils.ts", import.meta.url), "utf8")
+        // "Invalid ID" → the malformed-boundary refusal names both accepted forms.
+        assert.ok(utils.includes("startId is invalid. Use an injected message ID (msgNNNN) or block ID (bN)."))
+        assert.ok(utils.includes("endId is invalid. Use an injected message ID (msgNNNN) or block ID (bN)."))
+        // "ID not found" → the unavailable-boundary refusal points at the IDs visible in context.
         assert.ok(
-            c.includes(
-                "- **\"Invalid ID\"**: The ID doesn't match the expected format. Use `msgNNNN` or `bN`.",
-            ),
-        )
-        assert.ok(
-            c.includes(
-                "- **\"ID not found\"**: The message or block doesn't exist in the current conversation. Verify the ID from the `<icm-id>` tags.",
+            utils.includes(
+                "is not available in the current conversation context. Choose an injected ID visible in context.",
             ),
         )
     })

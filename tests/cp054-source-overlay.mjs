@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import { relative, resolve } from "node:path"
 import { execFileSync } from "node:child_process"
 import ts from "typescript"
+import { GENERATOR, generatorDrift } from "./generator-pin.mjs"
 
 const mode = process.env.CP054_TEST_OVERLAY
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -42,11 +43,19 @@ if (!mode || (mode !== "v6" && !Object.hasOwn(targets, mode))) throw Error("An e
 // difference was detected, and two same-input runs compared equal. lib/prompts/index.ts is no
 // exception - it is tracked under lib/, so it loads from Git at `version` whatever HEAD holds.
 // Pinning prompt text blocked every legitimate prompt change to buy a property it does not have.
-const PINNED_CODEGEN_INPUTS = ["scripts/generate-prompts.ts", "lib/log-maintenance"]
+//
+// The generator is pinned through `generator-pin.mjs`, which admits exactly one re-warranted delta
+// (CP-ctx-062 G01 - standalone source-provenance comment lines stripped at the Markdown read) and
+// refuses every other generator edit. lib/log-maintenance stays a plain Git-diff pin.
+const PINNED_CODEGEN_INPUTS = [GENERATOR, "lib/log-maintenance"]
 if (mode === "v6") {
+    let drift = generatorDrift(root, version)
     try {
-        execFileSync("git", ["diff", "--quiet", version, "--", ...PINNED_CODEGEN_INPUTS], { cwd: root })
+        execFileSync("git", ["diff", "--quiet", version, "--", "lib/log-maintenance"], { cwd: root })
     } catch {
+        drift = true
+    }
+    if (drift) {
         throw Error(
             `CP054 v6 overlay: ${PINNED_CODEGEN_INPUTS.join(", ")} differ from pinned source commit ` +
             `${version.slice(0, 10)}. Untracked _codegen loads from HEAD, so a changed generator can ` +

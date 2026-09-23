@@ -1,0 +1,814 @@
+/**
+ * CP-ctx-062 - ICM Prompt Optimization: the engineering contract (§7 T-TEXT, T-FLAGS and the
+ * generator half of T-BUILD; T-DISPLAY joins with the display bundles).
+ *
+ * THE CONSTANTS ARE THE CP'S FENCES. The CP's fenced PROPOSED text is its implementation
+ * authority, so every string in `CP` was inserted programmatically from those fences, by CP line
+ * and heading, when the CP was implemented - never retyped. A failure here means shipped text and
+ * approved text have parted. Change a shipped string through a CP that changes its fence, then
+ * copy the new fence here byte for byte: a paraphrase that "means the same" is what this catches.
+ *
+ * WHAT IS PROVEN, AND WHAT IS NOT. Source, loaded and generated strings equal the fences; every
+ * home a tool or schema description calls renders beside it in all 56 capability configurations;
+ * and G01's provenance strip is payload-neutral through the real generator. Host lowering and
+ * delivered behaviour are NOT proven here: both need a restarted process (CP §7 T-BUILD; DD-1).
+ */
+
+import { after, before, describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import {
+    copyFileSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+import { tool } from "@opencode-ai/plugin"
+
+import {
+    loadPrompt,
+    processConditionals,
+    renderSystemPrompt,
+    type ToolFlags,
+} from "../lib/prompts/index.js"
+import { SYSTEM } from "../lib/prompts/_codegen/system.generated.js"
+import { MODE_CYCLIC } from "../lib/prompts/_codegen/mode-cyclic.generated.js"
+import { MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated.js"
+import { createCompressTool } from "../lib/tools/compress.js"
+import { createDistillTool } from "../lib/tools/distill.js"
+import { createPruneTool } from "../lib/tools/prune.js"
+import { admitsGenerator, G01_CURRENT, G01_PROPOSED } from "./generator-pin.mjs"
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
+
+// --- the CP's fences ------------------------------------------------------------------------------
+
+/**
+ * CP-ctx-062 v0.6's fences, each inserted from the CP by its opening line and nearest heading.
+ * `*_CURRENT` is the preimage a change removed; the bare name is its PROPOSED text.
+ */
+const CP = {
+    C: "`compress` is the one instrument that reaches reasoning and dialogue: it stages replacement of a contiguous conversation range with a supplied synthesis of its eligible content. Earlier eligible management results inside the range are replaced too unless preserved.\n\nTo carry a block, end a line with `(bN)` where its text belongs. Anywhere else on a line, `(bN)` is ordinary prose — a block can be mentioned without carrying it.\n\n## Anchors\n\nAn output protected from compression is an **anchor**. A trajectory-complete range consolidates cleanly around its anchors. A synchronous anchor stays with its message's reasoning and text; that message's other outputs remain compress candidates unless independently protected or preserved. A protected asynchronous Task callback, or a protected user-authored message, stays whole. `preserve` names additional anchors or whole messages to retain.\n\n**Context Optimization** governs range selection; **Summary quality** governs the synthesis.",
+    ED: "`extract-distill` stages replacement of a tool output's content or asynchronous Task-return region with managed content marked `[extract-distill output]`.\n\n- **Extraction** copies selected source spans verbatim.\n- **Distillation** is a relevance-filtered summary.\n\nA distillation stands in for its source for the work ahead: it carries the source information that work needs, not only the conclusions already drawn.\n\n## Composition\n\n- **Extract only:** selected spans are retained; the rest is discarded.\n- **Distill only:** the entire target is replaced by the summary.\n- **Both:** selected spans are retained and the remainder is summarized.\n\n**Context Optimization** governs material selection; **Summary quality** governs authored distillation.",
+    P: "`prune` stages removal of a tool output's content or asynchronous Task-return region, leaving a stub, or removal of an eligible compressed block in full.\n\n**Context Optimization** governs target selection.",
+    S01_CURRENT: "You have tools for managing context when your judgment warrants it:\n<extract-distill>- `extract-distill`: Extract high-priority content verbatim and distill the remainder into concentrated knowledge, replacing the originals. Preserves signal while freeing space. Your primary management instrument — most needs are met here.</extract-distill>\n<prune>- `prune`: Remove tool outputs that no longer serve your goals. No preservation.</prune>\n<compress>- `compress`: Collapse a conversation range into your synthesis using message IDs (`<icm-id>` tags on each message) as boundaries. Replaces the raw sequence with your summary. For interconnected trajectory-complete ranges where individual distillation is insufficient.</compress>\n<execute-management>- `execute-management`: Apply your queued operations as a single transformation — review the plan first, then commit it.</execute-management>\n\nThese form a **conservation hierarchy** — the governing framework for management tool selection. Extract-distill preserves the most signal, compress consolidates into synthesis, prune removes entirely. Start with the most conservative tool that serves your goals. Match the tool to the content: rich outputs with embedded knowledge warrant extract-distill; conversation ranges where understanding has separated from process warrant compress; trivial outputs with no knowledge to extract (build confirmations, commit hashes, glob results) should be pruned directly. Favor signal preservation when signal exists; noise warrants prune, not extract-distill. Make this a per-output determination for content-bearing outputs — file reads especially: assess what the output holds that your reasoning drew on or the work ahead needs; extract-distill that, and prune only when the assessment finds nothing worth preserving. Pruning a source can sever the details your conclusions stand on, where extraction keeps them grounded.",
+    S02_CURRENT: "`<context-topology>` reports the estimated tokens in your conversation by class and position: `text` is prose and reasoning, `tools` is tool calls with their inputs and results, `regions` is asynchronous Task callbacks, `blocks` is compressed summaries; bands are fifths of the messages, oldest to newest. Of those totals, `managed` is the part already produced by management<body-tools> and `body-protected` the part protected from <extract-distill>`extract-distill`</extract-distill><prune><extract-distill> or </extract-distill>`prune`</prune></body-tools>. During management, `icm-cmd enumerate` lists messages with their totals, or the occurrences of one class or one message, each with its ref, size, position and any protection; a row showing no `protected:` or `withheld` field is eligible for the operations its ref takes.",
+    S02: "`<context-topology>` estimates tokens by band — message-position fifths, oldest to newest: `text` is prose and reasoning; `tools` includes call inputs and results; `regions` are asynchronous Task callbacks; `blocks` are compressed summaries. `managed` is the subset already produced by management<body-tools>; `body-protected` is the subset protected from <extract-distill>`extract-distill`</extract-distill><prune><extract-distill> or </extract-distill>`prune`</prune></body-tools>.",
+    S03_CURRENT: "Sound management rests on **Self-Verification** — judge what each intended target actually holds before you extract-distill, compress, or prune it, and confirm what the work ahead needs before acting. It applies to your own work too: a deliverable you haven't yet verified still depends on the context it was built from, so weigh that before optimizing it away. A deliverable can also face a gate beyond you — the user's review, or a check past you and your reviewers. Before you optimize away a range that built a report, a change proposal, or similar work with that gate still ahead, weigh that it may return for revision, and whether such revision will need the context that built it.",
+    S03: "Apply **Self-Verification** before releasing context: inspect each target against what the work ahead needs, and verify your own deliverable before releasing its construction context. If another review gate remains—the user's or a later check—weigh whether revision may still need that context.",
+    S04_CURRENT: "**Choose by reach.** Match each instrument to the content it can reach. Extract-distill works *inside* a tool output: pull the high-signal spans verbatim, distill the remainder into concentrated knowledge. It is your primary output-level instrument; most needs are met here. **Compress is the only instrument that reaches your own reasoning and dialogue** — the trajectory-complete spans of the conversation itself, which extract-distill cannot enter. Prune removes a tool output's content, or an eligible block, when it carries no signal forward. `preserve` keeps a message whole by its message ref. By a tool output's compound ref it keeps that output with its message's reasoning and text; the message's other tool outputs are removed unless protected from compression.<task-compress-anchored> A protected task return is kept the same way without your naming it: compression flows *around* it.<promotion-enabled> To consolidate a finished Task-bearing message *into* the summary, `icm-cmd promote` it first, then compress.</promotion-enabled></task-compress-anchored> An asynchronous Task return is reached at two scales: a compound ref reaches its returned content, keeping the Task record with its outcome and session handle; its message ref reaches the whole message. Choosing by reach begins with location: determine where the signal to refine — or, under capacity pressure, the recoverable capacity — actually sits, then match the instrument whose reach covers it.",
+    S04: "**Choose by reach.** Locate the signal to refine, or the recoverable capacity. Select an instrument whose defined reach covers it.<compress><task-compress-anchored> A protected Task return follows the compress tool's **Anchors** contract: compression flows *around* it.<promotion-enabled> To fold a protected Task return into the summary, promote its message first.</promotion-enabled></task-compress-anchored></compress><body-tools> An asynchronous Task return has two addressing scales: a region ref targets its returned content, retaining the Task record, outcome and session handle; a message ref selects the whole message.</body-tools>",
+    S05_CURRENT: "**Manage in conservation order.** The hierarchy — **extract-distill > compress > prune** — is both a ranking and a workflow. As a *ranking*: for a given piece of content, prefer the most conservative tool that serves. As a *workflow* across a mixed span: protect signal first — extract-distill the rich parts, `preserve` what must stay whole — then compress only the trajectory-complete remainder, and prune only genuine noise. Not every span holds every kind; some are one tool's work, and forcing all three is its own error. Resistance means different things. If a span is **tangled raw accumulation**, decompose it by content type rather than crushing it in one undifferentiated pass or settling for a trivial prune. If a span is **already high-signal and still forward-serving**, leave it — another pass only trades signal for nothing. But prior refinement is no shield: when the trajectory moves on and a once-refined span now carries what the work has passed, refining it again — dropping what no longer serves — is genuine optimization. **The test is current fitness, not refinement history.** After a significant direction change, previously trajectory-complete work can become active again — re-assess before managing on prior assumptions.",
+    S05: "**Manage in conservation order.** The **conservation hierarchy** — **extract-distill > compress > prune** — is both a ranking and a workflow. As a *ranking*: for a given piece of content, prefer the most conservative tool that serves. As a *workflow* across a mixed span: protect signal first — extract-distill the rich parts, `preserve` what must stay whole — then compress the trajectory-complete remainder, and prune material with no signal needed for the work ahead — a source whose details your conclusions still stand on is not that, however fully you have integrated it. Not every span holds every kind; some are one tool's work, and forcing all three is its own error. Resistance means different things. If a span is **tangled raw accumulation**, decompose it by content type rather than crushing it in one undifferentiated pass or settling for a trivial prune. If a span is **already high-signal and still forward-serving**, leave it — another pass only trades signal for nothing. But prior refinement is no shield: when the trajectory moves on and a once-refined span now carries what the work has passed, refining it again — dropping what no longer serves — is genuine optimization. **The test is current fitness, not refinement history.** After a significant direction change, previously trajectory-complete work can become active again — re-assess before managing on prior assumptions.\n\n**Retention and readiness.** Keep source material still needed for exact edits, line-accurate citations or re-examination; preserve the necessary spans when those suffice. Uncertainty about those needs favors retention.<compress> Compression is ready when understanding can be carried forward without the process that built it; uncertainty on that point means it cannot yet.</compress>",
+    S06_CURRENT: "**Compression summaries are load-bearing.** A compression replaces its whole range with your summary, so the summary must carry forward what the range held: findings, decisions *and their rationale*, constraints verbatim where they bind, open threads, the relationships that made the work cohere. When uncertain whether a detail will matter, include it. Brevity that drops future-useful signal is loss, not economy — and a smoothly written synthesis that masks lost specificity is worse than a rough one that preserves it.",
+    S06: "**Summary quality.** Authored distillation and compression are load-bearing — they carry forward the understanding the source built, together with what is needed to reason from it:\n- Findings, decisions and their rationale; specific facts, values and identifiers; constraints, relationships, dependencies and open threads; how conclusions were reached.\n- Binding constraints verbatim when precision matters: “100 requests/second with exponential backoff” carries what “rate limiting” loses.\n- What is established, inferred or assumed; uncertainty, disconfirming evidence and what would change the conclusion; the sources behind claims that would otherwise be unverifiable.\n\n<compress>A compression is a **thesis, not an abstract**: preserve the capability the range built, not an inventory of the activity.</compress> Could the result support the user's reasonable follow-ups and reconstruct the conclusions without re-reading discarded material? Add substance where it cannot. Preserve useful connections discovered through synthesis.\n\n**Fidelity determines size.** Rich material can require a substantial summary; include a detail when uncertain whether the work ahead needs it. Authored summaries are vulnerable to false coherence: fluent prose can mask lost specificity. A rough result that preserves it is worth more than a smooth one that does not, and repeated summarization compounds the risk — summary drift. Check each result against the source and these requirements. Where detail already lives in a durable artifact you created, the summary may point there rather than repeat what the work ahead will not need in context — reuse of existing storage, not a reason to externalize; what the work will need belongs in the summary itself.",
+    S07_CURRENT: "**Right-size operations.** Stage related work as several bounded operations in deliberate sequence rather than as one oversized call. Issue at most one management-tool call per message — several targets in one call. Each extract-distill target and each compression summary is text you generate in a single response, so a large call is a heavy generation — split it into clean, complete passes, each worth doing.",
+    S07: "**Right-size operations.** Stage related work in deliberate, bounded passes; at most one management-tool call per message, with several targets allowed in a call. Size each pass for the text it must generate; give intricate material focused attention and batch straightforward targets without combining their merit judgments.<compress> Choose a range that one synthesis can carry faithfully; otherwise split it into coherent topics.</compress>",
+    S08_CURRENT: "**Decisions stage; execution transforms.** During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built, and your context transforms only when you execute the queue: once, as a whole. Plan in bounded operations as ever. A queue you never execute is discarded when the phase closes.",
+    S08: "**Decisions stage; execution transforms.** During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built. `execute-management` applies the queue once, as a whole.",
+    S09_CURRENT: "**Sequence by reprocessing cost.** An item's position — its band in `<context-topology>`, or `pos ~N%` on an `enumerate` row — marks how deep it sits from your context's foundation, a re-processing cost: refining it rebuilds everything from that depth forward, so the earliest items anchor a stable foundation while recent ones are nearly free to touch. Let signal value lead — position never decides what *deserves* refinement, only what the refinement costs: the deepest item you stage sets where the queue's single application rebuilds from; when a recent item serves as well as a deep one, prefer it. *Serves as well* carries the judgment: reprocessing cost orders equally-adequate choices — it never substitutes for adequacy. When a capacity limit binds, an operation that leaves it binding does not serve as well as one that resolves it, however much cheaper it is. This weighing holds equally for extract-distill, compress, and prune.",
+    S09: "**Sequence by reprocessing cost.** Position — a `<context-topology>` band or `pos ~N%` on an `enumerate` row — marks rebuild depth: the queue's deepest target determines where its single application rebuilds the conversation forward. Early content anchors a stable foundation; recent changes cost less. Let signal value decide what deserves refinement; prefer recent targets only among **equally adequate** choices. Under binding capacity, a cheaper operation that leaves the limit binding is not equivalent to one that resolves it. Apply this judgment to extract-distill, compress, and prune alike.",
+    S10_CURRENT: "**Management-phase close.** While utilization is at or above the capacity-threshold, the phase stays in effect. Below the capacity-threshold, it closes at the first of these: you execute your management queue; a turn ends in which you used a management tool; six consecutive steps pass with neither management-tool use nor promotion; or your context falls below half of what it held when the phase began. A queue still staged when the phase closes is discarded — queued work applies only when you execute it. On close, the indicator returns to `WORK PHASE`.",
+    S10: "**Management-phase close.** While utilization is at or above the capacity-threshold, the phase stays in effect. Below the capacity-threshold, it closes at the first of these: you execute your management queue; a turn ends in which you used a management tool; six consecutive steps pass with neither management-tool use nor promotion; or your context falls below half of what it held when the phase began. A queue still staged when the phase closes is discarded. On close, the indicator returns to `WORK PHASE`.",
+    S12_CURRENT: "<promotion-enabled>If your assessment identifies protected content that would genuinely benefit from optimization, `icm-cmd promote <ref> [<ref> ...]` makes it eligible for the current management phase. Batch promotions in one call. A message ref (e.g., `icm-cmd promote msg0012`) promotes all protected content within that message, or the message itself if it is protected; a block ref (`b3`) promotes that block; an async Task callback's message ref promotes its returned content. Promotion is an intentional decision requiring the same deliberation as any irreversible operation — promoted items return to protected status when management concludes.</promotion-enabled>",
+    S12: "<promotion-enabled>If your assessment identifies protected content that would genuinely benefit from optimization, `icm-cmd promote <ref> [<ref> ...]` makes it eligible for the current management phase. Promote managed content when it warrants further refinement. Batch promotions in one call. A message ref (e.g., `icm-cmd promote msg0012`) promotes all protected content within that message, or the message itself if it is protected; a block ref (`b3`) promotes that block; an async Task callback's message ref promotes its returned content. Promotion is an intentional decision requiring the same deliberation as any irreversible operation — promoted items return to protected status when management concludes.</promotion-enabled>",
+    D01_CURRENT: "Message or block ID marking the start of range (e.g., msg0003 or b1)",
+    D01: "Start of the inclusive range: a current msgNNNN or bN ref. Message IDs are stable within a session.",
+    D02_CURRENT: "Message or block ID marking the end of range (e.g., msg0015 or b2)",
+    D02: "Last message or block in the range, at or after startId. Equal message IDs define a single-message range.",
+    D03_CURRENT: "Complete technical summary replacing the range's eligible messages; carries any block in the range whose (bN) ends a line",
+    D03: "Replacement synthesis for the range's eligible content, per **Summary quality**; carries any block in the range whose (bN) ends a line. Every block in the range must be carried or named in `replace`.",
+    D04_CURRENT: "Compression details: ID boundaries and replacement summary",
+    D05_CURRENT: "Refs within the selected range to keep beside the summary. Each ref must resolve to a message still present in the conversation. A message ref keeps every part of that message; a synchronous tool-output compound ref keeps that output with its message's text and reasoning, while other outputs in the message remain compress candidates unless independently protected or preserved.",
+    D05: "Refs within the range to retain; each must resolve to a message still in the conversation. A message ref keeps the whole message, and is how a Task callback is kept; a synchronous tool-output compound ref keeps that output as an anchor (see **Anchors**).",
+    D06_CURRENT: "Eligible compressed-block IDs to replace within the range (e.g., [\"b3\"]) — their stored text is not carried into the summary",
+    D06: "Eligible block IDs in the range to replace with authored text rather than carry unchanged.",
+    D07_CURRENT: "One or more extraction ranges — each extracted verbatim",
+    D07: "Extraction ranges selected per **Retention and readiness**, with unique boundary strings. Matching within each target is exact, then case-insensitive. All ranges must match before that target changes.",
+    D08_CURRENT: "Relevance-filtered replacement for non-extracted content or full output",
+    D08: "Summary text for this target, per **Summary quality**.",
+    D09_CURRENT: "Tool outputs to manage, each combining extraction ranges and/or distillation",
+    D09: "Nonempty target list. Each target contains at least one extraction range, nonblank distillation, or both.",
+    R05_CURRENT: "${discarded.count} queued operation(s) were discarded unexecuted — queued work applies only when you execute it.",
+    R05: "${discarded.count} queued operation(s) were discarded unexecuted.",
+    R06A_CURRENT: " * Fields are `;`-separated and the size breakdown follows the total after `:`. Only exceptions are\n * rendered: `managed` appears only when nonzero, `protected:` only when protected, the hold\n * parenthetical only when promotion cannot release it. A row showing none of them is currently\n * eligible for every enabled operation that applies to its form — absence states eligibility, and\n * no `eligible` token is ever emitted.",
+    R06A: " * Fields are `;`-separated and the size breakdown follows the total after `:`. Only exceptions are\n * rendered: `managed` appears only when nonzero, `protected:` only when protected, the hold\n * parenthetical only when promotion cannot release it.",
+    R06B_CURRENT: " * `protectedOps` empty, `queued` null and `withheld` false together mean \"currently eligible for\n * every enabled operation that applies to its form\". Absence states eligibility; there is no\n * `eligible` token, and neither `queued` nor a hold implies eligibility either.",
+    R06B: " * The row reports protection, holds, address availability, queued work and withholding.\n * An absent protection field is not a complete targetability verdict; applicability and\n * address availability remain independent. No `eligible` token is rendered.",
+    G01_CURRENT: "    const content = readFileSync(mdPath, \"utf-8\")",
+    G01: "    const content = readFileSync(mdPath, \"utf-8\").replace(/^[ \\t]*<!--(?:(?!-->)[\\s\\S])*-->[ \\t]*(?:\\r?\\n|$)/gm, \"\")",
+}
+
+/** §3.3: [span, CURRENT, PROPOSED]. S01 is a deletion - its PROPOSED is empty. */
+const S_SPANS: Array<[string, string, string]> = [
+    ["S01", CP.S01_CURRENT, ""],
+    ["S02", CP.S02_CURRENT, CP.S02],
+    ["S03", CP.S03_CURRENT, CP.S03],
+    ["S04", CP.S04_CURRENT, CP.S04],
+    ["S05", CP.S05_CURRENT, CP.S05],
+    ["S06", CP.S06_CURRENT, CP.S06],
+    ["S07", CP.S07_CURRENT, CP.S07],
+    ["S08", CP.S08_CURRENT, CP.S08],
+    ["S09", CP.S09_CURRENT, CP.S09],
+    ["S10", CP.S10_CURRENT, CP.S10],
+    ["S12", CP.S12_CURRENT, CP.S12],
+]
+
+/** §3.4: [unit, source, CURRENT, PROPOSED]. D04 deletes a description; its test is its own. */
+const D_VALUES: Array<[string, string, string, string]> = [
+    ["D01", "lib/tools/compress.ts", CP.D01_CURRENT, CP.D01],
+    ["D02", "lib/tools/compress.ts", CP.D02_CURRENT, CP.D02],
+    ["D03", "lib/tools/compress.ts", CP.D03_CURRENT, CP.D03],
+    ["D05", "lib/tools/compress.ts", CP.D05_CURRENT, CP.D05],
+    ["D06", "lib/tools/compress.ts", CP.D06_CURRENT, CP.D06],
+    ["D07", "lib/tools/distill.ts", CP.D07_CURRENT, CP.D07],
+    ["D08", "lib/tools/distill.ts", CP.D08_CURRENT, CP.D08],
+    ["D09", "lib/tools/distill.ts", CP.D09_CURRENT, CP.D09],
+]
+
+// --- instruments --------------------------------------------------------------------------------
+
+const lf = (text: string): string => text.replaceAll("\r\n", "\n")
+const read = (rel: string): string => lf(readFileSync(join(ROOT, rel), "utf8"))
+
+/** Non-overlapping occurrences of a non-empty needle. */
+function count(haystack: string, needle: string): number {
+    assert.ok(needle.length > 0, "count() needs a non-empty needle")
+    return haystack.split(needle).length - 1
+}
+
+/** Every `.describe()` value reachable in a tool's args, by path, in declaration order. */
+function described(args: Record<string, unknown>): Map<string, string> {
+    const out = new Map<string, string>()
+    const walk = (path: string, schema: any): void => {
+        if (!schema) return
+        if (typeof schema.description === "string") out.set(path, schema.description)
+        const def = schema._zod?.def ?? schema._def
+        if (!def) return
+        if (def.type === "object") {
+            for (const [key, child] of Object.entries(def.shape)) walk(`${path}.${key}`, child)
+        } else if (def.type === "array") {
+            walk(`${path}[]`, def.element)
+        } else if (def.type === "optional" || def.type === "nullable" || def.type === "default") {
+            walk(path, def.innerType)
+        }
+    }
+    for (const [key, schema] of Object.entries(args)) walk(key, schema)
+    return out
+}
+
+const COMPRESS_ARGS = createCompressTool({} as any).args as Record<string, unknown>
+const DISTILL_ARGS = createDistillTool({} as any).args as Record<string, unknown>
+const PRUNE_ARGS = createPruneTool({} as any).args as Record<string, unknown>
+
+/** The prompt sources this CP edits. Each keeps ONE latest provenance line that G01 strips. */
+const EDITED_PROMPTS = [
+    "lib/prompts/system.md",
+    "lib/prompts/compress.md",
+    "lib/prompts/extract-distill.md",
+    "lib/prompts/prune.md",
+]
+const PROVENANCE =
+    /^<!-- Edited by: Partner-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-062\b[^\n]* -->$/
+
+/** A prompt source without its provenance line: exactly the payload the generator must emit. */
+function payloadOf(rel: string): string {
+    const source = read(rel)
+    const eol = source.indexOf("\n")
+    assert.match(source.slice(0, eol), PROVENANCE, `${rel}: line 1 is its CP-ctx-062 provenance`)
+    assert.equal(count(source, "<!--"), 1, `${rel}: one comment only - latest-only provenance`)
+    return source.slice(eol + 1)
+}
+
+const ALL_TOOLS: ToolFlags = {
+    distill: true,
+    compress: true,
+    prune: true,
+    contextAwareness: true,
+    modeOptimize: true,
+    protectedUserMessages: true,
+    promotionEnabled: true,
+    taskCompressAnchored: true,
+}
+
+// --- T-TEXT -------------------------------------------------------------------------------------
+
+describe("CP-ctx-062 T-TEXT - the shipped strings are the approved fences", () => {
+    const system = payloadOf("lib/prompts/system.md")
+
+    it("CALIBRATION: the comparator finds each exact span once and rejects one-space and one-word confusables", () => {
+        for (const [span, , proposed] of S_SPANS) {
+            if (proposed === "") continue
+            assert.equal(count(system, proposed), 1, `${span}: the exact span is found once`)
+            const oneSpace = proposed.replace(" ", () => "  ")
+            const oneWord = proposed.replace(/[A-Za-z]{4,}/, (word) => `${word}s`)
+            assert.notEqual(oneSpace, proposed)
+            assert.notEqual(oneWord, proposed)
+            assert.equal(count(system, oneSpace), 0, `${span}: a doubled space does not match`)
+            assert.equal(count(system, oneWord), 0, `${span}: a changed word does not match`)
+        }
+    })
+
+    it("§3.2: each tool description loads as its fence, from a source that differs only by provenance", () => {
+        for (const [name, rel, fence] of [
+            ["compress-tool-spec", "lib/prompts/compress.md", CP.C],
+            ["extract-distill-tool-spec", "lib/prompts/extract-distill.md", CP.ED],
+            ["prune-tool-spec", "lib/prompts/prune.md", CP.P],
+        ] as const) {
+            assert.equal(loadPrompt(name), `${fence}\n`, `${name} loads exactly as its fence`)
+            assert.equal(payloadOf(rel), `${fence}\n`, `${rel} is its fence plus one provenance line`)
+        }
+    })
+
+    it("§3.3: system.md changes only at its spans - each PROPOSED once, each CURRENT gone", () => {
+        for (const [span, current, proposed] of S_SPANS) {
+            if (proposed !== "") assert.equal(count(system, proposed), 1, `${span} PROPOSED occurs once`)
+            assert.equal(count(system, current), 0, `${span} CURRENT is gone`)
+        }
+        assert.ok(!system.includes("\n\n\n"), "S01's deletion left no doubled blank line")
+        assert.equal(SYSTEM, system, "the generated SYSTEM constant is the source payload, byte for byte")
+    })
+
+
+    it("§3.4: eight described values are the fences and their preimages are gone from source", () => {
+        const compress = described(COMPRESS_ARGS)
+        const distill = described(DISTILL_ARGS)
+        assert.deepEqual(
+            [...compress.keys()],
+            ["topic", "content.startId", "content.endId", "content.summary", "preserve", "replace"],
+            "compress describes the same fields, and `content` itself no longer",
+        )
+        assert.deepEqual(
+            [...distill.keys()],
+            [
+                "targets",
+                "targets[].id",
+                "targets[].extractions",
+                "targets[].extractions[].startString",
+                "targets[].extractions[].endString",
+                "targets[].distillation",
+            ],
+        )
+        const byUnit: Record<string, string | undefined> = {
+            D01: compress.get("content.startId"),
+            D02: compress.get("content.endId"),
+            D03: compress.get("content.summary"),
+            D05: compress.get("preserve"),
+            D06: compress.get("replace"),
+            D07: distill.get("targets[].extractions"),
+            D08: distill.get("targets[].distillation"),
+            D09: distill.get("targets"),
+        }
+        for (const [unit, rel, current, proposed] of D_VALUES) {
+            assert.equal(byUnit[unit], proposed, `${unit} is its fence`)
+            assert.equal(count(read(rel), current), 0, `${unit} CURRENT is gone from ${rel}`)
+        }
+    })
+
+    it("§3.4 D04: the wrapper description is ABSENT - not empty - in the schema and its JSON lowering", () => {
+        const content = COMPRESS_ARGS.content as any
+        assert.equal(content.description, undefined, "no wrapper description on `content`")
+        const lowered: any = tool.schema.toJSONSchema(tool.schema.object(COMPRESS_ARGS as any), {
+            io: "input",
+        })
+        assert.equal(lowered.properties.content.type, "object", "the wrapper object still lowers")
+        assert.equal(
+            Object.hasOwn(lowered.properties.content, "description"),
+            false,
+            "the lowered object carries no description key at all",
+        )
+        assert.deepEqual(lowered.properties.content.required, ["startId", "endId", "summary"])
+        assert.equal(lowered.properties.content.properties.summary.description, CP.D03)
+        assert.equal(count(read("lib/tools/compress.ts"), CP.D04_CURRENT), 0)
+    })
+
+    it("§5.3: tool and schema texts keep the neutral register - they address no reader", () => {
+        const addresses = (text: string): boolean => /\byou(?:r|rs|rself)?\b/i.test(text)
+        assert.ok(
+            addresses(loadPrompt("execute-management-tool-spec")),
+            "CALIBRATION: the detector finds the unchanged execute description's `your`",
+        )
+        assert.ok(!addresses("the young runner"), "CALIBRATION: whole words only")
+        const neutral: Array<[string, string]> = [
+            ["C", loadPrompt("compress-tool-spec")],
+            ["ED", loadPrompt("extract-distill-tool-spec")],
+            ["P", loadPrompt("prune-tool-spec")],
+            ...D_VALUES.map(([unit, , , proposed]): [string, string] => [unit, proposed]),
+        ]
+        for (const [unit, text] of neutral) assert.ok(!addresses(text), `${unit} addresses no reader`)
+    })
+
+    it("§2: the queue-exclusivity and row-eligibility implications are gone from every shipped surface", () => {
+        const retired: Array<[string, string]> = [
+            ["only when you execute the queue", CP.S08_CURRENT],
+            ["A queue you never execute is discarded", CP.S08_CURRENT],
+            ["queued work applies only when you execute it", CP.S10_CURRENT],
+            ["queued work applies only when you execute it", CP.R05_CURRENT],
+            ["is eligible for the operations its ref takes", CP.S02_CURRENT],
+            ["absence states eligibility", CP.R06A_CURRENT],
+            ["Absence states eligibility", CP.R06B_CURRENT],
+        ]
+        const surfaces: Array<[string, string]> = [
+            ...readdirSync(join(ROOT, "lib", "prompts"))
+                .filter((file) => file.endsWith(".md"))
+                .map((file): [string, string] => [file, read(`lib/prompts/${file}`)]),
+            ["inject.ts", read("lib/messages/inject.ts")],
+            ["enumerate.ts", read("lib/commands/enumerate.ts")],
+            ["optimize render", renderSystemPrompt(ALL_TOOLS)],
+            ["cyclic render", renderSystemPrompt({ ...ALL_TOOLS, modeOptimize: false })],
+        ]
+        for (const [phrase, anchor] of retired) {
+            assert.ok(anchor.includes(phrase), `"${phrase}" is quoted from its CURRENT fence`)
+            for (const [surface, text] of surfaces) {
+                assert.ok(
+                    !text.toLowerCase().includes(phrase.toLowerCase()),
+                    `${surface} no longer says "${phrase}"`,
+                )
+            }
+        }
+    })
+
+    it("R05 and R06: the discard notice and enumerate's two comments carry the corrected text", () => {
+        const inject = read("lib/messages/inject.ts")
+        assert.equal(count(inject, CP.R05), 1, "R05 PROPOSED occurs once")
+        assert.equal(count(inject, CP.R05_CURRENT), 0, "R05 CURRENT is gone")
+        const enumerate = read("lib/commands/enumerate.ts")
+        const comments: Array<[string, string, string]> = [
+            ["R06a", CP.R06A_CURRENT, CP.R06A],
+            ["R06b", CP.R06B_CURRENT, CP.R06B],
+        ]
+        for (const [unit, current, proposed] of comments) {
+            assert.equal(count(enumerate, proposed), 1, `${unit} PROPOSED occurs once`)
+            assert.equal(count(enumerate, current), 0, `${unit} CURRENT is gone`)
+        }
+    })
+
+    it("G01: the generator line is the fence, and generator-pin.mjs holds the same bytes", () => {
+        assert.equal(G01_CURRENT, CP.G01_CURRENT)
+        assert.equal(G01_PROPOSED, CP.G01)
+        const lines = read("scripts/generate-prompts.ts").split("\n")
+        assert.equal(lines.filter((line) => line === CP.G01).length, 1, "G01 PROPOSED is one line")
+        assert.equal(lines.filter((line) => line === CP.G01_CURRENT).length, 0, "no bare read remains")
+    })
+
+    it("G01: provenance stays in source; nothing that loads carries it", () => {
+        for (const rel of EDITED_PROMPTS) payloadOf(rel)
+        const loaded: Array<[string, string]> = [
+            ["SYSTEM", SYSTEM],
+            ["MODE_OPTIMIZE", MODE_OPTIMIZE],
+            ["MODE_CYCLIC", MODE_CYCLIC],
+            ["compress-tool-spec", loadPrompt("compress-tool-spec")],
+            ["extract-distill-tool-spec", loadPrompt("extract-distill-tool-spec")],
+            ["prune-tool-spec", loadPrompt("prune-tool-spec")],
+            ["execute-management-tool-spec", loadPrompt("execute-management-tool-spec")],
+            ["optimize render", renderSystemPrompt(ALL_TOOLS)],
+        ]
+        for (const [name, text] of loaded) {
+            assert.ok(!text.includes("Edited by"), `${name} carries no provenance`)
+            assert.ok(!text.includes("<!--"), `${name} carries no comment`)
+        }
+    })
+
+    it("§6.3 keystone: every handle a runtime directive invokes still has its home", () => {
+        const optimize = renderSystemPrompt(ALL_TOOLS)
+        for (const home of [
+            "**respect phase boundaries**",
+            "**Assessment-Checkpoint Protocol.**",
+            "\n## Context Optimization\n",
+            "**Choose by reach.**",
+            "**Manage in conservation order.**",
+        ]) {
+            assert.equal(count(optimize, home), 1, `${JSON.stringify(home)} is defined once`)
+        }
+        const inject = read("lib/messages/inject.ts").toLowerCase()
+        for (const call of ["respect phase boundaries", "choose by reach", "conservation order"]) {
+            assert.ok(inject.includes(call), `inject.ts still invokes "${call}"`)
+        }
+    })
+})
+
+// --- T-FLAGS ------------------------------------------------------------------------------------
+
+/** The renderer's registered tags (`lib/prompts/index.ts` processConditionals). */
+const TAGS = [
+    "extract-distill",
+    "compress",
+    "prune",
+    "execute-management",
+    "body-tools",
+    "compound-refs",
+    "block-refs",
+    "context-awareness",
+    "protected-user-messages",
+    "promotion-enabled",
+    "task-compress-anchored",
+] as const
+
+interface Config {
+    distill: boolean
+    compress: boolean
+    prune: boolean
+    promotionEnabled: boolean
+    taskCompressAnchored: boolean
+    protectedUserMessages: boolean
+}
+
+/** 7 nonempty staging-tool subsets x promotion x Task anchoring x user protection = 56. */
+const CONFIGS: Config[] = []
+for (const distill of [false, true])
+    for (const compress of [false, true])
+        for (const prune of [false, true]) {
+            if (!distill && !compress && !prune) continue
+            for (const promotionEnabled of [false, true])
+                for (const taskCompressAnchored of [false, true])
+                    for (const protectedUserMessages of [false, true])
+                        CONFIGS.push({
+                            distill,
+                            compress,
+                            prune,
+                            promotionEnabled,
+                            taskCompressAnchored,
+                            protectedUserMessages,
+                        })
+        }
+
+const flagsOf = (config: Config): ToolFlags => ({
+    ...config,
+    contextAwareness: true,
+    modeOptimize: true,
+})
+const label = (c: Config): string =>
+    `d${+c.distill} c${+c.compress} p${+c.prune} promotion=${+c.promotionEnabled} ` +
+    `anchor=${+c.taskCompressAnchored} users=${+c.protectedUserMessages}`
+
+/** The tool and schema texts an agent with this staging-tool view is offered. */
+function offered(view: { distill: boolean; compress: boolean; prune: boolean }): Array<[string, string]> {
+    const out: Array<[string, string]> = [
+        ["execute-management description", loadPrompt("execute-management-tool-spec")],
+    ]
+    if (view.compress) {
+        out.push(["compress description", loadPrompt("compress-tool-spec")])
+        for (const [path, text] of described(COMPRESS_ARGS)) out.push([`compress ${path}`, text])
+    }
+    if (view.distill) {
+        out.push(["extract-distill description", loadPrompt("extract-distill-tool-spec")])
+        for (const [path, text] of described(DISTILL_ARGS)) out.push([`extract-distill ${path}`, text])
+    }
+    if (view.prune) {
+        out.push(["prune description", loadPrompt("prune-tool-spec")])
+        for (const [path, text] of described(PRUNE_ARGS)) out.push([`prune ${path}`, text])
+    }
+    return out
+}
+
+type Handle =
+    | "Context Optimization"
+    | "Summary quality"
+    | "Retention and readiness"
+    | "Anchors"
+    | "Phase Discipline"
+
+/** Each handle's home: the one place it is defined, in the text an agent holds. */
+const HOMES: Record<Handle, (render: string, surfaces: Array<[string, string]>) => boolean> = {
+    "Context Optimization": (render) => count(render, "\n## Context Optimization\n") === 1,
+    "Summary quality": (render) => count(render, "\n**Summary quality.** ") === 1,
+    "Retention and readiness": (render) => count(render, "\n**Retention and readiness.** ") === 1,
+    "Phase Discipline": (render) => count(render, "\n## Phase Discipline\n") === 1,
+    Anchors: (_render, surfaces) =>
+        surfaces.some(([name, text]) => name === "compress description" && count(text, "\n## Anchors\n") === 1),
+}
+
+/** Every `**Handle**` call, in the prompt or an offered surface, whose home is not held beside it. */
+function unresolvedCalls(render: string, surfaces: Array<[string, string]>): string[] {
+    const missing: string[] = []
+    for (const [name, text] of [["system prompt", render] as [string, string], ...surfaces]) {
+        for (const handle of Object.keys(HOMES) as Handle[]) {
+            if (text.includes(`**${handle}**`) && !HOMES[handle](render, surfaces)) {
+                missing.push(`${name} -> ${handle}`)
+            }
+        }
+    }
+    return missing
+}
+
+describe("CP-ctx-062 T-FLAGS - every called home renders in all 56 configurations", () => {
+    it("the matrix is the CP's 56 configurations", () => {
+        assert.equal(CONFIGS.length, 56)
+        assert.equal(new Set(CONFIGS.map(label)).size, 56)
+    })
+
+    it("the calls are real: each description and schema value calls the homes the CP names", () => {
+        const surfaces = new Map(offered({ distill: true, compress: true, prune: true }))
+        const expected: Array<[string, Handle[]]> = [
+            ["compress description", ["Context Optimization", "Summary quality"]],
+            ["compress content.summary", ["Summary quality"]],
+            ["compress preserve", ["Anchors"]],
+            ["extract-distill description", ["Context Optimization", "Summary quality"]],
+            ["extract-distill targets[].extractions", ["Retention and readiness"]],
+            ["extract-distill targets[].distillation", ["Summary quality"]],
+            ["prune description", ["Context Optimization"]],
+        ]
+        for (const [surface, handles] of expected) {
+            for (const handle of handles) {
+                assert.ok(surfaces.get(surface)?.includes(`**${handle}**`), `${surface} calls ${handle}`)
+            }
+        }
+        assert.ok(renderSystemPrompt(ALL_TOOLS).includes("**Anchors** contract"), "S04 calls Anchors")
+    })
+
+    it("CALIBRATION: a renamed home is reported as an unresolved call", () => {
+        const surfaces = offered({ distill: true, compress: true, prune: true })
+        assert.deepEqual(unresolvedCalls(renderSystemPrompt(ALL_TOOLS), surfaces), [])
+        const renamed = SYSTEM.replace("**Summary quality.**", () => "**Summary standards.**")
+        assert.notEqual(renamed, SYSTEM)
+        const broken = unresolvedCalls(processConditionals(renamed, ALL_TOOLS), surfaces)
+        assert.ok(broken.includes("compress description -> Summary quality"), broken.join("; "))
+        assert.ok(broken.includes("extract-distill targets[].distillation -> Summary quality"))
+    })
+
+    it("every configuration: each called home is held beside its caller, and no tag survives", () => {
+        for (const config of CONFIGS) {
+            const render = renderSystemPrompt(flagsOf(config))
+            assert.deepEqual(unresolvedCalls(render, offered(config)), [], label(config))
+            for (const tag of TAGS) {
+                assert.ok(!render.includes(`<${tag}>`) && !render.includes(`</${tag}>`), `${label(config)}: <${tag}>`)
+            }
+        }
+    })
+
+    it("every configuration: each gated clause renders exactly when its gate is open", () => {
+        const managed = "`managed` is the subset already produced by management"
+        const bodyProtected = (d: boolean, p: boolean): string =>
+            d && p
+                ? "; `body-protected` is the subset protected from `extract-distill` or `prune`."
+                : d
+                  ? "; `body-protected` is the subset protected from `extract-distill`."
+                  : p
+                    ? "; `body-protected` is the subset protected from `prune`."
+                    : "."
+        for (const c of CONFIGS) {
+            const render = renderSystemPrompt(flagsOf(c))
+            const has = (text: string): boolean => render.includes(text)
+            const at = label(c)
+            const bodyTools = c.distill || c.prune
+            assert.equal(has("**Anchors** contract"), c.compress && c.taskCompressAnchored, `${at}: S04 Anchors call`)
+            assert.equal(
+                has("To fold a protected Task return into the summary, promote its message first."),
+                c.compress && c.taskCompressAnchored && c.promotionEnabled,
+                `${at}: S04 promote clause`,
+            )
+            for (const affordance of [
+                "`icm-cmd promote <ref> [<ref> ...]`",
+                "Promote managed content when it warrants further refinement.",
+                "*carefully determine* whether to promote it",
+                "; `icm-cmd promote` operates within it",
+            ]) {
+                assert.equal(has(affordance), c.promotionEnabled, `${at}: ${affordance}`)
+            }
+            assert.equal(has("An asynchronous Task return has two addressing scales"), bodyTools, `${at}: S04 scales`)
+            assert.equal(has("region ref adds the tag it returned in"), bodyTools, `${at}: region ref`)
+            assert.equal(has("A compressed block is its `bN`."), c.prune || c.compress, `${at}: block ref`)
+            assert.equal(has("**User-authored messages are protected.**"), c.protectedUserMessages, `${at}: users`)
+            for (const sentence of [
+                "Compression is ready when understanding can be carried forward without the process that built it",
+                "A compression is a **thesis, not an abstract**",
+                "Choose a range that one synthesis can carry faithfully",
+            ]) {
+                assert.equal(has(sentence), c.compress, `${at}: ${sentence}`)
+            }
+            assert.ok(has(`${managed}${bodyProtected(c.distill, c.prune)}\n`), `${at}: S02's body-protected clause`)
+        }
+    })
+
+    it("every configuration: each §3.3 span renders whole, as its own conditionals resolve it", () => {
+        for (const config of CONFIGS) {
+            const render = renderSystemPrompt(flagsOf(config))
+            for (const [span, , proposed] of S_SPANS) {
+                if (proposed === "") continue
+                const expected = processConditionals(proposed, flagsOf(config))
+                if (expected !== "") assert.ok(render.includes(expected), `${label(config)}: ${span}`)
+            }
+        }
+    })
+
+    // S06 (CP §3.3) puts its compress-gated thesis sentence at the head of a line, so an agent
+    // without compress receives the rest of that line with one leading space. Implemented exactly
+    // as the fence reads - the fence is the authority - and reported with the implementation; it is
+    // cosmetic (Markdown ignores up to three leading spaces). Any OTHER stray whitespace fails here.
+    it("whitespace: no doubled space, tab or trailing space; the one leading space is S06's gated line", () => {
+        const gatedLine = CP.S06.split("\n").find((line) => line.startsWith("<compress>")) ?? ""
+        const tail = gatedLine.slice(gatedLine.indexOf("</compress>") + "</compress>".length)
+        assert.ok(tail.startsWith(" Could the result"), "the fence's gated line is where the space comes from")
+        for (const config of CONFIGS) {
+            const lines = renderSystemPrompt(flagsOf(config)).split("\n")
+            const at = label(config)
+            assert.deepEqual(lines.filter((line) => /\S {2,}\S/.test(line)), [], `${at}: doubled space`)
+            assert.deepEqual(lines.filter((line) => /\t|[ ]$/.test(line)), [], `${at}: tab or trailing space`)
+            assert.deepEqual(
+                lines.filter((line) => /^\s/.test(line) && line.trim() !== ""),
+                config.compress ? [] : [tail],
+                `${at}: leading whitespace`,
+            )
+        }
+    })
+
+    it("awareness off: How ICM Communicates drops out and every home stays", () => {
+        const render = renderSystemPrompt({ ...ALL_TOOLS, contextAwareness: false })
+        assert.ok(!render.includes("## How ICM Communicates"))
+        assert.ok(renderSystemPrompt(ALL_TOOLS).includes("## How ICM Communicates"), "CALIBRATION: on renders it")
+        assert.deepEqual(unresolvedCalls(render, offered(ALL_TOOLS)), [])
+        for (const tag of TAGS) assert.ok(!render.includes(`<${tag}>`), `<${tag}>`)
+    })
+
+    it("cyclic: mode-cyclic follows the shared text and every home stays", () => {
+        const render = renderSystemPrompt({ ...ALL_TOOLS, modeOptimize: false })
+        assert.ok(render.endsWith(`\n\n${MODE_CYCLIC.trim()}`), "the cyclic body closes the prompt")
+        assert.ok(!render.includes(MODE_OPTIMIZE.trim()), "and the optimize body is absent")
+        assert.deepEqual(unresolvedCalls(render, offered(ALL_TOOLS)), [])
+        for (const home of ["**Summary quality.**", "**Retention and readiness.**", "## Context Optimization"]) {
+            assert.equal(count(render, home), 1, home)
+        }
+    })
+})
+
+// --- G01 through the real generator (T-BUILD) ------------------------------------------------------
+
+describe("CP-ctx-062 G01 - the provenance strip through the real generator (T-BUILD)", () => {
+    const GENERATOR = "scripts/generate-prompts.ts"
+    const working = readFileSync(join(ROOT, GENERATOR), "utf8")
+    /** The control: the working generator with exactly the G01 line reverted to the bare read. */
+    const preG01 = working.replace(G01_PROPOSED, () => G01_CURRENT)
+
+    /** Hand-authored [file, annotated source, the plain source G01 must reduce it to]. */
+    const STRIPPED: Array<[string, string, string]> = [
+        ["g01-lf.md", "<!-- Edited by: probe -->\nLine one\n\nLine two\n", "Line one\n\nLine two\n"],
+        ["g01-crlf.md", "<!-- Edited by: probe -->\r\nLine one\r\nLine two\r\n", "Line one\r\nLine two\r\n"],
+        ["g01-multiline.md", "<!--\n  Edited by: probe\n  second line\n-->\nBody\n", "Body\n"],
+        ["g01-multiline-crlf.md", "<!-- a\r\nb -->\r\nBody\r\n", "Body\r\n"],
+        ["g01-indented.md", "  <!-- note -->  \nBody\n", "Body\n"],
+        ["g01-between.md", "One\n<!-- a -->\nTwo\n<!-- b -->\nThree\n", "One\nTwo\nThree\n"],
+        ["g01-eof-eol.md", "Body\n<!-- trailing -->\n", "Body\n"],
+        ["g01-eof-no-eol.md", "Body\n<!-- trailing -->", "Body\n"],
+    ]
+    /** Confusables G01 must leave byte-identical: no comment here is a standalone line. */
+    const SURVIVORS: Array<[string, string]> = [
+        ["g01-inline.md", "Text <!-- keep --> more\n"],
+        ["g01-trailing-text.md", "<!-- keep --> then text\n"],
+        ["g01-backticked.md", "`<!-- keep -->` is a literal\n"],
+        ["g01-two-inline.md", "<!-- a --> prose <!-- b -->\n"],
+        ["g01-unterminated.md", "<!-- never closed\nBody\n"],
+        [
+            "g01-template.md",
+            "Use `code`, ${x}, a \\ backslash, <system-reminder>r</system-reminder> and <compress>c</compress>\n",
+        ],
+    ]
+
+    const promptDir = join(ROOT, "lib", "prompts")
+    const realPrompts = readdirSync(promptDir).filter((file) => file.endsWith(".md"))
+    const annotated = new Map<string, string>()
+    const plain = new Map<string, string>()
+    const annotatedFiles: string[] = []
+    for (const file of realPrompts) {
+        const text = readFileSync(join(promptDir, file), "utf8")
+        annotated.set(file, text)
+        if (text.startsWith("<!-- Edited by:")) {
+            plain.set(file, text.slice(text.indexOf("\n") + 1))
+            annotatedFiles.push(file)
+        } else {
+            plain.set(file, text)
+        }
+    }
+    for (const [file, withComment, without] of STRIPPED) {
+        annotated.set(file, withComment)
+        plain.set(file, without)
+        annotatedFiles.push(file)
+    }
+    for (const [file, text] of SURVIVORS) {
+        annotated.set(file, text)
+        plain.set(file, text)
+    }
+
+    interface Run {
+        prompts: Map<string, string>
+        reader: string
+    }
+    const roots: string[] = []
+    /** Run a generator in a fresh root holding these prompts and the real archive-reader templates. */
+    function generate(generator: string, prompts: Map<string, string>): Run {
+        const root = mkdtempSync(join(tmpdir(), "icm-g01-"))
+        roots.push(root)
+        const templates = join(root, "scripts", "templates", "archive-reader")
+        mkdirSync(templates, { recursive: true })
+        mkdirSync(join(root, "lib", "prompts"), { recursive: true })
+        writeFileSync(join(root, GENERATOR), generator)
+        const source = join(ROOT, "scripts", "templates", "archive-reader")
+        for (const file of readdirSync(source)) copyFileSync(join(source, file), join(templates, file))
+        for (const [file, text] of prompts) writeFileSync(join(root, "lib", "prompts", file), text)
+        const child = spawnSync(process.execPath, ["--import", "tsx", join(root, GENERATOR)], {
+            cwd: ROOT,
+            encoding: "utf8",
+        })
+        assert.equal(child.status, 0, child.stderr)
+        const codegen = join(root, "lib", "prompts", "_codegen")
+        const out = new Map<string, string>()
+        for (const file of readdirSync(codegen)) out.set(file, readFileSync(join(codegen, file), "utf8"))
+        const reader = readFileSync(join(root, "lib", "log-maintenance", "_codegen", "reader.generated.ts"), "utf8")
+        return { prompts: out, reader }
+    }
+    const generated = (file: string): string => file.replace(/\.md$/, ".generated.ts")
+
+    let baseline!: Run // the pre-G01 generator on plain sources
+    let strippedRun!: Run // G01 on annotated sources
+    let plainRun!: Run // G01 on plain sources
+    let unstripped!: Run // NEGATIVE CONTROL: the pre-G01 generator on annotated sources
+    before(() => {
+        baseline = generate(preG01, plain)
+        strippedRun = generate(working, annotated)
+        plainRun = generate(working, plain)
+        unstripped = generate(preG01, annotated)
+    })
+    after(() => {
+        for (const root of roots) rmSync(root, { recursive: true, force: true })
+    })
+
+    it("the control generator is the working one with exactly the G01 line reverted", () => {
+        assert.equal(count(working, G01_PROPOSED), 1)
+        assert.notEqual(preG01, working)
+        assert.ok(admitsGenerator(preG01, working), "the working generator is the control plus exactly G01")
+        assert.ok(annotatedFiles.filter((file) => realPrompts.includes(file)).length >= 4)
+    })
+
+    it("every prompt module is byte-identical: pre-G01 on plain = G01 on annotated = G01 on plain", () => {
+        assert.equal(baseline.prompts.size, plain.size)
+        for (const file of plain.keys()) {
+            const expected = baseline.prompts.get(generated(file))
+            assert.ok(expected, `${file} generated`)
+            assert.equal(strippedRun.prompts.get(generated(file)), expected, `${file}: annotated = plain`)
+            assert.equal(plainRun.prompts.get(generated(file)), expected, `${file}: G01 leaves plain alone`)
+        }
+    })
+
+    it("NEGATIVE CONTROL: without G01 each annotated comment reaches its payload; nothing else moves", () => {
+        for (const file of plain.keys()) {
+            const control = unstripped.prompts.get(generated(file)) ?? ""
+            if (annotatedFiles.includes(file)) {
+                assert.notEqual(control, baseline.prompts.get(generated(file)), `${file} differs without G01`)
+                assert.ok(control.includes("<!--"), `${file}: its comment is in the unstripped payload`)
+            } else {
+                assert.equal(control, baseline.prompts.get(generated(file)), `${file} has nothing to strip`)
+            }
+        }
+    })
+
+    it("confusable comments, template syntax and conditional tags survive byte for byte", () => {
+        for (const [file] of SURVIVORS) {
+            assert.equal(
+                strippedRun.prompts.get(generated(file)),
+                baseline.prompts.get(generated(file)),
+                `${file} is untouched`,
+            )
+        }
+        const inline = strippedRun.prompts.get("g01-inline.generated.ts") ?? ""
+        assert.ok(inline.includes("Text <!-- keep --> more"), "an inline literal remains")
+        const open = strippedRun.prompts.get("g01-unterminated.generated.ts") ?? ""
+        assert.ok(open.includes("<!-- never closed"), "an unterminated opener swallows nothing")
+        const template = strippedRun.prompts.get("g01-template.generated.ts") ?? ""
+        assert.ok(template.includes("<system-reminder>r</system-reminder> and <compress>c</compress>"))
+    })
+
+    it("the archive-reader module is unchanged by G01, and the harness reproduces the worktree's", () => {
+        assert.equal(strippedRun.reader, baseline.reader)
+        assert.equal(plainRun.reader, baseline.reader)
+        assert.equal(unstripped.reader, baseline.reader)
+        const worktree = readFileSync(join(ROOT, "lib", "log-maintenance", "_codegen", "reader.generated.ts"), "utf8")
+        assert.equal(baseline.reader, worktree)
+    })
+
+    it("no generated prompt module in the worktree carries provenance or a comment", () => {
+        const codegen = join(promptDir, "_codegen")
+        for (const file of readdirSync(codegen)) {
+            const text = readFileSync(join(codegen, file), "utf8")
+            assert.ok(!text.includes("Edited by"), `${file}: no provenance`)
+            assert.ok(!text.includes("<!--"), `${file}: no comment`)
+        }
+    })
+
+    it("CALIBRATION: admitsGenerator admits the pin and the pin plus exactly G01 - nothing else", () => {
+        assert.ok(admitsGenerator(preG01, preG01), "identity")
+        assert.ok(admitsGenerator(preG01, working), "the pin plus G01")
+        assert.ok(admitsGenerator(lf(preG01).replaceAll("\n", "\r\n"), lf(working)), "EOL-blind")
+        const edited = working.replace(G01_PROPOSED, () => G01_PROPOSED.replace("/gm", () => "/g"))
+        assert.ok(!admitsGenerator(preG01, edited), "G01 with one character changed")
+        assert.ok(!admitsGenerator(preG01, `${working}// another edit\n`), "G01 plus another edit")
+        assert.ok(!admitsGenerator(preG01, working.replace(G01_PROPOSED, () => "")), "G01 line removed")
+        const twice = preG01.replace(G01_CURRENT, () => `${G01_CURRENT}\n${G01_CURRENT}`)
+        assert.ok(!admitsGenerator(twice, twice.replace(G01_CURRENT, () => G01_PROPOSED)), "an ambiguous pin")
+    })
+})

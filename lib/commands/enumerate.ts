@@ -839,9 +839,9 @@ export interface EnabledOps {
 /**
  * What a row states about one occurrence — its EXCEPTIONS only (§5.3, U-8).
  *
- * `protectedOps` empty, `queued` null and `withheld` false together mean "currently eligible for
- * every enabled operation that applies to its form". Absence states eligibility; there is no
- * `eligible` token, and neither `queued` nor a hold implies eligibility either.
+ * The row reports protection, holds, address availability, queued work and withholding.
+ * An absent protection field is not a complete targetability verdict; applicability and
+ * address availability remain independent. No `eligible` token is rendered.
  */
 export interface RowAuthority {
     readonly protectedOps: readonly EnabledOp[]
@@ -1247,9 +1247,7 @@ export function capCodePoints(s: string, max: number): string {
  *
  * Fields are `;`-separated and the size breakdown follows the total after `:`. Only exceptions are
  * rendered: `managed` appears only when nonzero, `protected:` only when protected, the hold
- * parenthetical only when promotion cannot release it. A row showing none of them is currently
- * eligible for every enabled operation that applies to its form — absence states eligibility, and
- * no `eligible` token is ever emitted.
+ * parenthetical only when promotion cannot release it.
  */
 export function renderOccurrenceRow(
     occ: SpineOccurrence,

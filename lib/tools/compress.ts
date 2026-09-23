@@ -132,31 +132,30 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     startId: tool.schema
                         .string()
                         .describe(
-                            "Message or block ID marking the start of range (e.g., msg0003 or b1)",
+                            "Start of the inclusive range: a current msgNNNN or bN ref. Message IDs are stable within a session.",
                         ),
                     endId: tool.schema
                         .string()
                         .describe(
-                            "Message or block ID marking the end of range (e.g., msg0015 or b2)",
+                            "Last message or block in the range, at or after startId. Equal message IDs define a single-message range.",
                         ),
                     summary: tool.schema
                         .string()
                         .describe(
-                            "Complete technical summary replacing the range's eligible messages; carries any block in the range whose (bN) ends a line",
+                            "Replacement synthesis for the range's eligible content, per **Summary quality**; carries any block in the range whose (bN) ends a line. Every block in the range must be carried or named in `replace`.",
                         ),
-                })
-                .describe("Compression details: ID boundaries and replacement summary"),
+                }),
             preserve: tool.schema
                 .array(tool.schema.string())
                 .optional()
                 .describe(
-                    "Refs within the selected range to keep beside the summary. Each ref must resolve to a message still present in the conversation. A message ref keeps every part of that message; a synchronous tool-output compound ref keeps that output with its message's text and reasoning, while other outputs in the message remain compress candidates unless independently protected or preserved.",
+                    "Refs within the range to retain; each must resolve to a message still in the conversation. A message ref keeps the whole message, and is how a Task callback is kept; a synchronous tool-output compound ref keeps that output as an anchor (see **Anchors**).",
                 ),
             replace: tool.schema
                 .array(tool.schema.string())
                 .optional()
                 .describe(
-                    'Eligible compressed-block IDs to replace within the range (e.g., ["b3"]) — their stored text is not carried into the summary',
+                    "Eligible block IDs in the range to replace with authored text rather than carry unchanged.",
                 ),
         },
         async execute(args, toolCtx) {

@@ -20,8 +20,9 @@ import { renderSystemPrompt, loadPrompt, type ToolFlags } from "../lib/prompts/i
  *   RET - a NO-CHANGE ruling still holds. Per 4.15.10 the NO-CHANGE rulings are contract and
  *         are regression-tested like the changes; a silent loss here is a contract breach.
  *
- * Flags: rendered with every tool enabled. `system.md:12` (S-2's retained index line) sits
- * inside a <compress> conditional, so a compress-disabled render would vacuously pass its RET.
+ * Flags: rendered with every tool enabled, promotion and Task anchoring included. Since
+ * CP-ctx-062, the S04/S05/S06/S07 homes carry <compress>, <task-compress-anchored> and
+ * <promotion-enabled> conditionals, so a narrower render would vacuously pass their pins.
  */
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
@@ -50,17 +51,52 @@ const system = () => renderSystemPrompt(ALL_TOOLS)
 // this paragraph, is disjoint from both CP-033 spans, and must be carried byte-exact.
 // CP-040 edits neither span; if a later CP rewrites this sentence again, advance the constant
 // and keep the adjacency assertion, never the reverse.
+//
+// CP-ctx-062 §3.3 S04 then replaced the whole paragraph carrying S-7 and S-1, so their
+// composition has no surface left to hold it. Each sentence's FUNCTION moved to a single home:
+// S-7's content-versus-block reach to prune's own description (P), S-1's scale rule to the
+// `preserve` argument description (D05) and compress's **Anchors** contract. The adjacency pin
+// therefore moves to the paragraph that replaced them, and both retired sentences are pinned
+// ABSENT from the shared prompt so neither survives as a second, drifting home.
 const S7 =
     "Prune removes a tool output's content, or an eligible block, when it carries no signal forward."
-const S1 =
-    "`preserve` keeps a message whole by its message ref. By a tool output's compound ref it keeps that output with its message's reasoning and text; the message's other tool outputs are removed unless protected from compression. A protected task return is kept the same way without your naming it: compression flows *around* it. To consolidate a finished Task-bearing message *into* the summary, `icm-cmd promote` it first, then compress."
+const S1_OPENING = "`preserve` keeps a message whole by its message ref."
+const REACH =
+    "**Choose by reach.** Locate the signal to refine, or the recoverable capacity. Select an instrument whose defined reach covers it."
 
-describe("CP-038 4.15.1 - system.md (S-1, S-6, S-7)", () => {
-    it("S-7 + S-1 land as ONE composed edit, S-7 immediately followed by S-1 byte-identical", () => {
-        // The composition assertion 4.15.1 requires. S-7 rewrites the sentence that
-        // immediately precedes the clause S-1 replaces; shipping either alone would leave
-        // the other's match to fail. Asserting adjacency is what pins them as one edit.
-        assert.ok(system().includes(`${S7} ${S1}`), "S-7 must be immediately followed by S-1")
+describe("CP-038 4.15.1 - system.md (S-1, S-6, S-7), as re-homed by CP-ctx-062", () => {
+    it("S-7 + S-1's functions live at their single homes; the reach rule leads straight into the Anchors call", () => {
+        const s = system()
+        // ALL_TOOLS enables compress, Task anchoring and promotion, so S04 renders whole.
+        assert.ok(
+            s.includes(
+                `${REACH} A protected Task return follows the compress tool's **Anchors** contract: compression flows *around* it.`,
+            ),
+            "the reach rule is immediately followed by the Anchors call",
+        )
+        assert.ok(!s.includes(S7), "S-7's sentence left the shared prompt")
+        assert.ok(!s.includes(S1_OPENING), "S-1's preserve rule left the shared prompt")
+        // S-7's content-versus-block reach, at its home.
+        assert.ok(
+            loadPrompt("prune-tool-spec").includes(
+                "`prune` stages removal of a tool output's content or asynchronous Task-return region, leaving a stub, or removal of an eligible compressed block in full.",
+            ),
+            "S-7 home",
+        )
+        // S-1's scale rule, at its homes: whole message versus synchronous anchor, and the
+        // selective sibling outcome.
+        assert.ok(
+            src("lib/tools/compress.ts").includes(
+                "A message ref keeps the whole message, and is how a Task callback is kept; a synchronous tool-output compound ref keeps that output as an anchor (see **Anchors**).",
+            ),
+            "S-1 home (D05)",
+        )
+        assert.ok(
+            loadPrompt("compress-tool-spec").includes(
+                "A synchronous anchor stays with its message's reasoning and text; that message's other outputs remain compress candidates unless independently protected or preserved.",
+            ),
+            "S-1 home (Anchors)",
+        )
     })
 
     it("S-6 carries the adopted term `recoverable`, not the authority token", () => {
@@ -77,36 +113,74 @@ describe("CP-038 4.15.1 - system.md (S-1, S-6, S-7)", () => {
         assert.ok(!s.includes("they stay as anchors while the eligible surrounding process consolidates"))
     })
 
-    it("RET: the S-2..S-5 NO-CHANGE rulings survive", () => {
+    it("RET: the S-2..S-5 NO-CHANGE rulings survive, at their CP-ctx-062 homes", () => {
         const s = system()
+        const c = loadPrompt("compress-tool-spec")
         assert.ok(s.includes("Context management decisions are irreversible."), "S-5")
         assert.ok(s.includes("the same deliberation as any irreversible operation"), "S-3")
-        assert.ok(s.includes("Replaces the raw sequence with your summary."), "S-2")
-        assert.ok(s.includes("A compression replaces its whole range with your summary"), "S-4")
-        // S-7 changed two words in this paragraph; the reach contrast four clauses earlier
-        // is what makes `whole` non-load-bearing, so it must survive untouched.
-        assert.ok(s.includes("Extract-distill works *inside* a tool output"), "S-7 reach contrast")
+        // S-2 lived in the tool inventory (CP-ctx-062 S01 deleted it) and S-4 in the compression-
+        // summary paragraph (S06 replaced it). Each ruling survives at the single home that took
+        // its function: compress's effect on its own description, the load-bearing property on
+        // **Summary quality**. The retired wordings are pinned absent, not kept beside them.
+        assert.ok(
+            c.includes(
+                "it stages replacement of a contiguous conversation range with a supplied synthesis of its eligible content.",
+            ),
+            "S-2 home",
+        )
+        assert.ok(
+            s.includes("**Summary quality.** Authored distillation and compression are load-bearing"),
+            "S-4 home",
+        )
+        assert.ok(!s.includes("Replaces the raw sequence with your summary."), "S-2 retired wording")
+        assert.ok(!s.includes("A compression replaces its whole range with your summary"), "S-4 retired wording")
+        // S-7's reach contrast: each instrument's reach is defined once, on its own description,
+        // and the shared rule selects by that defined reach.
+        assert.ok(
+            loadPrompt("extract-distill-tool-spec").includes(
+                "stages replacement of a tool output's content or asynchronous Task-return region",
+            ),
+            "S-7 reach contrast (extract-distill)",
+        )
+        assert.ok(
+            c.includes("`compress` is the one instrument that reaches reasoning and dialogue"),
+            "S-7 reach contrast (compress)",
+        )
+        assert.ok(s.includes("Select an instrument whose defined reach covers it."), "S-7 reach rule")
     })
 })
 
 describe("CP-038 4.15.2 + CP-ctx-048 - compress.md", () => {
     const compress = () => loadPrompt("compress-tool-spec")
 
-    it("POS: every surviving proposed compress.md span landed", () => {
+    it("POS: the functions CP-038's compress.md spans carried landed at CP-ctx-062's wording", () => {
+        // CP-ctx-062 §3.2 C replaced the whole description; its exact bytes are pinned in
+        // prompt-optimization-contract.test.ts. These are the CP-038 span functions, re-pointed.
         const c = compress()
-        assert.ok(c.includes("replacing the messages in the range"), "C-0")
-        assert.ok(c.includes("identified by message or compressed-block IDs."), "C-8")
-        assert.ok(c.includes("Protected anchors are retained"), "C-1 header")
-        assert.ok(c.includes("keeping its message's reasoning and assistant text."), "C-1 retention unit")
+        const schema = src("lib/tools/compress.ts")
         assert.ok(
-            c.includes(
-                "An anchor passes through any compress range while the eligible surrounding messages consolidate into your summary.",
-            ),
-            "C-2",
+            c.includes("stages replacement of a contiguous conversation range with a supplied synthesis of its eligible content."),
+            "C-0 range effect over eligible content",
         )
-        assert.ok(c.includes("are the anchors your summary consolidates around"), "C-3 surviving bullet")
+        assert.ok(
+            schema.includes("Start of the inclusive range: a current msgNNNN or bN ref."),
+            "C-8 message-or-block IDs (D01)",
+        )
+        assert.ok(c.includes("An output protected from compression is an **anchor**."), "C-1 anchor rule")
+        assert.ok(
+            c.includes("A synchronous anchor stays with its message's reasoning and text"),
+            "C-1 retention unit",
+        )
+        assert.ok(
+            c.includes("A trajectory-complete range consolidates cleanly around its anchors."),
+            "C-2 capability",
+        )
+        assert.ok(c.includes("`preserve` names additional anchors or whole messages to retain."), "C-3")
         assert.ok(c.includes("where its text belongs"), "C-9")
-        assert.ok(c.includes("boundary must resolve"), "C-10")
+        assert.ok(
+            schema.includes("Last message or block in the range, at or after startId."),
+            "C-10 boundary order (D02)",
+        )
     })
 
     it("CP-ctx-048 removes the duplicate format rendering without losing prompt or schema homes", () => {
@@ -115,10 +189,10 @@ describe("CP-038 4.15.2 + CP-ctx-048 - compress.md", () => {
         assert.ok(!c.includes("`topic`: Short label"))
         assert.ok(!c.includes("To preserve specific tool outputs within a range"))
 
-        // Retained prompt method: protected anchors and compressed-block disposition remain taught.
-        assert.ok(c.includes("Protected anchors are retained"))
-        assert.ok(c.includes("When your compress range contains previously compressed blocks"))
-        // RE-PINNED by CP-ctx-063 C5 — the carry form is now positional.
+        // Retained prompt method: anchors keep their own section; compressed-block disposition is
+        // taught where it is discharged — the carry FORM here (CP-ctx-063 C5, guarded token), the
+        // must-carry-or-replace OBLIGATION on `content.summary` (CP-ctx-062 D03).
+        assert.ok(c.includes("## Anchors"))
         assert.ok(c.includes("end a line with `(bN)` where its text belongs"))
 
         // Registered schema remains the argument-shape home; these are top-level siblings in source.
@@ -126,6 +200,7 @@ describe("CP-038 4.15.2 + CP-ctx-048 - compress.md", () => {
         assert.ok(schema.includes("content: tool.schema"))
         assert.ok(schema.includes("preserve: tool.schema"))
         assert.ok(schema.includes("replace: tool.schema"))
+        assert.ok(schema.includes("Every block in the range must be carried or named in `replace`."))
     })
 
     it("NEG: every superseded compress.md form is absent", () => {
@@ -148,19 +223,47 @@ describe("CP-038 4.15.2 + CP-ctx-048 - compress.md", () => {
         assert.ok(!c.includes("not surgical part-only retention"), "Block 11: :20 sentence deleted")
     })
 
-    it("RET: C-4/C-5 and the untouched neighbours survive", () => {
+    it("RET: C-4/C-5 and the untouched neighbours survive, at their CP-ctx-062 homes", () => {
         const c = compress()
-        assert.ok(c.includes("Compress is *irreversible*"), "C-3 sentence 1")
+        // Pin map :154 (P01) - irreversibility's PROPERTY moved from compress-local text to the
+        // shared "Context management decisions are irreversible." sentence. It must reach every
+        // agent that can stage, so it is checked in all seven nonempty staging-tool subsets: this
+        // is the negative against losing it entirely, not only the all-tools render.
+        let subsets = 0
+        for (const distill of [false, true]) {
+            for (const compressOn of [false, true]) {
+                for (const prune of [false, true]) {
+                    if (!distill && !compressOn && !prune) continue
+                    subsets++
+                    const rendered = renderSystemPrompt({
+                        ...ALL_TOOLS,
+                        distill,
+                        compress: compressOn,
+                        prune,
+                    })
+                    assert.ok(
+                        rendered.includes("**Context management decisions are irreversible.**"),
+                        `shared irreversibility renders for distill=${distill} compress=${compressOn} prune=${prune}`,
+                    )
+                }
+            }
+        }
+        assert.equal(subsets, 7)
+        // The compress-local restatements are retired, not kept as drifting second homes.
+        assert.ok(!c.includes("Compress is *irreversible*"), "C-3 sentence 1 retired")
         assert.ok(
-            c.includes("Compression is **irreversible**. The summary permanently replaces the original."),
-            "C-4",
+            !c.includes("Compression is **irreversible**. The summary permanently replaces the original."),
+            "C-4 retired",
         )
-        assert.ok(c.includes("signal lost is *irreversible*"), "C-5")
+        assert.ok(!c.includes("signal lost is *irreversible*"), "C-5 retired")
+        // C-2: the capability claim CP-ctx-062 restored to **Anchors** (§11.1 C:17); the
+        // CP-ctx-054 / CP-ctx-047 Block 11 wording it replaced is gone.
+        assert.ok(c.includes("A trajectory-complete range consolidates cleanly around its anchors."), "C-2")
         assert.ok(
-            c.includes(
+            !c.includes(
                 "An anchor passes through any compress range while the eligible surrounding messages consolidate into your summary.",
             ),
-            "CP-ctx-054 C-2 rule, as amended by CP-ctx-047 Block 11",
+            "C-2 retired wording",
         )
         assert.ok(
             !c.includes(
@@ -168,17 +271,26 @@ describe("CP-038 4.15.2 + CP-ctx-048 - compress.md", () => {
             ),
             "superseded default-Task claim is absent",
         )
-        // RE-PINNED by CP-ctx-063 C5a. C-9's ":53 NO CHANGE" premise is SUPERSEDED: under C1 a
-        // *reference* is exactly what does NOT carry, so the sentence that told the agent to
-        // "reference them ... using `(bN)` placeholders" had to go. Both halves of the line are
-        // still pinned byte-present — only their text moved.
-        //
-        // NOTE: these two assertions are surfaces CP-ctx-063's §3 fixture census did not
-        // enumerate; found during implementation and reported rather than silently fixed.
-        assert.ok(c.includes("you **must** carry each in your summary or name it in `replace`"), "C-9 :53")
+        // RE-PINNED by CP-ctx-063 C5a, then by CP-ctx-062 D03 (SF36): the must-carry-or-replace
+        // OBLIGATION is stated on `content.summary`, the argument that discharges it, while the
+        // positional FORM stays once on compress's description. The old :53 sentences are gone.
         assert.ok(
-            c.includes("The system validates that every block in the range is carried or replaced"),
-            "C-9 :53",
+            src("lib/tools/compress.ts").includes(
+                "Every block in the range must be carried or named in `replace`.",
+            ),
+            "C-9 obligation (D03)",
+        )
+        assert.ok(
+            c.includes("To carry a block, end a line with `(bN)` where its text belongs."),
+            "C-9 form (C)",
+        )
+        assert.ok(
+            !c.includes("you **must** carry each in your summary or name it in `replace`"),
+            "C-9 :53 retired",
+        )
+        assert.ok(
+            !c.includes("The system validates that every block in the range is carried or replaced"),
+            "C-9 :53 retired",
         )
     })
 })
@@ -187,39 +299,96 @@ describe("CP-038 4.15.3 / 4.15.4 - prune.md (P-1) and extract-distill.md (E-1, E
     it("P-1 scopes the deletion claim to the output's content", () => {
         const p = loadPrompt("prune-tool-spec")
         assert.ok(p.includes("a tool output's content"))
-        assert.ok(p.includes("leaving a short stub in its place"))
+        // CP-ctx-062 §3.2 P keeps the stub effect and the whole-block effect distinct (§11.1 P:1).
+        assert.ok(p.includes("leaving a stub"))
+        assert.ok(p.includes("or removal of an eligible compressed block in full"))
+        assert.ok(!p.includes("leaving a short stub in its place"), "retired P:1 wording")
         assert.ok(!p.includes("Removes tool outputs from context entirely"))
     })
 
-    it("E-1 gives the re-refinement home prune's participation", () => {
-        assert.ok(loadPrompt("extract-distill-tool-spec").includes("or prune it when nothing does"))
+    it("E-1: the re-refinement home, prune's participation included, is the shared prompt", () => {
+        // CP-ctx-062 §11.1 ED:16-20: extract-distill no longer carries its own promote tutorial.
+        // Re-refinement of managed content is homed once, in the promotion paragraph (S12), and
+        // current fitness (S05) names prune's part: material with no signal the work ahead needs.
+        const s = system()
+        assert.ok(s.includes("Promote managed content when it warrants further refinement."), "S12")
+        assert.ok(
+            s.includes("refining it again — dropping what no longer serves — is genuine optimization"),
+            "S05 re-refinement",
+        )
+        assert.ok(s.includes("prune material with no signal needed for the work ahead"), "S05 prune")
+        const e = loadPrompt("extract-distill-tool-spec")
+        assert.ok(!e.includes("or prune it when nothing does"), "retired ED tutorial")
+        assert.ok(!e.includes("promote it back to eligible"), "retired ED tutorial")
     })
 
     it("E-4 removes the substring tier the runtime does not implement", () => {
+        // CP-ctx-062 D07 moved the matching statement from the description to the `extractions`
+        // argument: exact, then case-insensitive, within each target.
+        const d = src("lib/tools/distill.ts")
+        assert.ok(d.includes("Matching within each target is exact, then case-insensitive."))
+        assert.ok(!d.includes("then substring"))
         const e = loadPrompt("extract-distill-tool-spec")
-        assert.ok(e.includes("the system tries case-insensitive. Choose boundaries that"))
         assert.ok(!e.includes("then substring"))
+        assert.ok(
+            !e.includes("the system tries case-insensitive. Choose boundaries that"),
+            "retired ED wording",
+        )
     })
 
-    it("RET: E-3's function word survives the E-4 edit", () => {
-        // Source wraps as "management is\nirreversible"; normalize before asserting.
+    it("RET: E-3's function word survives, at the shared home", () => {
+        // CP-ctx-062 §11.1 ED:49-53 and C:36: the extract-distill-local "management is
+        // irreversible" is retired, and the property is the shared sentence. A distill-only agent
+        // must still receive it, so it is asserted on that render.
+        const distillOnly = renderSystemPrompt({ ...ALL_TOOLS, compress: false, prune: false })
+        assert.ok(distillOnly.includes("Context management decisions are irreversible."), "E-3")
+        // Source wrapped as "management is\nirreversible"; normalize before asserting absence.
         const e = loadPrompt("extract-distill-tool-spec").replace(/\s+/g, " ")
-        assert.ok(e.includes("management is irreversible"), "E-3")
+        assert.ok(!e.includes("management is irreversible"), "retired ED wording")
     })
 })
 
 describe("CP-038 4.15.9 - compress argument-schema describes", () => {
     it("summary and preserve describes carry the settled text", () => {
         const s = src("lib/tools/compress.ts")
-        // Behavior pin only: the deleted prose sentence was not byte-identical to this describe.
-        assert.ok(s.includes("Complete technical summary replacing the range's eligible messages"))
-        // CP-ctx-061 BLOCK 16 — the describe now states the current-parent requirement and the
-        // SELECTIVE sibling outcome, which the retired text got backwards ("removed unless
-        // protected from compression" omitted `preserve` as an independent basis).
+        // CP-ctx-062 D03 and D05 replaced both describes whole, so both are pinned byte-exact over
+        // the WHOLE value. D03 calls **Summary quality**, keeps CP-ctx-063's guarded carry token,
+        // and states the must-carry-or-replace obligation at the argument that discharges it.
         assert.ok(
             s.includes(
+                "Replacement synthesis for the range's eligible content, per **Summary quality**; carries any block in the range whose (bN) ends a line. Every block in the range must be carried or named in `replace`.",
+            ),
+            "D03",
+        )
+        // D05 keeps CP-ctx-061 BLOCK 16's two constraints — the current-parent requirement and the
+        // synchronous compound restriction — and names the whole-message ref as how a Task
+        // callback is kept. The SELECTIVE sibling outcome BLOCK 16 corrected ("removed unless
+        // protected from compression" omitted `preserve` as an independent basis) is now stated
+        // once, on compress's **Anchors** section.
+        assert.ok(
+            s.includes(
+                "Refs within the range to retain; each must resolve to a message still in the conversation. A message ref keeps the whole message, and is how a Task callback is kept; a synchronous tool-output compound ref keeps that output as an anchor (see **Anchors**).",
+            ),
+            "D05",
+        )
+        assert.ok(
+            loadPrompt("compress-tool-spec").includes(
+                "that message's other outputs remain compress candidates unless independently protected or preserved.",
+            ),
+            "independent siblings, at the Anchors home",
+        )
+        // The describes D03 and D05 replaced, each as its COMPLETE value (see the note below).
+        assert.ok(
+            !s.includes(
+                "Complete technical summary replacing the range's eligible messages; carries any block in the range whose (bN) ends a line",
+            ),
+            "retired CP-ctx-063 C6 summary describe",
+        )
+        assert.ok(
+            !s.includes(
                 "Refs within the selected range to keep beside the summary. Each ref must resolve to a message still present in the conversation. A message ref keeps every part of that message; a synchronous tool-output compound ref keeps that output with its message's text and reasoning, while other outputs in the message remain compress candidates unless independently protected or preserved.",
             ),
+            "retired CP-ctx-061 preserve describe",
         )
         assert.ok(
             !s.includes(
@@ -343,7 +512,8 @@ describe("CP-038 §19 item 32 - the tag stays matchable, the guidance stays at t
         // POS: the tag itself legitimately survives here — it is what the agent's own managed
         // output is labelled with, and its presence is why the failure template can say the
         // tag is matchable. Without this the negatives above could pass on an empty read.
-        assert.ok(e.includes("tagged `[extract-distill output]`"))
+        // CP-ctx-062 §3.2 ED names it in the definition sentence.
+        assert.ok(e.includes("managed content marked `[extract-distill output]`"))
     })
 
     it("the failure-moment template is the one that carries it", () => {

@@ -2773,10 +2773,22 @@ describe("CP-037 C-6.1 — the protected-user-messages conditional", () => {
         // `false` would encode the wrong one. `compress.md` ships inside the compress TOOL
         // DESCRIPTION, a module-level constant evaluated before config exists, so no gate can
         // reach it (SAMS :1002). Condition-scoped prose is true under both configurations.
+        //
+        // CP-ctx-062 §3.2 C re-homed the sentence in the description's **Anchors** contract, still
+        // condition-scoped ("a protected user-authored message"). Its promote-to-fold half moved to
+        // where promotion is taught and can be gated: the system prompt's scrutiny passage
+        // ("A promoted one is reachable by compress alone.", pinned by the T-10 tests above).
         const spec = loadPrompt("compress-tool-spec")
-        assert.match(spec, /Where a user-authored message in a range is protected, it passes through/)
-        assert.match(spec, /makes it eligible, and your summary replaces it/)
+        assert.match(
+            spec,
+            /A protected asynchronous Task callback, or a protected user-authored message, stays whole\./,
+        )
         assert.equal(spec.includes("<protected-user-messages>"), false, "no tag in a tool spec")
+        assert.equal(
+            spec.includes("Where a user-authored message in a range is protected"),
+            false,
+            "the retired sentence is gone, not kept beside its replacement",
+        )
     })
 
     it("compress.md states the behavior directly, not by reference to task returns", () => {

@@ -49,7 +49,7 @@ for (const mdFile of mdFiles) {
     const constName = baseName.toUpperCase().replace(/-/g, "_")
     const tsPath = join(CODEGEN_DIR, `${baseName}.generated.ts`)
 
-    const content = readFileSync(mdPath, "utf-8")
+    const content = readFileSync(mdPath, "utf-8").replace(/^[ \t]*<!--(?:(?!-->)[\s\S])*-->[ \t]*(?:\r?\n|$)/gm, "")
 
     // Escape backticks and ${} template expressions for safe embedding in template literal
     const escaped = escapeForTemplateLiteral(content)

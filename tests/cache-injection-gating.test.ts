@@ -436,10 +436,11 @@ describe("discard-on-close notices for queued-but-unexecuted management", () => 
         assert.equal(state.stagedPrimaryTargets.size, 0, "staged targets cleared")
         assert.equal(state.executeCompletedPendingExit, false, "execute close flag cleared")
         assert.equal(Object.hasOwn(state.outputAuthority.outputs.revisions, "call-queued"), false, "queued records were not applied")
-        assert.match(
-            injected,
-            /1 queued operation\(s\) were discarded unexecuted — queued work applies only when you execute it\./,
-        )
+        // CP-ctx-062 R05: the exclusivity suffix is deleted, not reworded — overflow preflight can
+        // also apply a staged queue, so "applies only when you execute it" was false. The count
+        // and the discard fact stay; the negative keeps the retired claim from returning.
+        assert.match(injected, /1 queued operation\(s\) were discarded unexecuted\./)
+        assert.doesNotMatch(injected, /queued work applies only when you execute it/)
         assert.ok(
             logger.entries.some(
                 (entry: any) =>

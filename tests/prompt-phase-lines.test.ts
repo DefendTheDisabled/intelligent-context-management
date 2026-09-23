@@ -1,7 +1,12 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { renderSystemPrompt, renderResetPrompt, loadPrompt } from "../lib/prompts/index.js"
+import {
+    renderSystemPrompt,
+    renderResetPrompt,
+    loadPrompt,
+    processConditionals,
+} from "../lib/prompts/index.js"
 
 // ================================================================
 // Pass 3 (CP-ICM-injection-redesign §9 Stage B step 6): the static
@@ -97,17 +102,30 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
     it("renders the queue mental model, execute-management surfaces, and exact CLI-list block", () => {
         const rendered = renderSystemPrompt(allTools)
 
+        // CP-ctx-062 S08: the exclusive-application claim and the redundant bounded-operations
+        // reminder are deleted; staging, validation against the queue and whole-queue application
+        // stay. The deleted clauses are pinned absent so neither returns as a second claim.
         assert.match(
             rendered,
-            /\*\*Decisions stage; execution transforms\.\*\* During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built, and your context transforms only when you execute the queue: once, as a whole\. Plan in bounded operations as ever\. A queue you never execute is discarded when the phase closes\./,
+            /\*\*Decisions stage; execution transforms\.\*\* During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built\. `execute-management` applies the queue once, as a whole\./,
         )
+        assert.doesNotMatch(rendered, /your context transforms only when you execute the queue/)
+        assert.doesNotMatch(rendered, /A queue you never execute is discarded when the phase closes/)
         assert.match(
             rendered,
             /The management tools — extract-distill, compress, prune, and execute-management — are licensed only during a management phase/,
         )
-        assert.match(
+        // CP-ctx-062 S01 deleted the tools-list line; execute-management's own description is the
+        // home of its review-then-commit function.
+        assert.doesNotMatch(
             rendered,
             /- `execute-management`: Apply your queued operations as a single transformation — review the plan first, then commit it\./,
+        )
+        assert.ok(
+            loadPrompt("execute-management-tool-spec").includes(
+                "Apply your queued management operations as a single transformation.",
+            ),
+            "execute-management's description carries its function",
         )
         assert.ok(
             rendered.includes(
@@ -123,7 +141,7 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         )
     })
 
-    it("renders the five CP-ctx-055 prompt edits byte-exactly from source and generated strings", () => {
+    it("renders the five CP-ctx-055 prompt edits byte-exactly from source and generated strings, at their CP-ctx-062 homes", () => {
         const systemSource = readFileSync(
             new URL("../lib/prompts/system.md", import.meta.url),
             "utf8",
@@ -142,23 +160,44 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
 
         const p1 =
             "When you do manage, assess each operation — context management decisions warrant deliberation, and that deliberation belongs between calls."
+        // CP-ctx-062 S07 rewrote Right-size. The at-most-one-call and per-target-merit invariants
+        // stay pinned here; the compress-gated closing clause is pinned on its own, because the
+        // source carries the <compress> tag that the render resolves.
         const p2 =
-            "**Right-size operations.** Stage related work as several bounded operations in deliberate sequence rather than as one oversized call. Issue at most one management-tool call per message — several targets in one call. Each extract-distill target and each compression summary is text you generate in a single response, so a large call is a heavy generation — split it into clean, complete passes, each worth doing."
-        const p3 =
-            "Batch for impact — carry several candidates in one prune call rather than one candidate per call. A content-bearing tool output joins a prune batch only when assessment finds it is not worth extract-distilling."
+            "**Right-size operations.** Stage related work in deliberate, bounded passes; at most one management-tool call per message, with several targets allowed in a call. Size each pass for the text it must generate; give intricate material focused attention and batch straightforward targets without combining their merit judgments."
+        const p2Compress =
+            " Choose a range that one synthesis can carry faithfully; otherwise split it into coherent topics."
+        // P3 was prune.md's batch-merit sentence; CP-ctx-062 §11.1 P:17 homes its function on S07:
+        // execution batches, inclusion merit stays per target.
+        const p3 = "batch straightforward targets without combining their merit judgments"
         const p5 = "3. **Stage each batch**, then review the complete queue against your plan."
+        // CP-ctx-062 S08 deleted the exclusive-application claim and the bounded-operations reminder.
         const p6 =
-            "**Decisions stage; execution transforms.** During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built, and your context transforms only when you execute the queue: once, as a whole. Plan in bounded operations as ever. A queue you never execute is discarded when the phase closes."
+            "**Decisions stage; execution transforms.** During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built. `execute-management` applies the queue once, as a whole."
 
         for (const [label, source, shipped, expected] of [
             ["P1", systemSource, system, p1],
             ["P2", systemSource, system, p2],
-            ["P3", pruneSource, prune, p3],
+            ["P2 compress clause", systemSource, system, p2Compress],
+            ["P3", systemSource, system, p3],
             ["P5", resetSource, reset, p5],
             ["P6", systemSource, system, p6],
         ] as const) {
             assert.ok(source.includes(expected), `${label} source is byte-exact`)
             assert.ok(shipped.includes(expected), `${label} generated/shipping string is byte-exact`)
+        }
+        assert.ok(system.includes(p2 + p2Compress), "the compress clause closes Right-size when compress is offered")
+
+        // The CP-ctx-055 wordings CP-ctx-062 replaced are gone from every surface that held them.
+        for (const retired of [
+            "Stage related work as several bounded operations in deliberate sequence rather than as one oversized call.",
+            "Batch for impact — carry several candidates in one prune call rather than one candidate per call.",
+            "and your context transforms only when you execute the queue: once, as a whole.",
+        ]) {
+            assert.ok(!systemSource.includes(retired), `retired in system source: ${retired}`)
+            assert.ok(!pruneSource.includes(retired), `retired in prune source: ${retired}`)
+            assert.ok(!system.includes(retired), `retired in system render: ${retired}`)
+            assert.ok(!prune.includes(retired), `retired in prune description: ${retired}`)
         }
 
         assert.doesNotMatch(system, /Issue management-tool calls one to a message/)
@@ -169,17 +208,17 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
 
     it("renders CP-045 status and position wording byte-exactly", () => {
         const rendered = renderSystemPrompt(allTools)
-        // CP-ctx-047 Block 5 (E-04): the opening clause was rewritten because `pos ~N%` is no
-        // longer the only place a position appears — it is now an `enumerate` row's field, beside
-        // `<context-topology>`'s bands. Everything from "refining it rebuilds" onward is
-        // BYTE-UNCHANGED, which is the point of keeping this pin exact rather than loosening it to
-        // a regex: Block 5 was licensed to replace one sentence opening and nothing else.
+        // CP-ctx-047 Block 5 (E-04) rewrote this paragraph's opening so that `pos ~N%` names an
+        // `enumerate` row's field beside `<context-topology>`'s bands. CP-ctx-062 S09 then replaced
+        // the paragraph whole. The pin stays exact over the new text rather than loosening to a
+        // regex, and the Block 5 wording is pinned absent so it cannot return as a second home.
         const positionSentence =
-            "**Sequence by reprocessing cost.** An item's position — its band in `<context-topology>`, or `pos ~N%` on an `enumerate` row — marks how deep it sits from your context's foundation, a re-processing cost: refining it rebuilds everything from that depth forward, so the earliest items anchor a stable foundation while recent ones are nearly free to touch."
+            "**Sequence by reprocessing cost.** Position — a `<context-topology>` band or `pos ~N%` on an `enumerate` row — marks rebuild depth: the queue's deepest target determines where its single application rebuilds the conversation forward. Early content anchors a stable foundation; recent changes cost less. Let signal value decide what deserves refinement; prefer recent targets only among **equally adequate** choices. Under binding capacity, a cheaper operation that leaves the limit binding is not equivalent to one that resolves it. Apply this judgment to extract-distill, compress, and prune alike."
         const statusLine =
             "1. **Environmental status** — `[context: <used>/<limit> tokens (N%) | ~NK before model input limit]`: your usage as ICM last measured it — every management step when a figure is available; outside management, at the cadence your configuration sets. `icm-cmd context-status` returns a current figure on demand."
 
         assert.ok(rendered.includes(positionSentence), "position-hint disambiguation is exact")
+        assert.doesNotMatch(rendered, /An item's position — its band in `<context-topology>`/)
         assert.ok(rendered.includes(statusLine), "environmental-status passage is exact")
         assert.doesNotMatch(rendered, /the figure reflects the previous turn and may lag/)
         // CP-ctx-047 Block 10: retired phrasings, asserted negatively so a revert fails loudly
@@ -216,24 +255,34 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         assert.doesNotMatch(rendered, /A bare `WORK PHASE` line, a `\[context: N%\]` readout/)
     })
 
-    it("gates the execute-management tools-list line with the derived management-tool flag", () => {
-        const withoutTools = renderSystemPrompt({
-            distill: false,
-            compress: false,
-            prune: false,
-            contextAwareness: true,
-            modeOptimize: true,
-        })
-        assert.doesNotMatch(withoutTools, /`execute-management`:/)
+    it("the derived execute-management flag still gates, though CP-ctx-062 S01 removed its only line", () => {
+        // CP-ctx-062 S01 deleted the tools-list inventory, which held the only <execute-management>
+        // conditional in the prompt corpus. The derived flag stays in the renderer, so it is
+        // exercised here through the real `processConditionals` on a probe span rather than being
+        // left untested; its union-flag siblings are pinned in cp047-prompt-union-flags.test.ts.
+        const probe = "<execute-management>EXECUTE-PROBE</execute-management>"
+        const noTools = { distill: false, compress: false, prune: false }
+        assert.equal(processConditionals(probe, noTools), "")
+        assert.equal(processConditionals(probe, { ...noTools, prune: true }), "EXECUTE-PROBE")
+        assert.equal(processConditionals(probe, { ...noTools, distill: true }), "EXECUTE-PROBE")
+        assert.equal(processConditionals(probe, { ...noTools, compress: true }), "EXECUTE-PROBE")
+        // A host deny of execute-management overrides the derived value.
+        assert.equal(
+            processConditionals(probe, { ...noTools, prune: true, executeManagement: false }),
+            "",
+        )
 
-        const withPrune = renderSystemPrompt({
-            distill: false,
-            compress: false,
-            prune: true,
-            contextAwareness: true,
-            modeOptimize: true,
-        })
-        assert.match(withPrune, /`execute-management`:/)
+        // The retired inventory line is absent whether or not a staging tool is offered.
+        for (const prune of [false, true]) {
+            const rendered = renderSystemPrompt({
+                distill: false,
+                compress: false,
+                prune,
+                contextAwareness: true,
+                modeOptimize: true,
+            })
+            assert.doesNotMatch(rendered, /`execute-management`:/)
+        }
     })
 
     it("renders the updated sequencing, close, mode, and reset wording", () => {
@@ -241,14 +290,19 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         const cyclic = renderSystemPrompt({ ...allTools, modeOptimize: false })
         const reset = renderResetPrompt()
 
+        // CP-ctx-062 S09: cost is a tie-breaker among equally adequate choices, and a cheaper
+        // operation that leaves a binding limit binding is not equivalent to one that resolves it.
         assert.match(
             optimize,
-            /Let signal value lead — position never decides what \*deserves\* refinement, only what the refinement costs: the deepest item you stage sets where the queue's single application rebuilds from; when a recent item serves as well as a deep one, prefer it\./,
+            /Let signal value decide what deserves refinement; prefer recent targets only among \*\*equally adequate\*\* choices\. Under binding capacity, a cheaper operation that leaves the limit binding is not equivalent to one that resolves it\./,
         )
+        assert.doesNotMatch(optimize, /Let signal value lead — position never decides/)
+        // CP-ctx-062 S10 deletes only the exclusivity suffix; the still-staged discard remains.
         assert.match(
             optimize,
-            /Below the capacity-threshold, it closes at the first of these: you execute your management queue; a turn ends in which you used a management tool; six consecutive steps pass with neither management-tool use nor promotion; or your context falls below half of what it held when the phase began\. A queue still staged when the phase closes is discarded — queued work applies only when you execute it\./,
+            /Below the capacity-threshold, it closes at the first of these: you execute your management queue; a turn ends in which you used a management tool; six consecutive steps pass with neither management-tool use nor promotion; or your context falls below half of what it held when the phase began\. A queue still staged when the phase closes is discarded\. On close, the indicator returns to `WORK PHASE`\./,
         )
+        assert.doesNotMatch(optimize, /queued work applies only when you execute it/)
         assert.match(
             cyclic,
             /Plan and queue your management within a single turn\. After each queued operation, note the planned-savings feedback and decide whether more is warranted: does the plan preserve what current and future work need and recover enough capacity to keep working effectively\? When the plan is complete, review the queue and execute\./,
@@ -280,11 +334,20 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
             "utf8",
         )
 
-        assert.match(system, /`<icm-id>` tags on each message/)
-        assert.match(compress, /tagged with `<icm-id>`/)
-        assert.match(compress, /Find them in `<icm-id>` tags/)
-        assert.match(systemGenerated, /<icm-id>/)
-        assert.match(compressGenerated, /<icm-id>/)
+        // CP-ctx-062 S01 deleted the tools-list line and §3.2 C the compress-local addressing
+        // prose, which held the other two occurrences. The marker's standing home is the shared ref
+        // grammar, so preservation through codegen (G01 included) is pinned there; compress's
+        // addressing is its startId/endId describes (D01/D02) plus that grammar.
+        assert.match(system, /A message ref is its `<icm-id>` tag, `msgNNNN`\./)
+        assert.match(systemGenerated, /A message ref is its \\`<icm-id>\\` tag/)
+        // Source and generated agree for compress: nothing to preserve, nothing invented.
+        const compressSource = readFileSync(
+            new URL("../lib/prompts/compress.md", import.meta.url),
+            "utf8",
+        )
+        assert.doesNotMatch(compressSource, /<icm-id>/)
+        assert.doesNotMatch(compress, /<icm-id>/)
+        assert.doesNotMatch(compressGenerated, /<icm-id>/)
     })
 })
 
@@ -318,12 +381,24 @@ describe("CP-capacity-viability: reach/viability & per-output gate wording", () 
         modeOptimize: true,
     }
 
-    it("system.md carries the per-output extract-vs-prune gate (Change 13) and no `icm-cmd reset` mention (DD-7)", () => {
+    it("system.md carries the per-output extract-vs-prune gate (Change 13) at its CP-ctx-062 homes, and no `icm-cmd reset` mention (DD-7)", () => {
         const system = renderSystemPrompt(allTools)
-        assert.match(
+        // CP-ctx-062 §11.2 S01 moved Change 13's two halves to their homes: the integrated-source
+        // trap to the conservation workflow (S05), per-target inclusion merit to Right-size (S07).
+        assert.ok(
+            system.includes(
+                "prune material with no signal needed for the work ahead — a source whose details your conclusions still stand on is not that, however fully you have integrated it.",
+            ),
+            "integrated-source trap (S05)",
+        )
+        assert.ok(
+            system.includes("batch straightforward targets without combining their merit judgments"),
+            "per-target merit (S07)",
+        )
+        assert.doesNotMatch(
             system,
             /Make this a per-output determination for content-bearing outputs — file reads especially/,
-            "line-15 per-output gate present",
+            "the S01 sentence is retired, not kept as a second home",
         )
         assert.doesNotMatch(
             system,
@@ -339,20 +414,34 @@ describe("CP-capacity-viability: reach/viability & per-output gate wording", () 
     // + the ref grammar carry the scoping, and compress's own tool description carries the range
     // boundary. The retired tag is kept as a NEGATIVE beside those positives — on its own it would
     // be trivially true after a removal, which is the degenerate shape this sweep must avoid.
-    it("the address legend scopes the classes and compress keeps its range boundary (Block 1)", () => {
+    // CP-ctx-062 S01/S02 then removed the tools-list line and the legend's duplicate enumerate
+    // sentence. Both halves move again rather than being dropped: the per-occurrence detail surface
+    // is the unconditional CLI bullet, and compress's range boundary is its own description plus
+    // the startId/endId argument describes (D01/D02).
+    it("the address legend scopes the classes and compress keeps its range boundary (Block 1, re-homed by CP-ctx-062)", () => {
         const system = renderSystemPrompt(allTools)
 
         assert.doesNotMatch(system, /manageable-outputs/, "the retired list tag must not return")
 
         assert.match(
             system,
-            /`<context-topology>` reports the estimated tokens in your conversation by class and position/,
+            /`<context-topology>` estimates tokens by band — message-position fifths, oldest to newest/,
             "the legend states what it measures",
         )
-        assert.match(
+        assert.doesNotMatch(
+            system,
+            /`<context-topology>` reports the estimated tokens in your conversation by class and position/,
+        )
+        assert.ok(
+            system.includes(
+                "- **`icm-cmd enumerate [tools|regions|blocks] [<msgNNNN> ...] [--sort size]`** — sizes, position and protection by message, class or message set during management",
+            ),
+            "the CLI bullet names the per-occurrence detail surface",
+        )
+        assert.doesNotMatch(
             system,
             /`icm-cmd enumerate` lists messages with their totals/,
-            "and names the detail surface that carries per-occurrence eligibility",
+            "the legend's duplicate enumerate sentence is cut",
         )
         // The ref grammar is the scoping the old list description carried: which class each ref
         // addresses. All three arms render because `allTools` enables every body tool.
@@ -361,10 +450,32 @@ describe("CP-capacity-viability: reach/viability & per-output gate wording", () 
         assert.match(system, /An asynchronous Task callback's region ref adds the tag it returned in/, "region scale")
         assert.match(system, /A compressed block is its `bN`\./, "block scale")
 
-        assert.match(
+        assert.doesNotMatch(
             system,
-            /`compress`: Collapse a conversation range into your synthesis using message IDs \(`<icm-id>` tags on each message\) as boundaries\./,
+            /`compress`: Collapse a conversation range into your synthesis using message IDs/,
+            "the tools-list line is retired (CP-ctx-062 S01)",
+        )
+        assert.ok(
+            loadPrompt("compress-tool-spec").includes(
+                "it stages replacement of a contiguous conversation range with a supplied synthesis of its eligible content.",
+            ),
             "compress's range boundary survives on its own tool description",
+        )
+        const compressSchema = readFileSync(
+            new URL("../lib/tools/compress.ts", import.meta.url),
+            "utf8",
+        )
+        assert.ok(
+            compressSchema.includes(
+                "Start of the inclusive range: a current msgNNNN or bN ref. Message IDs are stable within a session.",
+            ),
+            "startId boundary (D01)",
+        )
+        assert.ok(
+            compressSchema.includes(
+                "Last message or block in the range, at or after startId. Equal message IDs define a single-message range.",
+            ),
+            "endId boundary (D02)",
         )
     })
 })

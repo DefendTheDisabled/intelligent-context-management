@@ -22,11 +22,16 @@ const BASE_FLAGS: ToolFlags = {
     modeOptimize: true,
 }
 
+// CP-ctx-062 §3.3 S04 re-homed these. The Task anchor now calls compress's **Anchors** contract
+// and keeps its promote clause nested under it; the config-neutral `preserve` rule left the shared
+// prompt for the `preserve` argument (D05) and **Anchors**, so the unconditional reach rule is
+// what immediately precedes the anchor. The retired sentence is kept only as a negative.
 const TASK_ANCHOR_SENTENCE =
-    "A protected task return is kept the same way without your naming it: compression flows *around* it."
+    "A protected Task return follows the compress tool's **Anchors** contract: compression flows *around* it."
 const TASK_PROMOTE_SENTENCE =
-    "To consolidate a finished Task-bearing message *into* the summary, `icm-cmd promote` it first, then compress."
-const PRESERVE_SENTENCE =
+    "To fold a protected Task return into the summary, promote its message first."
+const REACH_SENTENCE = "Select an instrument whose defined reach covers it."
+const RETIRED_PRESERVE_SENTENCE =
     "`preserve` keeps a message whole by its message ref. By a tool output's compound ref it keeps that output with its message's reasoning and text; the message's other tool outputs are removed unless protected from compression."
 const TASK_FOLD_LINE =
     "Task returns are not compress anchors in this configuration — a range containing one can fold its whole message into your summary; to keep it, name it in `preserve` (a callback by its message ref, `msgNNNN`)."
@@ -36,7 +41,24 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
         const rendered = renderSystemPrompt(BASE_FLAGS)
 
         assert.ok(rendered.includes("`icm-cmd promote <ref> [<ref> ...]` makes it eligible"))
-        assert.ok(rendered.includes(PRESERVE_SENTENCE), "the config-neutral preserve rule remains")
+        assert.ok(rendered.includes(REACH_SENTENCE), "the config-neutral reach rule remains")
+        assert.equal(
+            rendered.includes(RETIRED_PRESERVE_SENTENCE),
+            false,
+            "the preserve rule left the shared prompt",
+        )
+        // Its config-neutral homes: tool descriptions and argument descriptions are module
+        // constants, rendered the same whatever the Task-anchor or promotion configuration.
+        assert.ok(
+            loadPrompt("compress-tool-spec").includes(
+                "`preserve` names additional anchors or whole messages to retain.",
+            ),
+        )
+        assert.ok(
+            src("lib/tools/compress.ts").includes(
+                "a synchronous tool-output compound ref keeps that output as an anchor (see **Anchors**).",
+            ),
+        )
         assert.equal(rendered.includes(TASK_ANCHOR_SENTENCE), false)
         assert.equal(rendered.includes(TASK_PROMOTE_SENTENCE), false)
     })
@@ -48,9 +70,7 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
             taskCompressAnchored: true,
         })
         assert.ok(
-            enabled.includes(
-                `${PRESERVE_SENTENCE} ${TASK_ANCHOR_SENTENCE} ${TASK_PROMOTE_SENTENCE}`,
-            ),
+            enabled.includes(`${REACH_SENTENCE} ${TASK_ANCHOR_SENTENCE} ${TASK_PROMOTE_SENTENCE}`),
         )
 
         const promotionDisabled = renderSystemPrompt({
@@ -58,7 +78,7 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
             promotionEnabled: false,
             taskCompressAnchored: true,
         })
-        assert.ok(promotionDisabled.includes(`${PRESERVE_SENTENCE} ${TASK_ANCHOR_SENTENCE}`))
+        assert.ok(promotionDisabled.includes(`${REACH_SENTENCE} ${TASK_ANCHOR_SENTENCE}`))
         assert.equal(promotionDisabled.includes(TASK_PROMOTE_SENTENCE), false)
     })
 
@@ -94,9 +114,15 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
     // CP-ctx-047 Block 1: this pinned the `<manageable-outputs>` paragraph byte-exactly, which is
     // where the region address boundary was taught. That paragraph is REPLACED, not deleted, by
     // the `<context-topology>` legend plus a ref-grammar paragraph, so the pin moves with the
-    // teaching rather than being retired: the legend states what the surface measures and names
-    // `icm-cmd enumerate` as the per-occurrence detail surface, and the ref grammar states the
-    // address form for each scale — message, tool output, async callback REGION, and block.
+    // teaching rather than being retired: the legend states what the surface measures, and the ref
+    // grammar states the address form for each scale — message, tool output, async callback
+    // REGION, and block.
+    //
+    // CP-ctx-062 S02 rewrote the legend. Its duplicate `icm-cmd enumerate` sentence is cut — the
+    // unconditional CLI bullet is that command's home — and with it the false claim that a row
+    // showing no `protected:` or `withheld` field is eligible for the operations its ref takes: an
+    // absent protection field is not a complete targetability verdict (CP-ctx-062 §2; the R06
+    // source comments were corrected with it). That claim is pinned ABSENT below.
     //
     // Both literals are still byte-exact and are still rendered under BASE_FLAGS (distill +
     // compress + prune all on), which is what makes them exercise the three derived union tags
@@ -104,15 +130,25 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
     // all-enabled variant. The constructability negatives below are unchanged and still load-
     // bearing: they are what stops the legend from re-acquiring a "you can build a ref yourself"
     // claim, and they are paired with the positives above rather than standing alone.
-    it("ships the exact address legend and ref grammar, and removes the constructability claim", () => {
+    it("ships the exact address legend and ref grammar, and removes the constructability and row-eligibility claims", () => {
         const rendered = renderSystemPrompt(BASE_FLAGS)
         const legend =
-            "`<context-topology>` reports the estimated tokens in your conversation by class and position: `text` is prose and reasoning, `tools` is tool calls with their inputs and results, `regions` is asynchronous Task callbacks, `blocks` is compressed summaries; bands are fifths of the messages, oldest to newest. Of those totals, `managed` is the part already produced by management and `body-protected` the part protected from `extract-distill` or `prune`. During management, `icm-cmd enumerate` lists messages with their totals, or the occurrences of one class or one message, each with its ref, size, position and any protection; a row showing no `protected:` or `withheld` field is eligible for the operations its ref takes."
+            "`<context-topology>` estimates tokens by band — message-position fifths, oldest to newest: `text` is prose and reasoning; `tools` includes call inputs and results; `regions` are asynchronous Task callbacks; `blocks` are compressed summaries. `managed` is the subset already produced by management; `body-protected` is the subset protected from `extract-distill` or `prune`."
         const refGrammar =
             "A message ref is its `<icm-id>` tag, `msgNNNN`. A tool output's ref adds the first six characters of its CallID after the provider prefix — `msg0005-01NFqK` — or more where six would repeat within the message. An asynchronous Task callback's region ref adds the tag it returned in — `msg0042-task_result` or `msg0042-task_error`. A compressed block is its `bN`."
 
         assert.ok(rendered.includes(legend), "the `<context-topology>` legend ships byte-exactly")
         assert.ok(rendered.includes(refGrammar), "the ref grammar ships byte-exactly")
+        assert.equal(
+            rendered.includes("is eligible for the operations its ref takes"),
+            false,
+            "the row-eligibility claim is gone (CP-ctx-062 S02)",
+        )
+        assert.equal(
+            rendered.includes("`icm-cmd enumerate` lists messages with their totals"),
+            false,
+            "the duplicate enumerate sentence is cut; the CLI bullet is the command's home",
+        )
         assert.equal(rendered.includes("manageable-outputs"), false, "retired list tag is gone")
         assert.equal(rendered.includes("You can construct a compound ref"), false)
         assert.equal(rendered.includes("Only compound refs in this list are valid"), false)
@@ -188,25 +224,41 @@ describe("CP-ctx-054 L7a config-neutral compress prompt", () => {
     it("states anchor authority as a rule rather than the default Task configuration", () => {
         const prompt = loadPrompt("compress-tool-spec")
 
+        // CP-ctx-062 §3.2 C: the rule form and its `preserve` extension, in the **Anchors** section.
+        assert.ok(prompt.includes("An output protected from compression is an **anchor**."))
+        assert.ok(prompt.includes("`preserve` names additional anchors or whole messages to retain."))
+        assert.ok(
+            prompt.includes("A trajectory-complete range consolidates cleanly around its anchors."),
+        )
+        // A CONDITIONAL proposition over protected classes — not a claim that a Task callback is
+        // always protected (CP-ctx-062 §7 T-FLAGS).
         assert.ok(
             prompt.includes(
-                "each output protected against compress (and any output you name with `preserve`) is an **anchor**",
+                "A protected asynchronous Task callback, or a protected user-authored message, stays whole.",
             ),
         )
-        assert.ok(
-            prompt.includes(
-                "Those preserved outputs — alongside any protected ones — are the anchors your summary consolidates around.",
-            ),
-        )
-        assert.ok(
-            prompt.includes(
-                "An anchor passes through any compress range while the eligible surrounding messages consolidate into your summary.",
-            ),
-        )
-        assert.ok(
+        // The description is one module constant for every configuration, so it carries no
+        // promotion affordance: the Task-return promote cue lives in system.md S04 under
+        // <promotion-enabled>, and the compress-local promote sentence is retired.
+        assert.equal(prompt.includes("icm-cmd promote"), false)
+        assert.equal(
             prompt.includes(
                 "Promote a return with `icm-cmd promote` when protection is what bars the operation you intend",
             ),
+            false,
+        )
+        // Retired CP-ctx-054 wordings.
+        assert.equal(
+            prompt.includes(
+                "each output protected against compress (and any output you name with `preserve`) is an **anchor**",
+            ),
+            false,
+        )
+        assert.equal(
+            prompt.includes(
+                "An anchor passes through any compress range while the eligible surrounding messages consolidate into your summary.",
+            ),
+            false,
         )
         assert.equal(prompt.includes("protected task return"), false)
         assert.equal(prompt.includes("default-protected task returns"), false)
@@ -247,12 +299,18 @@ describe("CP-ctx-054 L7a model-visible parameter descriptions", () => {
                 'Targets to prune: compound refs — a tool output (e.g., "msg0005-01NFqK"), or an async Task callback\\\'s returned region (e.g., "msg0042-task_result") — which may be mixed in one call; or eligible compressed-block IDs (e.g., "b3"), which take a call of their own',
             ),
         )
-        // CP-ctx-061 BLOCK 16 — byte-exact over the WHOLE new description, same standard as the
-        // two above it.
+        // CP-ctx-062 D05 — byte-exact over the WHOLE new description, same standard as the two
+        // above it. It keeps CP-ctx-061 BLOCK 16's current-parent requirement and synchronous
+        // compound restriction, and states no promotion prerequisite.
         assert.ok(
             compress.includes(
-                "Refs within the selected range to keep beside the summary. Each ref must resolve to a message still present in the conversation. A message ref keeps every part of that message; a synchronous tool-output compound ref keeps that output with its message's text and reasoning, while other outputs in the message remain compress candidates unless independently protected or preserved.",
+                "Refs within the range to retain; each must resolve to a message still in the conversation. A message ref keeps the whole message, and is how a Task callback is kept; a synchronous tool-output compound ref keeps that output as an anchor (see **Anchors**).",
             ),
+        )
+        assert.equal(
+            compress.includes("Refs within the selected range to keep beside the summary."),
+            false,
+            "CP-ctx-061's describe is replaced, not supplemented",
         )
         assert.equal(distill.includes("promoted asynchronous Task callback"), false)
         assert.equal(prune.includes("promoted async Task callback"), false)
@@ -266,14 +324,25 @@ describe("CP-ctx-054 L7a model-visible parameter descriptions", () => {
         assert.equal(compress.includes("promoted asynchronous Task callback"), false)
     })
 
-    it("preserves the three CP-055 system.md lines byte-for-byte", () => {
+    it("preserves the three CP-055 system.md lines byte-for-byte, at their CP-ctx-062 wording", () => {
+        // CP-ctx-062 S07 and S08 rewrote the first two lines; the invariants they carry — at most
+        // one management-tool call per message, per-target merit inside a batch, staging with
+        // validation against the queue, and whole-queue application — are pinned in the new text,
+        // never dropped. S07's compress clause sits behind a <compress> tag in source, so the pin
+        // stops at the tag. The third line is unchanged.
         const source = src("lib/prompts/system.md")
         for (const line of [
-            "**Right-size operations.** Stage related work as several bounded operations in deliberate sequence rather than as one oversized call. Issue at most one management-tool call per message — several targets in one call. Each extract-distill target and each compression summary is text you generate in a single response, so a large call is a heavy generation — split it into clean, complete passes, each worth doing.",
-            "**Decisions stage; execution transforms.** During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built, and your context transforms only when you execute the queue: once, as a whole. Plan in bounded operations as ever. A queue you never execute is discarded when the phase closes.",
+            "**Right-size operations.** Stage related work in deliberate, bounded passes; at most one management-tool call per message, with several targets allowed in a call. Size each pass for the text it must generate; give intricate material focused attention and batch straightforward targets without combining their merit judgments.",
+            "**Decisions stage; execution transforms.** During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built. `execute-management` applies the queue once, as a whole.",
             "When you do manage, assess each operation — context management decisions warrant deliberation, and that deliberation belongs between calls.",
         ]) {
             assert.ok(source.includes(line))
+        }
+        for (const retired of [
+            "Issue at most one management-tool call per message — several targets in one call.",
+            "Plan in bounded operations as ever. A queue you never execute is discarded when the phase closes.",
+        ]) {
+            assert.equal(source.includes(retired), false, `retired CP-055 wording: ${retired}`)
         }
     })
 })

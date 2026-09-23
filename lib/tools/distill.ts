@@ -371,17 +371,17 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                                 }),
                             )
                             .optional()
-                            .describe("One or more extraction ranges — each extracted verbatim"),
+                            .describe(
+                                "Extraction ranges selected per **Retention and readiness**, with unique boundary strings. Matching within each target is exact, then case-insensitive. All ranges must match before that target changes.",
+                            ),
                         distillation: tool.schema
                             .string()
                             .optional()
-                            .describe(
-                                "Relevance-filtered replacement for non-extracted content or full output",
-                            ),
+                            .describe("Summary text for this target, per **Summary quality**."),
                     }),
                 )
                 .describe(
-                    "Tool outputs to manage, each combining extraction ranges and/or distillation",
+                    "Nonempty target list. Each target contains at least one extraction range, nonblank distillation, or both.",
                 ),
         },
         async execute(args, toolCtx) {

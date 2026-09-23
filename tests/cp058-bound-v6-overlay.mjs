@@ -28,6 +28,7 @@ import { tmpdir } from "node:os"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { join, relative, resolve } from "node:path"
 import ts from "typescript"
+import { GENERATOR, generatorDrift } from "./generator-pin.mjs"
 
 /** L5's landed tip — the last commit before L6a/L6b removed the twin and moved the bound domain. */
 const version = "aa4b993957c07a62a20b4212595a21808f4e6a87"
@@ -58,11 +59,19 @@ const historicalPaths = new Set(
  * module SHAPE rather than only string content. Measured clean for this pin
  * (`git diff --stat aa4b993..HEAD -- scripts/generate-prompts.ts lib/log-maintenance` is empty),
  * and re-checked here so a later generator edit cannot silently invalidate this producer.
+ *
+ * The generator is pinned through `generator-pin.mjs`, which admits exactly one re-warranted delta
+ * (CP-ctx-062 G01 - standalone source-provenance comment lines stripped at the Markdown read) and
+ * refuses every other generator edit. lib/log-maintenance stays a plain Git-diff pin.
  */
-const PINNED_CODEGEN_INPUTS = ["scripts/generate-prompts.ts", "lib/log-maintenance"]
+const PINNED_CODEGEN_INPUTS = [GENERATOR, "lib/log-maintenance"]
+let codegenDrift = generatorDrift(root, version)
 try {
-    execFileSync("git", ["diff", "--quiet", version, "--", ...PINNED_CODEGEN_INPUTS], { cwd: root })
+    execFileSync("git", ["diff", "--quiet", version, "--", "lib/log-maintenance"], { cwd: root })
 } catch {
+    codegenDrift = true
+}
+if (codegenDrift) {
     throw Error(
         `CP058 bound-v6 overlay: ${PINNED_CODEGEN_INPUTS.join(", ")} differ from the pinned commit ` +
             `${version.slice(0, 10)}. Untracked _codegen loads from HEAD, so a changed generator can make ` +

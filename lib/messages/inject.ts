@@ -228,7 +228,7 @@ function appendDiscardNotice(text: string, discarded: DiscardedQueueInfo): strin
     if (discarded.count === 0) {
         return text
     }
-    const line = `${discarded.count} queued operation(s) were discarded unexecuted — queued work applies only when you execute it.`
+    const line = `${discarded.count} queued operation(s) were discarded unexecuted.`
     const distillLine = discarded.hadDistill
         ? " Discarded extract-distill text remains in your transcript at its queue step if you want to re-stage it."
         : ""
