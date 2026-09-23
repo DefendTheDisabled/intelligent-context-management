@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { getDisplayCeiling } from "../lib/shared-utils.js"
 import { updateContextUsage, computeUsableCapacity } from "../lib/hooks.js"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
-import { formatTokenCount } from "../lib/messages/inject.js"
+import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
 
 // ================================================================
 // CP-ICM-displaypct-input-ceiling
@@ -110,15 +110,15 @@ describe("DD-1 displayPct denominator (updateContextUsage)", () => {
 })
 
 describe("DD-1 status label coherence (inject.ts site 5)", () => {
-    it("input-limited: limit label uses the display ceiling → used/limit reads 84K/258K (not 84K/400K)", () => {
+    it("input-limited: limit label uses the display ceiling → used/limit reads 84.2K/258.4K (not 84.2K/400.0K)", () => {
         const s = gptState()
-        assert.equal(formatTokenCount(getDisplayCeiling(s)), "258K")
-        assert.equal(formatTokenCount(84_221), "84K")
+        assert.equal(formatTopologyTokens(getDisplayCeiling(s)), "258.4K")
+        assert.equal(formatTopologyTokens(84_221), "84.2K")
     })
 
     it("no-input: limit label unchanged → contextLimit", () => {
         const s = noInputState(1_048_576)
-        assert.equal(formatTokenCount(getDisplayCeiling(s)), formatTokenCount(1_048_576))
+        assert.equal(formatTopologyTokens(getDisplayCeiling(s)), formatTopologyTokens(1_048_576))
     })
 })
 

@@ -1174,7 +1174,7 @@ describe("CP-045 PT-4 byte-exact buildContextStatus composition", () => {
             status,
             // CP-ctx-060 BLOCK 25 — the gloss goes; `model input limit` is defined at
             // `system.md:113`, outside every conditional tag, so it renders wherever this fires.
-            "[context: 950K/1000K tokens (95%) | ~50K before model input limit — approaching the model input limit. Consider whether any completed work can be optimized now — to keep your context serving the work ahead, and to recover capacity. Otherwise, continue with your task.]",
+            "[context: 950.0K/1000.0K tokens (95%) | ~50.0K before model input limit — approaching the model input limit. Consider whether any completed work can be optimized now — to keep your context serving the work ahead, and to recover capacity. Otherwise, continue with your task.]",
         )
         assert.equal(state.contextAwareness.criticalShown, true)
     })
@@ -1209,10 +1209,10 @@ describe("CP-045 PT-4 byte-exact buildContextStatus composition", () => {
             status,
             // CP-ctx-060 BLOCK 26 — the WHOLE headroom sentence goes. Note the PAIRED POSITIVE
             // visible right here in the same string: the prefix still carries
-            // `~120K before model input limit`, computed from the same
+            // `~120.0K before model input limit`, computed from the same
             // `getRemainingBeforeCompaction` call. The agent was reading ONE quantity twice, in
             // two grammars; the deletion removes the duplicate, not the figure.
-            "[context: 880K/1000K tokens (88%) | ~120K before model input limit — context approaching the advisory threshold. Consider whether your current context allocation serves your goals.]",
+            "[context: 880.0K/1000.0K tokens (88%) | ~120.0K before model input limit — context approaching the advisory threshold. Consider whether your current context allocation serves your goals.]",
         )
         assert.equal(
             status.slice(0, status.indexOf(advisorySeparator)),
@@ -1228,7 +1228,7 @@ describe("CP-045 PT-4 byte-exact buildContextStatus composition", () => {
 
         assert.equal(
             injectStatus(state, makeConfig("event-gated")),
-            "[context: 200K/1000K tokens (20%) | ~800K before model input limit]",
+            "[context: 200.0K/1000.0K tokens (20%) | ~800.0K before model input limit]",
         )
     })
 
@@ -1322,7 +1322,7 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
         // restated by a second sentence on a different denominator.
         assert.match(
             injected,
-            /~\d+K? before model input limit/,
+            /~120\.0K before model input limit/,
             "advisory notice still carries remaining capacity, at its one home",
         )
         assert.ok(!injected.includes("Remaining before"), "the duplicate sentence is gone")
@@ -2128,9 +2128,9 @@ describe("hooks: overflow warning emission and input-boundary display retarget",
         insertManagementContext(state, config, noopLogger, messages)
         const injected = collectInjectedText(messages)
 
-        assert.match(injected, /84K\/258K tokens \(33%\)/, "status denominator is the input ceiling")
-        assert.match(injected, /~174K before model input limit/, "remaining counts to 258400")
-        assert.doesNotMatch(injected, /~154K before model input limit/, "remaining no longer counts to usableCapacity")
+        assert.match(injected, /84\.2K\/258\.4K tokens \(33%\)/, "status denominator is the input ceiling")
+        assert.match(injected, /~174\.2K before model input limit/, "remaining counts to 258400")
+        assert.doesNotMatch(injected, /~154(?:\.2)?K before model input limit/, "remaining no longer counts to usableCapacity")
         assert.doesNotMatch(injected, /before compaction/, "retired compaction suffix absent")
     })
 })

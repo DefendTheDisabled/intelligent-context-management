@@ -1463,7 +1463,7 @@ describe("CP-039 true consumers and diagnostics", () => {
         })
         assert.equal(
             nonzero.message,
-            "init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~200K additional tokens of accumulated work.\n[context: 100K/1000K tokens (10%) | ~900K before model input limit]",
+            "init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~200K additional tokens of accumulated work.\n[context: 100.0K/1000.0K tokens (10%) | ~900.0K before model input limit]",
         )
     })
 

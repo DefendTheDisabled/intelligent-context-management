@@ -82,7 +82,7 @@ const FUTURE_ICM_INJECTION_BUDGET = 3_000
 const BOUND = {
     /** `MANAGEMENT PHASE · cycle 12 · overflow` = 38 */
     phaseIndicator: 60,
-    /** `[context: ~938K/1.0M tokens (~94%) · compaction ...]` */
+    /** The real producer's figure is measured by AUDIT S8 (`maximalFigure`). */
     figure: 120,
     /** `Queued: 12 operations (~123K planned) - execute-management applies; icm-cmd queue-clear [tool] revises.` = 103 */
     queueStatus: 160,
@@ -122,6 +122,22 @@ function maximalTopology(): string {
             withheldOutputs: 12,
         },
     })
+}
+
+/**
+ * The context figure at a deliberately unfavourable shape, from the real producer: derived
+ * provenance (both `~` markers present), a large used/limit pair, and the headroom suffix
+ * rendered. AUDIT S8 measures it against `BOUND.figure`; the REALISTIC report carries it.
+ */
+function maximalFigure(): string {
+    const state: any = createSessionState()
+    state.modelContextLimit = 1_000_000
+    state.contextAwareness.lastTokenCount = 938_000
+    state.contextAwareness.lastUsagePct = 94
+    state.contextAwareness.lastTokenCountProvenance = "derived"
+    const config = deepCloneConfig(defaultConfig)
+    config.contextAwareness.enabled = true
+    return formatContextFigure(state, config)
 }
 
 /** §3.3's fixed order, at every component's maximum simultaneously. */
@@ -266,7 +282,7 @@ describe("CP-047 §3.3 — carrier + U2 fits the futureIcmInjection allowance", 
     it("reports the REALISTIC margin and the incumbent payload it replaces", () => {
         // Real formats, at their maxima. Sources named in BOUND's docblock.
         const phase = "MANAGEMENT PHASE \u00b7 cycle 12 \u00b7 overflow"
-        const figure = "[context: ~938K/1.0M tokens (~94%) \u00b7 compaction reserve 8K]"
+        const figure = maximalFigure()
         const queue =
             "Queued: 12 operations (~123K planned) - execute-management applies; icm-cmd queue-clear [tool] revises."
         const footer =
@@ -344,16 +360,8 @@ describe("CP-047 §3.3 — carrier + U2 fits the futureIcmInjection allowance", 
                 `SMALLER than production can emit, which is the one direction that matters`,
         )
 
-        // The figure, at a deliberately unfavourable shape: derived provenance (both `~` markers
-        // present), a large used/limit pair, and the compaction suffix rendered.
-        const state: any = createSessionState()
-        state.modelContextLimit = 1_000_000
-        state.contextAwareness.lastTokenCount = 938_000
-        state.contextAwareness.lastUsagePct = 94
-        state.contextAwareness.lastTokenCountProvenance = "derived"
-        const config = deepCloneConfig(defaultConfig)
-        config.contextAwareness.enabled = true
-        const figure = formatContextFigure(state, config)
+        // The figure at a deliberately unfavourable shape, from the real producer.
+        const figure = maximalFigure()
         assert.ok(figure.length > 0, "the figure must render, or this measures the empty-string path")
         assert.ok(
             figure.length <= BOUND.figure,

@@ -46,6 +46,7 @@ import { buildOverflowDirectiveText } from "./overflow-protection"
 import { applyRequestPresentation } from "./request-presentation"
 import { TASK_FOLD_LINE } from "./task-fold-line"
 import { buildStarvationFooter, type EligiblePopulation, type EnabledBodyOperations } from "./starvation-footer"
+import { formatTopologyTokens } from "./topology-surface"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -80,7 +81,7 @@ const formatCompactionSuffix = (state: SessionState, config: PluginConfig): stri
     if (remaining === null) return ""
     const isEstimate = state.contextAwareness.lastTokenCountProvenance === "derived"
     const estimateNote = isEstimate ? ", ICM-derived estimate" : ""
-    return ` | ~${formatTokenCount(remaining)} before model input limit${estimateNote}`
+    return ` | ~${formatTopologyTokens(remaining)} before model input limit${estimateNote}`
 }
 
 // Format the model-facing context figure without mutating session state. Threshold notices and
@@ -98,10 +99,10 @@ export const formatContextFigure = (state: SessionState, config: PluginConfig): 
     const isDerived = state.contextAwareness.lastTokenCountProvenance === "derived"
     const approx = isDerived ? "~" : ""
     const displayPct = state.contextAwareness.lastUsagePct
-    const used = `${approx}${formatTokenCount(state.contextAwareness.lastTokenCount)}`
+    const used = `${approx}${formatTopologyTokens(state.contextAwareness.lastTokenCount)}`
     // Display ceiling (limit.input || contextLimit) so used/limit/% is coherent for input-limited
     // models (e.g. 84K/258K (33%), not 84K/400K (33%)) — CP-ICM-displaypct-input-ceiling.
-    const limit = formatTokenCount(getDisplayCeiling(state))
+    const limit = formatTopologyTokens(getDisplayCeiling(state))
     const compactionSuffix = formatCompactionSuffix(state, config)
 
     return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`

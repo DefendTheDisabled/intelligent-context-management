@@ -45,6 +45,17 @@ import { createCompressTool } from "../lib/tools/compress.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { admitsGenerator, G01_CURRENT, G01_PROPOSED } from "./generator-pin.mjs"
+import { createSessionState } from "../lib/state/state.js"
+import { formatContextFigure, formatTokenCount } from "../lib/messages/inject.js"
+import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
+import {
+    CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE,
+    CONTEXT_STATUS_DISABLED_MESSAGE,
+    handleContextStatus,
+    NO_USAGE_READING_MESSAGE,
+    UNKNOWN_CONTEXT_LIMIT_MESSAGE,
+} from "../lib/commands/context-status.js"
+import { handleInitManagement } from "../lib/commands/init-management.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -102,6 +113,14 @@ const CP = {
     R06A: " * Fields are `;`-separated and the size breakdown follows the total after `:`. Only exceptions are\n * rendered: `managed` appears only when nonzero, `protected:` only when protected, the hold\n * parenthetical only when promotion cannot release it.",
     R06B_CURRENT: " * `protectedOps` empty, `queued` null and `withheld` false together mean \"currently eligible for\n * every enabled operation that applies to its form\". Absence states eligibility; there is no\n * `eligible` token, and neither `queued` nor a hold implies eligibility either.",
     R06B: " * The row reports protection, holds, address availability, queued work and withholding.\n * An absent protection field is not a complete targetability verdict; applicability and\n * address availability remain independent. No `eligible` token is rendered.",
+    R04P_SUFFIX_CURRENT: "    return ` | ~${formatTokenCount(remaining)} before model input limit${estimateNote}`",
+    R04P_SUFFIX: "    return ` | ~${formatTopologyTokens(remaining)} before model input limit${estimateNote}`",
+    R04P_USED_CURRENT: "    const used = `${approx}${formatTokenCount(state.contextAwareness.lastTokenCount)}`",
+    R04P_USED: "    const used = `${approx}${formatTopologyTokens(state.contextAwareness.lastTokenCount)}`",
+    R04P_LIMIT_CURRENT: "    const limit = formatTokenCount(getDisplayCeiling(state))",
+    R04P_LIMIT: "    const limit = formatTopologyTokens(getDisplayCeiling(state))",
+    R04P_DISTANCE_CURRENT: "        message: `${figure}\\nNext assessment checkpoint: ~${formatTokenCount(remaining)} more tokens of accumulated work`,",
+    R04P_DISTANCE: "        message: `${figure}\\nNext assessment checkpoint: ~${formatTopologyTokens(remaining)} more tokens of accumulated work`,",
     G01_CURRENT: "    const content = readFileSync(mdPath, \"utf-8\")",
     G01: "    const content = readFileSync(mdPath, \"utf-8\").replace(/^[ \\t]*<!--(?:(?!-->)[\\s\\S])*-->[ \\t]*(?:\\r?\\n|$)/gm, \"\")",
 }
@@ -635,6 +654,241 @@ describe("CP-ctx-062 T-FLAGS - every called home renders in all 56 configuration
         for (const home of ["**Summary quality.**", "**Retention and readiness.**", "## Context Optimization"]) {
             assert.equal(count(render, home), 1, home)
         }
+    })
+})
+
+/** The label R04 prefixes to the figure - absent until the attribution bundle (DD-2) lands. */
+const FIGURE_LABEL = ""
+// --- T-DISPLAY ----------------------------------------------------------------------------------
+
+/** context-status.test.ts's fixture: compaction off, so the boundary is the display ceiling. */
+function displayConfig(): any {
+    return {
+        compactionAuto: false,
+        contextAwareness: {
+            enabled: true,
+            mode: "optimize",
+            thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
+            accumulationInterval: { cyclic: 0, optimize: 175_000 },
+            modeAutoThreshold: 300_000,
+            agentOverrides: {},
+            agentModes: {},
+            modelModes: {},
+        },
+    }
+}
+
+/** A measured reading with an enrolled optimize policy (interval 175,000). */
+function displayState(tokens: number, limit: number, pct: number, inputLimit?: number): any {
+    const state: any = createSessionState()
+    state.agentName = "test-agent"
+    state.modelContextLimit = limit
+    if (inputLimit !== undefined) state.modelInputLimit = inputLimit
+    state.contextAwareness.usableCapacity = limit
+    state.contextAwareness.lastTokenCount = tokens
+    state.contextAwareness.lastUsagePct = pct
+    state.contextAwareness.lastTokenCountProvenance = "measured"
+    state.enrolledContextAwareness = Object.freeze({
+        configuredMode: "optimize",
+        modeSource: "global",
+        thresholds: Object.freeze({ advisory: 0, managementPhase: 90, critical: 94 }),
+        accumulationInterval: Object.freeze({ cyclic: 0, optimize: 175_000 }),
+    })
+    state.resolvedMode = "optimize"
+    return state
+}
+
+/** The 240,000 / 1,000,000 reading every distance case below shares. */
+const FIGURE_240K = "[context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]"
+
+describe("CP-ctx-062 T-DISPLAY - R04's four call sites render N.NK through their real callers", () => {
+    it("R04 precision: the four fences are in source and their integer-K preimages are gone", () => {
+        const inject = read("lib/messages/inject.ts")
+        const status = read("lib/commands/context-status.ts")
+        const sites: Array<[string, string, string, string]> = [
+            ["inject.ts headroom", inject, CP.R04P_SUFFIX_CURRENT, CP.R04P_SUFFIX],
+            ["inject.ts used", inject, CP.R04P_USED_CURRENT, CP.R04P_USED],
+            ["inject.ts limit", inject, CP.R04P_LIMIT_CURRENT, CP.R04P_LIMIT],
+            ["context-status.ts distance", status, CP.R04P_DISTANCE_CURRENT, CP.R04P_DISTANCE],
+        ]
+        for (const [site, source, current, proposed] of sites) {
+            assert.equal(count(source, proposed), 1, `${site}: PROPOSED occurs once`)
+            assert.equal(count(source, current), 0, `${site}: CURRENT is gone`)
+        }
+        assert.equal(count(inject, `import { formatTopologyTokens } from "./topology-surface"`), 1)
+        assert.equal(count(status, `import { formatTopologyTokens } from "../messages/topology-surface"`), 1)
+        assert.ok(!status.includes("formatTokenCount"), "context-status no longer uses the integer-K formatter")
+    })
+
+    it("the formatters: formatTopologyTokens gives N.NK at the CP's values; formatTokenCount is unchanged", () => {
+        const decimal: Array<[number, string]> = [
+            [1_400, "1.4K"],
+            [1_550, "1.6K"],
+            [2_000, "2.0K"],
+            [999, "999"],
+            [0, "0"],
+            [84_221, "84.2K"],
+            [1_000_000, "1000.0K"],
+        ]
+        for (const [tokens, text] of decimal) assert.equal(formatTopologyTokens(tokens), text, `${tokens}`)
+        const integer: Array<[number, string]> = [
+            [1_400, "1K"],
+            [1_550, "2K"],
+            [2_000, "2K"],
+            [999, "999"],
+            [84_221, "84K"],
+        ]
+        for (const [tokens, text] of integer) assert.equal(formatTokenCount(tokens), text, `${tokens}`)
+    })
+
+    it("the figure: used, limit and headroom render N.NK; `~` and the estimate note are kept", () => {
+        const config = displayConfig()
+        const cases: Array<[string, any, string]> = [
+            [
+                "CP example on an input ceiling",
+                displayState(84_221, 400_000, 33, 258_400),
+                "[context: 84.2K/258.4K tokens (33%) | ~174.2K before model input limit]",
+            ],
+            ["1,400 -> 1.4K", displayState(1_400, 3_400, 41), "[context: 1.4K/3.4K tokens (41%) | ~2.0K before model input limit]"],
+            ["1,550 -> 1.6K", displayState(1_550, 4_030, 38), "[context: 1.6K/4.0K tokens (38%) | ~2.5K before model input limit]"],
+            ["sub-1K headroom", displayState(1_200, 2_000, 60), "[context: 1.2K/2.0K tokens (60%) | ~800 before model input limit]"],
+            ["zero used", displayState(0, 200_000, 0), "[context: 0/200.0K tokens (0%) | ~200.0K before model input limit]"],
+            [
+                "used at the ceiling",
+                displayState(258_400, 400_000, 100, 258_400),
+                "[context: 258.4K/258.4K tokens (100%) | ~0 before model input limit]",
+            ],
+            [
+                "large values",
+                displayState(1_234_567, 2_000_000, 62),
+                "[context: 1234.6K/2000.0K tokens (62%) | ~765.4K before model input limit]",
+            ],
+        ]
+        for (const [name, state, figure] of cases) {
+            assert.equal(formatContextFigure(state, config), FIGURE_LABEL + figure, name)
+        }
+        const derived = displayState(84_221, 400_000, 33, 258_400)
+        derived.contextAwareness.lastTokenCountProvenance = "derived"
+        assert.equal(
+            formatContextFigure(derived, config),
+            FIGURE_LABEL +
+                "[context: ~84.2K/258.4K tokens (~33%) | ~174.2K before model input limit, ICM-derived estimate]",
+        )
+    })
+
+    it("the figure's empty routes are unchanged: disabled, no reading, no percentage, no limit", () => {
+        const disabled = displayConfig()
+        disabled.contextAwareness.enabled = false
+        assert.equal(formatContextFigure(displayState(240_000, 1_000_000, 24), disabled), "")
+        const noReading = displayState(240_000, 1_000_000, 24)
+        noReading.contextAwareness.lastTokenCount = null
+        assert.equal(formatContextFigure(noReading, displayConfig()), "")
+        const noPct = displayState(240_000, 1_000_000, 24)
+        noPct.contextAwareness.lastUsagePct = null
+        assert.equal(formatContextFigure(noPct, displayConfig()), "")
+        for (const limit of [0, undefined]) {
+            const noLimit = displayState(240_000, 1_000_000, 24)
+            noLimit.modelContextLimit = limit
+            assert.equal(formatContextFigure(noLimit, displayConfig()), "", `limit ${limit}`)
+        }
+    })
+
+    it("context-status: a valid figure gets its N.NK checkpoint distance, a schedule note or the unavailable line", () => {
+        const config = displayConfig()
+        const figure = FIGURE_LABEL + FIGURE_240K
+        const distances: Array<[number, string]> = [
+            [173_600, "~1.4K"],
+            [173_450, "~1.6K"],
+            [173_000, "~2.0K"],
+            [174_200, "~800"],
+            [175_000, "~0"],
+            [180_000, "~0"],
+            [0, "~175.0K"],
+        ]
+        for (const [counter, distance] of distances) {
+            const state = displayState(240_000, 1_000_000, 24)
+            state.accumulationCounter = counter
+            assert.deepEqual(
+                handleContextStatus({ state, config }),
+                { success: true, message: `${figure}\nNext assessment checkpoint: ${distance} more tokens of accumulated work` },
+                `counter ${counter}`,
+            )
+        }
+
+        const unscheduled = displayState(240_000, 1_000_000, 24)
+        unscheduled.enrolledContextAwareness = Object.freeze({
+            configuredMode: "cyclic",
+            modeSource: "agentOverride",
+            thresholds: Object.freeze({ advisory: 0, managementPhase: 90, critical: 94 }),
+            accumulationInterval: Object.freeze({ cyclic: 0, optimize: 175_000 }),
+        })
+        unscheduled.resolvedMode = "cyclic"
+        assert.equal(
+            handleContextStatus({ state: unscheduled, config }).message,
+            `${figure}\nNo assessment checkpoint is scheduled for this session.`,
+        )
+
+        const underived = displayState(240_000, 1_000_000, 24)
+        underived.accumulationNeedsDerive = true
+        assert.equal(
+            handleContextStatus({ state: underived, config }).message,
+            `${figure}\n${CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE}`,
+        )
+    })
+
+    // Each diagnostic state below still holds an enrolled policy, so a classifier that took a
+    // diagnostic for a figure would append a distance line - these fail if it does.
+    it("context-status: every diagnostic returns bare, with no distance line", () => {
+        const disabledConfig = displayConfig()
+        disabledConfig.contextAwareness.enabled = false
+        const noReading = displayState(240_000, 1_000_000, 24)
+        noReading.contextAwareness.lastTokenCount = null
+        const noPct = displayState(240_000, 1_000_000, 24)
+        noPct.contextAwareness.lastUsagePct = null
+        const unknownLimit = displayState(240_000, 1_000_000, 24)
+        unknownLimit.modelContextLimit = 0
+        const diagnostics: Array<[string, any, any, string]> = [
+            ["disabled", displayState(240_000, 1_000_000, 24), disabledConfig, CONTEXT_STATUS_DISABLED_MESSAGE],
+            ["no reading", noReading, displayConfig(), NO_USAGE_READING_MESSAGE],
+            ["no percentage", noPct, displayConfig(), NO_USAGE_READING_MESSAGE],
+            ["unknown limit", unknownLimit, displayConfig(), UNKNOWN_CONTEXT_LIMIT_MESSAGE],
+        ]
+        for (const [name, state, config, message] of diagnostics) {
+            assert.deepEqual(handleContextStatus({ state, config }), { success: true, message }, name)
+        }
+    })
+
+    it("init-management refusals append the same readout; the refusal's own distance is outside R04", async () => {
+        const logger: any = { info() {}, debug() {}, warn() {}, error() {} }
+        const run = (state: any, config: any = displayConfig()) =>
+            handleInitManagement({ client: {}, state, config, logger, sessionId: "ses_t_display", messages: [] })
+        const figure = FIGURE_LABEL + FIGURE_240K
+
+        const active = displayState(240_000, 1_000_000, 24)
+        active.contextAwareness.managementPhaseActive = true
+        assert.deepEqual(await run(active), {
+            success: false,
+            message: `init-management unavailable: already in management phase.\n${figure}`,
+        })
+
+        // `init-management.ts` computes this distance inline at whole-K precision. It is not one of
+        // R04's four sites (CP §3.5: no global sweep), so it is pinned here unchanged.
+        const used = displayState(240_000, 1_000_000, 24)
+        used.contextAwareness.activated = true
+        used.initManagementUsedThisEpoch = true
+        used.accumulationCounter = 25_000
+        assert.deepEqual(await run(used), {
+            success: false,
+            message:
+                "init-management unavailable: the management opportunity for this interval has been used. " +
+                `Next assessment checkpoint after ~150K additional tokens of accumulated work.\n${figure}`,
+        })
+
+        const disabledConfig = displayConfig()
+        disabledConfig.contextAwareness.enabled = false
+        const off = await run(displayState(240_000, 1_000_000, 24), disabledConfig)
+        assert.equal(off.success, false)
+        assert.ok(off.message.endsWith(`\n${CONTEXT_STATUS_DISABLED_MESSAGE}`), off.message)
     })
 })
 

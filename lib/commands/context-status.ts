@@ -8,7 +8,8 @@
 
 import { resolveEnrolledContextAwarenessPolicy, type PluginConfig } from "../config"
 import type { ManagementMode, SessionState } from "../state"
-import { formatContextFigure, formatTokenCount } from "../messages/inject"
+import { formatContextFigure } from "../messages/inject"
+import { formatTopologyTokens } from "../messages/topology-surface"
 import type { CommandResult } from "./types"
 
 export interface ContextStatusContext {
@@ -95,6 +96,6 @@ export function handleContextStatus(ctx: ContextStatusContext): CommandResult {
     const remaining = Math.max(0, accumulationInterval - state.accumulationCounter)
     return {
         success: true,
-        message: `${figure}\nNext assessment checkpoint: ~${formatTokenCount(remaining)} more tokens of accumulated work`,
+        message: `${figure}\nNext assessment checkpoint: ~${formatTopologyTokens(remaining)} more tokens of accumulated work`,
     }
 }
