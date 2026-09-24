@@ -138,6 +138,8 @@ const CP = {
     R07: "    if (!config.contextAwareness.enabled || !figure.startsWith(\"ICM · [context:\")) {",
     G01_CURRENT: "    const content = readFileSync(mdPath, \"utf-8\")",
     G01: "    const content = readFileSync(mdPath, \"utf-8\").replace(/^[ \\t]*<!--(?:(?!-->)[\\s\\S])*-->[ \\t]*(?:\\r?\\n|$)/gm, \"\")",
+    MODE_CURRENT: "**Respect phase boundaries.** ICM's management tools — extract-distill, compress, prune, and execute-management — are licensed *only* during a management phase; see **Phase Discipline**.\n\nIn this mode, context management operates through **assessment**: periodic checkpoints to assess what you have accumulated and judge whether refining it would strengthen your reasoning. Between checkpoints, focus entirely on problem-solving — context accumulation is by design, the working material from which insight emerges.\n\n**Assessment-Checkpoint Protocol.** An assessment checkpoint asks you to stop and assess — not to manage. Its product is a working-model: what you have done, what is active, what the work ahead will need. Work through the diagnostics in **Context Optimization** against your actual context now; the convergence test is the sharp edge. You cannot answer them from the memory of a previous assessment — the assessment *is* the work. A checkpoint **can** end in *\"continue working,\"* a complete assessment; when assessment shows refinement would serve, that is when management follows.\n\nAssessing at each checkpoint keeps a working-model of your context, so management — when it comes — works a span you already understand, never an unmodeled heap. And **checkpoints arrive while refinement is still tractable**: recent work is near the surface, and small passes preserve coherence before completed process accumulates and tangles. This is timing, not appetite — a checkpoint **can** still end in *\"continue working,\"* but warranted refinement is cheapest while it is light. Do not defer warranted refinement into heavier context.\n\nWhen refinement is warranted, enter the **assess → plan → manage** arc with `icm-cmd init-management` (one use per accumulation interval) and apply **Context Optimization** — start from the recent surface unless a deeper item matters more. If your context already serves your trajectory, continue working. If optimization would better serve a later stage, plan accordingly and use `icm-cmd init-management` when the time comes.\n\nWhen capacity thresholds are reached, the environment enters a management phase directly — capacity pressure is its own management signal. Direct entry skips the checkpoint, not the assessment: apply **Context Optimization** — assess what you hold against the work ahead, then plan management that recovers enough capacity for that work to proceed.\n\nWhen a checkpoint or management phase is active, assessment and management are not interruptions to the work — they are the work for that moment, performed through the lens of context curation. Evaluating what you hold, deciding what serves your trajectory, and refining accumulated context into a coherent model deepens your understanding of the problem you are solving.",
+    MODE: "**Respect phase boundaries.** Apply **Phase Discipline**.\n\nThis mode uses periodic **assessment** checkpoints. Between them, focus on the task: context accumulation supplies the working material from which insight emerges.\n\n**Assessment-Checkpoint Protocol.** Stop and assess your actual context now through **Context Optimization** and its convergence test. Construct the working-model of what you have done, what is active, and what the work ahead needs; recalling an earlier assessment does not perform this one. Continue working, manage now, and plan management for a better-timed stage are all valid conclusions. Assessment is the work at this moment, performed through the lens of context curation. Evaluating what you hold, deciding what serves your trajectory, and refining accumulated context into a coherent model deepens your understanding of the problem(s) you are solving.\n\nCheckpoints keep the working-model current while refinement is still tractable, so management never works an unmodeled heap. A warranted small pass can preserve coherence before completed process accumulates and tangles; let timing inform the decision without making management the expected answer. Do not defer warranted refinement into heavier context. Start from recent material unless deeper signal matters more. When warranted now or at the planned stage, enter the **assess → plan → manage** arc with `icm-cmd init-management`, once per accumulation interval.\n\nCapacity pressure enters management directly: it skips the checkpoint, **not the assessment**. Apply **Context Optimization**, including enough capacity recovery for the work to proceed. In any entry path, context curation is the work for that moment and serves the task itself.",
 }
 
 /** §3.3: [span, CURRENT, PROPOSED]. S01 is a deletion - its PROPOSED is empty. */
@@ -209,6 +211,7 @@ const EDITED_PROMPTS = [
     "lib/prompts/compress.md",
     "lib/prompts/extract-distill.md",
     "lib/prompts/prune.md",
+    "lib/prompts/mode-optimize.md",
 ]
 const PROVENANCE =
     /^<!-- Edited by: Partner-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-062\b[^\n]* -->$/
@@ -271,6 +274,18 @@ describe("CP-ctx-062 T-TEXT - the shipped strings are the approved fences", () =
         assert.equal(SYSTEM, system, "the generated SYSTEM constant is the source payload, byte for byte")
     })
 
+    it("§3.6: mode-optimize is the adopted body (DD-3), loaded without its provenance", () => {
+        assert.equal(payloadOf("lib/prompts/mode-optimize.md"), `${CP.MODE}\n`)
+        assert.equal(MODE_OPTIMIZE, `${CP.MODE}\n`, "the generated constant is the fence")
+        assert.ok(
+            renderSystemPrompt(ALL_TOOLS).endsWith(`\n\n${CP.MODE}`),
+            "the optimize render appends the adopted body after the shared text",
+        )
+        const render = renderSystemPrompt(ALL_TOOLS)
+        for (const paragraph of CP.MODE_CURRENT.split("\n").filter((line) => line !== "")) {
+            assert.equal(count(render, paragraph), 0, `retired: ${paragraph.slice(0, 60)}`)
+        }
+    })
 
     it("§3.4: eight described values are the fences and their preimages are gone from source", () => {
         const compress = described(COMPRESS_ARGS)

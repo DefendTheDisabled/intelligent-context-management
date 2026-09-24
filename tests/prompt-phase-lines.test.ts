@@ -83,10 +83,17 @@ describe("Stage B audit-remediation: mode-prompt three-surface coherence", () =>
 
     it("mode-optimize: the Assessment-Checkpoint Protocol has a titled lead-in (keystone match)", () => {
         const rendered = renderSystemPrompt({ ...baseFlags, modeOptimize: true })
-        assert.match(
+        // CP-ctx-062 §3.6 (DD-3) replaced the mode body; its titled lead-in keeps the keystone match.
+        assert.ok(
+            rendered.includes(
+                "**Assessment-Checkpoint Protocol.** Stop and assess your actual context now through **Context Optimization** and its convergence test.",
+            ),
+            "mode-optimize defines the titled Protocol that system.md invokes",
+        )
+        assert.doesNotMatch(
             rendered,
             /\*\*Assessment-Checkpoint Protocol\.\*\* An assessment checkpoint asks you to stop and assess/,
-            "mode-optimize defines the titled Protocol that system.md invokes",
+            "the pre-CP-ctx-062 lead-in is gone",
         )
     })
 })
@@ -324,9 +331,19 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
             cyclic,
             /Plan and queue your management within a single turn\. After each queued operation, note the planned-savings feedback and decide whether more is warranted: does the plan preserve what current and future work need and recover enough capacity to keep working effectively\? When the plan is complete, review the queue and execute\./,
         )
-        assert.match(
-            optimize,
-            /ICM's management tools — extract-distill, compress, prune, and execute-management — are licensed \*only\* during a management phase/,
+        // CP-ctx-062 §3.6 (DD-3): mode-optimize now opens by calling **Phase Discipline**, whose
+        // shared licensing rule the old mode line restated; mode-cyclic (a non-goal) keeps its line.
+        const modeLicensing =
+            /ICM's management tools — extract-distill, compress, prune, and execute-management — are licensed \*only\* during a management phase/
+        assert.match(cyclic, modeLicensing)
+        assert.doesNotMatch(optimize, modeLicensing)
+        assert.ok(
+            optimize.includes("**Respect phase boundaries.** Apply **Phase Discipline**."),
+            "the adopted opening calls Phase Discipline",
+        )
+        assert.ok(
+            optimize.includes("are licensed only during a management phase."),
+            "the shared licensing rule the mode line restated remains",
         )
         // CP-036 §7.5 replaced `reset.md` whole, so the prose this pinned is gone — but the
         // SEQUENCING it was protecting is not. Stage every batch, review the complete queue
