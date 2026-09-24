@@ -265,7 +265,31 @@ describe("CP-ctx-062 T-TEXT - the shipped strings are the approved fences", () =
         }
     })
 
-    it("§3.3: system.md changes only at its spans - each PROPOSED once, each CURRENT gone", () => {
+    it("§3.3: system.md is its dated base with S01-S12 applied, and nothing else changed", () => {
+        // The per-span test below proves each span landed; this one proves nothing else moved. The
+        // expected text is built independently of the source under test: the blob the CP's CURRENT
+        // fences were read at (6a50df9; the same blob at 6fbc4d8 and c2a5d51), with each span's
+        // CURRENT replaced by its PROPOSED. A later approved edit outside these spans fails here by
+        // design: it adds its own CURRENT/PROPOSED pairs after these, or replaces this test with its
+        // own contract, rather than loosening it.
+        const base = "6a50df99d23f843ab499d403caed148a4059e953"
+        const shown = spawnSync("git", ["show", `${base}:lib/prompts/system.md`], {
+            cwd: ROOT,
+            encoding: "utf8",
+        })
+        assert.equal(shown.status, 0, `git show ${base}: ${shown.stderr}`)
+        let expected = lf(shown.stdout)
+        for (const [span, current, proposed] of S_SPANS) {
+            // S01 deletes a whole block, taking one of its two framing blank lines with it.
+            const from = proposed === "" ? `\n\n${current}\n\n` : `\n${current}\n`
+            const to = proposed === "" ? "\n\n" : `\n${proposed}\n`
+            assert.equal(count(expected, from), 1, `${span}: CURRENT is in the base once`)
+            expected = expected.replace(from, () => to)
+        }
+        assert.equal(system, expected, "only the approved spans differ from the base")
+    })
+
+    it("§3.3: each span's PROPOSED occurs once, its CURRENT is gone, and SYSTEM is the source payload", () => {
         for (const [span, current, proposed] of S_SPANS) {
             if (proposed !== "") assert.equal(count(system, proposed), 1, `${span} PROPOSED occurs once`)
             assert.equal(count(system, current), 0, `${span} CURRENT is gone`)
