@@ -259,16 +259,19 @@ describe("CP-ctx-061 T-9 — grounding, drift, SPEC and changelog", () => {
     it("BLOCKS 20-21 — SPEC §5.5 and the P2 row describe identity-domain resolution", (t) => {
         const body = readOuter("Artifacts_Agents", "SPEC-icm-v2-mode-optimize.md")
         if (body === null) return t.skip("outer project tree not reachable from this checkout")
+        // SPEC v1.17-draft mirrors CP-ctx-062's D05 `preserve` describe, which keeps CP-ctx-061's
+        // current-conversation requirement; CP-ctx-061's own wording must not return beside it.
         pinPair(
             body,
             "SPEC §5.5/P2",
             [
-                "Refs within the selected range to keep beside the summary.",
+                "Refs within the range to retain; each must resolve to a message still in the conversation.",
                 "concrete CallID lookup over the fresh raw siblings runs before grammar-kind fallback",
                 "Three independent decisions apply:",
                 "message refs and synchronous compound refs resolve from fresh parent identity independently of body admission",
             ],
             [
+                "Refs within the selected range to keep beside the summary.",
                 "A non-message ref supplied to `preserve` is resolved through `manageableIdMap`",
                 "Three preservation layers evaluated per tool part:",
                 "Promotion override — removes from both (promoted items are included in synthesis)",
