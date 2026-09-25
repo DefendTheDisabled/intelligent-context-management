@@ -185,6 +185,20 @@ export function formatTopologyTokens(tokens: number): string {
     return `${Math.round(tokens)}`
 }
 
+/**
+ * CP-ctx-062 §12.8 — `formatTopologyTokens` for a figure that can be negative.
+ *
+ * A planned reduction is negative when an operation adds more than it removes: a replacement
+ * longer than its original, or a summary longer than its range. The whole-K formatter these
+ * figures used kept that sign (`-5000`); `formatTopologyTokens` floors any negative to `0`, which
+ * would report growth as no change. So the sign is kept here and the magnitude is rendered by the
+ * shared formatter (`-5000` → `-5.0K`). A magnitude that renders as `0` carries no sign.
+ */
+export function formatSignedTopologyTokens(tokens: number): string {
+    const magnitude = formatTopologyTokens(Math.abs(tokens))
+    return tokens < 0 && magnitude !== "0" ? `-${magnitude}` : magnitude
+}
+
 function cellText(cell: TopologyCell): string {
     switch (cell.kind) {
         case "count":

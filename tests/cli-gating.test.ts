@@ -511,7 +511,7 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
 
         assert.equal(result.success, false)
         assert.match(result.message, /The next assessment checkpoint distance is unavailable/)
-        assert.doesNotMatch(result.message, /after ~\d+K/)
+        assert.doesNotMatch(result.message, /after ~\d/)
         assert.ok(
             result.message.endsWith(
                 "ICM · [context: 250.0K/1000.0K tokens (25%) | ~750.0K before model input limit]",

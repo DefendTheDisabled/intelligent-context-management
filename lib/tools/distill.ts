@@ -6,7 +6,7 @@ import { syncToolCache } from "../state/tool-cache"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import { markPersistPending, saveSessionState } from "../state/persistence"
 import { getCurrentParams } from "../token-utils"
-import { formatTokenCount } from "../messages/inject"
+import { formatSignedTopologyTokens } from "../messages/topology-surface"
 import { formatTokenCount as formatTokens } from "../ui/utils"
 import { getLastUserMessage } from "../shared-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
@@ -878,7 +878,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         result += `\nFailed: ${f.message}`
                     }
 
-                    result += `\nPlanned reduction: ~${formatTokenCount(totalTokensSaved)}.`
+                    result += `\nPlanned reduction: ~${formatSignedTopologyTokens(totalTokensSaved)}.`
                     result += `\n${buildQueuedProjectionLines(state, config).join("\n")}`
                     const notes = [
                         ...formatSupersessionNotes(stagedSuperseded, refsByCallID),

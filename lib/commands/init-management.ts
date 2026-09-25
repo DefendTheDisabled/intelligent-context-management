@@ -25,6 +25,7 @@ import {
     hasCheckpointDistanceAuthority,
     NO_USAGE_READING_MESSAGE,
 } from "./context-status"
+import { formatTopologyTokens } from "../messages/topology-surface"
 import { saveCandidateSessionState, snapshotPersistedSessionState } from "../state/persistence"
 
 export interface InitManagementContext {
@@ -117,7 +118,7 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
             : null
         const message = appendContextReadout(
             hasDistance
-                ? `init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~${Math.round(remaining! / 1000)}K additional tokens of accumulated work.`
+                ? `init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~${formatTopologyTokens(remaining!)} additional tokens of accumulated work.`
                 : "init-management unavailable: the management opportunity for this interval has been used. The next assessment checkpoint distance is unavailable until ICM obtains a measured token total.",
         )
         logger.info("init-management rejected — epoch rate limit", {

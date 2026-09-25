@@ -14,7 +14,7 @@ import { ensureSessionInitialized } from "../state"
 import { markPersistPending, saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
 import { getCurrentParams } from "../token-utils"
-import { formatTokenCount } from "../messages/inject"
+import { formatSignedTopologyTokens } from "../messages/topology-surface"
 import { isMessageOutsideModelView } from "../shared-utils"
 import { buildRawMessageIndex } from "../messages/active-representation"
 import {
@@ -1049,7 +1049,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             if (protectedToolIds.size > 0) {
                 compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`
             }
-            compressResult += `\nPlanned reduction: ~${formatTokenCount(plannedDelta)}.`
+            compressResult += `\nPlanned reduction: ~${formatSignedTopologyTokens(plannedDelta)}.`
             compressResult += `\n${buildQueuedProjectionLines(state, ctx.config).join("\n")}`
             if (compositionNotes.length > 0) {
                 compressResult += `\n${compositionNotes.join("\n")}`

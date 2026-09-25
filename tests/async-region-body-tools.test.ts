@@ -806,7 +806,9 @@ describe("CP-040 B2b — the two tools supersede each other over one region", ()
         const SHORT = "F"
         const LONG = "SECOND ".repeat(200)
         const reductionOf = (result: unknown): string => {
-            const m = /Planned reduction: ~([^.\n]+)/.exec(String(result))
+            // Figures carry one decimal since CP-ctx-062 §12.8 (`~1.2K`), so the capture runs to the
+            // line's final period rather than stopping at the first one.
+            const m = /^Planned reduction: ~(\S+)\.$/m.exec(String(result))
             assert.ok(m, "the result must report a planned reduction")
             return m![1]
         }

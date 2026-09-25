@@ -1302,7 +1302,7 @@ describe("CP-039 true consumers and diagnostics", () => {
             client: {},
             messages: [],
         })
-        assert.match(init.message, /~10K additional tokens/)
+        assert.match(init.message, /~10\.0K additional tokens/)
         assert.strictEqual(state.enrolledContextAwareness, enrolled)
     })
 
@@ -1463,7 +1463,7 @@ describe("CP-039 true consumers and diagnostics", () => {
         })
         assert.equal(
             nonzero.message,
-            "init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~200K additional tokens of accumulated work.\nICM · [context: 100.0K/1000.0K tokens (10%) | ~900.0K before model input limit]",
+            "init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~200.0K additional tokens of accumulated work.\nICM · [context: 100.0K/1000.0K tokens (10%) | ~900.0K before model input limit]",
         )
     })
 

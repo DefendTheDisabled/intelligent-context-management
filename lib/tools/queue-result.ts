@@ -10,7 +10,7 @@ import {
     stagedPrimaryToolFor,
     stagedTotals,
 } from "../state/staged-queue"
-import { formatTokenCount } from "../messages/inject"
+import { formatSignedTopologyTokens, formatTopologyTokens } from "../messages/topology-surface"
 import { getDisplayCeiling, getEffectiveInputBoundary, isMessageOutsideModelView } from "../shared-utils"
 import { formatManagedItemsList, formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { parseCompoundRef } from "../messages/utils"
@@ -424,7 +424,7 @@ export function buildQueuedProjectionLines(
 ): string[] {
     const totals = stagedTotals(state)
     const lines = [
-        `Queue: ${totals.opCount} operation${totals.opCount === 1 ? "" : "s"}, ~${formatTokenCount(totals.plannedTotal)} planned.`,
+        `Queue: ${totals.opCount} operation${totals.opCount === 1 ? "" : "s"}, ~${formatSignedTopologyTokens(totals.plannedTotal)} planned.`,
     ]
 
     const lastTokens = state.contextAwareness.lastTokenCount
@@ -439,7 +439,7 @@ export function buildQueuedProjectionLines(
     const boundary = getEffectiveInputBoundary(state, config) ?? state.modelContextLimit ?? displayCeiling
     const remaining = Math.max(0, boundary - projectedTokens)
     lines.push(
-        `Projected after execution: ~${projectedPct}% (~${formatTokenCount(remaining)} before model input limit) — currently ~${currentPct}%.`,
+        `Projected after execution: ~${projectedPct}% (~${formatTopologyTokens(remaining)} before model input limit) — currently ~${currentPct}%.`,
     )
 
     const floorTokens = getOverManagementFloorTokens(state, config)

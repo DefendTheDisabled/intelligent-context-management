@@ -926,8 +926,8 @@ describe("CP-ctx-062 T-DISPLAY - R04's four call sites render N.NK through their
             message: `init-management unavailable: already in management phase.\n${figure}`,
         })
 
-        // `init-management.ts` computes this distance inline at whole-K precision. It is not one of
-        // R04's four sites (CP §3.5: no global sweep), so it is pinned here unchanged.
+        // CP §12.8, the user-directed follow-up to §12.4 item 1: `init-management.ts` renders this
+        // distance through `formatTopologyTokens`, as context-status renders its checkpoint line.
         const used = displayState(240_000, 1_000_000, 24)
         used.contextAwareness.activated = true
         used.initManagementUsedThisEpoch = true
@@ -936,7 +936,7 @@ describe("CP-ctx-062 T-DISPLAY - R04's four call sites render N.NK through their
             success: false,
             message:
                 "init-management unavailable: the management opportunity for this interval has been used. " +
-                `Next assessment checkpoint after ~150K additional tokens of accumulated work.\n${figure}`,
+                `Next assessment checkpoint after ~150.0K additional tokens of accumulated work.\n${figure}`,
         })
 
         const disabledConfig = displayConfig()

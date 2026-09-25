@@ -19,7 +19,7 @@ import { markPersistPending, saveSessionState } from "../state/persistence"
 import { calculateToolTokenReductions, getCurrentParams } from "../token-utils"
 import { countBody, selectedBodyCounter } from "../state/ordinary-accounting"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
-import { formatTokenCount } from "../messages/inject"
+import { formatSignedTopologyTokens } from "../messages/topology-surface"
 import { isBlockPrune, resolveAuthoredKey, stageOperation } from "../state/staged-queue"
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
@@ -461,7 +461,7 @@ export async function executePruneOperation(
     const targetList = formatInlineManagedTargets(targets, toolMetadata, workingDirectory)
     const resultLines = [
         `Queued prune for ${targets.length} target(s): [${targetList}]`,
-        `Planned reduction: ~${formatTokenCount(tokensSaved + regionPlanned)}.`,
+        `Planned reduction: ~${formatSignedTopologyTokens(tokensSaved + regionPlanned)}.`,
         ...buildQueuedProjectionLines(state, config),
         ...formatSupersessionNotes(superseded, refsByCallID),
         // CP-040 §3.5.2 — the region arm carried here too. The predecessor relay located this
@@ -787,7 +787,7 @@ async function stageBlockPrune(
     const targetList = formatInlineManagedTargets(targets, new Map(), ctx.workingDirectory)
     const resultLines = [
         `Queued prune for ${targets.length} target(s): [${targetList}]`,
-        `Planned reduction: ~${formatTokenCount(plannedTokens)}.`,
+        `Planned reduction: ~${formatSignedTopologyTokens(plannedTokens)}.`,
         ...buildQueuedProjectionLines(state, config),
     ]
     for (const entry of skipped) {
