@@ -110,16 +110,18 @@ export interface TopologyAdapterInput {
      */
     readonly countText?: (text: string) => number
     /**
-     * `stepChronology(...).toolStepAtPart` — forwarded to the spine, used by nothing here.
+     * `toolStepsByPartKey(chronology)` — forwarded to the spine, used by nothing here.
      *
      * §5.3's `(step)` parenthetical needs the step a tool part was issued at, and the §5.1 ruling
-     * requires it as a POSITIVE fact rather than inferred from an absent tool name. The chronology
-     * is keyed by part OBJECT, so only a caller holding the array can supply it — and it must be
-     * the same walk `syncToolCache` ages the cache by (`hooks.ts:2031`), or the row would report a
-     * hold different from the one that actually gated admission. Absent simply leaves occurrences
-     * without a step, which suppresses the parenthetical rather than asserting a false one.
+     * requires it as a POSITIVE fact rather than inferred from an absent tool name. Only a caller
+     * holding the array can supply it — and it must come from the same walk `syncToolCache` ages
+     * the cache by (`hooks.ts:2031`), or the row would report a hold different from the one that
+     * actually gated admission. Keyed by message and part ID rather than by part object, because
+     * `applyManagement` replaces every tool part before the spine reads them (CP-ctx-066 P6(a)).
+     * Absent simply leaves occurrences without a step, which suppresses the parenthetical rather
+     * than asserting a false one.
      */
-    readonly toolStepAtPart?: ReadonlyMap<object, number>
+    readonly toolStepByPart?: ReadonlyMap<string, number>
     /**
      * U-5's checkpoint variant: composition WITHOUT authority. Omits `body-protected` entirely —
      * which is not the same as rendering it zero (§3.2, §5.2).
@@ -427,7 +429,7 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
         // a property this line secures; see `buildObservationSpine`'s `regionActive` input.
         activeTable,
         regionActive,
-        toolStepAtPart: input.toolStepAtPart,
+        toolStepByPart: input.toolStepByPart,
         // Supplied only when the callback class was actually walked. Absent `callbacks` means no
         // `callback-region` unit exists for the spine to key anyway, so this is empty-vs-absent
         // with no lost distinction — the same reasoning the `regionGrants` scope above records.

@@ -38,6 +38,7 @@
 import type { WithParts } from "../state"
 import type { ActiveRepresentationTable } from "../state/types"
 import { countBody } from "../state/ordinary-accounting"
+import { toolPartKey } from "../state/utils"
 import {
     bodyOperabilityOf,
     regionBodyOperabilityOf,
@@ -92,11 +93,17 @@ export interface SpineOccurrence {
      * from the absent name would render one of those two as the other; the ruling (user,
      * 2026-09-10) is to derive from positive reasons and leave eviction as the residual.
      *
-     * `stepChronology` keys `toolStepAtPart` by part OBJECT (`state/utils.ts:39`), and `enumerate`
-     * runs out of band with no message array, so the handler cannot call it. This is §3.6's
-     * finding one layer further down: there, nothing stored a presented-ORDER coordinate; the
-     * spine stored the composition that order indexes; and the step the row's authority field
-     * needs is a third thing only the transform can see.
+     * `enumerate` runs out of band with no message array, so the handler cannot walk a chronology
+     * itself. This is §3.6's finding one layer further down: there, nothing stored a
+     * presented-ORDER coordinate; the spine stored the composition that order indexes; and the
+     * step the row's authority field needs is a third thing only the transform can see.
+     *
+     * LOOKED UP BY MESSAGE AND PART ID (CP-ctx-066 P6(a)). The transform's chronology is built
+     * before `applyManagement` replaces every tool part with a new object, and the spine is
+     * captured from the replaced array, so a lookup by part OBJECT missed every part: no
+     * occurrence carried a step, and a held output rendered as an evicted address. Message and
+     * part IDs survive the copies. A call ID that labels more than one presented tool part gets no
+     * step, since the one occurrence it keys would describe only the first of them.
      *
      * FROZEN FACT, LIVE PREDICATE. The step a part was issued at is immutable history. Whether it
      * is HELD is `isStepProtected(state, config, step)` — evaluated live at page time against
@@ -362,20 +369,26 @@ export function buildObservationSpine(input: {
      */
     regionActive?: ReadonlyMap<string, ActiveAsyncRegion>
     /**
-     * `stepChronology(...).toolStepAtPart` — the ONE absolute chronology, passed in rather than
-     * recomputed here.
+     * `toolStepsByPartKey(chronology)` — the ONE absolute chronology's per-tool steps, passed in
+     * rather than recomputed here.
      *
      * `state/utils.ts:39` states the constraint as a prohibition: two independent walks that
      * merely LOOK alike satisfy it today "and diverge the moment one gains a filter — and the
      * divergence would be silent, surfacing only as content protected for the wrong number of
      * steps." Replicating the `[step-start, tool]` rule inline would be exactly such a walk, so
-     * the caller supplies the map it already builds.
+     * the caller supplies the steps its one walk already assigned.
+     *
+     * KEYED BY MESSAGE AND PART ID, never by part object (CP-ctx-066 P6(a)). The caller's walk runs
+     * before `applyManagement` replaces every tool part in the array this spine is captured from,
+     * so an object key misses every part. Message and part IDs survive those copies. A call ID
+     * that labels more than one presented tool part gets no step: occurrences are keyed by call
+     * ID, so such parts fold into one occurrence whose step would describe only the first of them.
      *
      * Optional, and its absence is a known-nothing rather than a known-zero: an occurrence simply
      * carries no `step`, and the row then cannot claim a step hold. That is the safe direction —
      * it suppresses a `(step)` parenthetical rather than asserting a false one.
      */
-    toolStepAtPart?: ReadonlyMap<object, number>
+    toolStepByPart?: ReadonlyMap<string, number>
     /**
      * `regionKey` → `regionGrantKey`, built by the caller that holds both encodings.
      *
@@ -400,7 +413,7 @@ export function buildObservationSpine(input: {
         decision,
         activeTable,
         regionActive,
-        toolStepAtPart,
+        toolStepByPart,
         regionGrantKeys,
         regionTags,
     } = input
@@ -425,9 +438,11 @@ export function buildObservationSpine(input: {
     const roleById = new Map<string, string>()
     const storedOnlyUserById = new Map<string, boolean>()
     const toolCallIdsById = new Map<string, string[]>()
-    // callID → issuing step, resolved HERE because this is the one walk holding the part objects
-    // the chronology is keyed by. `SpineOccurrence.step` documents why it has to be carried.
-    const stepByCallId = new Map<string, number>()
+    // CP-ctx-066 P6(a) — how many presented tool parts carry each call ID. Occurrences are keyed by
+    // call ID, so parts sharing one fold into a single occurrence whose step would describe only
+    // the first of them; such an occurrence carries no step. `SpineOccurrence.step` documents why a
+    // step has to be carried at all.
+    const toolPartsByCallId = new Map<string, number>()
     presented.forEach((message, ordinal) => {
         const id = message.info.id
         ordinalById.set(id, ordinal)
@@ -459,8 +474,7 @@ export function buildObservationSpine(input: {
             // callID, whether or not it went on to produce a unit. See `SpineMessage.toolCallIds`.
             if (part?.type === "tool" && part.callID) {
                 callIds.push(part.callID)
-                const step = toolStepAtPart?.get(part as unknown as object)
-                if (step !== undefined) stepByCallId.set(part.callID, step)
+                toolPartsByCallId.set(part.callID, (toolPartsByCallId.get(part.callID) ?? 0) + 1)
             }
         })
         partOrdinalById.set(id, byPart)
@@ -521,8 +535,14 @@ export function buildObservationSpine(input: {
                     channels: {},
                     total: 0,
                     managed: 0,
+                    // CP-ctx-066 P6(a) — by message and part ID, which survive `applyManagement`'s
+                    // copies, and only for a call ID that labels exactly one presented tool part.
                     step:
-                        owner.callId !== undefined ? stepByCallId.get(owner.callId) : undefined,
+                        owner.callId !== undefined &&
+                        owner.partId !== undefined &&
+                        toolPartsByCallId.get(owner.callId) === 1
+                            ? toolStepByPart?.get(toolPartKey(owner.messageId, owner.partId))
+                            : undefined,
                     // ONE PREDICATE, asked here per occurrence class against the same two tables
                     // §5.2's column judges. A block is false by construction rather than by
                     // lookup: it has no extract-distill reach to grant (`utils.ts:567-569`).

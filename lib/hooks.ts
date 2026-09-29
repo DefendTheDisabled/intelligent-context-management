@@ -72,7 +72,7 @@ import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
-import { stepChronology } from "./state/utils"
+import { stepChronology, toolStepsByPartKey } from "./state/utils"
 import {
     capturePreApplyEvidence,
     postApplyThresholdPct,
@@ -2515,7 +2515,10 @@ export function createChatMessageTransformHandler(
         // the spine needs for `enumerate`'s `(step)` parenthetical. It is added HERE, to the
         // existing call, rather than taken as a second walk: `state/utils.ts:39` states the
         // constraint as a prohibition ("there is one walk"), and
-        // `context-accounting-bootstrap.test.ts:960` pins it as a source-text invariant.
+        // `context-accounting-bootstrap.test.ts:960` pins it as a source-text invariant. The spine
+        // reads these steps by message and part ID (`toolStepsByPartKey`, CP-ctx-066 P6(a)),
+        // because `applyManagement` replaces every tool part with a new object before the spine
+        // is captured.
         //
         // THIS IS ALSO THE CORRECT ARRAY, not merely the permitted one. `syncToolCache` ages the
         // tool cache from `output.messages` + `preAccountingOmissions` at `:2031` — the same two
@@ -2914,8 +2917,10 @@ export function createChatMessageTransformHandler(
                 // is now counted on the same basis as the census columns it is rendered beside,
                 // derived inside the adapter from one `decideObservationCounter` call. Passing a
                 // counter from here is what produced a Claude-2 `fixed` line under an o200k block.
-                // The ONE shared walk's per-tool allocation (`:1928`), not a second chronology.
-                toolStepAtPart: preManagementChronology.toolStepAtPart,
+                // The ONE shared walk's per-tool steps, not a second chronology, keyed by message
+                // and part ID because `applyManagement` has replaced every tool part by now
+                // (CP-ctx-066 P6(a)). Built only here, where a topology renders.
+                toolStepByPart: toolStepsByPartKey(preManagementChronology),
                 omitBodyProtected: checkpointRender,
             })
             topologyBlock = topologyView.block

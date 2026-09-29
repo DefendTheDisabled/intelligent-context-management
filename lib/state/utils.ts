@@ -35,6 +35,11 @@ export async function isSubAgentSession(client: any, sessionID: string): Promise
  * reads the object-keyed map from the same absolute walk; tool-cache consumes the ordered
  * occurrences. Neither can silently fall back to message-granular or range-local chronology.
  * Callers that need neither opt out of those per-tool allocations while retaining the same walk.
+ *
+ * CP-ctx-066 P6(a) — each occurrence also carries its MESSAGE ID, set in this same walk, so a
+ * consumer holding a COPY of the array can key a part by message and part ID rather than by
+ * object (`toolStepsByPartKey`). The spine is that consumer: it reads the array after
+ * `applyManagement` has replaced every tool part with a new object.
  */
 export function stepChronology(
     state: SessionState,
@@ -48,6 +53,7 @@ export function stepChronology(
     toolOccurrences: Array<{
         part: Extract<WithParts["parts"][number], { type: "tool" }>
         step: number
+        messageId: string
     }>
     ambiguousMessageIds: Set<string>
 } {
@@ -57,6 +63,7 @@ export function stepChronology(
     const toolOccurrences: Array<{
         part: Extract<WithParts["parts"][number], { type: "tool" }>
         step: number
+        messageId: string
     }> = []
     const ambiguousMessageIds = new Set<string>()
     for (const msg of messages) {
@@ -71,7 +78,7 @@ export function stepChronology(
                 turnCount++
             } else if (part.type === "tool" && options.includeToolParts) {
                 toolStepAtPart.set(part, turnCount)
-                toolOccurrences.push({ part, step: turnCount })
+                toolOccurrences.push({ part, step: turnCount, messageId: msg.info.id })
             }
         }
     }
@@ -82,6 +89,43 @@ export function stepChronology(
         toolOccurrences,
         ambiguousMessageIds,
     }
+}
+
+/** CP-ctx-066 P6(a): a tool part's identity that survives the copies `applyManagement` makes. */
+export const toolPartKey = (messageId: string, partId: string): string =>
+    JSON.stringify([messageId, partId])
+
+/**
+ * CP-ctx-066 P6(a) — the chronology's tool steps keyed by `toolPartKey`, for a reader holding a
+ * COPY of the array the chronology walked.
+ *
+ * `applyManagement` replaces every tool part with a new object before the spine is captured, so
+ * the object keys of `toolStepAtPart` miss every part there; message and part IDs survive the
+ * copies. A part without a string `id`, or in a message whose ID repeats, gets no entry. A key
+ * seen more than once is COLLIDED and stays out for the rest of the construction, so no part
+ * carrying it gets a step: deleting it at the second sighting alone would let a third restore it.
+ *
+ * The transform builds this only where a topology renders, not on every walk.
+ */
+export function toolStepsByPartKey(
+    chronology: Pick<ReturnType<typeof stepChronology>, "toolOccurrences" | "ambiguousMessageIds">,
+): Map<string, number> {
+    const steps = new Map<string, number>()
+    const collided = new Set<string>()
+    for (const occurrence of chronology.toolOccurrences) {
+        const partId: unknown = (occurrence.part as { id?: unknown }).id
+        if (typeof partId !== "string") continue
+        if (chronology.ambiguousMessageIds.has(occurrence.messageId)) continue
+        const key = toolPartKey(occurrence.messageId, partId)
+        if (collided.has(key)) continue
+        if (steps.has(key)) {
+            steps.delete(key)
+            collided.add(key)
+            continue
+        }
+        steps.set(key, occurrence.step)
+    }
+    return steps
 }
 
 /**

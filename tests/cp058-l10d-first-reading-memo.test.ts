@@ -75,7 +75,7 @@ function adapterInput(state: any, messages: any[]): any {
         regionActive: new Map(),
         enabled: { prune: true, distill: true },
         protectedTools: ["task", "write", "edit", "question"],
-        toolStepAtPart: new Map(),
+        toolStepByPart: new Map(),
         omitBodyProtected: false,
     }
 }

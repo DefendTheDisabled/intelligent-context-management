@@ -361,6 +361,10 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // before.
             const fileHeldToolIds = new Set<string>()
             const stepHeldToolIds = new Set<string>()
+            // CP-ctx-066 P6(c) — messages this call retains by a step hold whose delivery step is
+            // KNOWN, for the empty-range refusal to name. A hold applied only because a message's
+            // step cannot be determined stays out: "delivered too recently" would be false there.
+            const knownStepHeldMessageIds = new Set<string>()
             const stepProtectionActive = isStepProtected(state, ctx.config, state.currentStep)
             for (let index = startReference.rawIndex; index <= endReference.rawIndex; index++) {
                 const message = rawMessages[index]
@@ -384,6 +388,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                             isStepProtected(state, ctx.config, deliveryStep))
                     if (fileHeld && part.callID) fileHeldToolIds.add(part.callID)
                     if (stepHeld && part.callID) stepHeldToolIds.add(part.callID)
+                    if (stepHeld && !chronologyUnknown) knownStepHeldMessageIds.add(message.info.id)
                     if (!fileHeld && !stepHeld) continue
                     hardHeldMessageIds.add(message.info.id)
                     if (part.callID) hardHeldToolIds.add(part.callID)
@@ -486,6 +491,16 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                         )
                     if (stepHeldCallback) stepHeldMessageIds.push(msgId)
                     if (taskHeld) callbackHeldMessageIds.push(msgId)
+                    // CP-ctx-066 P6(c) — the KNOWN half of `stepHeldCallback`. A hold applied
+                    // because the delivery step is missing or ambiguous is not named "delivered
+                    // too recently".
+                    if (
+                        stepHeldCallback &&
+                        deliveryStep !== undefined &&
+                        !absoluteChronology.ambiguousMessageIds.has(msgId)
+                    ) {
+                        knownStepHeldMessageIds.add(msgId)
+                    }
                 } else if (asyncOutcomeForEvidence?.kind === "retryable" && compressProtectsTask) {
                     // Mirrors the main filtering loop's own `retryable` arm below (§4.3's
                     // fast-callback race, held with no promotion escape): a real, currently
@@ -700,8 +715,21 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // a summary → net GROWTH. ICM preserves at message-level granularity, so a tight
             // held range is genuinely empty. Error with actionable feedback rather than grow.
             if (manageableMessageIds.length === 0 && manageableToolIds.length === 0) {
+                const refusal =
+                    "Nothing to compress in range — every message and tool output is retained by compress protection, user-message protection, a file-pattern or step hold, or `preserve`. No changes applied. Choose a range containing at least one eligible message or tool output."
+                // CP-ctx-066 P6(c) — when a step hold with a KNOWN delivery step retains part of
+                // the range, say where it starts, so the agent can end the range before that
+                // message or wait. The cause-complete refusal stays one literal, byte-identical;
+                // the sentence goes after its list of causes. A hold assumed only because a
+                // message's step cannot be determined is not in the set, and its refusal is
+                // unchanged.
+                const firstHeld = range.messageIds.find((id) => knownStepHeldMessageIds.has(id))
+                const heldRef =
+                    firstHeld === undefined ? undefined : state.messageRefs.byRawId.get(firstHeld)
+                if (heldRef === undefined) throw new Error(refusal)
+                const causesEnd = refusal.indexOf("`preserve`.") + "`preserve`.".length
                 throw new Error(
-                    "Nothing to compress in range — every message and tool output is retained by compress protection, user-message protection, a file-pattern or step hold, or `preserve`. No changes applied. Choose a range containing at least one eligible message or tool output.",
+                    `${refusal.slice(0, causesEnd)} From \`${heldRef}\` on, this range holds outputs delivered too recently to manage; step protection clears on its own.${refusal.slice(causesEnd)}`,
                 )
             }
 

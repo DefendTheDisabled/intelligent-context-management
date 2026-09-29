@@ -85,6 +85,17 @@ const check = (_: never): never => _
 export const identityReject = (ref: string): string =>
     `${ref}: no matching tool output.`
 
+/**
+ * CP-ctx-066 P6(b) — a ref naming an output still inside the step hold.
+ *
+ * `identityReject` is false for it: the output is in the conversation, but the tool cache admits
+ * an output only once its hold clears (`tool-cache.ts:100-102`), and the address map is built from
+ * that cache. The text is the one `icm-cmd promote` already gave for the same case, moved here
+ * unchanged so extract-distill, prune and promote share one wording.
+ */
+export const stepHeldReject = (ref: string): string =>
+    `${ref}: delivered too recently to manage — step protection clears on its own; no action needed.`
+
 /* --- CP-040 §3.5.5 — async-callback region causes ------------------------------------------ *
  *
  * Authored by RECOMBINING the vocabulary `promote` already uses for this class rather than

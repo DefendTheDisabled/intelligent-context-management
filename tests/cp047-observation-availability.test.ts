@@ -643,7 +643,7 @@ const adapterInputFor = (state: any, messages: any[], walkCallbacks: boolean): a
     enabled: { prune: true, distill: true },
     protectedTools: ["task", "write", "edit", "question"],
     countText: countTokens,
-    toolStepAtPart: new Map(),
+    toolStepByPart: new Map(),
     omitBodyProtected: false,
 })
 

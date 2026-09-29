@@ -45,8 +45,11 @@ import {
     identityReject,
     matrixReject,
     protectedFileReject,
+    stepHeldReject,
     userMessageReject,
 } from "./manage-rejects"
+import { isStepHeldToolRef } from "../messages/step-hold"
+import { stepChronology } from "../state/utils"
 
 const EXTRACT_DISTILL_DESCRIPTION = loadPrompt("extract-distill-tool-spec")
 
@@ -425,6 +428,26 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 const activeView = buildManagementActiveView(state, messages, compression.raw.orderedToolCallIds, undefined, compression)
                 syncToolCache(state, config, logger, messages, compressionOmittedMessageIds, activeView)
 
+                // CP-ctx-066 P6(b) — does a ref that missed the map, or whose output missed the
+                // tool cache, name an output still inside the step hold? The chronology is walked
+                // lazily, at most once per call, and only when such a miss occurs.
+                let holdChronology: ReturnType<typeof stepChronology> | undefined
+                const refIsStepHeld = (ref: string, callID?: string): boolean =>
+                    isStepHeldToolRef({
+                        state,
+                        config,
+                        compression,
+                        chronology: () =>
+                            (holdChronology ??= stepChronology(
+                                state,
+                                messages,
+                                compressionOmittedMessageIds,
+                                { includeToolParts: true },
+                            )),
+                        ref,
+                        callID,
+                    })
+
                 const successes: TargetSuccess[] = []
                 // CP-ctx-053: the tool-output lane's counter, built once per call alongside the
                 // single certified view above. L6b retired its legacy twin; one basis remains.
@@ -546,7 +569,13 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     // Resolve compound ref via manageableIdMap
                     const callID = state.manageableIdMap.get(ref)
                     if (!callID) {
-                        failures.push({ ref, message: identityReject(ref) })
+                        // CP-ctx-066 P6(b): an output inside the step hold is absent from the map
+                        // because the tool cache has not admitted it yet, so the refusal names the
+                        // hold rather than denying the output exists.
+                        failures.push({
+                            ref,
+                            message: refIsStepHeld(ref) ? stepHeldReject(ref) : identityReject(ref),
+                        })
                         continue
                     }
 
@@ -557,7 +586,12 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                             "Extract-distill: callID not in tool cache (stale manageableIdMap entry)",
                             { ref, callID },
                         )
-                        failures.push({ ref, message: identityReject(ref) })
+                        failures.push({
+                            ref,
+                            message: refIsStepHeld(ref, callID)
+                                ? stepHeldReject(ref)
+                                : identityReject(ref),
+                        })
                         continue
                     }
 

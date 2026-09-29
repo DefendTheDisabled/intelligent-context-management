@@ -948,10 +948,22 @@ export function toolAuthority(
     }
 
     // --- POSITIVE REASON 1: a step hold, established without the cache entry -------------------
-    if (occ.step !== undefined && isStepProtected(state, config, occ.step)) {
+    //
+    // CP-ctx-066 P6(a) — TWO CASES, told apart by the cache. An output inside the hold that the
+    // tool cache has NOT admitted is out of every operation's reach: the body tools resolve through
+    // the cache, and compress holds its message. An output inside the hold that the cache HAS
+    // admitted was admitted before its hold applied — during an in-session reset, which bypasses
+    // the hold, or before an `/undo` rewound the step count each transform recomputes from the
+    // transcript — and the cache never re-ages an admitted entry (`tool-cache.ts:87-102`). The body
+    // tools treat it like any cached output, so the hold claims only compress, which still holds
+    // its message (`compress.ts:364-390`), and the relations below decide its body operations as
+    // for any cached output. Cache presence grants nothing by itself.
+    const stepHeld = occ.step !== undefined && isStepProtected(state, config, occ.step)
+    if (stepHeld && state.toolParameters?.get(callId) === undefined) {
         everyOp()
         return { protectedOps: orderOps(protectedOps), hold: "step", deadAddress: false, queued, withheld }
     }
+    if (stepHeld && enabled.compress) protectedOps.add("compress")
 
     // --- POSITIVE REASON 2: a user-role container, established from the spine ------------------
     if (config.protectedUserMessages === true && message?.role === "user") {
@@ -1015,7 +1027,17 @@ export function toolAuthority(
         protectedOps.add("compress")
     }
 
-    return { protectedOps: orderOps(protectedOps), hold: null, deadAddress: false, queued, withheld }
+    // CP-ctx-066 P6(a) — a cached output inside the hold. `(step)` names why compress holds it
+    // when compress is its only protected operation; otherwise the relation that protects its body
+    // operations labels the row, as it would for any cached output.
+    const holdOnlyCompress = stepHeld && protectedOps.size === 1 && protectedOps.has("compress")
+    return {
+        protectedOps: orderOps(protectedOps),
+        hold: holdOnlyCompress ? "step" : null,
+        deadAddress: false,
+        queued,
+        withheld,
+    }
 }
 
 /**

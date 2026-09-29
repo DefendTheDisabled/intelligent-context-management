@@ -48,8 +48,11 @@ import {
     regionAbsenceReject,
     regionMatrixReject,
     scaleMismatchReject,
+    stepHeldReject,
     userMessageReject,
 } from "./manage-rejects"
+import { isStepHeldToolRef } from "../messages/step-hold"
+import { stepChronology } from "../state/utils"
 import { compoundRefFragmentKind, parseCompoundRef, regionGrantKey } from "../messages/utils"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../messages/active-representation"
 import type { StagedRegionTarget } from "../state/types"
@@ -186,6 +189,23 @@ export async function executePruneOperation(
     const regionContextFor = (): AsyncRegionContext =>
         (regionContext ??= buildAsyncRegionContext(state, messages, undefined, compression))
 
+    // CP-ctx-066 P6(b) — does a ref that missed the map, or whose output missed the tool cache,
+    // name an output still inside the step hold? The chronology is walked lazily, at most once
+    // per call, and only when such a miss occurs.
+    let holdChronology: ReturnType<typeof stepChronology> | undefined
+    const refIsStepHeld = (ref: string, callID?: string): boolean =>
+        isStepHeldToolRef({
+            state,
+            config,
+            compression,
+            chronology: () =>
+                (holdChronology ??= stepChronology(state, messages, compressionOmittedMessageIds, {
+                    includeToolParts: true,
+                })),
+            ref,
+            callID,
+        })
+
     // Validate and filter IDs — compound refs resolved via Map lookup
     for (const ref of toolRefs) {
         // §3.2's SCALE-MISMATCH cause. A bare `msgNNNN` is not a missing tool output, and the
@@ -211,7 +231,13 @@ export async function executePruneOperation(
             logger.debug(
                 `Rejecting ${toolName.toLowerCase()} request - compound ref not in map: ${ref}`,
             )
-            skipped.push({ ref, message: identityReject(ref) })
+            // CP-ctx-066 P6(b): an output inside the step hold is absent from the map because the
+            // tool cache has not admitted it yet, so the refusal names the hold rather than
+            // denying the output exists.
+            skipped.push({
+                ref,
+                message: refIsStepHeld(ref) ? stepHeldReject(ref) : identityReject(ref),
+            })
             continue
         }
 
@@ -224,7 +250,10 @@ export async function executePruneOperation(
                 ref,
                 callId,
             })
-            skipped.push({ ref, message: identityReject(ref) })
+            skipped.push({
+                ref,
+                message: refIsStepHeld(ref, callId) ? stepHeldReject(ref) : identityReject(ref),
+            })
             continue
         }
 

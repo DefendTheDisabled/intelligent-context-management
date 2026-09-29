@@ -73,6 +73,8 @@ import {
     type CounterDecision,
 } from "../messages/informational-basis"
 import { isStepProtected, stepChronology } from "../state/utils"
+import { toolOutputStep } from "../messages/step-hold"
+import { stepHeldReject } from "../tools/manage-rejects"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import type { CurrentCompressionSnapshot } from "../state/current-compression"
 import type { AsyncRegionContext } from "../messages/target-classification"
@@ -142,14 +144,19 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
     // Lazy for the same reason the classifier is: both walk the WHOLE snapshot, so computing
     // either per-ref would be quadratic in a batched promote, and a command naming only
     // compound or block refs must not pay for either.
-    let stepCache: Map<string, number> | null = null
-    const deliverySteps = (): Map<string, number> => {
-        if (!stepCache) {
+    //
+    // CP-ctx-066 P6(b) — ONE walk per command, with tool parts, serves both hold decisions: a
+    // callback's delivery step is its message's, and a tool output's is its own call's, as the
+    // tool cache ages it.
+    let chronologyCache: ReturnType<typeof stepChronology> | null = null
+    const chronology = (): ReturnType<typeof stepChronology> => {
+        if (!chronologyCache) {
             const omissions = compressionFor().view.omittedMessageIds
-            stepCache = stepChronology(state, messages, omissions).stepAtMessage
+            chronologyCache = stepChronology(state, messages, omissions, { includeToolParts: true })
         }
-        return stepCache
+        return chronologyCache
     }
+    const deliverySteps = (): Map<string, number> => chronology().stepAtMessage
 
     let activeCache: ReturnType<typeof buildManagementActiveView> | undefined
     let regionCache: AsyncRegionContext | undefined
@@ -168,6 +175,7 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
     const views: PromotionViews = {
         compression: compressionFor,
         refs: refsFor,
+        chronology,
         active: () => {
             if (activeCache) return activeCache
             const snapshot = compressionFor()
@@ -268,6 +276,11 @@ interface PromotionViews {
     compression: () => CurrentCompressionSnapshot
     /** CP-ctx-061 §3.1 — the command's single tool-output identity resolver and sibling cache. */
     refs: () => ToolOutputRefResolver
+    /**
+     * CP-ctx-066 P6(b) — the command's ONE step chronology, walked with tool parts, so an uncached
+     * output's hold is decided from its own call's step, as the tool cache ages it.
+     */
+    chronology: () => ReturnType<typeof stepChronology>
     active: () => ReturnType<typeof buildManagementActiveView>
     regions: () => AsyncRegionContext
     /**
@@ -326,9 +339,6 @@ function formatToolDescription(entry: ToolParameterEntry): string {
 
 const ABSENT_REJECT = (ref: string): string =>
     `${ref}: no matching tool part in the conversation.`
-
-const STEP_HELD_REJECT = (ref: string): string =>
-    `${ref}: delivered too recently to manage — step protection clears on its own; no action needed.`
 
 const UNCACHED_REJECT = (ref: string): string =>
     `${ref}: present in the conversation but not addressable by ref now; compress may still reach its containing message.`
@@ -469,7 +479,7 @@ function promoteCompoundRef(
         activeView: ReturnType<typeof buildManagementActiveView>
         occurrence: ResolvedToolOccurrence
         parent: WithParts
-        deliveryStep: () => number
+        deliveryStep: () => number | undefined
     },
 ): { success: boolean; line?: string; error?: string } {
     // Resolve to callID: frozen map (authoritative this phase) then message scan. Retain the
@@ -486,14 +496,20 @@ function promoteCompoundRef(
     const entry = state.toolParameters.get(callID)
     if (!entry) {
         if (occurrence?.callID === callID) {
-            const deliveryStep = resolved ? resolved.deliveryStep() :
-                stepChronology(state, messages, views.compression().view.omittedMessageIds)
-                    .stepAtMessage.get(occurrence.parentMessageId) ?? 0
+            // CP-ctx-066 P6(b) — the tool call's OWN step, as the tool cache ages it, not the step
+            // standing when its message began: the two differ by the step starts earlier in that
+            // message, so at the hold's last step the message's step called a still-held output
+            // "not addressable". An UNKNOWN step is not a hold — the retired fallback of 0 counted
+            // as held for a session's first four steps — so it gets the not-addressable text.
+            const deliveryStep = resolved
+                ? resolved.deliveryStep()
+                : toolOutputStep(views.chronology(), occurrence.parentMessageId, callID)
             return {
                 success: false,
-                error: isStepProtected(state, config, deliveryStep)
-                    ? STEP_HELD_REJECT(ref)
-                    : UNCACHED_REJECT(ref),
+                error:
+                    deliveryStep !== undefined && isStepProtected(state, config, deliveryStep)
+                        ? stepHeldReject(ref)
+                        : UNCACHED_REJECT(ref),
             }
         }
         return { success: false, error: ABSENT_REJECT(ref) }
@@ -1188,11 +1204,9 @@ function promoteMessageRef(
     // for a whole promote command instead of only for its compound refs.
     const siblingCallIDs: readonly string[] = views.refs().siblingCallIds(msg.info.id)
     const activeParts = views.active()
-    // Grant changes do not change active representation. Resolve this message's exceptional
-    // uncached age only once, lazily; no per-part transcript/prefix work in the inner loop.
-    let delivered: number | undefined
-    const deliveryStep = () => delivered ??= stepChronology(state, messages,
-        views.compression().view.omittedMessageIds).stepAtMessage.get(msg.info.id) ?? 0
+    // Grant changes do not change active representation. An uncached part's age comes from the
+    // command's one chronology, walked lazily and at most once, where each part reads its OWN
+    // call's step (CP-ctx-066 P6(b)); no per-part transcript work in the inner loop.
     for (const part of parts) {
         if (part.type !== "tool" || !part.callID) continue
         const isProtectedPart = protectedTools.has(part.tool)
@@ -1216,7 +1230,8 @@ function promoteMessageRef(
 
         const result = promoteCompoundRef(compoundRef, state, messages, config, views, {
             activeView: activeParts, occurrence: { callID: part.callID, parentMessageId: msg.info.id },
-            parent: msg, deliveryStep,
+            parent: msg,
+            deliveryStep: () => toolOutputStep(views.chronology(), msg.info.id, part.callID),
         })
         if (result.success) {
             successes.push(result.line!)

@@ -222,6 +222,35 @@ async function assertEmptyCompress(
     assert.equal(state.stagedOps.length, before, "an empty-removal refusal must not stage")
 }
 
+/**
+ * CP-ctx-066 P6(c) — §3.11's PROPOSED text, written out rather than spliced from the constant
+ * above, so the test does not share the implementation's construction. The refusal names the
+ * first message in the range that a step hold with a KNOWN delivery step retains.
+ */
+const namedStepHoldResult = (heldRef: string): string =>
+    "Nothing to compress in range — every message and tool output is retained by compress protection, user-message protection, a file-pattern or step hold, or `preserve`. From `" +
+    heldRef +
+    "` on, this range holds outputs delivered too recently to manage; step protection clears on its own. No changes applied. Choose a range containing at least one eligible message or tool output."
+
+async function assertNamedStepHold(
+    messages: any[],
+    state: any,
+    config: any,
+    startIndex: number,
+    endIndex: number,
+    heldRef: string,
+): Promise<void> {
+    const before = state.stagedOps.length
+    await assert.rejects(
+        () => executeCompress(messages, state, config, startIndex, endIndex),
+        (error: any) => {
+            assert.equal(error?.message, namedStepHoldResult(heldRef))
+            return true
+        },
+    )
+    assert.equal(state.stagedOps.length, before, "an empty-removal refusal must not stage")
+}
+
 describe("CP-ctx-054 L6 shared absolute chronology", () => {
     it("single-homes tool-cache's same-message step-start counter in stepChronology", () => {
         const inMessage = toolPart("call_same_message")
@@ -545,13 +574,76 @@ describe("CP-ctx-054 L7b cause-complete empty compress result", () => {
         )
     })
 
-    it("reaches the exact refusal through an ordinary recent step hold", async () => {
+    it("reaches the refusal through an ordinary recent step hold, and names where the hold starts (CP-ctx-066 P6(c))", async () => {
         const messages = [
             user("msg_open_step_empty", 1, "earlier instruction"),
             assistant("msg_step_empty", 2, [step(), toolPart("call_step_empty")]),
             user("msg_current_step_empty", 3, "current instruction"),
         ]
-        await assertEmptyCompress(messages, stateFor(messages), configFor({ steps: 2 }), 1, 1)
+        await assertNamedStepHold(
+            messages,
+            stateFor(messages),
+            configFor({ steps: 2 }),
+            1,
+            1,
+            ref(1),
+        )
+    })
+
+    it("CP-ctx-066 P6(c): after a Task-protected message, names the LATER message a known step hold retains", async () => {
+        const messages = [
+            user("msg_open_named", 1, "earlier instruction"),
+            // The host writes every step of a turn to one assistant message, so this Task call sits
+            // at step 1 and has aged out of a two-step hold by the time the next message arrives.
+            assistant("msg_task_named", 2, [
+                step(),
+                toolPart("call_task_named", "task", {}),
+                step(),
+                step(),
+                step(),
+            ]),
+            assistant("msg_held_named", 3, [step(), toolPart("call_held_named")]),
+            user("msg_current_named", 4, "current instruction"),
+        ]
+        const value = configFor({ steps: 2 })
+        value.tools.compress.protectedTools = ["task"]
+        const state = stateFor(messages)
+        const chronology = stepChronology(state, messages, new Set<string>(), {
+            includeToolParts: true,
+        })
+        const stepOf = (callID: string) =>
+            chronology.toolOccurrences.find((o) => o.part.callID === callID)?.step
+        assert.equal(state.currentStep, 5, "FIXTURE GUARD: five steps")
+        assert.equal(
+            stepOf("call_task_named"),
+            1,
+            "FIXTURE GUARD: the Task call is outside the two-step hold",
+        )
+        assert.equal(stepOf("call_held_named"), 5, "FIXTURE GUARD: the later output is inside it")
+        await assertNamedStepHold(messages, state, value, 1, 2, ref(2))
+    })
+
+    it("CP-ctx-066 P6(c): names a Task callback that a known step hold retains", async () => {
+        const episode = taskEpisode(10)
+        const messages = [
+            user("msg_open_callback_named", 1, "earlier instruction"),
+            episode.source,
+            episode.callback,
+            user("msg_current_callback_named", 20, "current instruction"),
+        ]
+        assert.equal(
+            classifyAsyncCallbacks(messages).get(episode.callback.info.id)?.kind,
+            "classified",
+        )
+        // `task` is not compress-protected in `configFor`, so only the step hold retains the callback.
+        await assertNamedStepHold(
+            messages,
+            stateFor(messages),
+            configFor({ steps: 2 }),
+            2,
+            2,
+            ref(2),
+        )
     })
 
     it("reaches the exact refusal when duplicate message identity makes step chronology unknown", async () => {

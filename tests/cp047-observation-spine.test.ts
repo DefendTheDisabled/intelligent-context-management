@@ -44,8 +44,10 @@ import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 import { handleReset } from "../lib/commands/reset.js"
 import { buildObservationSpine } from "../lib/messages/observation-spine.js"
 import { censusComposition, decideObservationCounter } from "../lib/messages/context-observation.js"
-import { stepChronology } from "../lib/state/utils.js"
+import { stepChronology, toolPartKey, toolStepsByPartKey } from "../lib/state/utils.js"
 import { mintCallIdFragment } from "../lib/ref-grammar.js"
+import { toolAuthority } from "../lib/commands/enumerate.js"
+import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const SES = "ses_cp047_spine"
@@ -546,21 +548,31 @@ describe("CP-ctx-047 §4.2 — `toolCallIds` is the message's WHOLE tool-part se
 })
 
 describe("CP-ctx-047 §5.3 — `step` is the POSITIVE fact the ruling requires", () => {
-    it("comes from the real chronology, keyed by the part object", () => {
+    it("comes from the real chronology, looked up by message and part ID on a COPY of the array", () => {
         const state: any = createSessionState()
         const presented = [makeUserMessage("m_user"), makePairMessage()]
         const chronology = stepChronology(state, presented as any, new Set<string>(), {
             includeToolParts: true,
         })
+        const keyed = toolStepsByPartKey(chronology)
         assert.ok(
-            chronology.toolStepAtPart.size > 0,
+            keyed.size > 0,
             "FIXTURE GUARD: the chronology really allocated per-tool steps — without " +
-                "`includeToolParts` the map is empty and every step below would read undefined",
+                "`includeToolParts` it records no tool occurrence and every step below would read undefined",
         )
 
-        const spine = captureWith(state, presented, {
-            toolStepAtPart: chronology.toolStepAtPart,
-        })
+        // CP-ctx-066 P6(a) — THE COPY IS THE POINT. The transform walks its chronology before
+        // `applyManagement` replaces every tool part with a new object, and captures the spine from
+        // the replaced array. Capturing from the SAME array let an object-keyed lookup pass here
+        // while it missed every part in production, so every held output rendered as an evicted
+        // address (CP-ctx-066 §4.2).
+        const copy = structuredClone(presented)
+        assert.notEqual(
+            copy[1].parts[1],
+            presented[1].parts[1],
+            "FIXTURE GUARD: the spine reads new part objects, as it does after `applyManagement`",
+        )
+        const spine = captureWith(state, copy, { toolStepByPart: keyed })
         const tool = spine.occurrences.find((o: any) => o.kind === "tool")
         const partObject = presented[1].parts.find((p: any) => p.callID === PAIR_A)
         assert.equal(
@@ -583,6 +595,183 @@ describe("CP-ctx-047 §5.3 — `step` is the POSITIVE fact the ruling requires",
                 "`isStepProtected` would evaluate it and decide NOT held, which is a decided " +
                 "answer. Undefined suppresses the `(step)` parenthetical instead, which is the " +
                 "safe direction: it declines to claim a hold rather than asserting a false one",
+        )
+    })
+})
+
+/**
+ * CP-ctx-066 P6(a) — the keyed lookup's CONFUSABLE NEGATIVES.
+ *
+ * Direct spine fixtures, not transforms: candidate materialization throws on duplicate call or
+ * message IDs before a topology renders (CP-ctx-066 §4.2), so these shapes cannot reach the spine
+ * through the real transform today. Each pins a case where a step COULD be read from some part, but
+ * would describe the wrong part, or no single part, so the spine must decline it. Every spine is
+ * captured from a `structuredClone` of the array the chronology walked, as `applyManagement`
+ * produces.
+ */
+describe("CP-ctx-066 P6(a) — a step the keyed lookup cannot attribute to ONE part is declined", () => {
+    const stepPart = (id: string, messageId: string): any => ({
+        type: "step-start",
+        id,
+        messageID: messageId,
+        sessionID: SES,
+    })
+    const toolAt = (id: string, messageId: string, callID: string, output: string): any => ({
+        type: "tool",
+        callID,
+        tool: "read",
+        id,
+        messageID: messageId,
+        sessionID: SES,
+        state: { status: "completed", input: { filePath: `src/${callID}.ts` }, output },
+    })
+    const assistantWith = (id: string, parts: any[]): any => ({
+        info: { id, sessionID: SES, role: "assistant", time: { created: 1 } },
+        parts,
+    })
+    const keyedSpine = (state: any, presented: any[]): any => {
+        const chronology = stepChronology(state, presented, new Set<string>(), {
+            includeToolParts: true,
+        })
+        state.currentStep = chronology.total
+        return captureWith(state, structuredClone(presented), {
+            toolStepByPart: toolStepsByPartKey(chronology),
+        })
+    }
+    const toolOccurrence = (spine: any, callID: string): any => {
+        const found = spine.occurrences.filter((o: any) => o.kind === "tool" && o.callId === callID)
+        assert.equal(found.length, 1, `FIXTURE GUARD: exactly one occurrence for ${callID}`)
+        return found[0]
+    }
+
+    it("one call ID on two messages, at different steps with different outputs, carries no step", () => {
+        const DUP = "toolu_dupcall0001"
+        const state: any = createSessionState()
+        const presented = [
+            makeUserMessage("m_user"),
+            assistantWith("m_first", [
+                stepPart("m_first_s", "m_first"),
+                toolAt("m_first_t", "m_first", DUP, "first output body"),
+            ]),
+            assistantWith("m_between", [stepPart("m_between_s", "m_between")]),
+            assistantWith("m_second", [
+                stepPart("m_second_s", "m_second"),
+                toolAt("m_second_t", "m_second", DUP, "second and different output body"),
+            ]),
+        ]
+        const chronology = stepChronology(state, presented, new Set<string>(), {
+            includeToolParts: true,
+        })
+        const keyed = toolStepsByPartKey(chronology)
+        assert.equal(
+            keyed.get(toolPartKey("m_first", "m_first_t")),
+            1,
+            "FIXTURE GUARD: each part has its own step in the keyed map, so only the fold can lose it",
+        )
+        assert.equal(
+            keyed.get(toolPartKey("m_second", "m_second_t")),
+            3,
+            "FIXTURE GUARD: a different age",
+        )
+        state.currentStep = chronology.total
+
+        const spine = captureWith(state, structuredClone(presented), { toolStepByPart: keyed })
+        assert.equal(spine.kind, "available", "FIXTURE GUARD: the census completed")
+        const dup = toolOccurrence(spine, DUP)
+        assert.equal(
+            dup.step,
+            undefined,
+            "occurrences are keyed by call ID, so both parts fold into one occurrence; a step read " +
+                "from either part would describe only that part",
+        )
+
+        const config = deepCloneConfig(defaultConfig)
+        const enabled = { distill: true, prune: true, compress: true }
+        const message = spine.messages.find((m: any) => m.messageId === dup.messageId)
+        assert.notEqual(
+            toolAuthority(dup, message, state, config, enabled).hold,
+            "step",
+            "and `toolAuthority` claims no step hold for it",
+        )
+        // POSITIVE CONTROL: both parts are inside a four-step hold at this clock, so the same
+        // occurrence carrying either part's step WOULD claim it. The assertion above is about the
+        // declined step, not about a hold that could not have applied.
+        assert.equal(
+            toolAuthority({ ...dup, step: 1 }, message, state, config, enabled).hold,
+            "step",
+        )
+    })
+
+    it("a part without an `id` carries none, nor do the parts of a duplicated message", () => {
+        const state: any = createSessionState()
+        const noId = toolAt("unused", "m_noid", "toolu_noidpart001", "output of a part with no id")
+        delete noId.id
+        const presented = [
+            makeUserMessage("m_user"),
+            assistantWith("m_noid", [stepPart("m_noid_s", "m_noid"), noId]),
+            assistantWith("m_twice", [
+                stepPart("m_twice_s1", "m_twice"),
+                toolAt("m_twice_a", "m_twice", "toolu_twicepartaa", "first copy's output"),
+            ]),
+            assistantWith("m_twice", [
+                stepPart("m_twice_s2", "m_twice"),
+                toolAt("m_twice_b", "m_twice", "toolu_twicepartbb", "second copy's output"),
+            ]),
+            assistantWith("m_unique", [
+                stepPart("m_unique_s", "m_unique"),
+                toolAt("m_unique_t", "m_unique", "toolu_uniquepart1", "a uniquely keyed output"),
+            ]),
+        ]
+        const spine = keyedSpine(state, presented)
+        assert.equal(spine.kind, "available", "FIXTURE GUARD: the census completed")
+        assert.equal(
+            toolOccurrence(spine, "toolu_noidpart001").step,
+            undefined,
+            "no part ID, no key",
+        )
+        assert.equal(
+            toolOccurrence(spine, "toolu_twicepartaa").step,
+            undefined,
+            "a message whose ID repeats has no single step",
+        )
+        assert.equal(toolOccurrence(spine, "toolu_twicepartbb").step, undefined, "for either copy")
+        assert.equal(
+            toolOccurrence(spine, "toolu_uniquepart1").step,
+            4,
+            "POSITIVE CONTROL: a uniquely keyed part in the same fixture keeps its step",
+        )
+    })
+
+    it("three parts sharing one part ID all carry none: a third sighting cannot restore the key", () => {
+        const state: any = createSessionState()
+        const presented = [
+            makeUserMessage("m_user"),
+            assistantWith("m_tri", [
+                stepPart("m_tri_s1", "m_tri"),
+                toolAt("p_shared", "m_tri", "toolu_trisharedx1", "x output"),
+                stepPart("m_tri_s2", "m_tri"),
+                toolAt("p_shared", "m_tri", "toolu_trisharedy2", "y output"),
+                stepPart("m_tri_s3", "m_tri"),
+                toolAt("p_shared", "m_tri", "toolu_trisharedz3", "z output"),
+                stepPart("m_tri_s4", "m_tri"),
+                toolAt("p_unique", "m_tri", "toolu_triuniqueu4", "u output"),
+            ]),
+        ]
+        const spine = keyedSpine(state, presented)
+        assert.equal(spine.kind, "available", "FIXTURE GUARD: the census completed")
+        // Deleting the key at its SECOND sighting alone would let the third sighting set it again,
+        // and all three occurrences, which share the key, would then read the third part's step.
+        for (const callID of ["toolu_trisharedx1", "toolu_trisharedy2", "toolu_trisharedz3"]) {
+            assert.equal(
+                toolOccurrence(spine, callID).step,
+                undefined,
+                `${callID} shares its part ID`,
+            )
+        }
+        assert.equal(
+            toolOccurrence(spine, "toolu_triuniqueu4").step,
+            4,
+            "POSITIVE CONTROL: the unique key in the same message keeps its step",
         )
     })
 })

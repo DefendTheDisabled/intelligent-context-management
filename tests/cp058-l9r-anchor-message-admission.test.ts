@@ -123,8 +123,8 @@ describe("CP-ctx-058 L9-R R1 - the anchor message's own tool parts, by the step 
         assert.equal(late.admitted, false, "the final-step output cannot be staged")
         assert.match(
             late.detail,
-            /no matching tool output/,
-            "and the refusal surfaces at the resolution seam - the DECIDING site is tool-cache.ts:100-102, which never admitted it",
+            /delivered too recently to manage \u2014 step protection clears on its own; no action needed\./,
+            "and the refusal names the step hold (CP-ctx-066 P6(b)) rather than denying the output exists - the DECIDING site is tool-cache.ts:100-102, which never admitted it",
         )
     })
 
