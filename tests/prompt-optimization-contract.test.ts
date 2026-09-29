@@ -7,6 +7,8 @@
  * and heading, when the CP was implemented - never retyped. A failure here means shipped text and
  * approved text have parted. Change a shipped string through a CP that changes its fence, then
  * copy the new fence here byte for byte: a paraphrase that "means the same" is what this catches.
+ * CP-ctx-066 LAYERS its fences over these rather than rewriting them (`layer066`): its pairs apply
+ * after CP-ctx-062's, so both CPs' approved texts stay on record and each is checked as it ships.
  *
  * WHAT IS PROVEN, AND WHAT IS NOT. Source, loaded and generated strings equal the fences; every
  * home a tool or schema description calls renders beside it in all 56 capability configurations;
@@ -45,6 +47,7 @@ import { createCompressTool } from "../lib/tools/compress.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { admitsGenerator, G01_CURRENT, G01_PROPOSED } from "./generator-pin.mjs"
+import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
 import { createSessionState } from "../lib/state/state.js"
 import { formatContextFigure, formatTokenCount } from "../lib/messages/inject.js"
 import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
@@ -158,6 +161,32 @@ const S_SPANS: Array<[string, string, string]> = [
     ["S12", CP.S12_CURRENT, CP.S12],
 ]
 
+/**
+ * CP-ctx-066 layered over these spans (its §8 T5), so this contract is extended rather than
+ * loosened: CP-ctx-062's constants stay its approved text, and what ships is that text with
+ * CP-ctx-066's CURRENT/PROPOSED pairs (`cp066-prompt-fences.ts`) applied after it. §3.1 replaced
+ * S09 whole, §3.2 extended S04's first sentence and §3.9 extended S03; its other pairs sit outside
+ * these spans.
+ */
+function layer066(text: string, file: string): string {
+    let out = text
+    for (const fence of CP066_FENCES.filter((candidate) => candidate.file === file)) {
+        const found = count(out, fence.current)
+        assert.ok(found <= 1, `CP-ctx-066 §${fence.section}: its CURRENT occurs at most once`)
+        if (found === 1) out = out.replace(fence.current, () => fence.proposed)
+    }
+    return out
+}
+
+/** S01-S12 as they ship: each CP-ctx-062 PROPOSED with CP-ctx-066's system.md pairs applied. */
+const SHIPPED_SPANS: Array<[string, string, string]> = S_SPANS.map(
+    ([span, current, proposed]): [string, string, string] => [
+        span,
+        current,
+        proposed === "" ? "" : layer066(proposed, "lib/prompts/system.md"),
+    ],
+)
+
 /** §3.4: [unit, source, CURRENT, PROPOSED]. D04 deletes a description; its test is its own. */
 const D_VALUES: Array<[string, string, string, string]> = [
     ["D01", "lib/tools/compress.ts", CP.D01_CURRENT, CP.D01],
@@ -215,12 +244,21 @@ const EDITED_PROMPTS = [
 ]
 const PROVENANCE =
     /^<!-- Edited by: Partner-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-062\b[^\n]* -->$/
+/**
+ * CP-ctx-066 §3.13: provenance is latest-only, and CP-ctx-066 edited two of these sources after
+ * CP-ctx-062, so their line 1 is its line; the other three keep CP-ctx-062's.
+ */
+const PROVENANCE_066 =
+    /^<!-- Edited by: Partner-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-066: [^\n]* -->$/
+const LATEST_066 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
 
 /** A prompt source without its provenance line: exactly the payload the generator must emit. */
 function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
-    assert.match(source.slice(0, eol), PROVENANCE, `${rel}: line 1 is its CP-ctx-062 provenance`)
+    const pattern = LATEST_066.has(rel) ? PROVENANCE_066 : PROVENANCE
+    const latest = LATEST_066.has(rel) ? "CP-ctx-066" : "CP-ctx-062"
+    assert.match(source.slice(0, eol), pattern, `${rel}: line 1 is its ${latest} provenance`)
     assert.equal(count(source, "<!--"), 1, `${rel}: one comment only - latest-only provenance`)
     return source.slice(eol + 1)
 }
@@ -242,7 +280,7 @@ describe("CP-ctx-062 T-TEXT - the shipped strings are the approved fences", () =
     const system = payloadOf("lib/prompts/system.md")
 
     it("CALIBRATION: the comparator finds each exact span once and rejects one-space and one-word confusables", () => {
-        for (const [span, , proposed] of S_SPANS) {
+        for (const [span, , proposed] of SHIPPED_SPANS) {
             if (proposed === "") continue
             assert.equal(count(system, proposed), 1, `${span}: the exact span is found once`)
             const oneSpace = proposed.replace(" ", () => "  ")
@@ -265,7 +303,7 @@ describe("CP-ctx-062 T-TEXT - the shipped strings are the approved fences", () =
         }
     })
 
-    it("§3.3: system.md is its dated base with S01-S12 applied, and nothing else changed", () => {
+    it("§3.3: system.md is its dated base with S01-S12 applied, then CP-ctx-066's pairs, and nothing else changed", () => {
         // The per-span test below proves each span landed; this one proves nothing else moved. The
         // expected text is built independently of the source under test: the blob the CP's CURRENT
         // fences were read at (6a50df9; the same blob at 6fbc4d8 and c2a5d51), with each span's
@@ -286,23 +324,57 @@ describe("CP-ctx-062 T-TEXT - the shipped strings are the approved fences", () =
             assert.equal(count(expected, from), 1, `${span}: CURRENT is in the base once`)
             expected = expected.replace(from, () => to)
         }
+        // CP-ctx-066 is such a later edit: its system.md pairs apply after S01-S12, each CURRENT
+        // found exactly once in the text S01-S12 produce.
+        const pairs066 = CP066_FENCES.filter((fence) => fence.file === "lib/prompts/system.md")
+        assert.equal(pairs066.length, 7, "CP-ctx-066 changes seven system.md texts")
+        for (const fence of pairs066) {
+            assert.equal(count(expected, fence.current), 1, `CP-ctx-066 §${fence.section}: CURRENT once`)
+            expected = expected.replace(fence.current, () => fence.proposed)
+        }
         assert.equal(system, expected, "only the approved spans differ from the base")
     })
 
     it("§3.3: each span's PROPOSED occurs once, its CURRENT is gone, and SYSTEM is the source payload", () => {
-        for (const [span, current, proposed] of S_SPANS) {
-            if (proposed !== "") assert.equal(count(system, proposed), 1, `${span} PROPOSED occurs once`)
+        for (const [span, current, proposed] of SHIPPED_SPANS) {
+            if (proposed !== "") assert.equal(count(system, proposed), 1, `${span} PROPOSED occurs once, as shipped`)
             assert.equal(count(system, current), 0, `${span} CURRENT is gone`)
         }
         assert.ok(!system.includes("\n\n\n"), "S01's deletion left no doubled blank line")
         assert.equal(SYSTEM, system, "the generated SYSTEM constant is the source payload, byte for byte")
     })
 
-    it("§3.6: mode-optimize is the adopted body (DD-3), loaded without its provenance", () => {
-        assert.equal(payloadOf("lib/prompts/mode-optimize.md"), `${CP.MODE}\n`)
-        assert.equal(MODE_OPTIMIZE, `${CP.MODE}\n`, "the generated constant is the fence")
+    it("CP-ctx-066 layering: exactly S03, S04 and S09 change, and their CP-ctx-062 texts are gone", () => {
+        // §3.1's CURRENT is S09 whole and §3.9's is S03 whole; §3.2's is S04's opening sentences.
+        assert.equal(cp066Fence("3.1").current, CP.S09, "§3.1 replaces S09 whole")
+        assert.equal(cp066Fence("3.9").current, CP.S03, "§3.9 extends S03")
+        assert.ok(CP.S04.startsWith(cp066Fence("3.2").current), "§3.2 extends S04's opening")
+        const approved = new Map(S_SPANS.map(([span, , proposed]) => [span, proposed]))
+        const changed = SHIPPED_SPANS.filter(([span, , shipped]) => shipped !== approved.get(span))
+        assert.deepEqual(
+            changed.map(([span]) => span),
+            ["S03", "S04", "S09"],
+            "CP-ctx-066's other pairs sit outside CP-ctx-062's spans",
+        )
+        const s09 = SHIPPED_SPANS.find(([span]) => span === "S09")
+        assert.equal(s09?.[2], cp066Fence("3.1").proposed, "S09 ships as §3.1's text")
+        for (const [span, , shipped] of changed) {
+            assert.equal(count(system, approved.get(span) ?? ""), 0, `${span}: its CP-ctx-062 text is gone`)
+            assert.equal(count(system, shipped), 1, `${span}: its CP-ctx-066 successor ships once`)
+        }
+    })
+
+    it("§3.6: mode-optimize is the adopted body (DD-3) with CP-ctx-066 §3.5 applied, loaded without its provenance", () => {
+        // CP-ctx-066 §8 T5: MODE becomes the §3.5 text. Layered rather than retyped: the adopted
+        // body with exactly §3.5's pair applied, so both CPs' approved texts stay on record.
+        const capacityEntry = cp066Fence("3.5")
+        assert.equal(count(CP.MODE, capacityEntry.current), 1, "§3.5's CURRENT is in the adopted body once")
+        const mode = layer066(CP.MODE, "lib/prompts/mode-optimize.md")
+        assert.equal(mode, CP.MODE.replace(capacityEntry.current, () => capacityEntry.proposed))
+        assert.equal(payloadOf("lib/prompts/mode-optimize.md"), `${mode}\n`)
+        assert.equal(MODE_OPTIMIZE, `${mode}\n`, "the generated constant is the layered fence")
         assert.ok(
-            renderSystemPrompt(ALL_TOOLS).endsWith(`\n\n${CP.MODE}`),
+            renderSystemPrompt(ALL_TOOLS).endsWith(`\n\n${mode}`),
             "the optimize render appends the adopted body after the shared text",
         )
         const render = renderSystemPrompt(ALL_TOOLS)
@@ -664,7 +736,7 @@ describe("CP-ctx-062 T-FLAGS - every called home renders in all 56 configuration
     it("every configuration: each §3.3 span renders whole, as its own conditionals resolve it", () => {
         for (const config of CONFIGS) {
             const render = renderSystemPrompt(flagsOf(config))
-            for (const [span, , proposed] of S_SPANS) {
+            for (const [span, , proposed] of SHIPPED_SPANS) {
                 if (proposed === "") continue
                 const expected = processConditionals(proposed, flagsOf(config))
                 if (expected !== "") assert.ok(render.includes(expected), `${label(config)}: ${span}`)

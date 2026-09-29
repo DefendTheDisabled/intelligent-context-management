@@ -150,8 +150,9 @@ export interface ContextAwarenessConfig {
      *  injection (rollback escape + CP-OC-ephemeral-cache-breakpoints adversarial test vector). */
     statusInjection: "event-gated" | "every-step"
     /** Annotate `icm-cmd enumerate` rows (and promote confirmations) with a context-depth
-     *  position hint `(pos ~N%)` (CP-ICM-cache-aware-operations F3). Default true. Informs the
-     *  agent's judgment about re-processing cost (low % = cache-anchor region); never prohibits. */
+     *  position hint `(pos ~N%)` (CP-ICM-cache-aware-operations F3). Default true. Tells the agent
+     *  where an item sits (0% oldest, 100% newest); never prohibits. CP-ctx-066 retired its use as
+     *  a cost signal; grounding §6.6 holds the measured routes and limits. */
     positionHints: boolean
     /** Render the `<context-topology>` composition variant at an assessment checkpoint as well as
      *  during management (CP-ctx-047 U-5). Default false. The variant omits the `body-protected`

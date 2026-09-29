@@ -8,9 +8,8 @@
  * and sees the PRESENTED transcript, while `icm-cmd promote` runs out of band over the RAW
  * IPC-fetched one. The two differ by omitted parents, generated carriers and withheld bodies, so
  * the same ref got two different numbers under one label — and not symmetrically: after
- * compression the raw index OVERSTATES the percentile, and since a higher percentile reads as
- * "nearer the tip, cheaper to rewrite", it UNDERSTATES the reprocessing cost the hint exists to
- * signal. `A discriminating promote` below is the test that fails if this regresses.
+ * compression the raw index OVERSTATES the percentile, placing the item nearer the newest
+ * messages than it is. `A discriminating promote` below is the test that fails if this regresses.
  *
  * WHY THIS NEEDED STATE RATHER THAN A PARAMETER. Nothing stored a presented-order coordinate: the
  * observation is built per transform and consumed immediately, and promote executes after it is

@@ -743,9 +743,9 @@ export function currentPresentationCoordinate(state: SessionState): Presentation
 /**
  * Format a continuous context-depth position hint for a manageable ref (F3a,
  * CP-ICM-cache-aware-operations). Renders the item's message position in the CURRENT context as a
- * percentile — a re-processing COST signal: managing an item invalidates the byte-exact prefix
- * cache from its position to the tip, so low-% items sit in the cache-anchor region and high-%
- * items are nearly free. Message-index proxy BY DESIGN (per-output `tokenCount` is not cumulative
+ * percentile — a LOCATOR, not a price. CP-ctx-066 retired its use as a cost signal; grounding
+ * §6.6 holds the measured routes and limits.
+ * Message-index proxy BY DESIGN (per-output `tokenCount` is not cumulative
  * byte position). Inform-only — never gates eligibility. Returns "" when positionHints is off (no
  * banding, no reordering — D2).
  *

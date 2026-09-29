@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 
 import { renderSystemPrompt, loadPrompt, type ToolFlags } from "../lib/prompts/index"
+import { cp066Fence } from "./cp066-prompt-fences.js"
 
 /**
  * CP-038 4.15 / 4.15-EXACT - the prompt, schema, and help contract (lane 1i).
@@ -61,8 +62,9 @@ const system = () => renderSystemPrompt(ALL_TOOLS)
 const S7 =
     "Prune removes a tool output's content, or an eligible block, when it carries no signal forward."
 const S1_OPENING = "`preserve` keeps a message whole by its message ref."
-const REACH =
-    "**Choose by reach.** Locate the signal to refine, or the recoverable capacity. Select an instrument whose defined reach covers it."
+// CP-ctx-066 §3.2 (P2) then extended the reach rule's first sentence ("across your whole
+// context"); the pin takes the approved fence rather than a retyped copy.
+const REACH = cp066Fence("3.2").proposed
 
 describe("CP-038 4.15.1 - system.md (S-1, S-6, S-7), as re-homed by CP-ctx-062", () => {
     it("S-7 + S-1's functions live at their single homes; the reach rule leads straight into the Anchors call", () => {

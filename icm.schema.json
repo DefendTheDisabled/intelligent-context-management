@@ -467,7 +467,7 @@
                 "positionHints": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Annotate icm-cmd enumerate rows (and promote confirmations) with a context-depth position hint (pos ~N%). Informs the agent's judgment about cache re-processing cost (low % = cache-anchor region); never prohibits early-region management."
+                    "description": "Annotate icm-cmd enumerate rows (and promote confirmations) with a context-depth position hint (pos ~N%): where the item sits, from the oldest message (0%) to the newest (100%). It locates content and never prohibits early-region management."
                 },
                 "topologyAtCheckpoint": {
                     "type": "boolean",

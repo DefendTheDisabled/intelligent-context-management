@@ -650,9 +650,8 @@ export interface ContextAwareness {
  * render runs inside the transform and sees the PRESENTED array; `icm-cmd promote` runs out of
  * band over the IPC-fetched RAW array, and the two differ by omitted parents, generated carriers
  * and withheld bodies. Deriving the ordinal from whichever array a caller happened to hold
- * reported a different number under the same label — and not a neutral one: after compression a
- * raw index OVERSTATES an item's percentile and so UNDERSTATES the reprocessing cost the hint
- * exists to signal, making early content look cheaper to rewrite than it is.
+ * reported a different number under the same label: after compression a raw index OVERSTATES an
+ * item's percentile, placing it nearer the newest messages than it is.
  *
  * `transformGeneration` is the identity of the transform that captured this order, and comparing
  * it is the WHOLE invalidation rule (`currentPresentationCoordinate`). It is deliberately not a

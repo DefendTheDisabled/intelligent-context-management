@@ -410,9 +410,10 @@ const CLASS_RANK: Readonly<Record<SpineOccurrence["kind"], number>> = {
  * §4.1's default order: presented-message ordinal, then opening part ordinal, then class rank
  * `tools < regions < blocks`, then identity in deterministic code-unit order.
  *
- * "Chronological, the map's own axis and the reprocessing-cost axis." Position is the default
- * BECAUSE it is the cost axis — D-13 declined size-as-default for occurrence views, so `--sort
- * size` is a sort the agent asks for rather than a second default.
+ * "Chronological, the map's own axis and the reprocessing-cost axis." CP-ctx-066 retired the
+ * cost half (grounding §6.6 holds the measured routes and limits), so chronological order stands
+ * as the map's own axis. D-13 declined size-as-default for occurrence views, so `--sort size` is
+ * a sort the agent asks for rather than a second default.
  */
 function compareDefault(a: SpineOccurrence, b: SpineOccurrence): number {
     if (a.messageOrdinal !== b.messageOrdinal) return a.messageOrdinal - b.messageOrdinal

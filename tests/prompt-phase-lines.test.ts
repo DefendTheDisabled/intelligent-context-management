@@ -7,6 +7,7 @@ import {
     loadPrompt,
     processConditionals,
 } from "../lib/prompts/index.js"
+import { cp066Fence } from "./cp066-prompt-fences.js"
 
 // ================================================================
 // Pass 3 (CP-ICM-injection-redesign §9 Stage B step 6): the static
@@ -218,16 +219,19 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         const rendered = renderSystemPrompt(allTools)
         // CP-ctx-047 Block 5 (E-04) rewrote this paragraph's opening so that `pos ~N%` names an
         // `enumerate` row's field beside `<context-topology>`'s bands. CP-ctx-062 S09 then replaced
-        // the paragraph whole. The pin stays exact over the new text rather than loosening to a
-        // regex, and the Block 5 wording is pinned absent so it cannot return as a second home.
-        const positionSentence =
-            "**Sequence by reprocessing cost.** Position — a `<context-topology>` band or `pos ~N%` on an `enumerate` row — marks rebuild depth: the queue's deepest target determines where its single application rebuilds the conversation forward. Early content anchors a stable foundation; recent changes cost less. Let signal value decide what deserves refinement; prefer recent targets only among **equally adequate** choices. Under binding capacity, a cheaper operation that leaves the limit binding is not equivalent to one that resolves it. Apply this judgment to extract-distill, compress, and prune alike."
+        // the paragraph whole, and CP-ctx-066 §3.1 (P1) replaced S09: position locates content, and
+        // applications set the reprocessing cost. The pin stays exact over the approved fence rather
+        // than loosening to a regex; S09's beat and the Block 5 wording are pinned absent so neither
+        // can return as a second home.
+        const positionSentence = cp066Fence("3.1").proposed
         // CP-ctx-062 S11 (DD-2) replaced this passage whole: the status item is `**Status**`,
         // labelled `ICM ·`. The pre-CP item is pinned absent below so it cannot return.
         const statusLine =
             "1. **Status** — `ICM · [context: …]` reports the latest available usage figure: each management step when available, otherwise at the configured cadence. `icm-cmd context-status` obtains a current figure."
 
         assert.ok(rendered.includes(positionSentence), "position-hint disambiguation is exact")
+        assert.ok(!rendered.includes(cp066Fence("3.1").current), "S09's beat is gone whole")
+        assert.ok(!rendered.includes("**Sequence by reprocessing cost.**"), "and so is its heading")
         assert.doesNotMatch(rendered, /An item's position — its band in `<context-topology>`/)
         assert.ok(rendered.includes(statusLine), "status passage is exact")
         assert.ok(
@@ -314,12 +318,12 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         const cyclic = renderSystemPrompt({ ...allTools, modeOptimize: false })
         const reset = renderResetPrompt()
 
-        // CP-ctx-062 S09: cost is a tie-breaker among equally adequate choices, and a cheaper
-        // operation that leaves a binding limit binding is not equivalent to one that resolves it.
-        assert.match(
-            optimize,
-            /Let signal value decide what deserves refinement; prefer recent targets only among \*\*equally adequate\*\* choices\. Under binding capacity, a cheaper operation that leaves the limit binding is not equivalent to one that resolves it\./,
-        )
+        // CP-ctx-062 S09 made cost a tie-breaker among equally adequate choices; CP-ctx-066 §3.1 (P1)
+        // retired that tie-break and the binding-capacity sentence, which §3.3's recovery horizon
+        // carries. Signal value still decides what deserves refinement, and now closes the beat.
+        assert.match(optimize, /Let signal value decide what deserves refinement\.\n/)
+        assert.doesNotMatch(optimize, /prefer recent targets only among/)
+        assert.doesNotMatch(optimize, /Under binding capacity, a cheaper operation/)
         assert.doesNotMatch(optimize, /Let signal value lead — position never decides/)
         // CP-ctx-062 S10 deletes only the exclusivity suffix; the still-staged discard remains.
         assert.match(
