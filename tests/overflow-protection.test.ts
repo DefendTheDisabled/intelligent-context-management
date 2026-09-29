@@ -1464,7 +1464,7 @@ describe("queue-first overflow preflight", () => {
         assert.match(text, /OVERFLOW-THRESHOLD/)
         assert.match(
             text,
-            /Your queued management \(1 operation, ~5K\) was applied first — your own planned recovery, realized early\./,
+            /Your queued management \(1 operation, ~5K\) was applied first; nothing remains staged\./,
         )
         assert.match(text, /No text tool output was withheld/)
         assert.equal(state.persistPending, true)

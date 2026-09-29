@@ -887,7 +887,7 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
     // and the agent reads them in one place. The marker is the only carrier available:
     // `completeAppliedReset` cleared `resetActive` before this builder ever runs.
     const queueAppliedLine = queueApplied
-        ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first — your own planned recovery, realized early.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}`
+        ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first; nothing remains staged.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}`
         : ""
     const opening = hasWithheld
         ? "ICM withheld the output(s) below after its preflight projection crossed the safety buffer; each call ran and its full output is saved in your harness's session storage:"
@@ -913,6 +913,28 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
     // Deliberately NOT done: calling `enterOverflowPhase` here (contradicts §6.4's "no second
     // same-transform pass"), or suppressing the event (discards the completion disclosure).
     const toolsLicensed = state.contextAwareness.managementPhaseActive
+    // CP-ctx-066 P5 — overflow applied the queue, and that alone brought the projected request
+    // below the capacity-threshold, so nothing was withheld and capacity no longer holds the phase
+    // open. Keep working comes first; a further application is offered for a need the agent names,
+    // with its price. The percentage is computed as the critical check in
+    // `applyOverflowProtection` computes it. `triggerThreshold` is optional on older snapshots; a
+    // snapshot without one is not taken as under the trigger.
+    const lastProjection = state.lastOverflowProjection
+    const policy = state.enrolledContextAwareness
+    const usable = state.contextAwareness.usableCapacity
+    const queueLeftRoom =
+        Boolean(queueApplied) &&
+        !hasWithheld &&
+        toolsLicensed &&
+        lastProjection !== undefined &&
+        lastProjection.triggerThreshold !== undefined &&
+        lastProjection.projectedTokens <= lastProjection.triggerThreshold &&
+        policy !== undefined &&
+        policy.thresholds.managementPhase > 0 &&
+        usable !== null &&
+        usable > 0 &&
+        Math.round((lastProjection.projectedTokens / usable) * 100) <
+            policy.thresholds.managementPhase
     const taskFoldLine =
         toolsLicensed && !config.tools.compress.protectedTools.includes("task")
             ? TASK_FOLD_LINE
@@ -926,7 +948,10 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
     const actionLines = hasWithheld
         ? `• To bring one back: a file read or search returns the same output when re-run; a state-changing command must not be re-run — read its saved output from session storage instead. A large output may not fit until you recover capacity — how much to recover is your judgment.
 • Or keep working without it.`
-        : `${recoverAction}
+        : queueLeftRoom
+          ? `• Keep working if the work ahead fits well within that margin: it runs to the model input limit, and the capacity-threshold comes first.
+• If the work ahead needs more room, stage and execute more, weighing the reprocessing cost of another application.`
+          : `${recoverAction}
 • Or keep working if ICM's preflight projection places the request under the model input limit.`
     const closingLine = toolsLicensed
         ? "Management tools are licensed; `<context-topology>` reports what your context holds and `icm-cmd enumerate` names its occurrences."

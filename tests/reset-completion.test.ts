@@ -552,7 +552,7 @@ describe("CP-036 §7.4 — the overflow directive discloses reset completion", (
         const text = directiveFor(true)
         assert.ok(text.includes(RESET_LINE), "the §7.4 sentence must render byte-exact")
         assert.ok(
-            text.includes("was applied first — your own planned recovery, realized early. " + RESET_LINE),
+            text.includes("was applied first; nothing remains staged. " + RESET_LINE),
             "it must extend the queue-applied line rather than open a channel of its own",
         )
     })
