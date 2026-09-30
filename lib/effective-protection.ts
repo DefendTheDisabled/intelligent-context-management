@@ -1,4 +1,5 @@
 import type { PluginConfig } from "./config"
+import { compressedBlocksProtected, distilledOutputsProtected } from "./messages/body-protected"
 
 /**
  * The effective protection configuration disclosed to operators and logged at enrollment.
@@ -9,6 +10,9 @@ export interface EffectiveProtection {
     compressProtectedTools: readonly string[]
     commandsProtectedTools: readonly string[]
     protectedUserMessages: boolean
+    /** CP-ctx-067 Part A — through the relations' one home, not the raw keys. */
+    protectedCompressedBlocks: boolean
+    protectedDistilledOutputs: boolean
     protectedFilePatterns: readonly string[]
     stepHoldDisplay: string
     stepHoldLog: string
@@ -42,6 +46,8 @@ export function deriveEffectiveProtection(config: PluginConfig): EffectiveProtec
         compressProtectedTools: config.tools.compress.protectedTools,
         commandsProtectedTools: config.commands.protectedTools,
         protectedUserMessages: config.protectedUserMessages,
+        protectedCompressedBlocks: compressedBlocksProtected(config),
+        protectedDistilledOutputs: distilledOutputsProtected(config),
         protectedFilePatterns: config.protectedFilePatterns,
         stepHoldDisplay,
         stepHoldLog,

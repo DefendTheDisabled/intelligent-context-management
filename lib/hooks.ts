@@ -2347,6 +2347,8 @@ export function createChatMessageTransformHandler(
                 compressProtectedTools: protection.compressProtectedTools.join(","),
                 commandsProtectedTools: protection.commandsProtectedTools.join(","),
                 protectedUserMessages: protection.protectedUserMessages,
+                protectedCompressedBlocks: protection.protectedCompressedBlocks,
+                protectedDistilledOutputs: protection.protectedDistilledOutputs,
                 filePatterns: protection.protectedFilePatterns.length,
                 stepHold: protection.stepHoldLog,
                 promotionEnabled: protection.promotionEnabled,

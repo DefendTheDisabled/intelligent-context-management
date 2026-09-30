@@ -632,6 +632,12 @@ function formatContextMessage(breakdown: TokenBreakdown, config: PluginConfig): 
         `  user-authored messages:    ${protection.protectedUserMessages ? "protected" : "not protected"}   (protectedUserMessages: ${protection.protectedUserMessages})`,
     )
     lines.push(
+        `  compressed blocks:         ${protection.protectedCompressedBlocks ? "protected" : "not protected"}   (protectedCompressedBlocks: ${protection.protectedCompressedBlocks})`,
+    )
+    lines.push(
+        `  distilled outputs:         ${protection.protectedDistilledOutputs ? "protected" : "not protected"}   (protectedDistilledOutputs: ${protection.protectedDistilledOutputs})`,
+    )
+    lines.push(
         `  file patterns:             ${protection.protectedFilePatterns.length} — ${formatEffectiveProtectionList(protection.protectedFilePatterns)}   (protectedFilePatterns)`,
     )
     lines.push(`  step hold:                 ${protection.stepHoldDisplay}`)
