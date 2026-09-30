@@ -85,6 +85,13 @@ export interface AdmissionInputs {
     readonly regionActive?: ReadonlyMap<string, ActiveAsyncRegion>
     /** `tools.settings.protectedTools` - the BODY list, never the compress list. */
     readonly protectedTools: readonly string[]
+    /**
+     * CP-ctx-067 Part A — the configuration of the two managed-content relations, read here only
+     * through `reRefinementGrantRequired` and `compressedBlocksProtected`. REQUIRED rather than
+     * optional, so a caller cannot omit them and silently get "unprotected".
+     */
+    readonly protectedDistilledOutputs: boolean
+    readonly protectedCompressedBlocks: boolean
     /** Reset's all-promoted state: satisfies every grant relation at once. */
     readonly allPromoted: boolean
     /** `state.promotedCallIds`, holding all three key shapes. */
@@ -144,11 +151,53 @@ const blockGrantKeyOf = (blockId: number): string => `block:${blockId}`
  * corner gets the default and no machinery — see `SpineOccurrence.reRefinementGrantRequired` and
  * `buildObservationSpine`'s `regionActive` input for the reachability evidence and the intended
  * failure surface. Do not "unify" these two by teaching this predicate a third state.
+ *
+ * CONFIGURABLE SINCE CP-ctx-067 PART A. The relation now holds only while
+ * `protectedDistilledOutputs` is on (`distilledOutputsProtected`); under the shipped default it is
+ * off and a journal body is managed directly, subject to the tool-name relation like any other
+ * output. This function stays the ONE home of the relation: every site that used to test
+ * `kind === "journal-body"` for protection calls it, including the spine that freezes its answer —
+ * so the frozen answer already reflects the (init-only) configuration.
  */
 export function reRefinementGrantRequired(
     active: { readonly kind: ActiveOutput["kind"] | ActiveAsyncRegion["kind"] } | undefined,
+    protection: ManagedContentProtection,
 ): boolean {
-    return active?.kind === "journal-body"
+    return distilledOutputsProtected(protection) && active?.kind === "journal-body"
+}
+
+/**
+ * CP-ctx-067 Part A — the configuration the two managed-content relations read. `PluginConfig`
+ * satisfies it, and so does `AdmissionInputs`, so each site passes whichever it holds.
+ */
+export interface ManagedContentProtection {
+    readonly protectedDistilledOutputs?: boolean
+    readonly protectedCompressedBlocks?: boolean
+}
+
+/**
+ * Is extract-distilled content (a `journal-body` tool output or Task-return region) a protected
+ * KIND in this configuration? The configuration half of `reRefinementGrantRequired`, exposed for
+ * the one caller that needs the kind without a form: the prompt's conditional flags. Strict
+ * `=== true`, so an absent key is the shipped default (unprotected), never truthy by accident.
+ */
+export function distilledOutputsProtected(protection: ManagedContentProtection): boolean {
+    return protection.protectedDistilledOutputs === true
+}
+
+/**
+ * CP-ctx-067 Part A — the BLOCK relation's one home: does pruning a compressed block, or naming
+ * it in compress's `replace`, require a `block:<n>` grant? True exactly when
+ * `protectedCompressedBlocks` is on. Every site that decides the block grant — compress `replace`,
+ * block prune, promote, the census below and `enumerate`'s block row — asks this, and then
+ * consults the grant (`allPromoted`, or `blockGrantKey` in the one store) only when it is true.
+ *
+ * What it does NOT govern: carrying a block with `(bN)`, which never needed a grant, and the
+ * requirement to NAME a block in `replace` to rewrite it, which the compress schema enforces
+ * whatever this returns. That explicit naming is the deliberate act; the grant was a second one.
+ */
+export function compressedBlocksProtected(protection: ManagedContentProtection): boolean {
+    return protection.protectedCompressedBlocks === true
 }
 
 /**
@@ -162,7 +211,8 @@ export function reRefinementGrantRequired(
  *
  * WHICH TOOLS THAT ACTUALLY REACHES, measured rather than read off the S list. `classifyForm`
  * (`:147-151`) maps exactly three tool names off `ordinary` — `question`, `edit`, `write` — so only
- * those three of the seven shipped S defaults have non-`ordinary` COMPLETED forms; `task`,
+ * those three of the seven pre-CP-ctx-067 S defaults (shipped S is now empty) have non-`ordinary`
+ * COMPLETED forms; `task`,
  * `multiedit`, `apply_patch` and `skill` are `ordinary-completed`. The divergent population is
  * those three by name PLUS any tool whose call ERRORS, since `ordinary-error` is prune-only. An
  * earlier form of this comment claimed the S default "is populated with exactly those forms" — false
@@ -302,7 +352,12 @@ function toolGrantMissing(
     // The re-refinement relation does not consult the tool name, so it stays DECIDABLE even when
     // the tool cache has evicted the entry. This is the asymmetry that makes eviction's effect
     // form-dependent, and the reason membership has an `unknown` set at all.
-    if (reRefinementGrantRequired(active)) return true
+    if (reRefinementGrantRequired(active, inputs)) return true
+    // CP-ctx-067 Part A — AN EMPTY BODY LIST DECIDES THE NAME RELATION WITHOUT THE NAME. No tool
+    // name can be in an empty list, so an evicted entry is decidably unprotected rather than
+    // `unknown`. Without this, eviction under the shipped (empty) default would render the column
+    // `partial` for a question whose answer is already known.
+    if (inputs.protectedTools.length === 0) return false
     const tool = inputs.toolNameFor(callId)
     if (tool === undefined) return "unknown"
     return inputs.protectedTools.includes(tool)
@@ -338,7 +393,7 @@ function regionGrantMissing(
 ): boolean {
     if (inputs.allPromoted) return false
     if (inputs.regionGrants?.has(regionKey)) return false
-    if (reRefinementGrantRequired(active)) return true
+    if (reRefinementGrantRequired(active, inputs)) return true
     return inputs.protectedTools.includes("task")
 }
 
@@ -388,6 +443,8 @@ export function bodyProtectedUnits(
         if (unit.channel === "block-carrier") {
             if (blockId === undefined) continue
             if (!inputs.enabled.prune) continue
+            // CP-ctx-067 Part A — no block relation is configured, so there is no grant to miss.
+            if (!compressedBlocksProtected(inputs)) continue
             if (inputs.allPromoted) continue
             if (inputs.grants.has(blockGrantKeyOf(blockId))) continue
             out.add(unit)
@@ -483,7 +540,25 @@ export function bodyProtectedChars(
  * "Body tools disabled / compress-only: the column is omitted entirely - its question is
  * inapplicable. It never renders a false zero." A zero and an omission are different claims, and
  * this is the one place that difference is decided.
+ *
+ * CP-ctx-067 Part A — THE SAME RULE, ONE MORE WAY FOR THE QUESTION NOT TO APPLY. The column counts
+ * exactly three relations (`bodyProtectedUnits`): the body tool-name list, journal-body
+ * re-refinement, and block prune. When none of them is configured, nothing can ever be
+ * body-protected, so the column is omitted rather than showing zeros on every render — which is
+ * what the shipped default (empty list, both keys off) now is. The inputs are narrowed to the
+ * configuration so the prompt's `body-protection` flag (`hooks.ts`) asks this same function and
+ * the legend cannot name a column that does not render.
  */
-export function bodyProtectedColumnApplies(inputs: AdmissionInputs): boolean {
-    return inputs.enabled.prune || inputs.enabled.distill
+export function bodyProtectedColumnApplies(
+    inputs: Pick<
+        AdmissionInputs,
+        "enabled" | "protectedTools" | "protectedDistilledOutputs" | "protectedCompressedBlocks"
+    >,
+): boolean {
+    if (!(inputs.enabled.prune || inputs.enabled.distill)) return false
+    return (
+        inputs.protectedTools.length > 0 ||
+        distilledOutputsProtected(inputs) ||
+        (compressedBlocksProtected(inputs) && inputs.enabled.prune)
+    )
 }

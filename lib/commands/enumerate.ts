@@ -67,6 +67,7 @@ import { stagedPrimaryToolFor, stagedRegionToolFor } from "../state/staged-queue
 import { currentPresentationCoordinate } from "../messages/utils"
 import { bandForOrdinal, formatTopologyTokens } from "../messages/topology-surface"
 import { resolveManagementCapabilities } from "../state/reset-eligibility"
+import { compressedBlocksProtected } from "../messages/body-protected"
 
 // ============================================================================
 // Bounds — §4.3. Engineering bounds to be cost-sampled (P-5), not empirical optima.
@@ -707,7 +708,7 @@ export function renderScopePage(
                         ? toolAuthority(o, m, state, config, enabled)
                         : o.kind === "region"
                           ? regionAuthority(o, state, config, enabled)
-                          : blockAuthority(o, state, enabled)
+                          : blockAuthority(o, state, config, enabled)
                 return a.protectedOps.includes("compress") || a.hold === "step" || a.hold === "file"
             })
             const queued = occs.filter((o) => {
@@ -716,7 +717,7 @@ export function renderScopePage(
                         ? toolAuthority(o, m, state, config, enabled)
                         : o.kind === "region"
                           ? regionAuthority(o, state, config, enabled)
-                          : blockAuthority(o, state, enabled)
+                          : blockAuthority(o, state, config, enabled)
                 return a.queued !== null
             }).length
             return { row: renderMessageRow(m, state, enabled, compressProtected, queued), total: m.total }
@@ -924,7 +925,8 @@ export function toolAuthority(
     //
     // WHICH OCCURRENCES ACTUALLY CHANGE, measured rather than inferred from the S list. `classifyForm`
     // (`active-representation.ts:147-151`) maps only THREE tool names off `ordinary` — `question`,
-    // `edit`, `write` — so of the shipped S default it is those three whose completed calls move from
+    // `edit`, `write` — so of the pre-CP-ctx-067 S default (shipped S is now empty) it is those three
+    // whose completed calls move from
     // `extract-distill/prune` to `prune`. `task`, `multiedit`, `apply_patch` and `skill` are
     // `ordinary-completed` and are UNCHANGED. The population is wider in a different direction
     // instead: ANY tool whose call ERRORS resolves `ordinary-error`, which is prune-only — which is
@@ -1076,13 +1078,13 @@ export function regionAuthority(
 
     // EITHER relation protects, and neither substitutes for the other.
     //
-    // MASKED IN THE SHIPPED DEFAULT, WHICH IS NOT THE SAME AS INERT. `task` is in the default
-    // `tools.settings.protectedTools`, so today a journal-body region reports protected through the
-    // NAME arm and the two surfaces happen to agree. That list is replaced, not unioned, at each
-    // config layer (grounding §3.3), so a configuration omitting `task` silences the name arm while
-    // a journal-body region still needs its grant (`inject.ts:574`; `body-protected.ts:223` counts
-    // it). The form arm is what keeps the row true under that configuration rather than true by
-    // coincidence of a default.
+    // THE TWO ARMS ARE INDEPENDENT, AND NEITHER MASKS THE OTHER. The NAME arm follows
+    // `tools.settings.protectedTools`, which replaces rather than unions at each config layer
+    // (grounding §3.3). The FORM arm is `occ.reRefinementGrantRequired`, frozen by the spine from
+    // the one predicate, which since CP-ctx-067 Part A holds only while `protectedDistilledOutputs`
+    // is on. Under the shipped default both are off (empty list, key false), so a journal-body
+    // region is unprotected; with only the key on, the form arm alone keeps the row true, which is
+    // why it is asked here rather than inferred from the name arm.
     // Applicability first, on the REGION matrix (§5.2) — the tool matrix would lose the row that
     // gives `overflow-withheld` and the reserved `storage-only` one bodyless arm. Defect (a) on the
     // region side: the `task`-NAME limb previously claimed both body operations regardless of form,
@@ -1115,10 +1117,13 @@ export function regionAuthority(
 export function blockAuthority(
     occ: SpineOccurrence,
     state: SessionState,
+    config: PluginConfig,
     enabled: EnabledOps,
 ): RowAuthority {
     const protectedOps = new Set<EnabledOp>()
-    if (enabled.prune) {
+    // CP-ctx-067 Part A — the block relation holds only while configured (`compressedBlocksProtected`,
+    // the relation's one home); off, a block row carries no `protected:` field.
+    if (enabled.prune && compressedBlocksProtected(config)) {
         const granted =
             state.allPromoted === true ||
             state.promotedCallIds?.has(`block:${occ.blockId}`) === true
@@ -1284,7 +1289,7 @@ export function renderOccurrenceRow(
             ? toolAuthority(occ, message, state, config, enabled)
             : occ.kind === "region"
               ? regionAuthority(occ, state, config, enabled)
-              : blockAuthority(occ, state, enabled)
+              : blockAuthority(occ, state, config, enabled)
 
     const ref = occurrenceRef(occ, message, state)
     const fields: string[] = []

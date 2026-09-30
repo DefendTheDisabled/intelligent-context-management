@@ -44,6 +44,7 @@ import {
     regionBodyOperabilityOf,
     reRefinementGrantRequired,
     type BodyOperability,
+    type ManagedContentProtection,
 } from "./body-protected"
 import type { ActiveAsyncRegion } from "./async-task-return"
 import { isIcmGeneratedMessage } from "./utils"
@@ -150,8 +151,8 @@ export interface SpineOccurrence {
      * PER OPERATION, NOT A SINGLE BIT, because `classifyOperation` diverges by operation for most
      * raw forms: `ordinary-error`, `question-completed`, `question-error`, `edit-*` and `write-*`
      * are prune-supported and extract-distill-rejected. Collapsing them would either suppress a
-     * real prune protection or keep a false extract-distill one, and the shipped S default is
-     * populated with precisely those forms.
+     * real prune protection or keep a false extract-distill one for any S list naming `question`,
+     * `edit` or `write` (the shipped S default is empty since CP-ctx-067 Part A).
      *
      * Its answer comes from `body-protected.ts#bodyOperabilityOf` / `#regionBodyOperabilityOf` —
      * the module that owns §5.2's conjunct — never a local `classifyOperation` call here. Blocks
@@ -364,8 +365,9 @@ export function buildObservationSpine(input: {
      * bounded to debug-enabled sessions, since `logger.ts:200` gates writes on that flag). An
      * occurrence here is therefore a defect to diagnose, not a state to render.
      *
-     * The shipped default also masks the direction: `task` is in `tools.settings.protectedTools`,
-     * so the name arm still protects such a region. Only a configuration omitting `task` exposes it.
+     * A configuration with `task` in `tools.settings.protectedTools` masks the direction: the name
+     * arm still protects such a region. Since CP-ctx-067 Part A the shipped list is empty, so the
+     * default exposes it rather than masking it.
      */
     regionActive?: ReadonlyMap<string, ActiveAsyncRegion>
     /**
@@ -405,6 +407,14 @@ export function buildObservationSpine(input: {
      * the row falls back to §4.2 item 3's descriptive form rather than inventing an address.
      */
     regionTags?: ReadonlyMap<string, string>
+    /**
+     * CP-ctx-067 Part A — the managed-content protection configuration, REQUIRED for the same
+     * reason `activeTable` is: `reRefinementGrantRequired` now asks it, and an omitted value would
+     * silently answer "not protected" for every journal body. The spine freezes the relation's
+     * ANSWER per occurrence, so the configuration must reach it here; config is init-only, so a
+     * frozen answer cannot go stale against it within a process.
+     */
+    protection: ManagedContentProtection
 }): ObservationSpine {
     const {
         transformGeneration,
@@ -416,6 +426,7 @@ export function buildObservationSpine(input: {
         toolStepByPart,
         regionGrantKeys,
         regionTags,
+        protection,
     } = input
 
     // Gate 1 — an unbounded gap. No counter identity makes an incomplete walk countable.
@@ -548,9 +559,9 @@ export function buildObservationSpine(input: {
                     // lookup: it has no extract-distill reach to grant (`utils.ts:567-569`).
                     reRefinementGrantRequired:
                         owner.callId !== undefined
-                            ? reRefinementGrantRequired(activeTable.get(owner.callId))
+                            ? reRefinementGrantRequired(activeTable.get(owner.callId), protection)
                             : owner.regionKey !== undefined
-                              ? reRefinementGrantRequired(regionActive?.get(owner.regionKey))
+                              ? reRefinementGrantRequired(regionActive?.get(owner.regionKey), protection)
                               : false,
                     // §5.2's conjunct 2, per class and per operation, from the module that owns it.
                     //

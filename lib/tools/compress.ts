@@ -62,6 +62,7 @@ import {
 // CP-ctx-054 Addendum 1 Rev3, Lane 3 §3.7.2/§3.3 — same acyclic direction as every other
 // `lib/state/*`/`lib/messages/*` import in this file.
 import { buildOutputAuthorityEvidence } from "../state/output-authority-evidence"
+import { compressedBlocksProtected } from "../messages/body-protected"
 import {
     addCompressedBlockHeader,
     buildSearchContext,
@@ -245,8 +246,8 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
 
             // 7. ICM: Filter tool messages protected in the compress relation from the range.
             // `tools.settings.protectedTools` independently governs the body tools, while
-            // `commands.protectedTools` governs sweep. The default compress list is ["task"];
-            // an explicit [] makes every tool name ordinary for this relation.
+            // `commands.protectedTools` governs sweep. The default compress list is [] (CP-ctx-067
+            // Part A), which makes every tool name ordinary for this relation.
             const protectedTools = ctx.config.tools.compress.protectedTools
             const protectedToolIds = new Set<string>()
             const manageableToolIds: string[] = []
@@ -744,6 +745,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // `replace` names what this operation DOES to a block; the grant decides whether it
             // MAY. Reading `allPromoted` first is what gives reset block reach with no
             // reset-specific machinery.
+            //
+            // CP-ctx-067 Part A — the grant is consulted only while `protectedCompressedBlocks` is
+            // on. Off, naming a block in `replace` is itself the deliberate act; the schema still
+            // requires every in-range block to be carried or named, so a rewrite is never implicit.
+            const blocksProtected = compressedBlocksProtected(ctx.config)
             const replaceBlockIds: number[] = []
             for (const ref of compressArgs.replace ?? []) {
                 const blockId = parseBlockRef(ref)
@@ -752,7 +758,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                         `Compress failed: "${ref}" is not a compressed-block ID. Use the canonical form, e.g. b3. No changes applied.`,
                     )
                 }
-                if (!state.allPromoted && !state.promotedCallIds.has(blockGrantKey(blockId))) {
+                if (
+                    blocksProtected &&
+                    !state.allPromoted &&
+                    !state.promotedCallIds.has(blockGrantKey(blockId))
+                ) {
                     throw new Error(
                         `Compress failed: b${blockId} is not eligible for management. Make it eligible with \`icm-cmd promote b${blockId}\`, or carry its text with (b${blockId}) instead. No changes applied.`,
                     )
@@ -896,7 +906,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             ) {
                 const only = range.requiredBlockIds[0]
                 throw new Error(
-                    `Compress failed: this would only re-wrap b${only} under a new block ID — its text is carried verbatim, nothing else in the range is removed, and your summary adds nothing beyond the (b${only}) marker. No changes applied. Widen the range to consolidate conversation alongside it, or make b${only} eligible and name it in replace to supersede its text.`,
+                    `Compress failed: this would only re-wrap b${only} under a new block ID — its text is carried verbatim, nothing else in the range is removed, and your summary adds nothing beyond the (b${only}) marker. No changes applied. Widen the range to consolidate conversation alongside it, or ${blocksProtected ? `make b${only} eligible and name it in replace` : `name b${only} in replace`} to supersede its text.`,
                 )
             }
 

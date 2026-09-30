@@ -84,6 +84,13 @@ export interface TopologyAdapterInput {
     /** `tools.settings.protectedTools` — the BODY list, never the compress list (§5.1/§5.2). */
     readonly protectedTools: readonly string[]
     /**
+     * CP-ctx-067 Part A — `protectedDistilledOutputs` and `protectedCompressedBlocks`, carried to
+     * BOTH the column's admission and the spine, from one binding so the two surfaces cannot read
+     * different configurations. Required: an omitted value would silently mean "unprotected".
+     */
+    readonly protectedDistilledOutputs: boolean
+    readonly protectedCompressedBlocks: boolean
+    /**
      * TEST-ONLY injection of the counter for §2.6's first-user-message subtraction.
      *
      * CP-ctx-058 A4 — OPTIONAL, and PRODUCTION MUST NOT PASS IT. The fixed tier is subtracted from
@@ -376,6 +383,8 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
         active: activeTable,
         regionActive,
         protectedTools: input.protectedTools,
+        protectedDistilledOutputs: input.protectedDistilledOutputs,
+        protectedCompressedBlocks: input.protectedCompressedBlocks,
         allPromoted: state.allPromoted === true,
         grants: promotedKeys,
         regionGrants,
@@ -435,6 +444,9 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
         // with no lost distinction — the same reasoning the `regionGrants` scope above records.
         regionGrantKeys: callbacks === undefined ? undefined : regionGrantKeys,
         regionTags: callbacks === undefined ? undefined : regionTags,
+        // CP-ctx-067 Part A — the SAME object the column judged, so the frozen re-refinement
+        // answer and the column cannot read different configurations.
+        protection: admission,
     })
 
     return {

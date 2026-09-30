@@ -369,10 +369,10 @@ export function formatCompressCompositionNotes(
     // messages the compress will actually REMOVE, after §4.6's anchor order has run. A callback
     // excluded by any of seven guards — file/step hold, ambiguous delivery step, Task protection
     // without a grant, the `retryable` window, explicit preserve, protected user message, or a
-    // protected co-part — is inside the span and absent from the list. Since shipped
-    // `compress.protectedTools` is `["task"]`, the Task-protection exclusion alone fires for
-    // EVERY unpromoted callback, so testing span would warn on nearly every compress that
-    // crosses one. Span is not subsumption.
+    // protected co-part — is inside the span and absent from the list. Whenever
+    // `compress.protectedTools` holds `task` (the default before CP-ctx-067 Part A emptied it),
+    // the Task-protection exclusion alone fires for EVERY unpromoted callback, so testing span
+    // would warn on nearly every compress that crosses one. Span is not subsumption.
     //
     // Branch order is unambiguous because the two sets are disjoint: `manageableMessageIds` is
     // built by a loop that `continue`s on an explicit preserve before it pushes.

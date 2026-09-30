@@ -2913,6 +2913,8 @@ export function createChatMessageTransformHandler(
                 regionActive,
                 enabled: { prune: capabilities.prune, distill: capabilities.distill },
                 protectedTools: config.tools.settings.protectedTools,
+                protectedDistilledOutputs: config.protectedDistilledOutputs,
+                protectedCompressedBlocks: config.protectedCompressedBlocks,
                 // CP-ctx-058 A4 — `countText: countTokens` REMOVED, not replaced. The fixed tier
                 // is now counted on the same basis as the census columns it is rendered beside,
                 // derived inside the adapter from one `decideObservationCounter` call. Passing a

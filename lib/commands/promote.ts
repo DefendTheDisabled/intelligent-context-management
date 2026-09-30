@@ -86,6 +86,7 @@ import {
     materializeRegionAt,
 } from "../messages/target-classification"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
+import { compressedBlocksProtected, reRefinementGrantRequired } from "../messages/body-protected"
 import type { ActiveOutput } from "../state/types"
 import type { CommandResult } from "./types"
 
@@ -231,7 +232,7 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
                 failures.push(result.error!)
             }
         } else if (isBlockRef(ref)) {
-            const result = promoteBlockRef(ref, state, compressionFor().view.activeBlocks, views.basis())
+            const result = promoteBlockRef(ref, state, config, compressionFor().view.activeBlocks, views.basis())
             if (result.success) {
                 successes.push(result.line!)
             } else {
@@ -562,36 +563,38 @@ function promoteCompoundRef(
 
     const bodyProtected = config.tools.settings.protectedTools.includes(entry.tool)
     const compressProtected = config.tools.compress.protectedTools.includes(entry.tool)
+    // CP-ctx-067 Part A — a journal body needs a grant for re-refinement only while
+    // `protectedDistilledOutputs` is on (the one predicate). Otherwise it answers the SAME name
+    // relations a raw ordinary output does: the retired invariant "journal-body promotion always
+    // requires a grant" no longer holds, and the decline below admits it exactly as the raw arm.
     const grantNeeded =
         branch.kind === "journal-body"
-            ? true
+            ? reRefinementGrantRequired(active, config) || bodyProtected || compressProtected
             : branch.kind === "compress-only"
               ? compressProtected
               : bodyProtected || compressProtected
 
     if (!grantNeeded) {
-        if (branch.kind === "raw-ordinary" || branch.kind === "raw-special") {
-            // The output may have arrived after an optimize/reset map froze. Admit through the
-            // same collision-aware path as list construction, but mint no protection grant and
-            // emit no capacity delta from this decline.
-            const admittedRef = admitManageableCallID(state, callID, messages) ?? ref
-            return branch.kind === "raw-ordinary"
-                ? {
-                      success: false,
-                      error: `${admittedRef}: already eligible`,
-                  }
-                : {
-                      success: false,
-                      error: `${admittedRef}: already eligible; ${branch.pruneOnly}`,
-                  }
-        }
         if (branch.kind === "compress-only") {
             return {
                 success: false,
                 error: ref,
             }
         }
-        throw new Error("ICM invariant: journal-body promotion always requires a grant")
+        // The output may have arrived after an optimize/reset map froze — or, for a journal body
+        // under an unprotected configuration, been left out of an entry map built while a grant
+        // was still required. Admit through the same collision-aware path as list construction,
+        // but mint no protection grant and emit no capacity delta from this decline.
+        const admittedRef = admitManageableCallID(state, callID, messages) ?? ref
+        return branch.kind === "raw-special"
+            ? {
+                  success: false,
+                  error: `${admittedRef}: already eligible; ${branch.pruneOnly}`,
+              }
+            : {
+                  success: false,
+                  error: `${admittedRef}: already eligible`,
+              }
     }
 
     // Grant the one binary authority. An extract-distilled item leaves the managed set so it
@@ -709,6 +712,7 @@ function promoteUserAuthoredMessage(
 function promoteBlockRef(
     ref: string,
     state: SessionState,
+    config: PluginConfig,
     activeBlocks: ReadonlyMap<number, CompressSummary>,
     basis: CounterDecision,
 ): { success: boolean; line?: string; error?: string } {
@@ -720,6 +724,13 @@ function promoteBlockRef(
     const summary = activeBlocks.get(blockId)
     if (!summary) {
         return { success: false, error: `${ref}: no active compressed block with that ID.` }
+    }
+
+    // CP-ctx-067 Part A — no block relation is configured, so there is nothing to lift. Decline
+    // with the existing line and mint no grant; resolution above still runs first, so a ghost or
+    // consumed block keeps its own truthful refusal.
+    if (!compressedBlocksProtected(config)) {
+        return { success: false, error: `${ref}: already eligible` }
     }
 
     const key = blockGrantKey(blockId)
@@ -780,6 +791,7 @@ function regionPromoteBranch(
     active: ActiveAsyncRegion,
     bodyProtected: boolean,
     compressProtected: boolean,
+    distilledProtected: boolean,
 ): RegionPromoteBranch {
     // CP-ctx-060 BLOCKS 10, 10a, 11 — the standing anchor sentence is deleted on BOTH arms with
     // NO successor field. `compress only` survives on the grant because the standing prompt
@@ -841,11 +853,18 @@ function regionPromoteBranch(
             // `manage it as` is an instruction the standing prompt already gives; the ref is the
             // fact. `managed content re-eligible` goes with it — the prompt states that lifecycle
             // outright, and the agent that typed this ref just performed that step.
-            return {
-                kind: "grant",
-                address: `\`${regionRef}\``,
-                fields: [],
+            //
+            // CP-ctx-067 Part A — only while re-refinement is a configured protection. Otherwise a
+            // journal-body region answers the SAME name relations as a raw one, so it falls
+            // through to the raw arm and declines `already eligible` when neither list holds `task`.
+            if (distilledProtected) {
+                return {
+                    kind: "grant",
+                    address: `\`${regionRef}\``,
+                    fields: [],
+                }
             }
+        // eslint-disable-next-line no-fallthrough -- an unprotected journal body takes the raw arm
         case "raw":
             if (!bodyProtected && !compressProtected) {
                 // BLOCK 14 — the address does NOT survive here. On a grant ICM MINTED something:
@@ -995,6 +1014,7 @@ function promoteAsyncCallbackMessage(
         active,
         bodyProtected,
         compressProtected,
+        reRefinementGrantRequired(active, config),
     )
     if (branch.kind === "reject") {
         return { successes: [], failures: [branch.message] }
@@ -1210,7 +1230,9 @@ function promoteMessageRef(
     for (const part of parts) {
         if (part.type !== "tool" || !part.callID) continue
         const isProtectedPart = protectedTools.has(part.tool)
-        const isExtractDistilled = activeParts.get(part.callID)?.kind === "journal-body"
+        // CP-ctx-067 Part A — a distilled part is promotable only while re-refinement is a
+        // configured protection; otherwise it is already eligible and the expansion skips it.
+        const isExtractDistilled = reRefinementGrantRequired(activeParts.get(part.callID), config)
         if (isProtectedPart || isExtractDistilled) {
             promotableParts.push({ part })
         }

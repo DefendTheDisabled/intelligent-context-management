@@ -50,6 +50,7 @@ import {
 } from "./manage-rejects"
 import { isStepHeldToolRef } from "../messages/step-hold"
 import { stepChronology } from "../state/utils"
+import { reRefinementGrantRequired, type ManagedContentProtection } from "../messages/body-protected"
 
 const EXTRACT_DISTILL_DESCRIPTION = loadPrompt("extract-distill-tool-spec")
 
@@ -231,6 +232,7 @@ function resolveRegionDistillTarget(
     taskCompressAnchored: boolean,
     extractions: Array<{ startString: string; endString: string }> | undefined,
     distillation: string | undefined,
+    protection: ManagedContentProtection,
 ): { ok: true; success: RegionTargetSuccess } | { ok: false; message: string } {
     const parsed = parseCompoundRef(ref)
     const messageRef = parsed?.messageRef ?? ref
@@ -273,8 +275,9 @@ function resolveRegionDistillTarget(
     if (integrityMismatch) {
         return { ok: false, message: regionAbsenceReject(ref, "integrity-mismatch") }
     }
-    // An active distillation is re-refinable only through promotion, independent of S.
-    if (active.kind === "journal-body" && !granted) {
+    // An active distillation is re-refinable only through promotion, independent of S — while
+    // `protectedDistilledOutputs` is on (CP-ctx-067 Part A); off, only S above can refuse it.
+    if (reRefinementGrantRequired(active, protection) && !granted) {
         return {
             ok: false,
             message: regionAuthorityReject(ref, messageRef, promotionEnabled, taskCompressAnchored),
@@ -503,6 +506,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                             config.tools.compress.protectedTools.includes("task"),
                             hasExtractions ? target.extractions : undefined,
                             hasDistillation ? target.distillation : undefined,
+                            config,
                         )
                         if (!outcome.ok) {
                             failures.push({ ref, message: outcome.message })

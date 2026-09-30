@@ -57,6 +57,11 @@ import { compoundRefFragmentKind, parseCompoundRef, regionGrantKey } from "../me
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../messages/active-representation"
 import type { StagedRegionTarget } from "../state/types"
 import { asyncRegionTargets } from "./queue-result"
+import {
+    compressedBlocksProtected,
+    reRefinementGrantRequired,
+    type ManagedContentProtection,
+} from "../messages/body-protected"
 
 // Shared logic for executing prune operations.
 export async function executePruneOperation(
@@ -347,6 +352,7 @@ export async function executePruneOperation(
                   config.tools.settings.protectedTools.includes("task"),
                   config.contextAwareness.promotion.enabled,
                   config.tools.compress.protectedTools.includes("task"),
+                  config,
               )
 
     if (validCallIds.length === 0 && regions.length === 0) {
@@ -558,6 +564,7 @@ function resolveRegionPruneTargets(
     taskBodyProtected: boolean,
     promotionEnabled: boolean,
     taskCompressAnchored: boolean,
+    protection: ManagedContentProtection,
 ): StagedRegionTarget[] {
     const targets: StagedRegionTarget[] = []
 
@@ -621,8 +628,9 @@ function resolveRegionPruneTargets(
             skipped.push({ ref, message: regionAbsenceReject(ref, "integrity-mismatch") })
             continue
         }
-        // Re-pruning an active distillation requires the re-refinement grant under every S state.
-        if (active.kind === "journal-body" && !granted) {
+        // Re-pruning an active distillation requires the re-refinement grant under every S state —
+        // while `protectedDistilledOutputs` is on (CP-ctx-067 Part A); off, only S above refuses.
+        if (reRefinementGrantRequired(active, protection) && !granted) {
             skipped.push({
                 ref,
                 message: regionAuthorityReject(
@@ -733,8 +741,13 @@ async function stageBlockPrune(
 
         // The ONE grant (CP-038 RA-1). `allPromoted` needs no branch and gets none: it already
         // means every promotable occurrence is promoted, so a block enters its reach by becoming
-        // promotable rather than by a carve-out.
-        if (!state.allPromoted && !state.promotedCallIds.has(blockGrantKey(blockId))) {
+        // promotable rather than by a carve-out. CP-ctx-067 Part A: the grant is consulted only
+        // while `protectedCompressedBlocks` is on; off, a block is pruned directly.
+        if (
+            compressedBlocksProtected(config) &&
+            !state.allPromoted &&
+            !state.promotedCallIds.has(blockGrantKey(blockId))
+        ) {
             skipped.push({
                 ref,
                 message: `${ref}: not eligible for management. Make it eligible with \`icm-cmd promote ${ref}\`.`,

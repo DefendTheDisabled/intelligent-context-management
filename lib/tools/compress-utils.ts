@@ -492,9 +492,11 @@ export function parseBlockPlaceholders(summary: string): ParsedBlockPlaceholder[
  * boundary and a `bN` boundary compete on merit alone.
  *
  * The two dispositions stay deliberately asymmetric in EFFORT, and that asymmetry is the
- * positive case of the same mechanism: `(bN)` costs nothing, while `replace` requires a prior
- * `icm-cmd promote bN`. The destructive disposition is the one that takes a separate,
- * deliberate act — a structural anti-eagerness effect no prompt sentence could achieve.
+ * positive case of the same mechanism: `(bN)` costs nothing, while `replace` requires NAMING the
+ * block — the destructive disposition is always an explicit act, never an omission. Whether a
+ * prior `icm-cmd promote bN` is ALSO required is configuration since CP-ctx-067 Part A
+ * (`protectedCompressedBlocks`, default off, decided by `compressedBlocksProtected`); the naming
+ * requirement enforced here holds whatever that key says.
  *
  * Authority note: `replace` is an operation-local ACTION SELECTOR, parallel in kind to
  * `preserve`. It names what this operation does to a named object; it is not a source of

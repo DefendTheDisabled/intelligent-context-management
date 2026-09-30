@@ -47,6 +47,7 @@ import { applyRequestPresentation } from "./request-presentation"
 import { TASK_FOLD_LINE } from "./task-fold-line"
 import { buildStarvationFooter, type EligiblePopulation, type EnabledBodyOperations } from "./starvation-footer"
 import { formatTopologyTokens } from "./topology-surface"
+import { reRefinementGrantRequired } from "./body-protected"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -345,7 +346,7 @@ function isManageableEligible(
     active: ActiveRepresentationTable,
     ops: readonly MatrixOperation[],
 ): boolean {
-    if (!bodyFormEligible(state, callID, active, ops)) return false
+    if (!bodyFormEligible(state, config, callID, active, ops)) return false
     // Withholding removes the live body from this request; both body tools reject the resulting
     // external-bodyless form, so the eligibility map must not advertise it.
     if (state.overflowWithheldCallIds.has(callID)) return false
@@ -487,7 +488,10 @@ function regionListEligible(
         case "raw":
             return !config.tools.settings.protectedTools.includes("task") || granted
         case "journal-body":
-            return granted
+            // CP-ctx-067 Part A — re-refinement is protection only while configured; otherwise a
+            // journal-body region answers the same name relation as a raw one.
+            if (reRefinementGrantRequired(active, config)) return granted
+            return !config.tools.settings.protectedTools.includes("task") || granted
         case "journal-prune":
         case "bodyless":
         case "absent":
@@ -582,13 +586,17 @@ export function deriveAsyncRegionListEntries(
  */
 function bodyFormEligible(
     state: SessionState,
+    config: PluginConfig,
     callID: string,
     table: ActiveRepresentationTable,
     ops: readonly MatrixOperation[],
 ): boolean {
     const active = table.get(callID)
     if (!active) return false
-    if (active.kind === "journal-body" && !state.allPromoted && !state.promotedCallIds.has(callID)) return false
+    // CP-ctx-067 Part A — through the one predicate: a journal body needs its grant only while
+    // `protectedDistilledOutputs` is on. Off, it is admitted like any live body and the tool-name
+    // relation (`isManageableEligible`) still applies to it.
+    if (reRefinementGrantRequired(active, config) && !state.allPromoted && !state.promotedCallIds.has(callID)) return false
     if (active.kind === "journal-prune" || active.kind === "journal-part-removed") return false
     return ops.some((op) => classifyOperation(active, op).kind !== "reject")
 }
@@ -612,11 +620,16 @@ function enabledMatrixOperations(enabled: EnabledBodyOperations): MatrixOperatio
     return ops
 }
 
-function renderableCallID(state: SessionState, ref: string, active: ActiveRepresentationTable): string | null {
+function renderableCallID(
+    state: SessionState,
+    config: PluginConfig,
+    ref: string,
+    active: ActiveRepresentationTable,
+): string | null {
     const callID = state.manageableIdMap.get(ref)
     if (!callID) return null
     if (state.stagedPrimaryTargets.has(callID)) return null
-    if (!bodyFormEligible(state, callID, active, LIST_ADMISSION_OPS)) return null
+    if (!bodyFormEligible(state, config, callID, active, LIST_ADMISSION_OPS)) return null
     if (state.overflowWithheldCallIds.has(callID)) return null
     if (!state.toolIdList.includes(callID)) return null
     if (!state.toolParameters.has(callID)) return null
@@ -725,7 +738,7 @@ function eligibleBodyPopulation(
         // population unknown. These arms mirror the name-independent gates of
         // `isManageableEligible`; if one is added there and not here, this walk reports `unknown`
         // more often than needed, which SUPPRESSES a claim rather than asserting a false one.
-        if (!bodyFormEligible(state, callID, active, ops)) continue
+        if (!bodyFormEligible(state, config, callID, active, ops)) continue
         if (state.overflowWithheldCallIds.has(callID)) continue
         if (!state.toolIdList.includes(callID)) continue
         return { kind: "unknown", cause: "an admitted output was evicted from the tool cache" }
