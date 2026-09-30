@@ -656,6 +656,31 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     // — is one matrix verdict with its own truthful per-ref string, replacing the
                     // single `Invalid ref:` that stood for all of them.
                     const active = activeOutputFor(activeView, callID)
+                    // CP-ctx-067 Part A review S1 — the re-refinement relation, asked of the form
+                    // this target has NOW. Map admission asked it once, of the form at admission;
+                    // an address minted for a raw output survives an in-phase application that
+                    // distills it, so without this check a second refinement needed no grant.
+                    // Same relation, grant and refusal as the region path and the tool-name
+                    // check above; `allPromoted` is the reset's all-promoted state.
+                    if (
+                        reRefinementGrantRequired(active, config) &&
+                        !state.allPromoted &&
+                        !state.promotedCallIds.has(callID)
+                    ) {
+                        logger.debug("Extract-distill: rejecting ungranted re-refinement", {
+                            ref,
+                            callID,
+                        })
+                        failures.push({
+                            ref,
+                            message: authorityReject(
+                                ref,
+                                config.contextAwareness.promotion.enabled,
+                                config.tools.compress.protectedTools.includes(metadata.tool),
+                            ),
+                        })
+                        continue
+                    }
                     const rejection = matrixReject(ref, active, "extract-distill")
                     if (rejection !== null) {
                         logger.debug("Extract-distill: matrix rejected target", {

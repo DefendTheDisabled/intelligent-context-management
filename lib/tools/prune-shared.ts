@@ -320,6 +320,28 @@ export async function executePruneOperation(
         // an occurrence already in its minimal form would spend the agent's execution on a
         // no-op and report a planned reduction it cannot deliver.
         const active = activeOutputFor(activeView, callId)
+        // CP-ctx-067 Part A review S1 — the re-refinement relation, asked of the form this target
+        // has NOW. Map admission asked it once, of the form at admission; an address minted for a
+        // raw output survives an in-phase application that distills it, so without this check a
+        // prune of the distillation needed no grant. Same relation, grant and refusal as the
+        // region path and the tool-name check above; `allPromoted` is the reset's all-promoted
+        // state.
+        if (
+            reRefinementGrantRequired(active, config) &&
+            !state.allPromoted &&
+            !state.promotedCallIds.has(callId)
+        ) {
+            logger.debug("Rejecting request - ungranted re-refinement", { ref, callId })
+            skipped.push({
+                ref,
+                message: authorityReject(
+                    ref,
+                    config.contextAwareness.promotion.enabled,
+                    config.tools.compress.protectedTools.includes(metadata.tool),
+                ),
+            })
+            continue
+        }
         const rejection = matrixReject(ref, active, "prune")
         if (rejection !== null) {
             logger.debug("Rejecting request - matrix verdict", {
