@@ -92,11 +92,17 @@ describe("CP-ctx-067 T1 — the two keys, their validation and the empty default
 
     it("both keys are known and validate as booleans; a wrong type warns", () => {
         assert.deepEqual(
-            getInvalidConfigKeys({ protectedCompressedBlocks: true, protectedDistilledOutputs: false }),
+            getInvalidConfigKeys({
+                protectedCompressedBlocks: true,
+                protectedDistilledOutputs: false,
+            }),
             [],
         )
         assert.deepEqual(
-            validateConfigTypes({ protectedCompressedBlocks: true, protectedDistilledOutputs: false }),
+            validateConfigTypes({
+                protectedCompressedBlocks: true,
+                protectedDistilledOutputs: false,
+            }),
             [],
         )
         const errors = validateConfigTypes({
@@ -157,7 +163,10 @@ async function blockFixture(protectedBlocks: "default" | "on") {
 type BlockFixture = Awaited<ReturnType<typeof blockFixture>>
 
 const pruneBlock = (f: BlockFixture) =>
-    createPruneTool(f.context).execute({ ids: ["b1"] }, f.callContext("block-author", "block-prune"))
+    createPruneTool(f.context).execute(
+        { ids: ["b1"] },
+        f.callContext("block-author", "block-prune"),
+    )
 const replaceBlock = (f: BlockFixture) =>
     createCompressTool(f.context).execute(
         {
@@ -224,7 +233,7 @@ describe("CP-ctx-067 T2 — blocks under the defaults: nothing to promote", () =
         assert.equal(f.state.promotedCallIds.size, 0, "no grant was needed or minted")
     })
 
-    it("compress with replace: [\"b1\"] stages without a promote", async () => {
+    it('compress with replace: ["b1"] stages without a promote', async () => {
         const f = await blockFixture("default")
         await replaceBlock(f)
         assert.equal(f.state.stagedOps.length, 1)
@@ -329,7 +338,10 @@ describe("CP-ctx-067 T3 — blocks with protectedCompressedBlocks on behave as a
 // T4 / T5 — extract-distilled synchronous outputs (regions: async-region-body-tools.test.ts)
 // ============================================================================
 
-const PROMPT_FIELDS = { agent: "build", model: { providerID: "anthropic", modelID: "claude-opus-5" } }
+const PROMPT_FIELDS = {
+    agent: "build",
+    model: { providerID: "anthropic", modelID: "claude-opus-5" },
+}
 const DISTILLED_CALL = "toolu_distilled01"
 const RAW_ID = "raw_a1"
 const DISTILLED_REF = "msg0001-" + mintCallIdFragment(DISTILLED_CALL, [DISTILLED_CALL])
@@ -337,8 +349,22 @@ const DISTILLED_REF = "msg0001-" + mintCallIdFragment(DISTILLED_CALL, [DISTILLED
 function distilledConversation(): any[] {
     return [
         {
-            info: { id: "raw_u", sessionID: "ses_cp067", role: "user", time: { created: 1 }, ...PROMPT_FIELDS },
-            parts: [{ type: "text", text: "user turn", id: "raw_u_p", messageID: "raw_u", sessionID: "ses_cp067" }],
+            info: {
+                id: "raw_u",
+                sessionID: "ses_cp067",
+                role: "user",
+                time: { created: 1 },
+                ...PROMPT_FIELDS,
+            },
+            parts: [
+                {
+                    type: "text",
+                    text: "user turn",
+                    id: "raw_u_p",
+                    messageID: "raw_u",
+                    sessionID: "ses_cp067",
+                },
+            ],
         },
         {
             info: { id: RAW_ID, sessionID: "ses_cp067", role: "assistant", time: { created: 2 } },
@@ -348,7 +374,11 @@ function distilledConversation(): any[] {
                     id: "p-distilled",
                     callID: DISTILLED_CALL,
                     tool: "read",
-                    state: { status: "completed", input: { filePath: "/x" }, output: "RAW FILE BODY ".repeat(40) },
+                    state: {
+                        status: "completed",
+                        input: { filePath: "/x" },
+                        output: "RAW FILE BODY ".repeat(40),
+                    },
                 },
             ],
         },
@@ -390,16 +420,36 @@ function distilledState(mapBuilt: boolean): { state: any; messages: any[] } {
 }
 
 const promoteOn = (state: any, config: any, messages: any[], args: string[]) =>
-    handlePromote({ client: {}, state, config, logger: noopLogger, sessionId: "ses_cp067", messages, args })
+    handlePromote({
+        client: {},
+        state,
+        config,
+        logger: noopLogger,
+        sessionId: "ses_cp067",
+        messages,
+        args,
+    })
 
 async function pruneRef(state: any, messages: any[], config: any, ref: string): Promise<string> {
     const client: any = {
         session: { messages: async () => ({ data: messages }), prompt: async () => {} },
         tui: { showToast: async () => {} },
     }
-    const ctx: any = { client, config, workingDirectory: "", logger: noopLogger, getState: () => state }
+    const ctx: any = {
+        client,
+        config,
+        workingDirectory: "",
+        logger: noopLogger,
+        getState: () => state,
+    }
     try {
-        return (await executePruneOperation(ctx, { sessionID: state.sessionId, messageID: "" } as any, [ref], "noise", "Prune")) as string
+        return (await executePruneOperation(
+            ctx,
+            { sessionID: state.sessionId, messageID: "" } as any,
+            [ref],
+            "noise",
+            "Prune",
+        )) as string
     } catch (e) {
         return (e as Error).message
     }
@@ -422,9 +472,18 @@ function distilledSurfaces(config: any): { row: string; census: number } {
             },
         ],
     }
-    state.toolParameters.set(DISTILLED_CALL, { tool: "read", parameters: { filePath: "/x" }, step: 0, tokenCount: 10 })
+    state.toolParameters.set(DISTILLED_CALL, {
+        tool: "read",
+        parameters: { filePath: "/x" },
+        step: 0,
+        tokenCount: 10,
+    })
     const activeTable: any = buildManagementActiveView(state, presented as any, [DISTILLED_CALL])
-    assert.equal(activeTable.get(DISTILLED_CALL)?.kind, "journal-body", "FIXTURE GUARD: a journal body")
+    assert.equal(
+        activeTable.get(DISTILLED_CALL)?.kind,
+        "journal-body",
+        "FIXTURE GUARD: a journal body",
+    )
     const census = censusComposition({
         messages: presented,
         activeTable,
@@ -484,7 +543,11 @@ describe("CP-ctx-067 T4 — extract-distilled outputs under the defaults", () =>
         assert.equal(result.success, false)
         assert.equal(result.message, `Not promoted:\n${DISTILLED_REF}: already eligible`)
         assert.equal(state.promotedCallIds.size, 0, "no grant")
-        assert.equal(state.manageableIdMap.get(DISTILLED_REF), DISTILLED_CALL, "admitted to the map")
+        assert.equal(
+            state.manageableIdMap.get(DISTILLED_REF),
+            DISTILLED_CALL,
+            "admitted to the map",
+        )
     })
 
     it("a message-ref promote skips the distilled part", async () => {
@@ -594,7 +657,10 @@ describe("CP-ctx-067 T7 — the prompt describes only the configured kinds", () 
     it("the default render lacks the three §A3.5.2 clauses and the §A3.5.1 legend", async () => {
         const text = await renderThroughHook(toolsOn(defaultsConfig()))
         assert.ok(text.includes(CONTROL), "CONTROL: the promote paragraph rendered")
-        assert.ok(text.includes("`managed` is the subset already produced by management"), "CONTROL: the legend sentence rendered")
+        assert.ok(
+            text.includes("`managed` is the subset already produced by management"),
+            "CONTROL: the legend sentence rendered",
+        )
         for (const clause of [LEGEND, MANAGED_CLAUSE, BLOCK_CLAUSE, TASK_CLAUSE]) {
             assert.equal(text.includes(clause), false, `absent under the defaults: ${clause}`)
         }
@@ -640,7 +706,11 @@ describe("CP-ctx-067 T7 — the prompt describes only the configured kinds", () 
             c.protectedCompressedBlocks = true
             c.tools.prune.permission = "deny"
         })
-        assert.equal(blocksNoPrune.includes(LEGEND), false, "blocks count toward the column only with prune")
+        assert.equal(
+            blocksNoPrune.includes(LEGEND),
+            false,
+            "blocks count toward the column only with prune",
+        )
     })
 })
 
@@ -659,7 +729,11 @@ describe("CP-ctx-067 T7 — all-on renders are byte-identical to 149f6fa's", () 
     it("the mapped-back fragment is exactly §A3.5.3's change", () => {
         assert.ok(fence.current.includes(CLI_OLD), "§A3.5.3 CURRENT carries the old fragment")
         assert.ok(fence.proposed.includes(CLI_NEW), "§A3.5.3 PROPOSED carries the new fragment")
-        assert.equal(fence.current.replace(CLI_OLD, CLI_NEW), fence.proposed, "and nothing else differs")
+        assert.equal(
+            fence.current.replace(CLI_OLD, CLI_NEW),
+            fence.proposed,
+            "and nothing else differs",
+        )
     })
 
     const ALL_ON_FLAGS = {
@@ -674,25 +748,32 @@ describe("CP-ctx-067 T7 — all-on renders are byte-identical to 149f6fa's", () 
         assert.equal(keys.length, 128, "FIXTURE GUARD: all variants captured")
         let mapped = 0
         for (const key of keys) {
-            const flags: any = Object.fromEntries(key.split(",").map((kv) => {
-                const [k, v] = kv.split("=")
-                return [k, v === "1"]
-            }))
+            const flags: any = Object.fromEntries(
+                key.split(",").map((kv) => {
+                    const [k, v] = kv.split("=")
+                    return [k, v === "1"]
+                }),
+            )
             const text = renderSystemPrompt({ ...flags, ...ALL_ON_FLAGS } as ToolFlags)
             const occurrences = text.split(CLI_NEW).length - 1
             assert.ok(occurrences <= 1, key)
             if (occurrences === 1) mapped++
             assert.equal(sha(text.replace(CLI_NEW, CLI_OLD)), baseline.variants[key], key)
         }
-        assert.ok(mapped > 0 && mapped < keys.length, "the mapping applied to some variants and not others")
+        assert.ok(
+            mapped > 0 && mapped < keys.length,
+            "the mapping applied to some variants and not others",
+        )
     })
 
     it("omitting the four flags renders the same bytes as setting them on (`?? true`)", () => {
         for (const key of Object.keys(baseline.variants)) {
-            const flags: any = Object.fromEntries(key.split(",").map((kv) => {
-                const [k, v] = kv.split("=")
-                return [k, v === "1"]
-            }))
+            const flags: any = Object.fromEntries(
+                key.split(",").map((kv) => {
+                    const [k, v] = kv.split("=")
+                    return [k, v === "1"]
+                }),
+            )
             assert.equal(
                 renderSystemPrompt(flags as ToolFlags),
                 renderSystemPrompt({ ...flags, ...ALL_ON_FLAGS } as ToolFlags),
@@ -728,14 +809,35 @@ describe("CP-ctx-067 T7 — all-on renders are byte-identical to 149f6fa's", () 
 describe("CP-ctx-067 T8 — user-authored messages stay protected by default", () => {
     function conversation(): { state: any; messages: any[] } {
         const user = (id: string, created: number, text: string): any => ({
-            info: { id, sessionID: "ses_cp067_user", role: "user", time: { created }, ...PROMPT_FIELDS },
-            parts: [{ type: "text", text, id: `${id}_p`, messageID: id, sessionID: "ses_cp067_user" }],
+            info: {
+                id,
+                sessionID: "ses_cp067_user",
+                role: "user",
+                time: { created },
+                ...PROMPT_FIELDS,
+            },
+            parts: [
+                { type: "text", text, id: `${id}_p`, messageID: id, sessionID: "ses_cp067_user" },
+            ],
         })
         const messages = [
             user("u_first", 100, "AN EARLIER REQUEST ".repeat(10)),
             {
-                info: { id: "a_mid", sessionID: "ses_cp067_user", role: "assistant", time: { created: 200 } },
-                parts: [{ type: "text", text: "a reply", id: "a_mid_p", messageID: "a_mid", sessionID: "ses_cp067_user" }],
+                info: {
+                    id: "a_mid",
+                    sessionID: "ses_cp067_user",
+                    role: "assistant",
+                    time: { created: 200 },
+                },
+                parts: [
+                    {
+                        type: "text",
+                        text: "a reply",
+                        id: "a_mid_p",
+                        messageID: "a_mid",
+                        sessionID: "ses_cp067_user",
+                    },
+                ],
             },
             user("u_current", 300, "THE CURRENT INSTRUCTION"),
         ]
@@ -753,8 +855,13 @@ describe("CP-ctx-067 T8 — user-authored messages stay protected by default", (
     it("promoting an earlier user message still mints its grant", async () => {
         const { state, messages } = conversation()
         const result = await handlePromote({
-            client: {}, state, config: defaultsConfig(), logger: noopLogger,
-            sessionId: "ses_cp067_user", messages, args: ["msg0000"],
+            client: {},
+            state,
+            config: defaultsConfig(),
+            logger: noopLogger,
+            sessionId: "ses_cp067_user",
+            messages,
+            args: ["msg0000"],
         })
         assert.equal(result.success, true, result.message)
         assert.match(result.message, /user-authored message/)
@@ -764,8 +871,13 @@ describe("CP-ctx-067 T8 — user-authored messages stay protected by default", (
     it("the instruction being executed is still never promotable", async () => {
         const { state, messages } = conversation()
         const result = await handlePromote({
-            client: {}, state, config: defaultsConfig(), logger: noopLogger,
-            sessionId: "ses_cp067_user", messages, args: ["msg0002"],
+            client: {},
+            state,
+            config: defaultsConfig(),
+            logger: noopLogger,
+            sessionId: "ses_cp067_user",
+            messages,
+            args: ["msg0002"],
         })
         assert.equal(result.success, false)
         assert.equal(state.promotedCallIds.size, 0)

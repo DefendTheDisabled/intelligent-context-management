@@ -53,7 +53,10 @@ export function withLegacyProtection<T extends Record<string, any>>(config: T): 
         ...(c.tools.compress ?? {}),
         protectedTools: [...LEGACY_COMPRESS_PROTECTED_TOOLS],
     }
-    c.commands = { ...(c.commands ?? { enabled: true }), protectedTools: [...LEGACY_PROTECTED_TOOLS] }
+    c.commands = {
+        ...(c.commands ?? { enabled: true }),
+        protectedTools: [...LEGACY_PROTECTED_TOOLS],
+    }
     c.protectedDistilledOutputs = true
     c.protectedCompressedBlocks = true
     return config
