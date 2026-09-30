@@ -228,7 +228,7 @@ Distill tool outputs into concentrated knowledge, then release the originals. Pr
 
 Collapse a conversation range into the model's synthesis. Replaces the raw message sequence with a summary. Best for completed task sequences, exploration phases, and long exchanges that can be summarized.
 
-**Asynchronous Task returns are reached at two scales.** When a background Task completes, the host delivers its result as a callback message rather than as a tool output. Its **returned content** is addressed by a compound ref (`msg0042-task_result`) for `prune` and `extract-distill`. A raw region needs no promotion when Task is absent from `tools.settings.protectedTools`; when that list protects Task, `icm-cmd promote msgNNNN` grants the region for the current phase. A journal body always requires a phase grant before further body management. Its **message ref** (`msg0042`) is what `compress` ranges and `preserve` take. Body operations replace only the named region and leave the `<task id=… state=…>` envelope intact, so the outcome and the child session handle survive and the full transcript remains retrievable.
+**Asynchronous Task returns are reached at two scales.** When a background Task completes, the host delivers its result as a callback message rather than as a tool output. Its **returned content** is addressed by a compound ref (`msg0042-task_result`) for `prune` and `extract-distill`. A raw region needs no promotion when Task is absent from `tools.settings.protectedTools`; when that list protects Task, `icm-cmd promote msgNNNN` grants the region for the current phase. A journal body (a region already extract-distilled) requires a phase grant before further body management only while `protectedDistilledOutputs` is on. Its **message ref** (`msg0042`) is what `compress` ranges and `preserve` take. Body operations replace only the named region and leave the `<task id=… state=…>` envelope intact, so the outcome and the child session handle survive and the full transcript remains retrievable.
 
 **Permissions**: Each tool can be set to `"allow"` (auto-approve), `"ask"` (prompt user), or `"deny"` (tool not registered). Defaults: prune=allow, distill=allow, compress=ask.
 
@@ -245,7 +245,7 @@ ICM does not run automatic pruning strategies. All context management is deliber
 | Command | Description |
 |---------|-------------|
 | `/icm` | Show available commands |
-| `/icm context` | Token usage breakdown by category (system, user, assistant, tools), management savings, and the effective protection configuration (`Protection (effective)`: the three protected-tool lists, user-message protection, file patterns, the governing step hold, promotion) |
+| `/icm context` | Token usage breakdown by category (system, user, assistant, tools), management savings, and the effective protection configuration (`Protection (effective)`: the three protected-tool lists, user-message protection, compressed-block and distilled-output protection, file patterns, the governing step hold, promotion) |
 | `/icm stats` | Active managed tool-output and currently omitted-message counts, separately from cumulative managed-token estimates. Saved-session counts sum only readable histories with available host raw; excluded sessions are reported and contribute to none of the totals |
 | `/icm sweep` | Prune all tool outputs since the last user message. Optional count: `/icm sweep 10` prunes the last 10. Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages`, and step protection. Known bodyless or nonterminal outputs are skipped as inoperable; missing protection metadata is reported separately as unknown. Each output counts under its first matching skip category |
 | `/icm help` | Detailed help information |
@@ -364,9 +364,9 @@ If `chat.message` provides no authoritative agent identity, ICM emits a bounded 
 >     // Slash commands configuration
 >     "commands": {
 >         "enabled": true,
->         // Tools /icm sweep must not prune. Omit the key to keep ICM's defaults (shown);
->         // an explicit list replaces them, and [] turns sweep protection off.
->         "protectedTools": ["task", "write", "edit", "multiedit", "apply_patch", "skill", "question"]
+>         // Tools /icm sweep must not prune. The default is [] (shown): sweep skips no tool by
+>         // name. An explicit list replaces the lower layer's list.
+>         "protectedTools": []
 >     },
 >
 >     // Protect from pruning for <turns> message turns past tool invocation
@@ -378,6 +378,12 @@ If `chat.message` provides no authoritative agent identity, ICM emits a bounded 
 >     // Protect matching file paths from deliberate management. Covers any tool's filePath,
 >     // multiedit's per-edit filePath, and apply_patch patchText; see details below.
 >     "protectedFilePatterns": [],
+>
+>     // Protection of managed content (default false: managed directly, nothing to promote).
+>     // true: pruning a compressed block, or naming it in compress's replace, needs promote bN first.
+>     "protectedCompressedBlocks": false,
+>     // true: extract-distilling or pruning already-distilled content needs a promote first.
+>     "protectedDistilledOutputs": false,
 >
 >     // === ICM Context Awareness ===
 >     "contextAwareness": {
@@ -411,8 +417,8 @@ If `chat.message` provides no authoritative agent identity, ICM emits a bounded 
 >             // Set to "model" to use the model's full context window.
 >             "contextLimit": "model",
 >             // Tools whose outputs extract-distill and prune must not touch until promoted.
->             // Omit the key to keep ICM's defaults (shown); an explicit list replaces them, and [] turns this protection off.
->             "protectedTools": ["task", "write", "edit", "multiedit", "apply_patch", "skill", "question"]
+>             // The default is [] (shown): no tool is protected by name. An explicit list replaces the lower layer's list.
+>             "protectedTools": []
 >         },
 >         // Distills key findings into preserved knowledge before removing raw content
 >         "distill": {
@@ -455,31 +461,36 @@ Setting `contextAwareness.enabled: false` disables the ICM threshold system and 
 
 ### Protected Tools
 
-Protection is **per relation**, and each relation has its own list:
+Every protection is a setting, and **by default ICM protects only user-authored messages** (`protectedUserMessages: true`). Everything else is managed directly, with nothing to promote, until you configure it as protected. Each kind of content has its own setting:
 
-| List | Governs | Default |
+| Setting | Governs | Default |
 |---|---|---|
-| `tools.settings.protectedTools` | extract-distill and prune — for synchronous tool outputs and asynchronous Task callback regions alike | `task`, `write`, `edit`, `multiedit`, `apply_patch`, `skill`, `question` |
-| `tools.compress.protectedTools` | compress anchoring: a protected synchronous output remains with its containing message's reasoning and assistant text, while other outputs in that message remain compress candidates unless independently protected or preserved; a protected asynchronous Task callback keeps its whole containing message | `task` |
-| `commands.protectedTools` | `/icm sweep` | the same seven |
+| `tools.settings.protectedTools` | extract-distill and prune — for synchronous tool outputs and asynchronous Task callback regions alike, by tool name | `[]` |
+| `tools.compress.protectedTools` | compress anchoring: a protected synchronous output remains with its containing message's reasoning and assistant text, while other outputs in that message remain compress candidates unless independently protected or preserved; a protected asynchronous Task callback keeps its whole containing message | `[]` |
+| `commands.protectedTools` | `/icm sweep` | `[]` |
+| `protectedCompressedBlocks` | prune of an active compressed block (`bN`), and rewriting it through compress's `replace` | `false` |
+| `protectedDistilledOutputs` | extract-distill and prune of content whose current form is an extract-distill replacement — a tool output or a Task callback region | `false` |
+| `protectedUserMessages` | compress folding user-authored messages; extract-distill and prune of tool outputs inside them | `true` |
 
-**Each list replaces, it does not add.** An absent key inherits the default (or the lower config layer's list); an explicit list is used exactly as written; `[]` turns that protection off. To protect a tool, add it to the list; to unprotect one, leave it out — the schema default shows what ICM ships with, and the list in force is the list you see. To extend the defaults, restate them alongside the additions. Config layers — global (`$XDG_CONFIG_HOME/opencode/icm.jsonc`), `$OPENCODE_CONFIG_DIR/icm.jsonc`, then the project's `.opencode/icm.jsonc` — replace in that order for tool-name lists; `protectedFilePatterns` is the one list that accumulates across layers.
+A protected item behaves exactly as before: `icm-cmd promote` it, then manage it. An unprotected one is managed directly, and promoting it answers `already eligible`. Two things hold whatever these settings say: carrying a block unchanged with `(bN)` never needs a promote, and rewriting a block always requires naming it in compress's `replace`.
+
+**Each list replaces, it does not add.** An absent key inherits the default (or the lower config layer's list); an explicit list is used exactly as written; `[]` turns that protection off. To protect a tool, add it to the list; to unprotect one, leave it out — the list in force is the list you see. To extend a lower layer's list, restate it alongside the additions. Config layers — global (`$XDG_CONFIG_HOME/opencode/icm.jsonc`), `$OPENCODE_CONFIG_DIR/icm.jsonc`, then the project's `.opencode/icm.jsonc` — replace in that order for tool-name lists, and override in that order for the three booleans; `protectedFilePatterns` is the one list that accumulates across layers.
 
 Protection is not absolute: `icm-cmd promote` makes a protected output eligible for the current management phase (it releases every promotion-liftable tool relation that holds it), and promotions clear when the phase ends. `protectedFilePatterns` and step protection are holds promotion does not lift, and another protected output, a user-authored message, or an output named in `preserve` can independently keep a message from being folded regardless of any one promotion; that parent survival does not by itself preserve every co-located output.
 
 **Task protection is representation-independent, per relation.** `tools.settings.protectedTools` governs body management for a Task return whether the host delivers it synchronously as a tool output or asynchronously as a callback message; `tools.compress.protectedTools` governs anchoring for both. An async callback's returned content is addressed by a compound ref (`msg0042-task_result`) exactly as a tool output's content is, and prune and extract-distill replace only that region — the surrounding `<task id=… state=…>` record, carrying the outcome and the child session handle, is preserved, so the full result stays retrievable from session storage.
 
-**Worked example — unprotect Task everywhere, keep the other six defaults.** Edit the deployed config and restart OpenCode (ICM config is read at startup only):
+**Worked example — protect a tool.** To keep Task returns as they were before protection became opt-in — body-protected, compress anchors, and skipped by sweep — edit the deployed config and restart OpenCode (ICM config is read at startup only):
 
 ```jsonc
-"commands": { "protectedTools": ["write", "edit", "multiedit", "apply_patch", "skill", "question"] },
+"commands": { "protectedTools": ["task"] },
 "tools": {
-    "settings": { "protectedTools": ["write", "edit", "multiedit", "apply_patch", "skill", "question"] },
-    "compress": { "protectedTools": [] }
+    "settings": { "protectedTools": ["task"] },
+    "compress": { "protectedTools": ["task"] }
 }
 ```
 
-Each key can be edited alone: dropping `task` from `tools.settings` alone leaves its returns body-manageable but still compress anchors; dropping it from `compress` alone leaves them body-protected but no longer anchors. `/icm context` prints the protection in force, so a slip (a mistyped key, the wrong file, a forgotten third list) is visible before it costs a session.
+Each key can be edited alone: adding `task` to `tools.settings` alone makes its returns body-protected but not compress anchors; adding it to `compress` alone makes them anchors that prune and extract-distill still reach. Without `task` in the compress list, a compress range can fold a Task return's whole message into its summary unless you name it in `preserve`; the management-entry notice says so. `/icm context` prints the protection in force, so a slip (a mistyped key, the wrong file, a forgotten third list) is visible before it costs a session.
 
 Overflow protection selects on a **separate axis** and the two must not be merged. A protected `task` output is a storage-only withholding candidate *without any promotion*, because overflow ranks recovery safety rather than content value. Protection and promotion govern deliberate management; they do not govern what overflow may withhold to keep a request sendable.
 

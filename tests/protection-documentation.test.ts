@@ -12,7 +12,7 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
         const source = read("README.md")
         assert.ok(
             source.includes(
-                "| `/icm context` | Token usage breakdown by category (system, user, assistant, tools), management savings, and the effective protection configuration (`Protection (effective)`: the three protected-tool lists, user-message protection, file patterns, the governing step hold, promotion) |",
+                "| `/icm context` | Token usage breakdown by category (system, user, assistant, tools), management savings, and the effective protection configuration (`Protection (effective)`: the three protected-tool lists, user-message protection, compressed-block and distilled-output protection, file patterns, the governing step hold, promotion) |",
             ),
         )
         assert.ok(
@@ -23,16 +23,20 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
         assert.ok(source.includes("| `/icm stats` | Active managed tool-output and currently omitted-message counts, separately from cumulative managed-token estimates. Saved-session counts sum only readable histories with available host raw; excluded sessions are reported and contribute to none of the totals |"))
     })
 
-    it("documents replacement lists, the Task-off example, per-relation parity, and additive file patterns", () => {
+    it("documents replacement lists, the protect-a-tool example, per-relation parity, and additive file patterns", () => {
         const source = read("README.md")
+        // CP-ctx-067 Part A (§A5) rewrote the table's lead and the worked example: protection is
+        // opt-in, so the example now protects a tool rather than unprotecting Task.
         for (const required of [
-            "Protection is **per relation**, and each relation has its own list:",
+            "Every protection is a setting, and **by default ICM protects only user-authored messages**",
+            "| `protectedCompressedBlocks` |",
+            "| `protectedDistilledOutputs` |",
             "**Each list replaces, it does not add.**",
             "`protectedFilePatterns` is the one list that accumulates across layers.",
             "**Task protection is representation-independent, per relation.**",
-            "**Worked example — unprotect Task everywhere, keep the other six defaults.**",
-            '"commands": { "protectedTools": ["write", "edit", "multiedit", "apply_patch", "skill", "question"] },',
-            '"compress": { "protectedTools": [] }',
+            "**Worked example — protect a tool.**",
+            '"commands": { "protectedTools": ["task"] },',
+            '"compress": { "protectedTools": ["task"] }',
             "`/icm context` prints the protection in force",
             "any tool's `filePath` parameter",
             "Neither promotion nor an in-session reset lifts the hold.",
@@ -152,7 +156,8 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
         assert.ok(paragraph)
         assert.match(paragraph, /returned content.*compound ref/is)
         assert.match(paragraph, /raw region needs no promotion.*tools\.settings\.protectedTools/is)
-        assert.match(paragraph, /journal body always requires a phase grant/is)
+        // CP-ctx-067 Part A: the journal-body grant is conditional on `protectedDistilledOutputs`.
+        assert.match(paragraph, /journal body.*requires a phase grant.*only while `protectedDistilledOutputs` is on/is)
         assert.match(paragraph, /message ref.*compress.*preserve/is)
     })
 })
