@@ -103,7 +103,7 @@ interface PreloadedReport {
 /**
  * Run a script in a fresh process under the real preload. With a `sandbox`, that is its inherited
  * temp root and `ICM_TEST_TMP_ORIGINAL` is removed, so the process is top-level exactly as a
- * test-file process is in the real root — it sweeps `sandbox/icm-test-tmp` and never the real one.
+ * test-file process is in the real root — it sweeps `sandbox/icm-test` and never the real one.
  * Without one it inherits this process's variables and nests, as a process a test spawns does.
  */
 function runPreloaded(
@@ -153,16 +153,16 @@ function exitedPid(): number {
 const REPORT_OWN = `console.log(JSON.stringify({ own: (await import("node:os")).tmpdir() }))`
 
 describe("test-process temp isolation (runner preload)", () => {
-    it("fixtures land in this process's own folder under icm-test-tmp", () => {
+    it("fixtures land in this process's own folder under icm-test", () => {
         const original = process.env.ICM_TEST_TMP_ORIGINAL
         assert.ok(original && isAbsolute(original), `ICM_TEST_TMP_ORIGINAL is ${original}`)
         const own = tmpdir()
-        const runRoot = join(original, "icm-test-tmp")
+        const runRoot = join(original, "icm-test")
         assert.ok(
             own.startsWith(runRoot + sep),
             `tmpdir() is ${own}, expected a folder in ${runRoot}`,
         )
-        assert.match(basename(own), new RegExp(`^${process.pid}-`))
+        assert.match(basename(own), new RegExp(`^${process.pid}(-\\d+)?$`))
         for (const name of ["TEMP", "TMP", "TMPDIR"]) assert.equal(process.env[name], own, name)
         assert.equal(
             TMP_AT_IMPORT,
@@ -197,7 +197,7 @@ describe("test-process temp isolation (runner preload)", () => {
             console.log(JSON.stringify({ own: tmpdir(), captured, fixture, made: existsSync(fixture) }))`,
         )
 
-        assert.ok(report.own.startsWith(join(sandbox, "icm-test-tmp") + sep), report.own)
+        assert.ok(report.own.startsWith(join(sandbox, "icm-test") + sep), report.own)
         assert.equal(
             report.captured,
             report.own,
@@ -206,7 +206,7 @@ describe("test-process temp isolation (runner preload)", () => {
         assert.equal(report.fixture && dirname(report.fixture), report.own)
         assert.equal(report.made, true, "premise: the fixture existed while the process ran")
         assert.equal(existsSync(report.own), false, "the process's folder is gone after it exits")
-        assert.deepEqual(readdirSync(join(sandbox, "icm-test-tmp")), [])
+        assert.deepEqual(readdirSync(join(sandbox, "icm-test")), [])
         assert.equal(
             existsSync(join(control, "keep.txt")),
             true,
@@ -216,7 +216,7 @@ describe("test-process temp isolation (runner preload)", () => {
 
     it("the startup sweep removes only folders whose processes are gone and that sat unmodified", () => {
         const sandbox = mkdtempSync(join(tmpdir(), "sandbox-"))
-        const root = join(sandbox, "icm-test-tmp")
+        const root = join(sandbox, "icm-test")
         const folder = (name: string): string => {
             const path = join(root, name)
             mkdirSync(path, { recursive: true })
@@ -228,13 +228,13 @@ describe("test-process temp isolation (runner preload)", () => {
         writeFileSync(join(outside, "keep.txt"), "keep")
 
         // Each kept folder differs from a removed one in exactly one condition.
-        const stale = folder(`${deadPid}-stale0`)
+        const stale = folder(`${deadPid}`)
         writeFileSync(join(stale, "fixture.bin"), "x")
         symlinkSync(outside, join(stale, "link-out"), "junction")
         const deadTree = folder(join(`${deadPid}-dtree0`, `${deadPid}-dmid00`, `${deadPid}-dleaf0`))
         const liveOwner = folder(`${process.pid}-live00`)
         const young = folder(`${deadPid}-young0`)
-        const liveNested = folder(join(`${deadPid}-nest00`, `${process.pid}-inner0`))
+        const liveNested = folder(join(`${deadPid}-nest00`, `${process.pid}`))
         const liveDeep = folder(
             join(`${deadPid}-deep00`, `${deadPid}-dmid00`, `${process.pid}-leaf00`),
         )
@@ -261,7 +261,7 @@ describe("test-process temp isolation (runner preload)", () => {
         )
     })
 
-    it("the sweep never enters a linked icm-test-tmp", () => {
+    it("the sweep never enters a linked icm-test", () => {
         const deadPid = exitedPid()
         const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
         const stageVictim = (base: string): string => {
@@ -272,22 +272,56 @@ describe("test-process temp isolation (runner preload)", () => {
         }
         // Control: the same aged, dead-owned folder under a real root is removed.
         const plain = mkdtempSync(join(tmpdir(), "sandbox-"))
-        const plainVictim = stageVictim(join(plain, "icm-test-tmp"))
+        const plainVictim = stageVictim(join(plain, "icm-test"))
         runPreloaded(plain, REPORT_OWN)
         assert.equal(existsSync(plainVictim), false, "control: a real root is swept")
 
         const linked = mkdtempSync(join(tmpdir(), "sandbox-"))
         const target = join(linked, "somewhere-else")
         const linkedVictim = stageVictim(target)
-        symlinkSync(target, join(linked, "icm-test-tmp"), "junction")
+        symlinkSync(target, join(linked, "icm-test"), "junction")
         runPreloaded(linked, REPORT_OWN)
         assert.equal(existsSync(linkedVictim), true, "a linked root is not swept")
+    })
+
+    it("a process whose PID already names a leftover folder takes <pid>-<n> and leaves it be", () => {
+        // The process makes `<own pid>` first — a dead process's leftover under a reused PID — and
+        // only then loads the preload, nested under `sandbox`.
+        const sandbox = mkdtempSync(join(tmpdir(), "sandbox-"))
+        const result = spawnSync(
+            process.execPath,
+            [
+                "--input-type=module",
+                "-e",
+                `import { mkdirSync, writeFileSync } from "node:fs"
+                import { join } from "node:path"
+                const leftover = join(${JSON.stringify(sandbox)}, String(process.pid))
+                mkdirSync(leftover)
+                writeFileSync(join(leftover, "keep.txt"), "keep")
+                await import(${JSON.stringify(PRELOAD_URL)})
+                const { tmpdir } = await import("node:os")
+                console.log(JSON.stringify({ own: tmpdir(), leftover }))`,
+            ],
+            {
+                encoding: "utf8",
+                env: { ...process.env, TEMP: sandbox, TMP: sandbox, TMPDIR: sandbox },
+            },
+        )
+        assert.equal(result.status, 0, result.stderr)
+        const report = JSON.parse(result.stdout.trim()) as { own: string; leftover: string }
+        assert.equal(report.own, `${report.leftover}-1`, "the next free name")
+        assert.equal(
+            existsSync(join(report.leftover, "keep.txt")),
+            true,
+            "the leftover is untouched",
+        )
+        assert.equal(existsSync(report.own), false, "its own folder is gone after it exits")
     })
 
     it("a process a test spawns nests in the test's folder and removes its own at exit", () => {
         const report = runPreloaded(null, REPORT_OWN)
         assert.equal(dirname(report.own), tmpdir(), "nested in this process's folder")
-        assert.match(basename(report.own), /^\d+-/)
+        assert.match(basename(report.own), /^\d+(-\d+)?$/)
         assert.equal(existsSync(report.own), false, "its folder is gone after it exits")
     })
 

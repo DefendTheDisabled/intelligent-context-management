@@ -20,9 +20,14 @@
  * context-management:1706). So this preload also gives each process its own temp folder and
  * removes it at exit:
  *
- *     <inherited temp>/icm-test-tmp/<pid>-XXXXXX/    one per test-file process
- *         <pid>-XXXXXX/                              a preloaded process a test spawns nests here
- *         xdg/                                       XDG_DATA_HOME, so one removal covers both
+ *     <inherited temp>/icm-test/<pid>/    one per test-file process
+ *         <pid>/                          a preloaded process a test spawns nests here
+ *         xdg/                            XDG_DATA_HOME, so one removal covers both
+ *
+ * Names are kept to what they must carry — paths under them are long and Windows limits a path to
+ * 260 characters. `icm-test` marks what owns the folder and bounds the sweep; `<pid>` is how the
+ * sweep tells a live owner from a dead one. `<pid>-<n>` is used only when `<pid>` is already taken
+ * by a dead process's leftover whose PID the OS has reused, and for the sweep's claims.
  *
  * `os.tmpdir()` reads `TEMP` (Windows) / `TMPDIR` (POSIX) at CALL time, so fixtures created after
  * this point land inside, including ones captured at a test module's import. Spawned children
@@ -54,17 +59,19 @@
  */
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
-import { randomBytes } from "node:crypto"
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs"
+import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs"
 
-const TEMP_ROOT_NAME = "icm-test-tmp"
+const TEMP_ROOT_NAME = "icm-test"
 // A folder is swept only when no process that owns it, or any folder nested in it, is alive, AND
 // it has sat unmodified this long. Liveness is the proof; the age is a margin, not a second proof:
 // a folder's mtime moves only when an entry directly inside it is created, removed or renamed.
 // ASSUMPTION: every process using this root shares one PID namespace. A process in another one —
 // e.g. WSL pointed at a Windows temp folder — reads as gone. WSL's own temp is /tmp by default.
 const STALE_AFTER_MS = 10 * 60 * 1000
-const OWNED_NAME = /^(\d+)-/
+const OWNED_NAME = /^(\d+)(?:-|$)/
+// One counter for this process's `<pid>-<n>` names, so its own folder and its claims never collide.
+let serial = 0
+const nextName = () => `${process.pid}-${++serial}`
 // Deeper than any chain of preloaded processes the suite spawns; a deeper tree is treated as live.
 const MAX_NESTING = 8
 
@@ -76,7 +83,7 @@ mkdirSync(runRoot, { recursive: true })
 // A linked root would send the sweep into whatever it points at, so a link is never swept.
 if (!nested && !lstatSync(runRoot).isSymbolicLink()) sweepStaleFolders(runRoot)
 
-const ownTemp = mkdtempSync(join(runRoot, `${process.pid}-`))
+const ownTemp = makeOwnFolder(runRoot)
 process.env.TEMP = ownTemp
 process.env.TMP = ownTemp
 process.env.TMPDIR = ownTemp
@@ -105,6 +112,18 @@ process.on("exit", () => {
         /* failing teardown must never fail the suite */
     }
 })
+
+/** `<pid>`, or `<pid>-<n>` if a dead process with this PID left `<pid>` behind. */
+function makeOwnFolder(root) {
+    for (let name = String(process.pid); ; name = nextName()) {
+        try {
+            mkdirSync(join(root, name))
+            return join(root, name)
+        } catch (error) {
+            if (error?.code !== "EEXIST") throw error
+        }
+    }
+}
 
 function removeTree(path) {
     rmSync(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 })
@@ -137,11 +156,11 @@ function hasLiveNestedOwner(path, depth) {
 /**
  * Remove folders left in `root` by test processes that were killed or crashed.
  *
- * Only `<pid>-…` directories directly in `root` are candidates; links are never followed or
- * treated as folders (`lstat`, and `Dirent` types). A candidate is first renamed to a fixed-length
- * name carrying THIS process's PID, so concurrent test processes do not all delete the same folder,
- * and one that dies mid-removal leaves a folder the next run sees as stale again. A rename that
- * fails — another process claimed it, or a handle inside is still open — leaves it for a later run.
+ * Only `<pid>` and `<pid>-…` directories directly in `root` are candidates; links are never
+ * followed or treated as folders (`lstat`, and `Dirent` types). A candidate is first renamed to
+ * `<own pid>-<n>`, so concurrent test processes do not all delete the same folder, and one that
+ * dies mid-removal leaves a folder the next run sees as stale again. A rename that fails — another
+ * process claimed it, or a handle inside is still open — leaves it for a later run.
  */
 function sweepStaleFolders(root) {
     let names
@@ -160,7 +179,7 @@ function sweepStaleFolders(root) {
             if (!stat.isDirectory()) continue
             if (now - stat.mtimeMs < STALE_AFTER_MS) continue
             if (isLive(path, Number(match[1]), 0)) continue
-            const claimed = join(root, `${process.pid}-swept-${randomBytes(6).toString("hex")}`)
+            const claimed = join(root, nextName())
             renameSync(path, claimed)
             removeTree(claimed)
         } catch {
