@@ -203,6 +203,24 @@ export interface PluginConfig {
      * the guard OUT of the protection regime, never to re-tighten it inside.
      */
     protectedUserMessages: boolean
+    /**
+     * CP-ctx-067 Part A — protect ACTIVE COMPRESSED BLOCKS (`bN`). When true, pruning a block or
+     * naming it in compress's `replace` requires `icm-cmd promote bN` first. When false (the
+     * default) both act on the block directly. Carrying a block word for word with `(bN)` never
+     * needed a promote, and naming it in `replace` stays required to rewrite it either way — that
+     * is the deliberate act the schema enforces. Read ONLY through `blockGrantRequired`
+     * (`messages/body-protected.ts`), the one home of the relation.
+     */
+    protectedCompressedBlocks: boolean
+    /**
+     * CP-ctx-067 Part A — protect EXTRACT-DISTILLED content: a synchronous tool output or Task
+     * callback region whose active form is an extract-distill replacement (`journal-body`). When
+     * true, distilling or pruning it again requires promoting it first. When false (the default)
+     * it is managed directly, subject only to the tool-name lists and the independent holds. Read
+     * ONLY through `reRefinementGrantRequired` (`messages/body-protected.ts`), the one home of the
+     * relation.
+     */
+    protectedDistilledOutputs: boolean
     tools: Tools
     contextAwareness: ContextAwarenessConfig
     hostPermissions: HostAgentPermissions
@@ -218,15 +236,16 @@ export interface PluginConfig {
     compactionAuto?: boolean
 }
 
-const DEFAULT_PROTECTED_TOOLS = [
-    "task",
-    "write",
-    "edit",
-    "multiedit",
-    "apply_patch",
-    "skill",
-    "question",
-]
+/**
+ * CP-ctx-067 Part A — the shipped tool-name protection default is EMPTY: the only content
+ * protected by default is user-authored messages (`protectedUserMessages`). Seeds both
+ * `tools.settings.protectedTools` and `commands.protectedTools` (`/icm sweep`).
+ *
+ * NOT overflow's storage-only tier. `STORAGE_ONLY_TOOLS` (`messages/overflow-protection.ts`)
+ * keeps its seven members: it decides what overflow withholds LAST, a different question, and it
+ * never derived from this constant (grounding §3.3). Emptying this must not empty that.
+ */
+const DEFAULT_PROTECTED_TOOLS: readonly string[] = []
 
 // Valid config keys for validation against user config
 export const VALID_CONFIG_KEYS = new Set([
@@ -254,6 +273,8 @@ export const VALID_CONFIG_KEYS = new Set([
     "pruneNotificationType", // deprecated alias → manageNotificationType (CP-ICM-schema-coherence)
     "protectedFilePatterns",
     "protectedUserMessages",
+    "protectedCompressedBlocks",
+    "protectedDistilledOutputs",
     "commands",
     "commands.enabled",
     "commands.protectedTools",
@@ -642,6 +663,12 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             expected: "boolean",
             actual: typeof config.protectedUserMessages,
         })
+    }
+    // CP-ctx-067 Part A — modeled on `protectedUserMessages` above.
+    for (const key of ["protectedCompressedBlocks", "protectedDistilledOutputs"] as const) {
+        if (config[key] !== undefined && typeof config[key] !== "boolean") {
+            errors.push({ key, expected: "boolean", actual: typeof config[key] })
+        }
     }
     if (config.protectedFilePatterns !== undefined) {
         if (!Array.isArray(config.protectedFilePatterns)) {
@@ -1230,6 +1257,8 @@ export const defaultConfig: PluginConfig = {
     },
     protectedFilePatterns: [],
     protectedUserMessages: true,
+    protectedCompressedBlocks: false,
+    protectedDistilledOutputs: false,
     contextAwareness: {
         enabled: true,
         mode: "cyclic",
@@ -1274,7 +1303,10 @@ export const defaultConfig: PluginConfig = {
         compress: {
             permission: "ask",
             showCompression: false,
-            protectedTools: ["task"],
+            // CP-ctx-067 Part A — empty by default: no tool anchors its message against compress.
+            // The management-entry notice (`TASK_FOLD_LINE`) discloses what that means for Task
+            // returns whenever `task` is absent here.
+            protectedTools: [],
         },
         prune: {
             permission: "allow",
@@ -2112,6 +2144,31 @@ function mergeCommands(
 }
 
 /**
+ * CP-ctx-067 Part A — the two managed-content protection keys, merged per layer.
+ *
+ * A layer that sets a key overrides the one below, exactly as `protectedUserMessages` does. One
+ * deliberate difference: a wrong-typed value is IGNORED (the lower layer's value stands) rather
+ * than merged. `validateConfigTypes` has already warned about it; merging a string such as
+ * `"false"` would switch protection ON through truthiness, which is the opposite of what was
+ * written.
+ */
+function mergeManagedProtection(
+    base: Pick<PluginConfig, "protectedCompressedBlocks" | "protectedDistilledOutputs">,
+    data: Record<string, any>,
+): Pick<PluginConfig, "protectedCompressedBlocks" | "protectedDistilledOutputs"> {
+    return {
+        protectedCompressedBlocks:
+            typeof data.protectedCompressedBlocks === "boolean"
+                ? data.protectedCompressedBlocks
+                : base.protectedCompressedBlocks,
+        protectedDistilledOutputs:
+            typeof data.protectedDistilledOutputs === "boolean"
+                ? data.protectedDistilledOutputs
+                : base.protectedDistilledOutputs,
+    }
+}
+
+/**
  * Load per-agent tool permissions from the project's opencode.json.
  * Looks for agents.<name>.tools = { allow?: string[], deny?: string[] }.
  * Returns empty permissions if the file doesn't exist, has no agents key,
@@ -2158,6 +2215,8 @@ export function deepCloneConfig(config: PluginConfig): PluginConfig {
         stepProtection: { ...config.stepProtection },
         protectedFilePatterns: [...config.protectedFilePatterns],
         protectedUserMessages: config.protectedUserMessages,
+        protectedCompressedBlocks: config.protectedCompressedBlocks,
+        protectedDistilledOutputs: config.protectedDistilledOutputs,
         contextAwareness: {
             enabled: config.contextAwareness.enabled,
             mode: config.contextAwareness.mode,
@@ -2289,6 +2348,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 ],
                 protectedUserMessages:
                     result.data.protectedUserMessages ?? config.protectedUserMessages,
+                ...mergeManagedProtection(config, result.data),
                 tools: mergeTools(config.tools, result.data.tools as any),
                 contextAwareness: mergeContextAwareness(
                     config.contextAwareness,
@@ -2346,6 +2406,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 ],
                 protectedUserMessages:
                     result.data.protectedUserMessages ?? config.protectedUserMessages,
+                ...mergeManagedProtection(config, result.data),
                 tools: mergeTools(config.tools, result.data.tools as any),
                 contextAwareness: mergeContextAwareness(
                     config.contextAwareness,
@@ -2400,6 +2461,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 ],
                 protectedUserMessages:
                     result.data.protectedUserMessages ?? config.protectedUserMessages,
+                ...mergeManagedProtection(config, result.data),
                 tools: mergeTools(config.tools, result.data.tools as any),
                 contextAwareness: mergeContextAwareness(
                     config.contextAwareness,
