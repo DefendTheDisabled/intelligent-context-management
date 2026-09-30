@@ -11,6 +11,7 @@ import { handlePromote } from "../lib/commands/promote.js"
 import { createCompressTool } from "../lib/tools/compress.js"
 import { defaultConfig } from "../lib/config.js"
 import type { WithParts } from "../lib/state/types.js"
+import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
 const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
 logger.forSession = () => logger
@@ -58,7 +59,7 @@ it("actual whole-message promotion shares one body view across every part", asyn
     state.contextAwareness.managementPhaseActive = true
     state.messageRefs.byRef.set("msg0001", "parent")
     state.messageRefs.byRawId.set("parent", "msg0001")
-    const config = structuredClone(defaultConfig)
+    const config = withLegacyProtection(structuredClone(defaultConfig))
     config.stepProtection.enabled = false
     config.contextAwareness.stepProtection = 0
     const hashes = await countHashes(async () => {
@@ -80,7 +81,7 @@ it("overflow uses the render snapshot's original raw and shared prefix memo, ind
     delete state.outputAuthority.outputs.revisions[calls[2]]
     state.overflowWithheldCallIds.add(calls[2])
     state.overflowWithheldOutputs.set(calls[2], { tool: "read", tokenCount: 10, family: "read", recovery: "rerun", tier: 1 } as any)
-    const config = structuredClone(defaultConfig)
+    const config = withLegacyProtection(structuredClone(defaultConfig))
     const raw = [...messages]
     assert.equal(await countHashes(() => {
         const snapshot = applyManagement(state, logger, config, messages)
@@ -133,7 +134,7 @@ it("actual compress stage tool-identity reads scale linearly rather than rescann
             const value = part.callID
             Object.defineProperty(part, "callID", { enumerable: true, get() { reads++; const site = new Error().stack?.split("\n")[2] ?? "unknown"; sites[site] = (sites[site] ?? 0) + 1; return value } })
         }
-        const config = structuredClone(defaultConfig)
+        const config = withLegacyProtection(structuredClone(defaultConfig))
         config.stepProtection.enabled = false
         config.contextAwareness.stepProtection = 0
         config.protectedUserMessages = false

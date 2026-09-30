@@ -87,12 +87,17 @@ describe("CP-ctx-054 L7b /icm context protection disclosure", () => {
 
         assert.equal(
             protectionBlock(await renderContext(value)),
+            // CP-ctx-067 Part A — the package defaults protect only user messages: the three
+            // tool-name lists are empty and the two managed-content relations are off. Both new
+            // keys are disclosed beside `protectedUserMessages`.
             [
                 "Protection (effective):",
-                "  extract-distill / prune:   task, write, edit, multiedit, apply_patch, skill, question   (tools.settings.protectedTools)",
-                "  compress anchors:          task   (tools.compress.protectedTools)",
-                "  /icm sweep:                task, write, edit, multiedit, apply_patch, skill, question   (commands.protectedTools)",
+                "  extract-distill / prune:   (none)   (tools.settings.protectedTools)",
+                "  compress anchors:          (none)   (tools.compress.protectedTools)",
+                "  /icm sweep:                (none)   (commands.protectedTools)",
                 "  user-authored messages:    protected   (protectedUserMessages: true)",
+                "  compressed blocks:         not protected   (protectedCompressedBlocks: false)",
+                "  distilled outputs:         not protected   (protectedDistilledOutputs: false)",
                 "  file patterns:             2 — **/project-state.md, **/AGENTS.md   (protectedFilePatterns)",
                 "  step hold:                 4 steps   (contextAwareness.stepProtection governs; top-level stepProtection is ignored while contextAwareness.enabled is true)",
                 "  promotion:                 enabled   (contextAwareness.promotion.enabled)",
@@ -203,6 +208,10 @@ describe("CP-ctx-054 L7b effective-protection enrollment log", () => {
         value.tools.compress.protectedTools = []
         value.commands.protectedTools = ["write"]
         value.protectedUserMessages = false
+        // CP-ctx-067 Part A — one key on and one off, so the record cannot pass by echoing a
+        // shared value into both fields.
+        value.protectedCompressedBlocks = true
+        value.protectedDistilledOutputs = false
         value.protectedFilePatterns = ["**/*.pem", "**/.env"]
         value.contextAwareness.stepProtection = 5
         value.contextAwareness.promotion.enabled = false
@@ -229,6 +238,8 @@ describe("CP-ctx-054 L7b effective-protection enrollment log", () => {
             compressProtectedTools: "",
             commandsProtectedTools: "write",
             protectedUserMessages: false,
+            protectedCompressedBlocks: true,
+            protectedDistilledOutputs: false,
             filePatterns: 2,
             stepHold: "5 (contextAwareness.stepProtection)",
             promotionEnabled: false,

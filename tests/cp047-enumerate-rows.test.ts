@@ -46,6 +46,7 @@ import {
     toolAuthority,
     type EnabledOps,
 } from "../lib/commands/enumerate.js"
+import { LEGACY_MANAGED_PROTECTION, withLegacyProtection } from "./legacy-protection-fixture.js"
 
 const SES = "ses_cp047_rows"
 const CALL_A = "toolu_01NFqKaaaa"
@@ -124,6 +125,7 @@ function spineOver(presented: any[], state: any, activeTable: Map<string, any> =
         withheldRegionKeys: new Set<string>(),
     })
     const spine: any = buildObservationSpine({
+        protection: LEGACY_MANAGED_PROTECTION,
         transformGeneration: state.transformGeneration,
         presented,
         census,
@@ -510,15 +512,15 @@ describe("CP-ctx-047 §5.2 — region and block relations are their own", () => 
         const state: any = createSessionState()
         const occ: any = { kind: "block", blockId: 3, messageId: "m", channels: {}, total: 100, managed: 0, messageOrdinal: 0, partOrdinal: 0 }
 
-        assert.deepEqual([...blockAuthority(occ, state, ALL_ON).protectedOps], ["prune"])
+        assert.deepEqual([...blockAuthority(occ, state, withLegacyProtection(makeConfig()), ALL_ON).protectedOps], ["prune"])
         assert.deepEqual(
-            [...blockAuthority(occ, state, { distill: true, prune: false, compress: true }).protectedOps],
+            [...blockAuthority(occ, state, withLegacyProtection(makeConfig()), { distill: true, prune: false, compress: true }).protectedOps],
             [],
             "compress replacement is a DIFFERENT operation with a different grant, not counted here",
         )
 
         state.promotedCallIds.add("block:3")
-        assert.deepEqual([...blockAuthority(occ, state, ALL_ON).protectedOps], [], "the block grant releases it")
+        assert.deepEqual([...blockAuthority(occ, state, withLegacyProtection(makeConfig()), ALL_ON).protectedOps], [], "the block grant releases it")
     })
 
     it("a region's grant is keyed by `grantKey`, and an absent one claims no release", () => {
@@ -872,6 +874,7 @@ describe("CP-ctx-060 addendum §5.3 - a journal body states its re-refinement re
             withheldRegionKeys: new Set<string>(),
         })
         const spine: any = buildObservationSpine({
+            protection: LEGACY_MANAGED_PROTECTION,
             transformGeneration: state.transformGeneration,
             presented,
             census,
@@ -892,6 +895,7 @@ describe("CP-ctx-060 addendum §5.3 - a journal body states its re-refinement re
             active: activeTable,
             regionActive: new Map(),
             protectedTools: S,
+            ...LEGACY_MANAGED_PROTECTION,
             allPromoted: false,
             grants: new Set<string>(),
             regionGrants: new Set<string>(),
@@ -986,6 +990,7 @@ describe("CP-ctx-060 Addendum 2 - applicability and the live grant", () => {
             managedRegionKeys: new Set<string>(), withheldRegionKeys: new Set<string>(),
         })
         const spine: any = buildObservationSpine({
+            protection: LEGACY_MANAGED_PROTECTION,
             transformGeneration: state.transformGeneration, presented, census, activeTable,
             decision: decideObservationCounter(state),
         })
@@ -998,7 +1003,7 @@ describe("CP-ctx-060 Addendum 2 - applicability and the live grant", () => {
     const columnFor = (f: any, S: string[]) =>
         bodyProtectedUnits(f.census.units, {
             enabled: { prune: true, distill: true }, active: f.activeTable, regionActive: new Map(),
-            protectedTools: S, allPromoted: false, grants: new Set<string>(), regionGrants: new Set<string>(),
+            protectedTools: S, ...LEGACY_MANAGED_PROTECTION, allPromoted: false, grants: new Set<string>(), regionGrants: new Set<string>(),
             toolNameFor: (id: string) => f.state.toolParameters?.get(id)?.tool,
         })
 
@@ -1192,6 +1197,7 @@ describe("CP-ctx-060 addendum §5.3 - the async region form travels from the rea
             withheldRegionKeys: new Set<string>(),
         })
         const spine: any = buildObservationSpine({
+            protection: LEGACY_MANAGED_PROTECTION,
             transformGeneration: state.transformGeneration,
             presented,
             census,

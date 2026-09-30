@@ -32,6 +32,7 @@ import {
 import { callbackVerdictsFrom } from "../lib/messages/topology-adapter.js"
 import { generateStableId } from "../lib/messages/utils.js"
 import { buildSearchContext, resolveBoundaryIds } from "../lib/tools/compress-utils.js"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CALLBACK_FIXTURE = JSON.parse(
@@ -147,6 +148,7 @@ function capture(presented: any[], options: CaptureOptions = {}) {
         withheldRegionKeys: new Set<string>(),
     })
     const spine: any = buildObservationSpine({
+        protection: LEGACY_MANAGED_PROTECTION,
         transformGeneration: state.transformGeneration,
         presented,
         census,

@@ -21,6 +21,7 @@ import { createSessionState } from "../lib/state/state.js"
 import { buildObservationSpine } from "../lib/messages/observation-spine.js"
 import { censusComposition, decideObservationCounter } from "../lib/messages/context-observation.js"
 import { handleEnumerate } from "../lib/commands/enumerate.js"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 
 const SES = "ses_cp047_handler"
 const CALL_A = "toolu_01NFqKaaaa"
@@ -104,6 +105,7 @@ function readyState(): any {
         withheldRegionKeys: new Set<string>(),
     })
     const spine: any = buildObservationSpine({
+        protection: LEGACY_MANAGED_PROTECTION,
         transformGeneration: state.transformGeneration,
         presented,
         census,

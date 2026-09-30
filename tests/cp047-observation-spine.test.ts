@@ -48,6 +48,7 @@ import { stepChronology, toolPartKey, toolStepsByPartKey } from "../lib/state/ut
 import { mintCallIdFragment } from "../lib/ref-grammar.js"
 import { toolAuthority } from "../lib/commands/enumerate.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const SES = "ses_cp047_spine"
@@ -115,6 +116,7 @@ function captureSpine(state: any, presented: any[] = presentedArray()): any {
         withheldRegionKeys: new Set<string>(),
     })
     return buildObservationSpine({
+        protection: LEGACY_MANAGED_PROTECTION,
         transformGeneration: state.transformGeneration,
         presented,
         census,
@@ -273,6 +275,7 @@ describe("CP-ctx-047 §2.6/§4.4 — the spine withholds exactly what the map wi
         assert.ok(census.incomplete.length > 0, "FIXTURE GUARD: the walk really is incomplete")
 
         const spine = buildObservationSpine({
+            protection: LEGACY_MANAGED_PROTECTION,
             transformGeneration: 1,
             presented,
             census,
@@ -315,6 +318,7 @@ describe("CP-ctx-047 §2.6/§4.4 — the spine withholds exactly what the map wi
         assert.ok(census.incomplete.length > 0, "FIXTURE GUARD: BOTH gates would fire")
 
         const spine = buildObservationSpine({
+            protection: LEGACY_MANAGED_PROTECTION,
             transformGeneration: 1,
             presented,
             census,
@@ -481,6 +485,7 @@ function captureWith(state: any, presented: any[], extra: Record<string, unknown
         withheldRegionKeys: new Set<string>(),
     })
     return buildObservationSpine({
+        protection: LEGACY_MANAGED_PROTECTION,
         transformGeneration: state.transformGeneration,
         presented,
         census,
@@ -882,6 +887,7 @@ function captureWithRegion(extra: Record<string, unknown> = {}): any {
         withheldRegionKeys: new Set<string>(),
     })
     return buildObservationSpine({
+        protection: LEGACY_MANAGED_PROTECTION,
         transformGeneration: state.transformGeneration,
         presented,
         census,

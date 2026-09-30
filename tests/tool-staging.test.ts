@@ -28,6 +28,7 @@ import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.j
 // from, so its declared placeholder and the bytes an apply commits cannot disagree.
 import { addCompressedBlockHeader } from "../lib/tools/compress-utils.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 
 /**
  * CP-ctx-058 §5.3 step 4 — `stagedExecuteFixture`'s compress, pinned so its expectations stay
@@ -73,6 +74,8 @@ function makeConfig(overrides: any = {}): any {
         manageNotificationType: "chat",
         protectedFilePatterns: [],
         protectedUserMessages: true,
+        // CP-ctx-067 Part A: the pre-Part-A hard-wired relations, through the shared fixture.
+        ...LEGACY_MANAGED_PROTECTION,
         compactionAuto: false,
         contextAwareness: {
             enabled: true,

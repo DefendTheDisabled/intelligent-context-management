@@ -64,6 +64,7 @@ import type { CurrentRecordTopology } from "../lib/state/fingerprints.js"
 import { validatePersistedV4 } from "../lib/state/migration.js"
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import { buildSearchContext } from "../lib/tools/compress-utils.js"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 
 const SES = "ses_cp033_test"
 
@@ -81,6 +82,9 @@ const noopLogger: any = {
  */
 const makeConfig = (): any => ({
     contextAwareness: { promotion: { enabled: true } },
+    // CP-ctx-067 Part A: block protection is now a setting (default off); this file's subject is
+    // the protected block, so it is set on through the shared legacy fixture.
+    ...LEGACY_MANAGED_PROTECTION,
 })
 
 const summary = (blockId: number, text = `stored summary for b${blockId}`): any => ({

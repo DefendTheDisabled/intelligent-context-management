@@ -19,6 +19,7 @@ import {
     deepCloneConfig,
     resolveEnrolledContextAwarenessPolicy,
 } from "../lib/config.js"
+import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
 // CP §3.10(b), PROPOSED.
 const NEW_KEEP =
@@ -58,7 +59,7 @@ const BOUNDARY = 50_000
 const USABLE = 50_000
 
 function directiveConfig(managementPhase = 90): any {
-    const config: any = deepCloneConfig(defaultConfig)
+    const config: any = withLegacyProtection(deepCloneConfig(defaultConfig))
     config.contextAwareness.thresholds = { ...config.contextAwareness.thresholds, managementPhase }
     config.compactionAuto = false
     return config
@@ -251,7 +252,7 @@ function fakeClient(): any {
  * staged queue are valued in the same arithmetic and overflow applies the queue.
  */
 function transformConfig(): any {
-    const config: any = deepCloneConfig(defaultConfig)
+    const config: any = withLegacyProtection(deepCloneConfig(defaultConfig))
     config.compactionAuto = false
     config.contextAwareness.stepProtection = 0
     config.contextAwareness.overflowProtection.safetyMargin = 2_000

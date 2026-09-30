@@ -59,6 +59,7 @@ import { handlePromote } from "../lib/commands/promote.js"
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { join } from "node:path"
+import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
 const TEST_XDG = join(tmpdir(), `icm-cp061-${process.pid}-${Date.now()}`)
 process.env.XDG_DATA_HOME = TEST_XDG
@@ -150,7 +151,7 @@ function conversation(): any[] {
 }
 
 function makeConfig(): any {
-    const config: any = deepCloneConfig(defaultConfig)
+    const config: any = withLegacyProtection(deepCloneConfig(defaultConfig))
     config.contextAwareness.mode = "optimize"
     config.contextAwareness.stepProtection = 0
     config.compactionAuto = false

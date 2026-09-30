@@ -25,6 +25,7 @@ import { regionGrantKey } from "../lib/messages/utils.js"
 import { resolveManagementCapabilities } from "../lib/state/reset-eligibility.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import type { Unit, UnitChannel } from "../lib/messages/context-observation.js"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 
 // --- fixtures ---------------------------------------------------------------------------------
 // The module reads `active.kind`, `classifyOperation` reads `active.form`, and - since AUDIT B2 -
@@ -68,10 +69,14 @@ const unit = (
     }) as Unit
 
 const CID = "call_abc123"
+// CP-ctx-067 Part A: this file's subject is the column's PROTECTED relations, so the two
+// managed-content relations are set on explicitly (they were hard-wired before Part A). The
+// unprotected configurations have their own file, `cp067-protection-config.test.ts`.
 const admission = (over: Partial<AdmissionInputs> = {}): AdmissionInputs => ({
     enabled: { prune: true, distill: true },
     active: new Map([[CID, rawTerminal("ordinary-completed")]]) as any,
     protectedTools: ["task"],
+    ...LEGACY_MANAGED_PROTECTION,
     allPromoted: false,
     grants: new Set<string>(),
     toolNameFor: () => "task",
@@ -404,6 +409,26 @@ describe("5.1 row 8 - live map entry vs FIFO-evicted tool-cache entry", () => {
         const m = bodyProtectedUnits([input], admission({ ...evicted }))
         assert.equal(m.units.has(input), false)
         assert.equal(m.unknown.has(input), false)
+    })
+
+    // CP-ctx-067 Part A §A3.2 — with an EMPTY body list no tool name can be protected, so an
+    // evicted raw output is decidably OUT. The paired case above (S = ["task"]) stays unknown,
+    // which is what makes this one discriminate rather than pass by never reaching the name.
+    it("CP-ctx-067: evicted raw-terminal with an empty body list is decided OUT, not unknown", () => {
+        const m = bodyProtectedUnits([result], admission({ ...evicted, protectedTools: [] }))
+        assert.equal(m.units.has(result), false)
+        assert.equal(m.unknown.has(result), false)
+        const total = bodyProtectedChars([result], admission({ ...evicted, protectedTools: [] }))
+        assert.equal(total.membershipUnknown, false, "the column cannot render partial for it")
+    })
+
+    it("CP-ctx-067: an evicted journal body with an empty list is still IN while the key is on", () => {
+        const m = bodyProtectedUnits(
+            [result],
+            admission({ ...evicted, protectedTools: [], active: new Map([[CID, journalBody()]]) as any }),
+        )
+        assert.equal(m.units.has(result), true)
+        assert.equal(m.unknown.size, 0)
     })
 })
 

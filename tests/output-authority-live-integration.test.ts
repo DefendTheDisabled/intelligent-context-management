@@ -19,6 +19,7 @@ import type { WithParts } from "../lib/state/types"
 import { createCompressTool } from "../lib/tools/compress"
 import { createExecuteTool } from "../lib/tools/execute"
 import type { ManageToolContext } from "../lib/tools/types"
+import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
 const logger = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return logger } } as unknown as Logger
 
@@ -96,7 +97,7 @@ for (const priorDistill of [false, true]) for (const exact of [true, false]) for
     establishExactAcceptedReading(state, raw[3])
     await establishExactOwningCurrency(state, ["author", "execute-author"])
     if (retainedParent) raw[1].parts.push(part("anchor", "call-task", "task", "ANCHOR") as unknown as WithParts["parts"][number])
-    const config = structuredClone(defaultConfig)
+    const config = withLegacyProtection(structuredClone(defaultConfig))
     config.stepProtection.enabled = false
     config.contextAwareness.stepProtection = 0
     config.manageNotification = "off"
@@ -172,7 +173,7 @@ for (const validTail of [true, false]) test(`real sweep ${validTail ? "captures 
     ] as unknown as WithParts[]
     establishExactAcceptedReading(state, raw[1])
     await establishExactOwningCurrency(state, ["tail"])
-    const config = structuredClone(defaultConfig)
+    const config = withLegacyProtection(structuredClone(defaultConfig))
     config.contextAwareness.stepProtection = 0
     config.stepProtection.enabled = false
     state.toolParameters.set("call-read", { tool: "read", parameters: {}, status: "completed", step: 0, tokenCount: 500 })
@@ -222,7 +223,7 @@ test("overflow recovery follows active form: a live revision excludes its raw bo
     state.contextAwareness.usableCapacity = 2000
     state.contextAwareness.lastTokenCount = 1900
     state.overflowBoundEffects.fullProjectionRequired = true
-    const config = structuredClone(defaultConfig)
+    const config = withLegacyProtection(structuredClone(defaultConfig))
     config.compactionAuto = false
     config.contextAwareness.overflowProtection.safetyMargin = 100
     config.contextAwareness.overflowProtection.operationalRoom = 100

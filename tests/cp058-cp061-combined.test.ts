@@ -40,6 +40,7 @@ import { resolveInformationalBasis } from "../lib/messages/informational-basis.j
 // The cause is taken from the SOURCE constant, never a copied literal: a reworded cause must
 // re-point this premise, not silently satisfy it.
 import { COUNTER_CAUSES } from "../lib/messages/context-observation.js"
+import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENVELOPES = JSON.parse(
@@ -67,7 +68,7 @@ const noopLogger: any = {
 let seq = 0
 const partId = () => `prt_combined${String(++seq).padStart(18, "0")}`
 
-const makeConfig = (): any => deepCloneConfig(defaultConfig)
+const makeConfig = (): any => withLegacyProtection(deepCloneConfig(defaultConfig))
 
 const cmdCtx = (state: any, messages: any[], args: string[]): any => ({
     client: {},

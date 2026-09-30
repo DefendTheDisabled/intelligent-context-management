@@ -84,6 +84,7 @@ import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { join } from "node:path"
+import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
 // STORAGE ISOLATION — DEFENCE IN DEPTH here, not a repair. This file was already isolated by a
 // stronger mechanism: `__setPhysicalWriteForTests` stubs the writer itself (below), so nothing
@@ -133,7 +134,7 @@ after(() => __setPhysicalWriteForTests(null))
  * already `true`, and the cases that need `false` pass it through `overrides`.
  */
 function makeConfig(overrides: any = {}): any {
-    const config: any = deepCloneConfig(defaultConfig)
+    const config: any = withLegacyProtection(deepCloneConfig(defaultConfig))
     // EVERY assignment below diverges from the shipped default, and every one was
     // mutation-tested during the conversion: NONE is observed by any assertion in this file —
     // reverting `stepProtection` to 4, widening `protectedTools` back to the shipped seven,

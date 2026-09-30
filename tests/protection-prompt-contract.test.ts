@@ -96,7 +96,7 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
         )
         assert.equal(
             rendered.includes(
-                "- **`icm-cmd promote <ref> [<ref> ...]`** — make protected outputs eligible during management",
+                "- **`icm-cmd promote <ref> [<ref> ...]`** — make protected content eligible during management",
             ),
             false,
         )
@@ -199,7 +199,7 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
         assert.equal(customOnly.includes(TASK_PROMOTE_SENTENCE), false)
         assert.equal(
             customOnly.includes(
-                "- **`icm-cmd promote <ref> [<ref> ...]`** — make protected outputs eligible during management",
+                "- **`icm-cmd promote <ref> [<ref> ...]`** — make protected content eligible during management",
             ),
             false,
         )

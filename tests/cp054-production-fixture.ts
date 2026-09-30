@@ -16,6 +16,7 @@ import { createSessionForkedHandler } from "../lib/fork.js"
 import type { OrdinaryCounterRegistry } from "../lib/accounting/ordinary-body-counter.js"
 import type { ManageToolContext } from "../lib/tools/types.js"
 import type { OrdinaryReadingIdentity, SessionState, WithParts } from "../lib/state/types.js"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 
 // The v6 subprocess overlays the real pinned producer. CP-ctx-053's ordinary-currency helpers
 // did not exist at that pin and are not a dependency of the historical producer, so do not pull
@@ -72,6 +73,9 @@ export function productionFixture(options: {
     config.tools.settings.protectedTools = []
     config.tools.compress.protectedTools = []
     config.protectedFilePatterns = []
+    // CP-ctx-067 Part A: the block and distilled-output relations were hard-wired when these
+    // proofs were written; set them on explicitly through the shared legacy fixture.
+    Object.assign(config, LEGACY_MANAGED_PROTECTION)
     config.compactionAuto = false
     config.contextAwareness.overflowProtection.safetyMargin = 100
     config.contextAwareness.overflowProtection.operationalRoom = 100

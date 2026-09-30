@@ -140,7 +140,7 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
             rendered.includes(
                 [
                     "- **`icm-cmd init-management`** — enter management phase",
-                    "- **`icm-cmd promote <ref> [<ref> ...]`** — make protected outputs eligible during management",
+                    "- **`icm-cmd promote <ref> [<ref> ...]`** — make protected content eligible during management",
                     "- **`icm-cmd enumerate [tools|regions|blocks] [<msgNNNN> ...] [--sort size]`** — sizes, position and protection by message, class or message set during management; `--help` for bands, ranges, limits and paging",
                     "- **`icm-cmd queue-clear [prune|extract-distill|compress]`** — clear your staged queue (all of it, or one tool's operations) during management",
                     "- **`icm-cmd context-status`** — read your current context figure and checkpoint distance; the result stays in your context as an anchor you can return to",

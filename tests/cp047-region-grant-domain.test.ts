@@ -34,6 +34,7 @@ import {
 import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
 import { regionGrantKey } from "../lib/messages/utils.js"
 import { stepChronology } from "../lib/state/utils.js"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURE = JSON.parse(
@@ -216,6 +217,7 @@ describe("CP-ctx-047 S2: region grants convert at the adapter boundary", () => {
             regionActive,
             enabled: { prune: true, distill: true },
             protectedTools: ["task"],
+            ...LEGACY_MANAGED_PROTECTION,
             countText: (t: string) => Math.ceil(t.length / 4),
         })
     }
@@ -300,6 +302,7 @@ describe("CP-ctx-047 S2: region grants convert at the adapter boundary", () => {
             regionActive,
             enabled: { prune: true, distill: true },
             protectedTools: ["task"],
+            ...LEGACY_MANAGED_PROTECTION,
             countText: (t: string) => Math.ceil(t.length / 4),
         })
         s.state.allPromoted = false

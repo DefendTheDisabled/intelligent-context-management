@@ -39,6 +39,7 @@ import {
     asyncRegionTargetFor,
     classifyAsyncCallbacks,
 } from "../lib/messages/async-task-return.js"
+import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURE = JSON.parse(
@@ -165,7 +166,7 @@ const agingSteps = (n = 5): any[] =>
     Array.from({ length: n }, (_, i) => asstText(`AGING STEP ${i}`))
 
 const makeConfig = (over: (c: any) => void = () => {}): any => {
-    const config = deepCloneConfig(defaultConfig)
+    const config = withLegacyProtection(deepCloneConfig(defaultConfig))
     // Isolate the capacity surface: positions off keeps line assertions exact, and a shown
     // management-phase notice keeps the threshold branch from firing.
     config.contextAwareness.positionHints = false

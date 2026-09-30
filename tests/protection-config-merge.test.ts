@@ -13,15 +13,9 @@ const GLOBAL_CONFIG_PATH = join(TEST_CONFIG_HOME, "opencode", "icm.jsonc")
 const originalConfigHome = process.env.XDG_CONFIG_HOME
 const originalConfigDir = process.env.OPENCODE_CONFIG_DIR
 
-const DEFAULT_PROTECTED_TOOLS = [
-    "task",
-    "write",
-    "edit",
-    "multiedit",
-    "apply_patch",
-    "skill",
-    "question",
-]
+// CP-ctx-067 Part A — the shipped tool-name default is empty (only user messages are protected by
+// default). This file's subject IS the defaults, so it asserts the new value directly.
+const DEFAULT_PROTECTED_TOOLS: string[] = []
 
 let configApi: typeof import("../lib/config.js")
 let projectCounter = 0
@@ -90,8 +84,58 @@ describe("CP-ctx-054 tool-name protection list layering", () => {
         const config = loadThreeLayers({}, {}, {})
 
         assert.deepEqual(config.tools.settings.protectedTools, DEFAULT_PROTECTED_TOOLS)
-        assert.deepEqual(config.tools.compress.protectedTools, ["task"])
+        assert.deepEqual(config.tools.compress.protectedTools, [])
         assert.deepEqual(config.commands.protectedTools, DEFAULT_PROTECTED_TOOLS)
+    })
+
+    it("POSITIVE CONTROL for the empty default: a nonempty layer is still honoured", () => {
+        // Without this, "inherits an empty default" and "ignores every layer" read alike.
+        const config = loadThreeLayers(allProtectionLists(["task"]), {}, {})
+        assertProtectionLists(config, ["task"])
+    })
+
+    // CP-ctx-067 Part A T1 — the two managed-content keys layer like protectedUserMessages. They
+    // live here rather than in cp067-protection-config.test.ts because the global config path is
+    // fixed when config.ts first loads, and this file is the one that loads it after redirecting.
+    it("CP-ctx-067: both keys default false; a global layer switches them on", () => {
+        const none = loadThreeLayers({}, {}, {})
+        assert.equal(none.protectedCompressedBlocks, false)
+        assert.equal(none.protectedDistilledOutputs, false)
+        const on = loadThreeLayers(
+            { protectedCompressedBlocks: true, protectedDistilledOutputs: true },
+            {},
+            {},
+        )
+        assert.equal(on.protectedCompressedBlocks, true, "POSITIVE CONTROL: a layer is honoured")
+        assert.equal(on.protectedDistilledOutputs, true)
+    })
+
+    it("CP-ctx-067: the project layer overrides the global one, per key", () => {
+        const config = loadThreeLayers(
+            { protectedCompressedBlocks: true, protectedDistilledOutputs: true },
+            {},
+            { protectedCompressedBlocks: false },
+        )
+        assert.equal(config.protectedCompressedBlocks, false, "project turned blocks off")
+        assert.equal(config.protectedDistilledOutputs, true, "an absent project key inherits")
+    })
+
+    it("CP-ctx-067: $OPENCODE_CONFIG_DIR sits between global and project", () => {
+        const config = loadThreeLayers(
+            { protectedDistilledOutputs: false },
+            { protectedDistilledOutputs: true },
+            {},
+        )
+        assert.equal(config.protectedDistilledOutputs, true)
+    })
+
+    it("CP-ctx-067: a wrong-typed value is ignored, so \"true\" as a string cannot switch it", () => {
+        const config = loadThreeLayers(
+            { protectedCompressedBlocks: false },
+            {},
+            { protectedCompressedBlocks: "true" },
+        )
+        assert.equal(config.protectedCompressedBlocks, false, "the lower layer's value stands")
     })
 
     for (const [name, layers] of [
@@ -155,11 +199,11 @@ describe("CP-ctx-054 tool-name protection list layering", () => {
 
 describe("CP-ctx-054 protection schema contract", () => {
     const COMMAND_DESCRIPTION =
-        "Tool names whose outputs /icm sweep will not prune. This array REPLACES the default (or lower-layer) list: an absent key inherits it, an explicit list is used exactly as written, and [] disables sweep protection. To extend the defaults, restate them alongside the additions. Tool-name lists replace across config files (global, $OPENCODE_CONFIG_DIR, project); only protectedFilePatterns accumulates. Sweep has no promotion path. Governs /icm sweep only — extract-distill/prune protection is tools.settings.protectedTools; compress anchoring is tools.compress.protectedTools."
+        "Tool names whose outputs /icm sweep will not prune. The default is [] — sweep skips no tool by name. This array REPLACES the default (or lower-layer) list: an absent key inherits it, an explicit list is used exactly as written, and [] disables sweep protection. To extend a lower layer's list, restate it alongside the additions. Tool-name lists replace across config files (global, $OPENCODE_CONFIG_DIR, project); only protectedFilePatterns accumulates. Sweep has no promotion path. Governs /icm sweep only — extract-distill/prune protection is tools.settings.protectedTools; compress anchoring is tools.compress.protectedTools."
     const SETTINGS_DESCRIPTION =
-        "Tool names whose outputs are protected from extract-distill and prune until promoted (icm-cmd promote) or an in-session reset. Governs synchronous tool outputs and asynchronous Task callback regions alike. This array REPLACES the default (or lower-layer) list: an absent key inherits it, an explicit list is used exactly as written, and [] disables this protection. To extend the defaults, restate them alongside the additions. Compress anchoring is governed separately by tools.compress.protectedTools, and /icm sweep by commands.protectedTools. Overflow protection is a separate axis and does not consult this list."
+        "Tool names whose outputs are protected from extract-distill and prune until promoted (icm-cmd promote) or an in-session reset. Governs synchronous tool outputs and asynchronous Task callback regions alike. The default is [] — no tool's outputs are protected by name. This array REPLACES the default (or lower-layer) list: an absent key inherits it, an explicit list is used exactly as written, and [] disables this protection. To extend a lower layer's list, restate it alongside the additions. Compress anchoring is governed separately by tools.compress.protectedTools, and /icm sweep by commands.protectedTools. Overflow protection is a separate axis and does not consult this list."
     const COMPRESS_DESCRIPTION =
-        "Tool names whose outputs are compress anchors while protected: a synchronous output remains with its containing message's reasoning and assistant text, while other outputs in that message remain compress candidates unless independently protected or preserved; an asynchronous Task callback keeps its whole containing message. Promotion (icm-cmd promote) lifts this anchor for the phase; other holds on the same message — another protected output, a user-authored message, a file-pattern match, recency, or an output named in preserve — are independent of it. This array REPLACES the default (or lower-layer) list: an absent key inherits it, an explicit list is used exactly as written, and [] means no tool anchors by protection — a range folds every message no other hold or preserve keeps. When task is not in this list, the management-entry notice tells the agent so."
+        "Tool names whose outputs are compress anchors while protected: a synchronous output remains with its containing message's reasoning and assistant text, while other outputs in that message remain compress candidates unless independently protected or preserved; an asynchronous Task callback keeps its whole containing message. Promotion (icm-cmd promote) lifts this anchor for the phase; other holds on the same message — another protected output, a user-authored message, a file-pattern match, recency, or an output named in preserve — are independent of it. This array REPLACES the default (or lower-layer) list: an absent key inherits it, an explicit list is used exactly as written, and [] means no tool anchors by protection — a range folds every message no other hold or preserve keeps. The default is []. When task is not in this list, the management-entry notice tells the agent so."
     const LEGACY_STEP_DESCRIPTION =
         "DCP-compatible step-based recency protection for tool outputs. Governs ONLY while contextAwareness.enabled is false; when it is true (the default), contextAwareness.stepProtection governs and this object is ignored — a config carrying both has no runtime tell, so /icm context names the governing key. The active hold excludes the most recent N steps (LLM API calls) from extract-distill, prune, promote, /icm sweep, and compress (a held synchronous output remains with its containing message's reasoning and assistant text while that message's other outputs remain governed independently; a held asynchronous Task callback keeps its whole containing message). Lifted only by an in-session reset — never by promotion."
     const ACTIVE_STEP_DESCRIPTION =
@@ -184,7 +228,8 @@ describe("CP-ctx-054 protection schema contract", () => {
         assert.deepEqual(settingsTools.default, DEFAULT_PROTECTED_TOOLS)
         assert.equal(settingsTools.description, SETTINGS_DESCRIPTION)
 
-        assert.deepEqual(compressTools.default, ["task"])
+        // CP-ctx-067 Part A — the compress-anchor default is empty.
+        assert.deepEqual(compressTools.default, [])
         assert.equal(compressTools.description, COMPRESS_DESCRIPTION)
 
         assert.equal(properties.stepProtection.description, LEGACY_STEP_DESCRIPTION)
@@ -196,6 +241,19 @@ describe("CP-ctx-054 protection schema contract", () => {
         assert.equal(
             properties.contextAwareness.properties.promotion.properties.enabled.description,
             PROMOTION_DESCRIPTION,
+        )
+
+        // CP-ctx-067 Part A — the two managed-content relations, beside protectedUserMessages.
+        for (const key of ["protectedCompressedBlocks", "protectedDistilledOutputs"]) {
+            assert.equal(properties[key].type, "boolean", key)
+            assert.equal(properties[key].default, false, key)
+            assert.match(properties[key].description, /promot/, `${key}: names what lifts it`)
+        }
+        const keys = Object.keys(properties)
+        assert.deepEqual(
+            keys.slice(keys.indexOf("protectedUserMessages"), keys.indexOf("protectedUserMessages") + 3),
+            ["protectedUserMessages", "protectedCompressedBlocks", "protectedDistilledOutputs"],
+            "the two keys follow protectedUserMessages",
         )
     })
 })

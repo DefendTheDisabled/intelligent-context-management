@@ -36,6 +36,7 @@ import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { join } from "node:path"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 
 const TEST_XDG = join(tmpdir(), `icm-cp047-adapter-${process.pid}-${Date.now()}`)
 process.env.XDG_DATA_HOME = TEST_XDG
@@ -239,6 +240,10 @@ function adapterInput(overrides: any = {}): any {
         callbacks: [],
         enabled: { prune: true, distill: true },
         protectedTools: [],
+        // CP-ctx-067 Part A: the two managed-content relations as they were hard-wired before it, so
+        // the column still APPLIES under all-tools here (`cp067-protection-config.test.ts` owns the
+        // omission under the new defaults).
+        ...LEGACY_MANAGED_PROTECTION,
         countText: (t: string) => Math.ceil(t.length / 4),
         ...overrides,
     }
@@ -309,6 +314,41 @@ describe("CP-ctx-047 §7 item 1 - the adapter RUNS the census", () => {
         assert.ok(!checkpoint.includes("body-protected"), "authority column must be absent")
         assert.ok(checkpoint.includes("managed"), "managed is composition and must remain")
         assert.ok(checkpoint.includes("1 (0-20%)"), "bands must still render")
+    })
+
+    // CP-ctx-067 Part A T6 — the column's question does not apply when no relation it counts is
+    // configured, so under the defaults it is omitted rather than rendering zeros every time. The
+    // legend clause follows the same function (T7 in `cp067-protection-config.test.ts`).
+    it("CP-ctx-067 T6: under the defaults (S empty, both keys off) the column is omitted", () => {
+        const defaults = buildTopologyBlock(
+            adapterInput({ protectedDistilledOutputs: false, protectedCompressedBlocks: false }),
+        )
+        assert.ok(!defaults.includes("body-protected"), "column omitted under the defaults")
+        assert.ok(defaults.includes("managed"), "composition still renders")
+        assert.ok(defaults.includes("1 (0-20%)"), "bands still render")
+    })
+
+    it("CP-ctx-067 T6: any one counted relation configured brings the column back", () => {
+        const off = { protectedDistilledOutputs: false, protectedCompressedBlocks: false }
+        const cases: Array<[string, any, boolean]> = [
+            ["S nonempty", { ...off, protectedTools: ["read"] }, true],
+            ["distilled on", { ...off, protectedDistilledOutputs: true }, true],
+            ["blocks on, prune enabled", { ...off, protectedCompressedBlocks: true }, true],
+            [
+                "blocks on, prune disabled (blocks are prune-only)",
+                { ...off, protectedCompressedBlocks: true, enabled: { prune: false, distill: true } },
+                false,
+            ],
+            [
+                "distilled on, but no body tool enabled",
+                { ...off, protectedDistilledOutputs: true, enabled: { prune: false, distill: false } },
+                false,
+            ],
+        ]
+        for (const [name, overrides, expected] of cases) {
+            const block = buildTopologyBlock(adapterInput(overrides))
+            assert.equal(block.includes("body-protected"), expected, name)
+        }
     })
 
     // REMOVED (audit B1) - "callbackVerdictsFrom carries identity only, and drops unclassified

@@ -18,6 +18,7 @@ import { mintCallIdFragment } from "../lib/ref-grammar.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
+import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
 // --- Test Helpers ---
 
@@ -74,7 +75,7 @@ after(() => __setPhysicalWriteForTests(null))
  * silently dropped so the next reader inherits the evidence, not a guess.
  */
 function makeConfig(): any {
-    const config: any = deepCloneConfig(defaultConfig)
+    const config: any = withLegacyProtection(deepCloneConfig(defaultConfig))
     // Diverges from the shipped default (`cyclic`); see above — preserved, not proven needed.
     config.contextAwareness.mode = "optimize"
     return config

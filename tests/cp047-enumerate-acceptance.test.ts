@@ -26,6 +26,7 @@ import { censusComposition, decideObservationCounter } from "../lib/messages/con
 import { handleEnumerate, ENUMERATE_HELP } from "../lib/commands/enumerate.js"
 import { ICM_CLI_COMMANDS } from "../lib/commands/types.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 
 const SES = "ses_cp047_accept"
 const CALL_A = "toolu_01NFqKaaaa"
@@ -122,6 +123,7 @@ function stateOver(presented: any[]): any {
         withheldRegionKeys: new Set<string>(),
     })
     const spine: any = buildObservationSpine({
+        protection: LEGACY_MANAGED_PROTECTION,
         transformGeneration: state.transformGeneration,
         presented,
         census,

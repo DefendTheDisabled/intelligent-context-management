@@ -24,6 +24,7 @@ import { syncToolCache } from "../lib/state/tool-cache.js"
 import { stepChronology } from "../lib/state/utils.js"
 import { mintCallIdFragment } from "../lib/ref-grammar.js"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
+import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
 const SES = "ses_cp066_promote_boundary"
 
@@ -37,9 +38,12 @@ const logger: any = {
     },
 }
 
-/** The shipped defaults, with a four-step hold: `apply_patch` and `skill` are body-protected. */
+/**
+ * The pre-CP-ctx-067 protection (the shared legacy fixture), with a four-step hold: `apply_patch` and
+ * `skill` are body-protected. Part A emptied the shipped lists, so this file sets them explicitly.
+ */
 function config(): any {
-    const value: any = deepCloneConfig(defaultConfig)
+    const value: any = withLegacyProtection(deepCloneConfig(defaultConfig))
     value.manageNotification = "off"
     value.snapshots = "off"
     value.contextAwareness.stepProtection = 4

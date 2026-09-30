@@ -24,6 +24,7 @@ import { SYSTEM } from "../lib/prompts/_codegen/system.generated.js"
 import { MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated.js"
 import { EXECUTE_MANAGEMENT } from "../lib/prompts/_codegen/execute-management.generated.js"
 import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
+import { CP067_FENCES } from "./cp067-prompt-fences.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 /** The CP's source basis: its anchors and CURRENT texts were verified here. */
@@ -40,14 +41,36 @@ function count(haystack: string, needle: string): number {
 
 const PROVENANCE =
     /^<!-- Edited by: Partner-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-066: [^\n]* -->$/
+/**
+ * CP-ctx-067 Part A edited `system.md` after CP-ctx-066, and provenance is latest-only (§3.13), so
+ * that source's line 1 is Part A's. Its pairs are layered below (`layer067`), not retyped here.
+ */
+const PROVENANCE_067 =
+    /^<!-- Edited by: Partner-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-067 Part A[^\n]* -->$/
+const LATEST_067 = new Set(["lib/prompts/system.md"])
 
 /** A prompt source without its provenance line: exactly the payload the generator emits. */
 function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
-    assert.match(source.slice(0, eol), PROVENANCE, `${rel}: line 1 is its CP-ctx-066 provenance`)
+    const later = LATEST_067.has(rel)
+    assert.match(
+        source.slice(0, eol),
+        later ? PROVENANCE_067 : PROVENANCE,
+        `${rel}: line 1 is its ${later ? "CP-ctx-067" : "CP-ctx-066"} provenance`,
+    )
     assert.equal(count(source, "<!--"), 1, `${rel}: one comment only - latest-only provenance`)
     return source.slice(eol + 1)
+}
+
+/** CP-ctx-067 Part A's pairs for one source, applied after CP-ctx-066's (each CURRENT once). */
+function layer067(text: string, file: string): string {
+    let out = text
+    for (const fence of CP067_FENCES.filter((candidate) => candidate.file === file)) {
+        assert.equal(count(out, fence.current), 1, `CP-ctx-067 ${fence.section}: CURRENT once`)
+        out = out.replace(fence.current, () => fence.proposed)
+    }
+    return out
 }
 
 const ALL_FLAGS: ToolFlags = {
@@ -231,6 +254,8 @@ describe("CP-ctx-066 T5 - the approved P1-P4 texts ship, and what they replace i
                 )
                 expected = expected.replace(fence.current, () => fence.proposed)
             }
+            // CP-ctx-067 Part A is a later approved edit: its system.md pairs apply after these.
+            expected = layer067(expected, file)
             assert.equal(
                 payloadOf(file),
                 expected,
@@ -316,7 +341,7 @@ describe("CP-ctx-066 T5 - the approved P1-P4 texts ship, and what they replace i
         }
     })
 
-    it("§3.13: the three edited sources carry one CP-ctx-066 provenance line, and nothing that loads does", () => {
+    it("§3.13: the three edited sources carry one latest provenance line (CP-ctx-067's on system.md), and nothing that loads does", () => {
         for (const file of [
             "lib/prompts/system.md",
             "lib/prompts/mode-optimize.md",

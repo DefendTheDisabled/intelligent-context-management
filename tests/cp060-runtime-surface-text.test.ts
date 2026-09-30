@@ -13,6 +13,8 @@ import { renderOccurrenceRow } from "../lib/commands/enumerate.js"
 import { renderTopology } from "../lib/messages/topology-surface.js"
 import { buildObservationSpine } from "../lib/messages/observation-spine.js"
 import { censusComposition, decideObservationCounter } from "../lib/messages/context-observation.js"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
+import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
 /**
  * CP-ctx-060 — agent-facing runtime text.
@@ -337,6 +339,7 @@ function enumerateRowFor(state: any, messages: any[], tokens: number): string {
         withheldRegionKeys: new Set<string>(),
     })
     const spine: any = buildObservationSpine({
+        protection: LEGACY_MANAGED_PROTECTION,
         transformGeneration: state.transformGeneration,
         presented: messages,
         census,
@@ -349,7 +352,7 @@ function enumerateRowFor(state: any, messages: any[], tokens: number): string {
     const msg = spine.messages.find((m: any) => m.messageId === occ.messageId)
     // The occurrence is REAL; only its total is pinned, because the convergence claim is about
     // ONE figure reaching three surfaces — which cannot be asserted unless the figure is known.
-    return renderOccurrenceRow({ ...occ, total: tokens }, msg, state, deepCloneConfig(defaultConfig), {
+    return renderOccurrenceRow({ ...occ, total: tokens }, msg, state, withLegacyProtection(deepCloneConfig(defaultConfig)), {
         distill: true,
         prune: true,
         compress: true,
@@ -381,7 +384,7 @@ describe("CP-ctx-060 T-16 / DD-3 — one occurrence renders one figure on all th
         const promoted = await handlePromote({
             client: {},
             state,
-            config: deepCloneConfig(defaultConfig),
+            config: withLegacyProtection(deepCloneConfig(defaultConfig)),
             logger: noopLogger,
             sessionId: SESSION,
             messages,
@@ -422,7 +425,7 @@ describe("CP-ctx-060 T-16 / DD-3 — one occurrence renders one figure on all th
         const promoted = await handlePromote({
             client: {},
             state,
-            config: deepCloneConfig(defaultConfig),
+            config: withLegacyProtection(deepCloneConfig(defaultConfig)),
             logger: noopLogger,
             sessionId: SESSION,
             messages,

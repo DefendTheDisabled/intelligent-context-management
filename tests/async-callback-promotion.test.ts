@@ -41,6 +41,7 @@ import {
     buildAsyncRegionContext,
     materializeRegionAt,
 } from "../lib/messages/target-classification.js"
+import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURE = JSON.parse(
@@ -121,7 +122,7 @@ const humanMessage = (text: string): any => ({
     parts: [{ id: partId(), type: "text", text }],
 })
 
-const makeConfig = (): any => deepCloneConfig(defaultConfig)
+const makeConfig = (): any => withLegacyProtection(deepCloneConfig(defaultConfig))
 
 function stateFor(messages: any[]): any {
     const state: any = createRawSessionState()

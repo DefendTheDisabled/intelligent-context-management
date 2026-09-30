@@ -9,6 +9,7 @@
  * copy the new fence here byte for byte: a paraphrase that "means the same" is what this catches.
  * CP-ctx-066 LAYERS its fences over these rather than rewriting them (`layer066`): its pairs apply
  * after CP-ctx-062's, so both CPs' approved texts stay on record and each is checked as it ships.
+ * CP-ctx-067 Part A layers after CP-ctx-066 the same way (`layer067`).
  *
  * WHAT IS PROVEN, AND WHAT IS NOT. Source, loaded and generated strings equal the fences; every
  * home a tool or schema description calls renders beside it in all 56 capability configurations;
@@ -48,6 +49,7 @@ import { createDistillTool } from "../lib/tools/distill.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { admitsGenerator, G01_CURRENT, G01_PROPOSED } from "./generator-pin.mjs"
 import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
+import { CP067_FENCES, cp067Fence } from "./cp067-prompt-fences.js"
 import { createSessionState } from "../lib/state/state.js"
 import { formatContextFigure, formatTokenCount } from "../lib/messages/inject.js"
 import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
@@ -178,12 +180,36 @@ function layer066(text: string, file: string): string {
     return out
 }
 
-/** S01-S12 as they ship: each CP-ctx-062 PROPOSED with CP-ctx-066's system.md pairs applied. */
-const SHIPPED_SPANS: Array<[string, string, string]> = S_SPANS.map(
+/**
+ * CP-ctx-067 Part A layers the same way, after CP-ctx-066 (`cp067-prompt-fences.ts`): its
+ * §A3.5.1 pair is S02 whole, its §A3.5.2 pair is S12 whole, and its §A3.5.3 pair (the CLI list)
+ * sits outside these spans. §A3.5.4 is a `compress.ts` string, not a prompt source.
+ */
+function layer067(text: string, file: string): string {
+    let out = text
+    for (const fence of CP067_FENCES.filter((candidate) => candidate.file === file)) {
+        const found = count(out, fence.current)
+        assert.ok(found <= 1, `CP-ctx-067 ${fence.section}: its CURRENT occurs at most once`)
+        if (found === 1) out = out.replace(fence.current, () => fence.proposed)
+    }
+    return out
+}
+
+/** S01-S12 with only CP-ctx-066's system.md pairs applied (what CP-ctx-066 shipped). */
+const SHIPPED_066_SPANS: Array<[string, string, string]> = S_SPANS.map(
     ([span, current, proposed]): [string, string, string] => [
         span,
         current,
         proposed === "" ? "" : layer066(proposed, "lib/prompts/system.md"),
+    ],
+)
+
+/** S01-S12 as they ship: CP-ctx-062's PROPOSED, then CP-ctx-066's pairs, then CP-ctx-067's. */
+const SHIPPED_SPANS: Array<[string, string, string]> = SHIPPED_066_SPANS.map(
+    ([span, current, proposed]): [string, string, string] => [
+        span,
+        current,
+        proposed === "" ? "" : layer067(proposed, "lib/prompts/system.md"),
     ],
 )
 
@@ -250,14 +276,26 @@ const PROVENANCE =
  */
 const PROVENANCE_066 =
     /^<!-- Edited by: Partner-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-066: [^\n]* -->$/
-const LATEST_066 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
+const LATEST_066 = new Set(["lib/prompts/mode-optimize.md"])
+/** CP-ctx-067 Part A edited system.md after CP-ctx-066, so its line 1 is Part A's (latest-only). */
+const PROVENANCE_067 =
+    /^<!-- Edited by: Partner-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-067 Part A[^\n]* -->$/
+const LATEST_067 = new Set(["lib/prompts/system.md"])
 
 /** A prompt source without its provenance line: exactly the payload the generator must emit. */
 function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
-    const pattern = LATEST_066.has(rel) ? PROVENANCE_066 : PROVENANCE
-    const latest = LATEST_066.has(rel) ? "CP-ctx-066" : "CP-ctx-062"
+    const pattern = LATEST_067.has(rel)
+        ? PROVENANCE_067
+        : LATEST_066.has(rel)
+          ? PROVENANCE_066
+          : PROVENANCE
+    const latest = LATEST_067.has(rel)
+        ? "CP-ctx-067"
+        : LATEST_066.has(rel)
+          ? "CP-ctx-066"
+          : "CP-ctx-062"
     assert.match(source.slice(0, eol), pattern, `${rel}: line 1 is its ${latest} provenance`)
     assert.equal(count(source, "<!--"), 1, `${rel}: one comment only - latest-only provenance`)
     return source.slice(eol + 1)
@@ -332,6 +370,13 @@ describe("CP-ctx-062 T-TEXT - the shipped strings are the approved fences", () =
             assert.equal(count(expected, fence.current), 1, `CP-ctx-066 §${fence.section}: CURRENT once`)
             expected = expected.replace(fence.current, () => fence.proposed)
         }
+        // CP-ctx-067 Part A is the next such edit: its three system.md pairs apply last.
+        const pairs067 = CP067_FENCES.filter((fence) => fence.file === "lib/prompts/system.md")
+        assert.equal(pairs067.length, 3, "CP-ctx-067 Part A changes three system.md texts")
+        for (const fence of pairs067) {
+            assert.equal(count(expected, fence.current), 1, `CP-ctx-067 ${fence.section}: CURRENT once`)
+            expected = expected.replace(fence.current, () => fence.proposed)
+        }
         assert.equal(system, expected, "only the approved spans differ from the base")
     })
 
@@ -350,18 +395,36 @@ describe("CP-ctx-062 T-TEXT - the shipped strings are the approved fences", () =
         assert.equal(cp066Fence("3.9").current, CP.S03, "§3.9 extends S03")
         assert.ok(CP.S04.startsWith(cp066Fence("3.2").current), "§3.2 extends S04's opening")
         const approved = new Map(S_SPANS.map(([span, , proposed]) => [span, proposed]))
-        const changed = SHIPPED_SPANS.filter(([span, , shipped]) => shipped !== approved.get(span))
+        // CP-ctx-067 Part A: CP-ctx-066's own layering is read from its own layer, so this test
+        // keeps asserting CP-ctx-066's contract; Part A's layer has its own test below.
+        const changed = SHIPPED_066_SPANS.filter(([span, , shipped]) => shipped !== approved.get(span))
         assert.deepEqual(
             changed.map(([span]) => span),
             ["S03", "S04", "S09"],
             "CP-ctx-066's other pairs sit outside CP-ctx-062's spans",
         )
-        const s09 = SHIPPED_SPANS.find(([span]) => span === "S09")
+        const s09 = SHIPPED_066_SPANS.find(([span]) => span === "S09")
         assert.equal(s09?.[2], cp066Fence("3.1").proposed, "S09 ships as §3.1's text")
         for (const [span, , shipped] of changed) {
             assert.equal(count(system, approved.get(span) ?? ""), 0, `${span}: its CP-ctx-062 text is gone`)
             assert.equal(count(system, shipped), 1, `${span}: its CP-ctx-066 successor ships once`)
         }
+    })
+
+    it("CP-ctx-067 Part A layering: exactly S02 and S12 change, and their CP-ctx-066 texts are gone", () => {
+        // §A3.5.1's CURRENT is S02 whole and §A3.5.2's is S12 whole; §A3.5.3 is the CLI list.
+        assert.equal(cp067Fence("A3.5.1").current, CP.S02, "§A3.5.1 replaces S02 whole")
+        assert.equal(cp067Fence("A3.5.2").current, CP.S12, "§A3.5.2 replaces S12 whole")
+        const before = new Map(SHIPPED_066_SPANS.map(([span, , shipped]) => [span, shipped]))
+        const changed = SHIPPED_SPANS.filter(([span, , shipped]) => shipped !== before.get(span))
+        assert.deepEqual(changed.map(([span]) => span), ["S02", "S12"])
+        for (const [span, , shipped] of changed) {
+            assert.equal(count(system, before.get(span) ?? ""), 0, `${span}: its earlier text is gone`)
+            assert.equal(count(system, shipped), 1, `${span}: its CP-ctx-067 successor ships once`)
+        }
+        const cli = cp067Fence("A3.5.3")
+        assert.equal(count(system, cli.current), 0, "§A3.5.3: 'outputs' is gone from the CLI list")
+        assert.equal(count(system, cli.proposed), 1, "§A3.5.3: 'content' ships once")
     })
 
     it("§3.6: mode-optimize is the adopted body (DD-3) with CP-ctx-066 §3.5 applied, loaded without its provenance", () => {

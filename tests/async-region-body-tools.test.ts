@@ -31,6 +31,8 @@ import {
     materializeRegionRef,
 } from "../lib/messages/target-classification.js"
 import { countTokens } from "../lib/token-utils.js"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
+import { handlePromote } from "../lib/commands/promote.js"
 
 /**
  * CP-040 lane B2b — region refs routed through the body tools, end to end.
@@ -81,6 +83,8 @@ function makeConfig(overrides: any = {}): any {
         compactionAuto: false,
         stepProtection: { enabled: false, steps: 4 },
         commands: { enabled: true, protectedTools: [] },
+        // CP-ctx-067 Part A: the pre-Part-A hard-wired relations, through the shared fixture.
+        ...LEGACY_MANAGED_PROTECTION,
         ...rest,
         contextAwareness: {
             enabled: true,
@@ -633,6 +637,79 @@ describe("CP-040 B2b — extract-distill matches the region interior, never the 
         assert.match(distillMessage, /protected/, distillMessage)
         assert.match(pruneMessage, /protected/, pruneMessage)
         assert.equal(s.state.stagedOps.length, 0)
+    })
+
+    // CP-ctx-067 Part A T4 (regions) — the case above is T5: it holds because this file's
+    // `makeConfig` sets `protectedDistilledOutputs` on through the shared legacy fixture. Under
+    // the shipped default the same journal-body region is managed directly.
+    function distilledRegion() {
+        const s = scenario({ promote: false })
+        const target = asyncRegionTargetFor({
+            parentMessageId: s.callbackId,
+            partId: s.callbackPartId,
+            region: "task_result",
+        })
+        assert.ok(target)
+        s.state.manage.regionRevisions[asyncRegionKey(target)] = [
+            {
+                representation: { kind: "extract-distill", text: "REFINED EARLIER DISTILLATION" },
+                commit: { kind: "legacy-message", messageId: s.callbackId },
+                source: "extract-distill",
+            } as any,
+        ]
+        return s
+    }
+    const unprotected = () => makeConfig({ protectedDistilledOutputs: false })
+
+    it("CP-ctx-067 T4: with protectedDistilledOutputs off, extract-distill reaches it without a promote", async () => {
+        const s = distilledRegion()
+        const message = await distill(s.state, s.messages, [{ id: REGION_REF, distillation: "again" }], unprotected())
+        assert.doesNotMatch(message, /protected/, message)
+        assert.equal(s.state.stagedOps.filter(isRegionExtractDistill).length, 1, message)
+        assert.equal(s.state.promotedCallIds.size, 0)
+    })
+
+    it("CP-ctx-067 T4: with protectedDistilledOutputs off, prune reaches it without a promote", async () => {
+        const s = distilledRegion()
+        const message = await prune(s.state, s.messages, [REGION_REF], unprotected())
+        assert.doesNotMatch(message, /protected/, message)
+        assert.equal(s.state.stagedOps.filter(isRegionPrune).length, 1, message)
+    })
+
+    it("CP-ctx-067 T4: the Task NAME relation still protects it when S holds task", async () => {
+        // The key only removes the re-refinement relation; it does not unprotect a region the
+        // configured body list protects.
+        const s = distilledRegion()
+        const config = makeConfig({
+            protectedDistilledOutputs: false,
+            tools: { settings: { protectedTools: ["task"] } },
+        })
+        const message = await prune(s.state, s.messages, [REGION_REF], config)
+        assert.match(message, /protected/, message)
+        assert.equal(s.state.stagedOps.length, 0)
+    })
+
+    it("CP-ctx-067 T4/T5: promote declines the unprotected region and grants the protected one", async () => {
+        const promote = (s: any, config: any) =>
+            handlePromote({
+                client: {},
+                state: s.state,
+                config,
+                logger: noopLogger,
+                sessionId: PARENT,
+                messages: s.messages,
+                args: ["msg0002"],
+            } as any)
+        const off = distilledRegion()
+        const declined = await promote(off, unprotected())
+        assert.equal(declined.success, false)
+        assert.equal(declined.message, "Not promoted:\nmsg0002: already eligible")
+        assert.equal(off.state.promotedCallIds.size, 0, "no grant minted")
+
+        const on = distilledRegion()
+        const granted = await promote(on, makeConfig())
+        assert.equal(granted.success, true, granted.message)
+        assert.equal(on.state.promotedCallIds.has(on.grantKey), true)
     })
 })
 
