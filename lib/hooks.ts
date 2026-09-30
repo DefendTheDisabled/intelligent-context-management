@@ -17,6 +17,11 @@ import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
 import { deriveEffectiveProtection } from "./effective-protection"
 import {
+    bodyProtectedColumnApplies,
+    compressedBlocksProtected,
+    distilledOutputsProtected,
+} from "./messages/body-protected"
+import {
     ensureEnrolledContextAwarenessPolicy,
     resolveEnrolledContextAwarenessPolicy,
 } from "./config"
@@ -2255,6 +2260,23 @@ export function createSystemPromptHandler(
             protectedUserMessages: config.protectedUserMessages,
             promotionEnabled: config.contextAwareness.promotion.enabled,
             taskCompressAnchored: config.tools.compress.protectedTools.includes("task"),
+            // CP-ctx-067 Part A — which kinds of content are configured as protected, each asked
+            // of its relation's one home (`body-protected.ts`) rather than of the raw keys.
+            taskProtected:
+                config.tools.settings.protectedTools.includes("task") ||
+                config.tools.compress.protectedTools.includes("task") ||
+                distilledOutputsProtected(config),
+            managedProtected:
+                compressedBlocksProtected(config) || distilledOutputsProtected(config),
+            blocksProtected: compressedBlocksProtected(config),
+            // The SAME function that decides whether the column renders, over the same capability
+            // view, so the legend never names a column the map omits (or omits one it renders).
+            bodyProtection: bodyProtectedColumnApplies({
+                enabled: { prune: promptCapabilities.prune, distill: promptCapabilities.distill },
+                protectedTools: config.tools.settings.protectedTools,
+                protectedDistilledOutputs: config.protectedDistilledOutputs,
+                protectedCompressedBlocks: config.protectedCompressedBlocks,
+            }),
         }
 
         // DELIBERATELY `anyStageTool`, not the resolver's `execute` term. This gates whether

@@ -25,6 +25,22 @@ export interface ToolFlags {
     protectedUserMessages?: boolean
     promotionEnabled?: boolean
     taskCompressAnchored?: boolean
+    /**
+     * CP-ctx-067 Part A — which KINDS of content are configured as protected, so the promote
+     * paragraph and the `body-protected` legend describe only what can be protected. Supplied at
+     * the one config-aware render site (`hooks.ts`); omitted, each renders its passage.
+     *
+     *   taskProtected      a Task return can be protected: `task` is in either tool list, or
+     *                      `protectedDistilledOutputs` is on (a distilled return is then promoted
+     *                      through its message ref)
+     *   managedProtected   `protectedCompressedBlocks` or `protectedDistilledOutputs` is on
+     *   blocksProtected    `protectedCompressedBlocks` is on
+     *   bodyProtection     the `body-protected` column renders (`bodyProtectedColumnApplies`)
+     */
+    taskProtected?: boolean
+    managedProtected?: boolean
+    blocksProtected?: boolean
+    bodyProtection?: boolean
 }
 
 /**
@@ -49,6 +65,10 @@ export function processConditionals(template: string, flags: ToolFlags): string 
         "protected-user-messages",
         "promotion-enabled",
         "task-compress-anchored",
+        "task-protected",
+        "managed-protected",
+        "blocks-protected",
+        "body-protection",
     ] as const
     const flagMap: Record<string, boolean> = {
         "extract-distill": flags.distill,
@@ -105,6 +125,14 @@ export function processConditionals(template: string, flags: ToolFlags): string 
         // an anchor the caller did not establish.
         "promotion-enabled": flags.promotionEnabled ?? true,
         "task-compress-anchored": flags.taskCompressAnchored ?? false,
+        // CP-ctx-067 Part A — `?? true`, as `promotion-enabled` does: an omitted flag renders the
+        // passage, so a caller that supplies none renders exactly the pre-Part-A prompt. A stray
+        // render is recoverable either way — promote answers `already eligible`, or a refusal
+        // names the promote — and the one production site supplies all four.
+        "task-protected": flags.taskProtected ?? true,
+        "managed-protected": flags.managedProtected ?? true,
+        "blocks-protected": flags.blocksProtected ?? true,
+        "body-protection": flags.bodyProtection ?? true,
     }
     let result = template
     // Strip comments: // ... //
