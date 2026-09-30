@@ -93,7 +93,7 @@ $script:LastTail = ""
 
 function Invoke-Suite {
     # Forced TAP (calibration 1). Mirrors package.json's `test` script exactly, plus the reporter.
-    $out = & node --import ./tests/xdg-isolate.mjs --import tsx --test --test-reporter=tap "tests/*.test.ts" 2>&1 | Out-String
+    $out = & node --import tsx --import ./tests/xdg-isolate.mjs --test --test-reporter=tap "tests/*.test.ts" 2>&1 | Out-String
     $exit = $LASTEXITCODE
 
     # The summary line ends after its number, which is what distinguishes it from a test NAME

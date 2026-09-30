@@ -1,8 +1,27 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { isAbsolute, join } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path"
 import { homedir, tmpdir } from "node:os"
+import { spawnSync } from "node:child_process"
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    readdirSync,
+    symlinkSync,
+    utimesSync,
+    writeFileSync,
+} from "node:fs"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { getSessionFilePath } from "../lib/state/persistence.js"
+
+// Captured when this module is evaluated, i.e. after the preload: a fixture helper that reads
+// `tmpdir()` once at import must still land in the process's own folder.
+const TMP_AT_IMPORT = tmpdir()
+const PRELOAD_URL = pathToFileURL(
+    join(dirname(fileURLToPath(import.meta.url)), "xdg-isolate.mjs"),
+).href
 
 /**
  * THE GUARD FOR THE RUNNER PRELOAD (`tests/xdg-isolate.mjs`).
@@ -71,5 +90,266 @@ describe("test-process storage isolation (runner preload)", () => {
         // Two-sided: catches a preload that "isolates" to the value it was already given, which
         // would satisfy the marker assertion above while protecting nothing.
         assert.notEqual(process.env.XDG_DATA_HOME, process.env.ICM_TEST_XDG_ORIGINAL)
+    })
+})
+
+interface PreloadedReport {
+    own: string
+    captured?: string
+    fixture?: string
+    made?: boolean
+}
+
+/**
+ * Run a script in a fresh process under the real preload. With a `sandbox`, that is its inherited
+ * temp root and `ICM_TEST_TMP_ORIGINAL` is removed, so the process is top-level exactly as a
+ * test-file process is in the real root — it sweeps `sandbox/icm-test-tmp` and never the real one.
+ * Without one it inherits this process's variables and nests, as a process a test spawns does.
+ */
+function runPreloaded(
+    sandbox: string | null,
+    script: string,
+    extraEnv: NodeJS.ProcessEnv = {},
+): PreloadedReport {
+    const env: NodeJS.ProcessEnv = { ...process.env, ...extraEnv }
+    if (sandbox !== null) {
+        Object.assign(env, { TEMP: sandbox, TMP: sandbox, TMPDIR: sandbox })
+        delete env.ICM_TEST_TMP_ORIGINAL
+    }
+    const result = spawnSync(
+        process.execPath,
+        ["--import", PRELOAD_URL, "--input-type=module", "-e", script],
+        { encoding: "utf8", env },
+    )
+    assert.equal(result.status, 0, `preloaded process failed: ${result.stderr}`)
+    return JSON.parse(result.stdout.trim().split("\n").pop() ?? "") as PreloadedReport
+}
+
+function processIsGone(pid: number): boolean {
+    try {
+        process.kill(pid, 0)
+        return false
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ESRCH"
+    }
+}
+
+/** A PID the OS currently reports as gone — the sweep's own test — retried in case of reuse. */
+function exitedPid(): number {
+    for (let attempt = 0; attempt < 5; attempt++) {
+        const out = spawnSync(
+            process.execPath,
+            ["-e", "process.stdout.write(String(process.pid))"],
+            {
+                encoding: "utf8",
+            },
+        ).stdout
+        const pid = Number(out)
+        if (Number.isInteger(pid) && pid > 0 && processIsGone(pid)) return pid
+    }
+    assert.fail("premise: could not obtain a PID the OS reports as gone")
+}
+
+const REPORT_OWN = `console.log(JSON.stringify({ own: (await import("node:os")).tmpdir() }))`
+
+describe("test-process temp isolation (runner preload)", () => {
+    it("fixtures land in this process's own folder under icm-test-tmp", () => {
+        const original = process.env.ICM_TEST_TMP_ORIGINAL
+        assert.ok(original && isAbsolute(original), `ICM_TEST_TMP_ORIGINAL is ${original}`)
+        const own = tmpdir()
+        const runRoot = join(original, "icm-test-tmp")
+        assert.ok(
+            own.startsWith(runRoot + sep),
+            `tmpdir() is ${own}, expected a folder in ${runRoot}`,
+        )
+        assert.match(basename(own), new RegExp(`^${process.pid}-`))
+        for (const name of ["TEMP", "TMP", "TMPDIR"]) assert.equal(process.env[name], own, name)
+        assert.equal(
+            TMP_AT_IMPORT,
+            own,
+            "a value captured at module import is already the own folder",
+        )
+        assert.ok(
+            process.env.XDG_DATA_HOME?.startsWith(own + sep),
+            "XDG_DATA_HOME must sit inside the folder the exit hook removes",
+        )
+        assert.equal(dirname(mkdtempSync(join(tmpdir(), "guard-"))), own)
+    })
+
+    it("a preloaded process removes its folder at exit and leaves the rest of the root alone", () => {
+        const sandbox = mkdtempSync(join(tmpdir(), "sandbox-"))
+        const control = join(sandbox, "not-made-by-a-test")
+        mkdirSync(control)
+        writeFileSync(join(control, "keep.txt"), "keep")
+        const capture = join(sandbox, "capture.mjs")
+        writeFileSync(
+            capture,
+            'import { tmpdir } from "node:os"\nexport const captured = tmpdir()\n',
+        )
+
+        const report = runPreloaded(
+            sandbox,
+            `import { existsSync, mkdtempSync } from "node:fs"
+            import { join } from "node:path"
+            import { tmpdir } from "node:os"
+            const { captured } = await import(${JSON.stringify(pathToFileURL(capture).href)})
+            const fixture = mkdtempSync(join(tmpdir(), "fixture-"))
+            console.log(JSON.stringify({ own: tmpdir(), captured, fixture, made: existsSync(fixture) }))`,
+        )
+
+        assert.ok(report.own.startsWith(join(sandbox, "icm-test-tmp") + sep), report.own)
+        assert.equal(
+            report.captured,
+            report.own,
+            "a module capturing tmpdir() at import sees the own folder",
+        )
+        assert.equal(report.fixture && dirname(report.fixture), report.own)
+        assert.equal(report.made, true, "premise: the fixture existed while the process ran")
+        assert.equal(existsSync(report.own), false, "the process's folder is gone after it exits")
+        assert.deepEqual(readdirSync(join(sandbox, "icm-test-tmp")), [])
+        assert.equal(
+            existsSync(join(control, "keep.txt")),
+            true,
+            "a folder the tests did not make is untouched",
+        )
+    })
+
+    it("the startup sweep removes only folders whose processes are gone and that sat unmodified", () => {
+        const sandbox = mkdtempSync(join(tmpdir(), "sandbox-"))
+        const root = join(sandbox, "icm-test-tmp")
+        const folder = (name: string): string => {
+            const path = join(root, name)
+            mkdirSync(path, { recursive: true })
+            return path
+        }
+        const deadPid = exitedPid()
+        const outside = join(sandbox, "outside")
+        mkdirSync(outside)
+        writeFileSync(join(outside, "keep.txt"), "keep")
+
+        // Each kept folder differs from a removed one in exactly one condition.
+        const stale = folder(`${deadPid}-stale0`)
+        writeFileSync(join(stale, "fixture.bin"), "x")
+        symlinkSync(outside, join(stale, "link-out"), "junction")
+        const deadTree = folder(join(`${deadPid}-dtree0`, `${deadPid}-dmid00`, `${deadPid}-dleaf0`))
+        const liveOwner = folder(`${process.pid}-live00`)
+        const young = folder(`${deadPid}-young0`)
+        const liveNested = folder(join(`${deadPid}-nest00`, `${process.pid}-inner0`))
+        const liveDeep = folder(
+            join(`${deadPid}-deep00`, `${deadPid}-dmid00`, `${process.pid}-leaf00`),
+        )
+        const unrelated = folder("notes")
+        const top = (path: string): string => join(root, relative(root, path).split(sep)[0])
+        const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
+        for (const path of [stale, deadTree, liveOwner, liveNested, liveDeep, unrelated])
+            utimesSync(top(path), hourAgo, hourAgo)
+
+        runPreloaded(sandbox, REPORT_OWN)
+
+        assert.equal(existsSync(stale), false, "owner gone and unmodified for an hour: removed")
+        assert.equal(existsSync(top(deadTree)), false, "every nested owner gone too: removed")
+        assert.equal(
+            existsSync(join(outside, "keep.txt")),
+            true,
+            "a link inside is removed, never followed",
+        )
+        assert.deepEqual(
+            readdirSync(root).sort(),
+            [liveOwner, young, liveNested, liveDeep, unrelated].map((p) => basename(top(p))).sort(),
+            "kept: live owner, recently modified, live nested process at depth one and at depth " +
+                "two, not a test folder — and nothing else",
+        )
+    })
+
+    it("the sweep never enters a linked icm-test-tmp", () => {
+        const deadPid = exitedPid()
+        const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
+        const stageVictim = (base: string): string => {
+            const victim = join(base, `${deadPid}-victim`)
+            mkdirSync(victim, { recursive: true })
+            utimesSync(victim, hourAgo, hourAgo)
+            return victim
+        }
+        // Control: the same aged, dead-owned folder under a real root is removed.
+        const plain = mkdtempSync(join(tmpdir(), "sandbox-"))
+        const plainVictim = stageVictim(join(plain, "icm-test-tmp"))
+        runPreloaded(plain, REPORT_OWN)
+        assert.equal(existsSync(plainVictim), false, "control: a real root is swept")
+
+        const linked = mkdtempSync(join(tmpdir(), "sandbox-"))
+        const target = join(linked, "somewhere-else")
+        const linkedVictim = stageVictim(target)
+        symlinkSync(target, join(linked, "icm-test-tmp"), "junction")
+        runPreloaded(linked, REPORT_OWN)
+        assert.equal(existsSync(linkedVictim), true, "a linked root is not swept")
+    })
+
+    it("a process a test spawns nests in the test's folder and removes its own at exit", () => {
+        const report = runPreloaded(null, REPORT_OWN)
+        assert.equal(dirname(report.own), tmpdir(), "nested in this process's folder")
+        assert.match(basename(report.own), /^\d+-/)
+        assert.equal(existsSync(report.own), false, "its folder is gone after it exits")
+    })
+
+    it("exit keeps the whole folder while a nested process is still running", () => {
+        const sandbox = mkdtempSync(join(tmpdir(), "sandbox-"))
+        const ready = join(sandbox, "child.json")
+        const release = join(sandbox, "release")
+        // The child publishes its report atomically, then stays alive until the test releases it
+        // (or a minute passes), so the observation window does not depend on scheduling.
+        const childScript = `import { existsSync, mkdtempSync, renameSync, writeFileSync } from "node:fs"
+            import { join } from "node:path"
+            import { tmpdir } from "node:os"
+            const fixture = mkdtempSync(join(tmpdir(), "fixture-"))
+            writeFileSync(${JSON.stringify(`${ready}.part`)},
+                JSON.stringify({ own: tmpdir(), fixture, pid: process.pid }))
+            renameSync(${JSON.stringify(`${ready}.part`)}, ${JSON.stringify(ready)})
+            const deadline = Date.now() + 60000
+            const timer = setInterval(() => {
+                if (existsSync(${JSON.stringify(release)}) || Date.now() > deadline) clearInterval(timer)
+            }, 50)`
+        // The parent makes an input the child could read, starts the detached child, waits for its
+        // report, and exits while the child still runs.
+        const parent = runPreloaded(
+            sandbox,
+            `import { spawn } from "node:child_process"
+            import { existsSync, writeFileSync } from "node:fs"
+            import { join } from "node:path"
+            import { tmpdir } from "node:os"
+            const input = join(tmpdir(), "input-for-child.txt")
+            writeFileSync(input, "shared")
+            const child = spawn(process.execPath, ["--import", ${JSON.stringify(PRELOAD_URL)},
+                "--input-type=module", "-e", ${JSON.stringify(childScript)}],
+                { detached: true, stdio: "ignore", windowsHide: true })
+            child.unref()
+            const sleep = new Int32Array(new SharedArrayBuffer(4))
+            for (let i = 0; i < 400 && !existsSync(${JSON.stringify(ready)}); i++)
+                Atomics.wait(sleep, 0, 0, 50)
+            console.log(JSON.stringify({ own: tmpdir(), fixture: input }))`,
+        )
+
+        let child: { own: string; fixture: string; pid: number } | null = null
+        try {
+            child = JSON.parse(readFileSync(ready, "utf8"))
+            assert.ok(child)
+            assert.equal(dirname(child.own), parent.own, "premise: the child nested in the parent")
+            assert.equal(processIsGone(child.pid), false, "premise: the child outlived the parent")
+            assert.equal(existsSync(child.fixture), true, "the running child's fixture survives")
+            assert.equal(
+                parent.fixture && existsSync(parent.fixture),
+                true,
+                "so does the rest of the parent's folder, which the child may still read",
+            )
+        } finally {
+            writeFileSync(release, "")
+            const pid = child?.pid
+            if (pid) {
+                const sleep = new Int32Array(new SharedArrayBuffer(4))
+                for (let i = 0; i < 200 && !processIsGone(pid); i++) Atomics.wait(sleep, 0, 0, 50)
+                if (!processIsGone(pid)) process.kill(pid)
+            }
+        }
+        assert.equal(processIsGone(child.pid), true, "premise: the child finished once released")
+        assert.equal(existsSync(child.own), false, "the child removed its own folder at its exit")
     })
 })

@@ -1,5 +1,5 @@
 /**
- * TEST-PROCESS STORAGE ISOLATION — loaded via `--import` by the `test` / `test:file` scripts.
+ * TEST-PROCESS STORAGE AND TEMP ISOLATION — loaded via `--import` by the `test` / `test:file` scripts.
  *
  * WHY A PRELOAD RATHER THAN PER-FILE BLOCKS. ICM resolves its sidecar directory from
  * `XDG_DATA_HOME` (`lib/state/persistence.ts`, `storageBase()`). A test process inherits the
@@ -14,6 +14,29 @@
  * the entry module in EVERY `node --test` child process, so one assignment here covers the file
  * nobody has written yet. That is the whole reason this is a runner concern and not a test concern.
  *
+ * TEMP FOLDERS HAVE THE SAME SHAPE. Fixtures call `mkdtempSync(join(tmpdir(), …))` and almost none
+ * remove what they made. Agent shells point `TEMP`/`TMP`/`TMPDIR` at a shared root nothing cleans,
+ * and by 2026-09-30 about 215,000 fixture folders (~2.9 TB) had piled up there (SAMS
+ * context-management:1706). So this preload also gives each process its own temp folder and
+ * removes it at exit:
+ *
+ *     <inherited temp>/icm-test-tmp/<pid>-XXXXXX/    one per test-file process
+ *         <pid>-XXXXXX/                              a preloaded process a test spawns nests here
+ *         xdg/                                       XDG_DATA_HOME, so one removal covers both
+ *
+ * `os.tmpdir()` reads `TEMP` (Windows) / `TMPDIR` (POSIX) at CALL time, so fixtures created after
+ * this point land inside, including ones captured at a test module's import. Spawned children
+ * inherit the variables unless a test replaces them. Measured on Node 24.12.
+ *
+ * WHERE THE PRELOAD RUNS. Node 24's `--test` orchestrator does NOT run `--import` modules; only the
+ * per-file children do (measured). So each test-file process is top-level here, and there is no
+ * parent whose exit would catch a killed child. The startup sweep below is what does that.
+ *
+ * ORDER: `--import tsx` BEFORE this file. tsx fixes its transform-cache folder from `os.tmpdir()`
+ * when it loads (`tsx/dist/temporary-directory-*.mjs`). Loaded after this preload, its cache would
+ * move into each process's temp folder and be discarded at exit. The other order is still correct,
+ * only uncached.
+ *
  * LAYERING. This is a FLOOR, not a ceiling. It runs before the test module, so a file that sets its
  * own `XDG_DATA_HOME` at top level (five do) still wins — and keeps isolating itself even when
  * invoked without this preload.
@@ -24,31 +47,124 @@
  * the live path back mid-await lands the write in the real corpus anyway. Measured during B5, not
  * theorised. Each test file is its own child process, so there is nothing for a restore to protect.
  *
- * THE ORIGINAL BASE IS STASHED, not discarded, so `xdg-isolation.test.ts` can assert against the
- * path this preload actually diverted away from rather than against a value it computed itself.
+ * THE ORIGINAL BASES ARE STASHED, not discarded, so `xdg-isolation.test.ts` can assert against the
+ * paths this preload actually diverted away from rather than against values it computed itself.
+ * `ICM_TEST_TMP_ORIGINAL` also marks a process a preloaded test spawned: it nests in its parent's
+ * folder instead of starting a new one.
  */
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
-import { rmSync } from "node:fs"
-import { randomUUID } from "node:crypto"
+import { randomBytes } from "node:crypto"
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs"
 
+const TEMP_ROOT_NAME = "icm-test-tmp"
+// A folder is swept only when no process that owns it, or any folder nested in it, is alive, AND
+// it has sat unmodified this long. Liveness is the proof; the age is a margin, not a second proof:
+// a folder's mtime moves only when an entry directly inside it is created, removed or renamed.
+// ASSUMPTION: every process using this root shares one PID namespace. A process in another one —
+// e.g. WSL pointed at a Windows temp folder — reads as gone. WSL's own temp is /tmp by default.
+const STALE_AFTER_MS = 10 * 60 * 1000
+const OWNED_NAME = /^(\d+)-/
+// Deeper than any chain of preloaded processes the suite spawns; a deeper tree is treated as live.
+const MAX_NESTING = 8
+
+// ── Temp ────────────────────────────────────────────────────────────────────────────────────────
+const nested = process.env.ICM_TEST_TMP_ORIGINAL !== undefined
+if (!nested) process.env.ICM_TEST_TMP_ORIGINAL = tmpdir()
+const runRoot = nested ? tmpdir() : join(process.env.ICM_TEST_TMP_ORIGINAL, TEMP_ROOT_NAME)
+mkdirSync(runRoot, { recursive: true })
+// A linked root would send the sweep into whatever it points at, so a link is never swept.
+if (!nested && !lstatSync(runRoot).isSymbolicLink()) sweepStaleFolders(runRoot)
+
+const ownTemp = mkdtempSync(join(runRoot, `${process.pid}-`))
+process.env.TEMP = ownTemp
+process.env.TMP = ownTemp
+process.env.TMPDIR = ownTemp
+
+// ── XDG ─────────────────────────────────────────────────────────────────────────────────────────
 // Resolve the inherited base by production's own rule (`storageBase()`), so the stash names the
 // real deployed location even when `XDG_DATA_HOME` is unset and the homedir default would apply.
 process.env.ICM_TEST_XDG_ORIGINAL = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
-
-const isolated = join(tmpdir(), "icm-test-xdg", `${process.pid}-${randomUUID()}`)
-process.env.XDG_DATA_HOME = isolated
+// Inside the process's own temp folder, so the one removal below covers it. Kept short: persistence
+// paths under it are long, and the Windows 260-character limit is close.
+process.env.XDG_DATA_HOME = join(ownTemp, "xdg")
 // Presence marker: lets the guard test distinguish "preload ran" from "this file happened to set
 // its own XDG", which are indistinguishable from the value alone.
 process.env.ICM_TEST_XDG_ISOLATED = "1"
 
-// Best-effort teardown. The directory is only ever created by a test that actually writes, so this
-// is usually a no-op; `force` covers that case. A locked handle on Windows must not fail the run,
-// and by `exit` every pending fire-and-forget write is moot regardless.
+// Best-effort teardown. A locked handle on Windows must not fail the run, and by `exit` every
+// pending fire-and-forget write is moot regardless. Recursive removal deletes a link inside the
+// folder without following it (measured with a junction on Node 24.12). While a preloaded process
+// a test left running is nested here, the WHOLE folder stays — that process may still read anything
+// in it. A later sweep removes it once that process ends, as it does whatever a crash, a kill or a
+// held handle leaves behind.
 process.on("exit", () => {
     try {
-        rmSync(isolated, { recursive: true, force: true })
+        if (!hasLiveNestedOwner(ownTemp, 0)) removeTree(ownTemp)
     } catch {
-        /* stale temp dirs are harmless; failing teardown must never fail the suite */
+        /* failing teardown must never fail the suite */
     }
 })
+
+function removeTree(path) {
+    rmSync(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 })
+}
+
+/** True only when the OS reports no such process. Any other answer — alive, or EPERM — keeps it. */
+function processIsGone(pid) {
+    try {
+        process.kill(pid, 0)
+        return false
+    } catch (error) {
+        return error?.code === "ESRCH"
+    }
+}
+
+/** A `<pid>-…` folder is live while its process, or the owner of any folder nested in it, is. */
+function isLive(path, pid, depth) {
+    return !processIsGone(pid) || hasLiveNestedOwner(path, depth + 1)
+}
+
+function hasLiveNestedOwner(path, depth) {
+    if (depth > MAX_NESTING) return true
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+        const match = entry.isDirectory() ? OWNED_NAME.exec(entry.name) : null
+        if (match && isLive(join(path, entry.name), Number(match[1]), depth)) return true
+    }
+    return false
+}
+
+/**
+ * Remove folders left in `root` by test processes that were killed or crashed.
+ *
+ * Only `<pid>-…` directories directly in `root` are candidates; links are never followed or
+ * treated as folders (`lstat`, and `Dirent` types). A candidate is first renamed to a fixed-length
+ * name carrying THIS process's PID, so concurrent test processes do not all delete the same folder,
+ * and one that dies mid-removal leaves a folder the next run sees as stale again. A rename that
+ * fails — another process claimed it, or a handle inside is still open — leaves it for a later run.
+ */
+function sweepStaleFolders(root) {
+    let names
+    try {
+        names = readdirSync(root)
+    } catch {
+        return
+    }
+    const now = Date.now()
+    for (const name of names) {
+        const match = OWNED_NAME.exec(name)
+        if (!match) continue
+        const path = join(root, name)
+        try {
+            const stat = lstatSync(path)
+            if (!stat.isDirectory()) continue
+            if (now - stat.mtimeMs < STALE_AFTER_MS) continue
+            if (isLive(path, Number(match[1]), 0)) continue
+            const claimed = join(root, `${process.pid}-swept-${randomBytes(6).toString("hex")}`)
+            renameSync(path, claimed)
+            removeTree(claimed)
+        } catch {
+            /* leave it for a later run */
+        }
+    }
+}

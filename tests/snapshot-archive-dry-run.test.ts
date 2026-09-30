@@ -12,7 +12,9 @@ import {
     type StageSourceFileContext,
 } from "../scripts/verify-snapshot-archive-dry-run.js"
 
-const SCRATCH_PARENT = join(tmpdir(), "opencode")
+// `tmpdir()` itself, which the runner preload makes this process's own folder. The former
+// `tmpdir()/opencode` assumed a folder the preload's fresh temp folder does not contain.
+const SCRATCH_PARENT = tmpdir()
 let root = ""
 let counter = 0
 
