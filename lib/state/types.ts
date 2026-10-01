@@ -380,6 +380,9 @@ export interface StagedCompressOperation extends StagedOperationBase {
     outputAuthorityEvidence: StagedCompressOutputAuthorityEvidence
     newSummaryTokens: number
     liveRemoved: number | null
+    /** CP-ctx-067 B4: signed stage-only sibling estimate. Never application input.
+     * Optional for older/test-created queue entries; production staging always supplies it. */
+    siblingEstimate?: number
     /**
      * CP-037 B-1 — was `protectedUserMessages` in force when this operation was staged?
      *

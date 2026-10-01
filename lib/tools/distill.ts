@@ -942,7 +942,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     }
 
                     result += `\nPlanned reduction: ~${formatSignedTopologyTokens(totalTokensSaved)}.`
-                    result += `\n${buildQueuedProjectionLines(state, config).join("\n")}`
+                    result += `\n${buildQueuedProjectionLines(state, config, messages).join("\n")}`
                     const notes = [
                         ...formatSupersessionNotes(stagedSuperseded, refsByCallID),
                         ...formatQueuedCompressSubsumptionNotes(

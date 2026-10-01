@@ -1,4 +1,5 @@
-import { candidateTopologiesOverlap, deriveOutputAuthorityCandidate, type CompressTopologyInput } from "../state/exact-candidate-topology"
+import { candidateTopologiesOverlap, deriveOutputAuthorityCandidate, deriveExactCandidateTopologyFromStagedOperation, type CompressTopologyInput } from "../state/exact-candidate-topology"
+import { createCertifiedSiblingValuer, CertifiedClosurePresentationError } from "../messages/certified-closure-valuation"
 import type { StagedCompressOperation } from "../state/types"
 import type { PluginConfig } from "../config"
 import type { RawMessageIndex, SessionState, StagedOperation, ToolParameterEntry, WithParts } from "../state"
@@ -9,6 +10,7 @@ import {
     regionTargetsOf,
     stagedPrimaryToolFor,
     stagedTotals,
+    countedContributions,
 } from "../state/staged-queue"
 import { formatSignedTopologyTokens, formatTopologyTokens } from "../messages/topology-surface"
 import { getDisplayCeiling, getEffectiveInputBoundary, isMessageOutsideModelView } from "../shared-utils"
@@ -418,13 +420,59 @@ export function formatCompressCompositionNotes(
     return notes
 }
 
+/** CP-ctx-067 B4: a stage failure is not an application failure — nothing was queued. */
+export class CompressStagingValuationError extends Error {
+    constructor(readonly cause: unknown) {
+        const ref = cause instanceof CertifiedClosurePresentationError ? cause.outputRef : null
+        const opening = ref
+            ? `ICM could not value one tool output this compress would prune (${ref}); `
+            : "ICM could not value the tool outputs this compress would prune; "
+        const move = ref && cause instanceof CertifiedClosurePresentationError && cause.reach === "out-of-view"
+            ? "Use a range that excludes that output's message."
+            : ref
+              ? "Put that output in `preserve`, or use a range that excludes its message."
+              : "Use a different range, or preserve the outputs you want to keep."
+        super(opening + "this compress was not queued. " + move)
+        this.name = "CompressStagingValuationError"
+    }
+}
+
+export function valueCompressStagingSiblings(
+    state: SessionState,
+    messages: WithParts[],
+    operation: Omit<StagedCompressOperation, "seq" | "counterEpoch">,
+    raw: RawMessageIndex,
+): number {
+    try {
+        const provisionalSeq = state.stagedOps.reduce((max, op) => Math.max(max, op.seq), 0) + 1
+        const candidate = deriveExactCandidateTopologyFromStagedOperation(
+            raw, { ...operation, seq: provisionalSeq },
+        )
+        if (!candidate.valid) throw new Error(`Compress staging topology: ${candidate.reason}`)
+        // No kept parent / induced sibling: do not resolve or count a sibling snapshot.
+        if (!candidate.topology.outputEffects.some((effect) => effect.disposition === "surviving-revision")) return 0
+        return createCertifiedSiblingValuer(state, messages)(candidate.topology.outputEffects)
+    } catch (error) {
+        throw new CompressStagingValuationError(error)
+    }
+}
+
+/** Counted, rather than raw staging totals: body operations subsumed by a compress count once. */
+export function countedQueueTotal(state: SessionState, messages: readonly WithParts[]): number {
+    const contributions = countedContributions(state.stagedOps, messages)
+    return state.stagedOps.reduce((sum, op) => sum + (contributions.get(op.seq)?.ordinary ?? 0) +
+        (op.tool === "compress" ? op.siblingEstimate ?? 0 : 0), 0)
+}
+
 export function buildQueuedProjectionLines(
     state: SessionState,
     config: PluginConfig,
+    messages: readonly WithParts[] = [],
 ): string[] {
     const totals = stagedTotals(state)
+    const plannedTotal = countedQueueTotal(state, messages)
     const lines = [
-        `Queue: ${totals.opCount} operation${totals.opCount === 1 ? "" : "s"}, ~${formatSignedTopologyTokens(totals.plannedTotal)} planned.`,
+        `Queue: ${totals.opCount} operation${totals.opCount === 1 ? "" : "s"}, ~${formatSignedTopologyTokens(plannedTotal)} planned.`,
     ]
 
     const lastTokens = state.contextAwareness.lastTokenCount
@@ -433,7 +481,7 @@ export function buildQueuedProjectionLines(
         return lines
     }
 
-    const projectedTokens = Math.max(0, lastTokens - totals.plannedTotal)
+    const projectedTokens = Math.max(0, lastTokens - plannedTotal)
     const projectedPct = Math.round((projectedTokens / displayCeiling) * 100)
     const currentPct = Math.round((lastTokens / displayCeiling) * 100)
     const boundary = getEffectiveInputBoundary(state, config) ?? state.modelContextLimit ?? displayCeiling

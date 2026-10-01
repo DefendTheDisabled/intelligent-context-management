@@ -519,7 +519,7 @@ export async function executePruneOperation(
     const resultLines = [
         `Queued prune for ${targets.length} target(s): [${targetList}]`,
         `Planned reduction: ~${formatSignedTopologyTokens(tokensSaved + regionPlanned)}.`,
-        ...buildQueuedProjectionLines(state, config),
+        ...buildQueuedProjectionLines(state, config, messages),
         ...formatSupersessionNotes(superseded, refsByCallID),
         // CP-040 §3.5.2 — the region arm carried here too. The predecessor relay located this
         // omission only in `distill.ts`, but the root cause is shared — region successes were
@@ -852,7 +852,7 @@ async function stageBlockPrune(
     const resultLines = [
         `Queued prune for ${targets.length} target(s): [${targetList}]`,
         `Planned reduction: ~${formatSignedTopologyTokens(plannedTokens)}.`,
-        ...buildQueuedProjectionLines(state, config),
+        ...buildQueuedProjectionLines(state, config, messages),
     ]
     for (const entry of skipped) {
         resultLines.push(`Skipped: ${entry.message}`)

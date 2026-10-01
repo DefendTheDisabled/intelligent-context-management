@@ -60,6 +60,8 @@ import {
     buildQueuedProjectionLines,
     formatCompressCompositionNotes,
     validateNoStagedCompressOverlap,
+    valueCompressStagingSiblings,
+    CompressStagingValuationError,
 } from "./queue-result"
 // CP-ctx-054 Addendum 1 Rev3, Lane 3 §3.7.2/§3.3 — same acyclic direction as every other
 // `lib/state/*`/`lib/messages/*` import in this file.
@@ -956,11 +958,8 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     consumedSummaryTokens: estimate.consumedSummaryTokens,
                     newSummaryTokens,
                     lastTokens,
-                    // Observability for the all-standalone corner (audit N6): when removedMessages=0
-                    // but manageableTools>0, the estimate intentionally omits the standalone
-                    // output→stub reduction (§1.10) → liveRemoved≈consumedSummaryTokens and the
-                    // post-op may show slight growth. Safe direction (overstates fullness), self-
-                    // corrects on the next genuine reading; surfaced here for §9 live validation.
+                    // This is removed-parent mass only. B4 prices induced sibling changes
+                    // separately, without changing plannedDelta or its application meaning.
                     removedMessages: manageableMessageIds.length,
                     manageableTools: manageableToolIds.length,
                 })
@@ -1030,6 +1029,15 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 origins: new Map(),
             }
             validateNoStagedCompressOverlap(state, rawIndexForStageGuards, { ...stagedInput, seq: -1 })
+            try {
+                stagedInput.siblingEstimate = valueCompressStagingSiblings(state, rawMessages, stagedInput, rawIndexForStageGuards)
+            } catch (error) {
+                const cause = error instanceof CompressStagingValuationError ? error.cause : error
+                logger.debug("Compress staging sibling valuation refused", {
+                    detail: toSingleLogLine(cause instanceof Error ? cause.message : String(cause)),
+                })
+                throw error
+            }
             const staged = stageOperation(state, stagedInput)
             logger.debug("Operation staged", {
                 tool: "compress",
@@ -1037,6 +1045,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 messages: manageableMessageIds.length,
                 tools: manageableToolIds.length,
                 plannedTokens: plannedDelta,
+                siblingEstimate: stagedInput.siblingEstimate,
             })
 
             // §5.3 row 1 — staging revises the plan. Compiled against `rawMessages`, the same
@@ -1089,8 +1098,8 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             if (protectedToolIds.size > 0) {
                 compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`
             }
-            compressResult += `\nPlanned reduction: ~${formatSignedTopologyTokens(plannedDelta)}.`
-            compressResult += `\n${buildQueuedProjectionLines(state, ctx.config).join("\n")}`
+            compressResult += `\nPlanned reduction: ~${formatSignedTopologyTokens(plannedDelta + (stagedInput.siblingEstimate ?? 0))}.`
+            compressResult += `\n${buildQueuedProjectionLines(state, ctx.config, rawMessages).join("\n")}`
             if (compositionNotes.length > 0) {
                 compressResult += `\n${compositionNotes.join("\n")}`
             }

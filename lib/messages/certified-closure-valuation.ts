@@ -201,9 +201,9 @@ export const CERTIFIED_CLOSURE_AGENT_TEXT = certifiedClosureAgentText(null)
 export class CertifiedClosurePresentationError extends Error {
     constructor(
         readonly detail: string,
-        outputRef?: string | null,
+        readonly outputRef?: string | null,
         readonly cause?: unknown,
-        reach: CertifiedSiblingReach = "addressable",
+        readonly reach: CertifiedSiblingReach = "addressable",
     ) {
         super(certifiedClosureAgentText(outputRef ?? null, reach))
         this.name = "CertifiedClosurePresentationError"
