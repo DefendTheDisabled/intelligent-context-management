@@ -268,15 +268,18 @@ describe("CP-ctx-067 T13/T14/T17 — qualified current-context figure", () => {
     })
 })
 
-async function transformCase(kind: "late" | "open" | "overflow" | "disabled" | "image" | "frozen") {
+async function transformCase(
+    kind: "late" | "open" | "overflow" | "disabled" | "image" | "frozen",
+    options: { activated?: boolean; checkpoint?: boolean } = {},
+) {
     const f = productionFixture()
     f.state.contextAwareness.managementPhaseActive = kind === "open"
     f.state.managementPhaseActiveLastStep = kind === "open"
     f.state.phaseReason = kind === "open" ? "optimization-checkpoint" : null
-    f.state.contextAwareness.activated = false
+    f.state.contextAwareness.activated = options.activated ?? false
     f.state.modelContextLimit = f.state.modelInputLimit = 100_000
     f.state.contextAwareness.usableCapacity = 100_000
-    f.state.assessmentCheckpointActive = true
+    f.state.assessmentCheckpointActive = options.checkpoint ?? true
     f.state.assessmentStepCounter = 2
     f.state.assessmentCompletePending = true
     f.state.initManagementUsedThisEpoch = true
@@ -378,7 +381,7 @@ describe("CP-ctx-067 T15/T16 — entry and hold on N", () => {
         assert.ok(
             f.events.some(
                 (e) =>
-                    e.message === "Management phase entered" &&
+                    e.message === "Management cycle entered" &&
                     e.fields.source === "capacity-figure",
             ),
         )
@@ -386,6 +389,50 @@ describe("CP-ctx-067 T15/T16 — entry and hold on N", () => {
         assert.ok(f.state.observationSpine)
         assert.match(f.rendered, /<context-topology>\n/)
         assert.match(f.rendered, /MANAGEMENT PHASE.*— capacity/)
+    })
+    it("T15 review SHOULD-1: standard entry logs remain visible to the field census; companions follow their own conditions", async () => {
+        for (const activated of [false, true])
+            for (const checkpoint of [false, true]) {
+                const f = await transformCase("late", { activated, checkpoint })
+                const entries = f.events.filter((e) => e.message === "Management cycle entered")
+                assert.equal(entries.length, 1)
+                const fields = entries[0].fields
+                assert.equal(fields.phaseReason, "capacity-threshold")
+                assert.equal(fields.source, "capacity-figure")
+                assert.equal(fields.cycleCount, f.state.contextAwareness.managementCycleCount)
+                assert.equal(fields.figure, f.state.nextRequestEstimate!.count)
+                assert.equal(fields.storedCount, 80_000)
+                assert.equal(fields.thresholdPct, Math.round((fields.figure / 100_000) * 100))
+                assert.ok(
+                    fields.thresholdPct >= 90,
+                    "the entry logs N's crossing, not the 80% stored reading",
+                )
+                assert.equal(
+                    f.events.filter((e) => e.message === "ICM activated — capacity threshold event")
+                        .length,
+                    activated ? 0 : 1,
+                )
+                assert.equal(
+                    f.events.filter(
+                        (e) => e.message === "Assessment closed — capacity threshold override",
+                    ).length,
+                    checkpoint ? 1 : 0,
+                )
+                const census = /Management cycle entered \|.*phaseReason=([\w-]+)/
+                const line =
+                    `${entries[0].message} | ` +
+                    Object.entries(fields)
+                        .map(([key, value]) => `${key}=${value}`)
+                        .join(" ")
+                assert.equal(census.exec(line)?.[1], "capacity-threshold")
+                assert.equal(
+                    census.test(
+                        line.replace("Management cycle entered", "Management phase entered"),
+                    ),
+                    false,
+                    "old, confusable label is not a census entry",
+                )
+            }
     })
     for (const kind of ["open", "overflow", "disabled", "image", "frozen"] as const) {
         it(`T15: ${kind} does not create a late capacity entry`, async () => {

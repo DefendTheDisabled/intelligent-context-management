@@ -1327,11 +1327,15 @@ function enterCapacityPhaseOnFigure(
     const threshold = policy?.thresholds.managementPhase ?? 0
     const figure = getCapacityFigure(state)
     const storedCount = state.contextAwareness.lastTokenCount
-    if (threshold <= 0 || !figure || storedCount === null || getCapacityThresholdPct(state) < threshold) return
+    if (threshold <= 0 || !figure || storedCount === null) return
+    const thresholdPct = getCapacityThresholdPct(state)
+    if (thresholdPct < threshold) return
     // An image-only crossing carries no late-entry authority. Overflow owns its own image rule.
     const imageMediaTokens = state.nextRequestEstimate?.imageMediaTokens ?? 0
     if (imageMediaTokens > 0 && getCapacityThresholdPct(state, figure.count - imageMediaTokens) < threshold) return
 
+    const wasActivated = state.contextAwareness.activated
+    const hadCheckpoint = state.assessmentCheckpointActive
     state.contextAwareness.activated = true
     state.contextAwareness.managementPhaseActive = true
     state.managementPhaseEntryThisStep = true
@@ -1344,10 +1348,16 @@ function enterCapacityPhaseOnFigure(
     state.accumulationAnchor = storedCount
     state.initManagementUsedThisEpoch = false
     markPersistPending(state, "capacity-entry")
-    logger.info("Management phase entered", {
+    // Use accounting's event vocabulary/conditions so the field census sees this entry.
+    if (hadCheckpoint) logger.info("Assessment closed — capacity threshold override")
+    if (!wasActivated) logger.info("ICM activated — capacity threshold event")
+    logger.info("Management cycle entered", {
+        thresholdPct,
+        cycleCount: state.contextAwareness.managementCycleCount,
+        phaseReason: "capacity-threshold",
         source: "capacity-figure",
-        tokenCount: figure.count,
-        managementEntryTokenCount: storedCount,
+        figure: figure.count,
+        storedCount,
         managementPhaseThreshold: threshold,
     })
 }
