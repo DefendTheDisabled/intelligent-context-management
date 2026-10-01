@@ -672,6 +672,9 @@ export interface PresentationCoordinate {
 }
 
 export interface SessionState {
+    /** CP-ctx-067 B1: raw-view request selector, captured before request rendering removes users.
+     * Process-local, re-derived on every transform and never serialized. */
+    replayedRequestModel: import("../accounting/replayed-reasoning").ReplayedRequestModel | null
     /** Immutable, initialized process capability; never persisted or inherited by a fork. */
     ordinaryCounters: import("../accounting/ordinary-body-counter").OrdinaryCounterRegistry
     /**

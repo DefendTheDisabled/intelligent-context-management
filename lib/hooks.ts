@@ -1,4 +1,5 @@
 import { readHostMessages } from "./shared-utils"
+import { selectReplayedRequestModel } from "./accounting/replayed-reasoning"
 import type { OpencodeClient } from "@opencode-ai/sdk"
 import { refreshToolCacheValuation } from "./state/tool-cache"
 import type {
@@ -2466,6 +2467,7 @@ export function createChatMessageTransformHandler(
         }
 
         await checkSession(state, slog, output.messages)
+        state.replayedRequestModel = selectReplayedRequestModel(output.messages)
         state.overflowQueueAppliedThisStep = undefined
 
         // MED-2 (CP-ICM-sticky-baseline-accounting): a restore rehydrated a baseline without a

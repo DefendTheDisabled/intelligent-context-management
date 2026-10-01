@@ -146,6 +146,7 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         modelLimitsFor: null,
         ordinaryReadingIdentity: null,
         ordinaryRequestObservations: new Map(),
+        replayedRequestModel: null,
         firstReadingIdentityMemo: null,
         countedProfileIds: new Set(),
         countedProjectionBasisIds: new Set(),

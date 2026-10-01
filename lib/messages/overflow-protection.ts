@@ -1,4 +1,5 @@
 import { buildManagementActiveView } from "./target-classification"
+import { replayedReasoningComponent, replayedReasoningComponentId, selectReplayedRequestModel } from "../accounting/replayed-reasoning"
 import { candidateOverflowRecoverable } from "../state/output-authority-candidate-render"
 import type { ActiveOutput, ActiveRepresentationTable, CanonicalToolPart } from "../state/types"
 import {
@@ -381,8 +382,11 @@ function coveredPartsForView(
     counter: OverflowTokenCounter,
 ): CoveredProjectionPart[] {
     const covered: CoveredProjectionPart[] = []
+    const requestModel = state.replayedRequestModel ?? selectReplayedRequestModel(messages)
     for (const msg of messages) {
         if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
+        const reasoning = replayedReasoningComponent(msg, requestModel)
+        if (reasoning) covered.push(reasoning)
         for (const part of msg.parts ?? []) {
             const p = part as any
             if (typeof p.id !== "string" || p.id.length === 0) continue
@@ -1884,6 +1888,8 @@ function estimatePostReadingGrowthForOverflow(
      * because it is a difference rather than a body: `contents` can only ever add.
      */
     let changedCoveredDelta = 0
+    let reasoningGrowth = 0
+    const requestModel = state.replayedRequestModel ?? selectReplayedRequestModel(messages)
     for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
@@ -1894,6 +1900,18 @@ function estimatePostReadingGrowthForOverflow(
         // makes a new part appended to a covered message cost its content and nothing more, while a
         // genuinely new message still costs content + overhead.
         let hadCoveredPart = false
+        // CP-ctx-067 §B1: the reading anchor's R is already inside the base/carry.
+        if (includeAllParts) {
+            const component = replayedReasoningComponent(msg, requestModel)
+            const priced = coverage?.get(replayedReasoningComponentId(msg.info.id))
+            if (priced) {
+                hadCoveredPart = true
+                reasoningGrowth += (component?.tokens ?? 0) - (priced.tokens ?? 0)
+            } else if (component) {
+                reasoningGrowth += component.tokens
+                countedThisMessage = true
+            }
+        }
         for (const part of msg.parts ?? []) {
             const p = part as any
             const contribution = presentedPartContribution(p)
@@ -1975,7 +1993,7 @@ function estimatePostReadingGrowthForOverflow(
             // ii-b-2 — added AFTER the degradation branch, never inside it: this term is already a
             // difference of two counted values, so byte-degrading it would mix a measurement with
             // an estimate on the two sides of one subtraction.
-            changedCoveredDelta,
+            changedCoveredDelta + reasoningGrowth,
         imageMediaTokens,
         toolCount,
     }

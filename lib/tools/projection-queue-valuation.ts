@@ -1,4 +1,5 @@
 import type { PluginConfig } from "../config"
+import { replayedReasoningTokens, selectReplayedRequestModel } from "../accounting/replayed-reasoning"
 import type { Logger } from "../logger"
 import type { SessionState, WithParts } from "../state/types"
 import type { OverflowProjectionTransaction } from "../state/types"
@@ -500,6 +501,7 @@ export function priceViewInProjectionCurrency(
     counter: OverflowTokenCounter,
     partition: ViewSidePartition,
     view: "before" | "after",
+    requestModel = selectReplayedRequestModel(viewMessages),
 ): ScopedViewTotals {
     const totals: ScopedViewTotals = { pre: 0, post: 0 }
     for (const msg of viewMessages) {
@@ -524,6 +526,7 @@ export function priceViewInProjectionCurrency(
         // subtraction credit a removed message's envelope without any tokenizer seeing it — and it
         // is why a doubling counter no longer doubles the whole figure. Mutation `cr` drops it.
         totals[side] += PER_MESSAGE_OVERHEAD
+        totals[side] += replayedReasoningTokens(msg, requestModel, "removal")
         // CP-ctx-058 L9-R1 — THE ANCHOR MESSAGE IS THE ONE MESSAGE THAT STRADDLES THE BOUNDARY.
         //
         // Its FRAMING stays on the message's own side (`side`, i.e. "pre"): the reading was taken
@@ -621,6 +624,7 @@ export function valueStagedQueueInProjectionCurrency(
     input: ProjectionValuationInput,
 ): ProjectionQueueEffect {
     const views = renderProjectionValuationViews(input)
+    const requestModel = selectReplayedRequestModel(input.messages)
     try {
         const before = priceViewInProjectionCurrency(
             views.beforeState,
@@ -628,6 +632,7 @@ export function valueStagedQueueInProjectionCurrency(
             views.counter,
             views.partition,
             "before",
+            requestModel,
         )
         const after = priceViewInProjectionCurrency(
             views.afterState,
@@ -635,6 +640,7 @@ export function valueStagedQueueInProjectionCurrency(
             views.counter,
             views.partition,
             "after",
+            requestModel,
         )
         // SIGNED on both sides, and deliberately unclamped. A queue whose summary exceeds what it
         // removes is growth the projection must carry; clamping it to zero here would report a

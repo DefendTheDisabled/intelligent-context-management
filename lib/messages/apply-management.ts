@@ -20,6 +20,7 @@ import { isNativelyCompacted, getLastUserMessage } from "../shared-utils"
 // CP-ctx-058 L5a fixes B2 — §5.4's guarded surface for the suppression charge's positive terms.
 import { degradedBatchTokens, degradedTokens, tryCount, tryCountBatch } from "./overflow-currency"
 import { collectMessageContents } from "../token-utils"
+import { replayedReasoningTokens, selectReplayedRequestModel } from "../accounting/replayed-reasoning"
 import { resolveStepOverflowCounter, settleObsoleteWithholding } from "./overflow-protection"
 // Fix 3: COMPRESS_SUMMARY_PREFIX no longer needed here — prefix stored at creation time in compress.ts
 import { createSyntheticUserMessage, generateStableId, isIgnoredUserMessage } from "./utils"
@@ -556,6 +557,7 @@ function computeSuppressionCharge(
     })
 
     let charge = 0
+    const requestModel = selectReplayedRequestModel(messages)
 
     // A predecessor the suppressed record had consumed renders again — the dominant term, and
     // the one the sealed case is made of (25,601 o200k tokens as the fixture landed; the audit
@@ -587,6 +589,7 @@ function computeSuppressionCharge(
         if (!msg) continue // absent from raw contributes nothing to the next request
         if (isNativelyCompacted(state, msg)) continue
         if (msg.info.role === "user" && isIgnoredUserMessage(msg)) continue
+        charge += replayedReasoningTokens(msg, requestModel, "addition")
         const restoredCharge = tryCountBatch(counter, collectMessageContents(msg))
         charge += restoredCharge.ok
             ? restoredCharge.value

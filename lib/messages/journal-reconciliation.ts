@@ -41,6 +41,7 @@ import {
 } from "../state/compress-journal"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { collectMessageContents } from "../token-utils"
+import { replayedReasoningTokens, selectReplayedRequestModel } from "../accounting/replayed-reasoning"
 import { isNativelyCompacted } from "../shared-utils"
 import { isIgnoredUserMessage } from "./utils"
 // CP-ctx-058 L5a fixes B2 — §5.4's guarded surface. Journal restoration counts text on the way to
@@ -400,6 +401,7 @@ export function computeJournalReconciliation(input: {
     })
 
     let compressionUndoGrowth = 0
+    const requestModel = selectReplayedRequestModel(messages)
     // Parents whose ENTIRE content the restoration loop below charges via
     // `collectMessageContents`. The output half must not charge a body inside one of them a
     // second time — that is the subsumed-by-parent-removal case, already covered here.
@@ -423,6 +425,7 @@ export function computeJournalReconciliation(input: {
             if (isNativelyCompacted(state, msg)) continue
             if (msg.info.role === "user" && isIgnoredUserMessage(msg)) continue
             restoredOmittedMessageIds.add(messageId)
+            compressionUndoGrowth += replayedReasoningTokens(msg, requestModel, "addition")
             // CP-ctx-058 L5a fixes B2 — a POSITIVE RESTORATION term, guarded. This is additive
             // growth, so §5.4's growth row governs: byte length for the failed term only, labelled,
             // and the request completes. Unguarded, a counter throw here escaped `updateContextUsage`

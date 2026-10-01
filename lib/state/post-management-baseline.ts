@@ -9,6 +9,7 @@ import { setContextCount } from "./context-count"
 // retired with §5.5 row 4; the import outlived the call site and was dead.
 import { activeOrdinaryCounter, countBody } from "./ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
+import { replayedReasoningTokens, selectReplayedRequestModel } from "../accounting/replayed-reasoning"
 
 /**
  * Sticky post-management baseline accounting (CP-ICM-sticky-baseline-accounting).
@@ -195,9 +196,11 @@ export function estimatePostAnchorGrowth(
 ): number {
     const contents: string[] = []
     let messageCount = 0
+    let reasoningTokens = 0
+    const requestModel = selectReplayedRequestModel(messages)
     for (const msg of messages) {
         // strictly after the anchor
-        if (msg.info.time.created <= baseline.anchorCreatedAt) {
+        if (msg.info.id === baseline.anchorMessageId || msg.info.time.created <= baseline.anchorCreatedAt) {
             continue
         }
         // compacted (pre-compaction boundary or already removed) — not live content
@@ -215,6 +218,7 @@ export function estimatePostAnchorGrowth(
             continue
         }
         messageCount++
+        reasoningTokens += replayedReasoningTokens(msg, requestModel, "addition")
         // CP-040 §4.1 — container visibility does not authorize counting every part.
         // `collectMessageContents` deliberately applies no message- or part-level filter ("which
         // messages are in scope is the caller's question", `token-utils.ts`), so the ignore check
@@ -226,7 +230,7 @@ export function estimatePostAnchorGrowth(
         const visible = parts.filter((part: any) => !part.ignored)
         contents.push(...collectMessageContents({ ...msg, parts: visible } as WithParts))
     }
-    return countBody(counter, contents) + messageCount * PER_MESSAGE_OVERHEAD
+    return countBody(counter, contents) + messageCount * PER_MESSAGE_OVERHEAD + reasoningTokens
 }
 
 /** Input to the pure post-management decision (§2.2–§2.4). All scalars — no message

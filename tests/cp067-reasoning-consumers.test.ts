@@ -1,0 +1,197 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { computeLiveRemoved, sumRemovedMessages } from "../lib/tools/compress.js"
+import { projectOverflow } from "../lib/messages/overflow-protection.js"
+import { priceViewInProjectionCurrency } from "../lib/tools/projection-queue-valuation.js"
+import { estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
+import { buildOverflowProjectionTransaction } from "../lib/messages/overflow-currency.js"
+import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation.js"
+import { productionFixture, message } from "./cp054-production-fixture.js"
+
+const encrypted = (tokens: number | null, parts = 1): any[] => [
+    { type: "step-start", id: "r-start" },
+    ...Array.from({ length: parts }, (_, i) => ({
+        id: `r-${i}`,
+        type: "reasoning",
+        text: "",
+        metadata: { openai: { reasoningEncryptedContent: "x".repeat(81) } },
+    })),
+    ...(tokens === null
+        ? []
+        : [{ type: "step-finish", id: "r-finish", tokens: { reasoning: tokens } }]),
+]
+const removed = (f: ReturnType<typeof productionFixture>) =>
+    computeLiveRemoved(f.state, f.config, f.raw, ["R1"], [])!.liveRemoved
+
+describe("CP-ctx-067 T11/T12 — message reasoning components", () => {
+    it("T10: a message folded into a block contributes no replay component", () => {
+        const f = productionFixture()
+        const post = message("folded", 10, encrypted(1000))
+        f.raw.push(post)
+        const omitted = new Set(["folded"])
+        assert.equal(sumRemovedMessages(f.state, omitted, f.raw, omitted), 0)
+        const before = projectOverflow(f.state, f.config, f.raw, omitted)!.components
+            .postReadingGrowth
+        ;(post.parts.at(-1) as any).tokens.reasoning = 0
+        assert.equal(
+            projectOverflow(f.state, f.config, f.raw, omitted)!.components.postReadingGrowth,
+            before,
+        )
+    })
+    it("T11: compress plans and held execute estimates gain exactly 0.8 R", async () => {
+        const run = async (tokens: number) => {
+            const f = productionFixture()
+            f.raw.find((m) => m.info.id === "R1")!.parts.push(...encrypted(tokens, 2))
+            const result = await f.compress([f.outputRef("keepAA")])
+            const op = f.state.stagedOps[0]
+            assert.equal(op.tool, "compress")
+            const plan = op.plannedDelta
+            assert.match(result, /Planned reduction/)
+            await f.execute()
+            return { plan, count: f.state.contextAwareness.lastTokenCount! }
+        }
+        const control = await run(0)
+        const replay = await run(1000)
+        assert.equal(replay.plan - control.plan, 800)
+        assert.equal(control.count - replay.count, 800)
+    })
+    it("T11: unknown usage earns no removal; model change keeps visible counting", () => {
+        const f = productionFixture()
+        const m = f.raw.find((m) => m.info.id === "R1")!
+        m.parts.push(...encrypted(0))
+        const base = removed(f)
+        m.parts = m.parts.filter((p) => p.type !== "step-finish")
+        assert.equal(removed(f), base)
+        m.parts.push(...encrypted(1000))
+        ;(m.info as any).modelID = "another-model"
+        assert.equal(
+            removed(f),
+            base + 12,
+            "only the additional visible reasoning wrapper is counted",
+        )
+    })
+    it("T11: projection queue views price retained and removed R at the same removal weight", () => {
+        const f = productionFixture()
+        const m = f.raw.find((m) => m.info.id === "R1")!
+        const partition: any = {
+            preAnchorMessageIds: new Set(f.raw.map((m) => m.info.id)),
+            preAnchorSummaryCarrierIds: new Set(),
+            anchorMessageId: "execute-author",
+        }
+        const counter: any = { kind: "test", count: () => 0, countBatch: () => 0 }
+        m.parts.push(...encrypted(0, 3))
+        const before = priceViewInProjectionCurrency(f.state, f.raw, counter, partition, "before")
+        ;(m.parts.at(-1) as any).tokens.reasoning = 1000
+        const replay = priceViewInProjectionCurrency(f.state, f.raw, counter, partition, "before")
+        assert.equal(replay.pre - before.pre, 800)
+        assert.deepEqual(
+            priceViewInProjectionCurrency(f.state, f.raw, counter, partition, "after"),
+            replay,
+            "a message the queue retains cancels, including its R",
+        )
+    })
+    it("T12: reading anchor's several steps add no R; post-reading multi-part R counts once", () => {
+        const f = productionFixture()
+        const anchor = f.raw.at(-1)!
+        anchor.parts.push(...encrypted(1000, 3), ...encrypted(2000, 2))
+        const base = projectOverflow(f.state, f.config, f.raw, new Set())!.components
+            .postReadingGrowth
+        for (const p of anchor.parts) if (p.type === "step-finish") (p as any).tokens.reasoning = 0
+        assert.equal(
+            projectOverflow(f.state, f.config, f.raw, new Set())!.components.postReadingGrowth,
+            base,
+        )
+        const post = message("new-reasoning", 10, encrypted(0, 3))
+        f.raw.push(post)
+        const zero = projectOverflow(f.state, f.config, f.raw, new Set())!.components
+            .postReadingGrowth
+        ;(post.parts.at(-1) as any).tokens.reasoning = 1000
+        assert.equal(
+            projectOverflow(f.state, f.config, f.raw, new Set())!.components.postReadingGrowth -
+                zero,
+            1000,
+        )
+    })
+    it("T12: a held step excludes its anchor and estimates unknown post-anchor usage", () => {
+        const f = productionFixture()
+        const baseline: any = { anchorMessageId: "execute-author", anchorCreatedAt: 9 }
+        f.raw.at(-1)!.parts.push(...encrypted(2000))
+        const base = estimatePostAnchorGrowth(f.state, f.raw, baseline, new Set())
+        assert.equal(base, 0)
+        const post = message("unknown", 10, encrypted(null))
+        f.raw.push(post)
+        const unknown = estimatePostAnchorGrowth(f.state, f.raw, baseline, new Set())
+        post.parts.push({ type: "step-finish", tokens: { reasoning: 0 } } as any)
+        assert.equal(unknown - estimatePostAnchorGrowth(f.state, f.raw, baseline, new Set()), 11)
+    })
+    it("T12: continued projection does not reprice covered R, but reprices usage and eligibility changes", () => {
+        const f = productionFixture()
+        const post = message("covered", 10, encrypted(1000))
+        f.raw.push(post)
+        const transaction = buildOverflowProjectionTransaction({
+            identity: { providerId: "test", modelId: "test" },
+            epoch: f.state.ordinaryCounterEpoch,
+            ordinaryEpoch: f.state.ordinaryCounterEpoch,
+            heldLegacy: false,
+            base: 10_000,
+            outgoing: {
+                providerId: "test",
+                modelId: "test",
+                apiModelId: "test-api",
+                inputLimit: 20_000,
+                contextLimit: 20_000,
+            },
+        })
+        transaction.coveredParts = [
+            {
+                id: "replayed-reasoning:covered",
+                formId: "reported:1000",
+                tokens: 1000,
+                mediaTokens: 0,
+            },
+        ]
+        f.state.overflowBoundEffects = { transaction, fullProjectionRequired: true } as any
+        const original = projectOverflow(f.state, f.config, f.raw, new Set())!.components
+            .postReadingGrowth
+        ;(post.parts.at(-1) as any).tokens.reasoning = 1200
+        assert.equal(
+            projectOverflow(f.state, f.config, f.raw, new Set())!.components.postReadingGrowth -
+                original,
+            200,
+        )
+        ;(post.info as any).modelID = "other"
+        assert.equal(
+            projectOverflow(f.state, f.config, f.raw, new Set())!.components.postReadingGrowth -
+                original,
+            -1000,
+        )
+    })
+    it("T12: undo-restored messages add full R", async () => {
+        const run = async (tokens: number) => {
+            const f = productionFixture()
+            f.raw.find((m) => m.info.id === "R1")!.parts.push(...encrypted(tokens))
+            await f.compress([f.outputRef("keepAA")])
+            await f.execute()
+            assert.equal(f.state.outputAuthority.records.length, 1)
+            f.raw.find((m) => m.info.id === "execute-author")!.parts = []
+            return computeJournalReconciliation({
+                state: f.state,
+                messages: f.raw,
+                counter: { kind: "test", count: () => 0, countBatch: () => 0 } as any,
+                cutoff: { messageId: "execute-author", partId: "execute-call" },
+            }).compressionUndoGrowth
+        }
+        assert.equal((await run(1000)) - (await run(0)), 1000)
+    })
+    it("T11: prune/extract-distill on outputs never credit their parent's R", async () => {
+        for (const tool of ["prune", "extract-distill"] as const) {
+            const run = async (tokens: number) => {
+                const f = productionFixture()
+                f.raw.find((m) => m.info.id === "P")!.parts.push(...encrypted(tokens))
+                await f.body(tool, "bodyBB")
+                return f.state.stagedOps[0].plannedDelta
+            }
+            assert.equal(await run(1000), await run(0))
+        }
+    })
+})

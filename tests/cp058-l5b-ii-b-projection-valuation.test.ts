@@ -512,6 +512,7 @@ describe("CP-ctx-058 ii-b-1c — the −25 residual, ITEMISED", () => {
         const only = (k: "msgCount" | "toolCount" | "thinkingCount") =>
             removedMassOverhead({
                 contents: [],
+                replayedReasoning: [],
                 msgCount: k === "msgCount" ? collected.msgCount : 0,
                 toolCount: k === "toolCount" ? collected.toolCount : 0,
                 thinkingCount: k === "thinkingCount" ? collected.thinkingCount : 0,

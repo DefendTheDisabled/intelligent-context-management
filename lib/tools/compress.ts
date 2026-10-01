@@ -40,6 +40,8 @@ import { isStepProtected, stepChronology } from "../state/utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { activeOrdinaryCounter, countBody, selectedBodyCounter } from "../state/ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
+import { replaysEncrypted, replayedReasoning, reasoningAmountTokens, selectReplayedRequestModel } from "../accounting/replayed-reasoning"
+import type { ReplayedReasoning, ReplayedRequestModel } from "../accounting/replayed-reasoning"
 import {
     invocationCallId,
     isBlockPrune,
@@ -1152,6 +1154,7 @@ export function sumRemovedMessages(
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter: OrdinaryBodyCounter = activeOrdinaryCounter(state),
     unwithheldActive?: ActiveRepresentationTable,
+    requestModel: ReplayedRequestModel | null = selectReplayedRequestModel(messages),
 ): number {
     const collected = collectRemovedMass(
         state,
@@ -1159,8 +1162,10 @@ export function sumRemovedMessages(
         messages,
         compressionOmittedMessageIds,
         unwithheldActive,
+        requestModel,
     )
-    return countBody(counter, collected.contents) + removedMassOverhead(collected)
+    return countBody(counter, collected.contents) + removedMassOverhead(collected) +
+        collected.replayedReasoning.reduce((sum, amount) => sum + reasoningAmountTokens(amount, "removal"), 0)
 }
 
 /**
@@ -1189,6 +1194,8 @@ export interface CollectedRemovedMass {
     readonly msgCount: number
     readonly toolCount: number
     readonly thinkingCount: number
+    /** Typed message components; never part text or encrypted bytes. */
+    readonly replayedReasoning: ReplayedReasoning[]
 }
 
 export function collectRemovedMass(
@@ -1197,11 +1204,13 @@ export function collectRemovedMass(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     unwithheldActive?: ActiveRepresentationTable,
+    requestModel: ReplayedRequestModel | null = selectReplayedRequestModel(messages),
 ): CollectedRemovedMass {
     const contents: string[] = []
     let msgCount = 0
     let toolCount = 0
     let thinkingCount = 0
+    const reasoning: ReplayedReasoning[] = []
     for (const msg of messages) {
         if (
             !removedIds.has(msg.info.id) ||
@@ -1210,6 +1219,7 @@ export function collectRemovedMass(
             continue
         }
         msgCount++
+        if (replaysEncrypted(msg, requestModel)) reasoning.push(replayedReasoning(msg))
         const parts = Array.isArray(msg.parts) ? msg.parts : []
         for (const part of parts) {
             const p = part as any
@@ -1228,7 +1238,7 @@ export function collectRemovedMass(
             }
         }
     }
-    return { contents, msgCount, toolCount, thinkingCount }
+    return { contents, msgCount, toolCount, thinkingCount, replayedReasoning: reasoning }
 }
 
 /**
@@ -1479,7 +1489,7 @@ export function computeLiveRemoved(
     // from the surviving array. Removing the dependency is what makes the figure queue-independent
     // and therefore correct under every one of those transitions.
     const liveRemoved = Math.max(0, sumRemovedMessages(estimateState, removedIds, removedCopy,
-        omittedMessageIds, counter, unwithheldActive)) + consumedSummaryTokens
+        omittedMessageIds, counter, unwithheldActive, selectReplayedRequestModel(rawMessages))) + consumedSummaryTokens
     return { liveRemoved, consumedSummaryTokens }
 }
 
