@@ -2,7 +2,12 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { computeLiveRemoved, sumRemovedMessages } from "../lib/tools/compress.js"
 import { projectOverflow } from "../lib/messages/overflow-protection.js"
-import { priceViewInProjectionCurrency } from "../lib/tools/projection-queue-valuation.js"
+import {
+    priceViewInProjectionCurrency,
+    projectionBindInputsFor,
+    valueStagedQueueInProjectionCurrency,
+} from "../lib/tools/projection-queue-valuation.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import { estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { buildOverflowProjectionTransaction } from "../lib/messages/overflow-currency.js"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation.js"
@@ -89,6 +94,59 @@ describe("CP-ctx-067 T11/T12 — message reasoning components", () => {
             replay,
             "a message the queue retains cancels, including its R",
         )
+    })
+    it("T11: actual P clone-install cancels retained R even when it removes the latest user", async () => {
+        const run = async (tokens: number, retainedTokens = 3000) => {
+            const f = productionFixture()
+            f.config.protectedUserMessages = false
+            ;(f.raw[0].info as any).model.modelID = "older-model"
+            f.raw.find((m) => m.info.id === "R1")!.parts.push(...encrypted(tokens))
+            f.raw.find((m) => m.info.id === "R2")!.parts.push(...encrypted(retainedTokens))
+            await f.compress([f.outputRef("keepAA"), f.ref("R2")], "R1", "instruction")
+            const op = f.state.stagedOps[0]
+            assert.equal(op.tool, "compress")
+            assert.ok(
+                op.manageableMessageIds.includes("instruction"),
+                "the latest raw user is really removed",
+            )
+            assert.ok(
+                !op.manageableMessageIds.includes("R2"),
+                "the 3,000-token replay is really retained",
+            )
+            updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
+            assert.equal(f.state.overflowBoundEffects?.transaction?.requiresPValuation, true)
+            const rawBefore = structuredClone(f.raw)
+            const queueBefore = [...f.state.stagedOps]
+            const value = valueStagedQueueInProjectionCurrency({
+                state: f.state,
+                config: f.config,
+                logger: f.logger,
+                messages: f.raw,
+                compressionOmittedMessageIds: new Set(),
+                bind: projectionBindInputsFor(f.state, f.config, f.raw),
+            })
+            assert.deepEqual(f.raw, rawBefore, "valuation is clone-only")
+            assert.deepEqual(
+                f.state.stagedOps,
+                queueBefore,
+                "valuation does not consume the live queue",
+            )
+            return { plan: op.plannedDelta, value }
+        }
+        const control = await run(0)
+        const replay = await run(1000)
+        const withoutRetained = await run(1000, 0)
+        assert.equal(replay.plan - control.plan, 800)
+        assert.equal(replay.value.totalDelta - control.value.totalDelta, 800)
+        assert.equal(replay.value.preAnchorDelta - control.value.preAnchorDelta, 800)
+        assert.equal(replay.value.postAnchorDelta - control.value.postAnchorDelta, 0)
+        assert.equal(
+            replay.value.totalDelta,
+            withoutRetained.value.totalDelta,
+            "retained R cancels across the actual views",
+        )
+        assert.equal(replay.value.beforeTokens - withoutRetained.value.beforeTokens, 2400)
+        assert.equal(replay.value.afterTokens - withoutRetained.value.afterTokens, 2400)
     })
     it("T12: reading anchor's several steps add no R; post-reading multi-part R counts once", () => {
         const f = productionFixture()
