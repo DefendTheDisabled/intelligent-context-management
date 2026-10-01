@@ -82,11 +82,11 @@ if (showTopology || usedDeprecatedAlias) {
     const cell = (tokens: number) => ({ kind: "count", tokens }) as const
     const mock: TopologyInput = {
         bands: [
-            { text: cell(4200), tools: cell(18400), regions: { kind: "zero" }, blocks: cell(1900), managed: cell(12300), bodyProtected: cell(3100) },
-            { text: cell(3100), tools: cell(9600), regions: cell(2400), blocks: { kind: "zero" }, managed: cell(4100), bodyProtected: cell(2400) },
-            { text: cell(5800), tools: cell(14200), regions: { kind: "zero" }, blocks: { kind: "zero" }, managed: { kind: "zero" }, bodyProtected: cell(900) },
-            { text: cell(2700), tools: cell(7300), regions: cell(5100), blocks: { kind: "zero" }, managed: { kind: "zero" }, bodyProtected: { kind: "zero" } },
-            { text: cell(6400), tools: cell(22100), regions: cell(8800), blocks: { kind: "zero" }, managed: { kind: "zero" }, bodyProtected: cell(11200) },
+            { user: cell(1700), assistant: cell(600), reasoning: cell(1900), tools: cell(18400), regions: { kind: "zero" }, blocks: cell(1900), managed: cell(12300), bodyProtected: cell(3100) },
+            { user: cell(700), assistant: cell(300), reasoning: cell(2100), tools: cell(9600), regions: cell(2400), blocks: { kind: "zero" }, managed: cell(4100), bodyProtected: cell(2400) },
+            { user: cell(1200), assistant: cell(900), reasoning: cell(3700), tools: cell(14200), regions: { kind: "zero" }, blocks: { kind: "zero" }, managed: { kind: "zero" }, bodyProtected: cell(900) },
+            { user: cell(800), assistant: cell(400), reasoning: cell(1500), tools: cell(7300), regions: cell(5100), blocks: { kind: "zero" }, managed: { kind: "zero" }, bodyProtected: { kind: "zero" } },
+            { user: cell(2000), assistant: cell(600), reasoning: cell(3800), tools: cell(22100), regions: cell(8800), blocks: { kind: "zero" }, managed: { kind: "zero" }, bodyProtected: cell(11200) },
         ],
         fixed: { kind: "count", tokens: 31400 },
         disclosures: { withheldOutputs: 2 },

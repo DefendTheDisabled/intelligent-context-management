@@ -3003,7 +3003,7 @@ export function createChatMessageTransformHandler(
             // rulings drew. `currentStep` travels with it because the withholding this most
             // often reports is step-conditioned.
             if (topologyView.fixedCause !== undefined) {
-                logger.debug("Topology fixed tier withheld", {
+                slog.debug("Topology fixed tier withheld", {
                     cause: topologyView.fixedCause,
                     currentStep: state.currentStep,
                 })

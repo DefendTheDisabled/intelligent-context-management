@@ -61,7 +61,8 @@ import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
 import { bodyCounterId, countBody, resolveEpochBodyCounter } from "../state/ordinary-accounting"
 import { matchCallbackEnvelope } from "./async-task-return"
-import { generateStableId } from "./utils"
+import { generateStableId, isIcmGeneratedMessage } from "./utils"
+import { replaysEncrypted, replayedReasoning, reasoningAmountTokens, selectReplayedRequestModel, type ReplayedReasoning, type ReplayedRequestModel } from "../accounting/replayed-reasoning"
 import type { CompressSummary } from "../state/types"
 import { requestMatchesOrdinaryReading } from "../state/ordinary-counter-epoch"
 
@@ -208,11 +209,9 @@ export function firstReadingSharesBasis(
     // WITHHELD, and Opus-first/legacy-current wrongly ACCEPTED (the subtraction it exists to stop).
     //
     // The corroborated identity for a message is recorded by the real `chat.params` hook and keyed
-    // by assistant message id (`reading-provenance.ts:158-164`), so it is looked up here rather
-    // than synthesized. Absent a record the alias is used as-is, which is correct for an
-    // unregistered model (it qualifies nothing either way). LIMITATION, stated: a REGISTERED model
-    // whose reading predates provenance recording also resolves to no profile, and is therefore
-    // indistinguishable here from an unregistered one — `describeIdentity` returns `null` for both.
+    // by assistant message id, so it is looked up here rather than synthesized. If that process
+    // record is absent, only the lower-precedence evidence sources below may answer — never the
+    // bare alias. CP-ctx-067 B2 adds the already-saved binding as a bounded cold-resume source.
     const observed = firstReadingInfo?.id
         ? state.ordinaryRequestObservations?.get(firstReadingInfo.id)
         : undefined
@@ -233,7 +232,7 @@ export function firstReadingSharesBasis(
         binding && firstReadingInfo?.id && binding.reading?.messageId === firstReadingInfo.id
             ? binding.identity
             : undefined
-    // CP-ctx-058 L10d — THE THIRD SOURCE, and the only one that can answer after eviction.
+    // CP-ctx-058 L10d — THE THIRD SOURCE preserves the oldest preparation after eviction.
     //
     // Both sources above lean toward the RECENT end of the conversation while this consumer asks
     // about the OLDEST message: `ordinaryRequestObservations` is a 32-entry FIFO whose eviction
@@ -248,7 +247,7 @@ export function firstReadingSharesBasis(
     // would let this slot answer for a conflicted reading, converting a deliberate `unknown` into
     // an attribution — a semantic change wearing a bug fix's clothes.
     //
-    // LAST IN PRECEDENCE, so live evidence always wins and this can only fill a hole.
+    // After live evidence; CP-ctx-067 B2 adds a still-lower-precedence restart source below.
     //
     // CP-ctx-058 L10e — READ-ONLY NOW. The fill moved to `createReadingProvenanceHandler`, which
     // is the only writer; this function is a pure question again. L10d filled here, on the first
@@ -272,10 +271,19 @@ export function firstReadingSharesBasis(
         !observations?.has(firstReadingInfo.id)
             ? memo.identity
             : undefined
+    // CP-ctx-067 B2 item 3 — the already-saved binding attributes a cold first reading only
+    // under the SAME configured model, with unconflicted, known API identity. Never fill a
+    // recorded observation conflict. The existing profile comparison below still owns arithmetic.
+    const fromResumedBinding = binding &&
+        binding.identity.providerId === providerId && binding.identity.modelId === modelId &&
+        binding.conflicted !== true && binding.identity.apiModelId !== null &&
+        (!firstReadingInfo?.id || !observations?.has(firstReadingInfo.id))
+            ? binding.identity
+            : undefined
     const identity =
         observed && observed.providerId === providerId && observed.modelId === modelId
             ? observed
-            : (fromBinding ?? fromMemo)
+            : (fromBinding ?? fromMemo ?? fromResumedBinding)
     if (!identity) return "unknown"
 
     // CP-ctx-058 L4 fix (2 of 2) — COMPARE METADATA, NEVER RESOLVE AN EXECUTABLE.
@@ -299,9 +307,11 @@ export function firstReadingSharesBasis(
  * THE UNIT CENSUS (§2.2-§2.4) - the composition half
  * ============================================================================================== */
 
-/** §2.2's channel set. `prose` includes reasoning; the split is by OWNER PART, not by topic. */
+/** B2's prose split records the owner role and part kind, never the text's topic. */
 export type UnitChannel =
-    | "prose"
+    | "user-text"
+    | "assistant-text"
+    | "reasoning"
     | "tool-input"
     | "tool-input-framing"
     | "tool-result"
@@ -311,10 +321,17 @@ export type UnitChannel =
     | "block-carrier"
 
 /** §2.3's base columns. Named for the CONTAINER, not the direction (`tools` counts input too). */
-export type BaseColumn = "text" | "tools" | "regions" | "blocks"
+export type BaseColumn = "user" | "assistant" | "reasoning" | "tools" | "regions" | "blocks"
+export type OverlayColumn = Extract<BaseColumn, "tools" | "regions" | "blocks">
+export const isOverlayColumn = (column: BaseColumn): column is OverlayColumn =>
+    column === "tools" || column === "regions" || column === "blocks"
+export const emptyBaseColumns = (): Record<BaseColumn, number> =>
+    ({ user: 0, assistant: 0, reasoning: 0, tools: 0, regions: 0, blocks: 0 })
 
 export const CHANNEL_COLUMN: Readonly<Record<UnitChannel, BaseColumn>> = {
-    prose: "text",
+    "user-text": "user",
+    "assistant-text": "assistant",
+    reasoning: "reasoning",
     "tool-input": "tools",
     "tool-input-framing": "tools",
     "tool-result": "tools",
@@ -344,12 +361,18 @@ export interface Unit {
     readonly owner: UnitOwner
     readonly channel: UnitChannel
     readonly text: string
+    /** B1/B2: message-owned R is an amount, never tokenized text or a reasoning-part count. */
+    readonly replayedReasoning?: ReplayedReasoning
     /** §2.4: true iff THIS unit's current presented content is the product of a recorded ICM
      *  transformation OF THAT SAME UNIT. Never inherited from a sibling. */
     readonly managed: boolean
     /** For `tool-input` value units: the top-level member whose serialized value this is. */
     readonly inputKey?: string
 }
+
+/** All three informational consumers value message-owned R through the same job rule. */
+export const valueObservedUnit = (unit: Unit, counter: OrdinaryBodyCounter): number =>
+    unit.replayedReasoning ? reasoningAmountTokens(unit.replayedReasoning, "information") : countBody(counter, unit.text)
 
 /** Text that was observed but could not be attributed. Disclosed separately, never folded (§2.6). */
 export interface UnattributedSpan {
@@ -611,6 +634,8 @@ export interface CallbackVerdict {
 
 export interface CensusInput {
     readonly messages: readonly WithParts[]
+    /** Pre-management configured request identity; absent standalone callers select from messages. */
+    readonly requestModel?: ReplayedRequestModel | null
     readonly activeTable?: ActiveRepresentationTable
     /**
      * SUPPLYING A SNAPSHOT INPUT IS WHAT MARKS ITS CLASS WALKED. An empty map or array means
@@ -676,6 +701,7 @@ export function censusComposition(input: CensusInput): CensusComposition {
     const nonText: NonTextItem[] = []
     const incomplete: string[] = []
     const { messages, activeTable, activeBlocks, callbacks } = input
+    const requestModel = input.requestModel === undefined ? selectReplayedRequestModel(messages) : input.requestModel
 
     if (!activeBlocks) incomplete.push("block-carrier")
     if (!callbacks) incomplete.push("callback-envelope", "callback-region")
@@ -712,6 +738,8 @@ export function censusComposition(input: CensusInput): CensusComposition {
             continue
         }
 
+        // Certified block carriers above remain blocks. Other ICM injections are not prose.
+        if (isIcmGeneratedMessage(message)) continue
         const parts = Array.isArray(message.parts) ? (message.parts as any[]) : []
         for (const part of parts) {
             // CP-ctx-064 C1 — OpenCode does not serialize ignored USER text to the provider
@@ -810,7 +838,8 @@ export function censusComposition(input: CensusInput): CensusComposition {
             if (part?.type === "text" || part?.type === "reasoning") {
                 const text: unknown = part.text
                 if (typeof text === "string" && text.length > 0) {
-                    units.push({ owner: owner(), channel: "prose", text, managed: false })
+                    const channel = part.type === "reasoning" ? "reasoning" : message.info.role === "user" ? "user-text" : "assistant-text"
+                    units.push({ owner: owner(), channel, text, managed: false })
                 }
                 continue
             }
@@ -827,6 +856,7 @@ export function censusComposition(input: CensusInput): CensusComposition {
                 })
             }
         }
+        if (replaysEncrypted(message, requestModel)) units.push({ owner: { messageId }, channel: "reasoning", text: "", replayedReasoning: replayedReasoning(message), managed: false })
     }
 
     return { units, unattributed, nonText, incomplete }
@@ -834,7 +864,7 @@ export function censusComposition(input: CensusInput): CensusComposition {
 
 /** §2.3 aggregation. Returns raw character sums; valuation under a counter identity is §2.7. */
 export function baseColumnChars(units: readonly Unit[]): Readonly<Record<BaseColumn, number>> {
-    const totals: Record<BaseColumn, number> = { text: 0, tools: 0, regions: 0, blocks: 0 }
+    const totals = emptyBaseColumns()
     for (const unit of units) totals[CHANNEL_COLUMN[unit.channel]] += unit.text.length
     return totals
 }
@@ -842,18 +872,18 @@ export function baseColumnChars(units: readonly Unit[]): Readonly<Record<BaseCol
 /**
  * §2.4's overlay: an *of-which* over the SAME units, never added to a base column.
  *
- * `text` is absent from the return by construction, not by omission: prose carries no tool-body
+ * Prose columns are absent from the return by construction: prose carries no tool-body
  * operation, and a compressed range appears as a `blocks` carrier rather than as managed prose
  * (§3.1's subset invariants).
  */
 export function managedOverlayChars(
     units: readonly Unit[],
-): Readonly<Record<Exclude<BaseColumn, "text">, number>> {
+): Readonly<Record<OverlayColumn, number>> {
     const totals = { tools: 0, regions: 0, blocks: 0 }
     for (const unit of units) {
         if (!unit.managed) continue
         const column = CHANNEL_COLUMN[unit.channel]
-        if (column === "text") continue
+        if (!isOverlayColumn(column)) continue
         totals[column] += unit.text.length
     }
     return totals
@@ -1042,7 +1072,7 @@ export type ValuedCensus =
           readonly counterState: "validated" | "declared-fallback"
           readonly counterId: string
           readonly columns: Readonly<Record<BaseColumn, number>>
-          readonly overlay: Readonly<Record<Exclude<BaseColumn, "text">, number>>
+          readonly overlay: Readonly<Record<OverlayColumn, number>>
       }
     | { readonly kind: "unavailable"; readonly cause: string }
 
@@ -1111,14 +1141,14 @@ export function valueCensus(
         return { kind: "unavailable", cause: decision.cause }
     }
 
-    const columns: Record<BaseColumn, number> = { text: 0, tools: 0, regions: 0, blocks: 0 }
+    const columns = emptyBaseColumns()
     const overlay = { tools: 0, regions: 0, blocks: 0 }
     try {
         for (const unit of census.units) {
-            const value = countBody(decision.counter, unit.text)
+            const value = valueObservedUnit(unit, decision.counter)
             const column = CHANNEL_COLUMN[unit.channel]
             columns[column] += value
-            if (unit.managed && column !== "text") overlay[column] += value
+            if (unit.managed && isOverlayColumn(column)) overlay[column] += value
         }
     } catch {
         return { kind: "unavailable", cause: COUNTER_CAUSES.countFailed }

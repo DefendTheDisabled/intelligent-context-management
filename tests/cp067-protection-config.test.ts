@@ -714,15 +714,21 @@ describe("CP-ctx-067 T7 — the prompt describes only the configured kinds", () 
     })
 })
 
-describe("CP-ctx-067 T7 — all-on renders are byte-identical to 149f6fa's", () => {
+describe("CP-ctx-067 T7 — all-on renders map exactly back to 149f6fa's", () => {
     const baseline = JSON.parse(
         readFileSync(join(ROOT, "tests", "fixtures", "cp067-system-prompt-149f6fa.json"), "utf8"),
     ) as { variants: Record<string, string>; fullAllOnOptimize: string }
+    const partB = JSON.parse(
+        readFileSync(join(ROOT, "tests", "fixtures", "cp067-system-prompt-part-b.json"), "utf8"),
+    ) as { variants: Record<string, string>; fullAllOnOptimize: string }
     // §A3.5.3 is an unconditional wording change inside the `promotion-enabled` CLI list, so no
     // configuration can reproduce 149f6fa's bytes where that list renders. The comparison
-    // therefore maps that one approved line back before hashing — and only that line.
+    // maps that line and B2's one approved legend clause back; all other bytes must stand.
     const CLI_OLD = "make protected outputs eligible during management"
     const CLI_NEW = "make protected content eligible during management"
+    const LEGEND_OLD = "`text` is prose and reasoning"
+    const LEGEND_NEW = "`user` and `assistant` are message text by role; `reasoning` is your earlier reasoning"
+    const mappedBack = (text: string) => text.replace(CLI_NEW, CLI_OLD).replace(LEGEND_NEW, LEGEND_OLD)
     const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex")
     const fence = cp067Fence("A3.5.3")
 
@@ -746,6 +752,7 @@ describe("CP-ctx-067 T7 — all-on renders are byte-identical to 149f6fa's", () 
     it("every one of the 128 captured variants, with the four flags on", () => {
         const keys = Object.keys(baseline.variants)
         assert.equal(keys.length, 128, "FIXTURE GUARD: all variants captured")
+        assert.deepEqual(Object.keys(partB.variants), keys, "the regenerated fixture covers exactly the same flags")
         let mapped = 0
         for (const key of keys) {
             const flags: any = Object.fromEntries(
@@ -758,7 +765,9 @@ describe("CP-ctx-067 T7 — all-on renders are byte-identical to 149f6fa's", () 
             const occurrences = text.split(CLI_NEW).length - 1
             assert.ok(occurrences <= 1, key)
             if (occurrences === 1) mapped++
-            assert.equal(sha(text.replace(CLI_NEW, CLI_OLD)), baseline.variants[key], key)
+            assert.equal(text.split(LEGEND_NEW).length - 1, 1, "the exact approved legend occurs once: " + key)
+            assert.equal(sha(text), partB.variants[key], "raw Part B render: " + key)
+            assert.equal(sha(mappedBack(text)), baseline.variants[key], "nothing else changed: " + key)
         }
         assert.ok(
             mapped > 0 && mapped < keys.length,
@@ -796,9 +805,11 @@ describe("CP-ctx-067 T7 — all-on renders are byte-identical to 149f6fa's", () 
             protectedUserMessages: true,
             ...ALL_ON_FLAGS,
         } as ToolFlags
-        const expected = baseline.fullAllOnOptimize.replace(CLI_OLD, CLI_NEW)
+        const expected = baseline.fullAllOnOptimize.replace(CLI_OLD, CLI_NEW).replace(LEGEND_OLD, LEGEND_NEW)
         assert.notEqual(expected, baseline.fullAllOnOptimize, "FIXTURE GUARD: the line was present")
         assert.equal(renderSystemPrompt(flags), expected)
+        assert.equal(renderSystemPrompt(flags), partB.fullAllOnOptimize)
+        assert.equal(mappedBack(partB.fullAllOnOptimize), baseline.fullAllOnOptimize)
     })
 })
 

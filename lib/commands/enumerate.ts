@@ -1338,7 +1338,9 @@ export function renderMessageRow(
     const ref = state.messageRefs?.byRawId?.get(msg.messageId) ?? msg.messageId
 
     const classes: string[] = []
-    if (msg.columns.text > 0) classes.push(`text ~${formatTopologyTokens(msg.columns.text)}`)
+    const textTokens = msg.columns.user + msg.columns.assistant
+    if (textTokens > 0) classes.push(`text ~${formatTopologyTokens(textTokens)}`)
+    if (msg.columns.reasoning > 0) classes.push(`reasoning ~${formatTopologyTokens(msg.columns.reasoning)}`)
     if (msg.columns.tools > 0)
         classes.push(`tools ~${formatTopologyTokens(msg.columns.tools)} (${msg.toolCount})`)
     if (msg.columns.regions > 0)

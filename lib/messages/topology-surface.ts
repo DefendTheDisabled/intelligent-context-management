@@ -27,18 +27,20 @@ const ZERO = "\u2014"
  * is reported rather than reproduced. See the implementation note in the CP record.
  */
 const EDGE = {
-    text: 20,
-    tools: 29,
-    regions: 38,
-    blocks: 47,
-    sep1: 49,
-    managed: 57,
-    sep2: 59,
-    bodyProtected: 74,
+    user: 20,
+    assistant: 31,
+    reasoning: 42,
+    tools: 51,
+    regions: 60,
+    blocks: 69,
+    sep1: 71,
+    managed: 79,
+    sep2: 81,
+    bodyProtected: 96,
 } as const
 
-/** §3.1 — `fixed` is non-positional: its value shares the `text` edge and its label follows at 24. */
-const FIXED_VALUE_EDGE = EDGE.text
+/** `fixed` is non-positional: it keeps its old edge and label, below the first prose column. */
+const FIXED_VALUE_EDGE = EDGE.user
 const FIXED_LABEL_COLUMN = 24
 const FIXED_LABEL = "system prompt, tool definitions"
 
@@ -68,7 +70,9 @@ export type TopologyCell =
 
 /** One band row. `bodyProtected` absent ⇒ the column and its separator are omitted (§3.2, §5.2). */
 export interface TopologyBand {
-    readonly text: TopologyCell
+    readonly user: TopologyCell
+    readonly assistant: TopologyCell
+    readonly reasoning: TopologyCell
     readonly tools: TopologyCell
     readonly regions: TopologyCell
     readonly blocks: TopologyCell
@@ -231,7 +235,9 @@ function placeRight(line: string, edge: number, text: string): string {
 
 function renderHeader(withBodyProtected: boolean): string {
     let line = "band"
-    line = placeRight(line, EDGE.text, "text")
+    line = placeRight(line, EDGE.user, "user")
+    line = placeRight(line, EDGE.assistant, "assistant")
+    line = placeRight(line, EDGE.reasoning, "reasoning")
     line = placeRight(line, EDGE.tools, "tools")
     line = placeRight(line, EDGE.regions, "regions")
     line = placeRight(line, EDGE.blocks, "blocks")
@@ -244,7 +250,9 @@ function renderHeader(withBodyProtected: boolean): string {
 
 function renderBand(label: string, band: TopologyBand, withBodyProtected: boolean): string {
     let line = label
-    line = placeRight(line, EDGE.text, cellText(band.text))
+    line = placeRight(line, EDGE.user, cellText(band.user))
+    line = placeRight(line, EDGE.assistant, cellText(band.assistant))
+    line = placeRight(line, EDGE.reasoning, cellText(band.reasoning))
     line = placeRight(line, EDGE.tools, cellText(band.tools))
     line = placeRight(line, EDGE.regions, cellText(band.regions))
     line = placeRight(line, EDGE.blocks, cellText(band.blocks))

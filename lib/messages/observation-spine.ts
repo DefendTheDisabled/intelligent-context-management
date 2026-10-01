@@ -37,7 +37,6 @@
 
 import type { WithParts } from "../state"
 import type { ActiveRepresentationTable } from "../state/types"
-import { countBody } from "../state/ordinary-accounting"
 import { toolPartKey } from "../state/utils"
 import {
     bodyOperabilityOf,
@@ -50,6 +49,9 @@ import type { ActiveAsyncRegion } from "./async-task-return"
 import { isIcmGeneratedMessage } from "./utils"
 import {
     CHANNEL_COLUMN,
+    valueObservedUnit,
+    emptyBaseColumns,
+    isOverlayColumn,
     COUNTER_CAUSES,
     type BaseColumn,
     type CensusComposition,
@@ -501,7 +503,7 @@ export function buildObservationSpine(input: {
         let bucket = perMessage.get(id)
         if (!bucket) {
             bucket = {
-                columns: { text: 0, tools: 0, regions: 0, blocks: 0 },
+                columns: emptyBaseColumns(),
                 managed: 0,
                 tools: new Set<string>(),
                 regions: new Set<string>(),
@@ -514,14 +516,14 @@ export function buildObservationSpine(input: {
 
     try {
         for (const unit of census.units) {
-            const value = countBody(decision.counter, unit.text)
+            const value = valueObservedUnit(unit, decision.counter)
             const column = CHANNEL_COLUMN[unit.channel]
             const owner = unit.owner
             const bucket = messageBucket(owner.messageId)
             bucket.columns[column] += value
-            // §2.4's overlay excludes `text`, exactly as `valueCensus` does: prose carries no
+            // §2.4's overlay excludes prose, exactly as `valueCensus` does: prose carries no
             // occurrence to attribute a transformation to.
-            if (unit.managed && column !== "text") bucket.managed += value
+            if (unit.managed && isOverlayColumn(column)) bucket.managed += value
 
             const key = occurrenceKeyOf(owner)
             if (key === null) continue
@@ -606,7 +608,7 @@ export function buildObservationSpine(input: {
 
     const messages: SpineMessage[] = messageIds.map((id, ordinal) => {
         const bucket = perMessage.get(id)
-        const columns = bucket?.columns ?? { text: 0, tools: 0, regions: 0, blocks: 0 }
+        const columns = bucket?.columns ?? emptyBaseColumns()
         return {
             messageId: id,
             ordinal,
@@ -619,7 +621,7 @@ export function buildObservationSpine(input: {
             regionCount: bucket?.regions.size ?? 0,
             blockCount: bucket?.blocks.size ?? 0,
             managed: bucket?.managed ?? 0,
-            total: columns.text + columns.tools + columns.regions + columns.blocks,
+            total: columns.user + columns.assistant + columns.reasoning + columns.tools + columns.regions + columns.blocks,
         }
     })
 

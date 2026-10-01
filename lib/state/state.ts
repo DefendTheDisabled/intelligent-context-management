@@ -567,13 +567,9 @@ export async function restoreFromPersistence(
     // B1/B3 are current-transcript projections, never evidence restored from the sidecar.
     state.replayedRequestModel = null
     state.nextRequestEstimate = null
-    // CP-ctx-058 L10d — CLEARED WITH THE OBSERVATIONS IT STANDS IN FOR, deliberately.
-    //
-    // The memo repairs eviction, not resume. `context-observation.ts` states the cold-resume
-    // limitation ("a REGISTERED model whose reading predates provenance recording … resolves to no
-    // profile"), and retaining a memo here would silently widen the fix into that separate case —
-    // a behaviour change wearing a bug fix's clothes. Resume keeps exactly the evidence it kept
-    // before: the validated binding on the line above.
+    // The memo still repairs process-local eviction and is cleared on resume. CP-ctx-067 B2
+    // attributes a cold first reading from the already-saved validated binding instead, under
+    // configured-model, conflict, API-identity and counter-profile gates; no memo is persisted.
     state.firstReadingIdentityMemo = null
     // Bare pre-binding v6 may carry ONLY incumbent legacy arithmetic. A malformed evidence
     // record or an old modern descriptor is not a legacy migration witness.

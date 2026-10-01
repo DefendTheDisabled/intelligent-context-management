@@ -63,12 +63,13 @@ import { buildTopologyObservation } from "./topology-observation"
 import { renderTopology, renderTopologyUnavailable } from "./topology-surface"
 import { buildObservationSpine, type ObservationSpine } from "./observation-spine"
 import { isUserAuthoredMessage, regionGrantKey } from "./utils"
+import { selectReplayedRequestModel } from "../accounting/replayed-reasoning"
 
 export interface TopologyAdapterInput {
     readonly state: SessionState
     /** §2.1's pipeline point: post-management, post-overflow, pre-ICM-injection. */
     readonly presented: readonly WithParts[]
-    /** The pre-management stored array — ONLY for the `fixed` tier's two endpoints (§2.6). */
+    /** Pre-management stored array: fixed endpoints and B1's configured request identity. */
     readonly raw: readonly WithParts[]
     readonly activeTable: ActiveRepresentationTable
     /**
@@ -338,6 +339,7 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
     // --- the census over the PRESENTED array --------------------------------------------------
     const censusInput: CensusInput = {
         messages: presented,
+        requestModel: selectReplayedRequestModel(raw),
         activeTable,
         activeBlocks,
         callbacks,

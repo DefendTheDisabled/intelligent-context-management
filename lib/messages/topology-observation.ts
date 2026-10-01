@@ -27,8 +27,7 @@ import type {
     FixedTierValue,
     Unit,
 } from "./context-observation"
-import { CHANNEL_COLUMN } from "./context-observation"
-import { countBody } from "../state/ordinary-accounting"
+import { CHANNEL_COLUMN, valueObservedUnit, isOverlayColumn } from "./context-observation"
 import { bandForOrdinal } from "./topology-surface"
 import type {
     FixedValue,
@@ -78,7 +77,9 @@ export interface TopologyObservationInput {
 }
 
 interface BandAccumulator {
-    text: number
+    user: number
+    assistant: number
+    reasoning: number
     tools: number
     regions: number
     blocks: number
@@ -90,7 +91,9 @@ interface BandAccumulator {
 }
 
 const emptyBand = (): BandAccumulator => ({
-    text: 0,
+    user: 0,
+    assistant: 0,
+    reasoning: 0,
     tools: 0,
     regions: 0,
     blocks: 0,
@@ -182,7 +185,7 @@ export function buildTopologyObservation(
 
         let value: number
         try {
-            value = countBody(decision.counter, unit.text)
+            value = valueObservedUnit(unit, decision.counter)
         } catch {
             // §2.7: a counting failure withholds the NUMBER, not the process. `countBody` throws by
             // design because ordinary accounting must fail loudly; a diagnostic has the opposite duty.
@@ -193,7 +196,7 @@ export function buildTopologyObservation(
         const column: BaseColumn = CHANNEL_COLUMN[unit.channel]
         acc[column] += value
 
-        if (unit.managed && column !== "text") {
+        if (unit.managed && isOverlayColumn(column)) {
             if (column === "tools") acc.managedTools += value
             else if (column === "regions") acc.managedRegions += value
             else acc.managedBlocks += value
@@ -208,7 +211,9 @@ export function buildTopologyObservation(
 
     const rows = bands.map((acc): TopologyBand => {
         const base: TopologyBand = {
-            text: cell(acc.text),
+            user: cell(acc.user),
+            assistant: cell(acc.assistant),
+            reasoning: cell(acc.reasoning),
             tools: cell(acc.tools),
             regions: cell(acc.regions),
             blocks: cell(acc.blocks),
