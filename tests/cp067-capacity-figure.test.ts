@@ -397,6 +397,11 @@ describe("CP-ctx-067 T15/T16 — entry and hold on N", () => {
                 const entries = f.events.filter((e) => e.message === "Management cycle entered")
                 assert.equal(entries.length, 1)
                 const fields = entries[0].fields
+                assert.deepEqual(
+                    Object.keys(fields).slice(0, 3),
+                    ["thresholdPct", "cycleCount", "phaseReason"],
+                    "strict cycles/timeline field readers require this prefix order",
+                )
                 assert.equal(fields.phaseReason, "capacity-threshold")
                 assert.equal(fields.source, "capacity-figure")
                 assert.equal(fields.cycleCount, f.state.contextAwareness.managementCycleCount)
