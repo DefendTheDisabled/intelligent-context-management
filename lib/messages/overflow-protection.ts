@@ -1036,6 +1036,7 @@ export function applyOverflowProtection(
     resolveUnwithheldActive?: () => ActiveRepresentationTable,
 ): OverflowProtectionResult {
     state.overflowEventThisStep = false
+    state.nextRequestEstimate = null
     let active: ActiveRepresentationTable | undefined
     const resolveActive = (): ActiveRepresentationTable => active ??= resolveUnwithheldActive?.() ?? buildManagementActiveView(state, messages,
         messages.flatMap((message) => message.parts.flatMap((part) => part.type === "tool" ? [part.callID] : [])), new Set())
@@ -1080,6 +1081,18 @@ export function applyOverflowProtection(
         recoveryTarget,
         effectiveBoundary,
     } = projection
+    const nextRequestCount = (projected: number) => Math.max(0,
+        projected - projection.components.futureIcmInjection - projection.components.messageIdTags)
+    const retainNextRequestEstimate = (projected: number): void => {
+        const transaction = boundProjectionTransaction(state)
+        state.nextRequestEstimate = {
+            count: nextRequestCount(projected),
+            currency: transaction?.currency.identity ?? counter.kind,
+            // An unbound standalone call can size the context, but proves no E/P agreement.
+            requiresPValuation: transaction?.requiresPValuation ?? true,
+            imageMediaTokens: projection.components.imageMediaTokens,
+        }
+    }
 
     if (
         !state.overflowMarginConfigWarned &&
@@ -1102,9 +1115,6 @@ export function applyOverflowProtection(
         triggerThreshold,
         recoveryTarget,
         effectiveBoundary,
-        // §2.5: surface the exact reasoning added back, distinct from components, for
-        // log-verifiability (anti-confabulation / feat-verify standard).
-        reasoningCarry: projection.components.reasoningCarry,
         // §8: the resolved overflow tokenizer (o200k / claude2x<factor> / bytelen / claude2), so the
         // tokenizer choice is log-verifiable in feat-verify.
         overflowTokenizer: counter.kind,
@@ -1125,7 +1135,9 @@ export function applyOverflowProtection(
         boundProjectionOrigin: state.overflowBoundEffects?.transaction?.origin ?? null,
         boundProjectionScope: state.overflowBoundEffects?.transaction?.countedScope ?? null,
         ...(degradationLogFields(state.overflowBoundEffects?.transaction?.degradation) ?? {}),
-        components: projection.components,
+        nextRequestEstimate: nextRequestCount(projectedBefore),
+        // Flat fields survive Logger's large-object elision.
+        ...projection.components,
     })
 
     if (projectedBefore <= triggerThreshold) {
@@ -1146,6 +1158,7 @@ export function applyOverflowProtection(
             }
             state.overflowEventThisStep = true
         }
+        retainNextRequestEstimate(projectedBefore)
         return {
             triggered: false,
             withheldCount: 0,
@@ -1185,6 +1198,7 @@ export function applyOverflowProtection(
                     effectiveBoundary,
                 },
             )
+            retainNextRequestEstimate(projectedBefore)
             return {
                 triggered: false,
                 withheldCount: 0,
@@ -1249,6 +1263,7 @@ export function applyOverflowProtection(
                 warnings: warnings.map((w) => w.kind),
             },
         )
+        retainNextRequestEstimate(projectedBefore)
         return {
             triggered: true,
             withheldCount: 0,
@@ -1389,6 +1404,7 @@ export function applyOverflowProtection(
         enterOverflowPhase(state, projectedAfter, logger)
     }
 
+    retainNextRequestEstimate(projectedAfter)
     return {
         triggered: true,
         withheldCount: selected.length,

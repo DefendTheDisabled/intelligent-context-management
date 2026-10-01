@@ -14,6 +14,7 @@ import {
 } from "../state/staged-queue"
 import { formatSignedTopologyTokens, formatTopologyTokens } from "../messages/topology-surface"
 import { getDisplayCeiling, getEffectiveInputBoundary, isMessageOutsideModelView } from "../shared-utils"
+import { getCapacityFigure } from "../state/context-count"
 import { formatManagedItemsList, formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { parseCompoundRef } from "../messages/utils"
 import { resolvePreserveParents } from "../state/preserve-parent-resolver"
@@ -475,7 +476,8 @@ export function buildQueuedProjectionLines(
         `Queue: ${totals.opCount} operation${totals.opCount === 1 ? "" : "s"}, ~${formatSignedTopologyTokens(plannedTotal)} planned.`,
     ]
 
-    const lastTokens = state.contextAwareness.lastTokenCount
+    const figure = getCapacityFigure(state)
+    const lastTokens = figure?.count ?? null
     const displayCeiling = getDisplayCeiling(state)
     if (lastTokens === null || displayCeiling <= 0) {
         return lines
@@ -485,6 +487,10 @@ export function buildQueuedProjectionLines(
     const projectedPct = Math.round((projectedTokens / displayCeiling) * 100)
     const currentPct = Math.round((lastTokens / displayCeiling) * 100)
     const boundary = getEffectiveInputBoundary(state, config) ?? state.modelContextLimit ?? displayCeiling
+    if (figure?.currency.kind === "projection" && figure.requiresPValuation) {
+        lines.push(`Currently: ~${currentPct}% (~${formatTopologyTokens(Math.max(0, boundary - lastTokens))} before model input limit).`)
+        return lines
+    }
     const remaining = Math.max(0, boundary - projectedTokens)
     lines.push(
         `Projected after execution: ~${projectedPct}% (~${formatTopologyTokens(remaining)} before model input limit) — currently ~${currentPct}%.`,

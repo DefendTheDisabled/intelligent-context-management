@@ -10,6 +10,7 @@ import { resolveEnrolledContextAwarenessPolicy, type PluginConfig } from "../con
 import type { ManagementMode, SessionState } from "../state"
 import { formatContextFigure } from "../messages/inject"
 import { formatTopologyTokens } from "../messages/topology-surface"
+import { getCapacityFigure } from "../state/context-count"
 import type { CommandResult } from "./types"
 
 export interface ContextStatusContext {
@@ -32,7 +33,7 @@ export const CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE =
  */
 export function formatContextReadout(state: SessionState, config: PluginConfig): string {
     if (!config.contextAwareness.enabled) return CONTEXT_STATUS_DISABLED_MESSAGE
-    if (state.contextAwareness.lastTokenCount === null) return NO_USAGE_READING_MESSAGE
+    if (!getCapacityFigure(state)) return NO_USAGE_READING_MESSAGE
     if (!state.modelContextLimit) return UNKNOWN_CONTEXT_LIMIT_MESSAGE
     return formatContextFigure(state, config) || NO_USAGE_READING_MESSAGE
 }

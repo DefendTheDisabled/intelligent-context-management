@@ -547,6 +547,17 @@ export interface OverflowProjectionSnapshot {
     outcome: OverflowOutcome
 }
 
+/** CP-ctx-067 B3: this step's current-context figure, NOT a new projection base.
+ * Process-local; nothing here enters the closed saved-state codec. */
+export interface NextRequestEstimate {
+    count: number
+    /** The projection's arithmetic identity, not the ordinary epoch's. */
+    currency: string
+    /** Without proof of E/P agreement a staging result must withhold its after amount. */
+    requiresPValuation: boolean
+    imageMediaTokens: number
+}
+
 export interface OverflowWarning {
     kind: "prevention-failed"
     message: string
@@ -555,8 +566,9 @@ export interface OverflowWarning {
 export interface ContextAwareness {
     /** Reasoning-EXCLUSIVE authoritative base (D = input+output+cache.read+cache.write). Pairs
      *  with overflowReasoningCarry (CP-ICM-reasoning-token-overflow-accounting): the overflow
-     *  projection base is lastTokenCount + overflowReasoningCarry. Display/thresholds/accumulation
-     *  consume lastTokenCount alone (reasoning-exclusive, TUI-compatible). */
+     *  projection base is lastTokenCount + overflowReasoningCarry. Accounting and accumulation
+     *  keep this stored count; CP-ctx-067 B3 selects a separate current-context figure for display
+     *  and injection-time capacity decisions. */
     lastTokenCount: number | null
     /** Source of lastTokenCount: provider usage (`measured`) or ICM representation arithmetic
      *  (`derived`). null exactly when lastTokenCount is null. */
@@ -703,6 +715,8 @@ export interface SessionState {
      * `null` exactly when `lastTokenCount` is null — the sole writer keeps the two in step.
      */
     contextCountBasis: ContextCountBasis | null
+    /** CP-ctx-067 B3: current-step projection less its two injection allowances. */
+    nextRequestEstimate: NextRequestEstimate | null
     sessionId: string | null
     isSubAgent: boolean
     /** Cached agent name from chat.message hook — used for enablement checks */

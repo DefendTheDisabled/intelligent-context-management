@@ -227,6 +227,9 @@ export function anchorPartSide(message: WithParts, part: unknown): AnchorPartSid
 }
 
 export function resetOnCompaction(state: SessionState, logger?: Logger): void {
+    // B1/B3: a replacement transcript invalidates current-step projections, not the saved count.
+    state.replayedRequestModel = null
+    state.nextRequestEstimate = null
     // Request attempts do not survive compaction; the accepted binding stays with the retained count.
     state.ordinaryRequestObservations.clear()
     // CP-ctx-058 L10e — CLEARED WITH THE STORE IT STANDS IN FOR, completing the lifecycle L10d

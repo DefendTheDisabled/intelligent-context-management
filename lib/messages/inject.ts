@@ -48,6 +48,7 @@ import { TASK_FOLD_LINE } from "./task-fold-line"
 import { buildStarvationFooter, type EligiblePopulation, type EnabledBodyOperations } from "./starvation-footer"
 import { formatTopologyTokens } from "./topology-surface"
 import { reRefinementGrantRequired } from "./body-protected"
+import { getCapacityFigure, getCapacityThresholdPct } from "../state/context-count"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -59,10 +60,7 @@ export const formatTokenCount = (tokens: number): string => {
 // This is separate from displayPct (against the display ceiling: limit.input || contextLimit)
 // which is what the model sees.
 const getThresholdPct = (state: SessionState): number => {
-    if (state.contextAwareness.lastTokenCount === null) return 0
-    if (state.modelContextLimit === undefined || state.modelContextLimit === 0) return 0
-    const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit
-    return Math.round((state.contextAwareness.lastTokenCount / usable) * 100)
+    return getCapacityThresholdPct(state)
 }
 
 // Compute remaining tokens before the effective input boundary ICM is protecting.
@@ -70,17 +68,18 @@ export const getRemainingBeforeCompaction = (
     state: SessionState,
     config: PluginConfig,
 ): number | null => {
-    if (state.contextAwareness.lastTokenCount === null) return null
+    const figure = getCapacityFigure(state)
+    if (!figure) return null
     const boundary = getEffectiveInputBoundary(state, config)
     if (!boundary || boundary === 0) return null
-    return Math.max(0, boundary - state.contextAwareness.lastTokenCount)
+    return Math.max(0, boundary - figure.count)
 }
 
 // Format the boundary-headroom suffix for context status strings.
 const formatCompactionSuffix = (state: SessionState, config: PluginConfig): string => {
     const remaining = getRemainingBeforeCompaction(state, config)
     if (remaining === null) return ""
-    const isEstimate = state.contextAwareness.lastTokenCountProvenance === "derived"
+    const isEstimate = getCapacityFigure(state)?.provenance === "derived"
     const estimateNote = isEstimate ? ", ICM-derived estimate" : ""
     return ` | ~${formatTopologyTokens(remaining)} before model input limit${estimateNote}`
 }
@@ -89,18 +88,17 @@ const formatCompactionSuffix = (state: SessionState, config: PluginConfig): stri
 // their one-shot latches are layered on top by buildContextStatus only when status is injected.
 export const formatContextFigure = (state: SessionState, config: PluginConfig): string => {
     if (!config.contextAwareness.enabled) return ""
-    if (
-        state.contextAwareness.lastTokenCount === null ||
-        state.contextAwareness.lastUsagePct === null
-    )
-        return ""
+    const figure = getCapacityFigure(state)
+    if (!figure || (figure.currency.kind === "ordinary" && state.contextAwareness.lastUsagePct === null)) return ""
     if (state.modelContextLimit === undefined || state.modelContextLimit === 0) return ""
 
-    // Approximation follows the stored count's source, not the presence of a management tool.
-    const isDerived = state.contextAwareness.lastTokenCountProvenance === "derived"
+    // Approximation follows the selected amount's provenance, not management-tool presence.
+    const isDerived = figure.provenance === "derived"
     const approx = isDerived ? "~" : ""
-    const displayPct = state.contextAwareness.lastUsagePct
-    const used = `${approx}${formatTopologyTokens(state.contextAwareness.lastTokenCount)}`
+    const displayPct = figure.currency.kind === "projection"
+        ? Math.round(figure.count / getDisplayCeiling(state) * 100)
+        : state.contextAwareness.lastUsagePct
+    const used = `${approx}${formatTopologyTokens(figure.count)}`
     // Display ceiling (limit.input || contextLimit) so used/limit/% is coherent for input-limited
     // models (e.g. 84K/258K (33%), not 84K/400K (33%)) — CP-ICM-displaypct-input-ceiling.
     const limit = formatTopologyTokens(getDisplayCeiling(state))
@@ -119,7 +117,7 @@ const buildContextStatus = (
 ): string => {
     const contextFigure = formatContextFigure(state, config)
     if (!contextFigure) return ""
-    const lastTokenCount = state.contextAwareness.lastTokenCount
+    const lastTokenCount = getCapacityFigure(state)?.count ?? null
     const modelContextLimit = state.modelContextLimit
     if (lastTokenCount === null || modelContextLimit === undefined) return ""
     const figureBody = contextFigure.slice(0, -1)
@@ -887,14 +885,15 @@ const resolvePostOverflowDisposition = (
     thresholds: EnrolledContextAwarenessPolicy["thresholds"],
     logger: Logger,
 ): void => {
-    if (!state.cooldownPending) return
-
     const exitTier = state.lastExitTier
     const terminalGrade = exitTier === 2 ? (state.turnBoundaryVoluntary ? "V" : "I") : null
     const thresholdPct = getThresholdPct(state)
     const pathABinds = thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
 
-    if (pathABinds) {
+    if (pathABinds && state.contextAwareness.managementPhaseActive) {
+        // B3 PATH A holds on EVERY high-figure step, not just when unwinding an exit.
+        state.stepsSinceManagement = 0
+        if (!state.cooldownPending) return
         stayOpenManagementPhase(state)
         if (exitTier === 2) {
             // The terminal turn ended even though capacity authority keeps the phase open.
@@ -908,6 +907,8 @@ const resolvePostOverflowDisposition = (
         })
         return
     }
+
+    if (!state.cooldownPending) return
 
     const applied = state.phaseHadManagementTool
     const queued = state.stagedOps.length > 0

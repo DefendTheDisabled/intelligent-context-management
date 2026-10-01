@@ -60,7 +60,7 @@ import {
     selectProviderReading,
     type ReconciliationDiagnostics,
 } from "./messages/sync"
-import { checkSession, setContextCount } from "./state"
+import { checkSession, setContextCount, getCapacityFigure, getCapacityThresholdPct } from "./state"
 import {
     buildOrdinaryCounterEpoch,
     hasStaleOrdinaryEpochOperation,
@@ -985,7 +985,7 @@ export function updateContextUsage(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     isNewTurn: boolean,
-): void {
+): boolean {
     // C-4 — retire LAST step's counter identity before any guard can return.
     //
     // Cleared at entry rather than on each early-return path, and the difference is not
@@ -1028,17 +1028,19 @@ export function updateContextUsage(
     // phase decision by itself; the enabled path below hands the same selected reading to the
     // pure reconciliation.
     const ordinary = observeOrdinaryCurrency(state, messages)
+    // B3: carry the accounting decision's freeze to the late capacity-entry seam.
+    const freezeOrdinaryDecisions = ordinary.currency?.requestMismatch === true
 
     // --- guards / preconditions (CP-038 §2.8 PA-1: these STAY here) --------
     // `ensureEnrolledContextAwarenessPolicy` has an ensure side-effect, so it cannot move
     // into the pure producer.
     if (!config.contextAwareness.enabled) {
         applyCurrencyMetadataOnly(state, config, logger, messages, ordinary)
-        return
+        return freezeOrdinaryDecisions
     }
 
     if (state.modelContextLimit === undefined || state.modelContextLimit === 0) {
-        return // No model limits captured yet
+        return freezeOrdinaryDecisions // No model limits captured yet
     }
 
     const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
@@ -1046,7 +1048,7 @@ export function updateContextUsage(
         config.contextAwareness,
         (message, details) => logger.warn(message, details),
     )
-    if (!enrolledPolicy) return
+    if (!enrolledPolicy) return freezeOrdinaryDecisions
 
     // --- producer (PURE) ---------------------------------------------------
     // PA-1's journal half is bound in here rather than performed inside the accounting
@@ -1165,7 +1167,7 @@ export function updateContextUsage(
             modelId: ordinary.selected.info.modelID,
         })
         bindConservativeOverflowEffects()
-        return
+        return freezeOrdinaryDecisions
     }
     const fallbackIdentity: OrdinaryReadingIdentity = {
         providerId: state.modelLimitsFor?.providerId ?? "unknown-provider",
@@ -1176,7 +1178,7 @@ export function updateContextUsage(
         state.ordinaryCounterEpoch ?? buildOrdinaryCounterEpoch(fallbackIdentity)
     if (!fallbackEpoch) {
         bindConservativeOverflowEffects()
-        return
+        return freezeOrdinaryDecisions
     }
     const outcome = computeReconciliation({
         state,
@@ -1276,7 +1278,7 @@ export function updateContextUsage(
     if (!outcome.readingUsable) {
         // PA-3 conservative-unknown: no genuine reading, so no accounting or phase write.
         // Identical to the pre-extraction behaviour of falling out of the backward scan.
-        return
+        return freezeOrdinaryDecisions
     }
 
     // --- applier (the ONLY writer of accounting-mutated fields) ------------
@@ -1309,6 +1311,45 @@ export function updateContextUsage(
 
     // --- observability (fed from the transition, never a rescan) -----------
     logContextUsage(state, logger, enrolledPolicy, outcome.transition, outcome.diagnostics)
+    return outcome.transition.ordinary.requestMismatch
+}
+
+/** CP-ctx-067 B3 item 4: late entry, AFTER overflow and BEFORE every entry-step surface. */
+function enterCapacityPhaseOnFigure(
+    state: SessionState,
+    config: PluginConfig,
+    logger: Logger,
+    freezeOrdinaryDecisions: boolean,
+): void {
+    if (!config.contextAwareness.enabled || freezeOrdinaryDecisions || state.contextAwareness.managementPhaseActive) return
+    const policy = ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness,
+        (message, details) => logger.warn(message, details))
+    const threshold = policy?.thresholds.managementPhase ?? 0
+    const figure = getCapacityFigure(state)
+    const storedCount = state.contextAwareness.lastTokenCount
+    if (threshold <= 0 || !figure || storedCount === null || getCapacityThresholdPct(state) < threshold) return
+    // An image-only crossing carries no late-entry authority. Overflow owns its own image rule.
+    const imageMediaTokens = state.nextRequestEstimate?.imageMediaTokens ?? 0
+    if (imageMediaTokens > 0 && getCapacityThresholdPct(state, figure.count - imageMediaTokens) < threshold) return
+
+    state.contextAwareness.activated = true
+    state.contextAwareness.managementPhaseActive = true
+    state.managementPhaseEntryThisStep = true
+    state.phaseReason = "capacity-threshold"
+    state.assessmentCheckpointActive = false
+    state.assessmentStepCounter = 0
+    state.assessmentCompletePending = false
+    state.accumulationCounter = 0
+    state.managementEntryTokenCount = storedCount
+    state.accumulationAnchor = storedCount
+    state.initManagementUsedThisEpoch = false
+    markPersistPending(state, "capacity-entry")
+    logger.info("Management phase entered", {
+        source: "capacity-figure",
+        tokenCount: figure.count,
+        managementEntryTokenCount: storedCount,
+        managementPhaseThreshold: threshold,
+    })
 }
 
 /**
@@ -2357,6 +2398,7 @@ export function createChatMessageTransformHandler(
         // is no longer the most recent, so `icm-cmd promote` discloses unavailable instead of
         // reporting an ordinal measured against a transcript that has moved on.
         state.transformGeneration++
+        state.nextRequestEstimate = null
 
         // Session-scoped logger (DD-1/R1): the whole transform pipeline (context
         // usage, tool-cache sync, manageable-map build, injection) logs to this
@@ -2647,7 +2689,7 @@ export function createChatMessageTransformHandler(
         // from that reading alone. The selection is passed in rather than taken inside the helper
         // because `messages/sync` already imports from `state/ordinary-accounting`.
         await prepareOrdinaryDependencies(state, selectProviderReading(output.messages))
-        updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
+        const freezeOrdinaryDecisions = updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 
         // §9.4 F2-FIRST-PROJECTION has NO retirement step here, and its absence is the fix.
@@ -2791,6 +2833,7 @@ export function createChatMessageTransformHandler(
             renderSnapshot.resolveUnwithheldActive,
         )
         pendingUserWarnings.push(...overflowResult.warnings)
+        enterCapacityPhaseOnFigure(state, config, slog, freezeOrdinaryDecisions)
         // CP-ctx-047 S3 — `renderSnapshot.activeTable` was materialized at :2084, BEFORE the call
         // above. Overflow may withhold (adding members) and may clear (removing them); either way
         // that table can now describe a transcript that no longer exists. Both consumers below

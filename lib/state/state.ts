@@ -81,6 +81,7 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         // CP-ctx-058 §5.3 step 6 / EP-D-ii — the successor to the `ordinaryCounterpart` witness
         // L6b retired (§5.5 row 2).
         contextCountBasis: null,
+        nextRequestEstimate: null,
         sessionId: null,
         isSubAgent: false,
         agentName: undefined,
@@ -297,6 +298,7 @@ export function resetSessionState(state: SessionState): void {
     state.modelContextLimit = undefined
     state.modelInputLimit = undefined
     state.modelLimitsFor = null
+    state.replayedRequestModel = null
     state.ordinaryReadingIdentity = null
     state.ordinaryRequestObservations.clear()
     // CP-ctx-058 L10d — the first-reading memo is identity evidence like the three lines around
@@ -562,6 +564,9 @@ export async function restoreFromPersistence(
     state.ordinaryCounterEpoch = bindingArithmeticMatches ? persisted.ordinaryCounterEpoch! : null
     state.ordinaryReadingIdentity = null
     state.ordinaryRequestObservations.clear()
+    // B1/B3 are current-transcript projections, never evidence restored from the sidecar.
+    state.replayedRequestModel = null
+    state.nextRequestEstimate = null
     // CP-ctx-058 L10d — CLEARED WITH THE OBSERVATIONS IT STANDS IN FOR, deliberately.
     //
     // The memo repairs eviction, not resume. `context-observation.ts` states the cold-resume

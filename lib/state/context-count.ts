@@ -143,6 +143,8 @@ export function setContextCount(state: SessionState, update: ContextCountUpdateW
     // actual predecessor rather than something this call has already half-replaced, and so both
     // exits below settle from one decision instead of two that must be kept agreeing.
     const nextBasis = retainedBasisFor(state, update)
+    // CP-ctx-067 B3: a later write supersedes this step's projection. Never turn N into the base.
+    state.nextRequestEstimate = null
     // R3 — SESSION REINITIALIZATION CLEARS THE LEDGERS WITH THE BASIS, in one place.
     //
     // A SID change replaces `contextAwareness` wholesale, which zeroes the count but leaves the
@@ -177,4 +179,36 @@ export function setContextCount(state: SessionState, update: ContextCountUpdateW
     state.contextAwareness.lastTokenCount = update.count
     state.contextAwareness.lastUsagePct = update.usagePct
     state.contextAwareness.lastTokenCountProvenance = update.provenance
+}
+
+export interface CapacityFigure {
+    count: number
+    provenance: Exclude<ContextUsageProvenance, null>
+    currency: { kind: "projection"; identity: string } | { kind: "ordinary"; epoch: string | null }
+    requiresPValuation: boolean
+}
+
+/** One pure selector for displayed and injection-time capacity amounts. */
+export function getCapacityFigure(state: SessionState): CapacityFigure | null {
+    const estimate = state.nextRequestEstimate
+    if (estimate) return {
+        count: estimate.count,
+        provenance: "derived",
+        currency: { kind: "projection", identity: estimate.currency },
+        requiresPValuation: estimate.requiresPValuation,
+    }
+    const ca = state.contextAwareness
+    if (ca.lastTokenCount === null || ca.lastTokenCountProvenance === null) return null
+    return {
+        count: ca.lastTokenCount,
+        provenance: ca.lastTokenCountProvenance,
+        currency: { kind: "ordinary", epoch: state.ordinaryCounterEpoch },
+        requiresPValuation: false,
+    }
+}
+
+export function getCapacityThresholdPct(state: SessionState, count = getCapacityFigure(state)?.count): number {
+    if (count === undefined || !state.modelContextLimit) return 0
+    const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit
+    return usable > 0 ? Math.round(count / usable * 100) : 0
 }
