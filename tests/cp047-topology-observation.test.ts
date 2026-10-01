@@ -105,16 +105,16 @@ describe("CP-047 §3.1 — banded topology observation", () => {
             const input = base({
                 messageIds: ids(11),
                 census: census([
-                    unit("m0", "prose", "a".repeat(10)), // band 1
-                    unit("m3", "prose", "b".repeat(20)), // band 2
+                    unit("m0", "assistant-text", "a".repeat(10)), // band 1
+                    unit("m3", "assistant-text", "b".repeat(20)), // band 2
                     unit("m5", "tool-result", "c".repeat(30)), // band 3
                     unit("m7", "callback-region", "d".repeat(40)), // band 4
                     unit("m10", "block-carrier", "e".repeat(50)), // band 5
                 ]),
             })
             const grid = ok(buildTopologyObservation(input))
-            assert.equal(tokensOf(grid.bands[0].text), 10)
-            assert.equal(tokensOf(grid.bands[1].text), 20)
+            assert.equal(tokensOf(grid.bands[0].assistant), 10)
+            assert.equal(tokensOf(grid.bands[1].assistant), 20)
             assert.equal(tokensOf(grid.bands[2].tools), 30)
             assert.equal(tokensOf(grid.bands[3].regions), 40)
             assert.equal(tokensOf(grid.bands[4].blocks), 50)
@@ -134,30 +134,30 @@ describe("CP-047 §3.1 — banded topology observation", () => {
                     base({
                         messageIds: ids(11),
                         census: census([
-                            unit("m2", "prose", "a".repeat(11)),
-                            unit("m4", "prose", "b".repeat(22)),
-                            unit("m6", "prose", "c".repeat(33)),
-                            unit("m8", "prose", "d".repeat(44)),
+                            unit("m2", "assistant-text", "a".repeat(11)),
+                            unit("m4", "assistant-text", "b".repeat(22)),
+                            unit("m6", "assistant-text", "c".repeat(33)),
+                            unit("m8", "assistant-text", "d".repeat(44)),
                         ]),
                     }),
                 ),
             )
-            assert.equal(tokensOf(grid.bands[1].text), 11, "p=20 opens band 2; it is not the top of band 1")
-            assert.equal(tokensOf(grid.bands[2].text), 22, "p=40 opens band 3")
-            assert.equal(tokensOf(grid.bands[3].text), 33, "p=60 opens band 4")
-            assert.equal(tokensOf(grid.bands[4].text), 44, "p=80 opens band 5, which is closed at 100")
-            assert.equal(grid.bands[0].text.kind, "zero", "no unit sits below p=20 here")
+            assert.equal(tokensOf(grid.bands[1].assistant), 11, "p=20 opens band 2; it is not the top of band 1")
+            assert.equal(tokensOf(grid.bands[2].assistant), 22, "p=40 opens band 3")
+            assert.equal(tokensOf(grid.bands[3].assistant), 33, "p=60 opens band 4")
+            assert.equal(tokensOf(grid.bands[4].assistant), 44, "p=80 opens band 5, which is closed at 100")
+            assert.equal(grid.bands[0].assistant.kind, "zero", "no unit sits below p=20 here")
         })
 
         it("a singleton array puts everything in band 1, and the rest are known zeros", () => {
             const grid = ok(
                 buildTopologyObservation(
-                    base({ messageIds: ids(1), census: census([unit("m0", "prose", "xyz")]) }),
+                    base({ messageIds: ids(1), census: census([unit("m0", "assistant-text", "xyz")]) }),
                 ),
             )
-            assert.equal(tokensOf(grid.bands[0].text), 3)
+            assert.equal(tokensOf(grid.bands[0].assistant), 3)
             for (let b = 1; b < 5; b++) {
-                assert.equal(grid.bands[b].text.kind, "zero", `band ${b + 1} is a known zero, not absent`)
+                assert.equal(grid.bands[b].assistant.kind, "zero", `band ${b + 1} is a known zero, not absent`)
             }
         })
 
@@ -188,7 +188,9 @@ describe("CP-047 §3.1 — banded topology observation", () => {
                     base({
                         messageIds: ids(1),
                         census: census([
-                            unit("m0", "prose", "p".repeat(100), true), // managed prose contributes NOTHING
+                            unit("m0", "assistant-text", "p".repeat(100), true), // managed prose contributes NOTHING
+                            unit("m0", "user-text", "u".repeat(100), true),
+                            unit("m0", "reasoning", "r".repeat(100), true),
                             unit("m0", "tool-result", "t".repeat(40), true),
                             unit("m0", "tool-result", "u".repeat(60), false),
                         ]),
@@ -196,7 +198,9 @@ describe("CP-047 §3.1 — banded topology observation", () => {
                 ),
             )
             const b = grid.bands[0]
-            assert.equal(tokensOf(b.text), 100)
+            assert.equal(tokensOf(b.assistant), 100)
+            assert.equal(tokensOf(b.user), 100)
+            assert.equal(tokensOf(b.reasoning), 100)
             assert.equal(tokensOf(b.tools), 100)
             assert.equal(tokensOf(b.managed), 40, "only the managed tool unit; prose is excluded")
             assert.ok(
@@ -283,7 +287,7 @@ describe("CP-047 §3.1 — banded topology observation", () => {
     describe("unavailable propagation — each cause distinct", () => {
         it("an incomplete census withholds every number BEFORE counting", () => {
             const r = buildTopologyObservation(
-                base({ census: census([unit("m0", "prose", "x")], { incomplete: ["block-carrier"] }) }),
+                base({ census: census([unit("m0", "assistant-text", "x")], { incomplete: ["block-carrier"] }) }),
             )
             assert.equal(r.kind, "unavailable")
             assert.equal((r as any).cause, TOPOLOGY_OBSERVATION_CAUSES.censusIncomplete)
@@ -311,7 +315,7 @@ describe("CP-047 §3.1 — banded topology observation", () => {
             const r = buildTopologyObservation(
                 base({
                     messageIds: ids(1),
-                    census: census([unit("m0", "prose", "x")]),
+                    census: census([unit("m0", "assistant-text", "x")]),
                     decision: {
                         kind: "validated",
                         counter: throwing as any,
@@ -326,7 +330,7 @@ describe("CP-047 §3.1 — banded topology observation", () => {
 
         it("a unit whose owner is off the presented array is unavailable, not silently dropped", () => {
             const r = buildTopologyObservation(
-                base({ messageIds: ids(3), census: census([unit("ghost", "prose", "x")]) }),
+                base({ messageIds: ids(3), census: census([unit("ghost", "assistant-text", "x")]) }),
             )
             assert.equal(r.kind, "unavailable")
             assert.equal((r as any).cause, TOPOLOGY_OBSERVATION_CAUSES.ownerOffArray)
@@ -430,7 +434,7 @@ describe("CP-047 §3.1 — banded topology observation", () => {
             // mint a unit, or the window is understated by something that looks like a measurement.
             for (const band of withFile.bands) {
                 assert.equal(
-                    (band.text as any).kind,
+                    (band.assistant as any).kind,
                     "zero",
                     "a non-text part must contribute no text mass to any band",
                 )
@@ -510,7 +514,7 @@ describe("CP-047 §3.1 — banded topology observation", () => {
                 buildTopologyObservation(
                     base({
                         messageIds: ids(1),
-                        census: census([unit("m0", "prose", "x".repeat(7))]),
+                        census: census([unit("m0", "assistant-text", "x".repeat(7))]),
                         fixed: { kind: "available", tokens: 999_999 },
                     }),
                 ),
@@ -518,7 +522,7 @@ describe("CP-047 §3.1 — banded topology observation", () => {
             let summed = 0
             for (const band of grid.bands) {
                 summed +=
-                    tokensOf(band.text) +
+                    tokensOf(band.user) + tokensOf(band.assistant) + tokensOf(band.reasoning) +
                     tokensOf(band.tools) +
                     tokensOf(band.regions) +
                     tokensOf(band.blocks)

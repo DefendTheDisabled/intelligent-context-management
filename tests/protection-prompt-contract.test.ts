@@ -133,7 +133,7 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
     it("ships the exact address legend and ref grammar, and removes the constructability and row-eligibility claims", () => {
         const rendered = renderSystemPrompt(BASE_FLAGS)
         const legend =
-            "`<context-topology>` estimates tokens by band — message-position fifths, oldest to newest: `text` is prose and reasoning; `tools` includes call inputs and results; `regions` are asynchronous Task callbacks; `blocks` are compressed summaries. `managed` is the subset already produced by management; `body-protected` is the subset protected from `extract-distill` or `prune`."
+            "`<context-topology>` estimates tokens by band — message-position fifths, oldest to newest: `user` and `assistant` are message text by role; `reasoning` is your earlier reasoning; `tools` includes call inputs and results; `regions` are asynchronous Task callbacks; `blocks` are compressed summaries. `managed` is the subset already produced by management; `body-protected` is the subset protected from `extract-distill` or `prune`."
         const refGrammar =
             "A message ref is its `<icm-id>` tag, `msgNNNN`. A tool output's ref adds the first six characters of its CallID after the provider prefix — `msg0005-01NFqK` — or more where six would repeat within the message. An asynchronous Task callback's region ref adds the tag it returned in — `msg0042-task_result` or `msg0042-task_error`. A compressed block is its `bN`."
 

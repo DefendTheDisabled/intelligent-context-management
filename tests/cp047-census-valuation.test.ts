@@ -502,11 +502,11 @@ describe("CP-ctx-047 §2.7: the constraints a diagnostic may not relax", () => {
         // test exists for is inexpressible — exactly the flaw in the all-or-nothing fixture above.
         const survivingText = "TEXTMASS"
         const census = completeCensus([
-            unit("prose", survivingText), // -> text
+            unit("assistant-text", survivingText), // -> text
             unit("tool-result", FAIL_TEXT), // -> tools
         ])
         assert.notEqual(
-            CHANNEL_COLUMN["prose"],
+            CHANNEL_COLUMN["assistant-text"],
             CHANNEL_COLUMN["tool-result"],
             "fixture premise: the surviving and failing units must occupy different columns",
         )
@@ -517,10 +517,10 @@ describe("CP-ctx-047 §2.7: the constraints a diagnostic may not relax", () => {
 
         // The §2.6 reading this does NOT implement, stated as a computable fact rather than prose:
         // the text column had a count for every unit it purports to total.
-        const textOnly = valueCensus(completeCensus([unit("prose", survivingText)]), decision)
+        const textOnly = valueCensus(completeCensus([unit("assistant-text", survivingText)]), decision)
         assert.equal(textOnly.kind, "valued", "the text column is independently countable")
         assert.equal(
-            (textOnly as any).columns.text,
+            (textOnly as any).columns.assistant,
             survivingText.length,
             "so §2.6's 'smaller valid aggregate' genuinely exists here — it is discarded by choice",
         )
@@ -553,11 +553,11 @@ describe("CP-ctx-047 §2.6: an incomplete walk withholds numbers; a complete one
 
     it("POSITIVE COUNTERPART: a complete census DOES value - the guard can fail", () => {
         const valued = valueCensus(
-            completeCensus([unit("prose", "abcd"), unit("tool-result", "xyz", true)]),
+            completeCensus([unit("assistant-text", "abcd"), unit("tool-result", "xyz", true)]),
             decision(),
         )
         assert.equal(valued.kind, "valued", "without this the negative above cannot fail")
-        assert.equal((valued as any).columns.text, 4)
+        assert.equal((valued as any).columns.assistant, 4)
         assert.equal((valued as any).columns.tools, 3)
         assert.equal((valued as any).overlay.tools, 3, "the overlay is an of-which over the same units")
         assert.equal((valued as any).counterState, "validated")
@@ -621,7 +621,7 @@ describe("CP-ctx-047 §10.2: diagnostics do not move accounting", () => {
             const decision = decideObservationCounter(s)
             seen.add(decision.kind === "unavailable" ? `unavailable:${decision.cause}` : decision.kind)
             // Vary classification and banding too: value several different unit shapes.
-            valueCensus(completeCensus([unit("prose", "aaaa"), unit("tool-input", "bb", true)]), decision)
+            valueCensus(completeCensus([unit("assistant-text", "aaaa"), unit("tool-input", "bb", true)]), decision)
             valueCensus(completeCensus([unit("block-carrier", "cccccc", true)]), decision)
             valueCensus(completeCensus([]), decision)
             assert.equal(snapshot(s), before, "no accounting field moved under ANY diagnostic state")

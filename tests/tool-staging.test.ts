@@ -148,6 +148,7 @@ function makeState(callID = "call_read01aaaa", ref = "msg0001-read01", tool = "r
     const state = createSessionState()
     state.contextAwareness.managementPhaseActive = true
     state.contextAwareness.lastTokenCount = 800
+    state.contextAwareness.lastTokenCountProvenance = "measured"
     state.contextAwareness.lastUsagePct = 80
     state.contextAwareness.usableCapacity = 1_000
     state.modelContextLimit = 1_000

@@ -104,7 +104,9 @@ const filler = (n: number): string => "x".repeat(n)
 function maximalTopology(): string {
     const c = (tokens: number) => ({ kind: "count" as const, tokens })
     const band = {
-        text: c(444600),
+        user: c(444600),
+        assistant: c(444600),
+        reasoning: c(444600),
         tools: c(288900),
         regions: c(88200),
         blocks: c(20000),
@@ -253,7 +255,9 @@ describe("CP-047 §3.3 — carrier + U2 fits the futureIcmInjection allowance", 
         const full = maximalTopology()
         const checkpoint = renderTopology({
             bands: [0, 1, 2, 3, 4].map(() => ({
-                text: { kind: "count" as const, tokens: 444600 },
+                user: { kind: "count" as const, tokens: 444600 },
+                assistant: { kind: "count" as const, tokens: 444600 },
+                reasoning: { kind: "count" as const, tokens: 444600 },
                 tools: { kind: "count" as const, tokens: 288900 },
                 regions: { kind: "count" as const, tokens: 88200 },
                 blocks: { kind: "count" as const, tokens: 20000 },

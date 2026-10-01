@@ -49,11 +49,14 @@ function gridLines(rendered: string): string[] {
     return lines.slice(1, -1)
 }
 
-/** §3.1's own example values, so the geometry is checked against the artifact the CP draws. */
+/** §3.1's example mass retained in a synthetic user column; B2 adds the other prose columns.
+ * This fixture checks geometry, not an empirical role partition. */
 const EXAMPLE: TopologyInput = {
     bands: [
         {
-            text: { kind: "count", tokens: 18200 },
+            user: { kind: "count", tokens: 18200 },
+            assistant: { kind: "zero" },
+            reasoning: { kind: "zero" },
             tools: { kind: "count", tokens: 4100 },
             regions: { kind: "zero" },
             blocks: { kind: "count", tokens: 2000 },
@@ -61,7 +64,9 @@ const EXAMPLE: TopologyInput = {
             bodyProtected: { kind: "zero" },
         },
         {
-            text: { kind: "count", tokens: 31000 },
+            user: { kind: "count", tokens: 31000 },
+            assistant: { kind: "zero" },
+            reasoning: { kind: "zero" },
             tools: { kind: "count", tokens: 12400 },
             regions: { kind: "zero" },
             blocks: { kind: "zero" },
@@ -69,7 +74,9 @@ const EXAMPLE: TopologyInput = {
             bodyProtected: { kind: "count", tokens: 8400 },
         },
         {
-            text: { kind: "count", tokens: 44600 },
+            user: { kind: "count", tokens: 44600 },
+            assistant: { kind: "zero" },
+            reasoning: { kind: "zero" },
             tools: { kind: "count", tokens: 28900 },
             regions: { kind: "count", tokens: 8200 },
             blocks: { kind: "zero" },
@@ -77,7 +84,9 @@ const EXAMPLE: TopologyInput = {
             bodyProtected: { kind: "count", tokens: 20100 },
         },
         {
-            text: { kind: "count", tokens: 22100 },
+            user: { kind: "count", tokens: 22100 },
+            assistant: { kind: "zero" },
+            reasoning: { kind: "zero" },
             tools: { kind: "count", tokens: 51300 },
             regions: { kind: "zero" },
             blocks: { kind: "zero" },
@@ -85,7 +94,9 @@ const EXAMPLE: TopologyInput = {
             bodyProtected: { kind: "count", tokens: 31200 },
         },
         {
-            text: { kind: "count", tokens: 9800 },
+            user: { kind: "count", tokens: 9800 },
+            assistant: { kind: "zero" },
+            reasoning: { kind: "zero" },
             tools: { kind: "count", tokens: 33700 },
             regions: { kind: "count", tokens: 4400 },
             blocks: { kind: "zero" },
@@ -97,7 +108,9 @@ const EXAMPLE: TopologyInput = {
 }
 
 const PLAIN: TopologyBand = {
-    text: { kind: "count", tokens: 1000 },
+    user: { kind: "count", tokens: 1000 },
+    assistant: { kind: "zero" },
+    reasoning: { kind: "zero" },
     tools: { kind: "count", tokens: 1000 },
     regions: { kind: "zero" },
     blocks: { kind: "zero" },
@@ -113,23 +126,25 @@ describe("CP-047 §3.1 — grid geometry, positionally", () => {
         assert.match(body[6], /^fixed\b/)
     })
 
-    it("header labels land on §3.1's column edges", () => {
+    it("header labels land on the B2 column edges", () => {
         const h = gridLines(renderTopology(EXAMPLE))[0]
-        assert.equal(endOf(h, "text"), 20)
-        assert.equal(endOf(h, "tools"), 29)
-        assert.equal(endOf(h, "regions"), 38)
-        assert.equal(endOf(h, "blocks"), 47)
-        assert.equal(endOf(h, "managed"), 57)
-        assert.equal(endOf(h, "body-protected"), 74)
+        assert.equal(endOf(h, "user"), 20)
+        assert.equal(endOf(h, "assistant"), 31)
+        assert.equal(endOf(h, "reasoning"), 42)
+        assert.equal(endOf(h, "tools"), 51)
+        assert.equal(endOf(h, "regions"), 60)
+        assert.equal(endOf(h, "blocks"), 69)
+        assert.equal(endOf(h, "managed"), 79)
+        assert.equal(endOf(h, "body-protected"), 96)
     })
 
-    it("both separators are U+2502 at indices 49 and 59, on the header and every band", () => {
+    it("both separators are U+2502 at indices 71 and 81, on the header and every band", () => {
         const body = gridLines(renderTopology(EXAMPLE))
         for (const line of body.slice(0, 6)) {
-            assert.equal(line[49], SEP, `index 49 of ${JSON.stringify(line)}`)
-            assert.equal(line[59], SEP, `index 59 of ${JSON.stringify(line)}`)
-            assert.equal(line.codePointAt(49), 0x2502)
-            assert.equal(line.codePointAt(59), 0x2502)
+            assert.equal(line[71], SEP, `index 71 of ${JSON.stringify(line)}`)
+            assert.equal(line[81], SEP, `index 81 of ${JSON.stringify(line)}`)
+            assert.equal(line.codePointAt(71), 0x2502)
+            assert.equal(line.codePointAt(81), 0x2502)
         }
     })
 
@@ -137,14 +152,14 @@ describe("CP-047 §3.1 — grid geometry, positionally", () => {
         const body = gridLines(renderTopology(EXAMPLE))
         const band3 = body[3]
         assert.equal(endOf(band3, "~44.6K"), 20)
-        assert.equal(endOf(band3, "~28.9K"), 29)
-        assert.equal(endOf(band3, "~8.2K"), 38)
-        assert.equal(endOf(band3, "~1.5K"), 57)
-        assert.equal(endOf(band3, "~20.1K"), 74)
+        assert.equal(endOf(band3, "~28.9K"), 51)
+        assert.equal(endOf(band3, "~8.2K"), 60)
+        assert.equal(endOf(band3, "~1.5K"), 79)
+        assert.equal(endOf(band3, "~20.1K"), 96)
         // The zero marker takes the SAME edge as a number. §3.1's example places base-column
         // dashes one left of the number edge while its overlay dashes sit ON it; only the
         // overlay rule is statable without a special case, so it governs both.
-        assert.equal(endOf(band3, ZERO), 47)
+        for (const edge of [31, 42, 69]) assert.equal(band3.codePointAt(edge), 0x2014)
     })
 
     it("band labels are §3.1's, in order", () => {
@@ -159,7 +174,7 @@ describe("CP-047 §3.1 — grid geometry, positionally", () => {
         ])
     })
 
-    it("the fixed line carries its value at the text edge and its label at column 24", () => {
+    it("the fixed line keeps its value edge and label at column 24", () => {
         const fixed = gridLines(renderTopology(EXAMPLE))[6]
         assert.equal(endOf(fixed, "~41.2K"), 20)
         assert.equal(fixed.indexOf("system prompt, tool definitions"), 24)
@@ -172,8 +187,8 @@ describe("CP-047 §2.6 — the value grammar as it reaches a cell", () => {
         const band = gridLines(r)[1]
         // Positional, because a substring scan cannot discriminate here: the band LABEL
         // `2 (20-40%)` contains a hyphen, so `includes("-")` is true whatever the marker is.
-        // PLAIN carries zeros in regions (38), blocks (47) and managed (57).
-        for (const edge of [38, 47, 57]) {
+        // PLAIN carries zeros in assistant/reasoning, regions, blocks and managed.
+        for (const edge of [31, 42, 60, 69, 79]) {
             assert.equal(band.codePointAt(edge), 0x2014, `zero marker at edge ${edge}`)
             assert.notEqual(band.codePointAt(edge), 0x002d, `edge ${edge} must not be HYPHEN-MINUS`)
         }
@@ -182,7 +197,7 @@ describe("CP-047 §2.6 — the value grammar as it reaches a cell", () => {
     it("a known partial renders `partial`, never a total", () => {
         const b: TopologyBand = { ...PLAIN, tools: { kind: "partial" } }
         const band = gridLines(renderTopology({ ...EXAMPLE, bands: fiveOf(b) }))[1]
-        assert.equal(endOf(band, "partial"), 29)
+        assert.equal(endOf(band, "partial"), 51)
     })
 
     it("a count carries the `~` estimate marker", () => {
@@ -309,21 +324,23 @@ describe("CP-047 §3.2 / §5.2 — body-protected is omitted, never a false zero
     it("no band supplying it omits the column AND its separator", () => {
         const body = gridLines(renderTopology({ ...EXAMPLE, bands: fiveOf(PLAIN) }))
         const header = body[0]
-        assert.equal(endOf(header, "managed"), 57)
+        assert.equal(endOf(header, "managed"), 79)
         assert.equal(header.includes("body-protected"), false)
-        assert.equal(header.indexOf(SEP), 49)
-        assert.equal(header.lastIndexOf(SEP), 49, "only ONE separator survives")
-        for (const band of body.slice(1, 6)) assert.equal(band.lastIndexOf(SEP), 49)
+        assert.equal(header.indexOf(SEP), 71)
+        assert.equal(header.lastIndexOf(SEP), 71, "only ONE separator survives")
+        for (const band of body.slice(1, 6)) assert.equal(band.lastIndexOf(SEP), 71)
     })
 
-    it("the omitted variant still carries all four base columns and managed", () => {
+    it("the omitted variant still carries all six base columns and managed", () => {
         const header = gridLines(renderTopology({ ...EXAMPLE, bands: fiveOf(PLAIN) }))[0]
         for (const [label, edge] of [
-            ["text", 20],
-            ["tools", 29],
-            ["regions", 38],
-            ["blocks", 47],
-            ["managed", 57],
+            ["user", 20],
+            ["assistant", 31],
+            ["reasoning", 42],
+            ["tools", 51],
+            ["regions", 60],
+            ["blocks", 69],
+            ["managed", 79],
         ] as const) {
             assert.equal(endOf(header, label), edge)
         }
@@ -339,7 +356,7 @@ describe("CP-047 §3.2 / §5.2 — body-protected is omitted, never a false zero
         ] as TopologyInput["bands"]
         const body = gridLines(renderTopology({ ...EXAMPLE, bands: mixed }))
         for (const line of body.slice(0, 6)) {
-            assert.equal(line[59], SEP, "one band supplying the column renders it for every band")
+            assert.equal(line[81], SEP, "one band supplying the column renders it for every band")
         }
     })
 })

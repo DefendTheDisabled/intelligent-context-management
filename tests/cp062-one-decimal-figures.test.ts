@@ -80,6 +80,7 @@ function queueState(): any {
     state.modelInputLimit = 1_000_000
     state.contextAwareness.lastTokenCount = 240_000
     state.managementEntryTokenCount = 0
+    state.contextAwareness.lastTokenCountProvenance = "measured"
     return state
 }
 

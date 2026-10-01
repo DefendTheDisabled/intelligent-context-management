@@ -20,7 +20,7 @@ import { isNativelyCompacted, getLastUserMessage } from "../shared-utils"
 // CP-ctx-058 L5a fixes B2 — §5.4's guarded surface for the suppression charge's positive terms.
 import { degradedBatchTokens, degradedTokens, tryCount, tryCountBatch } from "./overflow-currency"
 import { collectMessageContents } from "../token-utils"
-import { replayedReasoningTokens, selectReplayedRequestModel } from "../accounting/replayed-reasoning"
+import { replayedReasoningTokens, selectReplayedRequestModel } from "./replayed-reasoning"
 import { resolveStepOverflowCounter, settleObsoleteWithholding } from "./overflow-protection"
 // Fix 3: COMPRESS_SUMMARY_PREFIX no longer needed here — prefix stored at creation time in compress.ts
 import { createSyntheticUserMessage, generateStableId, isIgnoredUserMessage } from "./utils"

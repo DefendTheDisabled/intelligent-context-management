@@ -220,8 +220,35 @@ const GRID =
     "5 (80-100%)         \u2014        \u2014        \u2014        \u2014 \u2502       \u2014\n" +
     "fixed          ~41.2K   system prompt, tool definitions\n"
 
-/** The block every route must now render. Measured; 9 lines, 448 characters. */
+/** Historical block retained as the independent mapping target: 9 lines, 448 characters. */
 const GOLDEN = GRID + "</context-topology>"
+
+// CP-ctx-067 B2: retain the measured historical pin unchanged; pin the approved six-column
+// rendering independently and map ONLY the two new known-zero columns and user label back.
+const CURRENT_GOLDEN =
+    "<context-topology>\n" +
+    "band             user  assistant  reasoning    tools  regions   blocks \u2502 managed\n" +
+    "1 (0-20%)           \u2014          \u2014          \u2014        \u2014        \u2014        \u2014 \u2502       \u2014\n" +
+    "2 (20-40%)          \u2014          \u2014          \u2014        \u2014        \u2014        \u2014 \u2502       \u2014\n" +
+    "3 (40-60%)          \u2014          \u2014          \u2014        \u2014        \u2014        \u2014 \u2502       \u2014\n" +
+    "4 (60-80%)          \u2014          \u2014          \u2014        \u2014        \u2014        \u2014 \u2502       \u2014\n" +
+    "5 (80-100%)         \u2014          \u2014          \u2014        \u2014        \u2014        \u2014 \u2502       \u2014\n" +
+    "fixed          ~41.2K   system prompt, tool definitions\n</context-topology>"
+
+function mapApprovedColumnsBack(block: string): string {
+    return block.split("\n").map((line) => {
+        if (line.startsWith("band ")) {
+            assert.equal(line.slice(21, 43), "  assistant  reasoning")
+            assert.equal(line.slice(0, 21), "band             user")
+            return "band             text" + line.slice(43)
+        }
+        if (/^[1-5] \(\d+-\d+%\)/.test(line)) {
+            assert.equal(line.slice(21, 43), "          \u2014          \u2014", "empty census: new columns MUST be known zero")
+            return line.slice(0, 21) + line.slice(43)
+        }
+        return line
+    }).join("\n")
+}
 
 /**
  * What the GPT class-proxy route rendered at `5479b99`. Pinned as the instrument's positive
@@ -285,7 +312,8 @@ describe("CP-ctx-058 L10c — <context-topology> renders no basis line on any ro
     ] as const) {
         it(`${label}: renders the golden block, byte for byte`, async () => {
             const block = blockFor(await liveDecision(identity))
-            assert.equal(block, GOLDEN)
+            assert.equal(block, CURRENT_GOLDEN)
+            assert.equal(mapApprovedColumnsBack(block), GOLDEN)
         })
     }
 
@@ -296,14 +324,16 @@ describe("CP-ctx-058 L10c — <context-topology> renders no basis line on any ro
         assert.equal(new Set(blocks).size, 1, "the routes still differ in the rendered block")
         // Before the removal this set held THREE members: the descriptor triple, the class policy,
         // and the unmarked exact route. Collapsing to one IS the change.
-        assert.equal(blocks[0], GOLDEN)
+        assert.equal(blocks[0], CURRENT_GOLDEN)
+        assert.equal(mapApprovedColumnsBack(blocks[0]), GOLDEN)
     })
 
-    it("THE EXACT ROUTE IS UNTOUCHED: its block equals what 5479b99 rendered for it", async () => {
-        // The ruling removed a line that route never had, so its whole block must be unchanged.
-        // Asserted against the same pinned grid the pre-removal control is built from, which is
-        // exactly the pre-removal exact-route block — there was nothing else in it.
-        assert.equal(blockFor(await liveDecision(EXACT)), GOLDEN)
+    it("THE EXACT ROUTE'S OLD BYTES SURVIVE: only B2's approved columns differ from 5479b99", async () => {
+        // L10c removed a line this route never had. B2 now adds columns; mapping only those
+        // columns back must still reproduce the historical exact-route block byte for byte.
+        const block = blockFor(await liveDecision(EXACT))
+        assert.equal(block, CURRENT_GOLDEN)
+        assert.equal(mapApprovedColumnsBack(block), GOLDEN)
         assert.equal(GOLDEN.split("\n").length, 9)
         assert.equal(GOLDEN.length, 448)
     })

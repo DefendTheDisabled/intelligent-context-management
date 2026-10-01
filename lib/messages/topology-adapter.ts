@@ -63,7 +63,7 @@ import { buildTopologyObservation } from "./topology-observation"
 import { renderTopology, renderTopologyUnavailable } from "./topology-surface"
 import { buildObservationSpine, type ObservationSpine } from "./observation-spine"
 import { isUserAuthoredMessage, regionGrantKey } from "./utils"
-import { selectReplayedRequestModel } from "../accounting/replayed-reasoning"
+import { selectReplayedRequestModel } from "./replayed-reasoning"
 
 export interface TopologyAdapterInput {
     readonly state: SessionState

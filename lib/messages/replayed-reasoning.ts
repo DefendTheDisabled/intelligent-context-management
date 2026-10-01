@@ -1,6 +1,6 @@
 import type { WithParts } from "../state/types"
-import { isCompleteClosurePair } from "../messages/closure-record"
-import { isIcmGeneratedMessage } from "../messages/utils"
+import { isCompleteClosurePair } from "./closure-record"
+import { isIcmGeneratedMessage } from "./utils"
 
 export interface ReplayedRequestModel {
     readonly providerID: string

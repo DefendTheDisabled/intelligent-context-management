@@ -1,5 +1,5 @@
 import type { PluginConfig } from "../config"
-import { replayedReasoningTokens, selectReplayedRequestModel } from "../accounting/replayed-reasoning"
+import { replayedReasoningTokens, selectReplayedRequestModel } from "../messages/replayed-reasoning"
 import type { Logger } from "../logger"
 import type { SessionState, WithParts } from "../state/types"
 import type { OverflowProjectionTransaction } from "../state/types"

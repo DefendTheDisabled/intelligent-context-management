@@ -9,7 +9,7 @@
  * copy the new fence here byte for byte: a paraphrase that "means the same" is what this catches.
  * CP-ctx-066 LAYERS its fences over these rather than rewriting them (`layer066`): its pairs apply
  * after CP-ctx-062's, so both CPs' approved texts stay on record and each is checked as it ships.
- * CP-ctx-067 Part A layers after CP-ctx-066 the same way (`layer067`).
+ * CP-ctx-067 Parts A/B layer after CP-ctx-066 the same way (`layer067`).
  *
  * WHAT IS PROVEN, AND WHAT IS NOT. Source, loaded and generated strings equal the fences; every
  * home a tool or schema description calls renders beside it in all 56 capability configurations;
@@ -49,7 +49,7 @@ import { createDistillTool } from "../lib/tools/distill.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { admitsGenerator, G01_CURRENT, G01_PROPOSED } from "./generator-pin.mjs"
 import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
-import { CP067_FENCES, cp067Fence } from "./cp067-prompt-fences.js"
+import { CP067_FENCES, CP067_B2_LEGEND, cp067Fence } from "./cp067-prompt-fences.js"
 import { createSessionState } from "../lib/state/state.js"
 import { formatContextFigure, formatTokenCount } from "../lib/messages/inject.js"
 import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
@@ -192,6 +192,11 @@ function layer067(text: string, file: string): string {
         assert.ok(found <= 1, `CP-ctx-067 ${fence.section}: its CURRENT occurs at most once`)
         if (found === 1) out = out.replace(fence.current, () => fence.proposed)
     }
+    if (file === "lib/prompts/system.md") {
+        const found = count(out, CP067_B2_LEGEND.current)
+        assert.ok(found <= 1, "CP-ctx-067 B2: the old legend clause occurs at most once")
+        if (found === 1) out = out.replace(CP067_B2_LEGEND.current, CP067_B2_LEGEND.proposed)
+    }
     return out
 }
 
@@ -277,9 +282,9 @@ const PROVENANCE =
 const PROVENANCE_066 =
     /^<!-- Edited by: Partner-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-066: [^\n]* -->$/
 const LATEST_066 = new Set(["lib/prompts/mode-optimize.md"])
-/** CP-ctx-067 Part A edited system.md after CP-ctx-066, so its line 1 is Part A's (latest-only). */
+/** CP-ctx-067 Part B edited system.md last, so its line 1 is Part B's (latest-only). */
 const PROVENANCE_067 =
-    /^<!-- Edited by: Partner-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-067 Part A[^\n]* -->$/
+    /^<!-- Edited by: Partner-GPT \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-067 Part B[^\n]* -->$/
 const LATEST_067 = new Set(["lib/prompts/system.md"])
 
 /** A prompt source without its provenance line: exactly the payload the generator must emit. */
@@ -377,6 +382,8 @@ describe("CP-ctx-062 T-TEXT - the shipped strings are the approved fences", () =
             assert.equal(count(expected, fence.current), 1, `CP-ctx-067 ${fence.section}: CURRENT once`)
             expected = expected.replace(fence.current, () => fence.proposed)
         }
+        assert.equal(count(expected, CP067_B2_LEGEND.current), 1, "CP-ctx-067 Part B legend: CURRENT once")
+        expected = expected.replace(CP067_B2_LEGEND.current, () => CP067_B2_LEGEND.proposed)
         assert.equal(system, expected, "only the approved spans differ from the base")
     })
 
@@ -897,7 +904,10 @@ describe("CP-ctx-062 T-DISPLAY - R04's four call sites render N.NK through their
         const status = read("lib/commands/context-status.ts")
         const sites: Array<[string, string, string, string]> = [
             ["inject.ts headroom", inject, CP.R04P_SUFFIX_CURRENT, CP.R04P_SUFFIX],
-            ["inject.ts used", inject, CP.R04P_USED_CURRENT, CP.R04P_USED],
+            // B3 substitutes the qualified figure for the stored reading; R04's precision stays.
+            ["inject.ts used", inject,
+                CP.R04P_USED_CURRENT.replace("state.contextAwareness.lastTokenCount", "figure.count"),
+                CP.R04P_USED.replace("state.contextAwareness.lastTokenCount", "figure.count")],
             ["inject.ts limit", inject, CP.R04P_LIMIT_CURRENT, CP.R04P_LIMIT],
             ["context-status.ts distance", status, CP.R04P_DISTANCE_CURRENT, CP.R04P_DISTANCE],
         ]
@@ -1094,6 +1104,7 @@ function attributionState(): any {
     state.modelContextLimit = 1_000_000
     state.contextAwareness.usableCapacity = 1_000_000
     state.contextAwareness.lastTokenCount = 200_000
+    state.contextAwareness.lastTokenCountProvenance = "measured"
     state.contextAwareness.lastUsagePct = 20
     state.resolvedMode = "optimize"
     return state

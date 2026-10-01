@@ -1,5 +1,5 @@
 import { readHostMessages } from "./shared-utils"
-import { selectReplayedRequestModel } from "./accounting/replayed-reasoning"
+import { selectReplayedRequestModel } from "./messages/replayed-reasoning"
 import type { OpencodeClient } from "@opencode-ai/sdk"
 import { refreshToolCacheValuation } from "./state/tool-cache"
 import type {

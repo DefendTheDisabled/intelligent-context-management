@@ -222,7 +222,7 @@ describe("CP-ctx-047 B1 — the production consequence: mass lands in regions, n
         // The whole callback part must not survive as one undifferentiated prose unit, which is
         // the exact shape the defect produced.
         const proseOverWholeCallback = census.units.filter(
-            (u: any) => u.channel === "prose" && u.text === callback.parts[0].text,
+            (u: any) => u.channel === "user-text" && u.text === callback.parts[0].text,
         )
         assert.equal(proseOverWholeCallback.length, 0, "the callback is still being counted as prose")
     })
@@ -249,7 +249,7 @@ describe("CP-ctx-047 B1 — the production consequence: mass lands in regions, n
             "an empty array is a COMPLETE known zero - that is why supplying it wrongly was silent",
         )
         assert.ok(
-            walkedEmpty.units.some((u: any) => u.channel === "prose" && u.text === callback.parts[0].text),
+            walkedEmpty.units.some((u: any) => u.channel === "user-text" && u.text === callback.parts[0].text),
             "FIXTURE GUARD: with no verdict these bytes really are prose - which is what the " +
                 "positive test above proves the repair changes",
         )

@@ -24,7 +24,7 @@ import { SYSTEM } from "../lib/prompts/_codegen/system.generated.js"
 import { MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated.js"
 import { EXECUTE_MANAGEMENT } from "../lib/prompts/_codegen/execute-management.generated.js"
 import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
-import { CP067_FENCES } from "./cp067-prompt-fences.js"
+import { CP067_FENCES, CP067_B2_LEGEND } from "./cp067-prompt-fences.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 /** The CP's source basis: its anchors and CURRENT texts were verified here. */
@@ -42,11 +42,11 @@ function count(haystack: string, needle: string): number {
 const PROVENANCE =
     /^<!-- Edited by: Partner-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-066: [^\n]* -->$/
 /**
- * CP-ctx-067 Part A edited `system.md` after CP-ctx-066, and provenance is latest-only (§3.13), so
- * that source's line 1 is Part A's. Its pairs are layered below (`layer067`), not retyped here.
+ * CP-ctx-067 Part B edited `system.md` last, and provenance is latest-only (§3.13), so
+ * that source's line 1 is Part B's. Both parts' pairs are layered below (`layer067`).
  */
 const PROVENANCE_067 =
-    /^<!-- Edited by: Partner-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-067 Part A[^\n]* -->$/
+    /^<!-- Edited by: Partner-GPT \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-067 Part B[^\n]* -->$/
 const LATEST_067 = new Set(["lib/prompts/system.md"])
 
 /** A prompt source without its provenance line: exactly the payload the generator emits. */
@@ -69,6 +69,10 @@ function layer067(text: string, file: string): string {
     for (const fence of CP067_FENCES.filter((candidate) => candidate.file === file)) {
         assert.equal(count(out, fence.current), 1, `CP-ctx-067 ${fence.section}: CURRENT once`)
         out = out.replace(fence.current, () => fence.proposed)
+    }
+    if (file === "lib/prompts/system.md") {
+        assert.equal(count(out, CP067_B2_LEGEND.current), 1, "CP-ctx-067 B2: CURRENT once")
+        out = out.replace(CP067_B2_LEGEND.current, CP067_B2_LEGEND.proposed)
     }
     return out
 }

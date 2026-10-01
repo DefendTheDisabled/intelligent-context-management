@@ -9,7 +9,7 @@ import { setContextCount } from "./context-count"
 // retired with §5.5 row 4; the import outlived the call site and was dead.
 import { activeOrdinaryCounter, countBody } from "./ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
-import { replayedReasoningTokens, selectReplayedRequestModel } from "../accounting/replayed-reasoning"
+import { replayedReasoningTokens, selectReplayedRequestModel } from "../messages/replayed-reasoning"
 
 /**
  * Sticky post-management baseline accounting (CP-ICM-sticky-baseline-accounting).

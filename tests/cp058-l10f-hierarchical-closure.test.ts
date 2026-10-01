@@ -571,9 +571,11 @@ describe("CP-ctx-058 L10f — a compress covering an earlier compress's removed 
         // algebra. Reached by the identical mechanism, so it is the right shape to pin.
         const f = await scenario()
         // G1 (1.1), KEEP (1.2) and HOLD (1.3) fall before this; G2 (1.4) onward do not.
-        f.state.lastCompaction = 1.35
         const staged: any = await stage(f, "l10f-c2", "KEEP", "R2")
         assert.ok(!staged?.isError, `premise: the compress stages (${JSON.stringify(staged)})`)
+        // CP-ctx-067 B4 catches an already-bodyless sibling at staging. Preserve this
+        // APPLICATION guard by publishing native compaction only after the live stage.
+        f.state.lastCompaction = 1.35
         const op: any = f.state.stagedOps.at(-1)
         assert.deepEqual(
             certified(f, op).sort(),

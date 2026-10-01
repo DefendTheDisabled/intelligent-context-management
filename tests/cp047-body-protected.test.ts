@@ -635,7 +635,7 @@ describe("5.2 - the union deduplicates across overlapping reaches", () => {
     })
 
     it("prose never enters the column - no body operation reaches it", () => {
-        const prose = unit("prose", "p".repeat(5000), { partId: "p1" })
+        const prose = unit("assistant-text", "p".repeat(5000), { partId: "p1" })
         assert.equal(charsIn([prose], admission()), 0)
     })
 })

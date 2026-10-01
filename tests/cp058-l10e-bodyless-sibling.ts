@@ -15,10 +15,11 @@
  * stub. Only `edit`/`write` prune removes the whole part, yielding `journal-part-removed`. So:
  *
  *   1. a message `P` holding TWO outputs — `keepAA` (ordinary) and `editCC` (an `edit`)
- *   2. prune `editCC` and execute → `editCC`'s active form becomes `journal-part-removed`
- *   3. compress a range containing `P`, preserving `keepAA` by COMPOUND ref
+ *   2. stage a compress containing `P`, preserving `keepAA` by COMPOUND ref, while `editCC` is LIVE
+ *   3. a separate sweep prunes only `editCC` → its form becomes `journal-part-removed`, with
+ *      the already-staged compress still pending
  *
- * Step 3's two traps, both from the relay and both load-bearing. The preserve must be the
+ * Step 2's two traps, both from the relay and both load-bearing. The preserve must be the
  * compound ref: a MESSAGE ref retains the whole message and `exact-candidate-topology.ts:154`
  * excludes every output in it (DD-U1 total exclusion), so there is no sibling and no throw. And
  * `P` must be RETAINED rather than removable — a removable parent gives its outputs
@@ -27,15 +28,18 @@
  * WHAT THIS SETTLES BEYOND ITS TWO CONSUMERS. §7.74 recorded the naturally-arising case as NOT
  * driven end-to-end, and the relay bounded its own verdict at "moderate-high (0.85) … I did not
  * execute the recipe", naming an unread stage-time guard as the residual risk. Driving it here
- * closes that: the compress stages, the certifier mints the revision, and the valuer refuses.
+ * closes that: the compress stages, sweep changes the snapshot, the certifier mints the revision,
+ * and the application valuer refuses. CP-ctx-067 B4 now refuses the old already-bodyless STAGING
+ * recipe; T22 pins that earlier refusal, while this real command sequence retains the apply guard.
  */
 import assert from "node:assert/strict"
 import { productionFixture, toolPart } from "./cp054-production-fixture.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { deriveOutputAuthorityCandidate } from "../lib/state/exact-candidate-topology.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
+import { handleSweepCommand } from "../lib/commands/sweep.js"
 
-/** The `edit` output the compress would prune, and whose body the prune already removed. */
+/** The `edit` output whose body sweep removes AFTER the compress stages. */
 export const BODYLESS_CALL_ID = "editCC"
 
 /** The output preserved by compound ref — the reason `P` is retained rather than removed. */
@@ -76,18 +80,24 @@ export async function stageBodylessSiblingRefusal() {
     ]
 
     f.ready()
-    const pruned: any = await f.body("prune", BODYLESS_CALL_ID)
-    assert.ok(!pruned?.isError, `fixture: the edit output prunes (${JSON.stringify(pruned)})`)
-    const applied: any = await f.execute()
-    assert.match(
-        String(applied),
-        /Executed/,
-        `fixture: the prune must APPLY — an unapplied prune leaves a live body and no bodyless ` +
-            `form exists to refuse (${JSON.stringify(applied)})`,
-    )
-
     const staged: any = await f.compress([f.outputRef(RETAINING_CALL_ID)], "P", "P")
     assert.ok(!staged?.isError, `fixture: the compress stages (${JSON.stringify(staged)})`)
+    const pendingSeq = f.state.stagedOps[0].seq
+    // Sweep has its own durable application path, not the management queue. Protect every
+    // tool-name except edit so this command changes ONLY the certified sibling, not its parent.
+    const protectedTools = [...new Set(f.raw.flatMap((m: any) => m.parts)
+        .filter((part: any) => part.type === "tool" && part.tool !== "edit")
+        .map((part: any) => part.tool))] as string[]
+    await handleSweepCommand({
+        ...f.context,
+        state: f.state,
+        messages: f.raw,
+        config: { ...f.config, commands: { ...f.config.commands, protectedTools } },
+        sessionId: f.state.sessionId!,
+        args: ["999"],
+    })
+    assert.equal(f.state.stagedOps.length, 1, "fixture: sweep must not consume the pending compress")
+    assert.equal(f.state.stagedOps[0].seq, pendingSeq, "fixture: the operation was staged BEFORE sweep")
 
     // THE PREMISE, THROUGH THE REAL CERTIFIER. Without this a consumer could pass because the
     // batch refused for some unrelated reason, or because it never certified a sibling at all.

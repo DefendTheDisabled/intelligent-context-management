@@ -293,7 +293,7 @@ function regionBand(topology: string): { regions: string; bodyProtected: string 
         if (!/^\d \(\d+-\d+%\)/.test(line.trim())) continue
         const groups = line.split("\u2502")
         if (groups.length !== 3) continue
-        const regions = groups[0].trim().split(/\s{2,}/)[3] ?? ""
+        const regions = groups[0].trim().split(/\s{2,}/)[5] ?? ""
         if (regions === "\u2014" || regions === "") continue
         return { regions, bodyProtected: groups[2].trim() }
     }

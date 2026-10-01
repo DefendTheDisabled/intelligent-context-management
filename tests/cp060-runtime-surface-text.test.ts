@@ -362,7 +362,7 @@ function enumerateRowFor(state: any, messages: any[], tokens: number): string {
 /** The `<context-topology>` grid, from its real renderer, carrying the same one occurrence. */
 function topologyGridFor(tokens: number): string {
     const zero = { kind: "zero" } as const
-    const band = (tools: any) => ({ text: zero, tools, regions: zero, blocks: zero, managed: zero })
+    const band = (tools: any) => ({ user: zero, assistant: zero, reasoning: zero, tools, regions: zero, blocks: zero, managed: zero })
     const empty = band(zero)
     return renderTopology({
         bands: [band({ kind: "count", tokens }), empty, empty, empty, empty],

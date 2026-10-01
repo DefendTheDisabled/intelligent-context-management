@@ -18,6 +18,12 @@ export interface Cp067Fence {
     proposed: string
 }
 
+/** Revision 7 e347acc §B2: only this always-rendered legend clause changes in Part B. */
+export const CP067_B2_LEGEND = {
+    current: "`text` is prose and reasoning",
+    proposed: "`user` and `assistant` are message text by role; `reasoning` is your earlier reasoning",
+} as const
+
 export const CP067_FENCES: readonly Cp067Fence[] = [
     {
         section: "A3.5.1",

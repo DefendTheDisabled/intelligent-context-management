@@ -67,7 +67,7 @@ const walk = (parts: any[], active?: ActiveRepresentationTable) =>
 
 /** Units for one call id, by channel. */
 const byChannel = (units: readonly any[], channel: string) =>
-    units.filter((u) => u.channel === channel)
+    units.filter((u) => channel === "prose" ? ["user-text", "assistant-text", "reasoning"].includes(u.channel) : u.channel === channel)
 
 // ===============================================================================================
 // 0. What the census actually depends on
@@ -350,7 +350,7 @@ describe("CP-ctx-047 §10.2: confusable pairs - composition", () => {
         assert.ok(managedOverlayChars(pruned.units).tools > 0, "its result unit is managed")
     })
 
-    it("PAIR: reasoning part vs. ordinary text part - both counted, same channel", () => {
+    it("PAIR: reasoning part vs. ordinary text part - both counted, distinct B2 columns", () => {
         const result = walk([
             { type: "text", id: "t1", text: "ORDINARY ASSISTANT TEXT" },
             { type: "reasoning", id: "t2", text: "REASONING CONTENT" },
@@ -362,11 +362,12 @@ describe("CP-ctx-047 §10.2: confusable pairs - composition", () => {
             ["t1", "t2"],
             "each uses its REAL part identity and whole span",
         )
-        assert.equal(
-            baseColumnChars(result.units).text,
-            "ORDINARY ASSISTANT TEXT".length + "REASONING CONTENT".length,
-            "both land in `text`; the part type is not a compositional fact",
-        )
+        assert.deepEqual(prose.map((u: any) => u.channel), ["assistant-text", "reasoning"])
+        const columns = baseColumnChars(result.units)
+        assert.equal(columns.assistant, "ORDINARY ASSISTANT TEXT".length)
+        assert.equal(columns.reasoning, "REASONING CONTENT".length)
+        assert.equal(columns.user, 0)
+        assert.equal(columns.assistant + columns.reasoning, "ORDINARY ASSISTANT TEXT".length + "REASONING CONTENT".length)
     })
 })
 
@@ -423,7 +424,7 @@ describe("CP-ctx-047: the fixed tier is excluded from the census by construction
         const base = baseColumnChars(result.units)
         const walked = result.units.reduce((n, u) => n + u.text.length, 0)
         assert.equal(
-            base.text + base.tools + base.regions + base.blocks,
+            base.user + base.assistant + base.reasoning + base.tools + base.regions + base.blocks,
             walked,
             "the columns total exactly the walked text and nothing else - `fixed` is a " +
                 "separately based tier OUTSIDE the observed array, so it is excluded rather " +
@@ -492,7 +493,7 @@ describe("CP-ctx-047 audit S1 — the census collects non-text content without v
         const r = walk([filePart("p1", "image/png")])
         assert.equal(r.units.length, 0, "a part with no text must not be summed into a column")
         assert.equal(
-            baseColumnChars(r.units).text,
+            baseColumnChars(r.units).user + baseColumnChars(r.units).assistant + baseColumnChars(r.units).reasoning,
             0,
             "§2.6's claim is observable TEXT — a file part contributes none",
         )

@@ -159,6 +159,7 @@ function makeActivatedState(tokens = 200_000): any {
     state.modelContextLimit = 1_000_000
     state.contextAwareness.usableCapacity = 1_000_000
     state.contextAwareness.lastTokenCount = tokens
+    state.contextAwareness.lastTokenCountProvenance = "measured"
     state.contextAwareness.lastUsagePct = Math.round((tokens / 1_000_000) * 100)
     state.resolvedMode = "optimize"
     return state
@@ -2124,6 +2125,7 @@ describe("hooks: overflow warning emission and input-boundary display retarget",
         state.modelInputLimit = 258_400
         state.contextAwareness.usableCapacity = 238_400
         state.contextAwareness.lastTokenCount = 84_221
+        state.contextAwareness.lastTokenCountProvenance = "measured"
         state.contextAwareness.lastUsagePct = 33
         state.resolvedMode = "optimize"
         state.isNewTurnThisStep = true

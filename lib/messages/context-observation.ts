@@ -62,7 +62,7 @@ import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
 import { bodyCounterId, countBody, resolveEpochBodyCounter } from "../state/ordinary-accounting"
 import { matchCallbackEnvelope } from "./async-task-return"
 import { generateStableId, isIcmGeneratedMessage } from "./utils"
-import { replaysEncrypted, replayedReasoning, reasoningAmountTokens, selectReplayedRequestModel, type ReplayedReasoning, type ReplayedRequestModel } from "../accounting/replayed-reasoning"
+import { replaysEncrypted, replayedReasoning, reasoningAmountTokens, selectReplayedRequestModel, type ReplayedReasoning, type ReplayedRequestModel } from "./replayed-reasoning"
 import type { CompressSummary } from "../state/types"
 import { requestMatchesOrdinaryReading } from "../state/ordinary-counter-epoch"
 
@@ -371,8 +371,12 @@ export interface Unit {
 }
 
 /** All three informational consumers value message-owned R through the same job rule. */
-export const valueObservedUnit = (unit: Unit, counter: OrdinaryBodyCounter): number =>
-    unit.replayedReasoning ? reasoningAmountTokens(unit.replayedReasoning, "information") : countBody(counter, unit.text)
+export const valueObservedUnit = (
+    unit: Unit,
+    decision: Exclude<CounterDecision, { kind: "unavailable" }>,
+): number => unit.replayedReasoning
+    ? reasoningAmountTokens(unit.replayedReasoning, "information")
+    : countBody(decision.counter, unit.text)
 
 /** Text that was observed but could not be attributed. Disclosed separately, never folded (§2.6). */
 export interface UnattributedSpan {
@@ -1145,7 +1149,7 @@ export function valueCensus(
     const overlay = { tools: 0, regions: 0, blocks: 0 }
     try {
         for (const unit of census.units) {
-            const value = valueObservedUnit(unit, decision.counter)
+            const value = valueObservedUnit(unit, decision)
             const column = CHANNEL_COLUMN[unit.channel]
             columns[column] += value
             if (unit.managed && isOverlayColumn(column)) overlay[column] += value

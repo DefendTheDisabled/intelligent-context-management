@@ -83,7 +83,7 @@ const walkComplete = (messages: any[], opts: any = {}) =>
         withheldRegionKeys: opts.withheldRegionKeys,
     })
 
-const chan = (r: any, c: string) => r.units.filter((u: any) => u.channel === c)
+const chan = (r: any, c: string) => r.units.filter((u: any) => c === "prose" ? ["user-text", "assistant-text", "reasoning"].includes(u.channel) : u.channel === c)
 
 // ===============================================================================================
 // Row 8 - retained envelope vs. managed region interior

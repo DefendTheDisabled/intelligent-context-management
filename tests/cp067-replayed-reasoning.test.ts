@@ -18,7 +18,7 @@ const assistant = (parts: any[] = [reasoning(), finish()]): any => ({
     info: { id: "a", role: "assistant", providerID: model.providerID, modelID: model.modelID },
     parts,
 })
-const load = () => import("../lib/accounting/replayed-reasoning.js")
+const load = () => import("../lib/messages/replayed-reasoning.js")
 
 describe("CP-ctx-067 T10 — the host's encrypted replay rule", () => {
     it("selects the newest dated user, raw-ID ties, not compacted array order", async () => {

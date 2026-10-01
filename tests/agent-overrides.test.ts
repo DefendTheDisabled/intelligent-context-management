@@ -1349,6 +1349,7 @@ describe("CP-039 true consumers and diagnostics", () => {
         const state = makeManagedState("worker")
         state.contextAwareness.activated = true
         state.contextAwareness.lastTokenCount = 600
+        state.contextAwareness.lastTokenCountProvenance = "measured"
         state.contextAwareness.lastUsagePct = 60
         state.modelContextLimit = 1_000
         state.contextAwareness.usableCapacity = 1_000

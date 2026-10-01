@@ -516,7 +516,7 @@ export function buildObservationSpine(input: {
 
     try {
         for (const unit of census.units) {
-            const value = valueObservedUnit(unit, decision.counter)
+            const value = valueObservedUnit(unit, decision)
             const column = CHANNEL_COLUMN[unit.channel]
             const owner = unit.owner
             const bucket = messageBucket(owner.messageId)

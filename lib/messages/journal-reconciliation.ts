@@ -41,7 +41,7 @@ import {
 } from "../state/compress-journal"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { collectMessageContents } from "../token-utils"
-import { replayedReasoningTokens, selectReplayedRequestModel } from "../accounting/replayed-reasoning"
+import { replayedReasoningTokens, selectReplayedRequestModel } from "./replayed-reasoning"
 import { isNativelyCompacted } from "../shared-utils"
 import { isIgnoredUserMessage } from "./utils"
 // CP-ctx-058 L5a fixes B2 — §5.4's guarded surface. Journal restoration counts text on the way to

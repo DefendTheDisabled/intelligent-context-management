@@ -649,6 +649,7 @@ const adapterInputFor = (state: any, messages: any[], walkCallbacks: boolean): a
 
 function directArm(walkCallbacks: boolean): { text: string; block: string } {
     const s = managementState(1_000_000)
+    s.contextAwareness.lastTokenCountProvenance = "measured"
     s.managementListInitialized = true
     const messages = conversation()
     s.toolParameters.set(READ_CALL, {

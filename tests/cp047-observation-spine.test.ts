@@ -247,12 +247,12 @@ describe("CP-ctx-047 §4.4 — the spine captures identity, order and valued mas
         assert.ok(toolRow.columns.tools > 0, "its mass lands in the `tools` column")
         assert.equal(
             toolRow.total,
-            toolRow.columns.text + toolRow.columns.tools + toolRow.columns.regions + toolRow.columns.blocks,
-            "the row total is its four columns, never an independent number",
+            toolRow.columns.user + toolRow.columns.assistant + toolRow.columns.reasoning + toolRow.columns.tools + toolRow.columns.regions + toolRow.columns.blocks,
+            "the row total is its six columns, never an independent number",
         )
 
         const textRow = spine.messages.find((m: any) => m.messageId === "m_text")
-        assert.ok(textRow.columns.text > 0, "prose lands in `text`")
+        assert.ok(textRow.columns.user + textRow.columns.assistant > 0, "message text lands in its role column")
         assert.equal(textRow.toolCount, 0, "and carries no occurrence")
     })
 })

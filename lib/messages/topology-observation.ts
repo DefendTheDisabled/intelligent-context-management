@@ -185,7 +185,7 @@ export function buildTopologyObservation(
 
         let value: number
         try {
-            value = valueObservedUnit(unit, decision.counter)
+            value = valueObservedUnit(unit, decision)
         } catch {
             // §2.7: a counting failure withholds the NUMBER, not the process. `countBody` throws by
             // design because ordinary accounting must fail loudly; a diagnostic has the opposite duty.

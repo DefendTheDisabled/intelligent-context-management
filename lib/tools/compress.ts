@@ -40,8 +40,8 @@ import { isStepProtected, stepChronology } from "../state/utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { activeOrdinaryCounter, countBody, selectedBodyCounter } from "../state/ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
-import { replaysEncrypted, replayedReasoning, reasoningAmountTokens, selectReplayedRequestModel } from "../accounting/replayed-reasoning"
-import type { ReplayedReasoning, ReplayedRequestModel } from "../accounting/replayed-reasoning"
+import { replaysEncrypted, replayedReasoning, reasoningAmountTokens, selectReplayedRequestModel } from "../messages/replayed-reasoning"
+import type { ReplayedReasoning, ReplayedRequestModel } from "../messages/replayed-reasoning"
 import {
     invocationCallId,
     isBlockPrune,

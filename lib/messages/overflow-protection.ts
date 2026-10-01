@@ -1,5 +1,5 @@
 import { buildManagementActiveView } from "./target-classification"
-import { replayedReasoningComponent, replayedReasoningComponentId, selectReplayedRequestModel } from "../accounting/replayed-reasoning"
+import { replayedReasoningComponent, replayedReasoningComponentId, selectReplayedRequestModel } from "./replayed-reasoning"
 import { candidateOverflowRecoverable } from "../state/output-authority-candidate-render"
 import type { ActiveOutput, ActiveRepresentationTable, CanonicalToolPart } from "../state/types"
 import {
