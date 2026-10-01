@@ -119,7 +119,11 @@ export type ReasoningJob = "removal" | "addition" | "information"
 export function reasoningAmountTokens(amount: ReplayedReasoning, job: ReasoningJob): number {
     if (amount.kind === "unknown")
         return job === "removal" ? 0 : Math.ceil(amount.payloadCharacters / 8)
-    return amount.tokens * (job === "removal" ? REPLAYED_REASONING_REMOVAL_WEIGHT : 1)
+    // Ordinary epoch totals persist whole token credits. Quantize each message here,
+    // conservatively, so both queue views cancel the same whole-token component.
+    return job === "removal"
+        ? Math.floor(amount.tokens * REPLAYED_REASONING_REMOVAL_WEIGHT)
+        : amount.tokens
 }
 
 export function replayedReasoningTokens(

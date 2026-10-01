@@ -7,11 +7,18 @@ import {
     projectionBindInputsFor,
     valueStagedQueueInProjectionCurrency,
 } from "../lib/tools/projection-queue-valuation.js"
-import { updateContextUsage } from "../lib/hooks.js"
+import { applyQueueOnOverflowPreflight, updateContextUsage } from "../lib/hooks.js"
+import { loadSessionState, saveSessionState } from "../lib/state/persistence.js"
+import { setContextCount } from "../lib/state/context-count.js"
+import { hasLegacyOrdinaryArithmetic } from "../lib/state/ordinary-counter-epoch.js"
 import { estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { buildOverflowProjectionTransaction } from "../lib/messages/overflow-currency.js"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation.js"
 import { productionFixture, message } from "./cp054-production-fixture.js"
+import {
+    injectedModernRegistry,
+    INJECTED_OPUS_ALIAS_IDENTITY,
+} from "./cp058-injected-modern-registry.js"
 
 const encrypted = (tokens: number | null, parts = 1): any[] => [
     { type: "step-start", id: "r-start" },
@@ -60,6 +67,77 @@ describe("CP-ctx-067 T11/T12 — message reasoning components", () => {
         assert.equal(replay.plan - control.plan, 800)
         assert.equal(control.count - replay.count, 800)
     })
+    for (const modern of [true, false]) {
+        it(`T11 review MUST-1: non-multiple-of-five R executes and saves whole credits on a ${modern ? "modern" : "legacy"} epoch`, async () => {
+            const run = async (tokens: number) => {
+                const f = modern
+                    ? productionFixture({
+                          identity: INJECTED_OPUS_ALIAS_IDENTITY,
+                          ordinaryCounters: (await injectedModernRegistry()).registry,
+                      })
+                    : productionFixture()
+                assert.equal(!hasLegacyOrdinaryArithmetic(f.state.ordinaryCounterEpoch!), modern)
+                f.raw.find((m) => m.info.id === "R1")!.parts.push(...encrypted(tokens))
+                await f.compress([f.outputRef("keepAA")])
+                const plan = f.state.stagedOps[0].plannedDelta
+                assert.match(String(await f.execute()), /Executed/)
+                assert.equal(f.state.stagedOps.length, 0)
+                assert.ok(
+                    await loadSessionState(f.state.sessionId!, f.logger, f.raw),
+                    "execute published a decodable sidecar",
+                )
+                assert.ok(Number.isSafeInteger(plan), "the plan's message-owned credit is whole")
+                assert.ok(
+                    Number.isSafeInteger(f.state.stats.manageTokenCounter),
+                    "the live durable credit is whole",
+                )
+                assert.ok(Number.isSafeInteger(f.state.stats.totalManageTokens))
+                // Execute can close the phase and transfer its credit to the completed total.
+                return {
+                    plan,
+                    credit: f.state.stats.manageTokenCounter + f.state.stats.totalManageTokens,
+                }
+            }
+            const control = await run(0)
+            const divisible = await run(1000)
+            const nonDivisible = await run(1001)
+            assert.equal(divisible.plan - control.plan, 800)
+            assert.equal(
+                nonDivisible.plan - control.plan,
+                800,
+                "floor per-message relief, never round up",
+            )
+            assert.equal(nonDivisible.credit - control.credit, 800)
+        })
+    }
+    it("T11 review MUST-1: overflow installation with R=1001 leaves a modern epoch saveable", async () => {
+        const f = productionFixture({
+            identity: INJECTED_OPUS_ALIAS_IDENTITY,
+            ordinaryCounters: (await injectedModernRegistry()).registry,
+        })
+        f.raw.find((m) => m.info.id === "R1")!.parts.push(...encrypted(1001))
+        await f.compress([f.outputRef("keepAA")])
+        setContextCount(f.state, {
+            count: 19_999,
+            usagePct: 100,
+            provenance: "derived",
+            basis: { kind: "carry" },
+        })
+        const projection = projectOverflow(f.state, f.config, f.raw, new Set())!
+        assert.ok(
+            projection.projected > projection.triggerThreshold,
+            "the actual autoapply trigger is crossed",
+        )
+        assert.ok(applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set()))
+        assert.equal(f.state.stagedOps.length, 0)
+        assert.equal(
+            await saveSessionState(f.state, f.logger, f.raw),
+            true,
+            "a later save remains valid after autonomous installation",
+        )
+        assert.ok(Number.isSafeInteger(f.state.stats.manageTokenCounter))
+        assert.ok(await loadSessionState(f.state.sessionId!, f.logger, f.raw))
+    })
     it("T11: unknown usage earns no removal; model change keeps visible counting", () => {
         const f = productionFixture()
         const m = f.raw.find((m) => m.info.id === "R1")!
@@ -96,7 +174,7 @@ describe("CP-ctx-067 T11/T12 — message reasoning components", () => {
         )
     })
     it("T11: actual P clone-install cancels retained R even when it removes the latest user", async () => {
-        const run = async (tokens: number, retainedTokens = 3000) => {
+        const run = async (tokens: number, retainedTokens = 3001) => {
             const f = productionFixture()
             f.config.protectedUserMessages = false
             ;(f.raw[0].info as any).model.modelID = "older-model"
@@ -111,7 +189,7 @@ describe("CP-ctx-067 T11/T12 — message reasoning components", () => {
             )
             assert.ok(
                 !op.manageableMessageIds.includes("R2"),
-                "the 3,000-token replay is really retained",
+                "the 3,001-token replay is really retained",
             )
             updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
             assert.equal(f.state.overflowBoundEffects?.transaction?.requiresPValuation, true)
