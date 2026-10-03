@@ -48,7 +48,8 @@ let legacyTokenizer: ReturnType<typeof getTokenizer> | undefined
  * RETAINED ON PURPOSE for the life of the process; a process that never makes a legacy count never
  * builds it. Nothing new catches a failure: a construction error throws on that call and the next
  * count tries again, and an encode error reaches the same per-path policies as above. Every instance
- * shares the process's one WebAssembly module, so rebuilding per call never isolated a failure.
+ * runs in the process's one shared WebAssembly instance, so rebuilding per call never isolated a
+ * module-wide failure either.
  */
 export function countLegacyBody(text: string): number {
     if (!text) return 0
