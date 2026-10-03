@@ -464,6 +464,13 @@ async function restartBaselineProbe(options: {
     resume?: boolean
     enabled?: boolean
     changeSnapshot?: (snapshot: any) => void
+    /**
+     * The API model the provider catalog maps A's configured name to. CP-ctx-068 R1's inferred
+     * arm continues the saved currency on a resumed, unrecorded first reading only when this
+     * equals the saved API model. `null` withholds it, so R1 cannot hold and the resumed process
+     * takes the CP-053 legacy-admission route these restart tests were written to pin.
+     */
+    catalogApiModelId?: string | null
 } = {}) {
     const e = setup()
     const cfg = {
@@ -482,9 +489,10 @@ async function restartBaselineProbe(options: {
     const entries: { message: string; details?: any }[] = []
     const capture = (message: string, details?: any) => { entries.push({ message, details }) }
     const log = { ...logger, debug: capture, info: capture, warn: capture, error: capture }
+    const catalogApi = options.catalogApiModelId === undefined ? A.apiModelId : options.catalogApiModelId
     const client: any = { config: { providers: async () => ({ data: {
         providers: [{ id: A.providerId, models: { [A.modelId]: {
-            id: A.modelId, providerID: A.providerId, api: { id: A.apiModelId },
+            id: A.modelId, providerID: A.providerId, ...(catalogApi === null ? {} : { api: { id: catalogApi } }),
             limit: { context: 2_000_000, output: 32_000 },
         } } }], default: { [A.providerId]: A.modelId },
     } }) } }
@@ -559,7 +567,8 @@ describe("CP053 legacy baseline admission across actual restart", () => {
     })
 
     it("snapshot A plus baseline B still HOLDs when B becomes the selected unbound reading", async () => {
-        const e = await restartBaselineProbe()
+        // CP-ctx-068 R1 withheld (no catalog API): pins the CP-053 route R1 leaves in force.
+        const e = await restartBaselineProbe({ catalogApiModelId: null })
         assert.equal(e.state.acceptedReadingBinding?.reading.messageId, "a1")
         assert.equal(e.state.contextAwareness.postManagementBaseline?.baselineCount, 400_000)
         e.finish()
@@ -622,7 +631,8 @@ describe("CP053 legacy baseline admission across actual restart", () => {
         ["a-later", 201, 900_000],
     ] as const) {
         it(`restart admission follows the shared freshness classifier for ${id}`, async () => {
-            const e = await restartBaselineProbe()
+            // CP-ctx-068 R1 withheld (no catalog API): pins the CP-053 route R1 leaves in force.
+            const e = await restartBaselineProbe({ catalogApiModelId: null })
             const selected = message(e.state, A, id, created)
             selected.info.tokens.input = 899_900
             e.transcript.splice(2, 0, selected) // B remains untokenized; select this actual reading.
@@ -636,7 +646,8 @@ describe("CP053 legacy baseline admission across actual restart", () => {
 
     for (const count of [250_000, 650_000]) {
         it(`a genuine C reading releases the resumed HOLD to ${count} without a directional bound`, async () => {
-            const e = await restartBaselineProbe()
+            // CP-ctx-068 R1 withheld (no catalog API): pins the CP-053 route R1 leaves in force.
+            const e = await restartBaselineProbe({ catalogApiModelId: null })
             e.finish()
             await e.run()
             assert.equal(e.state.contextAwareness.lastTokenCount, 400_000)
@@ -744,7 +755,8 @@ describe("CP053 legacy baseline admission across actual restart", () => {
 
     for (const change of ["absent-anchor", "absent-source", "changed-source-part"] as const) {
         it(`${change} cannot corroborate the restored HOLD`, async () => {
-            const e = await restartBaselineProbe()
+            // CP-ctx-068 R1 withheld (no catalog API): pins the CP-053 route R1 leaves in force.
+            const e = await restartBaselineProbe({ catalogApiModelId: null })
             e.finish()
             if (change === "absent-anchor") e.transcript.pop()
             if (change === "absent-source") e.transcript.splice(1, 1)
@@ -773,7 +785,8 @@ describe("CP053 legacy baseline admission across actual restart", () => {
     }
 
     it("an unresolved B binding persists with HOLD but grants no exact owning-request application", async () => {
-        const e = await restartBaselineProbe()
+        // CP-ctx-068 R1 withheld (no catalog API): pins the CP-053 route R1 leaves in force.
+        const e = await restartBaselineProbe({ catalogApiModelId: null })
         e.finish()
         await e.run()
         assert.equal(await saveSessionState(e.state, e.log, e.transcript), true)
@@ -791,7 +804,8 @@ describe("CP053 legacy baseline admission across actual restart", () => {
     })
 
     it("awareness-disabled restart preserves eligible baseline metadata and sanitation, not ordinary HOLD accounting", async () => {
-        const e = await restartBaselineProbe({ enabled: false })
+        // CP-ctx-068 R1 withheld (no catalog API): pins the CP-053 route R1 leaves in force.
+        const e = await restartBaselineProbe({ enabled: false, catalogApiModelId: null })
         e.finish()
         await e.run()
         assert.equal(e.state.acceptedReadingBinding?.reading.messageId, "b1")

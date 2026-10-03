@@ -17,6 +17,10 @@ import { createReadingProvenanceHandler } from "../lib/state/reading-provenance.
 import { updateContextUsage } from "../lib/hooks.js"
 import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
 import { saveSessionState } from "../lib/state/persistence.js"
+import { observeReadingCurrency } from "../lib/state/reading-provenance.js"
+import { selectProviderReading } from "../lib/messages/sync.js"
+import { handleSweepCommand } from "../lib/commands/sweep.js"
+import type { OrdinaryCounterRegistry } from "../lib/accounting/ordinary-body-counter.js"
 import type { SessionState, WithParts } from "../lib/state/types.js"
 
 export const A = { providerId: "anthropic", modelId: "alias-a", apiModelId: "claude-opus-5" }
@@ -136,15 +140,49 @@ export function addRevision(state: SessionState, targetCallId: string, revision:
 }
 
 /** A live session state with its policy, as enrollment would leave it. */
-export function liveState(sid: string): SessionState {
-    const state = createSessionState()
+export function liveState(sid: string, registry?: OrdinaryCounterRegistry): SessionState {
+    const state = createSessionState(registry)
     state.sessionId = sid
     state.agentName = "test-agent"
+    return asEnrolled(state)
+}
+
+/** The process-local policy and limits a resumed process re-derives (enrollment + system hook). */
+export function asEnrolled(state: SessionState): SessionState {
     state.modelContextLimit = 1_000_000
     state.contextAwareness.usableCapacity = 1_000_000
     state.resolvedMode = "optimize"
     ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness, () => {})
     return state
+}
+
+/** The relation the next accounting step will classify, from the real (pure) observer. */
+export function relationOf(state: SessionState, messages: WithParts[]) {
+    const selected = selectProviderReading(messages)
+    assert.ok(selected, "premise: a tokenized reading is selectable")
+    return observeReadingCurrency(state, messages, selected)
+}
+
+/** A client whose `session.prompt` records the ignored lines a command sends. */
+export function promptClient(raw: () => WithParts[]) {
+    const prompts: string[] = []
+    return {
+        prompts,
+        session: {
+            messages: async () => ({ data: raw() }),
+            prompt: async (request: any) => { prompts.push(request?.body?.parts?.[0]?.text ?? "") },
+            get: async () => ({ data: {} }),
+        },
+        tui: { showToast: async () => {} },
+    } as any
+}
+
+/** `/icm sweep` through the real handler; returns the ignored lines it sent. */
+export async function runSweep(state: SessionState, logger: any, raw: WithParts[], args: string[] = []) {
+    const client = promptClient(() => raw)
+    await handleSweepCommand({ client, state, config, logger, sessionId: state.sessionId!, messages: raw, args,
+        workingDirectory: "" })
+    return client.prompts as string[]
 }
 
 /** Record a forward `chat.params` observation through the real hook. */
@@ -163,7 +201,8 @@ export function accept(state: SessionState, logger: any, messages: WithParts[]) 
 /** Save `state`, then restore its sidecar into a FRESH state over `restoreRaw`. */
 export async function saveAndRestore(state: SessionState, logger: any, saveRaw: WithParts[], restoreRaw = saveRaw) {
     assert.equal(await saveSessionState(state, logger, saveRaw), true, "premise: the sidecar saved")
-    const fresh = createSessionState()
+    // The same process-wide counter registry, but nothing else from the old process.
+    const fresh = createSessionState(state.ordinaryCounters)
     fresh.sessionId = state.sessionId
     const envelope = await restoreFromPersistence(fresh, fresh.sessionId!, logger, restoreRaw)
     assert.ok(envelope, "premise: a saved state was restored")

@@ -20,6 +20,7 @@ import {
 import { isAtOrBeforeAnchor } from "./post-management-baseline"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
 import { resolveEpochBodyCounter } from "./ordinary-accounting"
+import { hasTokenizedAssistantUsage } from "../token-utils"
 
 export const MAX_ORDINARY_REQUEST_OBSERVATIONS = 32
 
@@ -284,6 +285,60 @@ function canPreserveLegacyBaseline(
     )
 }
 
+function createdTime(message: WithParts): number {
+    const created = message.info.time?.created
+    return typeof created === "number" && Number.isFinite(created) && created > 0 ? created : 0
+}
+
+/**
+ * CP-ctx-068 R1 `betweenAgree` - every stored reading created after the saved one and before
+ * the selected one carries the saved configured provider and model.
+ *
+ * A running process accepts the newest reading at each transform, so a model switch between two
+ * readings it accepted starts a new count there. A resumed process never accepted the readings
+ * the old process completed after its last save - on the system-hook route the old process's last
+ * reading sits between the saved reading and the one the restored state first accounts - so it
+ * reads them from the transcript: `selectProviderReading`'s own predicate (an assistant with
+ * tokenized usage), ordered by creation time. The saved reading is dated by its transcript
+ * message, else by its saved time; an undated saved or selected reading cannot be ordered and
+ * fails. Bounds are inclusive (only the two readings themselves are excluded), so a reading
+ * created in the same millisecond as either end must agree too.
+ */
+function readingsBetweenAgree(
+    messages: readonly WithParts[],
+    saved: AcceptedReadingBinding,
+    selected: ProviderReadingSelection,
+): boolean {
+    const savedMessage = messages.find((message) => message.info.id === saved.reading.messageId)
+    const savedTime =
+        (savedMessage ? createdTime(savedMessage) : 0) ||
+        (validTime(saved.reading.timeCreated) ? saved.reading.timeCreated : 0)
+    const selectedTime = createdTime(selected.message)
+    if (!savedTime || !selectedTime) return false
+    for (const message of messages) {
+        if (message.info.role !== "assistant") continue
+        const id = message.info.id
+        if (id === saved.reading.messageId || id === selected.info.id) continue
+        const info = message.info as WithParts["info"] & {
+            providerID?: string
+            modelID?: string
+            tokens?: { output?: number | null; reasoning?: number | null }
+        }
+        if (!hasTokenizedAssistantUsage(info.tokens)) continue
+        const agrees =
+            info.providerID === saved.identity.providerId && info.modelID === saved.identity.modelId
+        const created = createdTime(message)
+        // An undated reading cannot be placed; one of another model therefore fails closed.
+        if (created === 0) {
+            if (!agrees) return false
+            continue
+        }
+        if (created < savedTime || created > selectedTime) continue
+        if (!agrees) return false
+    }
+    return true
+}
+
 /** Pure reading-specific resolution. Current request identity is used ONLY for the mismatch result. */
 export function observeReadingCurrency(
     state: SessionState,
@@ -315,6 +370,37 @@ export function observeReadingCurrency(
             saved.identity.apiModelId !== null &&
             forwardMatches &&
             saved.identity.apiModelId !== forward.apiModelId)
+    // CP-ctx-068 R1 - continue the same model across a restart. A running process compares each
+    // new reading's epoch with the one it last accepted; a resumed process has accepted nothing
+    // yet, and the validated saved binding supplies what it lacks. Two arms:
+    //  - OBSERVED: this reading's own request record agrees (`forwardMatches`). This is the
+    //    system-hook recovery route, where `chat.params` has recorded the request before the
+    //    restored state accounts its first reading (closure C-M4).
+    //  - INFERRED: no record at all (`undefined`; a `null` is a recorded conflict), the reading
+    //    carries the saved configured provider and model, and the current request observation
+    //    maps that name to the saved API model. Two observations must agree: the API model that
+    //    served the saved reading and the one the name maps to now.
+    // Both require every stored reading between the saved and the selected one to carry the
+    // saved configured model, so a switch the old process made after its last save still starts
+    // a new count. R1 never manufactures an alias->API refinement: the classifier's `sameReading`
+    // argument below is unchanged.
+    const restoredContinuity =
+        state.ordinaryReadingIdentity === null &&
+        !sameReading &&
+        !conflicted &&
+        saved !== null &&
+        saved.conflicted !== true &&
+        saved.identity.apiModelId !== null &&
+        readingsBetweenAgree(messages, saved, selected) &&
+        (forwardMatches ||
+            (forward === undefined &&
+                messageBelongs &&
+                selected.info.providerID === saved.identity.providerId &&
+                selected.info.modelID === saved.identity.modelId &&
+                state.modelLimitsFor !== null &&
+                state.modelLimitsFor.providerId === saved.identity.providerId &&
+                state.modelLimitsFor.modelId === saved.identity.modelId &&
+                state.modelLimitsFor.apiModelId === saved.identity.apiModelId))
     const identity: OrdinaryReadingIdentity = {
         providerId: selected.info.providerID || "unknown-provider",
         modelId: selected.info.modelID || "unknown-model",
@@ -322,8 +408,8 @@ export function observeReadingCurrency(
             ? null
             : forwardMatches
               ? forward.apiModelId
-              : sameReading
-                ? saved.identity.apiModelId
+              : sameReading || restoredContinuity
+                ? saved!.identity.apiModelId
                 : null,
     }
     const counters = state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY
@@ -331,7 +417,9 @@ export function observeReadingCurrency(
     const active = resolveEpochBodyCounter(state, state.ordinaryCounterEpoch)
     const baseline = state.contextAwareness.postManagementBaseline
     const currentEpoch =
-        state.ordinaryReadingIdentity !== null || sameReading ? state.ordinaryCounterEpoch : null
+        state.ordinaryReadingIdentity !== null || sameReading || restoredContinuity
+            ? state.ordinaryCounterEpoch
+            : null
     const legacyEpoch = buildOrdinaryCounterEpoch(identity, counters.legacy)
     const legacyAdmission = legacyEpoch !== null && messageBelongs && !conflicted &&
         canPreserveLegacyBaseline(state, messages, selected, identity, legacyEpoch, saved)
@@ -347,8 +435,12 @@ export function observeReadingCurrency(
     const epoch = buildOrdinaryCounterEpoch(identity, counter)
     if (!epoch) return null
     const binding = bindSelectedReading(state.sessionId, selected, identity, epoch, conflicted)
-    // A different reading on resume still re-establishes currency and sanitizes accumulation.
-    // The separate legacy HOLD admission below grants no exact identity or epoch equivalence.
+    // A different reading on resume continues the restored epoch only under CP-ctx-068 R1's
+    // `restoredContinuity` (observed or inferred arm, `betweenAgree`); the epoch is then built in
+    // API form with the counter `resolvePreferred` selects, so it classifies `same` when the API
+    // model and counting profile are unchanged and `transition` when either changed. Otherwise
+    // it re-establishes currency and sanitizes accumulation, as before. The separate legacy HOLD
+    // admission grants no exact identity or epoch equivalence.
     const relation = classifyOrdinaryEpochRelation(
         currentEpoch,
         epoch,

@@ -357,6 +357,20 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         (latestUser.info.time.created > owner.info.time.created ||
             (latestUser.info.time.created === owner.info.time.created &&
                 latestUser.info.id > owner.info.id))
+    // CP-ctx-068 Sweep admission. When the owner IS the selected reading, both owner checks run
+    // against the binding and epoch sweep is about to install, not the saved one. Under R1 an
+    // unrecorded resumed reading carries the inferred API model, and the saved binding names an
+    // OLDER message, so `hasKnownOwningRequestMismatch` would refuse a sweep the running process
+    // admits. A shallow projection: the owner checks read only the binding, the epoch, the
+    // session ID and the (shared) request-observation map. Explicit execute's guards unchanged.
+    const ownerAuthority =
+        currency && owner && selected && owner.info.id === selected.info.id
+            ? {
+                  ...state,
+                  acceptedReadingBinding: currency.binding,
+                  ordinaryCounterEpoch: currency.epoch,
+              }
+            : state
     if (
         !selected ||
         !currency ||
@@ -369,7 +383,7 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         // newer unmeasured anchor could later become exact and invalidate this in-response apply.
         (!state.ordinaryRequestObservations.has(owner.info.id) &&
             owner.info.id !== selected.info.id) ||
-        !owningRequestMatchesReading(state, owner.info.id, owner, identity)
+        !owningRequestMatchesReading(ownerAuthority, owner.info.id, owner, identity)
     ) {
         await sendIgnoredMessage(
             client,
@@ -452,6 +466,25 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         state.accumulationAnchor = undefined
         state.accumulationNeedsDerive = false
         state.accumulationAnchorNeedsReset = true
+    } else if (state.contextAwareness.lastTokenCount === null) {
+        // CP-ctx-068 Sweep count. `same`/`refinement` with no count yet - a cold `/icm` state
+        // with no restored hold, which before R1 was `unestablished` and seeded itself. Set the
+        // count from the selected reading as the establish branch does, WITHOUT touching the
+        // accumulation fields (R2's restored anchor and pending rebuild stay as restored), so
+        // the post-sweep hold below arms.
+        const tokens = selected.info.tokens
+        const rawCount =
+            (tokens?.input ?? 0) +
+            (tokens?.cache?.read ?? 0) +
+            (tokens?.cache?.write ?? 0) +
+            (tokens?.output ?? 0)
+        const displayCeiling = getDisplayCeiling(state)
+        setContextCount(state, {
+            count: rawCount,
+            usagePct: displayCeiling > 0 ? Math.round((rawCount / displayCeiling) * 100) : 0,
+            provenance: "measured",
+            basis: { kind: "establish" },
+        })
     }
     if (relation !== "same" || bindingChanged) {
         markPersistPending(state, `ordinary-counter-epoch-${relation}`)
