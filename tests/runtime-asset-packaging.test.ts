@@ -197,7 +197,23 @@ describe("CP-ctx-053 C1 — source runtime asset closure", () => {
         assert.doesNotMatch(sourceFiles, /from\s+["'][^"']*\/state(?:\/|["'])/)
         assert.doesNotMatch(sourceFiles, /from\s+["'][^"']*hooks/)
         assert.doesNotMatch(sourceFiles, /currentModel|current_model|activeModel/)
-        assert.doesNotMatch(sourceFiles, /\.normalize\(/)
+        // Host Unicode normalization stays out of the modern counters: Bun/Node Unicode versions
+        // vary, so those profiles own pinned tables inside their WASM (CP-ctx-053 §6.2). The one
+        // sanctioned host call is the LEGACY primitive's NFKC, which is exactly what the library's
+        // own `countTokens` has always done — CP-ctx-069 moved that call from node_modules into
+        // `lib/` when it began reusing one tokenizer. Pinned by exact line, so a second site, or
+        // any modern one, still fails here.
+        const normalizeSites = readdirSync(SOURCE_ACCOUNTING)
+            .filter((file) => file.endsWith(".ts"))
+            .flatMap((file) =>
+                readFileSync(join(SOURCE_ACCOUNTING, file), "utf8")
+                    .split(/\r?\n/)
+                    .filter((line) => /\.normalize\(/.test(line))
+                    .map((line) => `${file}: ${line.trim()}`),
+            )
+        assert.deepEqual(normalizeSites, [
+            'legacy-body-counter.ts: return (legacyTokenizer ??= getTokenizer()).encode(text.normalize("NFKC"), "all").length',
+        ])
 
         const notices = readFileSync(join(SOURCE_ACCOUNTING, "licenses", "NOTICES.md"), "utf8")
         assert.match(notices, /product driver is `lib\/accounting\/wasm-body-counter\.ts`/)
