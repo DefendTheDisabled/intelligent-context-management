@@ -44,6 +44,8 @@ import { setContextCount } from "../state/context-count"
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import { prepareOrdinaryDependencies } from "../state/ordinary-accounting"
+import { checkSession } from "../state/state"
+import { isUnfinishedCompactionSummary } from "../state/compaction-timestamp"
 
 export interface SweepCommandContext {
     client: any
@@ -195,6 +197,13 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     const response = await client.session.messages({ path: { id: sessionId } })
     const messages: WithParts[] = response.data
     if (!Array.isArray(messages)) throw new Error("Sweep refused: fresh raw messages unavailable")
+    // CP-ctx-068 R3 step 4 — process a completed compaction on the state sweep was GIVEN, before
+    // the detached candidate, its views and its eligibility are built. Sweep's save point is the
+    // raw tail, so without this an older-style sweep run after a new compaction and before any
+    // model request would save the pre-compaction state together with marks dated after the
+    // summary — a mixed state restore would read as processed. Every return below, the no-target
+    // one and each refusal included, therefore also processes the compaction.
+    await checkSession(ctx.state, logger, messages)
     const state = { ...ctx.state, outputAuthority: structuredClone(ctx.state.outputAuthority),
         stats: { ...ctx.state.stats }, contextAwareness: { ...ctx.state.contextAwareness } }
     // CP-ctx-053/054 integration: this isolated candidate executes ordinary body arithmetic
@@ -370,6 +379,29 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
             logger,
         )
         logger.info("Sweep command declined during ordinary model mismatch")
+        return
+    }
+    // CP-ctx-068 — refuse while a compaction is still RUNNING, before anything is installed or
+    // saved. OpenCode stores the summary before the compaction request runs, and a command's
+    // plugin hook is not held behind that request, so a commit on the unfinished summary would
+    // save the pre-compaction state with a mark dated after the summary — which restore would read
+    // as processed (closure C4-M1). The boundary is the newest message (the after-part commit's
+    // message); the owner is the newest assistant, so the refusal still holds once this command's
+    // own ignored line has become the newest message. A finished summary was processed by the
+    // `checkSession` above; a failed one (`error`) is no compaction; a crash-left one stops
+    // blocking once a newer assistant exists.
+    if (
+        isUnfinishedCompactionSummary(messages.at(-1)) ||
+        isUnfinishedCompactionSummary(owner)
+    ) {
+        await sendIgnoredMessage(
+            client,
+            sessionId,
+            "Nothing swept: a compaction is in progress; run /icm sweep again when it finishes.",
+            params,
+            logger,
+        )
+        logger.info("Sweep command declined during unfinished compaction")
         return
     }
 

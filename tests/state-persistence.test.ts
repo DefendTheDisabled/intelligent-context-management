@@ -715,11 +715,14 @@ describe("CP-ctx-056 T-10 — the region fixture's own premise", () => {
     })
 })
 
-/** What `findLastCompactionTimestamp` actually looks for: an assistant message with `summary`. */
-const compactionMarker = (created: number): any => ({
-    info: { id: "msg_compaction0001", role: "assistant", summary: true, time: { created } },
-    parts: [],
-})
+/** What `findLastCompactionTimestamp` actually looks for (CP-ctx-068 R3 step 1): a COMPLETED
+ *  compaction - the user message carrying the `compaction` part, then the finished summary. */
+const compactionMarker = (created: number): any[] => [
+    { info: { id: "msg_compaction0000", role: "user", time: { created: created - 1 } },
+        parts: [{ id: "prt_compaction0000", type: "compaction", auto: false }] },
+    { info: { id: "msg_compaction0001", role: "assistant", summary: true, finish: "stop",
+        parentID: "msg_compaction0000", time: { created } }, parts: [] },
+]
 
 describe("CP-040 §5.6 — compaction retires the async-region graph", () => {
     it("resetOnCompaction clears evidence, journal and the reconciliation flag", () => {
@@ -785,10 +788,10 @@ describe("CP-040 §5.6 — compaction retires the async-region graph", () => {
         s.contextAwareness.activated = true
         s.manage.regionEvidence[g.key] = g.evidence
         s.manage.regionRevisions[g.key] = g.revisions
-        await checkSession(s, noopLogger, [compactionMarker(9_000_000_000_000)])
+        await checkSession(s, noopLogger, compactionMarker(9_000_000_000_000))
 
         const back = createSessionState()
-        await restoreFromPersistence(back, "region-retire-compacted", noopLogger, [compactionMarker(9_000_000_000_000)])
+        await restoreFromPersistence(back, "region-retire-compacted", noopLogger, compactionMarker(9_000_000_000_000))
         assert.deepEqual(back.manage.regionEvidence, {}, "the sidecar holds retired evidence")
         assert.deepEqual(back.manage.regionRevisions, {}, "the sidecar holds a retired journal")
         assert.equal(

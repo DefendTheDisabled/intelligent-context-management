@@ -1979,14 +1979,29 @@ describe("hooks: overflow warning emission and input-boundary display retarget",
         await handler(
             {},
             {
+                // CP-ctx-068 R3 step 1: a COMPLETED compaction - the compaction user message,
+                // then the finished summary naming it as parent.
                 messages: [
                     makeUserMessage("u1"),
+                    {
+                        info: {
+                            id: "compaction-1",
+                            sessionID: "ses_test",
+                            role: "user",
+                            time: { created: Date.now() + 500 },
+                            agent: "build",
+                            model: { providerID: "test", modelID: "test-model" },
+                        },
+                        parts: [{ id: "compaction-1_p", type: "compaction", auto: true }],
+                    },
                     {
                         info: {
                             id: "summary-1",
                             sessionID: "ses_test",
                             role: "assistant",
                             summary: true,
+                            finish: "stop",
+                            parentID: "compaction-1",
                             time: { created: Date.now() + 1_000 },
                         },
                         parts: [],

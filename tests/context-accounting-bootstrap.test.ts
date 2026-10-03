@@ -286,7 +286,12 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             { type: "text", id: "summary-part", text: "Compacted fixture." },
         ])
         summary.info.summary = true
-        const compacted = [summary, userMessage("provider-a", "model-a", "u2", 5)]
+        // CP-ctx-068 R3 step 1: a compaction counts only when completed - a finished summary
+        // whose parent is the user message carrying the `compaction` part.
+        const compactionUser = userMessage("provider-a", "model-a", "cmp-user", 3)
+        compactionUser.parts = [{ id: "cmp-part", type: "compaction", auto: false }]
+        summary.info.parentID = "cmp-user"
+        const compacted = [compactionUser, summary, userMessage("provider-a", "model-a", "u2", 5)]
         await handler({}, { messages: compacted })
         assert.equal(current.lastCompaction, 4, "real checkSession/reset path ran")
         assert.ok(logger.entries.some((entry: any) => entry.message === "Detected compaction - reset stale state"))

@@ -21,6 +21,7 @@ import {
     findLastCompactionTimestamp,
     resetOnCompaction,
 } from "./utils"
+import { decideRestoredCompaction } from "./compaction-witness"
 import { getLastUserMessage } from "../shared-utils"
 import { setContextCount } from "./context-count"
 import { restComposedPlan } from "./composed-plan"
@@ -426,10 +427,10 @@ export async function ensureSessionInitialized(
     resetSessionState(state)
     state.sessionId = sessionId
 
-    if (messages) {
-        state.lastCompaction = findLastCompactionTimestamp(messages)
-    }
-
+    // CP-ctx-068 R3 step 3 — no unconditional seed here. Seeding `lastCompaction` to the
+    // summary's time declared every saved entry processed, however old; `restoreFromPersistence`
+    // now seeds from what the saved state holds, and a restore with no saved state leaves 0, so
+    // the next `checkSession` decides as it always has.
     await restoreFromPersistence(state, sessionId, logger, messages)
     if (state.persistedStateUnreadable) throw new Error(state.persistedStateUnreadable)
 }
@@ -810,6 +811,39 @@ export async function restoreFromPersistence(
         persisted.resetNoticeShown != null
     ) {
         state.resetNoticeShown = persisted.resetNoticeShown
+    }
+
+    // CP-ctx-068 R3 — SEED `lastCompaction` FROM WHAT THE SAVED STATE HOLDS.
+    //
+    // No caller's fresh state knows whether this sidecar predates the transcript's latest
+    // completed compaction, and the old seed (0 at enrollment, the summary's time in
+    // `ensureSessionInitialized`) answered by default: 0 re-ran the reset on EVERY resume of a
+    // once-compacted session and saved the erasure. The saved entries' authoring times, and the
+    // hidden history the timeless ones name, separate the two histories (`compaction-witness.ts`).
+    // Seeding only: each installing caller then runs `checkSession` on this transcript before it
+    // installs the state, so a 0 seed is reset and saved before any writer can reach it. Restore
+    // itself does no further work after publication (see below).
+    const compactionDecision = decideRestoredCompaction(raw, {
+        outputAuthority: state.outputAuthority,
+        manage: state.manage,
+        overflowWithheldCallIds: state.overflowWithheldCallIds,
+        overflowWithheldOutputs: state.overflowWithheldOutputs,
+        overflowWithheldRegions: state.overflowWithheldRegions,
+        initControlRecord: state.initControlRecord,
+        acceptedReadingBinding: state.acceptedReadingBinding,
+    })
+    state.lastCompaction = compactionDecision.lastCompaction
+    if (compactionDecision.compaction) {
+        logger.info("Restored compaction status decided from saved entries", {
+            sessionId,
+            summaryMessageId: compactionDecision.compaction.messageId,
+            summaryCreated: compactionDecision.compaction.created,
+            hiddenBefore: compactionDecision.compaction.hiddenBefore,
+            basis: compactionDecision.basis,
+            preVotes: compactionDecision.preVotes,
+            postVotes: compactionDecision.postVotes,
+            processed: compactionDecision.lastCompaction > 0,
+        })
     }
 
     state.persistedStateUnreadable = null

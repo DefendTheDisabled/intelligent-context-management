@@ -2,7 +2,7 @@ import type { OpencodeClient } from "@opencode-ai/sdk"
 import { readHostMessages } from "./shared-utils"
 import { resolveEnrolledContextAwarenessPolicy, type ContextAwarenessConfig } from "./config"
 import type { Logger } from "./logger"
-import { createSessionState, restoreFromPersistence } from "./state/state"
+import { checkSession, createSessionState, restoreFromPersistence } from "./state/state"
 import type { EnrolledContextAwarenessPolicy, SessionState } from "./state/types"
 import { isSubAgentSession } from "./state/utils"
 
@@ -155,7 +155,13 @@ export function createChatMessageEnrollmentHandler(
         const state = createSessionState(ordinaryCounters)
         state.sessionId = sessionID
         const raw = await readHostMessages(client, sessionID)
-        await restoreFromPersistence(state, sessionID, slog, raw)
+        const restored = await restoreFromPersistence(state, sessionID, slog, raw)
+        // CP-ctx-068 R3 — process a completed compaction the saved state has not, BEFORE the
+        // state is installed, so no writer can reach it unprocessed. Only a restored, admitted
+        // saved state: a restore that found no sidecar holds nothing stale and writes nothing.
+        if (restored !== null && state.persistedStateUnreadable === null) {
+            await checkSession(state, slog, raw)
+        }
         applyEnrollmentContextAwarenessPolicy(state, contextAwareness, {
             sessionID,
             isSubAgent,
