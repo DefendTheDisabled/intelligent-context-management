@@ -43,6 +43,7 @@ import {
     buildOrdinaryCounterEpoch,
     hasLegacyOrdinaryArithmetic,
 } from "./state/ordinary-counter-epoch"
+import { epochBodyDescriptor } from "./state/ordinary-accounting"
 import { computeForkMappingFingerprint, computeOrderedPartIdsFingerprint } from "./state/fingerprints"
 import type {
     AuthoredMutationKey,
@@ -372,9 +373,17 @@ function remapForkedMetadata(source: CurrentSessionMetadata, input: SessionForkI
     const copiedCallIDs = new Set(input.copiedCallIDs)
     const target = buildForkTargetIndex(targetMessages)
     const acceptedReadingBinding = remapAcceptedReadingBinding(source, input, targetMessages)
+    // CP-ctx-068 Fork - the child epoch is rebuilt with the SAVED epoch's own counter descriptor.
+    // `buildOrdinaryCounterEpoch(identity)` alone defaults to the legacy counter, so a modern epoch
+    // never matched and its hold was dropped; inert while modern holds were never saved, live once
+    // R2 saves them. The hold carries its reasoning carry with it. Accumulation still starts afresh
+    // in the child (no anchor is carried), as before.
+    const sourceDescriptor = epochBodyDescriptor(source.ordinaryCounterEpoch)
     const baselineMayTransfer =
         (acceptedReadingBinding !== null &&
-            buildOrdinaryCounterEpoch(acceptedReadingBinding.identity) === source.ordinaryCounterEpoch) ||
+            sourceDescriptor !== null &&
+            buildOrdinaryCounterEpoch(acceptedReadingBinding.identity, sourceDescriptor) ===
+                source.ordinaryCounterEpoch) ||
         (source.acceptedReadingBinding === undefined &&
             (source.ordinaryCounterEpoch === undefined ||
                 hasLegacyOrdinaryArithmetic(source.ordinaryCounterEpoch)))

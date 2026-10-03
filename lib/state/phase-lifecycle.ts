@@ -156,10 +156,13 @@ export function settleAppliedReset(state: SessionState, now: number): void {
     state.accumulationCounter = 0
     // DD-1/B5 — re-anchor on the next non-writeback step, kept uniform with the compaction
     // path rather than inlined here (inlining would couple the reset anchor to
-    // lastTokenCount/writeback semantics). Accepted narrow edge, audit F7: a restart in the
-    // one-step window between here and the next capture restores the OLD (pre-reset) anchor
-    // with needsDerive=true; the max(0, count - anchor) clamp covers the common case and the
-    // residual is at most one premature checkpoint that self-heals at the next zeroing.
+    // lastTokenCount/writeback semantics).
+    // CP-ctx-068 R2 — the zeroing also cancels a pending resume rebuild. Leaving it armed made a
+    // save in the window before the next capture write the pre-reset anchor, and a later restore
+    // resurrected pre-reset progress (closure C-M2). With the flag cleared the save writes the
+    // effective anchor `lastTokenCount - 0`, in the live state and in execute's projected
+    // candidate alike, since both reach this function.
+    state.accumulationNeedsDerive = false
     state.accumulationAnchorNeedsReset = true
     state.contextAwareness.managementCycleCount = 0
     // Reset's own applied work never establishes the prerequisite for the NEXT reset —

@@ -905,6 +905,9 @@ describe("CP053 accepted binding persistence and corroboration", () => {
         seedCurrentOutputRepresentation(e.state, { callId: "managed-control" })
         e.state.stats.totalManageTokens = 123
         e.state.accumulationAnchor = 12_000
+        // CP-ctx-068 R2 saves the EFFECTIVE anchor (lastTokenCount - accumulationCounter), so the
+        // fixture's counter is made coherent with its 80K count: 80K - 68K = the 12K pinned below.
+        e.state.accumulationCounter = 68_000
         e.state.contextAwareness.postManagementBaseline = { active: true, baselineCount: 40_000,
             baselineUsagePct: 4, anchorMessageId: "tool-owner", anchorCreatedAt: 200, overflowReasoningCarry: 17 }
         assert.equal(await saveSessionState(e.state, logger, [e.reading]), true)

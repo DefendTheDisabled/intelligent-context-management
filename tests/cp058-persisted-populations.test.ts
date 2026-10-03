@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { join, posix } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { describe, it } from "node:test"
@@ -235,6 +235,13 @@ async function loadModuleAt(commit: string, entry: string): Promise<any> {
             },
         }],
     })
+    // CP-ctx-068 T22 - later readers (`01ed438`, `b2cd574`) read `qualified-inventory.json` at
+    // import time from their own module's directory (`new URL("./qualified-inventory.json",
+    // import.meta.url)`). In the shipped build that file sits beside the module; in a bundle the
+    // module IS the bundle, so the commit's own inventory bytes are placed beside it. Readers that
+    // predate the inventory (`54a33bc`) have no such file and get none.
+    const inventory = "lib/accounting/qualified-inventory.json"
+    if (exists(inventory)) writeFileSync(join(evidenceRoot, "qualified-inventory.json"), readGit(inventory))
     return import(`${pathToFileURL(outfile).href}?commit=${commit}&entry=${entry}`)
 }
 
@@ -647,6 +654,12 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
             "PREMISE: this session's epoch is MODERN arithmetic, which is what gates the omission",
         )
 
+        // CP-ctx-068 R2 INVERTS THIS POPULATION. The `!modernArithmetic` gate is retired: the hold
+        // and the EFFECTIVE anchor are saved on every currency route. An in-process anchor with a
+        // coherent, non-round counter (12,345 - 5,345 = 7,000) makes the anchor's presence and
+        // value checkable; before R2 the same state saved neither.
+        modern.state.accumulationAnchor = 3_210
+        modern.state.accumulationCounter = 5_345
         const modernSidecar = await saveAndRead(
             THIS_BUILD_WRITER,
             modern.state.sessionId,
@@ -657,17 +670,19 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
         // THE CLAIM, MADE ON THE BYTES. Asserted as raw text as well as parsed structure on
         // purpose: the first version of this measurement read `snapshot.contextAwareness` when the
         // field actually lives at `snapshot.session.contextAwareness`, and reported a confident
-        // ABSENT for both regimes. A wrong-nesting read and a genuine omission are indistinguishable
-        // from a parsed lookup; they are not indistinguishable in the bytes.
+        // ABSENT for both regimes. A wrong-nesting read and a genuine presence are distinguished in
+        // the bytes as well as the parse.
         assert.ok(
-            !modernSidecar.raw.includes("postManagementBaseline"),
-            "the modern sidecar's BYTES must not carry a post-management baseline",
+            modernSidecar.raw.includes("postManagementBaseline"),
+            "CP-ctx-068 R2: the modern sidecar's BYTES now carry the live post-management baseline",
         )
-        assert.equal(modernSidecar.parsed.session?.contextAwareness?.postManagementBaseline, undefined)
-        assert.ok(
-            !modernSidecar.raw.includes("accumulationAnchor"),
-            "the same `!modernArithmetic` gate governs the accumulation anchor",
+        assert.equal(modernSidecar.parsed.session.contextAwareness.postManagementBaseline.baselineCount, 12_345)
+        assert.equal(
+            modernSidecar.parsed.session.accumulationAnchor,
+            7_000,
+            "CP-ctx-068 R2: the EFFECTIVE anchor (lastTokenCount - accumulationCounter), not the raw 3,210",
         )
+        assert.ok(Number.isSafeInteger(modernSidecar.parsed.session.accumulationAnchor))
 
         // ⚠ THE CONTROL, THROUGH THE IDENTICAL PATH, and it is what gives the absence its meaning.
         // One variable changes — the epoch's arithmetic — and the same producer, the same writer and
@@ -714,10 +729,25 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
             const oldKeys = keyPaths(oldSidecar.parsed)
             const newKeys = keyPaths(newSidecar.parsed)
             assert.ok(oldKeys.length > 10, `PREMISE (${label}): the key walk actually reached a shape`)
+            // CP-ctx-068 R2: on the MODERN route this build now also writes the hold and the
+            // anchor - keys the old writer already wrote on the legacy route, inside the same
+            // closed v7 codec. Nothing else is new, and the legacy route gains nothing.
+            const r2Keys = label === "modern"
+                ? [
+                      "session.accumulationAnchor",
+                      "session.contextAwareness.postManagementBaseline",
+                      "session.contextAwareness.postManagementBaseline.active",
+                      "session.contextAwareness.postManagementBaseline.anchorCreatedAt",
+                      "session.contextAwareness.postManagementBaseline.anchorMessageId",
+                      "session.contextAwareness.postManagementBaseline.baselineCount",
+                      "session.contextAwareness.postManagementBaseline.baselineUsagePct",
+                      "session.contextAwareness.postManagementBaseline.overflowReasoningCarry",
+                  ]
+                : []
             assert.deepEqual(
-                newKeys.filter((k) => !oldKeys.includes(k)),
-                [],
-                `${label}: CP-058 writes no key the pre-CP-058 writer would not have written`,
+                newKeys.filter((k) => !oldKeys.includes(k)).sort(),
+                r2Keys,
+                `${label}: this build writes no key the pre-CP-058 writer would not have written, beyond R2's modern hold and anchor`,
             )
             assert.deepEqual(
                 oldKeys.filter((k) => !newKeys.includes(k)),
@@ -936,4 +966,66 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
             "CONTROL: and this build's reader therefore restores no baseline — the instrument reports absence too",
         )
     })
+})
+
+/**
+ * CP-ctx-068 §6 T22 - the rollback readers over a sidecar R2 now writes.
+ *
+ * R2 saves a modern session's effective accumulation anchor and its active hold. Both keys already
+ * sit in the closed v7 codec, so a rollback build must ADMIT the file rather than refuse it as
+ * unknown - that is the load-bearing compatibility claim, and it can only be measured against the
+ * real old readers. `01ed438` (Part A's first rollback point; `149f6fa` is source-identical for this
+ * path) and `b2cd574` (canonical) are bundled from exact Git-object bytes. Each must admit the file,
+ * clear the modern anchor (re-arming its capture) and not restore the modern hold. The control
+ * changes ONE variable - the epoch's arithmetic - and must reach the opposite outcome through the
+ * same old reader: a legacy sidecar's anchor and hold are restored.
+ */
+describe("CP-ctx-068 T22 - rollback readers admit a modern sidecar carrying anchor and hold", () => {
+    const ROLLBACK_READERS = [
+        "01ed4385f3eb8fcfff526ac47222b5fbfe06c85d",
+        "b2cd574f0cb5b2a21f34dc8d3ae933708dc621d3",
+    ]
+    async function written(descriptor: OrdinaryBodyCounterDescriptor | null, registry: any) {
+        const { state, epoch, messages } = await buildArmedState(descriptor, registry)
+        state.accumulationAnchor = 3_210
+        state.accumulationCounter = 5_345
+        const sidecar = await saveAndRead(THIS_BUILD_WRITER, state.sessionId, state, messages)
+        // Effective anchor: 12,345 - 5,345. Non-round, safe integer.
+        assert.equal(sidecar.parsed.session.accumulationAnchor, 7_000, "PREMISE: the anchor is written")
+        assert.equal(
+            sidecar.parsed.session.contextAwareness.postManagementBaseline?.baselineCount,
+            12_345,
+            "PREMISE: the hold is written",
+        )
+        return { sessionId: state.sessionId as string, epoch, messages }
+    }
+    for (const commit of ROLLBACK_READERS) {
+        it(`${commit.slice(0, 7)}: admitted; modern anchor cleared and re-armed; modern hold not restored`, async () => {
+            const registry = await currentRegistry()
+            const oldReader = await loadReaderAt(commit)
+            const modern = await written(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR, registry)
+            assert.equal(hasLegacyOrdinaryArithmetic(modern.epoch), false, "PREMISE: modern arithmetic")
+            const restored: any = oldReader.createSessionState(registry)
+            restored.sessionId = modern.sessionId
+            const decoded = await oldReader.restoreFromPersistence(restored, modern.sessionId, noopLogger, modern.messages)
+            assert.ok(decoded, "the rollback reader admits the sidecar")
+            assert.equal(restored.persistedStateUnreadable, null, "and does not refuse it")
+            assert.equal(restored.accumulationAnchor, undefined, "the modern anchor is cleared")
+            assert.equal(restored.accumulationAnchorNeedsReset, true, "and its capture re-armed")
+            assert.equal(restored.accumulationNeedsDerive, false)
+            assert.equal(restored.accumulationCounter, 0)
+            assert.equal(restored.contextAwareness.postManagementBaseline, null, "the modern hold is not restored")
+
+            // CONTROL - the same old reader over a LEGACY sidecar restores both.
+            const legacy = await written(null, registry)
+            assert.equal(hasLegacyOrdinaryArithmetic(legacy.epoch), true, "PREMISE: legacy arithmetic")
+            const control: any = oldReader.createSessionState(registry)
+            control.sessionId = legacy.sessionId
+            assert.ok(await oldReader.restoreFromPersistence(control, legacy.sessionId, noopLogger, legacy.messages))
+            assert.equal(control.accumulationAnchor, 7_000, "CONTROL: a legacy anchor is restored")
+            assert.equal(control.accumulationNeedsDerive, true)
+            assert.equal(control.contextAwareness.postManagementBaseline?.baselineCount, 12_345,
+                "CONTROL: a legacy hold is restored")
+        })
+    }
 })

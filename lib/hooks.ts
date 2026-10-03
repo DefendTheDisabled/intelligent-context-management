@@ -1346,6 +1346,7 @@ function enterCapacityPhaseOnFigure(
     state.accumulationCounter = 0
     state.managementEntryTokenCount = storedCount
     state.accumulationAnchor = storedCount
+    state.accumulationNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
     state.initManagementUsedThisEpoch = false
     markPersistPending(state, "capacity-entry")
     // Use accounting's event vocabulary/conditions so the field census sees this entry.

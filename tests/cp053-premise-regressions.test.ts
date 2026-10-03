@@ -124,13 +124,14 @@ describe("CP053 currency sanitation and decision freeze are independent", () => 
         assert.equal(s.contextAwareness.postManagementBaseline?.active, true)
     })
 
-    for (const mode of ["transition-to-C", "transition-return-A", "establishment", "same"] as const) {
+    for (const mode of ["transition-to-C", "transition-return-A", "establishment", "same", "same-settled"] as const) {
         // Both producer and applied-state assertions execute in distinct tests, so the first
         // failing producer assertion cannot conceal the applier's independently observed result.
         for (const boundary of ["producer", "applier"] as const) {
-            it(`${mode === "same" ? "CONTROL" : "RED"}: ${mode} mismatch at ${boundary}`, () => {
+            it(`${mode.startsWith("same") ? "CONTROL" : "RED"}: ${mode} mismatch at ${boundary}`, () => {
                 const s = state()
-                const same = mode === "same"
+                const settled = mode === "same-settled"
+                const same = mode === "same" || settled
                 const establishing = mode === "establishment"
                 const accepted = same ? A : B
                 s.modelLimitsFor = mode === "transition-return-A" ? A : C
@@ -141,7 +142,7 @@ describe("CP053 currency sanitation and decision freeze are independent", () => 
                 s.contextAwareness.lastTokenCount = 400_000
                 s.accumulationCounter = 149_999
                 s.accumulationAnchor = 200_000
-                s.accumulationNeedsDerive = true
+                s.accumulationNeedsDerive = !settled
                 s.stepsSinceManagement = 5
                 s.contextAwareness.managementPhaseActive = true
                 s.turnBoundaryExit = true
@@ -162,9 +163,15 @@ describe("CP053 currency sanitation and decision freeze are independent", () => 
                 assert.equal(t.resultingPhaseState.turnBoundaryExit, true)
                 assert.equal(t.resultingPhaseState.executeCompletedPendingExit, true)
                 assert.equal(t.resultingPhaseState.assessmentCheckpointActive, false)
-                const expected = same
-                    ? { counter: 149_999, anchor: 200_000, needsDerive: true, anchorNeedsReset: false }
-                    : { counter: 0, anchor: 80_000, needsDerive: false, anchorNeedsReset: false }
+                // CP-ctx-068 R2: a frozen step still publishes its count, so it is the first
+                // ordinary counted step and KEEPS a pending resume rebuild - max(0, 80K - 200K)
+                // with the flag cleared - while every other accumulation field stays frozen.
+                // `same-settled` (no rebuild pending) pins the freeze's preservation of the counter.
+                const expected = settled
+                    ? { counter: 149_999, anchor: 200_000, needsDerive: false, anchorNeedsReset: false }
+                    : same
+                      ? { counter: 0, anchor: 200_000, needsDerive: false, anchorNeedsReset: false }
+                      : { counter: 0, anchor: 80_000, needsDerive: false, anchorNeedsReset: false }
                 if (boundary === "producer") {
                     assert.deepEqual(t.resultingAccumulation, expected)
                 } else {

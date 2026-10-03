@@ -590,8 +590,10 @@ export async function restoreFromPersistence(
         counterEpoch: resumedModern ? state.ordinaryCounterEpoch! : persisted.stats?.counterEpoch ?? LEGACY_STATS_EPOCH,
         ...(Object.keys(epochTotals).length > 0 ? { epochTotals: { ...epochTotals } } : {}),
     }
+    // CP-ctx-068 R2 - every currency route: `boundCurrentArithmetic` already requires the saved
+    // binding, the saved epoch and a counter this build resolves to agree, modern or legacy.
     const mayRestoreBaseline =
-        (boundCurrentArithmetic && hasLegacyOrdinaryArithmetic(state.ordinaryCounterEpoch)) ||
+        boundCurrentArithmetic ||
         (persisted.acceptedReadingBinding === undefined &&
             (persisted.ordinaryCounterEpoch === undefined ||
                 hasLegacyOrdinaryArithmetic(persisted.ordinaryCounterEpoch)))
@@ -758,11 +760,9 @@ export async function restoreFromPersistence(
     // max(0, count - accumulationAnchor). Anchor-absent (legacy/never-flushed file) → do
     // NOT derive (leaves the counter at its 0 default, anchor re-seeded at session-start) —
     // this is the guard that prevents max(0, count - undefined) → NaN.
-    if (
-        boundCurrentArithmetic &&
-        hasLegacyOrdinaryArithmetic(state.ordinaryCounterEpoch) &&
-        persisted.accumulationAnchor != null
-    ) {
+    // CP-ctx-068 R2: on every route whose binding, epoch and counter agree (modern included); the
+    // saved value is the effective anchor, and the rebuild runs at the first ordinary counted step.
+    if (boundCurrentArithmetic && persisted.accumulationAnchor != null) {
         state.accumulationAnchor = persisted.accumulationAnchor
         state.accumulationNeedsDerive = true
     } else if (persisted.accumulationAnchor != null) {
