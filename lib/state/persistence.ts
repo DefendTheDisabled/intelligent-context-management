@@ -596,10 +596,13 @@ export function snapshotPersistedSessionState(
             usableCapacity: sessionState.contextAwareness.usableCapacity,
             activated: sessionState.contextAwareness.activated,
             criticalActive: sessionState.contextAwareness.criticalActive,
-            // S83-A: this persisted managementPhaseActive is DIAGNOSTIC / inspection-only —
-            // written here but never read back by restoreFromPersistence (state.ts), so the
-            // on-disk value can CONTRADICT live runtime state. Readers and tools MUST treat
-            // live runtime state as authoritative; do not infer phase from this field.
+            // S83-A: this persisted managementPhaseActive is DIAGNOSTIC — never PHASE AUTHORITY.
+            // restoreFromPersistence (state.ts) never restores a phase from it, and the on-disk
+            // value can CONTRADICT live runtime state; readers and tools MUST treat live runtime
+            // state as authoritative and must not infer phase from this field. Its one consumer
+            // is CP-ctx-068 R4, which reads it beside a current-epoch init-control record as
+            // EVIDENCE FOR THE INIT LATCH: a `true` saved by `init-management` before it opened
+            // its phase means that phase was open at the last save.
             managementPhaseActive: sessionState.contextAwareness.managementPhaseActive,
             managementCycleCount: sessionState.contextAwareness.managementCycleCount,
             lastManagementTimestamp: sessionState.contextAwareness.lastManagementTimestamp,

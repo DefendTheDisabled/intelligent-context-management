@@ -631,11 +631,12 @@ export async function restoreFromPersistence(
     // The phase will correctly re-enter via updateContextUsage() when thresholdPct >= 90%.
     // CAVEAT (S83-A): that re-entry holds only for mode-cyclic / capacity-threshold phases. A
     // mode-optimize phase entered via the optimization checkpoint at SUB-threshold utilization
-    // does NOT re-enter on resume — capacity re-entry cannot fire below threshold, and
-    // `icm-cmd init-management` is epoch-locked (initManagementUsedThisEpoch is persisted + restored),
-    // so management is unavailable until the next accumulation checkpoint. This is an ACCEPTED
-    // limitation (rare — requires a restart mid-management-phase; minor; the phase is dropped,
-    // not stuck, and self-recovers at the next checkpoint), not a bug to fix here.
+    // does NOT re-enter on resume — capacity re-entry cannot fire below threshold. The phase is
+    // dropped by design. CP-ctx-068 R4 (below, after the paired latch restore) returns the
+    // `icm-cmd init-management` opportunity such a phase consumed, using the saved
+    // `contextAwareness.managementPhaseActive` beside a current-epoch init-control record as
+    // EVIDENCE FOR THE LATCH only. It is never read as phase authority, so the phase itself is
+    // still not restored.
     if (persisted.contextAwareness?.managementCycleCount != null) {
         state.contextAwareness.managementCycleCount =
             persisted.contextAwareness.managementCycleCount
@@ -799,6 +800,39 @@ export async function restoreFromPersistence(
         if (persisted.initControlRecord != null) {
             state.initControlRecord = persisted.initControlRecord
         }
+    }
+    // CP-ctx-068 R4 — RETURN THE `init-management` OPPORTUNITY A RESTART CUT SHORT.
+    //
+    // `init-management` saves its candidate with `managementPhaseActive: true` BEFORE it opens
+    // the phase, and a normal close marks the coalesced flush that rewrites it false. So a saved
+    // `true` beside a current-epoch record says the command's phase was open at the last save -
+    // and a fresh process never restores a phase. Without this the latch restored above stays
+    // spent by a phase that no longer exists, locking `init-management` out until the next
+    // checkpoint (S83-A). The repair is QF-4's own (`init-control.ts`), applied when the PHASE is
+    // lost rather than its command. The saved diagnostic is read as evidence for the latch, never
+    // as phase authority: nothing here opens or closes a phase.
+    //
+    // `!target...managementPhaseActive` confines it to a fresh process. Mutation-lane recovery
+    // reloads the sidecar into the LIVE state, whose phase this function never assigns; there the
+    // record must survive so QF-4 can still close an orphaned phase after its command is removed.
+    // False positives (the diagnostic outliving the phase) give one extra `init-management` in
+    // that interval - an opportunity the agent may decline, never a lockout.
+    const savedInitRecord = persisted.initControlRecord
+    if (
+        !target.contextAwareness.managementPhaseActive &&
+        persisted.initManagementUsedThisEpoch === true &&
+        savedInitRecord != null &&
+        savedInitRecord.checkpointEpoch === persisted.checkpointEpoch &&
+        persisted.contextAwareness?.managementPhaseActive === true
+    ) {
+        state.initManagementUsedThisEpoch = savedInitRecord.preCommandInitManagementUsedThisEpoch
+        state.initControlRecord = null
+        markPersistPending(state, "init-control-restart-repair")
+        logger.info("Init latch restored - the phase it opened did not survive the restart", {
+            sessionId,
+            invokerCallId: savedInitRecord.invoker.callId,
+            restoredLatch: savedInitRecord.preCommandInitManagementUsedThisEpoch,
+        })
     }
     // CP-036 R-16 — the ORPHANED LATCH. The old rule restored the latch whenever both keys were
     // merely PRESENT, so `{evidence:false, latch:true}` survived a restart: a presentation
