@@ -80,9 +80,14 @@ function normalizePath(path: string): string {
  * producer module importing `countTokens` has already taken on the reach, and the import is the
  * earliest place the census can say so.
  *
- * `anthropicCountTokens` is listed separately because it is NOT matched by `countTokens` under a
- * case-sensitive word-boundary rule — `anthropicCountTokens` has no boundary before a capital `C`.
- * It is the raw dependency binding, and leaving it out would exempt the root of all three routes.
+ * The root patterns name the raw dependency inside the primitive's own module, so that every
+ * construction and every use of it is a sanctioned line rather than an exempted file. Since
+ * CP-ctx-069 the primitive takes ONE instance from the library's `getTokenizer()` and keeps it in the
+ * module-private `legacyTokenizer`: `getTokenizer` catches any further construction, and
+ * `legacyTokenizer` any further use of the kept instance. `anthropicCountTokens` was the binding
+ * before CP-ctx-069 — the library's per-call `countTokens` under an alias — and stays listed so that
+ * restoring it is flagged. It needs its own pattern because `countTokens` does not match it under a
+ * case-sensitive word-boundary rule: there is no boundary before a capital `C`.
  */
 const CLAUDE2_REACHES: ReadonlyArray<{ readonly label: string; readonly pattern: RegExp }> = [
     { label: "route 1 — registry.legacy", pattern: /\.legacy\b/ },
@@ -91,6 +96,8 @@ const CLAUDE2_REACHES: ReadonlyArray<{ readonly label: string; readonly pattern:
     { label: "route 3 — countTokens", pattern: /\bcountTokens\b/ },
     { label: "route 3 — estimateTokensBatch", pattern: /\bestimateTokensBatch\b/ },
     { label: "root — @anthropic-ai/tokenizer", pattern: /@anthropic-ai\/tokenizer/ },
+    { label: "root — getTokenizer", pattern: /\bgetTokenizer\b/ },
+    { label: "root — legacyTokenizer", pattern: /\blegacyTokenizer\b/ },
     { label: "root — anthropicCountTokens", pattern: /\banthropicCountTokens\b/ },
 ]
 
@@ -124,8 +131,14 @@ const SANCTIONED: ReadonlyArray<Sanction> = [
     {
         id: "root/dependency-binding",
         file: "accounting/legacy-body-counter.ts",
-        text: 'import { countTokens as anthropicCountTokens } from "@anthropic-ai/tokenizer"',
+        text: 'import { getTokenizer } from "@anthropic-ai/tokenizer"',
         reason: "THE ONE PLACE the raw Claude-2 tokenizer enters `lib/`. A second import of this package anywhere else is a new dependency on the incumbent arithmetic and must be argued, not absorbed.",
+    },
+    {
+        id: "root/instance-slot",
+        file: "accounting/legacy-body-counter.ts",
+        text: "let legacyTokenizer: ReturnType<typeof getTokenizer> | undefined",
+        reason: "CP-ctx-069's module-private slot for the ONE reused instance. A declaration: it constructs and counts nothing, and is not exported, so no other module can reach the instance through it.",
     },
     {
         id: "root/primitive-declaration",
@@ -136,8 +149,8 @@ const SANCTIONED: ReadonlyArray<Sanction> = [
     {
         id: "root/primitive-body",
         file: "accounting/legacy-body-counter.ts",
-        text: "return anthropicCountTokens(text)",
-        reason: "the primitive's single call. §5.4 removed its hidden `length/4` fallback; the error now propagates and each path applies its own policy.",
+        text: 'return (legacyTokenizer ??= getTokenizer()).encode(text.normalize("NFKC"), "all").length',
+        reason: "the primitive's single call: builds the instance on the first non-empty count (CP-ctx-069), then encodes exactly as the library's `countTokens` does. §5.4 removed its hidden `length/4` fallback; the error now propagates and each path applies its own policy.",
     },
     {
         id: "root/counter-construction",
@@ -389,6 +402,9 @@ describe("CP-ctx-058 L6 fixes — every reach to Claude-2 in lib/ is enumerated 
             ["route 3 (batch)", "    void estimateTokensBatch(bodies)"],
             ["route 3 (primitive)", "    void countLegacyBody(body)"],
             ["root", '    import { countTokens } from "@anthropic-ai/tokenizer"'],
+            ["root (CP-ctx-069 binding)", '    import { getTokenizer } from "@anthropic-ai/tokenizer"'],
+            ["root (construction)", "    const tokenizer = getTokenizer()"],
+            ["root (kept instance)", '    void legacyTokenizer?.encode(body, "all")'],
         ] as const) {
             assert.equal(isReach(line), true, `${route}: the predicate recognises the reach`)
             assert.equal(
@@ -412,6 +428,9 @@ describe("CP-ctx-058 L6 fixes — every reach to Claude-2 in lib/ is enumerated 
         assert.equal(isReach("    const label = op.legacyPath"), false)
         assert.equal(isReach("    legacyCompressedMessageIds: legacyOmitFloor(state),"), false)
         assert.equal(isReach("    const n = summary.legacyTokens ?? 0"), false)
+        // CP-ctx-069's two root patterns are word-bounded the same way.
+        assert.equal(isReach("    const t = getTokenizerFor(model)"), false)
+        assert.equal(isReach("    const ready = legacyTokenizerReady"), false)
         // And the case-sensitivity that makes `anthropicCountTokens` its own pattern rather than a
         // `countTokens` match: no word boundary before a capital `C`.
         assert.equal(/\bcountTokens\b/.test("anthropicCountTokens(text)"), false)

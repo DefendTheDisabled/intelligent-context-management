@@ -1,10 +1,13 @@
-import { countTokens as anthropicCountTokens } from "@anthropic-ai/tokenizer"
+import { getTokenizer } from "@anthropic-ai/tokenizer"
 import { createOrdinaryBodyCounter, ordinaryBodyCounterDescriptorsEqual, type OrdinaryCounterRegistry, type OrdinaryBodyCounterDescriptor } from "./ordinary-body-counter.js"
 
 export const LEGACY_BODY_PROFILE_ID = "legacy-claude2"
 export const LEGACY_ALGORITHM_REVISION = "0.0.4"
 export const LEGACY_ASSET_ID =
     "lock-closure-sha256:f1c647718889aebfa9d138e34ac055f746702565b1c366e98115cacfbae87cc0"
+
+/** The one reused Claude-2 tokenizer (CP-ctx-069) — see `countLegacyBody`. Module-private, never freed. */
+let legacyTokenizer: ReturnType<typeof getTokenizer> | undefined
 
 /**
  * The incumbent primitive. CP-ctx-058 §5.4 REMOVED ITS HIDDEN ROUGH FALLBACK.
@@ -26,10 +29,30 @@ export const LEGACY_ASSET_ID =
  *
  * Byte length is the only honest degraded substitute, because it is a true upper bound; `/4` never
  * was one.
+ *
+ * ONE TOKENIZER, BUILT ONCE AND REUSED (CP-ctx-069). The library's own `countTokens` builds a new
+ * tokenizer from its ~696 KB rank table on EVERY call, encodes one string and frees it: about 27 ms
+ * per call however short the text, synchronously on the host's event loop. The management census
+ * values every context unit twice per request, so on a route counted here that rebuild cost tens of
+ * seconds per request and froze every session in the process. This primitive instead takes ONE
+ * instance from the library's own `getTokenizer()` — the same ranks, special tokens and pattern — on
+ * the first non-empty count, and repeats exactly the two encode arguments `countTokens` uses: NFKC
+ * normalisation, and every special token allowed.
+ *
+ * Equality with the library's `countTokens` for every input is the contract, and
+ * `cp069-legacy-counter-reuse.test.ts` T1 enforces it: a dependency update that changes what
+ * `countTokens` does fails there instead of silently diverging. Because the counts are identical,
+ * the descriptor below — and every persisted epoch naming it — is unchanged.
+ *
+ * The instance's memory (tens of MB, which `countTokens` allocates and frees on every call) is
+ * RETAINED ON PURPOSE for the life of the process; a process that never makes a legacy count never
+ * builds it. Nothing new catches a failure: a construction error throws on that call and the next
+ * count tries again, and an encode error reaches the same per-path policies as above. Every instance
+ * shares the process's one WebAssembly module, so rebuilding per call never isolated a failure.
  */
 export function countLegacyBody(text: string): number {
     if (!text) return 0
-    return anthropicCountTokens(text)
+    return (legacyTokenizer ??= getTokenizer()).encode(text.normalize("NFKC"), "all").length
 }
 
 export const LEGACY_BODY_COUNTER = createOrdinaryBodyCounter({
