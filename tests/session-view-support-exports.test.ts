@@ -65,12 +65,17 @@ function assistantMessage(id: string, created: number, parts: any[] = []): WithP
     return { info: { id, role: "assistant", time: { created } }, parts } as unknown as WithParts
 }
 
-/** A native compaction event: an assistant message flagged `summary: true`. */
-function compactionMessage(id: string, created: number): WithParts {
-    return {
-        info: { id, role: "assistant", summary: true, time: { created } },
-        parts: [],
-    } as unknown as WithParts
+/**
+ * A native compaction event as OpenCode completes it (CP-ctx-068 R3 step 1): a user message
+ * carrying the `compaction` part, then the finished assistant summary that names it as parent.
+ */
+function compactionMessage(id: string, created: number): WithParts[] {
+    return [
+        { info: { id: `${id}-user`, role: "user", time: { created: created - 1 } },
+            parts: [{ id: `${id}-part`, type: "compaction", auto: false }] },
+        { info: { id, role: "assistant", summary: true, finish: "stop", parentID: `${id}-user`, time: { created } },
+            parts: [] },
+    ] as unknown as WithParts[]
 }
 
 function toolPart(callID: string, id = `p_${callID}`) {
@@ -247,7 +252,7 @@ describe("checkSession", () => {
         const state = seededState()
         await checkSession(state, noopLogger, [
             assistantMessage("a1", 150),
-            compactionMessage("sum1", 500),
+            ...compactionMessage("sum1", 500),
         ])
 
         assert.equal(state.lastCompaction, 500, "advances to the observed compaction")
@@ -259,7 +264,7 @@ describe("checkSession", () => {
         // every subsequent step must not re-reset the session. A `>=` here would wipe live
         // management state on every step for the rest of the session.
         const state = seededState()
-        await checkSession(state, noopLogger, [compactionMessage("sum1", 100)])
+        await checkSession(state, noopLogger, compactionMessage("sum1", 100))
 
         assert.equal(state.lastCompaction, 100)
         assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 1, "live state survives a re-observation")
@@ -283,7 +288,7 @@ describe("checkSession", () => {
 
         const withCompaction = seededState()
         await checkSession(withCompaction, noopLogger, [
-            compactionMessage("sum1", 500),
+            ...compactionMessage("sum1", 500),
             withStep("a2", 600),
         ])
         assert.equal(withCompaction.lastCompaction, 500)

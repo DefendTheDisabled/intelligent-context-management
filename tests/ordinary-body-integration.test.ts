@@ -1252,13 +1252,17 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured")
     })
 
-    it("omits modern numeric continuity but resumes tagged stats and adopts raw after restart", async () => {
+    it("saves modern numeric continuity (CP-ctx-068 R2), still hides tagged stats, and holds then releases after restart", async () => {
         const { registry: counters } = await registry()
         const state = acceptedState(counters)
         state.stats.manageTokenCounter = 23
         state.stats.totalManageTokens = 47
         state.stats.counterEpoch = state.ordinaryCounterEpoch!
         state.accumulationAnchor = 12
+        // A coherent post-management state: the hold armed at 70K replaced the count, with a
+        // non-round 6,789 accumulated since the last zeroing, so the EFFECTIVE anchor is 63,211.
+        setContextCount(state, { count: 70_000, usagePct: 7, provenance: "derived", basis: { kind: "establish" } })
+        state.accumulationCounter = 6_789
         state.contextAwareness.postManagementBaseline = {
             active: true,
             baselineCount: 70_000,
@@ -1268,65 +1272,68 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             overflowReasoningCarry: 11,
         }
         const raw: any = snapshotPersistedSessionState(state)
+        // Stats are still hidden from the legacy scalars under modern arithmetic.
         assert.equal(raw.session.stats.manageTokenCounter, 0)
         assert.equal(raw.session.stats.totalManageTokens, 0)
         assert.deepEqual(raw.session.stats.epochTotals[state.ordinaryCounterEpoch!], {
             manageTokenCounter: 23,
             totalManageTokens: 47,
         })
-        assert.equal(raw.session.contextAwareness.postManagementBaseline, undefined)
-        assert.equal(raw.session.accumulationAnchor, undefined)
+        // CP-ctx-068 R2: the hold and the effective anchor are saved on the modern route.
+        assert.deepEqual(raw.session.contextAwareness.postManagementBaseline, state.contextAwareness.postManagementBaseline)
+        assert.equal(raw.session.accumulationAnchor, 63_211)
 
-        // v7 save/restore validate the graph against raw messages. This is an accounting-only
-        // fixture with no conversation, so the honest raw view is empty (the established
-        // convention in session-delete / historical-current-upgrade tests).
-        await savePersistedSessionState(state.sessionId!, raw, noopLogger, { raw: [] })
+        // The hold's anchor message is the honest raw view for the save and the restore.
+        const anchorRaw = [assistant(state, "a1", 100, 80_000)]
+        assert.equal(await savePersistedSessionState(state.sessionId!, raw, noopLogger, { raw: anchorRaw }), true)
         const restored = createSessionState(counters)
         restored.sessionId = state.sessionId
-        await restoreFromPersistence(restored, restored.sessionId!, noopLogger, [])
+        await restoreFromPersistence(restored, restored.sessionId!, noopLogger, anchorRaw)
         assert.equal(restored.ordinaryCounterEpoch, state.ordinaryCounterEpoch)
         assert.ok(restored.acceptedReadingBinding)
-        assert.equal(restored.contextAwareness.lastTokenCount, null)
-        assert.equal(restored.contextAwareness.postManagementBaseline, null)
+        assert.equal(restored.contextAwareness.lastTokenCount, 70_000, "the restored hold seeds the count")
+        assert.equal(restored.contextAwareness.postManagementBaseline?.active, true)
+        assert.equal(restored.accumulationAnchor, 63_211)
+        assert.equal(restored.accumulationNeedsDerive, true)
         assert.equal(restored.stats.totalManageTokens, 47)
         assert.equal(restored.stats.manageTokenCounter, 23)
 
+        const policy = { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, hardFloor: { enabled: false, retentionPct: 0.5 }, sunsetSteps: 6 } as any
+        // The stale pre-management reading (the hold's own anchor) is HELD, not adopted raw: this is
+        // the restart between execute-management and the next model call the hold exists for.
         restored.modelContextLimit = 1_000_000
         restored.contextAwareness.usableCapacity = 1_000_000
-        const reading = assistant(restored, "a1", 100, 55_000)
-        const observed = observeReadingCurrency(
-            restored,
-            [reading],
-            selectProviderReading([reading])!,
-        )!
+        const stale = assistant(restored, "a1", 100, 80_000)
+        const observed = observeReadingCurrency(restored, [stale], selectProviderReading([stale])!)!
         assert.equal(observed.relation, "same")
         const outcome = computeReconciliation({
             state: restored,
             config: { contextAwareness: { thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: { cyclic: 0, optimize: 150_000 }, hardFloor: { enabled: false, retentionPct: 0.5 }, assessmentStepLimit: 3, sunsetSteps: 6 } } as any,
-            policy: { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, hardFloor: { enabled: false, retentionPct: 0.5 }, sunsetSteps: 6 } as any,
-            messages: [reading],
+            policy,
+            messages: [stale],
             compressionOmittedMessageIds: new Set(),
             isNewTurn: false,
             ordinaryCurrency: observed,
         }) as any
-        assert.equal(outcome.transition.resultingContextAwareness.count.count, 55_000)
-        assert.equal(outcome.transition.resultingContextAwareness.count.provenance, "measured")
+        assert.equal(outcome.transition.resultingContextAwareness.count.count, 70_000)
+        assert.equal(outcome.transition.resultingContextAwareness.count.provenance, "derived")
+        assert.equal(outcome.transition.resultingAccumulation.counter, 6_789, "rebuilt at the held step")
+        assert.equal(outcome.transition.resultingAccumulation.needsDerive, false)
 
+        // A genuine post-anchor reading of the same model releases the hold and is adopted raw.
         const restoredHigh = createSessionState(counters)
         restoredHigh.sessionId = state.sessionId
-        await restoreFromPersistence(restoredHigh, restoredHigh.sessionId!, noopLogger, [])
+        await restoreFromPersistence(restoredHigh, restoredHigh.sessionId!, noopLogger, anchorRaw)
         restoredHigh.modelContextLimit = 1_000_000
         restoredHigh.contextAwareness.usableCapacity = 1_000_000
-        const high = assistant(restoredHigh, "a1", 100, 155_000)
-        const highObserved = observeReadingCurrency(
-            restoredHigh,
-            [high],
-            selectProviderReading([high])!,
-        )!
+        restoredHigh.modelLimitsFor = { ...IDENTITY }
+        const high = assistant(restoredHigh, "a2", 200, 155_000)
+        const highObserved = observeReadingCurrency(restoredHigh, [high], selectProviderReading([high])!)!
+        assert.equal(highObserved.relation, "same", "R1 continues the same model on the new reading")
         const highOutcome = computeReconciliation({
             state: restoredHigh,
             config: testConfig(),
-            policy: { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, hardFloor: { enabled: false, retentionPct: 0.5 }, sunsetSteps: 6 } as any,
+            policy,
             messages: [high],
             compressionOmittedMessageIds: new Set(),
             isNewTurn: false,
@@ -1334,6 +1341,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         }) as any
         assert.equal(highOutcome.transition.resultingContextAwareness.count.count, 155_000)
         assert.equal(highOutcome.transition.resultingContextAwareness.count.provenance, "measured")
+        assert.equal(highOutcome.transition.resultingAccumulation.counter, 155_000 - 63_211)
     })
 
     it("is admitted by the actual unmodified pre-C reader while preserving a producer-shaped region", async () => {
@@ -1448,6 +1456,39 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         assert.equal(restored.manage.regionEvidence[regionKey].sourceDescription, "")
         assert.equal(restored.stats.manageTokenCounter, 0)
         assert.equal(restored.stats.totalManageTokens, 0)
+    })
+
+    it("CP-ctx-068 T21 premise: the pre-C reader refuses a version-7 file as written by a newer ICM", async () => {
+        // Why R2 may now save a modern anchor and hold: the one reader that ever admitted a modern
+        // sidecar while dropping those fields is `e1f8797`, and it refuses EVERY v7 file outright
+        // (`migration.ts` throws before any field is read). Every sidecar since `74b4095` is v7. The
+        // control is the test above: the same reader admits a v6 shell.
+        const { registry: counters } = await registry()
+        const state = acceptedState(counters)
+        state.accumulationCounter = 6_789
+        state.accumulationAnchor = 1_234
+        armPostManagementBaseline(state, [assistant(state, "a1", 100)], 70_000, 7)
+        const snapshot = snapshotPersistedSessionState(state) as any
+        assert.equal(snapshot.persistedVersion, 7, "PREMISE: this build writes v7")
+        assert.equal(snapshot.session.accumulationAnchor, 70_000 - 6_789, "PREMISE: the modern anchor is written")
+        assert.ok(snapshot.session.contextAwareness.postManagementBaseline, "PREMISE: the modern hold is written")
+        assert.equal(
+            await savePersistedSessionState(state.sessionId!, snapshot, noopLogger, {
+                raw: [assistant(state, "a1", 100)],
+            }),
+            true,
+        )
+        const oldReader = await loadActualPreCReader()
+        const restored = oldReader.createSessionState()
+        restored.sessionId = state.sessionId
+        const decoded = await oldReader.restoreFromPersistence(restored, state.sessionId, noopLogger)
+        assert.equal(decoded, null, "the pre-C reader does not decode a v7 file")
+        assert.match(
+            String(restored.persistedStateUnreadable),
+            /written by a newer ICM \(saved-state version 7, this build reads 6\)/,
+        )
+        assert.equal(restored.accumulationAnchor, undefined, "nothing was half-restored")
+        assert.equal(restored.contextAwareness.postManagementBaseline, null)
     })
 
     it("residue from an earlier run cannot alias into this run's aggregate", async () => {

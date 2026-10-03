@@ -1346,6 +1346,7 @@ function enterCapacityPhaseOnFigure(
     state.accumulationCounter = 0
     state.managementEntryTokenCount = storedCount
     state.accumulationAnchor = storedCount
+    state.accumulationNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
     state.initManagementUsedThisEpoch = false
     markPersistPending(state, "capacity-entry")
     // Use accounting's event vocabulary/conditions so the field census sees this entry.
@@ -2217,6 +2218,13 @@ export function createSystemPromptHandler(
                     recovered.agentName != null &&
                     disabledAgents.includes(recovered.agentName)
                 if (!isExempt) {
+                    // CP-ctx-068 R3 — the messages transform has already returned for want of a
+                    // map entry, so this restored state would otherwise stay unprocessed until the
+                    // next request while an IPC command (`init-management`) can write to it.
+                    // Process a pending compaction here, before installation (closure C3-M2).
+                    if (recovered.persistedStateUnreadable === null) {
+                        await checkSession(recovered, slog, raw)
+                    }
                     recovered.enrolledContextAwareness = resolveEnrolledContextAwarenessPolicy(
                         config.contextAwareness,
                         recovered.agentName,
@@ -3179,7 +3187,12 @@ export function createCommandExecuteHandler(
                 state = createSessionState(ordinaryCounters)
                 state.sessionId = input.sessionID
                 // Don't add to sessions Map — this is a temporary state for commands only
-                await restoreFromPersistence(state, input.sessionID, slog, messages)
+                const restored = await restoreFromPersistence(state, input.sessionID, slog, messages)
+                // CP-ctx-068 R3 — process a pending compaction before any command reads or
+                // writes this state. A restore that found no sidecar writes nothing.
+                if (restored !== null && state.persistedStateUnreadable === null) {
+                    await checkSession(state, slog, messages)
+                }
             }
 
             const args = (input.arguments || "").trim().split(/\s+/).filter(Boolean)

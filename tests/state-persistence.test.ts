@@ -308,7 +308,9 @@ describe("save/restore round-trip + S38 invariant", () => {
         assert.equal(r.checkpointEpoch, 7)
         assert.equal(r.resetCount, 2)
         assert.equal(r.capacityManagementOccurred, true)
-        assert.equal(r.accumulationAnchor, 123_456)
+        // CP-ctx-068 R2: the save writes the EFFECTIVE anchor, lastTokenCount - accumulationCounter
+        // (99,999 - 0), not the raw in-process anchor; lastTokenCount itself is still never saved.
+        assert.equal(r.accumulationAnchor, 99_999)
         assert.equal(r.contextAwareness.usableCapacity, 777_777)
         assert.equal(
             r.accumulationNeedsDerive,
@@ -715,11 +717,14 @@ describe("CP-ctx-056 T-10 — the region fixture's own premise", () => {
     })
 })
 
-/** What `findLastCompactionTimestamp` actually looks for: an assistant message with `summary`. */
-const compactionMarker = (created: number): any => ({
-    info: { id: "msg_compaction0001", role: "assistant", summary: true, time: { created } },
-    parts: [],
-})
+/** What `findLastCompactionTimestamp` actually looks for (CP-ctx-068 R3 step 1): a COMPLETED
+ *  compaction - the user message carrying the `compaction` part, then the finished summary. */
+const compactionMarker = (created: number): any[] => [
+    { info: { id: "msg_compaction0000", role: "user", time: { created: created - 1 } },
+        parts: [{ id: "prt_compaction0000", type: "compaction", auto: false }] },
+    { info: { id: "msg_compaction0001", role: "assistant", summary: true, finish: "stop",
+        parentID: "msg_compaction0000", time: { created } }, parts: [] },
+]
 
 describe("CP-040 §5.6 — compaction retires the async-region graph", () => {
     it("resetOnCompaction clears evidence, journal and the reconciliation flag", () => {
@@ -785,10 +790,10 @@ describe("CP-040 §5.6 — compaction retires the async-region graph", () => {
         s.contextAwareness.activated = true
         s.manage.regionEvidence[g.key] = g.evidence
         s.manage.regionRevisions[g.key] = g.revisions
-        await checkSession(s, noopLogger, [compactionMarker(9_000_000_000_000)])
+        await checkSession(s, noopLogger, compactionMarker(9_000_000_000_000))
 
         const back = createSessionState()
-        await restoreFromPersistence(back, "region-retire-compacted", noopLogger, [compactionMarker(9_000_000_000_000)])
+        await restoreFromPersistence(back, "region-retire-compacted", noopLogger, compactionMarker(9_000_000_000_000))
         assert.deepEqual(back.manage.regionEvidence, {}, "the sidecar holds retired evidence")
         assert.deepEqual(back.manage.regionRevisions, {}, "the sidecar holds a retired journal")
         assert.equal(
@@ -1550,7 +1555,9 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
         state.contextAwareness.usableCapacity = 1_000_000
         state.resolvedMode = "optimize"
         // Resume conditions: anchor restored, derive flagged; baseline rehydrated + held; lastTokenCount seeded.
-        state.accumulationAnchor = 100_000
+        // CP-ctx-068 R2: the saved anchor is the EFFECTIVE one, in the held count's units - this
+        // session saved at 770K with 50K accumulated, so its anchor is 720K.
+        state.accumulationAnchor = 720_000
         state.accumulationNeedsDerive = true
         state.contextAwareness.lastTokenCount = 770_000
         state.contextAwareness.postManagementBaseline = {
@@ -1561,8 +1568,9 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
             anchorCreatedAt: 1_000,
         }
 
-        // Held step 1 (scan resurfaces the stale anchor; post-anchor growth accrues) → derive DEFERS
-        // (count is the held estimate, not a clean API total).
+        // Held step 1 (scan resurfaces the stale anchor; post-anchor growth accrues) → CP-ctx-068
+        // R2: this is the first ordinary counted step, so the rebuild runs HERE, against the held
+        // count, and the post-anchor growth the running process would count is kept (C-M1).
         updateContextUsage(
             state,
             cfg(0),
@@ -1571,8 +1579,11 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
             new Set<string>(),
             false,
         )
-        assert.equal(state.accumulationNeedsDerive, true, "derive deferred through a held step")
-        // Held step 2 → still pending.
+        assert.equal(state.accumulationNeedsDerive, false, "rebuilt at the first (held) counted step")
+        const held = state.contextAwareness.lastTokenCount!
+        assert.ok(held > 770_000, "PREMISE: the held step carries post-anchor growth")
+        assert.equal(state.accumulationCounter, held - 720_000, "saved 50K plus the held step's growth")
+        // Held step 2 → no further change; the counter stands.
         updateContextUsage(
             state,
             cfg(0),
@@ -1581,10 +1592,10 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
             new Set<string>(),
             false,
         )
-        assert.equal(state.accumulationNeedsDerive, true, "still pending across held steps")
+        assert.equal(state.accumulationCounter, held - 720_000, "a repeated held step adds nothing")
 
-        // First CLEAN step (a genuine post-anchor reading releases) → derive runs on the CLEAN count,
-        // superseding any held-step deltas.
+        // First CLEAN step (a genuine post-anchor reading releases, LOWER than the held count): the
+        // fall is not counted, exactly as in the running process; the pre-release growth survives.
         updateContextUsage(
             state,
             cfg(0),
@@ -1593,18 +1604,11 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
             new Set<string>(),
             false,
         )
-        assert.equal(
-            state.accumulationNeedsDerive,
-            false,
-            "derive consumed on the first clean step",
-        )
-        // Derived from the CLEAN count (200K - 100K anchor = 100K), NOT the held estimate (~770K,
-        // which would have crossed the 150K interval → checkpoint → 0) and NOT the held-step delta
-        // (~12). Sub-interval on purpose so the derive is observable (no checkpoint reset).
+        assert.equal(state.accumulationNeedsDerive, false)
         assert.equal(
             state.accumulationCounter,
-            100_000,
-            "derived from the CLEAN count: 200K - 100K anchor (held estimates superseded)",
+            held - 720_000,
+            "the release's fall is not counted; nothing is re-derived from the clean count",
         )
     })
 
@@ -1631,34 +1635,41 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
             },
         ]
 
-        const state = createSessionState()
-        state.modelContextLimit = 1_000_000
-        state.contextAwareness.usableCapacity = 1_000_000
-        state.resolvedMode = "optimize"
-        state.accumulationAnchor = 50_000
-        state.accumulationNeedsDerive = true
-        state.contextAwareness.lastTokenCount = 60_000 // seeded by baseline restore (the seed at issue)
-        state.contextAwareness.postManagementBaseline = {
-            active: true,
-            baselineCount: 60_000,
-            baselineUsagePct: 6,
-            anchorMessageId: "A2",
-            anchorCreatedAt: 1_000,
+        const resumed = () => {
+            const state = createSessionState()
+            state.modelContextLimit = 1_000_000
+            state.contextAwareness.usableCapacity = 1_000_000
+            state.resolvedMode = "optimize"
+            state.accumulationAnchor = 50_000
+            state.accumulationNeedsDerive = true
+            state.contextAwareness.lastTokenCount = 60_000 // seeded by baseline restore (the seed at issue)
+            state.contextAwareness.postManagementBaseline = {
+                active: true,
+                baselineCount: 60_000,
+                baselineUsagePct: 6,
+                anchorMessageId: "A2",
+                anchorCreatedAt: 1_000,
+            }
+            return state
         }
 
-        // Held step: scan resurfaces the stale anchor → hold at the 60K estimate (derive deferred).
-        updateContextUsage(state, cfg(0), noopLogger, mkAsst("A2", 1_000, 925_000), new Set<string>(), false)
-        assert.equal(state.accumulationNeedsDerive, true, "derive deferred through the held step")
+        // The release IS the first counted step: a genuine post-anchor reading of 90K (HIGHER than
+        // the 60K held estimate). rebuild = 90K - 50K anchor = 40K; the delta block must be SKIPPED
+        // this step (without the fix it would be 70K).
+        const direct = resumed()
+        updateContextUsage(direct, cfg(0), noopLogger, mkAsst("B1", 2_000, 90_000), new Set<string>(), false)
+        assert.equal(direct.accumulationNeedsDerive, false, "rebuilt on the release step")
+        assert.equal(direct.accumulationCounter, 40_000, "counter === count - anchor (no double-count)")
 
-        // Clean step: a genuine post-anchor reading of 90K (HIGHER than the 60K held estimate)
-        // releases. derive = 90K - 50K anchor = 40K; the delta block must be SKIPPED this step.
-        updateContextUsage(state, cfg(0), noopLogger, mkAsst("B1", 2_000, 90_000), new Set<string>(), false)
-        assert.equal(state.accumulationNeedsDerive, false, "derive consumed on the clean step")
-        assert.equal(
-            state.accumulationCounter,
-            40_000,
-            "counter === count - anchor (no double-count; without the fix it would be 70K)",
-        )
+        // CP-ctx-068 R2: a held step first is now the rebuild step (60K - 50K = 10K, its own delta
+        // skipped), and the release then counts only its rise (+30K) - the same 40K, reached as the
+        // running process would reach it.
+        const viaHold = resumed()
+        updateContextUsage(viaHold, cfg(0), noopLogger, mkAsst("A2", 1_000, 925_000), new Set<string>(), false)
+        assert.equal(viaHold.accumulationNeedsDerive, false, "rebuilt at the held step")
+        assert.equal(viaHold.accumulationCounter, 10_000)
+        updateContextUsage(viaHold, cfg(0), noopLogger, mkAsst("B1", 2_000, 90_000), new Set<string>(), false)
+        assert.equal(viaHold.accumulationCounter, 40_000, "the release counts only its rise")
     })
 })
 
@@ -2126,6 +2137,9 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
         await observeTestReadingRequest(source, "a-exact", modelA)
         updateContextUsage(source, cfg(0), noopLogger, sourceRaw, new Set(), false)
         source.accumulationAnchor = 12_000
+        // CP-ctx-068 R2 saves the EFFECTIVE anchor (lastTokenCount - accumulationCounter); a
+        // coherent counter keeps the pinned 12K: 900K - 888K.
+        source.accumulationCounter = 888_000
         source.contextAwareness.postManagementBaseline = {
             active: true,
             baselineCount: 40_000,
@@ -2155,7 +2169,9 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
         assert.deepEqual(restored.ordinaryReadingIdentity, modelA)
         assert.equal(restored.contextAwareness.postManagementBaseline?.active, true)
         assert.equal(restored.accumulationAnchor, 12_000)
-        assert.equal(restored.accumulationNeedsDerive, true, "derive waits for a clean reading")
+        // CP-ctx-068 R2: the rebuild runs at the first ordinary counted step, held or clean.
+        assert.equal(restored.accumulationNeedsDerive, false, "rebuilt at the first ordinary counted step")
+        assert.equal(restored.accumulationCounter, restored.contextAwareness.lastTokenCount! - 12_000)
     })
 
     it("takes a different accepted reading raw and stamps the new epoch", async () => {

@@ -1487,6 +1487,7 @@ function enterOverflowPhase(state: SessionState, projectedAfter: number, logger:
     state.phaseReason = "overflow"
     state.accumulationCounter = 0
     state.accumulationAnchor = projectedAfter
+    state.accumulationNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
     state.initManagementUsedThisEpoch = false
     logger.info("Overflow phase entered", {
         projectedTokens: projectedAfter,

@@ -21,6 +21,7 @@ import {
     findLastCompactionTimestamp,
     resetOnCompaction,
 } from "./utils"
+import { decideRestoredCompaction } from "./compaction-witness"
 import { getLastUserMessage } from "../shared-utils"
 import { setContextCount } from "./context-count"
 import { restComposedPlan } from "./composed-plan"
@@ -426,10 +427,10 @@ export async function ensureSessionInitialized(
     resetSessionState(state)
     state.sessionId = sessionId
 
-    if (messages) {
-        state.lastCompaction = findLastCompactionTimestamp(messages)
-    }
-
+    // CP-ctx-068 R3 step 3 — no unconditional seed here. Seeding `lastCompaction` to the
+    // summary's time declared every saved entry processed, however old; `restoreFromPersistence`
+    // now seeds from what the saved state holds, and a restore with no saved state leaves 0, so
+    // the next `checkSession` decides as it always has.
     await restoreFromPersistence(state, sessionId, logger, messages)
     if (state.persistedStateUnreadable) throw new Error(state.persistedStateUnreadable)
 }
@@ -589,8 +590,10 @@ export async function restoreFromPersistence(
         counterEpoch: resumedModern ? state.ordinaryCounterEpoch! : persisted.stats?.counterEpoch ?? LEGACY_STATS_EPOCH,
         ...(Object.keys(epochTotals).length > 0 ? { epochTotals: { ...epochTotals } } : {}),
     }
+    // CP-ctx-068 R2 - every currency route: `boundCurrentArithmetic` already requires the saved
+    // binding, the saved epoch and a counter this build resolves to agree, modern or legacy.
     const mayRestoreBaseline =
-        (boundCurrentArithmetic && hasLegacyOrdinaryArithmetic(state.ordinaryCounterEpoch)) ||
+        boundCurrentArithmetic ||
         (persisted.acceptedReadingBinding === undefined &&
             (persisted.ordinaryCounterEpoch === undefined ||
                 hasLegacyOrdinaryArithmetic(persisted.ordinaryCounterEpoch)))
@@ -628,11 +631,12 @@ export async function restoreFromPersistence(
     // The phase will correctly re-enter via updateContextUsage() when thresholdPct >= 90%.
     // CAVEAT (S83-A): that re-entry holds only for mode-cyclic / capacity-threshold phases. A
     // mode-optimize phase entered via the optimization checkpoint at SUB-threshold utilization
-    // does NOT re-enter on resume — capacity re-entry cannot fire below threshold, and
-    // `icm-cmd init-management` is epoch-locked (initManagementUsedThisEpoch is persisted + restored),
-    // so management is unavailable until the next accumulation checkpoint. This is an ACCEPTED
-    // limitation (rare — requires a restart mid-management-phase; minor; the phase is dropped,
-    // not stuck, and self-recovers at the next checkpoint), not a bug to fix here.
+    // does NOT re-enter on resume — capacity re-entry cannot fire below threshold. The phase is
+    // dropped by design. CP-ctx-068 R4 (below, after the paired latch restore) returns the
+    // `icm-cmd init-management` opportunity such a phase consumed, using the saved
+    // `contextAwareness.managementPhaseActive` beside a current-epoch init-control record as
+    // EVIDENCE FOR THE LATCH only. It is never read as phase authority, so the phase itself is
+    // still not restored.
     if (persisted.contextAwareness?.managementCycleCount != null) {
         state.contextAwareness.managementCycleCount =
             persisted.contextAwareness.managementCycleCount
@@ -757,11 +761,9 @@ export async function restoreFromPersistence(
     // max(0, count - accumulationAnchor). Anchor-absent (legacy/never-flushed file) → do
     // NOT derive (leaves the counter at its 0 default, anchor re-seeded at session-start) —
     // this is the guard that prevents max(0, count - undefined) → NaN.
-    if (
-        boundCurrentArithmetic &&
-        hasLegacyOrdinaryArithmetic(state.ordinaryCounterEpoch) &&
-        persisted.accumulationAnchor != null
-    ) {
+    // CP-ctx-068 R2: on every route whose binding, epoch and counter agree (modern included); the
+    // saved value is the effective anchor, and the rebuild runs at the first ordinary counted step.
+    if (boundCurrentArithmetic && persisted.accumulationAnchor != null) {
         state.accumulationAnchor = persisted.accumulationAnchor
         state.accumulationNeedsDerive = true
     } else if (persisted.accumulationAnchor != null) {
@@ -799,6 +801,39 @@ export async function restoreFromPersistence(
             state.initControlRecord = persisted.initControlRecord
         }
     }
+    // CP-ctx-068 R4 — RETURN THE `init-management` OPPORTUNITY A RESTART CUT SHORT.
+    //
+    // `init-management` saves its candidate with `managementPhaseActive: true` BEFORE it opens
+    // the phase, and a normal close marks the coalesced flush that rewrites it false. So a saved
+    // `true` beside a current-epoch record says the command's phase was open at the last save -
+    // and a fresh process never restores a phase. Without this the latch restored above stays
+    // spent by a phase that no longer exists, locking `init-management` out until the next
+    // checkpoint (S83-A). The repair is QF-4's own (`init-control.ts`), applied when the PHASE is
+    // lost rather than its command. The saved diagnostic is read as evidence for the latch, never
+    // as phase authority: nothing here opens or closes a phase.
+    //
+    // `!target...managementPhaseActive` confines it to a fresh process. Mutation-lane recovery
+    // reloads the sidecar into the LIVE state, whose phase this function never assigns; there the
+    // record must survive so QF-4 can still close an orphaned phase after its command is removed.
+    // False positives (the diagnostic outliving the phase) give one extra `init-management` in
+    // that interval - an opportunity the agent may decline, never a lockout.
+    const savedInitRecord = persisted.initControlRecord
+    if (
+        !target.contextAwareness.managementPhaseActive &&
+        persisted.initManagementUsedThisEpoch === true &&
+        savedInitRecord != null &&
+        savedInitRecord.checkpointEpoch === persisted.checkpointEpoch &&
+        persisted.contextAwareness?.managementPhaseActive === true
+    ) {
+        state.initManagementUsedThisEpoch = savedInitRecord.preCommandInitManagementUsedThisEpoch
+        state.initControlRecord = null
+        markPersistPending(state, "init-control-restart-repair")
+        logger.info("Init latch restored - the phase it opened did not survive the restart", {
+            sessionId,
+            invokerCallId: savedInitRecord.invoker.callId,
+            restoredLatch: savedInitRecord.preCommandInitManagementUsedThisEpoch,
+        })
+    }
     // CP-036 R-16 — the ORPHANED LATCH. The old rule restored the latch whenever both keys were
     // merely PRESENT, so `{evidence:false, latch:true}` survived a restart: a presentation
     // record outliving the evidence it was shown for — and, before §5, an authority token with
@@ -810,6 +845,39 @@ export async function restoreFromPersistence(
         persisted.resetNoticeShown != null
     ) {
         state.resetNoticeShown = persisted.resetNoticeShown
+    }
+
+    // CP-ctx-068 R3 — SEED `lastCompaction` FROM WHAT THE SAVED STATE HOLDS.
+    //
+    // No caller's fresh state knows whether this sidecar predates the transcript's latest
+    // completed compaction, and the old seed (0 at enrollment, the summary's time in
+    // `ensureSessionInitialized`) answered by default: 0 re-ran the reset on EVERY resume of a
+    // once-compacted session and saved the erasure. The saved entries' authoring times, and the
+    // hidden history the timeless ones name, separate the two histories (`compaction-witness.ts`).
+    // Seeding only: each installing caller then runs `checkSession` on this transcript before it
+    // installs the state, so a 0 seed is reset and saved before any writer can reach it. Restore
+    // itself does no further work after publication (see below).
+    const compactionDecision = decideRestoredCompaction(raw, {
+        outputAuthority: state.outputAuthority,
+        manage: state.manage,
+        overflowWithheldCallIds: state.overflowWithheldCallIds,
+        overflowWithheldOutputs: state.overflowWithheldOutputs,
+        overflowWithheldRegions: state.overflowWithheldRegions,
+        initControlRecord: state.initControlRecord,
+        acceptedReadingBinding: state.acceptedReadingBinding,
+    })
+    state.lastCompaction = compactionDecision.lastCompaction
+    if (compactionDecision.compaction) {
+        logger.info("Restored compaction status decided from saved entries", {
+            sessionId,
+            summaryMessageId: compactionDecision.compaction.messageId,
+            summaryCreated: compactionDecision.compaction.created,
+            hiddenBefore: compactionDecision.compaction.hiddenBefore,
+            basis: compactionDecision.basis,
+            preVotes: compactionDecision.preVotes,
+            postVotes: compactionDecision.postVotes,
+            processed: compactionDecision.lastCompaction > 0,
+        })
     }
 
     state.persistedStateUnreadable = null

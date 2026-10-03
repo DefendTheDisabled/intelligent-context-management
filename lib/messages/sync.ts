@@ -373,9 +373,15 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         ranCleanTotal = true
     }
 
-    // --- accumulation anchor / resume derive ------------------------------
-    // Runs ONLY on a clean-total step (RELEASE or no-baseline) so `count` is a fresh API
-    // total. Precedence: resume-derive > deferred re-anchor > session-start seed.
+    // --- accumulation anchor / resume rebuild ------------------------------
+    // CP-ctx-068 R2: the resume rebuild runs at the FIRST ORDINARY COUNTED STEP - any step that
+    // reaches here publishes a count - held or clean, but not a currency reset. The saved anchor
+    // is the effective one (`lastTokenCount - accumulationCounter` at the save), in the units of
+    // the held count, so rebuilding against a held count is consistent. Before, the rebuild
+    // waited for a clean total while positive changes were skipped, so under a restored hold the
+    // growth before the release was lost (closure C-M1). The anchor CAPTURES - deferred
+    // re-anchor after a reset or compaction, session-start seed - still need a clean total.
+    // Precedence: currency reset > resume rebuild > deferred re-anchor > session-start seed.
     const resetsAccumulation = currencyTransition || establishingCurrency
     const derivedThisStep = !resetsAccumulation && state.accumulationNeedsDerive
     let nextCounter = state.accumulationCounter
@@ -397,13 +403,13 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             nextAnchorNeedsReset = true
         }
         durableReasons.push("ordinary-counter-epoch-reanchor")
+    } else if (state.accumulationNeedsDerive) {
+        if (state.accumulationAnchor !== undefined) {
+            nextCounter = Math.max(0, count - state.accumulationAnchor)
+        }
+        nextNeedsDerive = false
     } else if (ranCleanTotal) {
-        if (state.accumulationNeedsDerive) {
-            if (state.accumulationAnchor !== undefined) {
-                nextCounter = Math.max(0, count - state.accumulationAnchor)
-            }
-            nextNeedsDerive = false
-        } else if (state.accumulationAnchorNeedsReset) {
+        if (state.accumulationAnchorNeedsReset) {
             nextAnchor = count
             nextAnchorNeedsReset = false
             durableReasons.push("accumulation-anchor-reset")
@@ -438,10 +444,16 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     const freezeOrdinaryDecisions = ordinaryCurrency.requestMismatch
     // Freeze ordinary accumulation consumption, not mandatory currency sanitation.
     // A newly accepted epoch must never inherit the preceding epoch's anchor/counter.
+    // CP-ctx-068 R2: the freeze KEEPS a resume rebuild (the rebuilt counter and the cleared flag)
+    // and restores everything else. A frozen step still publishes its count; leaving the rebuild
+    // pending would let its eventual net change charge every frozen step's growth, which the
+    // running process deliberately excludes (closure C3-M1).
     if (freezeOrdinaryDecisions && !resetsAccumulation) {
-        nextCounter = state.accumulationCounter
+        if (!derivedThisStep) {
+            nextCounter = state.accumulationCounter
+            nextNeedsDerive = state.accumulationNeedsDerive
+        }
         nextAnchor = state.accumulationAnchor
-        nextNeedsDerive = state.accumulationNeedsDerive
         nextAnchorNeedsReset = state.accumulationAnchorNeedsReset
     }
 
@@ -482,6 +494,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             nextCheckpointEpoch = state.checkpointEpoch + 1
             nextCounter = 0
             nextAnchor = count // DD-1/B5: re-anchor at the live zeroing
+            nextNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
             nextInitManagementUsedThisEpoch = false
             checkpointFired = true
             durableReasons.push("checkpoint-fire")
@@ -549,6 +562,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             // H6: cycle count increments at EXIT (inject.ts), not entry (§3.6).
             nextCounter = 0
             nextAnchor = count // DD-1/B5: re-anchor at the live zeroing
+            nextNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
             nextInitManagementUsedThisEpoch = false
             capacityEntered = true
             durableReasons.push("capacity-entry")

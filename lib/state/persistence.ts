@@ -224,9 +224,12 @@ export interface PersistedSessionState {
      * evidence or latch state from `resetCount`).
      */
     resetCount?: number
-    /** Token count at the last accumulationCounter zeroing. accumulationCounter itself is
-     *  DERIVED on resume (DD-1/B5): max(0, count - accumulationAnchor). Replaces the former
-     *  persisted accumulationCounter. */
+    /** CP-ctx-068 R2 - the EFFECTIVE accumulation anchor: `max(0, lastTokenCount -
+     *  accumulationCounter)` at the save (the restored anchor unchanged while a rebuild is still
+     *  pending), in the units of the count it was saved against, so the resume rebuild
+     *  max(0, count - accumulationAnchor) reproduces the live counter plus the change since the
+     *  save. accumulationCounter itself is never persisted (DD-1/B5). Saved on every currency
+     *  route; restored only when the binding, epoch and a resolvable counter agree. */
     accumulationAnchor?: number
     /** CP-036: true once at least one NONEMPTY management queue has successfully applied under
      *  capacity conditions. Recorded at the APPLY boundary, mode-independent, and includes the
@@ -482,9 +485,45 @@ async function writeStateFile(
     })
 }
 
+/**
+ * CP-ctx-068 R2 - the accumulation anchor a save writes.
+ *
+ *  - While a resume rebuild is pending (`accumulationNeedsDerive`), the restored anchor unchanged:
+ *    nothing has been rebuilt against it yet.
+ *  - Otherwise, while the in-process anchor is defined - including the re-anchor-pending state
+ *    after a reset or compaction, which keeps the old anchor with a zeroed counter -
+ *    `max(0, lastTokenCount - accumulationCounter)` when a count is known, and the in-process
+ *    anchor when it is not. The floor is logged (`Accumulation anchor clamped at save`).
+ *  - Omitted while the in-process anchor is undefined: accounting deliberately grants that state
+ *    no anchor yet, and saving the count there would give a held count withheld currency.
+ *
+ * Save side only. The in-process anchor is read solely by the resume rebuild, its presence checks
+ * and this function, so the saved value changes no in-process decision.
+ */
+export function effectiveAccumulationAnchor(
+    sessionState: SessionState,
+    logger?: Pick<Logger, "debug">,
+): number | undefined {
+    const anchor = sessionState.accumulationAnchor
+    if (anchor === undefined) return undefined
+    if (sessionState.accumulationNeedsDerive) return anchor
+    const count = sessionState.contextAwareness.lastTokenCount
+    if (count === null) return anchor
+    const effective = count - sessionState.accumulationCounter
+    if (effective < 0) {
+        logger?.debug("Accumulation anchor clamped at save", {
+            lastTokenCount: count,
+            accumulationCounter: sessionState.accumulationCounter,
+        })
+        return 0
+    }
+    return effective
+}
+
 export function snapshotPersistedSessionState(
     sessionState: SessionState,
     sessionName?: string,
+    logger?: Pick<Logger, "debug">,
 ): CandidateV7Envelope {
     // A refused restore is not an empty session. This also fences snapshots after a
     // process restart, where the process-local publication fence no longer exists.
@@ -502,9 +541,12 @@ export function snapshotPersistedSessionState(
         regionRevisions: sessionState.manage.regionRevisions,
         regionEvidence: sessionState.manage.regionEvidence,
     }
+    // `modernArithmetic` now only hides modern totals from `stats` (CP-ctx-068 R2 retired its
+    // anchor and hold gates).
     const modernArithmetic =
         sessionState.ordinaryCounterEpoch !== null &&
         !hasLegacyOrdinaryArithmetic(sessionState.ordinaryCounterEpoch)
+    const effectiveAnchor = effectiveAccumulationAnchor(sessionState, logger)
     const epochTotals = { ...sessionState.stats.epochTotals }
     if (
         sessionState.stats.counterEpoch &&
@@ -554,10 +596,13 @@ export function snapshotPersistedSessionState(
             usableCapacity: sessionState.contextAwareness.usableCapacity,
             activated: sessionState.contextAwareness.activated,
             criticalActive: sessionState.contextAwareness.criticalActive,
-            // S83-A: this persisted managementPhaseActive is DIAGNOSTIC / inspection-only —
-            // written here but never read back by restoreFromPersistence (state.ts), so the
-            // on-disk value can CONTRADICT live runtime state. Readers and tools MUST treat
-            // live runtime state as authoritative; do not infer phase from this field.
+            // S83-A: this persisted managementPhaseActive is DIAGNOSTIC — never PHASE AUTHORITY.
+            // restoreFromPersistence (state.ts) never restores a phase from it, and the on-disk
+            // value can CONTRADICT live runtime state; readers and tools MUST treat live runtime
+            // state as authoritative and must not infer phase from this field. Its one consumer
+            // is CP-ctx-068 R4, which reads it beside a current-epoch init-control record as
+            // EVIDENCE FOR THE INIT LATCH: a `true` saved by `init-management` before it opened
+            // its phase means that phase was open at the last save.
             managementPhaseActive: sessionState.contextAwareness.managementPhaseActive,
             managementCycleCount: sessionState.contextAwareness.managementCycleCount,
             lastManagementTimestamp: sessionState.contextAwareness.lastManagementTimestamp,
@@ -567,7 +612,10 @@ export function snapshotPersistedSessionState(
             ...(sessionState.contextAwareness.inheritedReadingCutoff !== undefined
                 ? { inheritedReadingCutoff: sessionState.contextAwareness.inheritedReadingCutoff }
                 : {}),
-            ...(!modernArithmetic && sessionState.contextAwareness.postManagementBaseline?.active
+            // CP-ctx-068 R2 - the hold is saved on every currency route. CP-ctx-053 7.6 withheld it
+            // (and the anchor) under modern arithmetic for the pre-C reader, which refuses every
+            // version-7 file; each later reader ignores both when the epoch is modern.
+            ...(sessionState.contextAwareness.postManagementBaseline?.active
                 ? {
                       postManagementBaseline: {
                           active: true,
@@ -593,9 +641,9 @@ export function snapshotPersistedSessionState(
         checkpointEpoch: sessionState.checkpointEpoch,
         resetCount: sessionState.resetCount,
         // accumulationCounter is DERIVED on resume — persist the anchor, not the counter.
-        ...(!modernArithmetic && sessionState.accumulationAnchor !== undefined
-            ? { accumulationAnchor: sessionState.accumulationAnchor }
-            : {}),
+        // CP-ctx-068 R2: the EFFECTIVE anchor, on every currency route; omitted while the
+        // in-process anchor is undefined (a currency established without a clean reading).
+        ...(effectiveAnchor !== undefined ? { accumulationAnchor: effectiveAnchor } : {}),
         capacityManagementOccurred: sessionState.capacityManagementOccurred,
         // One-shot gates travel with their partner latch (restore is paired).
         initManagementUsedThisEpoch: sessionState.initManagementUsedThisEpoch,
@@ -740,7 +788,7 @@ export async function saveSessionState(
     let byteLength: number
     let extractDistillEntries: number
     try {
-        const state = snapshotPersistedSessionState(sessionState, sessionName)
+        const state = snapshotPersistedSessionState(sessionState, sessionName, logger)
         content = Buffer.from(serializeCandidateV7(state, raw)).toString("utf8")
         byteLength = Buffer.byteLength(content, "utf-8")
         extractDistillEntries = 0
