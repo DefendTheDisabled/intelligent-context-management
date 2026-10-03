@@ -143,8 +143,9 @@ export function cancelUnappliedReset(state: SessionState): void {
  * `initManagementUsedThisEpoch`, `initControlRecord`, `resetNoticeShown`,
  * `managementCycleCount`, `lastManagementTimestamp`) or is reset-lifecycle scalar state, while
  * everything `exitManagementPhase` adds on top is process-local — except the
- * `managementPhaseActive` diagnostic, which `snapshotPersistedSessionState` documents as
- * written but never read back, and which readers are told to treat as non-authoritative.
+ * `managementPhaseActive` diagnostic, which is never restored as phase authority and which
+ * readers are told to treat as non-authoritative; its one reader, CP-ctx-068 R4 in
+ * `restoreFromPersistence`, uses it only as evidence for returning the init latch.
  *
  * `now` is threaded in rather than read here so a candidate and the live install it models
  * carry the SAME timestamp — the discipline `execute.ts` already applies to its own `now`.
