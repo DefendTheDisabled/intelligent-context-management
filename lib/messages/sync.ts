@@ -510,8 +510,12 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     const storedNoticeDelivery = effectiveDelivery(state.requestContext) === "refuse"
     // Lifetime origin survives a serving-model/policy switch. First sight on an allowing
     // request still cannot credit the response that preceded that presentation.
-    const checkpointNoticeGated = storedNoticeDelivery || state.noticeDelivery.checkpoint?.requestOnly === false
-    const managementNoticeGated = storedNoticeDelivery || state.noticeDelivery.management?.requestOnly === false
+    const checkpointNoticeGated = state.noticeDelivery.checkpoint?.requestOnly === false ||
+        state.noticeDelivery.checkpointRestatement || (storedNoticeDelivery && checkpointFired)
+    const managementEntryNoticePending = storedNoticeDelivery &&
+        state.contextAwareness.managementPhaseActive && !state.managementPhaseActiveLastStep
+    const managementNoticeGated = state.noticeDelivery.management?.requestOnly === false ||
+        state.noticeDelivery.managementRestatement || managementEntryNoticePending
     if (nextCheckpointActive && !freezeOrdinaryDecisions &&
         (!checkpointNoticeGated || state.noticeDelivery.checkpointEvidence || checkpointFired)) {
         nextAssessmentStepCounter++
@@ -611,7 +615,8 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
 
         const exitResult = evaluateExitCondition({
             compact: effectiveMode === "compact",
-            noticeEvidence: !managementNoticeGated || state.noticeDelivery.managementEvidence,
+            noticeEvidence: !managementEntryNoticePending &&
+                (!managementNoticeGated || state.noticeDelivery.managementEvidence),
             capacityHeld,
             thresholdPct,
             managementPhaseThreshold,

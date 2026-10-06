@@ -414,13 +414,20 @@ describe("CP065 stored delivery — cadence and first sight", () => {
             assert.equal(capture(state, config, messages), undefined)
         }
     })
-    it("checkpoint first sight requires complete matching marker in FINAL view, not an earlier response, orphan or compressed-away notice", () => {
+    it("checkpoint first sight requires a complete matching FINAL marker; after sight compression does not stop its clock", async () => {
         const { state, config } = setup()
         state.assessmentCheckpointActive = true
         state.assessmentStepCounter = 1
         state.checkpointEpoch = 7
         const plan = capture(state, config)!
         assert.match(plan.text, /ASSESSMENT CHECKPOINT/)
+        assert.equal(
+            state.noticeDelivery.checkpoint,
+            null,
+            "A2: capture is not successful delivery",
+        )
+        state.requestContext.store = async () => "stored"
+        await storePreparedNotice(state, plan, logger)
         assert.equal(capture(state, config), undefined, "counter 1 does not repeat its notice")
         state.requestContext.responseID = "r_first_sight"
         const complete = noticeMessage(plan.key!)
@@ -448,19 +455,22 @@ describe("CP065 stored delivery — cadence and first sight", () => {
         beginNoticePreparation(state, [...preceding, assistant("r_after")])
         assert.equal(
             state.noticeDelivery.checkpointEvidence,
-            false,
-            "a later request that lacked the notice contributes no clock evidence",
+            true,
+            "every response after first sight counts even if the later view omits the notice",
         )
         assert.equal(
             containsIcmNotice([user(), { ...complete, info: user("imitation").info }], plan.key!),
             false,
         )
     })
-    it("checkpoint step/turn closers wait for eligible generated responses; capacity supersedes an unseen checkpoint", () => {
+    it("checkpoint step/turn closers wait for eligible generated responses; capacity supersedes an unseen checkpoint", async () => {
         const { state, config } = setup()
         state.assessmentCheckpointActive = true
         state.assessmentStepCounter = 1
         config.contextAwareness.assessmentStepLimit = 2
+        const plan = capture(state, config)!
+        state.requestContext.store = async () => "stored"
+        await storePreparedNotice(state, plan, logger)
         const reconcile = (newTurn: boolean, count = 40_000) => {
             const outcome = computeReconciliation({
                 state,
@@ -519,7 +529,7 @@ describe("CP065 stored delivery — cadence and first sight", () => {
         assert.equal(high.newStepsSinceManagement, 0)
         assert.equal(high.turnBoundaryConsumed, true)
     })
-    it("refuse-born lifetimes retain first-sight qualification across an allow switch; ordinary allow newborns are unchanged", () => {
+    it("refuse-born lifetimes retain first-sight qualification across an allow switch; ordinary allow newborns are unchanged", async () => {
         for (const management of [false, true]) {
             const { state, config } = setup()
             state.assessmentCheckpointActive = !management
@@ -527,6 +537,8 @@ describe("CP065 stored delivery — cadence and first sight", () => {
             state.contextAwareness.managementPhaseActive = management
             state.managementPhaseEntryThisStep = management
             const plan = capture(state, config)!
+            state.requestContext.store = async () => "stored"
+            await storePreparedNotice(state, plan, logger)
             state.managementPhaseEntryThisStep = false
             state.managementPhaseActiveLastStep = management
             const lifetime = management

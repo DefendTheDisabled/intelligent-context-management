@@ -1,15 +1,20 @@
 import type { SessionState, WithParts } from "./types"
-import { effectiveDelivery } from "../request-context"
 import { readNoticeMarker } from "../messages/notice"
+import { findLatestCompletedCompaction } from "./compaction-timestamp"
 
 /** Process-only cadence and first-sight evidence. No notice text or failed outcome is persisted. */
 export interface NoticeLifetime {
     key: string | null
     firstResponseID: string | null
-    /** The immediately preceding preparation that actually contained the notice. */
-    lastResponseID: string | null
     requestOnly: boolean
     epoch?: number
+}
+
+export type NoticeCacheSlot = "phase" | "footer" | "reset" | "checkpoint" | "management"
+
+interface SuccessfulNoticeKey {
+    key: string
+    responseID: string
 }
 
 export interface NoticeDeliveryState {
@@ -25,6 +30,11 @@ export interface NoticeDeliveryState {
     management: NoticeLifetime | null
     checkpointEvidence: boolean
     managementEvidence: boolean
+    /** Five bounded cache dependencies, recorded ONLY by successful-store callbacks. */
+    successfulKeys: Partial<Record<NoticeCacheSlot, SuccessfulNoticeKey>>
+    checkpointRestatement: boolean
+    managementRestatement: boolean
+    footerRestatement: boolean
 }
 
 export const createNoticeDeliveryState = (): NoticeDeliveryState => ({
@@ -40,7 +50,21 @@ export const createNoticeDeliveryState = (): NoticeDeliveryState => ({
     management: null,
     checkpointEvidence: false,
     managementEvidence: false,
+    successfulKeys: {},
+    checkpointRestatement: false,
+    managementRestatement: false,
+    footerRestatement: false,
 })
+
+/** H2 adds nothing to the storing request; responseID also identifies that preparation. */
+export function rememberNoticeKey(
+    state: SessionState,
+    slot: NoticeCacheSlot,
+    key: string,
+    responseID: string,
+): void {
+    state.noticeDelivery.successfulKeys[slot] = { key, responseID }
+}
 
 /** Completeness is the stored marker plus its part, not text imitating the host wrapper. */
 export function containsIcmNotice(messages: readonly WithParts[], key?: string): boolean {
@@ -57,37 +81,100 @@ export function containsIcmNotice(messages: readonly WithParts[], key?: string):
 
 function responseEvidence(
     lifetime: NoticeLifetime | null,
-    messages: readonly WithParts[],
     responseID?: string,
 ): boolean {
     if (lifetime?.requestOnly) return true
-    return (
-        !!lifetime?.lastResponseID &&
-        lifetime.lastResponseID !== responseID &&
-        messages.some(
-            (message) =>
-                message.info.role === "assistant" && message.info.id === lifetime.lastResponseID,
-        )
-    )
+    // H4 identifies the preparation. After first sight the ordinary response clock resumes;
+    // neither the notice nor its first response must remain in the current history. The raw-key
+    // removal check below separately returns an undone opener to pending and discards evidence.
+    return !!lifetime?.firstResponseID && lifetime.firstResponseID !== responseID
 }
 
 /** Sample BEFORE accounting. The response preceding first presentation is never eligible. */
-export function beginNoticePreparation(state: SessionState, messages: readonly WithParts[]): void {
+export function beginNoticePreparation(
+    state: SessionState,
+    messages: readonly WithParts[],
+): boolean {
     const notice = state.noticeDelivery
     notice.restartPhaseDue = notice.firstPreparation && containsIcmNotice(messages)
     if (!state.assessmentCheckpointActive || notice.checkpoint?.epoch !== state.checkpointEpoch) {
         notice.checkpoint = null
+        delete notice.successfulKeys.checkpoint
     }
     if (!state.contextAwareness.managementPhaseActive || !state.managementPhaseActiveLastStep) {
         notice.management = null
+        delete notice.successfulKeys.management
     }
-    const allowed = effectiveDelivery(state.requestContext) === "allow"
+    // Raw stored history, never the managed view. Use exactly P19's completed-native-compaction
+    // rule; a compaction preparation's old head is not evidence of deletion either.
+    let persistedPresentationChanged = false
+    const slots = Object.entries(notice.successfulKeys) as [NoticeCacheSlot, SuccessfulNoticeKey][]
+    if (
+        slots.length > 0 &&
+        state.requestContext.purpose !== "compaction" &&
+        findLatestCompletedCompaction(messages) === null
+    ) {
+        const present = new Set<string>()
+        for (const message of messages) {
+            const marker = readNoticeMarker(message.info)
+            if (marker?.producer === "icm") present.add(marker.key)
+        }
+        for (const [slot, remembered] of slots) {
+            // A repeated preparation still uses the array loaded before its successful store.
+            if (
+                remembered.responseID === state.requestContext.responseID ||
+                present.has(remembered.key)
+            )
+                continue
+            delete notice.successfulKeys[slot]
+            switch (slot) {
+                case "phase":
+                    notice.phaseLine = null
+                    break
+                case "footer":
+                    if (state.contextAwareness.managementPhaseActive) {
+                        notice.footer = undefined
+                        notice.footerStored = false
+                        notice.footerRestatement = true
+                    }
+                    break
+                case "reset":
+                    state.resetNoticeShown = false
+                    notice.resetAvailabilityDue = false
+                    persistedPresentationChanged = true
+                    break
+                case "checkpoint":
+                    if (state.assessmentCheckpointActive) {
+                        notice.checkpoint = null
+                        notice.checkpointRestatement = true
+                        notice.checkpointAnnouncedEpoch = null
+                        state.assessmentStepCounter = 1
+                        notice.phaseLine = null
+                    }
+                    break
+                case "management":
+                    if (state.contextAwareness.managementPhaseActive) {
+                        notice.management = null
+                        notice.managementRestatement = true
+                        state.stepsSinceManagement = 0
+                        state.turnBoundaryExit = false
+                        state.turnBoundaryGeneration = null
+                        state.turnBoundaryVoluntary = false
+                        notice.phaseLine = null
+                    }
+                    break
+            }
+        }
+    }
+    // No successful store means no notice-bound lifetime (A2). The one writing preparation and
+    // a just-entered phase are guarded in reconciliation; subsequent clocks remain ordinary.
     notice.checkpointEvidence =
-        (!notice.checkpoint && allowed) ||
-        responseEvidence(notice.checkpoint, messages, state.requestContext.responseID)
+        (!notice.checkpoint && !notice.checkpointRestatement) ||
+        responseEvidence(notice.checkpoint, state.requestContext.responseID)
     notice.managementEvidence =
-        (!notice.management && allowed) ||
-        responseEvidence(notice.management, messages, state.requestContext.responseID)
+        (!notice.management && !notice.managementRestatement) ||
+        responseEvidence(notice.management, state.requestContext.responseID)
+    return persistedPresentationChanged
 }
 
 /** Sample the FINAL derived view, after management and withholding, before adding ICM tags. */
@@ -99,9 +186,13 @@ export function observeNoticePresentation(
     if (!responseID) return
     for (const lifetime of [state.noticeDelivery.checkpoint, state.noticeDelivery.management]) {
         if (lifetime && !lifetime.requestOnly) {
-            const included = !!lifetime.key && containsIcmNotice(messages, lifetime.key)
-            lifetime.lastResponseID = included ? responseID : null
-            if (included && !lifetime.firstResponseID) lifetime.firstResponseID = responseID
+            if (
+                !lifetime.firstResponseID &&
+                lifetime.key &&
+                containsIcmNotice(messages, lifetime.key)
+            ) {
+                lifetime.firstResponseID = responseID
+            }
         }
     }
 }
@@ -114,7 +205,6 @@ export function recordRequestOnlyPresentation(state: SessionState): void {
         notice.checkpoint = {
             key: null,
             firstResponseID: null,
-            lastResponseID: null,
             requestOnly: true,
             epoch: state.checkpointEpoch,
         }
@@ -123,7 +213,6 @@ export function recordRequestOnlyPresentation(state: SessionState): void {
         notice.management = {
             key: null,
             firstResponseID: null,
-            lastResponseID: null,
             requestOnly: true,
         }
     }

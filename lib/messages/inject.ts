@@ -51,7 +51,8 @@ import { reRefinementGrantRequired } from "./body-protected"
 import { getCapacityFigure, getCapacityThresholdPct } from "../state/context-count"
 import { capacityThresholdHolds, resolveCapacityThreshold } from "../compact-threshold"
 import { effectiveDelivery } from "../request-context"
-import { recordRequestOnlyPresentation } from "../state/notice-delivery"
+import { recordRequestOnlyPresentation, rememberNoticeKey } from "../state/notice-delivery"
+import type { NoticeCacheSlot } from "../state/notice-delivery"
 import { composeStoredNotice, warnStoredEveryStep, type PreparedIcmNotice } from "./stored-notices"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
@@ -995,6 +996,11 @@ export const insertManagementContext = (
     const storedDelivery = delivery === "refuse"
     const notice = state.noticeDelivery
     const shown: Array<() => void> = []
+    const responseID = state.requestContext.responseID
+    const storedKey = responseID ? `prep:${responseID}` : null
+    const remember = (slot: NoticeCacheSlot) => {
+        if (storedKey && responseID) shown.push(() => rememberNoticeKey(state, slot, storedKey, responseID))
+    }
     if (storedDelivery && config.contextAwareness.statusInjection === "every-step") {
         warnStoredEveryStep(logger)
     }
@@ -1005,6 +1011,7 @@ export const insertManagementContext = (
         if (storedDelivery && notice.restartPhaseDue) {
             const phase = buildPhaseIndicator(state, config)
             notice.phaseLine = phase
+            if (phase) remember("phase")
             return composeStoredNotice(state, phase ? [phase] : [], [], shown)
         }
         return
@@ -1279,13 +1286,12 @@ export const insertManagementContext = (
         })
         if (storedDelivery) {
             notice.checkpointAnnouncedEpoch = state.checkpointEpoch
-            notice.checkpoint = {
-                key: state.requestContext.responseID ? `prep:${state.requestContext.responseID}` : null,
-                firstResponseID: null,
-                lastResponseID: null,
-                requestOnly: false,
-                epoch: state.checkpointEpoch,
-            }
+            const epoch = state.checkpointEpoch
+            if (storedKey && responseID) shown.push(() => {
+                if (!state.assessmentCheckpointActive || state.checkpointEpoch !== epoch) return
+                notice.checkpoint = { key: storedKey, firstResponseID: null, requestOnly: false, epoch }
+                rememberNoticeKey(state, "checkpoint", storedKey, responseID)
+            })
         }
     }
 
@@ -1329,7 +1335,10 @@ export const insertManagementContext = (
             state.resetNoticeShown = true
             markPersistPending(state, "reset-notice-shown-e12")
         }
-        if (storedDelivery) shown.push(recordResetNoticeShown)
+        if (storedDelivery) {
+            shown.push(recordResetNoticeShown)
+            remember("reset")
+        }
         else recordResetNoticeShown()
         // Own flag-set (CP A1): E.12 is OUTSIDE the cooldown block and reachable on a
         // non-flushing step (e.g. an assessment-checkpoint step), so the cooldown-block
@@ -1550,9 +1559,9 @@ export const insertManagementContext = (
         // per step. The `— capacity` label distinguishes capacity-pressure entry from
         // agent-initiated. Tools are licensed (we are inside `if (anyToolEnabled)`).
         let overflowDirectiveEmitted = false
-        if (state.managementPhaseEntryThisStep) {
+        if (state.managementPhaseEntryThisStep || (notice.managementRestatement && state.contextAwareness.managementPhaseActive)) {
             const entryCycleN = state.contextAwareness.managementCycleCount + 1
-            if (state.phaseReason === "overflow") {
+            if (state.phaseReason === "overflow" && state.managementPhaseEntryThisStep) {
                 contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config, delivery)))
                 overflowDirectiveEmitted = true
             } else {
@@ -1614,16 +1623,16 @@ export const insertManagementContext = (
     const phaseIndicator = buildPhaseIndicator(state, config)
     if (phaseIndicator && (!storedDelivery || notice.phaseLine !== phaseIndicator || notice.restartPhaseDue)) {
         u1Parts.push(phaseIndicator)
+        if (storedDelivery) remember("phase")
     }
     if (storedDelivery) {
         notice.phaseLine = phaseIndicator
-        if (state.managementPhaseEntryThisStep && state.contextAwareness.managementPhaseActive) {
-            notice.management = {
-                key: state.requestContext.responseID ? `prep:${state.requestContext.responseID}` : null,
-                firstResponseID: null,
-                lastResponseID: null,
-                requestOnly: false,
-            }
+        if ((state.managementPhaseEntryThisStep || notice.managementRestatement) && state.contextAwareness.managementPhaseActive) {
+            if (storedKey && responseID) shown.push(() => {
+                if (!state.contextAwareness.managementPhaseActive) return
+                notice.management = { key: storedKey, firstResponseID: null, requestOnly: false }
+                rememberNoticeKey(state, "management", storedKey, responseID)
+            })
             notice.footer = undefined
             notice.footerStored = false
         }
@@ -1658,7 +1667,7 @@ export const insertManagementContext = (
     // a caller that supplies no block still gets nothing (the adapter suite's negative control).
     if (
         topologyBlock &&
-        (!storedDelivery || state.managementPhaseEntryThisStep || appliedTransformation || checkpointNoticeDue) &&
+        (!storedDelivery || state.managementPhaseEntryThisStep || notice.managementRestatement || appliedTransformation || checkpointNoticeDue) &&
         (state.contextAwareness.managementPhaseActive || state.assessmentCheckpointActive)
     ) {
         u1Parts.push(topologyBlock)
@@ -1698,17 +1707,25 @@ export const insertManagementContext = (
         const footerChanged = notice.footer !== starvationFooter
         if (starvationFooter && (!storedDelivery || state.managementPhaseEntryThisStep || footerChanged)) {
             u1Parts.push(starvationFooter)
-            if (storedDelivery) shown.push(() => { notice.footerStored = true })
-        } else if (storedDelivery && footerChanged && notice.footerStored && starvationFooter === null) {
+            if (storedDelivery) {
+                shown.push(() => { notice.footerStored = true })
+                remember("footer")
+            }
+        } else if (storedDelivery && footerChanged && (notice.footerStored || notice.footerRestatement) && starvationFooter === null) {
             const clearing = buildStarvationClearingLine(enabledBodyOps)
             if (clearing) u1Parts.push(clearing)
             shown.push(() => { notice.footerStored = false })
+            remember("footer")
         }
         if (storedDelivery) notice.footer = starvationFooter
     } else if (storedDelivery) {
         notice.footer = undefined
         notice.footerStored = false
     }
+    // Restatement is this preparation's event, not a retry obligation or pending-outcome ledger.
+    notice.checkpointRestatement = false
+    notice.managementRestatement = false
+    notice.footerRestatement = false
 
     if (u1Parts.length === 0 && u2Parts.length === 0) {
         return

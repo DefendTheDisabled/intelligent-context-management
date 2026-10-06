@@ -2729,7 +2729,9 @@ export function createChatMessageTransformHandler(
         // counts. Transient, set every transform; the topology's `notices` column and the
         // system-prompt legend flag read it.
         state.historyHoldsNotice = historyHoldsNotice(output.messages)
-        beginNoticePreparation(state, output.messages)
+        if (beginNoticePreparation(state, output.messages)) {
+            markPersistPending(state, "removed-stored-reset-availability")
+        }
 
         // CP-042: terminal evidence comes from the latest completed assistant record, not from
         // admission of the next user message. Observe before exit evaluation below.
