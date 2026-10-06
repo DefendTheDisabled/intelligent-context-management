@@ -71,7 +71,8 @@ import {
 import { observeReadingCurrency, sameAcceptedReadingBinding } from "./state/reading-provenance"
 import { recomposeStagedPlan } from "./state/bind"
 import { reconcileInitControlRecord } from "./state/init-control"
-import { renderSystemPrompt, renderResetPrompt } from "./prompts"
+import { renderSystemPrompt } from "./prompts"
+import { checkResetFirstPresentation } from "./messages/reset-carrier"
 import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
 import { handleHelpCommand } from "./commands/help"
@@ -2355,12 +2356,8 @@ export function createSystemPromptHandler(
         // No activation gate. Modes of Management section orients the model.
         // This is part of the static cached prefix — identical every turn.
         output.system.push(renderSystemPrompt({ ...flags, executeManagement }))
-
-        // §13.5.1: Inject reset protocol prompt during active reset.
-        // reset.md provides batch processing guidance — only present while resetActive.
-        if (state.resetActive) {
-            output.system.push(renderResetPrompt())
-        }
+        // CP-ctx-065 §6: reset adds nothing here, in any mode. Its method arrives in the result
+        // of the `icm-cmd reset` call that starts it (`messages/reset-carrier.ts`).
     }
 }
 
@@ -2852,6 +2849,11 @@ export function createChatMessageTransformHandler(
         )
         pendingUserWarnings.push(...overflowResult.warnings)
         enterCapacityPhaseOnFigure(state, config, slog, freezeOrdinaryDecisions)
+        // CP-ctx-065 §6 - reset's first-presentation check: after management and overflow have
+        // shaped the view this request sends, before the topology, phase line, eligibility and
+        // notices below are built, so each of them reads the outcome. A failed check ends the
+        // reset elevation only; this preparation's overflow facts stay.
+        checkResetFirstPresentation(state, config, slog, output.messages)
         // CP-ctx-047 S3 — `renderSnapshot.activeTable` was materialized at :2084, BEFORE the call
         // above. Overflow may withhold (adding members) and may clear (removing them); either way
         // that table can now describe a transcript that no longer exists. Both consumers below
@@ -3069,6 +3071,8 @@ export function createChatMessageTransformHandler(
         // CP-ICM-cache-injection-gating (audit M1/M2): consume the one-shot CLI-management status
         // signal AFTER inject has read it, so promote/reset surface status for exactly one step.
         state.managementStatusDueThisStep = false
+        // CP-ctx-065 §6 - the reset-elevation disclosure belongs to this preparation only.
+        state.resetPresentationDisclosurePending = false
 
         // Insert <icm-id> tags into each message (must come after all other injections)
         insertMessageIdContext(state, config, slog, output.messages)

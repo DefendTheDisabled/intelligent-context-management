@@ -191,6 +191,14 @@ const buildContextStatus = (
 }
 
 
+/**
+ * CP-ctx-065 §8.6 - reset ended because its method was not presented (all modes). Emitted by the
+ * preparation whose first-presentation check failed (`reset-carrier.ts`); `wrapDirective`
+ * supplies the `ICM · ` label.
+ */
+export const RESET_NOT_PRESENTED_TEXT =
+    "Reset inactive. Initial delivery of its protocol could not be confirmed. Reset protection grants and any remaining staged operations were cleared; applied changes were retained."
+
 // CP-ICM-injection-redesign (B3): wrap an imperative directive in the <system-reminder>
 // convention with the `ICM ·` attribution prefix. The agent honors `ICM ·` directives per the
 // How ICM Communicates section of system.md (CP-ctx-062 S11). Used for the
@@ -1214,6 +1222,16 @@ export const insertManagementContext = (
         )
         state.assessmentCompletePending = false
         logger.info("Assessment complete notice injected")
+    }
+
+    // === RESET ELEVATION ENDED — PROTOCOL NOT PRESENTED (CP-ctx-065 §6, §8.6) ===
+    // Set by this preparation's first-presentation check (`reset-carrier.ts`), which already
+    // cleared the grants and staged operations and decided the phase; this only reports it. Any
+    // close notice and this preparation's overflow directive follow from that decision below.
+    if (state.resetPresentationDisclosurePending) {
+        contentParts.push(wrapDirective(RESET_NOT_PRESENTED_TEXT))
+        state.resetPresentationDisclosurePending = false
+        logger.info("Reset elevation disclosure injected")
     }
 
     // === RESET AVAILABILITY NOTICE (E.12) — ONE-SHOT (§13.5.2) ===

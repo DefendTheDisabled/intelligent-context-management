@@ -1295,6 +1295,33 @@ export interface SessionState {
      *  Consumed by the inject event predicate, cleared after inject. Per-step transient — NOT
      *  persisted. Does NOT touch sunset-reset accounting. */
     managementStatusDueThisStep: boolean
+    /**
+     * CP-ctx-065 §6 - the reset episode's method carrier, written by a successful
+     * `icm-cmd reset` that arrived through the invoker fence. It names the invoking Bash call,
+     * whose returned output the `tool.execute.after` handler extends with `reset.md`, and it
+     * holds the episode's one first-presentation check: the first preparation after initiation
+     * settles it (the method is in the view ICM sends) or ends the reset elevation, and clears
+     * it either way.
+     *
+     * Belongs to the episode that wrote it. `resetActive` is set only beside this write, and
+     * every reset end clears `resetActive`, so a record seen while `resetActive` is false is a
+     * completed or cancelled episode's and its check is dropped. Process-local - NOT persisted:
+     * a restart ends the reset phase, and a fresh reset writes a fresh record.
+     */
+    resetCarrier: ResetCarrierRecord | null
+    /**
+     * Set by a failed reset first-presentation check; consumed by the same preparation's
+     * notice build, which writes CP-ctx-065 §8.6's disclosure. Per-step transient - NOT persisted.
+     */
+    resetPresentationDisclosurePending: boolean
+}
+
+/** CP-ctx-065 §6 - see `SessionState.resetCarrier`. */
+export interface ResetCarrierRecord {
+    /** The invoking Bash call, as the IPC invoker fence resolved it before reset's authority changed. */
+    invoker: ToolCallBoundary
+    /** True once the after-hook has appended the method to that call's output; it appends once. */
+    appended: boolean
 }
 
 // ============================================================================

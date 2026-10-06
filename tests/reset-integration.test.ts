@@ -28,6 +28,8 @@ let computeUsableCapacity: any
 let addCompressedBlockHeader: any
 let countBody: any
 let activeOrdinaryCounter: any
+let appendResetMethod: any
+let renderResetMethodBlock: any
 
 before(async () => {
     const stateModule = await import("../lib/state/state.js")
@@ -46,6 +48,7 @@ before(async () => {
     ;({ computeUsableCapacity } = await import("../lib/hooks.js"))
     ;({ addCompressedBlockHeader } = await import("../lib/tools/compress-utils.js"))
     ;({ countBody, activeOrdinaryCounter } = await import("../lib/state/ordinary-accounting.js"))
+    ;({ appendResetMethod, renderResetMethodBlock } = await import("../lib/messages/reset-carrier.js"))
 })
 
 const noopLogger: any = {
@@ -1228,34 +1231,58 @@ describe("CP-036 §5.1 item 4 (C-09/10/11) — supersede the baseline, carry the
 // T-05 — host order: no stale reset prompt on the completing request
 // ================================================================
 
-describe("CP-036 §10.3 (T-05) — an overflow-completed reset leaves no stale reset prompt", () => {
+describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never system-prompt text", () => {
     /**
-     * The host runs the MESSAGES transform before the SYSTEM transform on one request. So an
-     * overflow apply that completes a reset clears `resetActive` in the first half, and the
-     * second half — which pushes `reset.md` on exactly that flag — still runs on the SAME
-     * request. If the two ever disagreed, the agent would be handed reset-protocol instructions
-     * for a phase that had already closed, against a state where every management call throws.
+     * T-05 guarded a stale `reset.md` in the system prompt: the host runs the MESSAGES transform
+     * before the SYSTEM transform, so an overflow apply that completes a reset in the first half
+     * must not leave the second half teaching the protocol for a phase that has closed.
      *
-     * This is the same class as F-1 one surface further out: F-1 was ICM claiming licensure in
-     * the overflow DIRECTIVE against a closed phase; this is ICM teaching the reset PROTOCOL
-     * against a closed phase. The audit recorded T-05 as absent.
+     * CP-ctx-065 §6 removes the hazard at its root: reset adds nothing to the system prompt, in
+     * any mode, active or not (the user: reset "was never supposed to add text to the system
+     * prompt"). Its method rides the result of the `icm-cmd reset` call that starts it, appended
+     * by ICM's `tool.execute.after` handler - which declines once the episode has ended. The
+     * cases keep T-05's three states and replace "rendered while active" with "carried by the
+     * call while active", so each absence below still has a control proving the method exists
+     * and is delivered where it now belongs.
      */
     const RESET_PROMPT_MARKER = "## In-Session Reset"
+    const MODE_TEXT: Record<string, string> = {
+        optimize: "This mode uses periodic **assessment** checkpoints.",
+        cyclic: "Context management operates in cycles, not continuously.",
+    }
 
     const observedModel = (): any => ({
         modelID: "test-model",
         limit: { context: 250_000, output: 32_000 },
     })
 
-    async function systemPromptFor(state: any): Promise<string> {
+    async function systemPromptFor(state: any, mode = "optimize"): Promise<string> {
+        const config = makeConfig()
+        config.contextAwareness.mode = mode
         const sessions = new Map<string, any>([["ses_ri", state]])
-        const handler = createSystemPromptHandler(sessions, noopLogger, makeConfig())
+        const handler = createSystemPromptHandler(sessions, noopLogger, config)
         const output = { system: ["base system"] }
         await handler({ sessionID: "ses_ri", model: observedModel() }, output)
         return output.system.join("\n")
     }
 
-    it("the reset prompt is ABSENT once the same request's apply completed the reset", async () => {
+    /** The reset call as the after-hook sees it: the CLI prints the handler's message. */
+    function resetCallResult(state: any): { appended: boolean; output: string } {
+        state.resetCarrier = {
+            invoker: { kind: "tool-call", messageId: "a-reset", partId: "p-reset", callId: "c-reset" },
+            appended: false,
+        }
+        const output = { title: "icm-cmd reset", output: "In-session reset initiated.\n", metadata: {} }
+        const appended = appendResetMethod(
+            state,
+            { tool: "bash", sessionID: "ses_ri", callID: "c-reset" },
+            output,
+            noopLogger,
+        )
+        return { appended, output: output.output }
+    }
+
+    it("the system prompt carries no reset protocol once the same request's apply completed the reset", async () => {
         const state = u4State()
         stagePreAnchorPrune(state, 8_000) // crosses the boundary ⇒ completes
 
@@ -1273,25 +1300,39 @@ describe("CP-036 §10.3 (T-05) — an overflow-completed reset leaves no stale r
             !system.includes(RESET_PROMPT_MARKER),
             "no reset protocol may be taught for a phase that closed earlier in this request",
         )
+        // ...and the carrier declines too: a call returning after its episode ended gets nothing.
+        const result = resetCallResult(state)
+        assert.equal(result.appended, false)
+        assert.equal(result.output, "In-session reset initiated.\n", "the call's own output only")
     })
 
-    it("CONTROL: while the reset is still active the same handler DOES render it", async () => {
-        // Without this, the absence above would be satisfied by a handler that never renders
-        // `reset.md` at all — under this config, this model, or this fixture's state shape.
-        const state = u4State()
+    it("while the reset is ACTIVE the system prompt still carries none, in optimize and cyclic; the reset call's result carries the method", async () => {
+        // The former CONTROL rendered `reset.md` here. Its job - proving the absence above is not
+        // a handler that cannot produce the method - now falls to the carrier, and each mode's own
+        // text proves the handler rendered that mode rather than returning early.
+        for (const mode of ["optimize", "cyclic"]) {
+            const state = u4State()
+            assert.equal(state.resetActive, true, "precondition: an active reset")
 
-        const system = await systemPromptFor(state)
+            const system = await systemPromptFor(state, mode)
 
-        assert.ok(
-            system.includes(RESET_PROMPT_MARKER),
-            "the conditional prompt must genuinely render when `resetActive` holds",
-        )
+            assert.ok(system.includes(MODE_TEXT[mode]), `${mode}: the mode's prompt rendered`)
+            assert.ok(!system.includes(RESET_PROMPT_MARKER), `${mode}: no reset text in the system prompt`)
+
+            const result = resetCallResult(state)
+            assert.equal(result.appended, true, `${mode}: the carrier appended`)
+            assert.equal(
+                result.output,
+                `In-session reset initiated.\n\n${renderResetMethodBlock()}`,
+                `${mode}: the call's output, a blank line, then the method block, exactly once`,
+            )
+            assert.ok(result.output.includes(RESET_PROMPT_MARKER))
+        }
     })
 
-    it("CONTROL: a NON-completing apply on the same request keeps the prompt", async () => {
-        // The discriminating middle. Proves the prompt tracks COMPLETION rather than merely
-        // "an overflow apply happened this request" — an apply that leaves capacity binding must
-        // leave the agent its reset instructions.
+    it("a NON-completing apply leaves the reset active, and still no system-prompt text", async () => {
+        // The discriminating middle of the original trio: completion is what ends the episode
+        // (and with it the carrier's willingness to append), not "an overflow apply happened".
         const state = u4State()
         stagePreAnchorPrune(state, 1_000) // stays at/above the boundary ⇒ no completion
 
@@ -1303,7 +1344,8 @@ describe("CP-036 §10.3 (T-05) — an overflow-completed reset leaves no stale r
 
         const system = await systemPromptFor(state)
 
-        assert.ok(system.includes(RESET_PROMPT_MARKER), "so its protocol must persist too")
+        assert.ok(!system.includes(RESET_PROMPT_MARKER), "the system prompt is not reset's carrier")
+        assert.equal(resetCallResult(state).appended, true, "the episode is live, so the carrier would append")
     })
 
     it("CONTROL: the handler rendered ICM's prompt at all, so absence is not silence", async () => {

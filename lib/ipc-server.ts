@@ -259,6 +259,8 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                             logger: slog,
                             sessionId: payload.sessionId,
                             messages,
+                            // CP-ctx-065 §6: the fenced invoking call carries reset's method.
+                            invoker: invokerBoundary ?? undefined,
                         })
                     }
                     if (payload.command === "queue-clear") {

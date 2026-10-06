@@ -27,6 +27,7 @@ import { createSessionDeletedHandler } from "./lib/session-delete"
 import { createReadingProvenanceHandler } from "./lib/state/reading-provenance"
 import { configureClientAuth, isSecureMode } from "./lib/auth"
 import { createIcmIpcServer } from "./lib/ipc-server"
+import { createResetCarrierHandler } from "./lib/messages/reset-carrier"
 import { installArchiveReader, runMaintenanceSweep } from "./lib/log-maintenance"
 import { createOrdinaryCounterRegistry } from "./lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "./lib/accounting/legacy-body-counter"
@@ -167,6 +168,10 @@ const plugin: Plugin = (async (ctx) => {
         "chat.params": createReadingProvenanceHandler(sessions),
 
         "experimental.session.forked": createSessionForkedHandler(ctx.client, sessions, logger),
+
+        // CP-ctx-065 §6: reset's method rides the result of the `icm-cmd reset` call that starts
+        // it. OpenCode awaits this hook after the tool's truncation and before storage.
+        "tool.execute.after": createResetCarrierHandler(sessions, logger),
 
         // CP-008 §14: clean up ICM's per-session sidecar when OpenCode deletes a session.
         // Generic bus-event hook; returns immediately for every non-"session.deleted" event.
