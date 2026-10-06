@@ -36,14 +36,15 @@ import { fileURLToPath } from "node:url"
 import { tool } from "@opencode-ai/plugin"
 
 import {
-    loadPrompt,
+    loadPrompt as loadCurrentPrompt,
     processConditionals,
-    renderSystemPrompt,
+    renderSystemPrompt as renderCurrentPrompt,
     type ToolFlags,
 } from "../lib/prompts/index.js"
-import { SYSTEM } from "../lib/prompts/_codegen/system.generated.js"
+import { SYSTEM as CURRENT_SYSTEM } from "../lib/prompts/_codegen/system.generated.js"
 import { MODE_CYCLIC } from "../lib/prompts/_codegen/mode-cyclic.generated.js"
-import { MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated.js"
+import { MODE_OPTIMIZE as CURRENT_MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated.js"
+import { beforeCp065 } from "./cp065-prompt-fences.js"
 import { createCompressTool } from "../lib/tools/compress.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { createPruneTool } from "../lib/tools/prune.js"
@@ -286,24 +287,36 @@ const LATEST_066 = new Set(["lib/prompts/mode-optimize.md"])
 const PROVENANCE_067 =
     /^<!-- Edited by: Partner-GPT \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-067 Part B[^\n]* -->$/
 const LATEST_067 = new Set(["lib/prompts/system.md"])
+const LATEST_065 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
+const PROVENANCE_065 =
+    /^<!-- Edited by: Partner-GPT \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} — CP-ctx-065[^\n]* -->$/
+const SYSTEM = beforeCp065(lf(CURRENT_SYSTEM), "system.md")
+const MODE_OPTIMIZE = beforeCp065(lf(CURRENT_MODE_OPTIMIZE), "mode-optimize.md")
+const renderSystemPrompt = (flags: ToolFlags): string =>
+    beforeCp065(lf(renderCurrentPrompt(flags)), "system.md")
+const loadPrompt = (name: string): string => loadCurrentPrompt(name)
 
 /** A prompt source without its provenance line: exactly the payload the generator must emit. */
 function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
-    const pattern = LATEST_067.has(rel)
-        ? PROVENANCE_067
-        : LATEST_066.has(rel)
-          ? PROVENANCE_066
-          : PROVENANCE
-    const latest = LATEST_067.has(rel)
-        ? "CP-ctx-067"
-        : LATEST_066.has(rel)
-          ? "CP-ctx-066"
-          : "CP-ctx-062"
+    const pattern = LATEST_065.has(rel)
+        ? PROVENANCE_065
+        : LATEST_067.has(rel)
+          ? PROVENANCE_067
+          : LATEST_066.has(rel)
+            ? PROVENANCE_066
+            : PROVENANCE
+    const latest = LATEST_065.has(rel)
+        ? "CP-ctx-065"
+        : LATEST_067.has(rel)
+          ? "CP-ctx-067"
+          : LATEST_066.has(rel)
+            ? "CP-ctx-066"
+            : "CP-ctx-062"
     assert.match(source.slice(0, eol), pattern, `${rel}: line 1 is its ${latest} provenance`)
     assert.equal(count(source, "<!--"), 1, `${rel}: one comment only - latest-only provenance`)
-    return source.slice(eol + 1)
+    return beforeCp065(source.slice(eol + 1), rel)
 }
 
 const ALL_TOOLS: ToolFlags = {
@@ -995,7 +1008,7 @@ describe("CP-ctx-062 T-DISPLAY - R04's four call sites render N.NK through their
 
     it("context-status: a valid figure gets its N.NK checkpoint distance, a schedule note or the unavailable line", () => {
         const config = displayConfig()
-        const figure = FIGURE_LABEL + FIGURE_240K
+        const figure = "ICM · WORK PHASE\n" + FIGURE_LABEL + FIGURE_240K
         const distances: Array<[number, string]> = [
             [173_600, "~1.4K"],
             [173_450, "~1.6K"],
@@ -1054,7 +1067,16 @@ describe("CP-ctx-062 T-DISPLAY - R04's four call sites render N.NK through their
             ["unknown limit", unknownLimit, displayConfig(), UNKNOWN_CONTEXT_LIMIT_MESSAGE],
         ]
         for (const [name, state, config, message] of diagnostics) {
-            assert.deepEqual(handleContextStatus({ state, config }), { success: true, message }, name)
+            assert.deepEqual(
+                handleContextStatus({ state, config }),
+                {
+                    success: true,
+                    message: config.contextAwareness.enabled
+                        ? `ICM · WORK PHASE\n${message}`
+                        : message,
+                },
+                name,
+            )
         }
     })
 
@@ -1068,7 +1090,7 @@ describe("CP-ctx-062 T-DISPLAY - R04's four call sites render N.NK through their
         active.contextAwareness.managementPhaseActive = true
         assert.deepEqual(await run(active), {
             success: false,
-            message: `init-management unavailable: already in management phase.\n${figure}`,
+            message: `init-management unavailable: already in management phase.\nICM · MANAGEMENT PHASE · cycle 1\n${figure}`,
         })
 
         // CP §12.8, the user-directed follow-up to §12.4 item 1: `init-management.ts` renders this
@@ -1081,7 +1103,7 @@ describe("CP-ctx-062 T-DISPLAY - R04's four call sites render N.NK through their
             success: false,
             message:
                 "init-management unavailable: the management opportunity for this interval has been used. " +
-                `Next assessment checkpoint after ~150.0K additional tokens of accumulated work.\n${figure}`,
+                `Next assessment checkpoint after ~150.0K additional tokens of accumulated work.\nICM · WORK PHASE\n${figure}`,
         })
 
         const disabledConfig = displayConfig()
@@ -1158,11 +1180,21 @@ describe("CP-ctx-062 attribution (DD-2) - R01-R04 label what ICM emits; R07 read
         ]
         for (const [unit, current, proposed] of units) {
             assert.equal(proposed, DIRECTIVE_LABEL + current, `${unit} adds exactly the directive's label`)
-            assert.equal(count(injectSource, "return `" + proposed + "`"), 1, `${unit} PROPOSED is returned once`)
+            const currentForm =
+                unit === "R03" ? proposed.replace("${cycleN}", "${cycleN}${resetLabel}") : proposed
+            assert.equal(
+                count(injectSource, "return `" + currentForm + "`"),
+                1,
+                `${unit} labelled form (CP065 reset suffix) is returned once`,
+            )
             assert.equal(count(injectSource, "return `" + current + "`"), 0, `${unit} CURRENT is gone`)
         }
         const status = read("lib/commands/context-status.ts")
-        assert.equal(count(status, CP.R07), 1, "R07 PROPOSED occurs once")
+        assert.equal(
+            count(status, 'figure.includes("\\nICM · [context:")'),
+            1,
+            "CP065: R07 classifies the labelled figure after the phase line",
+        )
         assert.equal(count(status, CP.R07_CURRENT), 0, "R07 CURRENT is gone")
         assert.ok(
             CP.R07.includes(`startsWith("${DIRECTIVE_LABEL}[context:")`),
@@ -1268,7 +1300,7 @@ describe("CP-ctx-062 G01 - the provenance strip through the real generator (T-BU
     for (const file of realPrompts) {
         const text = readFileSync(join(promptDir, file), "utf8")
         annotated.set(file, text)
-        if (text.startsWith("<!-- Edited by:")) {
+        if (text.startsWith("<!-- Edited by:") || text.startsWith("<!-- Author:")) {
             plain.set(file, text.slice(text.indexOf("\n") + 1))
             annotatedFiles.push(file)
         } else {

@@ -4,6 +4,7 @@ import { homedir } from "os"
 import { parse, parseTree, type Node as JsonNode } from "jsonc-parser"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { EnrolledContextAwarenessPolicy, ManagementMode, SessionState } from "./state/types"
+import { parseCompactThreshold, type CompactThreshold } from "./compact-threshold"
 
 export interface PruneTool {
     permission: "ask" | "allow" | "deny"
@@ -50,6 +51,7 @@ export interface StepProtection {
 export interface AccumulationInterval {
     cyclic: number // 0 = disabled (default for mode-cyclic)
     optimize: number // default 150000
+    compact: number // default 250000; zero disables checkpoints, not manual entry
 }
 
 export interface HardFloor {
@@ -116,6 +118,7 @@ export interface AgentContextAwarenessOverride {
     mode?: ManagementMode
     thresholds?: Partial<ContextAwarenessThresholds>
     accumulationInterval?: Partial<AccumulationInterval>
+    compactThreshold?: CompactThreshold
 }
 
 export type AgentContextAwarenessOverrides = Record<string, AgentContextAwarenessOverride>
@@ -125,6 +128,7 @@ export interface ContextAwarenessConfig {
     mode: ManagementMode | "active" // "active" accepted for backward compat, resolves to "cyclic"
     thresholds: ContextAwarenessThresholds
     accumulationInterval: AccumulationInterval
+    compactThreshold?: CompactThreshold
     assessmentStepLimit: number
     hardFloor: HardFloor
     promotion: PromotionConfig
@@ -302,6 +306,10 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.accumulationInterval",
     "contextAwareness.accumulationInterval.cyclic",
     "contextAwareness.accumulationInterval.optimize",
+    "contextAwareness.accumulationInterval.compact",
+    "contextAwareness.compactThreshold",
+    "contextAwareness.compactThreshold.percent",
+    "contextAwareness.compactThreshold.reserveTokens",
     "contextAwareness.assessmentStepLimit",
     "contextAwareness.hardFloor",
     "contextAwareness.hardFloor.enabled",
@@ -343,9 +351,14 @@ const DYNAMIC_CONFIG_MAP_PATHS = new Set([
     "contextAwareness.agentOverrides",
 ])
 
-const AGENT_OVERRIDE_KEYS = new Set(["mode", "thresholds", "accumulationInterval"])
+const AGENT_OVERRIDE_KEYS = new Set([
+    "mode",
+    "thresholds",
+    "accumulationInterval",
+    "compactThreshold",
+])
 const AGENT_OVERRIDE_THRESHOLD_KEYS = new Set(["advisory", "managementPhase", "critical"])
-const AGENT_OVERRIDE_INTERVAL_KEYS = new Set(["cyclic", "optimize"])
+const AGENT_OVERRIDE_INTERVAL_KEYS = new Set(["cyclic", "optimize", "compact"])
 const FORBIDDEN_DYNAMIC_KEYS = new Set(["__proto__", "constructor", "prototype"])
 
 function isObjectRecord(value: unknown): value is Record<string, any> {
@@ -467,11 +480,11 @@ function validateAgentOverrides(
         }
 
         if (Object.hasOwn(entry, "mode")) {
-            const validModes: ManagementMode[] = ["cyclic", "optimize", "auto"]
+            const validModes: ManagementMode[] = ["cyclic", "optimize", "compact", "auto"]
             if (!validModes.includes(entry.mode)) {
                 errors.push({
                     key: `${entryPath}.mode`,
-                    expected: '"cyclic" | "optimize" | "auto"',
+                    expected: '"cyclic" | "optimize" | "compact" | "auto"',
                     actual: JSON.stringify(entry.mode),
                 })
             }
@@ -543,7 +556,7 @@ function validateAgentOverrides(
                     actual: Array.isArray(intervals) ? "array" : typeof intervals,
                 })
             } else {
-                for (const key of ["cyclic", "optimize"] as const) {
+                for (const key of ["cyclic", "optimize", "compact"] as const) {
                     if (!Object.hasOwn(intervals, key)) continue
                     const value = intervals[key]
                     if (!Number.isFinite(value) || value < 0) {
@@ -555,6 +568,17 @@ function validateAgentOverrides(
                     }
                 }
             }
+        }
+        if (
+            Object.hasOwn(entry, "compactThreshold") &&
+            !parseCompactThreshold(entry.compactThreshold)
+        ) {
+            errors.push({
+                key: `${entryPath}.compactThreshold`,
+                expected:
+                    "exactly one finite percent (0..100) or nonnegative integer reserveTokens",
+                actual: JSON.stringify(entry.compactThreshold),
+            })
         }
     }
 }
@@ -833,6 +857,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             const validModes = [
                 "cyclic",
                 "optimize",
+                "compact",
                 "auto",
                 "active",
                 // Legacy mode names (backward compatibility)
@@ -849,6 +874,17 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             }
         }
         validateAgentOverrides(contextAwareness, errors)
+        if (
+            Object.hasOwn(contextAwareness, "compactThreshold") &&
+            !parseCompactThreshold(contextAwareness.compactThreshold)
+        ) {
+            errors.push({
+                key: "contextAwareness.compactThreshold",
+                expected:
+                    "exactly one finite percent (0..100) or nonnegative integer reserveTokens",
+                actual: JSON.stringify(contextAwareness.compactThreshold),
+            })
+        }
         if (contextAwareness.thresholds) {
             for (const key of ["advisory", "managementPhase", "critical"] as const) {
                 if (
@@ -1055,6 +1091,17 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             }
         }
         // assessmentStepLimit
+        const compactInterval = contextAwareness.accumulationInterval?.compact
+        if (
+            compactInterval !== undefined &&
+            (!Number.isFinite(compactInterval) || compactInterval < 0)
+        ) {
+            errors.push({
+                key: "contextAwareness.accumulationInterval.compact",
+                expected: "finite number >= 0",
+                actual: String(compactInterval),
+            })
+        }
         if (contextAwareness.assessmentStepLimit !== undefined) {
             if (
                 typeof contextAwareness.assessmentStepLimit !== "number" ||
@@ -1267,7 +1314,7 @@ export const defaultConfig: PluginConfig = {
             managementPhase: 90,
             critical: 94,
         },
-        accumulationInterval: { cyclic: 0, optimize: 150000 },
+        accumulationInterval: { cyclic: 0, optimize: 150000, compact: 250000 },
         assessmentStepLimit: 6,
         hardFloor: { enabled: true, retentionPct: 0.5 },
         promotion: { enabled: true },
@@ -1593,8 +1640,13 @@ function copyNormalizedAgentOverride(
 
     const entry: AgentContextAwarenessOverride = {}
     if (Object.hasOwn(value, "mode")) {
-        if (value.mode !== "cyclic" && value.mode !== "optimize" && value.mode !== "auto") {
-            return { reason: `mode must be "cyclic", "optimize", or "auto"` }
+        if (
+            value.mode !== "cyclic" &&
+            value.mode !== "optimize" &&
+            value.mode !== "compact" &&
+            value.mode !== "auto"
+        ) {
+            return { reason: `mode must be "cyclic", "optimize", "compact", or "auto"` }
         }
         entry.mode = value.mode
     }
@@ -1659,7 +1711,7 @@ function copyNormalizedAgentOverride(
             return { reason: `unknown accumulationInterval key ${JSON.stringify(unknownInterval)}` }
         }
         const normalizedIntervals: Partial<AccumulationInterval> = {}
-        for (const key of ["cyclic", "optimize"] as const) {
+        for (const key of ["cyclic", "optimize", "compact"] as const) {
             if (!Object.hasOwn(intervals, key)) continue
             const interval = intervals[key]
             if (!Number.isFinite(interval) || interval < 0) {
@@ -1670,6 +1722,11 @@ function copyNormalizedAgentOverride(
         entry.accumulationInterval = normalizedIntervals
     }
 
+    if (Object.hasOwn(value, "compactThreshold")) {
+        const threshold = parseCompactThreshold(value.compactThreshold)
+        // A malformed leaf inherits; validation already reports it, without deleting unrelated overrides.
+        if (threshold) entry.compactThreshold = threshold
+    }
     return { entry }
 }
 
@@ -1791,6 +1848,7 @@ const MODE_THRESHOLD_DEFAULTS: Record<
     cyclic: { advisory: 0, managementPhase: 90, critical: 94 },
     active: { advisory: 90, managementPhase: 90, critical: 94 },
     optimize: { advisory: 0, managementPhase: 90, critical: 94 },
+    compact: { advisory: 0, managementPhase: 90, critical: 94 },
 }
 
 function resolveMode(mode: string | undefined): ManagementMode {
@@ -1810,6 +1868,7 @@ function resolveMode(mode: string | undefined): ManagementMode {
         return "cyclic"
     }
     if (mode === "optimize") return "optimize"
+    if (mode === "compact") return "compact"
     if (mode === "auto") return "auto"
     return "cyclic"
 }
@@ -1836,12 +1895,16 @@ function cloneAgentOverride(entry: AgentContextAwarenessOverride): AgentContextA
     }
     if (Object.hasOwn(entry, "accumulationInterval")) {
         const intervals: Partial<AccumulationInterval> = {}
-        for (const key of ["cyclic", "optimize"] as const) {
+        for (const key of ["cyclic", "optimize", "compact"] as const) {
             if (Object.hasOwn(entry.accumulationInterval ?? {}, key)) {
                 intervals[key] = entry.accumulationInterval![key]
             }
         }
         clone.accumulationInterval = intervals
+    }
+    if (Object.hasOwn(entry, "compactThreshold")) {
+        const threshold = parseCompactThreshold(entry.compactThreshold)
+        if (threshold) clone.compactThreshold = threshold
     }
     return clone
 }
@@ -1882,12 +1945,16 @@ function mergeAgentOverrides(
         }
         if (Object.hasOwn(incoming, "accumulationInterval")) {
             const intervals = entry.accumulationInterval ?? {}
-            for (const key of ["cyclic", "optimize"] as const) {
+            for (const key of ["cyclic", "optimize", "compact"] as const) {
                 if (Object.hasOwn(incoming.accumulationInterval ?? {}, key)) {
                     intervals[key] = incoming.accumulationInterval![key]
                 }
             }
             entry.accumulationInterval = intervals
+        }
+        if (Object.hasOwn(incoming, "compactThreshold")) {
+            const threshold = parseCompactThreshold(incoming.compactThreshold)
+            if (threshold) entry.compactThreshold = threshold
         }
         merged[agentName] = entry
     }
@@ -1945,16 +2012,17 @@ function finalizeAgentOverrides(contextAwareness: ContextAwarenessConfig): strin
 function getCanonicalLegacyMode(
     map: Record<string, string>,
     key: string | undefined,
-): "cyclic" | "optimize" | undefined {
+): "cyclic" | "optimize" | "compact" | undefined {
     if (!key || !Object.hasOwn(map, key)) return undefined
     const value = map[key]
-    return value === "cyclic" || value === "optimize" ? value : undefined
+    return value === "cyclic" || value === "optimize" || value === "compact" ? value : undefined
 }
 
 export function resolveEnrolledContextAwarenessPolicy(
     contextAwareness: ContextAwarenessConfig,
     agentName: string,
     modelId?: string,
+    providerId?: string,
 ): EnrolledContextAwarenessPolicy {
     const agentOverrides = isObjectRecord(contextAwareness.agentOverrides)
         ? contextAwareness.agentOverrides
@@ -1971,12 +2039,20 @@ export function resolveEnrolledContextAwarenessPolicy(
 
     let configuredMode: ManagementMode
     let modeSource: EnrolledContextAwarenessPolicy["modeSource"]
-    if (agentOverride?.mode !== undefined) {
+    const modelMode =
+        getCanonicalLegacyMode(
+            modelModes,
+            providerId && modelId ? `${providerId}/${modelId}` : undefined,
+        ) ?? getCanonicalLegacyMode(modelModes, modelId)
+    // Only H4 supplies a serving provider/model tuple. Legacy enrollment keeps CP039's order.
+    if (providerId && modelMode) {
+        configuredMode = modelMode
+        modeSource = "modelMode"
+    } else if (agentOverride?.mode !== undefined) {
         configuredMode = agentOverride.mode
         modeSource = "agentOverride"
     } else {
         const legacyAgentMode = getCanonicalLegacyMode(agentModes, agentName)
-        const modelMode = getCanonicalLegacyMode(modelModes, modelId)
         if (legacyAgentMode) {
             configuredMode = legacyAgentMode
             modeSource = "legacyAgentMode"
@@ -2003,8 +2079,25 @@ export function resolveEnrolledContextAwarenessPolicy(
         optimize:
             agentOverride?.accumulationInterval?.optimize ??
             contextAwareness.accumulationInterval.optimize,
+        compact:
+            agentOverride?.accumulationInterval?.compact ??
+            contextAwareness.accumulationInterval.compact ??
+            250000,
     })
-    return Object.freeze({ configuredMode, modeSource, thresholds, accumulationInterval })
+    const globalCompact = parseCompactThreshold(contextAwareness.compactThreshold)
+    const agentCompact = parseCompactThreshold(agentOverride?.compactThreshold)
+    return Object.freeze({
+        configuredMode,
+        modeSource,
+        thresholds,
+        accumulationInterval,
+        ...((agentCompact ?? globalCompact)
+            ? { compactThreshold: Object.freeze((agentCompact ?? globalCompact)!) }
+            : {}),
+        ...(agentCompact && globalCompact
+            ? { inheritedCompactThreshold: Object.freeze(globalCompact) }
+            : {}),
+    })
 }
 
 export type EnrollmentInvariantWarning = (
@@ -2079,7 +2172,15 @@ function mergeContextAwareness(
         accumulationInterval: {
             cyclic: override.accumulationInterval?.cyclic ?? base.accumulationInterval.cyclic,
             optimize: override.accumulationInterval?.optimize ?? base.accumulationInterval.optimize,
+            compact:
+                Number.isFinite(override.accumulationInterval?.compact) &&
+                override.accumulationInterval!.compact! >= 0
+                    ? override.accumulationInterval!.compact!
+                    : base.accumulationInterval.compact,
         },
+        compactThreshold: Object.hasOwn(override, "compactThreshold")
+            ? (parseCompactThreshold(override.compactThreshold) ?? base.compactThreshold)
+            : base.compactThreshold,
         assessmentStepLimit: override.assessmentStepLimit ?? base.assessmentStepLimit,
         hardFloor: {
             enabled: override.hardFloor?.enabled ?? base.hardFloor.enabled,
@@ -2222,6 +2323,7 @@ export function deepCloneConfig(config: PluginConfig): PluginConfig {
             mode: config.contextAwareness.mode,
             thresholds: { ...config.contextAwareness.thresholds },
             accumulationInterval: { ...config.contextAwareness.accumulationInterval },
+            compactThreshold: parseCompactThreshold(config.contextAwareness.compactThreshold),
             assessmentStepLimit: config.contextAwareness.assessmentStepLimit,
             hardFloor: { ...config.contextAwareness.hardFloor },
             promotion: { ...config.contextAwareness.promotion },

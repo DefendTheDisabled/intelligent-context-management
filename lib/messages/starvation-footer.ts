@@ -74,6 +74,14 @@ export function enabledBodyOperationNames(enabled: EnabledBodyOperations): strin
     return null
 }
 
+/** CP-ctx-065 §8.6: the notice writer owns this clearing line's stored-delivery trigger. */
+export function buildStarvationClearingLine(enabled: EnabledBodyOperations): string | null {
+    const ops = enabledBodyOperationNames(enabled)
+    return ops === null
+        ? null
+        : `Some tool outputs or Task callback regions currently eligible for ${ops} are not queued.`
+}
+
 /** Bound a cause to one line and §2.6's code-point cap. */
 function boundCause(cause: string): string {
     const single = cause.replace(/[\r\n]+/g, " ").trim()

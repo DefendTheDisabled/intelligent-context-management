@@ -1038,6 +1038,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 })
                 throw error
             }
+            // CP-ctx-065: an empty execute may close the phase while this call awaits validation.
+            // Recheck immediately before the synchronous queue commit, not only at tool entry.
+            if (!state.contextAwareness.managementPhaseActive) {
+                throw new Error("Invalid ICM tool use; respect phase boundaries.")
+            }
             const staged = stageOperation(state, stagedInput)
             logger.debug("Operation staged", {
                 tool: "compress",

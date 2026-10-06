@@ -105,8 +105,8 @@ const SANCTIONED: ReadonlyArray<{
     {
         file: "messages/overflow-protection.ts",
         anchor: "export function resolveOverflowCounter",
-        call: "resolveOverflowTokenCounter(resolveOverflowCounterIdentity(config, messages))",
-        reason: "TIER 3, the unbound path R4 deliberately preserved. No transaction exists, so there is no currency to read and a fresh scan is the honest answer — byte-identical to pre-L5a.",
+        call: "resolveOverflowTokenCounter(resolveOverflowCounterIdentity(config, messages, serving))",
+        reason: "TIER 3, the unbound path R4 deliberately preserved. No transaction exists, so there is no currency to read. CP065 supplies the serving model when known; otherwise the legacy fresh scan stays. The step resolver delegates here rather than minting a second primitive call.",
     },
     {
         file: "messages/overflow-protection.ts",
@@ -230,6 +230,29 @@ describe("CP-ctx-058 R11 — a transaction's currency has exactly one producer",
             governingSanctionedSite("lib/messages/overflow-currency.ts", synthetic, 1),
             null,
             "and the classifier refuses to pardon it, because no sanctioned anchor governs it",
+        )
+    })
+
+    it("CP065 tier-3 relationship admits the serving-model argument, not the selected-history-only confusable", () => {
+        const anchor = "export function resolveOverflowCounter(config, messages, serving) {"
+        const correct = [
+            anchor,
+            "    return resolveOverflowTokenCounter(resolveOverflowCounterIdentity(config, messages, serving))",
+            "}",
+        ]
+        const incorrect = [
+            anchor,
+            "    return resolveOverflowTokenCounter(resolveOverflowCounterIdentity(config, messages))",
+            "}",
+        ]
+        for (const lines of [correct, incorrect]) assert.equal(isCallSite(lines[1]!), true)
+        assert.equal(
+            governingSanctionedSite("lib/messages/overflow-protection.ts", correct, 1)?.anchor,
+            "export function resolveOverflowCounter",
+        )
+        assert.equal(
+            governingSanctionedSite("lib/messages/overflow-protection.ts", incorrect, 1),
+            null,
         )
     })
 

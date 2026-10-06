@@ -199,6 +199,7 @@ describe("CP-039 config schema and dynamic-map security", () => {
         assert.deepEqual(node.additionalProperties.properties.mode.enum, [
             "cyclic",
             "optimize",
+            "compact",
             "auto",
         ])
         assert.equal(node.additionalProperties.properties.thresholds.default, undefined)
@@ -448,7 +449,11 @@ describe("CP-039 sparse layer merge and final tuple validation", () => {
             managementPhase: 80,
             critical: 95,
         })
-        assert.deepEqual(policy.accumulationInterval, { cyclic: 111, optimize: 222 })
+        assert.deepEqual(policy.accumulationInterval, {
+            cyclic: 111,
+            optimize: 222,
+            compact: 250_000,
+        })
     })
 
     it("merges sparse leaves across global, config-dir, and project layers", () => {
@@ -497,7 +502,11 @@ describe("CP-039 sparse layer merge and final tuple validation", () => {
             managementPhase: 80,
             critical: 95,
         })
-        assert.deepEqual(policy.accumulationInterval, { cyclic: 111, optimize: 222 })
+        assert.deepEqual(policy.accumulationInterval, {
+            cyclic: 111,
+            optimize: 222,
+            compact: 250_000,
+        })
     })
 
     it("an invalid higher-layer entry preserves the complete lower contribution", () => {
@@ -623,7 +632,11 @@ describe("CP-039 sparse layer merge and final tuple validation", () => {
         assert.equal(policy.configuredMode, "cyclic")
         assert.equal(policy.modeSource, "legacyAgentMode")
         assert.deepEqual(policy.thresholds, { advisory: 0, managementPhase: 80, critical: 90 })
-        assert.deepEqual(policy.accumulationInterval, { cyclic: 10, optimize: 20 })
+        assert.deepEqual(policy.accumulationInterval, {
+            cyclic: 10,
+            optimize: 20,
+            compact: 250_000,
+        })
         assert.equal(toasts.length, 1)
         assert.match(toasts[0].body.message, /^merged ICM config\n/)
     })
@@ -1186,7 +1199,11 @@ describe("CP-039 true consumers and diagnostics", () => {
             managementPhase: 50,
             critical: 70,
         })
-        assert.deepEqual(enrolled.accumulationInterval, { cyclic: 7, optimize: 10_000 })
+        assert.deepEqual(enrolled.accumulationInterval, {
+            cyclic: 7,
+            optimize: 10_000,
+            compact: 250_000,
+        })
 
         const systemHandler = hooksApi.createSystemPromptHandler(sessions, noopLogger, config, hostSessionClient([]))
         await systemHandler(
@@ -1442,7 +1459,7 @@ describe("CP-039 true consumers and diagnostics", () => {
         })
         assert.equal(
             zero.message,
-            "No accumulation checkpoint is scheduled for the effective cyclic mode.\nNo usable token reading is available since OpenCode last started. The conversation itself is unchanged; this implies nothing about how full the context is.",
+            "No accumulation checkpoint is scheduled for the effective cyclic mode.\nICM · WORK PHASE\nNo usable token reading is available since OpenCode last started. The conversation itself is unchanged; this implies nothing about how full the context is.",
         )
         assert.doesNotMatch(zero.message, /~0K/)
 
@@ -1464,7 +1481,7 @@ describe("CP-039 true consumers and diagnostics", () => {
         })
         assert.equal(
             nonzero.message,
-            "init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~200.0K additional tokens of accumulated work.\nICM · [context: 100.0K/1000.0K tokens (10%) | ~900.0K before model input limit]",
+            "init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~200.0K additional tokens of accumulated work.\nICM · WORK PHASE\nICM · [context: 100.0K/1000.0K tokens (10%) | ~900.0K before model input limit]",
         )
     })
 

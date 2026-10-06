@@ -1,6 +1,7 @@
 import type { PluginConfig } from "../config"
 import type { PhaseReason, SessionState } from "./types"
 import { stagedTotals } from "./staged-queue"
+import { capacityThresholdHolds, type CapacityThreshold } from "../compact-threshold"
 
 /**
  * CP-036 §3 — the ONE reset-eligibility definition, shared by the E.12 notice and the
@@ -143,12 +144,19 @@ export interface PreApplyEvidenceCapture {
     preApplyThresholdPct: number
     managementPhaseThreshold: number
     applyPath: "explicit" | "overflow"
+    /** Compact capture keeps the exact reserve and count, not a rounded percent substitute. */
+    compactCapacity?: {
+        threshold: CapacityThreshold
+        preApplyCount: number | null
+        usableCapacity: number | null
+    }
 }
 
 export function capturePreApplyEvidence(
     state: SessionState,
     managementPhaseThreshold: number,
     applyPath: "explicit" | "overflow",
+    capacityThreshold?: CapacityThreshold,
 ): PreApplyEvidenceCapture {
     const usable = managementDenominator(state)
     const count = state.contextAwareness.lastTokenCount ?? 0
@@ -158,6 +166,15 @@ export function capturePreApplyEvidence(
         preApplyThresholdPct: usable > 0 ? (count / usable) * 100 : 0,
         managementPhaseThreshold,
         applyPath,
+        ...(state.resolvedMode === "compact" && capacityThreshold
+            ? {
+                  compactCapacity: {
+                      threshold: capacityThreshold,
+                      preApplyCount: state.contextAwareness.lastTokenCount,
+                      usableCapacity: state.contextAwareness.usableCapacity,
+                  },
+              }
+            : {}),
     }
 }
 
@@ -234,10 +251,19 @@ export function qualifiesForResetCompletion(
     capture: PreApplyEvidenceCapture,
     opCount: number,
     postApplyPct: number,
+    postApplyTokens?: number | null,
 ): boolean {
     if (!capture.wasResetActive) return false
     // "Successful NONEMPTY apply" — the same nonemptiness the evidence rule requires.
     if (opCount <= 0) return false
+    if (capture.compactCapacity)
+        return (
+            capacityThresholdHolds(
+                capture.compactCapacity.threshold,
+                postApplyTokens ?? null,
+                capture.compactCapacity.usableCapacity,
+            ) === false
+        )
     // A disabled/zero threshold has no boundary to be "below", so any successful nonempty
     // apply completes (§6.1).
     if (capture.managementPhaseThreshold <= 0) return true
@@ -266,6 +292,14 @@ export function qualifiesForCapacityEvidence(
     // Overflow only applies a queue when the transport floor is binding, which is a capacity
     // condition by construction regardless of the phase's nominal reason.
     if (capture.applyPath === "overflow") return true
+    if (capture.compactCapacity)
+        return (
+            capacityThresholdHolds(
+                capture.compactCapacity.threshold,
+                capture.compactCapacity.preApplyCount,
+                capture.compactCapacity.usableCapacity,
+            ) === true
+        )
     if (capture.phaseReason === "capacity-threshold" || capture.phaseReason === "overflow") {
         return true
     }

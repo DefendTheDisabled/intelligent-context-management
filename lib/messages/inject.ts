@@ -24,8 +24,8 @@ import { getLastUserMessage, getDisplayCeiling, getEffectiveInputBoundary } from
 import {
     cancelUnappliedReset,
     clearTurnBoundary,
+    closeOrdinaryManagementPhase,
     completeAppliedReset,
-    exitManagementPhase,
     stayOpenManagementPhase,
 } from "../state/phase-lifecycle"
 import { markPersistPending } from "../state/persistence"
@@ -49,6 +49,7 @@ import { buildStarvationFooter, type EligiblePopulation, type EnabledBodyOperati
 import { formatTopologyTokens } from "./topology-surface"
 import { reRefinementGrantRequired } from "./body-protected"
 import { getCapacityFigure, getCapacityThresholdPct } from "../state/context-count"
+import { capacityThresholdHolds, resolveCapacityThreshold } from "../compact-threshold"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -114,6 +115,7 @@ const buildContextStatus = (
     config: PluginConfig,
     thresholds: EnrolledContextAwarenessPolicy["thresholds"],
     thresholdPct: number,
+    managementThresholdHeld: boolean,
 ): string => {
     const contextFigure = formatContextFigure(state, config)
     if (!contextFigure) return ""
@@ -150,11 +152,7 @@ const buildContextStatus = (
     }
 
     // Management-phase notice (uses thresholdPct for threshold check)
-    if (
-        managementPhaseThreshold > 0 &&
-        thresholdPct >= managementPhaseThreshold &&
-        !state.contextAwareness.managementPhaseShown
-    ) {
+    if (managementThresholdHeld && !state.contextAwareness.managementPhaseShown) {
         state.contextAwareness.managementPhaseShown = true
         state.contextAwareness.advisoryShown = true // suppress advisory if management-phase fires
 
@@ -814,7 +812,7 @@ function isResetNoticeDue(
                 ? "optimize"
                 : "cyclic"
     }
-    if (effectiveMode === "optimize") {
+    if (effectiveMode === "optimize" || effectiveMode === "compact") {
         // mode-optimize: at a management-triggering event (capacity phase or the first step of
         // an assessment checkpoint). Because evidence now records at APPLY time (§4.2), a
         // pinned capacity phase can present E.12 on the next transform after its queue
@@ -840,12 +838,13 @@ function isResetNoticeDue(
 // managementCycleCount + 1 (the counter increments at phase exit, so +1 is the current
 // 1-indexed cycle — L1). Management takes precedence over an assessment sub-state: capacity /
 // init-management entry clears the checkpoint, so they are mutually exclusive in practice.
-const buildPhaseIndicator = (state: SessionState, config: PluginConfig): string => {
+export const buildPhaseIndicator = (state: SessionState, config: PluginConfig): string => {
     if (!config.contextAwareness.enabled) return ""
     if (state.contextAwareness.managementPhaseActive) {
         const cycleN = state.contextAwareness.managementCycleCount + 1
         const overflowLabel = state.phaseReason === "overflow" ? " · overflow" : ""
-        return `ICM · MANAGEMENT PHASE · cycle ${cycleN}${overflowLabel}`
+        const resetLabel = state.resetActive ? " · reset" : ""
+        return `ICM · MANAGEMENT PHASE · cycle ${cycleN}${resetLabel}${overflowLabel}`
     }
     if (state.assessmentCheckpointActive) {
         return `ICM · WORK PHASE · ASSESSMENT OPEN`
@@ -882,13 +881,24 @@ const unwindUnavailableDisposition = (
 /** Resolve every provisional exit against the freshest post-overflow lifecycle state. */
 const resolvePostOverflowDisposition = (
     state: SessionState,
-    thresholds: EnrolledContextAwarenessPolicy["thresholds"],
+    policy: EnrolledContextAwarenessPolicy,
     logger: Logger,
 ): void => {
     const exitTier = state.lastExitTier
     const terminalGrade = exitTier === 2 ? (state.turnBoundaryVoluntary ? "V" : "I") : null
     const thresholdPct = getThresholdPct(state)
-    const pathABinds = thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
+    const thresholds = policy.thresholds
+    const exactHeld = capacityThresholdHolds(
+        resolveCapacityThreshold(state, policy, (message, details) =>
+            logger.warn(message, details),
+        ),
+        getCapacityFigure(state)?.count ?? null,
+        state.contextAwareness.usableCapacity,
+    )
+    const pathABinds =
+        state.resolvedMode === "compact"
+            ? exactHeld !== false
+            : thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
 
     if (pathABinds && state.contextAwareness.managementPhaseActive) {
         // B3 PATH A holds on EVERY high-figure step, not just when unwinding an exit.
@@ -1041,7 +1051,7 @@ export const insertManagementContext = (
 
     // CP-042: finalize the provisional exit only after overflow queue application and
     // withholding have updated the canonical threshold field, and before any injection gate.
-    resolvePostOverflowDisposition(state, thresholds, logger)
+    resolvePostOverflowDisposition(state, enrolledPolicy, logger)
 
     const shouldInjectCritical = thresholds.critical > 0 && state.contextAwareness.criticalActive
     const shouldInjectManagementPhase =
@@ -1127,10 +1137,16 @@ export const insertManagementContext = (
     // buildContextStatus is called ONLY when injecting — never call-and-discard (which would
     // consume a one-shot latch without emitting its notice).
     const ca = state.contextAwareness
+    const managementThresholdHeld =
+        capacityThresholdHolds(
+            resolveCapacityThreshold(state, enrolledPolicy),
+            getCapacityFigure(state)?.count ?? null,
+            state.contextAwareness.usableCapacity,
+        ) === true
     const thresholdStatusDue =
         thresholds.critical > 0 && thresholdPct >= thresholds.critical
             ? !ca.criticalShown
-            : thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
+            : managementThresholdHeld
               ? !ca.managementPhaseShown
               : thresholds.advisory > 0 && thresholdPct >= thresholds.advisory
                 ? !ca.advisoryShown
@@ -1167,7 +1183,13 @@ export const insertManagementContext = (
     const carrierTakesFigure = state.contextAwareness.managementPhaseActive
     let carrierFigure: string | null = null
     if (statusInjectThisStep) {
-        const contextStatus = buildContextStatus(state, config, thresholds, thresholdPct)
+        const contextStatus = buildContextStatus(
+            state,
+            config,
+            thresholds,
+            thresholdPct,
+            managementThresholdHeld,
+        )
         if (contextStatus) {
             if (carrierTakesFigure) carrierFigure = contextStatus
             else contentParts.push(contextStatus)
@@ -1356,11 +1378,6 @@ export const insertManagementContext = (
                 })
             }
 
-            // H6 fix: increment cycle count at exit, only if management tools were used (§3.6)
-            if (hadManagementTool) {
-                state.contextAwareness.managementCycleCount++
-            }
-            const cycleCount = state.contextAwareness.managementCycleCount
             const exitPct = getThresholdPct(state)
 
             // CP-036 change 4 — THE EXIT-TIME EVIDENCE ASSIGNMENT IS DELIBERATELY GONE.
@@ -1387,8 +1404,8 @@ export const insertManagementContext = (
             // Capture exitTier BEFORE the shared cleanup nulls lastExitTier.
             const exitTier = state.lastExitTier
 
-            // Shared phase-exit cleanup (D2) — see exitManagementPhase
-            exitManagementPhase(state)
+            // H6 cycle accounting and shared exit cleanup also govern compact's empty close.
+            const cycleCount = closeOrdinaryManagementPhase(state)
 
             if (wasOverflowPhase) {
                 contentParts.push(
@@ -1482,7 +1499,7 @@ export const insertManagementContext = (
                     : ""
                 contentParts.push(
                     wrapDirective(
-                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; \`<context-topology>\` reports what your context holds and \`icm-cmd enumerate\` names its occurrences — compress additionally reaches message ranges.${taskFoldLine} You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible${promoteClause}; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead.`,
+                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; \`<context-topology>\` reports what your context holds and \`icm-cmd enumerate\` names its occurrences — compress additionally reaches message ranges.${taskFoldLine} You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible${promoteClause}; choose by reach and manage in conservation order, refining what you hold${state.resolvedMode === "compact" ? " through **Structured Context Renewal**" : ""} to strengthen your capacity for the work ahead.`,
                     ),
                 )
             }

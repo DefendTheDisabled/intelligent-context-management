@@ -3,6 +3,8 @@ import { Message, Part, ToolPart } from "@opencode-ai/sdk/v2"
 // type-only edge carries no runtime cycle.
 import type { ContextCountUpdateWithBasis } from "./context-count"
 import type { OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
+import type { CompactThreshold } from "../compact-threshold"
+import type { RequestContext } from "../request-context"
 // CP-040 §3.5.2 — the SAME type-only back-edge, for the same reason. The async-region domain is
 // single-homed in `messages/async-task-return.ts`, which imports this module for `CommitBoundary`
 // and `AuthoredMutationKey`; naming its stores here would close a runtime cycle if the import
@@ -24,7 +26,7 @@ export interface WithParts {
 
 export type ToolStatus = "pending" | "running" | "completed" | "error"
 
-export type ManagementMode = "cyclic" | "optimize" | "auto"
+export type ManagementMode = "cyclic" | "optimize" | "compact" | "auto"
 
 export type ContextUsageProvenance = "measured" | "derived" | null
 
@@ -46,7 +48,7 @@ export interface OrdinaryReadingIdentity extends ModelLimitIdentity {
 
 export type OrdinaryEpochRelation = "same" | "refinement" | "transition" | "unestablished"
 
-/** Process-local context policy selected once when an ICM session enrolls. */
+/** Enrollment pins numeric policy; H4 may replace only the current mode and its source. */
 export interface EnrolledContextAwarenessPolicy {
     readonly configuredMode: ManagementMode
     readonly modeSource: "agentOverride" | "legacyAgentMode" | "modelMode" | "global"
@@ -58,7 +60,11 @@ export interface EnrolledContextAwarenessPolicy {
     readonly accumulationInterval: Readonly<{
         cyclic: number
         optimize: number
+        compact: number
     }>
+    readonly compactThreshold?: CompactThreshold
+    /** Global fallback when an agent's reserve is invalid for the serving model's capacity. */
+    readonly inheritedCompactThreshold?: CompactThreshold
 }
 
 export type PhaseReason =
@@ -721,8 +727,12 @@ export interface SessionState {
     isSubAgent: boolean
     /** Cached agent name from chat.message hook — used for enablement checks */
     agentName: string | undefined
-    /** Cached model ID from chat.message hook — used for per-model mode overrides */
+    /** Cached selected model ID from chat.message — used by legacy enrollment-mode fallbacks. */
     modelId: string | undefined
+    /** H4 input for THIS preparation; never persisted, refreshed even when the host passes {}. */
+    requestContext: RequestContext
+    /** Readers stream recomputes this from stored history on every transform. */
+    historyHoldsNotice: boolean
     manage: Manage
     /** The sole canonical compression/output history. No flat output authority exists. */
     outputAuthority: OutputAuthorityCandidateGraph

@@ -2,6 +2,8 @@
 import { SYSTEM as SYSTEM_PROMPT } from "./_codegen/system.generated"
 import { MODE_CYCLIC } from "./_codegen/mode-cyclic.generated"
 import { MODE_OPTIMIZE } from "./_codegen/mode-optimize.generated"
+import { MODE_COMPACT } from "./_codegen/mode-compact.generated"
+import { ASSESSMENT_CHECKPOINT_PROTOCOL } from "./_codegen/assessment-checkpoint-protocol.generated"
 import { RESET } from "./_codegen/reset.generated"
 import { PRUNE as PRUNE_TOOL_SPEC } from "./_codegen/prune.generated"
 import { EXTRACT_DISTILL as EXTRACT_DISTILL_TOOL_SPEC } from "./_codegen/extract-distill.generated"
@@ -16,6 +18,11 @@ export interface ToolFlags {
     contextAwareness?: boolean
     modeOptimize?: boolean
     modeCyclic?: boolean
+    modeCompact?: boolean
+    /** Effective delivery for this request, not a mode-derived preference. */
+    noticeHistory?: boolean
+    /** Effective refusal OR stored notice history (including after a model switch). */
+    storedNotices?: boolean
     /**
      * CP-037 C-6.1 — the first NON-tool-availability conditional. Every other flag here answers
      * "does this tool exist for this agent?"; this one carries a configuration value
@@ -69,6 +76,11 @@ export function processConditionals(template: string, flags: ToolFlags): string 
         "managed-protected",
         "blocks-protected",
         "body-protection",
+        "mode-compact",
+        "mode-standard",
+        "notice-history",
+        "notice-request-only",
+        "stored-notices",
     ] as const
     const flagMap: Record<string, boolean> = {
         "extract-distill": flags.distill,
@@ -133,6 +145,11 @@ export function processConditionals(template: string, flags: ToolFlags): string 
         "managed-protected": flags.managedProtected ?? true,
         "blocks-protected": flags.blocksProtected ?? true,
         "body-protection": flags.bodyProtection ?? true,
+        "mode-compact": flags.modeCompact ?? false,
+        "mode-standard": !flags.modeCompact,
+        "notice-history": flags.noticeHistory ?? false,
+        "notice-request-only": !flags.noticeHistory,
+        "stored-notices": flags.storedNotices ?? false,
     }
     let result = template
     // Strip comments: // ... //
@@ -149,7 +166,9 @@ export function processConditionals(template: string, flags: ToolFlags): string 
 export function renderSystemPrompt(flags: ToolFlags): string {
     // Mode isolation: only the active mode's prompt is appended.
     // Agent never sees the other mode's instructions — no mode boundaries to navigate.
-    const modePrompt = flags.modeOptimize ? MODE_OPTIMIZE : MODE_CYCLIC
+    const modePrompt = (
+        flags.modeCompact ? MODE_COMPACT : flags.modeOptimize ? MODE_OPTIMIZE : MODE_CYCLIC
+    ).replace("{{assessment-checkpoint-protocol}}", ASSESSMENT_CHECKPOINT_PROTOCOL.trim())
     const systemBase = processConditionals(SYSTEM_PROMPT, flags)
     return systemBase + "\n\n" + modePrompt.trim()
 }

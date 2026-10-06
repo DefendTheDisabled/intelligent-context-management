@@ -91,7 +91,7 @@ function state(mode: "auto" | "optimize" | "cyclic" = "auto"): any {
         configuredMode: mode,
         modeSource: "global",
         thresholds: Object.freeze({ advisory: 0, managementPhase: 90, critical: 94 }),
-        accumulationInterval: Object.freeze({ cyclic: 0, optimize: 175_000 }),
+        accumulationInterval: Object.freeze({ cyclic: 0, optimize: 175_000, compact: 250_000 }),
     })
     return value
 }

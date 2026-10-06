@@ -4,6 +4,25 @@
     "title": "ICM Plugin Configuration",
     "description": "Configuration schema for the Intelligent Context Management plugin",
     "type": "object",
+    "definitions": {
+        "compactThreshold": {
+            "description": "Exactly one compact capacity-threshold form. Invalid values inherit; reserveTokens must be smaller than usable capacity.",
+            "oneOf": [
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["percent"],
+                    "properties": { "percent": { "type": "number", "minimum": 0, "maximum": 100 } }
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["reserveTokens"],
+                    "properties": { "reserveTokens": { "type": "integer", "minimum": 0 } }
+                }
+            ]
+        }
+    },
     "additionalProperties": false,
     "properties": {
         "$schema": {
@@ -227,6 +246,7 @@
                     "enum": [
                         "cyclic",
                         "optimize",
+                        "compact",
                         "auto",
                         "active",
                         "performance-plus-cache",
@@ -274,9 +294,16 @@
                             "default": 150000,
                             "minimum": 0,
                             "description": "Accumulation interval for mode-optimize (default 150000)"
+                        },
+                        "compact": {
+                            "type": "number",
+                            "default": 250000,
+                            "minimum": 0,
+                            "description": "Compact checkpoint interval; 0 disables checkpoints, not manual entry or overflow safety."
                         }
                     }
                 },
+                "compactThreshold": { "$ref": "#/definitions/compactThreshold" },
                 "assessmentStepLimit": {
                     "type": "number",
                     "default": 6,
@@ -414,7 +441,7 @@
                     "type": "object",
                     "additionalProperties": { "type": "string" },
                     "default": {},
-                    "description": "Per-model mode overrides. Keys are model identifiers, values are mode names."
+                    "description": "Serving-model mode rules: exact provider/model keys are preferred; legacy bare model IDs remain supported. Recognized values are cyclic, optimize and compact. A matching serving-model rule outranks an agent mode preference; compact requires effective stored delivery."
                 },
                 "agentModes": {
                     "type": "object",
@@ -435,7 +462,7 @@
                         "properties": {
                             "mode": {
                                 "type": "string",
-                                "enum": ["cyclic", "optimize", "auto"]
+                                "enum": ["cyclic", "optimize", "compact", "auto"]
                             },
                             "thresholds": {
                                 "type": "object",
@@ -455,12 +482,14 @@
                                 "additionalProperties": false,
                                 "properties": {
                                     "cyclic": { "type": "number", "minimum": 0 },
-                                    "optimize": { "type": "number", "minimum": 0 }
+                                    "optimize": { "type": "number", "minimum": 0 },
+                                    "compact": { "type": "number", "minimum": 0 }
                                 }
-                            }
+                            },
+                            "compactThreshold": { "$ref": "#/definitions/compactThreshold" }
                         }
                     },
-                    "description": "Sparse per-agent context-awareness overrides selected once when a session enrolls. Each omitted mode, threshold, or accumulation-interval leaf inherits the fully merged global value. Exact agent names are opaque keys. Changes apply only to newly enrolled sessions and require a full OpenCode restart because ICM configuration is loaded at plugin initialization."
+                    "description": "Sparse per-agent context-awareness settings. Numeric policy is selected once when a session enrolls; each omitted threshold, interval or compactThreshold inherits the fully merged global value. A serving-model mode rule outranks the agent's mode preference. Exact agent names are opaque keys. Configuration changes require a full OpenCode restart because ICM configuration is loaded at plugin initialization."
                 },
                 "disabledAgents": {
                     "type": "array",

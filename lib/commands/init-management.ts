@@ -46,6 +46,7 @@ export interface InitManagementContext {
 
 export async function handleInitManagement(ctx: InitManagementContext): Promise<CommandResult> {
     const { state, config, logger } = ctx
+    const compact = state.resolvedMode === "compact"
     const appendContextReadout = (message: string): string => {
         return `${message}\n${formatContextReadout(state, config)}`
     }
@@ -65,7 +66,7 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     // prior assessment checkpoint, capacity threshold, or Overflow-Threshold — init-management is
     // NOT an activation event. Checked BEFORE the epoch limit per §8.3 ordering. No user-directed
     // bypass: user direction overrides the agent's discretion, not the system's precondition (§8.2).
-    if (!state.contextAwareness.activated) {
+    if (!compact && !state.contextAwareness.activated) {
         const message = appendContextReadout(
             "init-management unavailable: no assessment checkpoint, capacity-threshold event, or Overflow-Threshold event has occurred yet.",
         )
@@ -88,7 +89,7 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     }
 
     // Epoch rate limit — one use per accumulation interval (§8.4)
-    if (state.initManagementUsedThisEpoch) {
+    if (!compact && state.initManagementUsedThisEpoch) {
         // Defense-in-depth: resolve "auto" inline (same pattern as updateContextUsage).
         // state.resolvedMode should be set by system prompt handler, but if unresolved,
         // "auto" === "optimize" is false → falls to cyclic interval, which may be 0
@@ -101,9 +102,11 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
                     : "cyclic"
         }
         const accumulationInterval =
-            effectiveMode === "optimize"
-                ? enrolledPolicy.accumulationInterval.optimize
-                : enrolledPolicy.accumulationInterval.cyclic
+            effectiveMode === "compact"
+                ? enrolledPolicy.accumulationInterval.compact
+                : effectiveMode === "optimize"
+                  ? enrolledPolicy.accumulationInterval.optimize
+                  : enrolledPolicy.accumulationInterval.cyclic
         if (accumulationInterval === 0) {
             return {
                 success: false,
@@ -172,7 +175,11 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     if (!serializedAwareness || typeof serializedAwareness !== "object" || Array.isArray(serializedAwareness)) {
         throw new Error("init-management snapshot lacks serialized context awareness")
     }
-    candidate.session.contextAwareness = { ...serializedAwareness, managementPhaseActive: true }
+    candidate.session.contextAwareness = {
+        ...serializedAwareness,
+        managementPhaseActive: true,
+        ...(compact ? { activated: true } : {}),
+    }
 
     if (!sessionId || !(await saveCandidateSessionState(sessionId, candidate, logger, ctx.messages))) {
         logger.error("init-management refused — control candidate could not be persisted", {
@@ -195,8 +202,8 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         state.assessmentCompletePending = false
     }
 
-    // Enter management phase. No self-activation — activation is a precondition (B2);
-    // init-management is NOT an activation event (§8.3, Addendum A.1).
+    // Compact manual entry is an activation event; the other modes retain B2.
+    if (compact) state.contextAwareness.activated = true
     state.contextAwareness.managementPhaseActive = true
     state.phaseReason = "optimization-checkpoint"
     state.initManagementUsedThisEpoch = true

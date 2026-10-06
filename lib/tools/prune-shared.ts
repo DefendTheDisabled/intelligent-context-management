@@ -440,6 +440,10 @@ export async function executePruneOperation(
             { compression, active: activeView },
         )
         tokensSaved = Object.values(targetDeltas).reduce((sum, value) => sum + value, 0)
+        // CP-ctx-065: an empty execute can close the phase during pre-commit awaits.
+        if (!state.contextAwareness.managementPhaseActive) {
+            throw new Error("Invalid ICM tool use; respect phase boundaries.")
+        }
         const staged = stageOperation(state, {
             tool: "prune",
             targetDeltas,
@@ -466,6 +470,9 @@ export async function executePruneOperation(
             (sum, target) => sum + (target.beforeTokens - target.afterTokens),
             0,
         )
+        if (!state.contextAwareness.managementPhaseActive) {
+            throw new Error("Invalid ICM tool use; respect phase boundaries.")
+        }
         const stagedRegions = stageOperation(state, {
             tool: "prune",
             regions,
@@ -826,6 +833,9 @@ async function stageBlockPrune(
     // At least one block validated — mark as successful (the caller set this false on entry).
     state.lastManagementSucceeded = true
 
+    if (!state.contextAwareness.managementPhaseActive) {
+        throw new Error("Invalid ICM tool use; respect phase boundaries.")
+    }
     const staged = stageOperation(state, {
         tool: "prune",
         blocks,

@@ -4,7 +4,11 @@ import { productionFixture, message, text, toolPart, cold } from "./cp054-produc
 import { applyOverflowProtection, projectOverflow } from "../lib/messages/overflow-protection.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { buildOverflowProjectionTransaction } from "../lib/messages/overflow-currency.js"
-import { formatContextFigure, insertManagementContext } from "../lib/messages/inject.js"
+import {
+    buildPhaseIndicator,
+    formatContextFigure,
+    insertManagementContext,
+} from "../lib/messages/inject.js"
 import { handleContextStatus } from "../lib/commands/context-status.js"
 import { handleInitManagement } from "../lib/commands/init-management.js"
 import { buildQueuedProjectionLines } from "../lib/tools/queue-result.js"
@@ -173,7 +177,9 @@ describe("CP-ctx-067 T13/T14/T17 — qualified current-context figure", () => {
         const expected = expectedFigure(f, 14_321)
         assert.equal(formatContextFigure(f.state, f.config), expected)
         assert.ok(
-            handleContextStatus({ state: f.state, config: f.config }).message.startsWith(expected),
+            handleContextStatus({ state: f.state, config: f.config }).message.startsWith(
+                `${buildPhaseIndicator(f.state, f.config)}\n${expected}`,
+            ),
         )
         const init = await handleInitManagement({
             state: f.state,
