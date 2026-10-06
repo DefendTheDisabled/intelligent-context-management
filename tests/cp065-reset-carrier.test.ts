@@ -20,9 +20,11 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createTestSessionState } from "./ordinary-epoch-fixture.js"
+import { createTestSessionState, establishExactOwningCurrency } from "./ordinary-epoch-fixture.js"
 import { withLegacyProtection } from "./legacy-protection-fixture.js"
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
+import { createChatMessageTransformHandler, updateContextUsage } from "../lib/hooks.js"
+import { assignMessageRefs } from "../lib/message-ids.js"
+import { createPruneTool } from "../lib/tools/prune.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
 import { handleReset } from "../lib/commands/reset.js"
 import { handleInitManagement } from "../lib/commands/init-management.js"
@@ -177,7 +179,7 @@ function resetPart(output: string | null, callID = RESET_CALL): any {
     }
 }
 
-function reliefPart(): any {
+function reliefPart(repetitions = 1_000): any {
     return {
         type: "tool",
         id: "prt_relief",
@@ -186,7 +188,7 @@ function reliefPart(): any {
         state: {
             status: "completed",
             input: { filePath: "/tmp/relief.txt" },
-            output: "relief output ".repeat(1_000),
+            output: "relief output ".repeat(repetitions),
         },
     }
 }
@@ -287,6 +289,60 @@ const modeInput = (mode: string): any =>
 /** A client whose storage answers the numbering reconcile's corroboration read. */
 function storingClient(stored: () => any[]): any {
     return { session: { prompt: async () => {}, messages: async () => ({ data: stored() }) } }
+}
+
+/** An application needs a real accepted reading and the masses the prune producer prices. */
+async function stageReliefPrune(
+    state: any,
+    config: any,
+    logger: any,
+    messages: any[],
+): Promise<void> {
+    const identity = { providerId: "anthropic", modelId: "claude-test", apiModelId: "claude-test" }
+    for (const message of messages.filter((m) => m.info.role === "assistant")) {
+        message.info.providerID = identity.providerId
+        message.info.modelID = identity.modelId
+    }
+    await establishExactOwningCurrency(state, ["a-001", "a-002"], identity)
+    state.modelLimitsFor = { ...identity }
+    updateContextUsage(state, config, logger, messages, new Set(), false)
+    assert.equal(
+        state.acceptedReadingBinding?.reading.messageId,
+        "a-002",
+        "precondition: the production reading selector accepted the actual usage-bearing response",
+    )
+    assert.equal(
+        state.contextAwareness.lastTokenCount,
+        messages.at(-1).info.tokens.input + messages.at(-1).info.tokens.output,
+        "precondition: the ordinary base agrees with that response, not a separately seeded scalar",
+    )
+
+    assignMessageRefs(state, messages)
+    const ref = `${state.messageRefs.byRawId.get("a-001")}-call-r`
+    state.manageableIdMap.set(ref, "call-relief")
+    const callID = "call-prune"
+    messages.at(-1).parts.push({
+        type: "tool",
+        id: "prt_call-prune",
+        callID,
+        tool: "prune",
+        state: { status: "running", input: { ids: [ref] }, time: { start: Date.now() } },
+    })
+    await createPruneTool({
+        client: storingClient(() => messages),
+        config,
+        logger,
+        getState: () => state,
+        workingDirectory: "",
+    } as any).execute({ ids: [ref] }, { sessionID: SES, messageID: "a-002", callID } as any)
+    const staged = state.stagedOps.at(-1)
+    assert.equal(staged?.tool, "prune", "the real prune path staged the application")
+    assert.ok(
+        staged.targetMasses?.["call-relief"].ordinary > 0,
+        "precondition: the selected counter priced the actual output's gross ordinary removal",
+    )
+    assert.equal(staged.origins.get("call-relief")?.originMessageId, "u-current")
+    assert.ok(staged.plannedDelta > 0)
 }
 
 // --- multi-turn history, for cleanup (QF-4) and retargeted phases -----------------------------
@@ -887,18 +943,13 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
         const logger = captureLogger()
         const state = sessionState()
         await startReset(state, config, logger)
-        stageOperation(state, {
-            tool: "prune",
-            callIDs: ["call-relief"],
-            plannedDelta: 30_000,
-            origins: new Map(),
-        })
-        // 960,000 + 60,000 crosses the trigger; the 30,000 prune lands about 990,000: under the
-        // trigger, still at 99% - so the apply does not complete the reset.
-        const messages = view([reliefPart(), resetPart(null)], {
+        // 960,000 + 60,000 crosses the trigger. Price the real relief output rather than invent
+        // a 30K planned delta; its application leaves the count above reset's completion target.
+        const messages = view([reliefPart(10_000), resetPart(null)], {
             total: 960_000,
             reasoning: 60_000,
         })
+        await stageReliefPrune(state, config, logger, messages)
 
         const text = await prepare(state, config, messages, logger)
 
@@ -925,20 +976,15 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
         const logger = captureLogger()
         const state = sessionState()
         await startReset(state, config, logger)
-        stageOperation(state, {
-            tool: "prune",
-            callIDs: ["call-relief"],
-            plannedDelta: 150_000,
-            origins: new Map(),
-        })
         const resetCountBefore = state.resetCount
         // The same view as the failure cases (the result never arrived), so only the episode's
-        // end distinguishes "dropped" from "ended": 920,000 + 100,000 crosses the trigger and the
-        // 150,000 prune lands about 870,000, below 90% - the apply completes the reset.
-        const messages = view([reliefPart(), resetPart(null)], {
+        // end distinguishes "dropped" from "ended": 920,000 + 100,000 crosses the trigger, and
+        // the selected counter prices enough actual relief for the apply to complete the reset.
+        const messages = view([reliefPart(50_000), resetPart(null)], {
             total: 920_000,
             reasoning: 100_000,
         })
+        await stageReliefPrune(state, config, logger, messages)
 
         const text = await prepare(state, config, messages, logger)
 
