@@ -712,7 +712,7 @@ describe("CP-ctx-065 §6 — the presentation verdict", () => {
     const invoker: any = {
         kind: "tool-call",
         messageId: "a-001",
-        partId: "prt_r",
+        partId: `prt_${RESET_CALL}`,
         callId: RESET_CALL,
     }
     const withMethod = () => `In-session reset initiated.\n\n${expectedMethodBlock()}`
@@ -720,6 +720,17 @@ describe("CP-ctx-065 §6 — the presentation verdict", () => {
     it("finds the result with the method, and names each way it can be missing", () => {
         assert.deepEqual(findResetPresentation(view([resetPart(withMethod())]), invoker), {
             presented: true,
+        })
+        // CONFUSABLE CONTROL: a method-bearing call that reuses the ID in another message (routes
+        // with message-scoped IDs) is not the recorded call - located by message and part, as the
+        // QF-4 row locates it.
+        const reused = [
+            ...view([]),
+            assistantMessage("a-x", Date.now() + 5, [resetPart(withMethod())]),
+        ]
+        assert.deepEqual(findResetPresentation(reused, invoker), {
+            presented: false,
+            cause: "call-absent",
         })
         assert.deepEqual(findResetPresentation(view([]), invoker), {
             presented: false,
@@ -1195,6 +1206,23 @@ describe("CP-038 QF-4's reset row — cleanup that removes reset's initiating ca
             ),
             "no-evidence",
         )
+        // Audit S1 - storage's verdict on a pending call, read when no purpose was named. Storage
+        // is the full stored history, so it decides where it answers; a failed read is no
+        // evidence; a call in the view survives whatever storage says.
+        assert.equal(
+            resetInvokerEvidence(invoker, gone, undefined, undefined, "intact"),
+            "no-evidence",
+        )
+        assert.equal(resetInvokerEvidence(invoker, gone, undefined, undefined, "gone"), "gone")
+        assert.equal(resetInvokerEvidence(invoker, narrowed, undefined, undefined, "gone"), "gone")
+        assert.equal(
+            resetInvokerEvidence(invoker, gone, undefined, undefined, "unavailable"),
+            "no-evidence",
+        )
+        assert.equal(
+            resetInvokerEvidence(invoker, withCall, undefined, undefined, "gone"),
+            "survives",
+        )
     })
 })
 
@@ -1269,7 +1297,7 @@ describe("CP-ctx-065 §6 — a partial view defers the first-presentation check"
     })
 
     for (const stillStored of [true, false]) {
-        it(`OLD HOST (no purpose): a head view whose missing messages storage ${stillStored ? "still holds is partial - deferred" : "no longer holds is not - the check fails it"}`, async () => {
+        it(`OLD HOST (no purpose): a head view whose missing messages storage ${stillStored ? "still holds is partial - deferred" : "no longer holds is not - the call is gone, so the QF-4 row ends it"}`, async () => {
             const config = transformConfig()
             const logger = captureLogger()
             const state = sessionState()
@@ -1298,9 +1326,131 @@ describe("CP-ctx-065 §6 — a partial view defers the first-presentation check"
                     .length,
                 stillStored ? 1 : 0,
             )
-            assert.equal(occurrences(text, NOT_PRESENTED_DIRECTIVE), stillStored ? 0 : 1)
+            // Storage holds no reset call: the QF-4 row and the check judge one verdict, and the
+            // row, which runs first, ends the episode with its own disclosure.
+            assert.equal(occurrences(text, INVOKER_GONE_DIRECTIVE), stillStored ? 0 : 1)
+            assert.equal(occurrences(text, NOT_PRESENTED_DIRECTIVE), 0)
         })
     }
+})
+
+/** A storing client that counts its reads; `stored` null makes every read fail. */
+function countingClient(stored: (() => any[]) | null): { client: any; reads: () => number } {
+    let reads = 0
+    const client = {
+        session: {
+            prompt: async () => {},
+            messages: async () => {
+                reads++
+                if (!stored) throw new Error("storage unavailable")
+                return { data: stored() }
+            },
+        },
+    }
+    return { client, reads: () => reads }
+}
+
+describe("audit S1 - a legacy head view that drops no numbered message", () => {
+    const DEFERRED_OUTSIDE = "Reset first-presentation check deferred - call outside this view"
+    const NOT_EVIDENCE = "Reset invoker not found; this history is not evidence of deletion"
+    const GONE_LOG = "Reset elevation ended - its initiating call was removed by cleanup"
+
+    /**
+     * The audit's fixture: the head is numbered, then the reset runs and its result is stored in
+     * a new message; the next transform is passed only the numbered head, `{}` input, as the
+     * legacy native compactor passes `selected.head`. Every numbered message survives, so the
+     * numbering reconcile reads nothing.
+     */
+    async function headOnly(storage: ((stored: string) => any[]) | null, input: any = {}) {
+        const config = transformConfig()
+        const logger = captureLogger()
+        const state = sessionState()
+        await prepare(state, config, [...turn0()], logger, { purpose: "prompt" })
+        const stored = await startReset(state, config, logger)
+        const counting = countingClient(storage ? () => storage(stored) : null)
+        const text = await prepare(state, config, [...turn0()], logger, input, counting.client)
+        return { config, logger, state, stored, counting, text }
+    }
+    const fullHistory = (stored: string): any[] => [...turn0(), ...turnB([resetPart(stored)])]
+
+    it("STORED INTACT: the call lies outside this view - the check waits, nothing ends, and the next full view settles it", async () => {
+        const { config, logger, state, stored, counting, text } = await headOnly(fullHistory)
+
+        assert.equal(counting.reads(), 1, "one read, for the one pending call")
+        assert.equal(logged(logger, "Message numbering rebuilt from stored history").length, 0)
+        assert.equal(state.resetActive, true)
+        assert.equal(state.allPromoted, true)
+        assert.equal(state.resetCarrier.presentationPending, true)
+        assert.equal(state.resetEndThisPreparation, null)
+        assert.equal(logged(logger, DEFERRED_OUTSIDE).length, 1)
+        // The two predicates agree on this view: the QF-4 row read the same verdict and declined.
+        assert.equal(logged(logger, NOT_EVIDENCE).at(-1)?.data?.stored, "intact")
+        assert.ok(!text.includes("Reset inactive"))
+
+        await prepare(state, config, fullHistory(stored), logger, {}, counting.client)
+        assert.equal(logged(logger, "Reset protocol presented").length, 1)
+        assert.equal(counting.reads(), 1, "the call in view needs no read")
+        assert.equal(state.resetActive, true)
+    })
+
+    it("STORED GONE: storage no longer holds the call - the elevation ends", async () => {
+        const { logger, state, counting, text } = await headOnly(() => [...turn0()])
+
+        assert.equal(counting.reads(), 1)
+        assert.equal(state.resetActive, false)
+        assert.equal(state.allPromoted, false)
+        assert.equal(state.resetCarrier, null)
+        assert.equal(logged(logger, GONE_LOG).length, 1)
+        assert.equal(logged(logger, DEFERRED_OUTSIDE).length, 0)
+        assert.equal(occurrences(text, INVOKER_GONE_DIRECTIVE), 1)
+        assert.equal(occurrences(text, NOT_PRESENTED_DIRECTIVE), 0)
+        assert.ok(!text.includes(AVAILABLE))
+    })
+
+    it("CONTROL: a failed storage read is no evidence - the check waits rather than ending a healthy reset", async () => {
+        const { logger, state, counting, text } = await headOnly(null)
+
+        assert.equal(counting.reads(), 1)
+        assert.equal(state.resetActive, true)
+        assert.equal(state.resetCarrier.presentationPending, true)
+        assert.equal(logged(logger, DEFERRED_OUTSIDE).at(-1)?.data?.stored, "unavailable")
+        assert.ok(!text.includes("Reset inactive"))
+    })
+
+    it("NAMED COMPACTION: the same head with the purpose named waits as before, without a read", async () => {
+        const { logger, state, counting } = await headOnly(fullHistory, { purpose: "compaction" })
+
+        assert.equal(counting.reads(), 0)
+        assert.equal(state.resetActive, true)
+        assert.equal(state.resetCarrier.presentationPending, true)
+        assert.equal(
+            logged(logger, "Reset first-presentation check deferred - partial history view").length,
+            1,
+        )
+    })
+
+    it("NAMED PROMPT: the complete view settles, without a read", async () => {
+        const config = transformConfig()
+        const logger = captureLogger()
+        const state = sessionState()
+        await prepare(state, config, [...turn0()], logger, { purpose: "prompt" })
+        const stored = await startReset(state, config, logger)
+        const counting = countingClient(() => fullHistory(stored))
+
+        await prepare(
+            state,
+            config,
+            fullHistory(stored),
+            logger,
+            { purpose: "prompt" },
+            counting.client,
+        )
+
+        assert.equal(counting.reads(), 0)
+        assert.equal(logged(logger, "Reset protocol presented").length, 1)
+        assert.equal(state.resetActive, true)
+        assert.equal(state.resetCarrier.presentationPending, false)
+    })
 })
 
 describe("CP-ctx-065 §6 — restart", () => {

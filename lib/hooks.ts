@@ -85,7 +85,11 @@ import { observeReadingCurrency, sameAcceptedReadingBinding } from "./state/read
 import { recomposeStagedPlan } from "./state/bind"
 import { reconcileInitControlRecord } from "./state/init-control"
 import { renderSystemPrompt } from "./prompts"
-import { checkResetFirstPresentation, reconcileResetInvoker } from "./messages/reset-carrier"
+import {
+    checkResetFirstPresentation,
+    corroboratePendingResetInvoker,
+    reconcileResetInvoker,
+} from "./messages/reset-carrier"
 import { readTransformInput, effectiveDelivery } from "./request-context"
 import { refreshTransformRequestMode, resolveRequestMode } from "./request-mode"
 import { capacityThresholdHolds, resolveCapacityThreshold } from "./compact-threshold"
@@ -2786,6 +2790,19 @@ export function createChatMessageTransformHandler(
         )
         state.currentStep = preManagementChronology.total
 
+        // Corroboration needs IDs only, so this reads storage leniently rather than through
+        // `readHostMessages`, whose assistant-identity validation is a different duty. A
+        // non-array response throws, and the caller then has no evidence. Read at most once per
+        // preparation: the numbering reconcile and the reset invoker corroboration below judge
+        // one stored snapshot.
+        let storedMessagesRead: Promise<WithParts[]> | undefined
+        const readStoredMessages = (): Promise<WithParts[]> =>
+            (storedMessagesRead ??= (async () => {
+                const response = await client.session.messages({ path: { id: sessionID } })
+                if (!Array.isArray(response?.data)) throw new Error("Stored messages unavailable")
+                return response.data as WithParts[]
+            })())
+
         // CP-ctx-065 P19 — before numbering anything new, rebuild the numbering from the full
         // stored history when a message ICM numbered is gone (`/undo`), exactly as a restart
         // does. Never on a narrowed history, never the native-compaction reset.
@@ -2793,14 +2810,7 @@ export function createChatMessageTransformHandler(
             state,
             output.messages,
             requestContext.purpose,
-            // Corroboration needs IDs only, so this reads storage leniently rather than through
-            // `readHostMessages`, whose assistant-identity validation is a different duty. A
-            // non-array response throws, and the rebuild is then skipped.
-            async () => {
-                const response = await client.session.messages({ path: { id: sessionID } })
-                if (!Array.isArray(response?.data)) throw new Error("Stored messages unavailable")
-                return response.data as WithParts[]
-            },
+            readStoredMessages,
         )
         if (numbering.kind === "rebuilt") {
             slog.info("Message numbering rebuilt from stored history", {
@@ -2885,7 +2895,25 @@ export function createChatMessageTransformHandler(
         // gets its own reason back, so the row below then judges that phase as it stood before
         // reset - one cleanup removing both calls ends in one coherent state. Deletion evidence
         // is the numbering reconcile's above, never a narrowed history.
-        reconcileResetInvoker(state, slog, output.messages, numbering, requestContext.purpose)
+        //
+        // Audit S1 - a host that names no purpose can pass the native compactor's head, which
+        // omits a freshly stored reset result while every numbered message survives. For a
+        // pending first presentation whose call is absent from such a view, read that one call
+        // from storage; this row and the first-presentation check below judge the same verdict.
+        const storedResetInvoker = await corroboratePendingResetInvoker(
+            state,
+            output.messages,
+            requestContext.purpose,
+            readStoredMessages,
+        )
+        reconcileResetInvoker(
+            state,
+            slog,
+            output.messages,
+            numbering,
+            requestContext.purpose,
+            storedResetInvoker,
+        )
 
         // CP-038 QF-4 / DD-40 — the `init-management` row of the cleanup reconciliation.
         //
@@ -3082,6 +3110,7 @@ export function createChatMessageTransformHandler(
             output.messages,
             requestContext.purpose,
             numbering,
+            storedResetInvoker,
         )
         // CP-ctx-047 S3 — `renderSnapshot.activeTable` was materialized at :2084, BEFORE the call
         // above. Overflow may withhold (adding members) and may clear (removing them); either way
