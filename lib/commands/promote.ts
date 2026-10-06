@@ -40,7 +40,7 @@ import {
     parseCompoundRef,
     extractParameterKey,
     getInstructionBeingExecuted,
-    isUserAuthoredMessage,
+    isProtectedUserMessage,
     messageGrantKey,
     isBlockRef,
     parseBlockRef,
@@ -659,9 +659,13 @@ function promoteUserAuthoredMessage(
     // guard. Reading `getLastUserMessage` here would let a freshly-delivered callback displace
     // the real instruction and leave it promotable: a fail-open, not a refusal.
     //
-    // `getInstructionBeingExecuted` cannot return null on this path: the caller reached here
-    // through `isUserAuthoredMessage(msg)`, and `msg` came from `messages`, so the scan finds
-    // at least `msg` itself. The optional chain is type discipline, not a live branch.
+    // `getInstructionBeingExecuted` CAN return null on this path (CP-ctx-065 §4.3). The caller
+    // reaches here through `isProtectedUserMessage(msg)`, which also admits a `"context"` notice —
+    // SAMS's stored session-start state — and no notice is authored. In a view holding only that
+    // notice and no authored message the scan finds nothing, and the optional chain below is then
+    // a live branch: with no instruction there is nothing to refuse on behalf of, and the veto
+    // correctly stands down. When an authored message IS present, the veto still fires only for
+    // the instruction being executed, which a notice never is.
     const instruction = getInstructionBeingExecuted(messages)
     if (instruction?.info.id === msg.info.id) {
         return {
@@ -1207,7 +1211,11 @@ function promoteMessageRef(
     // Gated on the configuration that creates the protection: under `protectedUserMessages:
     // false` a user message is already compressible with no promotion act, so a grant would
     // buy nothing (T-10), and this falls through to the unchanged tool-part path.
-    if (config.protectedUserMessages && isUserAuthoredMessage(msg)) {
+    // CP-ctx-065 §4.3 / P24 — the grant follows the HOLD, so it asks the same protected-message
+    // class compress holds: authored messages plus `"context"` notices. An `"event"` notice is
+    // never held, so it is not granted here; it falls through to the tool-part path below, which
+    // finds no tool parts and reports so.
+    if (config.protectedUserMessages && isProtectedUserMessage(msg)) {
         return promoteUserAuthoredMessage(msgRef, msg, state, messages, views.basis())
     }
 

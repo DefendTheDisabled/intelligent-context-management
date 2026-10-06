@@ -15,8 +15,15 @@
  * HOW WE CALCULATE EACH CATEGORY:
  *
  *   SYSTEM = firstReading.input + cache.read + cache.write - tokenizer(firstUserMessage)
- *            The first response's INPUT SIDE contains the system tier plus the first user
- *            message and nothing else, so the subtraction isolates the tier. All three
+ *            - tokenizer(stored notices created before the first-reading response)
+ *            The subtraction removes what ICM can see of the first request beyond the system
+ *            tier: the first user message's authored text and every stored notice that request
+ *            carried (CP-ctx-065 §7.4), which the Notices row counts, so each is counted once.
+ *            It does NOT isolate the tier exactly: request-only content a later plugin adds
+ *            without storing it (a SAMS that still injects its start state request-only) and
+ *            host synthetic parts on the first user message stay inside SYSTEM — the corrected
+ *            form of an earlier "system tier plus the first user message and nothing else"
+ *            premise (see `messages/context-observation.ts`). All three
  *            input-side components are required: for Anthropic they are disjoint partitions of
  *            total input, and a first request whose prefix is cache-written carries most of its
  *            mass in cache.write. Omitting it dropped most of the tier (CP-ctx-047 D-8; the
@@ -31,7 +38,11 @@
  *   USER   = tokenizer(all user messages)
  *            User messages are typically small, so estimation is acceptable.
  *
- *   ASSISTANT = total - system - user - tools
+ *   NOTICES = tokenizer(text of stored-notice messages) — CP-ctx-065 §7.4. Rendered, and split
+ *             out of USER, only under `"refuse"` delivery or once the session's stored history
+ *             holds a notice; otherwise there is no notice to split and the report is unchanged.
+ *
+ *   ASSISTANT = total - system - user - notices - tools
  *               Calculated as residual. This absorbs:
  *               - Assistant text output tokens
  *               - Reasoning tokens (if persisted by the model)
@@ -83,9 +94,12 @@ import {
 import {
     COUNTER_CAUSES,
     deriveFixedTier,
+    firstReadingNoticeTexts,
     firstReadingSharesBasis,
     FIXED_TIER_CAUSES,
+    noticesColumnRenders,
 } from "../messages/context-observation"
+import { isNoticeMessage } from "../messages/notice"
 import { countInformational, resolveInformationalBasis } from "../messages/informational-basis"
 import type { AssistantMessage, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
 
@@ -96,11 +110,21 @@ export interface ContextCommandContext {
     logger: Logger
     sessionId: string
     messages: WithParts[]
+    /**
+     * CP-ctx-065 §7.4 — the serving model's notice delivery. Absent means request-only
+     * (`"allow"`), today's behaviour; the stream that wires stored delivery supplies `"refuse"`.
+     */
+    noticeDelivery?: "allow" | "refuse"
 }
 
 interface TokenBreakdown {
     system: number
     user: number
+    /**
+     * CP-ctx-065 §7.4 — stored-notice text, split out of `user`. `null` when the Notices row does
+     * not render (no notice stored and request-only delivery), which leaves the report as it was.
+     */
+    notices: number | null
     assistant: number
     tools: number
     /**
@@ -187,7 +211,16 @@ function activeCallbackPartText(
  * rounding would render identically and the test would pass on a wrong split. Pure function of
  * `(state, messages)` — exporting it changes no behavior.
  */
-export function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdown {
+export function analyzeTokens(
+    state: SessionState,
+    messages: WithParts[],
+    options: { readonly noticeDelivery?: "allow" | "refuse" } = {},
+): TokenBreakdown {
+    // CP-ctx-065 §7.4 — the STORED array, kept before the projection below replaces `messages`.
+    // The Notices row's render condition and the first-reading notice subtraction both read it,
+    // matching the topology map, which takes both from the pre-management stored array.
+    const stored = messages
+    const noticesRow = noticesColumnRenders(stored, options.noticeDelivery)
     const compression = deriveCurrentCompressionSnapshot(state, messages)
     const commandCompressionView = deriveCommandCompressionView(state, messages, compression)
     const active = buildManagementActiveView(state, messages,
@@ -200,6 +233,9 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     const breakdown: TokenBreakdown = {
         system: 0,
         user: 0,
+        // Present (0) whenever the row renders, so a withheld report still shows the row as
+        // `unavailable` beside the others rather than dropping it.
+        notices: noticesRow ? 0 : null,
         assistant: 0,
         tools: 0,
         splitUnavailable: null,
@@ -244,6 +280,9 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     breakdown.total = apiInput + apiOutput + apiReasoning + apiCacheRead + apiCacheWrite
 
     const userTextParts: string[] = []
+    // CP-ctx-065 §7.4 — text of stored-notice messages, counted as User text is counted, so moving
+    // it out of User moves the same quantity. Filled only while the Notices row renders.
+    const noticeTextParts: string[] = []
     const toolInputParts: string[] = []
     const toolOutputParts: string[] = []
     let firstUserText = ""
@@ -379,6 +418,10 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
                     toolOutputParts.push(
                         activeCallbackPartText(regionContext, msg.info.id, callbackRegion, text),
                     )
+                } else if (noticesRow && isNoticeMessage(msg)) {
+                    // CP-ctx-065 §7.4 — a stored notice is neither the user's words nor the
+                    // agent's. Its synthetic part never reached `firstUserText` either.
+                    noticeTextParts.push(text)
                 } else {
                     userTextParts.push(text)
                     // The ENDPOINT counts authored parts only, matching the admission test below
@@ -430,10 +473,14 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     const userTokens = countInformational(basis, userTextParts.join("\n"))
     const toolInputTokens = countInformational(basis, toolInputParts.join("\n"))
     const toolOutputTokens = countInformational(basis, toolOutputParts.join("\n"))
+    // CP-ctx-065 §7.4 — the Notices row joins the same all-or-none guard: it is subtracted in the
+    // Assistant residual, so a failed Notices count withholds every dependent total.
+    const noticeTokens = noticesRow ? countInformational(basis, noticeTextParts.join("\n")) : 0
     if (
         basis.kind === "unavailable" ||
         firstUserTokens === undefined ||
         userTokens === undefined ||
+        noticeTokens === undefined ||
         toolInputTokens === undefined ||
         toolOutputTokens === undefined
     ) {
@@ -445,6 +492,7 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
         return breakdown
     }
     breakdown.user = userTokens
+    breakdown.notices = noticesRow ? noticeTokens : null
 
     // CP-ctx-047 D-8 - the fixed tier, derived through the SHARED path. Two corrections, both
     // required by 2.6:
@@ -483,17 +531,32 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
             : ownership === "unknown"
               ? FIXED_TIER_CAUSES.endpointIdentityUnknown
               : null
+    // CP-ctx-065 §7.4 — subtract every stored notice created before the first-reading response, as
+    // the topology map does, read from the STORED array so a compressed notice is still found.
+    // Counted on this report's own Notices basis (joined, as User and Notices are), so the
+    // subtraction removes what the Notices row adds.
+    const firstReadingNotices =
+        endpointOwnershipCause !== null
+            ? null
+            : firstReadingNoticeTexts(stored, firstAssistant?.id ?? null)
+    const firstReadingNoticeTokens =
+        firstReadingNotices === null || firstReadingNotices.length === 0
+            ? 0
+            : countInformational(basis, firstReadingNotices.join("\n"))
     const fixedTier = deriveFixedTier({
         firstReadingInputSide: firstAssistant ? inputSideTotal(firstAssistant.tokens) : null,
         // A count of `""` is 0, which is a real count of an empty opening prompt. Only the
         // absence of a first user message is a missing endpoint, so ask the flag, not the count.
         firstUserTokens: foundFirstUser ? firstUserTokens : null,
-        // `endpointUncountable` is deliberately NOT passed here, and it is unreachable in this
-        // consumer: a count failure withholds EVERY locally counted category at the guard above,
-        // because they are summed against one another and against `total`. Topology can lose its
-        // endpoint alone because its census is independently valid. The two consumers differ in
-        // what their aggregates depend on, not in the rule they apply.
-        endpointUnusable: endpointOwnershipCause,
+        // `endpointUncountable` is reachable here ONLY through the first-reading notices: a failed
+        // count of the opening text withholds EVERY locally counted category at the guard above,
+        // because they are summed against one another and against `total`, whereas the notice
+        // subset is counted separately and can fail where the Notices row did not. Then the tier
+        // is unavailable rather than a plausible wrong number (CP-ctx-065 §7.4).
+        endpointUnusable:
+            endpointOwnershipCause ??
+            (firstReadingNoticeTokens === undefined ? FIXED_TIER_CAUSES.endpointUncountable : null),
+        firstReadingNoticeTokens: firstReadingNoticeTokens ?? 0,
     })
     breakdown.system = fixedTier.kind === "available" ? fixedTier.tokens : 0
     breakdown.splitUnavailable = fixedTier.kind === "unavailable" ? fixedTier.cause : null
@@ -502,9 +565,14 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     // The residual is meaningful only when every term it subtracts is known. With the tier
     // unavailable it would silently ABSORB the whole unknown system mass - the same fabrication
     // the clamp used to commit, one column over - so it is disclosed with it, not beside it.
+    // CP-ctx-065 §7.4 — the residual subtracts Notices as well (0 when the row does not render).
     breakdown.assistant = Math.max(
         0,
-        breakdown.total - breakdown.system - breakdown.user - breakdown.tools,
+        breakdown.total -
+            breakdown.system -
+            breakdown.user -
+            (breakdown.notices ?? 0) -
+            breakdown.tools,
     )
 
     return breakdown
@@ -534,12 +602,17 @@ function formatContextMessage(breakdown: TokenBreakdown, config: PluginConfig): 
     const toolsInContext = breakdown.toolCount - breakdown.managedToolCount
     const toolsLabel = `Tools (${toolsInContext})`
 
-    const categories = [
+    // CP-ctx-065 §7.4 — the Notices row, after User, only when its render condition holds; without
+    // it the category list, and therefore the whole report, is exactly as before.
+    const categories: ReadonlyArray<{ label: string; value: number; char: string }> = [
         { label: "System", value: breakdown.system, char: "█" },
         { label: "User", value: breakdown.user, char: "▓" },
+        ...(breakdown.notices !== null
+            ? [{ label: "Notices", value: breakdown.notices, char: "▞" }]
+            : []),
         { label: "Assistant", value: breakdown.assistant, char: "▒" },
         { label: toolsLabel, value: breakdown.tools, char: "░" },
-    ] as const
+    ]
 
     const maxLabelLen = Math.max(...categories.map((c) => c.label.length))
 
@@ -652,7 +725,7 @@ function formatContextMessage(breakdown: TokenBreakdown, config: PluginConfig): 
 export async function handleContextCommand(ctx: ContextCommandContext): Promise<void> {
     const { client, state, config, logger, sessionId, messages } = ctx
 
-    const breakdown = analyzeTokens(state, messages)
+    const breakdown = analyzeTokens(state, messages, { noticeDelivery: ctx.noticeDelivery })
 
     const message = formatContextMessage(breakdown, config)
 

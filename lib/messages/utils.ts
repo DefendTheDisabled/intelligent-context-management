@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { isCompleteClosurePair } from "./closure-record"
+import { isContextNoticeMessage, isNoticeMessage } from "./notice"
 import { isMessageOutsideModelView } from "../shared-utils"
 import { Logger } from "../logger"
 import type { PresentationCoordinate, SessionState, WithParts } from "../state"
@@ -420,6 +421,14 @@ export const isVisibleHostUserMessage = (message: WithParts): boolean => {
  * `createSyntheticUserMessage` COPIES `agent` and `model` from its base message, so ICM's own
  * U1/U2 and summary carriers would satisfy the field test on their own. Ownership has to be
  * excluded explicitly or ICM would select its own injection as the turn.
+ *
+ * EXCLUDES A STORED NOTICE (CP-ctx-065 §4.3, §4.5), for the same structural reason as the
+ * closure record: the host copies `agent` and `model` onto a notice record so it is a valid
+ * message, so it passes the field test in full, and it is not a turn. The MARKER governs, never
+ * the part flags: ICM adds a non-synthetic `<icm-id>` part to the outgoing request, so a test on
+ * parts would read a tagged notice differently from a stored one. A notice stays visible host
+ * content (`isVisibleHostUserMessage` still admits it), so it keeps its number, its tag, its
+ * accounting and its place in compress ranges.
  */
 export const isIcmTurnBoundaryMessage = (message: WithParts): boolean => {
     if (!isVisibleHostUserMessage(message)) return false
@@ -427,6 +436,8 @@ export const isIcmTurnBoundaryMessage = (message: WithParts): boolean => {
     // `isVisibleHostUserMessage` must keep admitting the record, because the model pays for its
     // bytes and it has to stay reachable for accounting and compress ranges.
     if (isCompleteClosurePair(message)) return false
+    // A stored notice reports or holds context; it never starts a turn (CP-ctx-065 §4.5).
+    if (isNoticeMessage(message)) return false
     const info = message.info as any
     const nonEmpty = (value: unknown): boolean => typeof value === "string" && value.length > 0
     return (
@@ -457,14 +468,45 @@ export const isIcmTurnBoundaryMessage = (message: WithParts): boolean => {
  * It deliberately INCLUDES agent-authored delegation prompts in child sessions. That is
  * correct, not incidental: in a child session the delegation prompt is the operative charter,
  * and protecting it by default stops a subagent compressing away its own mandate.
+ *
+ * EXCLUDES EVERY STORED NOTICE, by its marker (CP-ctx-065 §4.3 "Management"). No notice is
+ * authored, so none is the instruction being executed or the session's first authored text. A
+ * stored notice's one part is synthetic and already fails the part test; the marker clause keeps
+ * that true for a TAGGED notice, whose request-time `<icm-id>` part is not synthetic.
+ *
+ * This class no longer answers the protection question on its own: SAMS's stored session-start
+ * state (a `"context"` notice) is held as a user message is, but is not authored. The compress
+ * hold and the promotion grant ask `isProtectedUserMessage` below; instruction selection and the
+ * fixed tier's first-user endpoint keep asking this one.
  */
 export const isUserAuthoredMessage = (message: WithParts): boolean => {
     if (message.info.role !== "user") return false
     if (isIcmGeneratedMessage(message)) return false
+    if (isNoticeMessage(message)) return false
     const parts = Array.isArray(message.parts) ? message.parts : []
     // `[].some()` is false, so an empty message needs no separate length guard.
     return parts.some((part: any) => !part.ignored && !part.synthetic)
 }
+
+/**
+ * CP-ctx-065 §4.3 / P24 — the class `protectedUserMessages` holds: user-authored messages, plus
+ * stored notices whose marker `kind` is `"context"` (today only SAMS's session-start state).
+ *
+ * SEPARATE FROM AUTHORSHIP ON PURPOSE. One predicate used to answer three questions — which
+ * messages compress holds unless promoted, which message is the instruction being executed, and
+ * where the first user message's authored text ends for the fixed tier. Widening
+ * `isUserAuthoredMessage` to the context notice would make standing state selectable as an
+ * instruction and as the first authored text; leaving it unchanged would leave that state
+ * unprotected. So this predicate serves the compress hold (`compress.ts`) and the whole-message
+ * promotion grant (`promote.ts`) ONLY.
+ *
+ * An `"event"` notice is never held: it is ordinary history. The marker's `kind` carries the
+ * distinction, so ICM names no producer. Protection is the same soft protection a user message
+ * has — compressible after a deliberate promotion, never hard-protected.
+ */
+export const isProtectedUserMessage = (message: WithParts): boolean =>
+    isUserAuthoredMessage(message) ||
+    (message.info.role === "user" && !isIcmGeneratedMessage(message) && isContextNoticeMessage(message))
 
 /**
  * CP-040 §4.1 — the GUARD-SCOPED selector: which message is *the instruction being executed*?

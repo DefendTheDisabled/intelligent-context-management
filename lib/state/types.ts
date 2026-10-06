@@ -1279,6 +1279,11 @@ export interface SessionState {
      *  transform step from the isNewTurn computation (hooks.ts); consumed by the status-injection
      *  event predicate (inject.ts). Per-step transient — NOT persisted. */
     isNewTurnThisStep: boolean
+    /** CP-ctx-065 §4.7/§7.4 — does the session's loaded history hold a stored notice (H1 marker)?
+     *  Set unconditionally each transform from the history BEFORE management folds anything, so a
+     *  compressed notice still counts. Read by the topology's `notices` column/`/icm context` row
+     *  render condition and by the system-prompt legend flag. Per-step transient - NOT persisted. */
+    historyHoldsNotice: boolean
     /** True on the first transform step of a management phase (managementPhaseActive false->true),
      *  regardless of entry path (capacity / init-management / reset). Drives the status line to
      *  accompany the entry-step carrier. Per-step transient - NOT persisted. */

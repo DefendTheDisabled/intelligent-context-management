@@ -140,7 +140,13 @@ import {
     resolvePostManagementUsage,
     validateRestoredBaseline,
 } from "./state/post-management-baseline"
-import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
+import {
+    assignMessageRefs,
+    insertMessageIdContext,
+    reconcileTransformNumbering,
+} from "./message-ids"
+import { readTransformInput } from "./request-context"
+import { historyHoldsNotice } from "./messages/notice"
 import { MESSAGE_REF_PATTERN_SOURCE } from "./ref-grammar"
 import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
@@ -2620,8 +2626,43 @@ export function createChatMessageTransformHandler(
         )
         state.currentStep = preManagementChronology.total
 
+        // CP-ctx-065 P19 — before numbering anything new, rebuild the numbering from the full
+        // stored history when a message ICM numbered is gone (`/undo`), exactly as a restart
+        // does. Never on a narrowed history, never the native-compaction reset.
+        const numbering = await reconcileTransformNumbering(
+            state,
+            output.messages,
+            readTransformInput(input).purpose,
+            // Corroboration needs IDs only, so this reads storage leniently rather than through
+            // `readHostMessages`, whose assistant-identity validation is a different duty. A
+            // non-array response throws, and the rebuild is then skipped.
+            async () => {
+                const response = await client.session.messages({ path: { id: sessionID } })
+                if (!Array.isArray(response?.data)) throw new Error("Stored messages unavailable")
+                return response.data as WithParts[]
+            },
+        )
+        if (numbering.kind === "rebuilt") {
+            slog.info("Message numbering rebuilt from stored history", {
+                deleted: numbering.rebuild.deleted.length,
+                rekeyedRefs: numbering.rebuild.rekeyedRefs,
+                droppedRefs: numbering.rebuild.droppedRefs,
+            })
+        } else if (numbering.kind === "skipped") {
+            slog.debug("Message numbering rebuild skipped", {
+                reason: numbering.reason,
+                suspected: numbering.suspected,
+            })
+        }
+
         // Assign message refs early — establishes msg0000-style IDs for compress boundaries
         assignMessageRefs(state, output.messages)
+
+        // CP-ctx-065 §4.7/§7.4 — does the session's history hold a stored notice? Read from the
+        // loaded history BEFORE management folds anything out, so a compressed notice still
+        // counts. Transient, set every transform; the topology's `notices` column and the
+        // system-prompt legend flag read it.
+        state.historyHoldsNotice = historyHoldsNotice(output.messages)
 
         // CP-042: terminal evidence comes from the latest completed assistant record, not from
         // admission of the next user message. Observe before exit evaluation below.

@@ -621,7 +621,16 @@ export function buildObservationSpine(input: {
             regionCount: bucket?.regions.size ?? 0,
             blockCount: bucket?.blocks.size ?? 0,
             managed: bucket?.managed ?? 0,
-            total: columns.user + columns.assistant + columns.reasoning + columns.tools + columns.regions + columns.blocks,
+            // CP-ctx-065 §7.4 — `notices` is a base column too, so a notice message's total keeps
+            // the text it always had when it was counted under `user`.
+            total:
+                columns.user +
+                columns.notices +
+                columns.assistant +
+                columns.reasoning +
+                columns.tools +
+                columns.regions +
+                columns.blocks,
         }
     })
 

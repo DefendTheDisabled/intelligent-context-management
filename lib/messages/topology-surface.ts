@@ -68,9 +68,12 @@ export type TopologyCell =
     | { readonly kind: "zero" }
     | { readonly kind: "partial" }
 
-/** One band row. `bodyProtected` absent ⇒ the column and its separator are omitted (§3.2, §5.2). */
+/** One band row. `bodyProtected` absent ⇒ the column and its separator are omitted (§3.2, §5.2).
+ *  `notices` absent ⇒ the CP-ctx-065 §7.4 column is omitted and every other column keeps its
+ *  edge, so the block is byte-identical to the pre-column render. */
 export interface TopologyBand {
     readonly user: TopologyCell
+    readonly notices?: TopologyCell
     readonly assistant: TopologyCell
     readonly reasoning: TopologyCell
     readonly tools: TopologyCell
@@ -233,34 +236,69 @@ function placeRight(line: string, edge: number, text: string): string {
     return line + " ".repeat(start - line.length) + text
 }
 
-function renderHeader(withBodyProtected: boolean): string {
-    let line = "band"
-    line = placeRight(line, EDGE.user, "user")
-    line = placeRight(line, EDGE.assistant, "assistant")
-    line = placeRight(line, EDGE.reasoning, "reasoning")
-    line = placeRight(line, EDGE.tools, "tools")
-    line = placeRight(line, EDGE.regions, "regions")
-    line = placeRight(line, EDGE.blocks, "blocks")
-    line = placeRight(line, EDGE.sep1, SEP)
-    line = placeRight(line, EDGE.managed, "managed")
-    if (!withBodyProtected) return line
-    line = placeRight(line, EDGE.sep2, SEP)
-    return placeRight(line, EDGE.bodyProtected, "body-protected")
+/**
+ * CP-ctx-065 §7.4 — the `notices` column sits after `user` and pushes every later column right by
+ * one fixed width. Expressed as a shift of the existing edges rather than a second edge table, so
+ * the pinned §3.1 geometry stays the one source and a render WITHOUT the column uses it unchanged.
+ */
+const NOTICES_WIDTH = 10
+
+type Edges = { readonly [K in keyof typeof EDGE]: number } & { readonly notices: number }
+
+function edgesFor(withNotices: boolean): Edges {
+    const shift = withNotices ? NOTICES_WIDTH : 0
+    return {
+        user: EDGE.user,
+        notices: EDGE.user + NOTICES_WIDTH,
+        assistant: EDGE.assistant + shift,
+        reasoning: EDGE.reasoning + shift,
+        tools: EDGE.tools + shift,
+        regions: EDGE.regions + shift,
+        blocks: EDGE.blocks + shift,
+        sep1: EDGE.sep1 + shift,
+        managed: EDGE.managed + shift,
+        sep2: EDGE.sep2 + shift,
+        bodyProtected: EDGE.bodyProtected + shift,
+    }
 }
 
-function renderBand(label: string, band: TopologyBand, withBodyProtected: boolean): string {
-    let line = label
-    line = placeRight(line, EDGE.user, cellText(band.user))
-    line = placeRight(line, EDGE.assistant, cellText(band.assistant))
-    line = placeRight(line, EDGE.reasoning, cellText(band.reasoning))
-    line = placeRight(line, EDGE.tools, cellText(band.tools))
-    line = placeRight(line, EDGE.regions, cellText(band.regions))
-    line = placeRight(line, EDGE.blocks, cellText(band.blocks))
-    line = placeRight(line, EDGE.sep1, SEP)
-    line = placeRight(line, EDGE.managed, cellText(band.managed))
+function renderHeader(withBodyProtected: boolean, withNotices: boolean): string {
+    const edge = edgesFor(withNotices)
+    let line = "band"
+    line = placeRight(line, edge.user, "user")
+    if (withNotices) line = placeRight(line, edge.notices, "notices")
+    line = placeRight(line, edge.assistant, "assistant")
+    line = placeRight(line, edge.reasoning, "reasoning")
+    line = placeRight(line, edge.tools, "tools")
+    line = placeRight(line, edge.regions, "regions")
+    line = placeRight(line, edge.blocks, "blocks")
+    line = placeRight(line, edge.sep1, SEP)
+    line = placeRight(line, edge.managed, "managed")
     if (!withBodyProtected) return line
-    line = placeRight(line, EDGE.sep2, SEP)
-    return placeRight(line, EDGE.bodyProtected, cellText(band.bodyProtected ?? { kind: "zero" }))
+    line = placeRight(line, edge.sep2, SEP)
+    return placeRight(line, edge.bodyProtected, "body-protected")
+}
+
+function renderBand(
+    label: string,
+    band: TopologyBand,
+    withBodyProtected: boolean,
+    withNotices: boolean,
+): string {
+    const edge = edgesFor(withNotices)
+    let line = label
+    line = placeRight(line, edge.user, cellText(band.user))
+    if (withNotices) line = placeRight(line, edge.notices, cellText(band.notices ?? { kind: "zero" }))
+    line = placeRight(line, edge.assistant, cellText(band.assistant))
+    line = placeRight(line, edge.reasoning, cellText(band.reasoning))
+    line = placeRight(line, edge.tools, cellText(band.tools))
+    line = placeRight(line, edge.regions, cellText(band.regions))
+    line = placeRight(line, edge.blocks, cellText(band.blocks))
+    line = placeRight(line, edge.sep1, SEP)
+    line = placeRight(line, edge.managed, cellText(band.managed))
+    if (!withBodyProtected) return line
+    line = placeRight(line, edge.sep2, SEP)
+    return placeRight(line, edge.bodyProtected, cellText(band.bodyProtected ?? { kind: "zero" }))
 }
 
 /**
@@ -324,9 +362,12 @@ function renderDisclosures(d: TopologyDisclosures | undefined): string[] {
  */
 export function renderTopology(input: TopologyInput): string {
     const withBodyProtected = input.bands.some((b) => b.bodyProtected !== undefined)
-    const lines: string[] = [TOPOLOGY_OPEN, renderHeader(withBodyProtected)]
+    // CP-ctx-065 §7.4 — the same whole-grid rule for the `notices` column: present on every band
+    // or on none.
+    const withNotices = input.bands.some((b) => b.notices !== undefined)
+    const lines: string[] = [TOPOLOGY_OPEN, renderHeader(withBodyProtected, withNotices)]
     for (let i = 0; i < 5; i++) {
-        lines.push(renderBand(BAND_LABELS[i], input.bands[i], withBodyProtected))
+        lines.push(renderBand(BAND_LABELS[i], input.bands[i], withBodyProtected, withNotices))
     }
     lines.push(renderFixed(input.fixed))
     lines.push(...renderDisclosures(input.disclosures))

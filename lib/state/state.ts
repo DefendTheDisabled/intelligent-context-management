@@ -219,6 +219,7 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         persistedStateUnreadableShown: false,
         // CP-ICM-cache-injection-gating transients (NOT persisted)
         isNewTurnThisStep: false,
+        historyHoldsNotice: false,
         managementPhaseEntryThisStep: false,
         managementPhaseActiveLastStep: false,
         managementStatusDueThisStep: false,
