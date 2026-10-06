@@ -6,7 +6,7 @@
     "type": "object",
     "definitions": {
         "compactThreshold": {
-            "description": "Exactly one compact capacity-threshold form. Invalid values inherit; reserveTokens must be smaller than usable capacity.",
+            "description": "Exactly one compact capacity-threshold form. percent: 0 disables capacity entry and hold, but not checkpoints or manual entry. reserveTokens: 0 binds at the full usable capacity. Invalid values inherit; reserveTokens must be smaller than usable capacity.",
             "oneOf": [
                 {
                     "type": "object",

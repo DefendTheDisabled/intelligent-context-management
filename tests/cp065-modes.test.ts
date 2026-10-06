@@ -624,10 +624,149 @@ describe("CP065 §5.3 — exact compact thresholds and inheritance", () => {
             true,
             "round(89.5) reaches 90",
         )
-        assert.equal(
-            capacityThresholdHolds({ kind: "percent", percent: 0, enabled: true }, 0, 968_000),
-            true,
+        cfg.contextAwareness.compactThreshold = { percent: 0 }
+        assert.deepEqual(parseCompactThreshold(cfg.contextAwareness.compactThreshold), {
+            percent: 0,
+        })
+        const disabled = resolveCapacityThreshold(
+            state,
+            resolveEnrolledContextAwarenessPolicy(cfg.contextAwareness, "test-agent"),
         )
+        assert.deepEqual(disabled, { kind: "percent", percent: 0, enabled: false })
+        for (const count of [0, 968_000, 1_000_000, null]) {
+            assert.equal(capacityThresholdHolds(disabled, count, 968_000), false)
+            assert.equal(capacityThresholdHolds(disabled, count, null), false)
+        }
+        cfg.contextAwareness.compactThreshold = { percent: 90 }
+        cfg.contextAwareness.agentOverrides = {
+            "test-agent": { compactThreshold: { percent: 0 } },
+        }
+        assert.deepEqual(
+            resolveCapacityThreshold(
+                state,
+                resolveEnrolledContextAwarenessPolicy(cfg.contextAwareness, "test-agent"),
+            ),
+            disabled,
+            "agent zero overrides an enabled global boundary rather than inheriting it",
+        )
+        cfg.contextAwareness.agentOverrides = {}
+        cfg.contextAwareness.compactThreshold = { percent: 1 }
+        const onePercent = resolveCapacityThreshold(
+            state,
+            resolveEnrolledContextAwarenessPolicy(cfg.contextAwareness, "test-agent"),
+        )
+        assert.deepEqual(onePercent, { kind: "percent", percent: 1, enabled: true })
+        assert.equal(capacityThresholdHolds(onePercent, 4_839, 968_000), false)
+        assert.equal(capacityThresholdHolds(onePercent, 4_840, 968_000), true)
+        cfg.contextAwareness.compactThreshold = { reserveTokens: 0 }
+        assert.deepEqual(parseCompactThreshold(cfg.contextAwareness.compactThreshold), {
+            reserveTokens: 0,
+        })
+        const zeroReserve = resolveCapacityThreshold(
+            state,
+            resolveEnrolledContextAwarenessPolicy(cfg.contextAwareness, "test-agent"),
+        )
+        assert.deepEqual(zeroReserve, {
+            kind: "reserve",
+            reserveTokens: 0,
+            usableCapacity: 968_000,
+        })
+        assert.equal(capacityThresholdHolds(zeroReserve, 967_999, 968_000), false)
+        assert.equal(capacityThresholdHolds(zeroReserve, 968_000, 968_000), true)
+        assert.equal(capacityThresholdHolds(zeroReserve, null, 968_000), null)
+        const schema = JSON.parse(
+            readFileSync(new URL("../icm.schema.json", import.meta.url), "utf8"),
+        )
+        assert.match(
+            schema.definitions.compactThreshold.description,
+            /percent: 0 disables capacity entry and hold/,
+        )
+        assert.match(
+            schema.definitions.compactThreshold.description,
+            /reserveTokens: 0 binds at the full usable capacity/,
+        )
+    })
+    it("percent zero disables accounting/late entry and PATH A, preserves checkpoints, and lets empty execute close even before a reading", async () => {
+        const cfg = config()
+        cfg.contextAwareness.mode = "compact"
+        cfg.contextAwareness.compactThreshold = { percent: 0 }
+        const policy = resolveEnrolledContextAwarenessPolicy(cfg.contextAwareness, "test-agent")
+        assert.equal(
+            validateConfigTypes({ contextAwareness: cfg.contextAwareness }).some((error) =>
+                error.key.endsWith("compactThreshold"),
+            ),
+            false,
+        )
+        const state = compactState(0)
+        state.enrolledContextAwareness = policy
+        state.accumulationAnchor = 0
+        const reading = (id: string, count: number): any[] => [
+            {
+                info: {
+                    id,
+                    role: "assistant",
+                    providerID: "unknown-provider",
+                    modelID: "unknown-model",
+                    time: { created: Number(id.slice(1)) },
+                    tokens: {
+                        input: count - 10,
+                        output: 10,
+                        reasoning: 0,
+                        cache: { read: 0, write: 0 },
+                    },
+                },
+                parts: [],
+            },
+        ]
+        updateContextUsage(state, cfg, log, reading("a1", 250_000), new Set(), false)
+        assert.equal(state.contextAwareness.lastTokenCount, 250_000)
+        assert.equal(state.assessmentCheckpointActive, true, "zero leaves checkpoint scheduling on")
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        updateContextUsage(state, cfg, log, reading("a2", 1_000_000), new Set(), false)
+        assert.equal(state.contextAwareness.lastTokenCount, 1_000_000)
+        assert.equal(
+            state.contextAwareness.managementPhaseActive,
+            false,
+            "no accounting-time entry",
+        )
+        state.nextRequestEstimate = {
+            count: 1_000_000,
+            currency: "zero-percent-current-figure",
+            requiresPValuation: false,
+            imageMediaTokens: 0,
+        }
+        enterCapacityPhaseOnFigure(state, cfg, log, false)
+        assert.equal(state.contextAwareness.managementPhaseActive, false, "no B3 late entry")
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.assessmentCheckpointActive = false
+        state.executeCompletedPendingExit = true
+        updateContextUsage(state, cfg, log, reading("a3", 1_000_000), new Set(), false)
+        assert.equal(state.cooldownPending, true, "the accounting-time exit admits Tier 0")
+        insertManagementContext(state, cfg, log, [])
+        assert.equal(state.contextAwareness.managementPhaseActive, false, "no PATH A hold at 1M")
+        for (const [count, usableCapacity] of [
+            [1_000_000, 968_000],
+            [null, null],
+        ]) {
+            const empty = compactState(count)
+            empty.enrolledContextAwareness = policy
+            empty.contextAwareness.usableCapacity = usableCapacity
+            empty.contextAwareness.managementPhaseActive = true
+            const execute = createExecuteTool({
+                config: cfg,
+                logger: log,
+                client: {},
+                getState: () => empty,
+            } as any)
+            assert.equal(
+                await execute.execute({}, { sessionID: empty.sessionId } as any),
+                "Queue is empty — management phase closed.",
+            )
+            assert.equal(empty.contextAwareness.managementPhaseActive, false)
+            assert.equal(empty.capacityManagementOccurred, false)
+            assert.equal(empty.resetCount, 0)
+        }
     })
     for (const [name, candidate] of [
         ["both", { percent: 90, reserveTokens: 100_000 }],

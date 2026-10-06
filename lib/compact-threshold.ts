@@ -47,8 +47,12 @@ export function resolveCapacityThreshold(
         for (const candidate of [policy.compactThreshold, policy.inheritedCompactThreshold]) {
             if (!candidate) continue
             if (candidate.percent !== undefined) {
-                // An explicitly configured percentage uses §5.3's predicate, including zero.
-                return { kind: "percent", percent: candidate.percent, enabled: true }
+                // Zero disables capacity management, as it does for the inherited percentage.
+                return {
+                    kind: "percent",
+                    percent: candidate.percent,
+                    enabled: candidate.percent > 0,
+                }
             }
             const usable = state.contextAwareness.usableCapacity
             // Unknown capacity cannot establish invalidity; the eventual predicate is unknown too.
@@ -91,6 +95,8 @@ export function capacityThresholdHolds(
     count: number | null,
     usableCapacity: number | null,
 ): boolean | null {
+    // A disabled boundary has no entry/hold authority and needs no count to establish that.
+    if (threshold.kind === "percent" && !threshold.enabled) return false
     if (
         count === null ||
         !Number.isFinite(count) ||
@@ -101,5 +107,5 @@ export function capacityThresholdHolds(
         return null
     if (threshold.kind === "reserve")
         return count >= threshold.usableCapacity - threshold.reserveTokens
-    return threshold.enabled && Math.round((count / usableCapacity) * 100) >= threshold.percent
+    return Math.round((count / usableCapacity) * 100) >= threshold.percent
 }
