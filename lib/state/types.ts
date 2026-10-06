@@ -1312,6 +1312,69 @@ export interface SessionState {
      *  Consumed by the inject event predicate, cleared after inject. Per-step transient — NOT
      *  persisted. Does NOT touch sunset-reset accounting. */
     managementStatusDueThisStep: boolean
+    /**
+     * CP-ctx-065 §6 - the reset episode's record, written by a successful `icm-cmd reset` that
+     * arrived through the invoker fence. It names the invoking Bash call, whose returned output
+     * the `tool.execute.after` handler extends with `reset.md`; it holds the episode's one
+     * first-presentation check, which the first preparation after initiation settles (the method
+     * is in the view ICM sends) or fails (the reset elevation ends); and for the rest of the
+     * episode it is the boundary CP-038 QF-4's `reset` row watches, ending the elevation when
+     * cleanup removes that call.
+     *
+     * Belongs to the episode that wrote it. `resetActive` is set only beside this write, and
+     * every reset end clears `resetActive`, so a record seen while `resetActive` is false is a
+     * completed or cancelled episode's and is retired (its pending check dropped). Process-local
+     * - NOT persisted: a restart ends the reset phase, and a fresh reset writes a fresh record.
+     */
+    resetCarrier: ResetCarrierRecord | null
+    /**
+     * Set when this preparation ended a reset elevation without completing it - its method was
+     * not presented, or cleanup removed its initiating call. Read by the phase decision and by
+     * the notice build, which writes CP-ctx-065 §8.6's matching disclosure and withholds the
+     * reset-availability notice beside it. Cleared after the notice build. Per-step transient -
+     * NOT persisted.
+     */
+    resetEndThisPreparation: ResetEnd | null
+}
+
+/** CP-ctx-065 §6 - see `SessionState.resetCarrier`. */
+export interface ResetCarrierRecord {
+    /** The invoking Bash call, as the IPC invoker fence resolved it before reset's authority changed. */
+    invoker: ToolCallBoundary
+    /** True once the after-hook has appended the method to that call's output; it appends once. */
+    appended: boolean
+    /** True until the first-presentation check has found the method in the view ICM sends. */
+    presentationPending: boolean
+    /**
+     * The management phase this reset retargeted, or null when reset opened the phase itself.
+     * An elevation that ends without completing returns that phase to its reason and entry count
+     * and does not close it; the ordinary exit rules govern it from there (§6: the phase is
+     * decided as it would be without reset).
+     */
+    retargetedPhase: RetargetedPhase | null
+}
+
+/** CP-ctx-065 §6 - the phase a reset entered inside, as it stood before reset retargeted it. */
+export interface RetargetedPhase {
+    reason: PhaseReason
+    entryTokenCount: number
+}
+
+/** CP-ctx-065 §6 / CP-038 QF-4 - why a reset elevation ended without completing. */
+export type ResetEndCause = "protocol-not-presented" | "invoker-gone"
+
+/** How the phase was decided after a reset elevation ended without completing. */
+export type ResetEndPhaseOutcome = "restored" | "capacity" | "overflow" | "closing" | "inactive"
+
+/** CP-ctx-065 §6 - see `SessionState.resetEndThisPreparation`. */
+export interface ResetEnd {
+    cause: ResetEndCause
+    /** As `ResetCarrierRecord.retargetedPhase`, carried past the record's retirement. */
+    retargetedPhase: RetargetedPhase | null
+    /** Staged operations the end cleared. */
+    discardedOps: number
+    /** Set once the phase is decided, after this preparation's overflow handling. */
+    phase?: ResetEndPhaseOutcome
 }
 
 // ============================================================================

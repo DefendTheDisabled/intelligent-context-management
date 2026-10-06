@@ -1,12 +1,14 @@
 ## In-Session Reset
 
-You are in an in-session reset: one management phase for deep re-curation of your whole
-context. For this phase, tool-name and step protection are lifted — outputs those rules
-protected are eligible — and the per-cycle retention floor is suspended. Everything else
+This method governs an active in-session reset: one management phase for deep
+re-curation of your whole context. `icm-cmd context-status` reports whether it is
+still active. An OpenCode restart ends the phase:
+continuing reset work requires a fresh eligible `icm-cmd reset` call, without repeating applied management.
+For this phase, tool-name and step protection are lifted — outputs those rules
+protected are eligible — and any per-cycle retention floor is suspended. Everything else
 about how you manage is ordinary and exactly as configured — the same tools, the same
 staged queue, the same conservation hierarchy, the same file-path protections and
-exclusions — and already-removed bodies do not return. ICM's own notices and these
-instructions are not management targets; they withdraw on their own when the phase ends.
+exclusions — and already-removed bodies do not return.
 
 Reset transforms nothing by itself. Your staged queue applies at `execute-management` as
 one transformation — or overflow may auto-apply an already-staged queue. Under capacity

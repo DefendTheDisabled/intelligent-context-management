@@ -31,7 +31,7 @@
  * the E.12 notice was shown. That latch is presentation state with no authority role (DD-2).
  */
 
-import type { SessionState, WithParts } from "../state"
+import type { SessionState, ToolCallBoundary, WithParts } from "../state"
 import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
 // sendIgnoredMessage removed — handlers called from IPC server (F46).
@@ -51,6 +51,13 @@ export interface ResetContext {
     logger: Logger
     sessionId: string
     messages: WithParts[]
+    /**
+     * CP-ctx-065 §6 - the invoking Bash call the IPC invoker fence resolved before any
+     * authority change. Production always supplies it (the fence refuses reset without one);
+     * a direct caller without it starts a reset with no method carrier and no
+     * first-presentation check.
+     */
+    invoker?: ToolCallBoundary
 }
 
 /**
@@ -73,7 +80,7 @@ const E13_MESSAGES: Record<Exclude<ResetIneligibilityCode, "queue-not-empty">, s
 }
 
 export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
-    const { state, config, logger } = ctx
+    const { state, config, logger, invoker } = ctx
 
     // === ELIGIBILITY (§3.3) ===
     //
@@ -211,6 +218,13 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
         state.assessmentCompletePending = false
     }
 
+    // CP-ctx-065 §6 — the phase this reset retargets, as it stands before reset, so an elevation
+    // that ends without completing returns it to its own reason and entry count. Null when reset
+    // opens the phase itself.
+    const retargetedPhase = state.contextAwareness.managementPhaseActive
+        ? { reason: state.phaseReason, entryTokenCount: state.managementEntryTokenCount }
+        : null
+
     // §5.1 item 6 — enter/retarget management. No self-activation: `activated` is a
     // prerequisite the predicate enforces, and nothing here sets it.
     state.contextAwareness.managementPhaseActive = true
@@ -223,6 +237,16 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // carries status.
     state.managementStatusDueThisStep = true
 
+    // CP-ctx-065 §6 — this episode's record. The `tool.execute.after` handler appends `reset.md`
+    // to the invoking call's result; the first preparation after initiation checks that the
+    // result with the method is in the view ICM sends; and CP-038 QF-4's `reset` row watches the
+    // same call for the rest of the episode (`messages/reset-carrier.ts`). Written beside
+    // `resetActive = true` so the record and the episode begin together.
+    state.resetCarrier = invoker
+        ? { invoker, appended: false, presentationPending: true, retargetedPhase }
+        : null
+    state.resetEndThisPreparation = null
+
     // §5.1 item 8 — touch nothing else: `activated`, evidence, latch, `resetCount`,
     // accumulation state, and the journals/floor/high-water are all unchanged at entry.
 
@@ -230,6 +254,7 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
         phaseReason: state.phaseReason,
         entryTokens: state.managementEntryTokenCount,
         resetCount: state.resetCount,
+        carrierCallId: invoker?.callId ?? null,
     })
 
     // §7.3 — states the exact residual scope. No "all content eligible", no "bypasses all // icm-sweep-allow: all content eligible
