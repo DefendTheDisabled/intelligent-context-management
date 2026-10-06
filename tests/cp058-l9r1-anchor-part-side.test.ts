@@ -376,6 +376,11 @@ describe("CP-ctx-058 L9-R1 — the anchor message's tool parts, priced by the st
         const before = projectRendered(f)
         const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
         assert.ok(applied && applied.opCount > 0, "premise: the queue actually installed")
+        assert.equal(
+            f.state.overflowQueueAppliedThisStep?.guardedRemoval,
+            false,
+            "covered content still has a gross priced debit basis even when net growth is zero",
+        )
         const after = projectRendered(f)
         const baseAfter = (f.state.overflowBoundEffects as any).transaction.base as number
 

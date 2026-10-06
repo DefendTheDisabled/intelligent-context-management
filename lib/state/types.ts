@@ -202,6 +202,8 @@ export interface StagedPruneOperation extends StagedOperationBase {
     /** Target call IDs. Editable by last-write-wins supersession. */
     callIDs: string[]
     targetDeltas?: Readonly<Record<string, number>>
+    /** Gross components for the application guard; targetDeltas retains nominal net relief. */
+    targetMasses?: Readonly<Record<string, { ordinary: number; framing: number; added: number }>>
 }
 
 /** A block a `prune bN` removes, with the raw message that positions it. */
@@ -386,6 +388,9 @@ export interface StagedCompressOperation extends StagedOperationBase {
     outputAuthorityEvidence: StagedCompressOutputAuthorityEvidence
     newSummaryTokens: number
     liveRemoved: number | null
+    /** CP065: priced ordinary/reasoning/framing removal, in the staged epoch. */
+    removedComponents?: import("../accounting/removal-guard").RemovalComponents
+    removedByMessage?: ReadonlyMap<string, import("../accounting/removal-guard").RemovalComponents>
     /** CP-ctx-067 B4: signed stage-only sibling estimate. Never application input.
      * Optional for older/test-created queue entries; production staging always supplies it. */
     siblingEstimate?: number
@@ -495,6 +500,10 @@ export interface PostManagementBaseline {
     overflowReasoningCarry: number
     /** OPTIONAL telemetry: raw mgmt-step tokens seen while holding; never a discriminator. */
     staleRefDebug?: number
+    /** A scoped guard correction is not new accumulated work at provider release. */
+    /** Process-local correction/degradation debt. Closed pre-CP065 v7 readers refuse a new
+     * persisted key; restart preserves the held amount but loses this mark until a reading. */
+    removalGuard?: import("../accounting/removal-guard").RemovalGuardHold
 }
 
 export type OverflowRecoveryTier = "rerun-safe" | "caution" | "storage-only"
@@ -1171,6 +1180,7 @@ export interface SessionState {
     overflowQueueAppliedThisStep?: {
         opCount: number
         totalDelta: number
+        guardedRemoval?: boolean
         /**
          * CP-036 §6.4 — this applied queue COMPLETED an in-session reset. Required rather
          * than optional on purpose: the directive builder runs after `completeAppliedReset`
@@ -2710,7 +2720,15 @@ export interface OrdinaryCurrencyEffects {
     baselineDelta: number
     nonnegativeManagedCredit: number
     /** Sums EXACTLY once. */
-    perIntent: Record<string, { before: number; after: number; credit: number }>
+    perIntent: Record<
+        string,
+        {
+            before: number
+            after: number
+            credit: number
+            removed?: import("../accounting/removal-guard").RemovalComponents
+        }
+    >
 }
 
 export interface OverflowCurrencyEffects {
@@ -2816,6 +2834,8 @@ export interface StagedApplicationEffects {
  * (`state.stats.manageTokenCounter`) always was.
  */
 export interface AppliedEffectsRecord extends StagedApplicationEffects {
+    readonly removalAccounting?: import("../accounting/removal-guard").ScopedRemovalAccounting
+    readonly removalGuard?: import("../accounting/removal-guard").RemovalAdjustment
     /** Ordinary lifetime credit, under the ONE rule above. Never the placeholder plan. */
     readonly credit: number
     /** seq → the committed ordinary summary valuation, compress intents only. */

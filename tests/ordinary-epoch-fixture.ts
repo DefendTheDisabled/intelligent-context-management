@@ -73,8 +73,9 @@ export function establishTestOrdinaryEpoch<T extends SessionState>(
 }
 
 /**
- * A session state in the ORDINARY STEADY STATE: an established epoch, an accepted reading, and a
- * CURRENT REQUEST that matches it.
+ * A session state with an established ordinary epoch/identity and a matching CURRENT REQUEST.
+ * This wrapper does not construct a provider response or an accepted binding. Application fixtures
+ * supply their raw usage-bearing reading and accept it through `establishTestAcceptedReading`.
  *
  * CP-ctx-058 L4 — why the current request lives here and NOT in `establishTestOrdinaryEpoch`.
  *
@@ -215,9 +216,25 @@ export function establishExactAcceptedReading<T extends SessionState>(
     }
     const selected = selectProviderReading([message])
     if (!selected || selected.message !== message) {
-        throw new Error("story (b) durable reading must be a tokenized assistant message")
+        throw new Error("the accepted fixture reading must be a tokenized assistant message")
     }
     establishTestOrdinaryEpoch(state, identity)
+    return establishTestAcceptedReading(state, message, identity)
+}
+
+/** Accept a genuine fixture reading in its ALREADY established epoch, using the same production
+ * selector and validators as the exact helper. Does not restamp stats.counterEpoch: a historical
+ * stats group is independent of the reading and must survive until real positive-credit logic.
+ * Alias-only fixtures retain story (a); callers must supply matching raw metadata and usage. */
+export function establishTestAcceptedReading<T extends SessionState>(
+    state: T,
+    message: WithParts,
+    identity: OrdinaryReadingIdentity = state.ordinaryReadingIdentity!,
+): T {
+    const selected = selectProviderReading([message])
+    if (!selected || selected.message !== message) {
+        throw new Error("the accepted fixture reading must be a tokenized assistant message")
+    }
     const stepFinishPartId = [...message.parts]
         .reverse()
         .find((part) => part.type === "step-finish")?.id
@@ -235,7 +252,7 @@ export function establishExactAcceptedReading<T extends SessionState>(
         state.sessionId,
     )
     if (!binding || !bindingMatchesMessage(binding, message)) {
-        throw new Error("story (b) durable reading does not corroborate its exact binding")
+        throw new Error("the fixture reading does not corroborate its accepted binding")
     }
     state.acceptedReadingBinding = binding
     state.ordinaryReadingIdentity = identity

@@ -17,7 +17,7 @@ import {
 import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { getDisplayCeiling } from "../lib/shared-utils.js"
 import type { PostManagementBaseline } from "../lib/state/types.js"
-import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
+import { buildOrdinaryCounterEpoch, LEGACY_STRUCTURE_REVISION } from "../lib/state/ordinary-counter-epoch.js"
 import { hostSessionClient } from "./host-session-fixture.js"
 
 const createSessionState = (): any => {
@@ -1036,7 +1036,9 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
             workingDirectory: "",
         } as any)
 
-        assert.equal(state.ordinaryCounterEpoch, buildOrdinaryCounterEpoch(modelA))
+        assert.equal(state.ordinaryCounterEpoch,
+            buildOrdinaryCounterEpoch(modelA, undefined, LEGACY_STRUCTURE_REVISION),
+            "sweep preserves the pre-binding HOLD's historical arithmetic rather than relabelling it v3")
         assert.equal(state.stats.counterEpoch, state.ordinaryCounterEpoch)
         assert.equal(
             state.contextAwareness.postManagementBaseline?.baselineCount,

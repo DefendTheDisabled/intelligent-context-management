@@ -10,7 +10,7 @@
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createTestSessionState } from "./ordinary-epoch-fixture.js"
+import { createTestSessionState, establishTestOrdinaryEpoch, establishTestAcceptedReading } from "./ordinary-epoch-fixture.js"
 import { buildOverflowDirectiveText } from "../lib/messages/overflow-protection.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
@@ -217,6 +217,7 @@ describe("CP-ctx-066 P5 — overflow directive after overflow applies the queue 
 // ================================================================
 
 const SES = "ses_cp066_p5"
+const READING_IDENTITY = { providerId: "anthropic", modelId: "claude-test", apiModelId: null }
 
 function captureLogger(): any {
     const entries: { level: string; message: string; data?: any }[] = []
@@ -283,6 +284,8 @@ function assistantMessage(id: string, created: number, parts: any[], extra: any 
 /** The step's reading: a finished tool-calls step, so no turn boundary closes the phase. */
 function readingMessage(id: string, created: number, total: number, reasoning: number): any {
     return assistantMessage(id, created, [{ type: "text", id: `prt_${id}`, text: "reading" }], {
+        providerID: READING_IDENTITY.providerId,
+        modelID: READING_IDENTITY.modelId,
         finish: "tool-calls",
         tokens: {
             input: total - 100,
@@ -296,6 +299,8 @@ function readingMessage(id: string, created: number, total: number, reasoning: n
 function sessionState(): any {
     const state: any = createTestSessionState()
     state.sessionId = SES
+    establishTestOrdinaryEpoch(state, READING_IDENTITY)
+    state.modelLimitsFor = { ...READING_IDENTITY }
     state.agentName = "test-agent"
     state.contextAwareness.activated = true
     state.modelContextLimit = 1_000_000
@@ -353,6 +358,7 @@ describe("CP-ctx-066 P5 — T4b: delivery through the real transform", () => {
             readingMessage("a-002", base + 2, 920_000, 100_000),
         ]
         const logger = captureLogger()
+        establishTestAcceptedReading(state, messages.at(-1)!)
         const handler = createChatMessageTransformHandler(
             fakeClient(),
             new Map([[SES, state]]),
@@ -403,6 +409,7 @@ describe("CP-ctx-066 P5 — T4b: delivery through the real transform", () => {
             userMessage("u-current", base),
             readingMessage("a-002", base + 1, 850_000, 148_500),
         ]
+        establishTestAcceptedReading(state, messages.at(-1)!)
         const handler = createChatMessageTransformHandler(
             fakeClient(),
             new Map([[SES, state]]),

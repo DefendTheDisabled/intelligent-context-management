@@ -205,14 +205,14 @@ const SANCTIONED: ReadonlyArray<Sanction> = [
     {
         id: "route1/legacy-epoch-construction",
         file: "state/reading-provenance.ts",
-        text: "const legacyEpoch = buildOrdinaryCounterEpoch(identity, counters.legacy)",
+        text: "counters.legacy,",
         reason: "builds the legacy EPOCH STRING from descriptor fields. `buildOrdinaryCounterEpoch` is pure identity construction — it never counts.",
     },
     {
         id: "route1/legacy-hold-admission",
         file: "state/reading-provenance.ts",
-        text: "else if (currentEpoch === null && legacyAdmission) counter = counters.legacy",
-        reason: "§5.6 row 1's legacy HOLD admission — the mechanism restoring mutation `di` breaks. Reached only when `currentEpoch === null`, i.e. the unqualified route again.",
+        text: "counter = counters.legacy",
+        reason: "§5.6 row 1's legacy HOLD admission — the mechanism restoring mutation `di` breaks. The braced arm still requires `currentEpoch === null && legacyAdmission`; CP065 also retains that admitted historical epoch rather than rebuilding v3. The guard/retention control below pins this relationship separately from the exact selection line.",
     },
     // ── ROUTE 2 — descriptor resolution, profile-agnostic ───────────────────────────────────
     {
@@ -412,6 +412,31 @@ describe("CP-ctx-058 L6 fixes — every reach to Claude-2 in lib/ is enumerated 
                 null,
                 `${route}: and the classifier refuses to pardon it in a producer module`,
             )
+        }
+    })
+
+    it("legacy HOLD selection remains guarded and retains the admitted historical epoch", () => {
+        const lines = readFileSync(join(LIB, "state", "reading-provenance.ts"), "utf8")
+            .split(/\r?\n/).map((line) => line.trim())
+        const index = lines.indexOf("counter = counters.legacy")
+        assert.ok(index > 0, "HARVEST CONTROL: the sanctioned selection is present")
+        const expected = [
+            "else if (currentEpoch === null && legacyAdmission) {",
+            "counter = counters.legacy",
+            "admittedLegacyEpoch = legacyEpoch",
+        ]
+        const historicalAdmission = (context: readonly string[]): boolean =>
+            context.length === expected.length &&
+            context.every((line, position) => line === expected[position])
+        assert.equal(historicalAdmission(lines.slice(index - 1, index + 2)), true,
+            "the actual source qualifies the legacy selection and carries its epoch")
+        for (const context of [
+            ["else if (legacyAdmission) {", expected[1], expected[2]],
+            ["else if (currentEpoch === null) {", expected[1], expected[2]],
+            [expected[0], expected[1], "admittedLegacyEpoch = null"],
+        ]) {
+            assert.equal(historicalAdmission(context), false,
+                "a confusable selection cannot drop qualification or retained history")
         }
     })
 

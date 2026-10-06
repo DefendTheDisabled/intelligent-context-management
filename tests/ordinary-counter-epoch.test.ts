@@ -39,8 +39,8 @@ const exact = (modelId = "opus-alias", apiModelId = "claude-opus-5") => ({
 })
 
 describe("CP-ctx-053 Phase A — canonical ordinary counter epoch", () => {
-    it("renders the exact seven-member incumbent vector", () => {
-        const epoch = buildOrdinaryCounterEpoch(exact())
+    it("renders the exact seven-member historical incumbent vector without relabelling", () => {
+        const epoch = buildOrdinaryCounterEpoch(exact(), undefined, LEGACY_STRUCTURE_REVISION)
         assert.equal(
             epoch,
             ORDINARY_EPOCH_PREFIX +

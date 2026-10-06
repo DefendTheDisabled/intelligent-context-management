@@ -54,7 +54,8 @@ const IDENTITY: RouteIdentity = {
 /** An UNREGISTERED Anthropic route: qualifies no profile, so it keeps the declared incumbent. */
 const HAIKU: RouteIdentity = {
     providerId: "anthropic",
-    modelId: "claude-haiku-9",
+    // CP065's class rule admits future Claude lines; pre-5 retains the fallback duty.
+    modelId: "claude-haiku-4",
     apiModelId: null,
 }
 
@@ -392,7 +393,10 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         // would be wrong. `origin` is what separates them.
         const { registry: counters } = await registry()
         const state = baseState(counters, HAIKU)
-        const messages = [user(state, "u1", 50, { providerID: "anthropic", modelID: "claude-haiku-9" }), assistant(state, "a1", 100, 90_000, HAIKU)]
+        const messages = [
+            user(state, "u1", 50, { providerID: "anthropic", modelID: "claude-haiku-4" }),
+            assistant(state, "a1", 100, 90_000, HAIKU),
+        ]
         updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
 
         const tx = state.overflowBoundEffects.transaction
@@ -633,7 +637,7 @@ describe("CP-ctx-058 L5a T7 — every overflow ingress binds, or provably does n
         const { registry: counters } = await registry()
         const state = acceptedState(counters)
         const messages = [
-            user(state, "u1", 50, { providerID: "anthropic", modelID: "claude-haiku-9" }),
+            user(state, "u1", 50, { providerID: "anthropic", modelID: "claude-haiku-4" }),
             assistant(state, "a1", 100, 90_000),
         ]
         assert.equal(state.overflowBoundEffects.transaction, undefined)

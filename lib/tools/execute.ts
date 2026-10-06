@@ -1,4 +1,6 @@
 import { tool } from "@opencode-ai/plugin"
+import { guardQueueApplication, prepareApplicationBaseline } from "./guarded-queue-accounting"
+import { REMOVAL_GUARD_QUALIFIER, type RemovalAdjustment } from "../accounting/removal-guard"
 import type { ManageToolContext } from "./types"
 import type { AppliedEffectsRecord, ApplyStagedQueueResult, SessionState, WithParts } from "../state"
 import type { CommitReadyQueueApplication, RealSummaryValuation } from "../state/staged-queue"
@@ -367,27 +369,34 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             // the record before either means a counter that fails on one
                             // invocation can no longer make them disagree — it fails once, for
                             // both, and §5.4's all-or-nothing arm reports the plan on both.
-                            const effects = valueQueueApplication(
+                            const guardedEffects = guardQueueApplication(
+                                state,
+                                commitPrepared,
+                                valueQueueApplication(commitPrepared, bound, valuation, logger),
+                                messages,
+                                bound,
+                            )
+                            const projected = projectPostInstallState(
+                                state,
                                 commitPrepared,
                                 bound,
-                                valuation,
-                                logger,
+                                now,
+                                evidenceCapture,
+                                config,
+                                messages,
+                                guardedEffects,
+                            )
+                            const effects = prepareApplicationBaseline(
+                                guardedEffects,
+                                projected,
+                                messages,
                             )
                             return {
                                 now,
                                 prepared: commitPrepared,
                                 bound,
                                 effects,
-                                projected: projectPostInstallState(
-                                    state,
-                                    commitPrepared,
-                                    bound,
-                                    now,
-                                    evidenceCapture,
-                                    config,
-                                    messages,
-                                    effects,
-                                ),
+                                projected,
                             }
                         } catch (error) {
                             withdrawUnlandedDegrade()
@@ -488,9 +497,17 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             applied.opCount,
                             postApplyThresholdPct(
                                 state,
-                                postApplyTokenEstimate(state, applied.totalDelta),
+                                postApplyTokenEstimate(
+                                    state,
+                                    applied.totalDelta,
+                                    applied.removalGuard,
+                                ),
                             ),
-                            postApplyTokenEstimate(state, applied.totalDelta),
+                            postApplyTokenEstimate(
+                                state,
+                                applied.totalDelta,
+                                applied.removalGuard,
+                            ),
                         )
                         if (evidenceCapture.wasResetActive && applied.opCount > 0) {
                             // §5.1 item 4 / §6.3 — the FIRST reset apply releases the held
@@ -517,6 +534,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                       config,
                                       messages,
                                       applied.totalDelta,
+                                      applied.removalGuard,
                                   )
                                 : null
                         // §6.3 — never set for a completed reset. `exitManagementPhase` would
@@ -788,15 +806,18 @@ export function projectPostInstallState(
     const completesReset = qualifiesForResetCompletion(
         evidenceCapture,
         applied.opCount,
-        postApplyThresholdPct(projected, postApplyTokenEstimate(projected, applied.totalDelta)),
-        postApplyTokenEstimate(projected, applied.totalDelta),
+        postApplyThresholdPct(
+            projected,
+            postApplyTokenEstimate(projected, applied.totalDelta, applied.removalGuard),
+        ),
+        postApplyTokenEstimate(projected, applied.totalDelta, applied.removalGuard),
     )
     // CP-037 B-1F — the same `opCount > 0` gate the live install applies. These two sites must
     // reach the same verdict or the persisted candidate would carry a baseline the session
     // never armed (or omit one it did), which is precisely the divergence persist-before-install
     // exists to prevent.
     if (applied.opCount > 0) {
-        armCumulativeBaseline(projected, config, messages, applied.totalDelta)
+        armCumulativeBaseline(projected, config, messages, applied.totalDelta, applied.removalGuard)
     }
     if (!completesReset) {
         projected.executeCompletedPendingExit = true
@@ -817,7 +838,8 @@ export function projectPostInstallState(
 }
 
 /**
- * The post-apply token estimate — `lastTokenCount` less what this queue removed, floored at 0.
+ * The one prepared application's occupancy, including priced growth. Historical direct
+ * callers without an adjustment keep their own nominal base-minus-delta arithmetic.
  *
  * One definition, two consumers: the sticky baseline arms from it, and CP-036 §6.1's
  * completion test measures it against the management threshold. They must be the same number
@@ -825,9 +847,13 @@ export function projectPostInstallState(
  *
  * `null` when no count has been established; callers decide what that means for them.
  */
-function postApplyTokenEstimate(state: SessionState, totalDelta: number): number | null {
+function postApplyTokenEstimate(
+    state: SessionState,
+    totalDelta: number,
+    adjustment?: RemovalAdjustment,
+): number | null {
     const lastTokens = state.contextAwareness.lastTokenCount
-    return lastTokens === null ? null : Math.max(0, lastTokens - totalDelta)
+    return adjustment ? adjustment.count : lastTokens === null ? null : lastTokens - totalDelta
 }
 
 function armCumulativeBaseline(
@@ -835,8 +861,9 @@ function armCumulativeBaseline(
     config: ManageToolContext["config"],
     messages: WithParts[],
     totalDelta: number,
+    adjustment?: RemovalAdjustment,
 ): { approxNewPct: number; remaining: number } | null {
-    const approxNewTokens = postApplyTokenEstimate(state, totalDelta)
+    const approxNewTokens = postApplyTokenEstimate(state, totalDelta, adjustment)
     const displayCeiling = getDisplayCeiling(state)
     if (approxNewTokens === null || displayCeiling <= 0) {
         return null
@@ -848,7 +875,7 @@ function armCumulativeBaseline(
     // handed `max(0, legacyBase - legacyTotalDelta)` to the baseline as an independent legacy
     // count. The baseline is now armed in the one selected currency; `postApplyTokenEstimate`
     // above is that base, applied to the same `totalDelta` the install committed.
-    armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
+    armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct, adjustment)
 
     const boundary = getEffectiveInputBoundary(state, config) ?? state.modelContextLimit ?? displayCeiling
     return { approxNewPct, remaining: Math.max(0, boundary - approxNewTokens) }
@@ -876,6 +903,7 @@ function buildExecuteResult(applied: ApplyStagedQueueResult, completedReset: boo
     const lines = [
         `Executed: ${applied.opCount} op${applied.opCount === 1 ? "" : "s"}, ~${formatTokenCountUi(before, false)} → ~${formatTokenCountUi(after, false)}.`,
     ]
+    if (applied.removalGuard?.withheldCredit) lines.push("", REMOVAL_GUARD_QUALIFIER)
     if (completedReset) {
         // CP-036 §7.4. This is the ONLY in-model disclosure of a site-(a) completion: the
         // phase closed synchronously inside this call, so `cooldownPending` is already false

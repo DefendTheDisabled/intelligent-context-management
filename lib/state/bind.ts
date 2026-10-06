@@ -1182,7 +1182,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         }
         const before = entry.before + (siblingDeltasBySeq.get(Number(seqKey)) ?? 0)
         const credit = Math.max(0, before - boundAfter)
-        ordinaryPerIntent[seqKey] = { before, after: boundAfter, credit }
+        ordinaryPerIntent[seqKey] = { ...entry, before, after: boundAfter, credit }
         nonnegativeManagedCredit += credit
     }
 

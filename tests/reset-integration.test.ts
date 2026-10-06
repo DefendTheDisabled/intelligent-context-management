@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { establishTestOrdinaryEpoch, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
+import { establishTestOrdinaryEpoch, establishTestAcceptedReading, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
 
 // ================================================================
 // CP-036 — REAL-CALLER reset integration.
@@ -30,6 +30,7 @@ let countBody: any
 let activeOrdinaryCounter: any
 let appendResetMethod: any
 let renderResetMethodBlock: any
+let estimatePostAnchorGrowth: any
 
 before(async () => {
     const stateModule = await import("../lib/state/state.js")
@@ -49,6 +50,7 @@ before(async () => {
     ;({ addCompressedBlockHeader } = await import("../lib/tools/compress-utils.js"))
     ;({ countBody, activeOrdinaryCounter } = await import("../lib/state/ordinary-accounting.js"))
     ;({ appendResetMethod, renderResetMethodBlock } = await import("../lib/messages/reset-carrier.js"))
+    ;({ estimatePostAnchorGrowth } = await import("../lib/state/post-management-baseline.js"))
 })
 
 const noopLogger: any = {
@@ -116,8 +118,21 @@ function makeConfig(): any {
     }
 }
 
-function messages(): any[] {
-    return [
+const simpleRawByState = new WeakMap<object, any[]>()
+const anchoredRawByState = new WeakMap<object, any[]>()
+
+function acceptResetReading(state: any, raw: any[]): void {
+    const reading = raw.find((m) => m.info.id === "a1")
+    Object.assign(reading.info, { providerID: TEST_ORDINARY_READING.providerId,
+        modelID: TEST_ORDINARY_READING.modelId })
+    reading.info.tokens.input = state.contextAwareness.lastTokenCount - reading.info.tokens.output
+    establishTestAcceptedReading(state, reading)
+}
+
+function messages(state: any): any[] {
+    const cached = simpleRawByState.get(state)
+    if (cached) return cached
+    const raw = [
         {
             info: { id: "u1", sessionID: "ses_ri", role: "user", time: { created: 100 } },
             parts: [{ type: "text", text: "go", id: "u1p", messageID: "u1", sessionID: "ses_ri" }],
@@ -138,11 +153,17 @@ function messages(): any[] {
             // all. On reachable geometry the fixture has to actually cross the boundary, which is
             // the behaviour it exists to demonstrate. Same defect class as the predecessor probe.
             parts: [
+                { type: "step-start", id: "ss1-earlier" },
                 toolPart("c1"),
+                { type: "step-finish", id: "sf1-earlier" },
+                { type: "step-start", id: "ss1-final" },
                 { type: "step-finish", id: "sf1", messageID: "a1", sessionID: "ses_ri" },
             ],
         },
     ]
+    acceptResetReading(state, raw)
+    simpleRawByState.set(state, raw)
+    return raw
 }
 
 function collectInjectedText(msgs: any[]): string {
@@ -291,6 +312,7 @@ function seededWithQueue(reset: boolean): any {
     state.phaseReason = reset ? "in-session-reset" : "capacity-threshold"
     state.resetActive = reset
     state.allPromoted = reset
+    messages(state)
     stageOperation(state, {
         tool: "prune",
         callIDs: ["c1"],
@@ -315,7 +337,7 @@ describe("CP-036 site-(a) overflow completion — REAL caller (C-04, first half 
             state,
             makeConfig(),
             noopLogger,
-            messages(),
+            messages(state),
             new Set<string>(),
         )
 
@@ -344,7 +366,7 @@ describe("CP-036 site-(a) overflow completion — REAL caller (C-04, first half 
             state,
             makeConfig(),
             noopLogger,
-            messages(),
+            messages(state),
             new Set<string>(),
         )
 
@@ -455,8 +477,10 @@ function toolPart(callID: string, tool = "read"): any {
     }
 }
 
-function anchoredMessages(): any[] {
-    return [
+function anchoredMessages(state: any): any[] {
+    const cached = anchoredRawByState.get(state)
+    if (cached) return cached
+    const raw = [
         {
             info: { id: "u1", sessionID: "ses_ri", role: "user", time: { created: 100 } },
             parts: [{ type: "text", text: "go", id: "u1p", messageID: "u1", sessionID: "ses_ri" }],
@@ -470,11 +494,14 @@ function anchoredMessages(): any[] {
                 tokens: { input: 900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
             },
             parts: [
+                { type: "step-start", id: "ss1-earlier" },
                 toolPart("c1"),
                 // A SECOND pre-anchor prunable, so a reset can apply twice without the first
                 // apply's target being already-managed. The carry-transfer assertions (C-09/10/11)
                 // need exactly that: two successive applies on one live reset.
                 toolPart("c3"),
+                { type: "step-finish", id: "sf1-earlier" },
+                { type: "step-start", id: "ss1-final" },
                 { type: "step-finish", id: "sf1", messageID: "a1", sessionID: "ses_ri" },
             ],
         },
@@ -494,6 +521,17 @@ function anchoredMessages(): any[] {
             ],
         },
     ]
+    acceptResetReading(state, raw)
+    anchoredRawByState.set(state, raw)
+    return raw
+}
+
+function readingGrowth(state: any): number {
+    const raw = anchoredMessages(state)
+    return estimatePostAnchorGrowth(state, raw, {
+        active: true, baselineCount: U4_COUNT, baselineUsagePct: 80,
+        anchorMessageId: "a1", anchorCreatedAt: 200, overflowReasoningCarry: 0,
+    }, new Set(), activeOrdinaryCounter(state), true)
 }
 
 /**
@@ -518,6 +556,7 @@ function u4State(): any {
     state.phaseReason = "in-session-reset"
     state.resetActive = true
     state.allPromoted = true
+    anchoredMessages(state)
     return state
 }
 
@@ -581,6 +620,20 @@ function stagePostAnchorAdditiveCompress(state: any, plannedDelta: number): void
         ordinarySummary + plannedDelta > 0 && legacySummary + plannedDelta > 0,
         `PREMISE: the committed summary (${ordinarySummary}/${legacySummary}) exceeds |${plannedDelta}|`,
     )
+    // The declared gross removal must actually exist AFTER the reading. A large summary alone
+    // cannot justify a debit of a smaller raw tail. Price that tail, rather than weakening the guard.
+    const body = anchoredMessages(state).find((m) => m.info.id === "a2").parts
+        .find((p: any) => p.type === "tool" && p.callID === "c2").state
+    body.output = ""
+    const fixedGrowth = readingGrowth(state)
+    const bodyTokens = ordinarySummary + plannedDelta - fixedGrowth
+    assert.ok(bodyTokens > 1)
+    body.output = "x ".repeat(bodyTokens - 1).trimEnd()
+    assert.equal(readingGrowth(state), ordinarySummary + plannedDelta - 1,
+        "confusable negative: one fewer body token is not the declared gross removal")
+    body.output = "x ".repeat(bodyTokens).trimEnd()
+    assert.equal(readingGrowth(state), ordinarySummary + plannedDelta,
+        "the actual priced post-reading tail backs every token of the declared removal")
     stageOperation(state, {
         tool: "compress",
         outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
@@ -622,14 +675,14 @@ function runOverflowApply(state: any) {
         state,
         makeConfig(),
         noopLogger,
-        anchoredMessages(),
+        anchoredMessages(state),
         new Set<string>(),
     )
 }
 
 /** The explicit caller. `messageID: "a2"` resolves CB-3 to the `execute-management` part there. */
 async function runExplicitApply(state: any): Promise<string> {
-    const msgs = anchoredMessages()
+    const msgs = anchoredMessages(state)
     const client = {
         session: {
             messages: async () => ({ data: msgs }),
@@ -648,13 +701,9 @@ async function runExplicitApply(state: any): Promise<string> {
 }
 
 describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the real callers", () => {
-    // §13.1 requires these fixtures to drive the REAL CALLERS on both paths rather than a local
-    // re-implementation of the estimate arithmetic. That requirement is not stylistic: the two
-    // paths compute the post-apply estimate from DIFFERENT deltas — `totalDelta` on the explicit
-    // path (`execute.ts`) and `preAnchorDelta` on the overflow path (`hooks.ts`) — and the
-    // superseded fixture's helper took one parameter, literally named `totalDelta`. It was
-    // structurally incapable of telling the two apart, which is exactly how U-4's arithmetic
-    // rationale survived review while being false on one of the two paths.
+    // These still drive BOTH real callers. CP065 supersedes the old pre-only overflow figure:
+    // both publish one prepared occupancy, D + priced tail - the nominal net removal. Preserve
+    // the genuine pre/post partition, but do not infer a capacity verdict from its pre half alone.
 
     it("EXPLICIT: a zero-delta apply is observed as management yet completes nothing", () => {
         // The first half of §13.1's U-4 clause: `installStagedQueue` sets
@@ -691,13 +740,12 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
     })
 
     it("EXPLICIT: a NET-ADDITIVE apply raises the estimate and completes nothing", async () => {
-        // `postApplyTokenEstimate` is `max(0, count − totalDelta)`; a negative `totalDelta`
-        // therefore RAISES it, truthfully, because the context genuinely grew. No clamp is
-        // added to make this look like recovery — §13.1's former "cannot ratchet the estimate
-        // upward" clause was withdrawn as mechanically false for exactly that reason.
+        // The same qualified D and actual priced growth back the prepared count. A net addition
+        // raises occupancy; neither clamp nor a pre-only subtraction may disguise it as recovery.
         const state = u4State()
         stagePreAnchorPrune(state, 8_000)
         stagePostAnchorAdditiveCompress(state, -9_000)
+        const growth = readingGrowth(state)
 
         await runExplicitApply(state)
 
@@ -705,30 +753,21 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         assert.equal(state.phaseHadManagementTool, true)
         assert.equal(
             state.contextAwareness.lastTokenCount,
-            U4_COUNT + 1_000,
-            "the estimate rose by the net growth — 200,000 − (−1,000) = 201,000",
+            U4_COUNT + growth + 1_000,
+            "D + actual post-reading growth - (-1,000), with all additions retained",
         )
         assert.equal(state.resetActive, true, "capacity still binds, so nothing is earned")
         assert.equal(state.resetCount, 0)
         assert.equal(state.contextAwareness.managementPhaseActive, true)
     })
 
-    it("OVERFLOW: the SAME net-additive queue completes, because this path measures preAnchorDelta", () => {
-        // ===== The path-discriminating fixture design audit F-2 asked for. =====
-        //
-        // Identical staged queue, identical pre-apply state, opposite verdicts. `totalDelta` and
-        // `preAnchorDelta` are a genuine PARTITION of the same signed deltas
-        // (`totalDelta = preAnchorDelta + postAnchorDelta`), so `preAnchorDelta > 0` with
-        // `totalDelta ≤ 0` is reachable: an old pre-anchor output pruned (+8,000) alongside a
-        // compress injecting post-anchor summary growth (−9,000).
-        //
-        // The outcome is CORRECT, on §6.1's ground rather than on the arithmetic one: completion
-        // tracks CAPACITY, not merit. This path corrects its own count by the pre-anchor half and
-        // reports 192,000 — a genuine reading, since post-anchor growth is accounted separately
-        // by `estimatePostAnchorGrowth` — and that reading is below the boundary.
+    it("OVERFLOW: the SAME net-additive queue keeps capacity binding, like explicit execute", () => {
+        // The partition remains +8K pre / -9K post. CP065's one prepared occupancy replaces the
+        // obsolete 192K pre-only figure; capacity, not the sign of either partition, decides.
         const state = u4State()
         stagePreAnchorPrune(state, 8_000)
         stagePostAnchorAdditiveCompress(state, -9_000)
+        const growth = readingGrowth(state)
 
         const applied = runOverflowApply(state)
 
@@ -738,22 +777,21 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         assert.equal(applied.preAnchorDelta, 8_000, "yet genuinely recovering pre-anchor capacity")
         assert.equal(
             state.contextAwareness.lastTokenCount,
-            U4_COUNT - 8_000,
-            "so this path's count FALLS where the explicit path's rose",
+            U4_COUNT + growth + 1_000,
+            "the same qualified growth-inclusive occupancy as explicit execute",
         )
-        assert.equal(state.resetActive, false, "192,000 of 218,000 is 88.07% — below the boundary")
-        assert.equal(state.resetCount, 1)
-        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.resetActive, true, "the actual occupancy is still above the boundary")
+        assert.equal(state.resetCount, 0)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
     })
 
     it("OVERFLOW: a net-additive apply that does NOT cross the boundary still completes nothing", () => {
-        // The discriminating control for the case above. Without it, "the overflow path
-        // completes on a net-additive queue" would read as a property of net-additiveness rather
-        // than of where the corrected reading lands. Same queue shape, `preAnchorDelta` shrunk
-        // from 8,000 to 1,000: 199,000 of 218,000 is 91.28%, still at or above the boundary.
+        // The other pre-removal amount also keeps capacity binding; its post debit is backed
+        // by actual raw growth, so this is a coherent application rather than a guard fallback.
         const state = u4State()
         stagePreAnchorPrune(state, 1_000)
         stagePostAnchorAdditiveCompress(state, -2_000)
+        const growth = readingGrowth(state)
 
         const applied = runOverflowApply(state)
 
@@ -761,6 +799,8 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         assertAdditiveCompressPremise(state)
         assert.equal(applied.totalDelta, -1_000, "net additive, exactly as above")
         assert.equal(applied.preAnchorDelta, 1_000)
+        assert.equal(applied.removalGuard?.withheldCredit, false)
+        assert.equal(state.contextAwareness.lastTokenCount, U4_COUNT + growth + 1_000)
         assert.equal(state.phaseHadManagementTool, true)
         assert.equal(state.resetActive, true, "capacity still binds")
         assert.equal(state.resetCount, 0)
@@ -771,23 +811,26 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         // Proves every negative above reports a refusal rather than a fixture that never
         // applied, never reached the completion test, or never had a reset to complete.
         const explicit = u4State()
+        const growth = readingGrowth(explicit)
+        assert.ok(U4_COUNT + growth - 8_000 < mgmtThreshold())
         stagePreAnchorPrune(explicit, 8_000)
         await runExplicitApply(explicit)
-        assert.equal(explicit.resetActive, false, "explicit: 192,000 ⇒ 88.07% ⇒ completes")
+        assert.equal(explicit.contextAwareness.lastTokenCount, U4_COUNT + growth - 8_000)
+        assert.equal(explicit.resetActive, false, "explicit: the growth-inclusive occupancy crosses the boundary")
         assert.equal(explicit.resetCount, 1)
 
         const overflow = u4State()
         stagePreAnchorPrune(overflow, 8_000)
         const applied = runOverflowApply(overflow)
         assert.ok(applied)
+        assert.equal(overflow.contextAwareness.lastTokenCount, U4_COUNT + growth - 8_000)
         assert.equal(overflow.resetActive, false, "overflow: same figure, same verdict")
         assert.equal(overflow.resetCount, 1)
     })
 
     it("CONTROL: the two paths agree whenever the queue is wholly pre-anchor", () => {
-        // The partition's degenerate case, pinned so the divergence above is attributable to
-        // the SPLIT rather than to the two paths disagreeing in general. With no post-anchor
-        // operation, `totalDelta === preAnchorDelta` and the two estimates coincide.
+        // Keep the degenerate partition control alongside the mixed-sign occupancy control.
+        // With no post-anchor operation, `totalDelta === preAnchorDelta` still holds.
         const state = u4State()
         stagePreAnchorPrune(state, 8_000)
         const applied = runOverflowApply(state)
@@ -842,7 +885,7 @@ describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the t
 
     it("the re-projection falls under the trigger and NOTHING re-opens the phase", () => {
         const state = relievedState()
-        const messages = anchoredMessages()
+        const messages = anchoredMessages(state)
 
         const applied = applyQueueOnOverflowPreflight(
             state,
@@ -882,7 +925,7 @@ describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the t
     it("so the directive the agent actually receives makes no licensure claim", () => {
         // The whole chain end to end, at the surface the agent reads.
         const state = relievedState()
-        const messages = anchoredMessages()
+        const messages = anchoredMessages(state)
 
         applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages, new Set<string>())
         applyOverflowProtection(state, noopLogger, makeConfig(), messages, new Set<string>())
@@ -899,7 +942,7 @@ describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the t
         const state = u4State()
         state.contextAwareness.lastTokenCount = RELIEVED_COUNT
         stagePreAnchorPrune(state, INSUFFICIENT_PRUNE) // ⇒ 194,000 — still over the trigger
-        const messages = anchoredMessages()
+        const messages = anchoredMessages(state)
 
         applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages, new Set<string>())
         assert.equal(state.contextAwareness.managementPhaseActive, false, "step 1 still closed it")
@@ -932,15 +975,15 @@ describe("CP-036 §6.3 (C-03) — explicit completion, driven through `createExe
     // is pinned after every generic assignment (§6.6) rather than before them.
     //
     // The triple is genuinely adjacent. Derived usable capacity of 218,000 at a 90% threshold
-    // puts the boundary at exactly 196,200, and `postApplyTokenEstimate` is
-    // `max(0, count − totalDelta)`, so from 200,000 the deltas 3,799 / 3,800 / 3,801 land the
-    // estimate at 196,201 / 196,200 / 196,199 — one token either side of the boundary and one
-    // token ON it. The rule is strict `<`, so only the third completes.
+    // puts the boundary at exactly 196,200. Price the post-reading tail, then remove G plus
+    // 3,799 / 3,800 / 3,801: D + G - (G + delta) lands at 196,201 / 196,200 / 196,199.
+    // These remain one token either side and exactly ON the strict `<` boundary.
 
     const runWithDelta = async (delta: number) => {
         const state = u4State()
-        stagePreAnchorPrune(state, delta)
+        stagePreAnchorPrune(state, delta + readingGrowth(state))
         const result = await runExplicitApply(state)
+        assert.equal(state.contextAwareness.lastTokenCount, U4_COUNT - delta)
         return { state, result }
     }
 
@@ -1063,19 +1106,26 @@ describe("CP-036 §5.1 item 4 (C-09/10/11) — supersede the baseline, carry the
      *
      * The §13.5 audit recorded all three as absent ("code trace only"), on both paths.
      */
-    const HELD_COUNT = 111_111
     const CARRY = 4_321
 
     function heldTriple(): any {
         const state = u4State()
         state.contextAwareness.postManagementBaseline = {
             active: true,
-            baselineCount: HELD_COUNT,
+            baselineCount: U4_COUNT,
             baselineUsagePct: 28,
-            anchorMessageId: "held-anchor",
-            anchorCreatedAt: 1,
+            anchorMessageId: "a1",
+            anchorCreatedAt: 200,
             overflowReasoningCarry: CARRY,
         }
+        const baseline = state.contextAwareness.postManagementBaseline
+        const tail = estimatePostAnchorGrowth(state, anchoredMessages(state), baseline,
+            new Set(), activeOrdinaryCounter(state))
+        baseline.baselineCount = U4_COUNT - tail
+        baseline.baselineUsagePct = Math.round(baseline.baselineCount / MODEL_LIMIT.limit.context * 100)
+        assert.equal(baseline.baselineCount + tail, state.contextAwareness.lastTokenCount,
+            "the offset and the SAME HOLD tail reconstruct the declared occupancy")
+        state.contextAwareness.lastTokenCountProvenance = "derived"
         state.postManagementBaselineNeedsValidation = true
         state.contextAwareness.overflowReasoningCarry = CARRY
         return state
@@ -1090,6 +1140,7 @@ describe("CP-036 §5.1 item 4 (C-09/10/11) — supersede the baseline, carry the
 
     it("EXPLICIT: the first apply supersedes the baseline and clears the flag, keeping the carry", async () => {
         const state = heldTriple()
+        const heldCount = state.contextAwareness.postManagementBaseline.baselineCount
         stagePreAnchorPrune(state, STEP)
 
         await runExplicitApply(state)
@@ -1097,7 +1148,7 @@ describe("CP-036 §5.1 item 4 (C-09/10/11) — supersede the baseline, carry the
         assert.equal(state.resetActive, true, "precondition: this apply did not complete the reset")
         assert.notEqual(
             state.contextAwareness.postManagementBaseline?.baselineCount,
-            HELD_COUNT,
+            heldCount,
             "the held pre-reset baseline is SUPERSEDED, not retained",
         )
         assert.notEqual(state.contextAwareness.postManagementBaseline, null, "and never NULLED")
@@ -1111,13 +1162,14 @@ describe("CP-036 §5.1 item 4 (C-09/10/11) — supersede the baseline, carry the
         // being reported after reset work landed — the exact stale-high count DD-18 exists to
         // avoid, reintroduced by this CP's own preservation rule.
         const state = heldTriple()
+        const heldCount = state.contextAwareness.postManagementBaseline.baselineCount
         stagePreAnchorPrune(state, STEP)
 
         const applied = runOverflowApply(state)
 
         assert.ok(applied)
         assert.equal(state.resetActive, true, "precondition: no completion")
-        assert.notEqual(state.contextAwareness.postManagementBaseline?.baselineCount, HELD_COUNT)
+        assert.notEqual(state.contextAwareness.postManagementBaseline?.baselineCount, heldCount)
         assert.notEqual(state.contextAwareness.postManagementBaseline, null)
         assert.equal(state.postManagementBaselineNeedsValidation, false)
         assert.equal(state.contextAwareness.overflowReasoningCarry, CARRY)
@@ -1294,7 +1346,7 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
 
         // First half of the request: the messages transform.
         const applied = applyQueueOnOverflowPreflight(
-            state, makeConfig(), noopLogger, anchoredMessages(), new Set<string>(),
+            state, makeConfig(), noopLogger, anchoredMessages(state), new Set<string>(),
         )
         assert.ok(applied, "precondition: the queue applied")
         assert.equal(state.resetActive, false, "precondition: and the reset completed")
@@ -1344,7 +1396,7 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
         stagePreAnchorPrune(state, 1_000) // stays at/above the boundary ⇒ no completion
 
         const applied = applyQueueOnOverflowPreflight(
-            state, makeConfig(), noopLogger, anchoredMessages(), new Set<string>(),
+            state, makeConfig(), noopLogger, anchoredMessages(state), new Set<string>(),
         )
         assert.ok(applied)
         assert.equal(state.resetActive, true, "precondition: the reset persists")
@@ -1365,7 +1417,7 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
             state,
             makeConfig(),
             noopLogger,
-            anchoredMessages(),
+            anchoredMessages(state),
             new Set<string>(),
         )
 

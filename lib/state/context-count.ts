@@ -50,7 +50,10 @@ export type ContextCountUpdate =
 export type ContextCountBasisDisposition =
     | ContextCountBasis
     | { kind: "carry" }
-    | { kind: "establish" }
+    | {
+          kind: "establish"
+          removalGuard?: import("../accounting/removal-guard").RemovalGuardHold | null
+      }
     | { kind: "clear" }
 
 /**
@@ -113,6 +116,7 @@ function retainedBasisFor(
     const resolvable =
         state.ordinaryCounterEpoch === null ||
         resolveEpochBodyCounter(state, state.ordinaryCounterEpoch) !== null
+    const basisId = resolvable ? activeOrdinaryCounter(state).profileId : null
     return {
         origin: update.provenance === "measured" ? "provider-measured" : "ordinary-epoch",
         // ONE SHAPE FOR THIS FIELD — the bare profile id, NOT `bodyCounterId`'s JSON triple.
@@ -127,9 +131,23 @@ function retainedBasisFor(
         // own — any changed text rule, preprocessing, frame convention or vocabulary asset mints a
         // new one — and the full descriptor triple remains recoverable from `countedScope`, whose
         // epoch string embeds profileId, algorithmRevision and assetId (§5.6).
-        basisId: resolvable ? activeOrdinaryCounter(state).profileId : null,
+        basisId,
         countedScope: state.ordinaryCounterEpoch,
-        degradation: null,
+        degradation:
+            update.provenance === "derived" &&
+            (requested?.kind === "establish"
+                ? requested.removalGuard === undefined
+                    ? state.contextAwareness.postManagementBaseline?.removalGuard
+                    : requested.removalGuard
+                : undefined
+            )?.degraded
+                ? {
+                      status: "removal-guard-hold",
+                      profileId: basisId,
+                      terms: ["removal"],
+                      droppedCandidates: [],
+                  }
+                : null,
     }
 }
 

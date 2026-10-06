@@ -344,8 +344,9 @@ describe("CP-ctx-058 L1 — route-first resolution and scoped corroboration", ()
         })
         const unknown = registry.selectPreferred({
             providerId: "anthropic",
-            modelId: "claude-nonesuch-7",
-            apiModelId: "claude-nonesuch-7",
+            // CP065 admits recognizable 5+ successors by CLASS, not exact qualification.
+            modelId: "claude-nonesuch-4",
+            apiModelId: "claude-nonesuch-4",
         })
         assert.equal(registered.counter, registry.legacy)
         assert.equal(unknown.counter, registry.legacy)
@@ -664,7 +665,23 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             // "`matches` returns false for everything", which would pass while the GPT policy had
             // been broken into inertness.
             assert.equal(
-                policy.matches({ providerId: "openai", modelId: "gpt-6-astra", apiModelId: null }),
+                policy.id === "claude-generation-class-modern"
+                    ? policy.matches(
+                          { providerId: "anthropic", modelId: "claude-opus-6", apiModelId: null },
+                          {
+                              corroboration: {
+                                  source: "configured-provider-id",
+                                  scope: "reported-api-model-id",
+                                  namespace: "claude",
+                              },
+                              corroboratedApiModelId: null,
+                          },
+                      )
+                    : policy.matches({
+                          providerId: "openai",
+                          modelId: "gpt-6-astra",
+                          apiModelId: null,
+                      }),
                 true,
                 `${policy.id} must still match the roster it exists for`,
             )

@@ -19,6 +19,7 @@ import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import type { WithParts } from "../lib/state/types.js"
 import {
     createTestSessionState as createSessionState,
+    establishTestAcceptedReading,
     TEST_ORDINARY_CURRENCY,
 } from "./ordinary-epoch-fixture.js"
 
@@ -738,6 +739,11 @@ describe("BOUNDARY-ORDER CONTROL — boundary 1 vs boundary 4 across an overflow
         } as any)
 
         const messages = boundaryMessages()
+        const reading = messages[1]
+        Object.assign(reading.info, { providerID: state.ordinaryReadingIdentity.providerId,
+            modelID: state.ordinaryReadingIdentity.modelId })
+        reading.info.tokens.input = 194_900
+        establishTestAcceptedReading(state, reading)
         const cfg = boundaryConfig()
 
         // BOUNDARY 1: derived BEFORE the preflight's queue application (§4.4 point 1).

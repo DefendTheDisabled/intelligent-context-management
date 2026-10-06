@@ -33,6 +33,12 @@ import { activeOrdinaryCounter, countBody } from "../state/ordinary-accounting"
 import { createCertifiedSiblingValuer } from "../messages/certified-closure-valuation"
 import { measureMessageTokensFor } from "./compress"
 import { projectPostInstallState } from "./execute"
+import {
+    emptyRemoval,
+    addRemoval,
+    type ScopedRemovalAccounting,
+    type RemovalComponents,
+} from "../accounting/removal-guard"
 
 /**
  * CP-ctx-058 §5.3 step 4 — VALUE THE WHOLE STAGED QUEUE IN P (design C).
@@ -368,6 +374,9 @@ export interface ProjectionValuationInput {
  * that is about to observe the same change. Mutation `cp` ignores the partition.
  */
 export interface ProjectionQueueEffect {
+    readonly removalAccounting?: ScopedRemovalAccounting
+    /** Gross priced post-reading footprint, before coverage turns growth into net re-pricing. */
+    readonly beforePostTokens?: number
     /** Inside the projection base's counted scope. This is the figure the base is adjusted by. */
     readonly preAnchorDelta: number
     /** After the anchor — the growth walk's business, reported so the split is observable. */
@@ -503,7 +512,32 @@ export function priceViewInProjectionCurrency(
     view: "before" | "after",
     requestModel = selectReplayedRequestModel(viewMessages),
 ): ScopedViewTotals {
+    return priceDetailedProjectionView(
+        viewState,
+        viewMessages,
+        counter,
+        partition,
+        view,
+        requestModel,
+    ).totals
+}
+
+function priceDetailedProjectionView(
+    viewState: SessionState,
+    viewMessages: WithParts[],
+    counter: OverflowTokenCounter,
+    partition: ViewSidePartition,
+    view: "before" | "after",
+    requestModel = selectReplayedRequestModel(viewMessages),
+): {
+    totals: ScopedViewTotals
+    entries: Map<string, { side: "pre" | "post"; kind: keyof RemovalComponents; tokens: number }>
+} {
     const totals: ScopedViewTotals = { pre: 0, post: 0 }
+    const entries = new Map<
+        string,
+        { side: "pre" | "post"; kind: keyof RemovalComponents; tokens: number }
+    >()
     for (const msg of viewMessages) {
         if (isMessageOutsideModelView(viewState, msg, ALREADY_APPLIED_BY_RENDER)) continue
         const side: keyof ScopedViewTotals = viewSideOf(msg.info.id, partition)
@@ -526,7 +560,18 @@ export function priceViewInProjectionCurrency(
         // subtraction credit a removed message's envelope without any tokenizer seeing it — and it
         // is why a doubling counter no longer doubles the whole figure. Mutation `cr` drops it.
         totals[side] += PER_MESSAGE_OVERHEAD
-        totals[side] += replayedReasoningTokens(msg, requestModel, "removal")
+        entries.set(`${msg.info.id}:framing`, {
+            side,
+            kind: "framing",
+            tokens: PER_MESSAGE_OVERHEAD,
+        })
+        const reasoning = replayedReasoningTokens(msg, requestModel, "removal")
+        totals[side] += reasoning
+        entries.set(`${msg.info.id}:replayed:${reasoning}`, {
+            side,
+            kind: "reasoning",
+            tokens: reasoning,
+        })
         // CP-ctx-058 L9-R1 — THE ANCHOR MESSAGE IS THE ONE MESSAGE THAT STRADDLES THE BOUNDARY.
         //
         // Its FRAMING stays on the message's own side (`side`, i.e. "pre"): the reading was taken
@@ -535,7 +580,7 @@ export function priceViewInProjectionCurrency(
         // the reading or wholly outside it, which is what `viewSideOf` answers. Asked of THIS
         // view's copy of the message, because a prune rewrites the very part bodies being priced.
         const atAnchor = msg.info.id === partition.anchorMessageId
-        for (const part of msg.parts ?? []) {
+        for (const [partIndex, part] of (msg.parts ?? []).entries()) {
             const contribution = presentedPartContribution(part as any)
             if (!contribution) continue
             // `?? side` is the DECLINE path, not a convenience default: `anchorPartSide` answers
@@ -544,12 +589,28 @@ export function priceViewInProjectionCurrency(
             // exactly as it was before this rule existed.
             const partSide: keyof ScopedViewTotals =
                 (atAnchor ? anchorPartSide(msg, part) : null) ?? side
-            totals[partSide] +=
+            const tokens =
                 priceInP(counter, contribution.texts, `a part of the ${view}-view`) +
                 contribution.mediaTokens
+            totals[partSide] += tokens
+            const converted =
+                msg.info.role === "assistant" &&
+                requestModel !== null &&
+                (msg.info.providerID !== requestModel.providerID ||
+                    msg.info.modelID !== requestModel.modelID)
+            const kind = part.type === "reasoning" && !converted ? "reasoning" : "ordinary"
+            // Content equality, not merely equal token count: a replacement priced the same
+            // still has a removal and an addition. Signatures/encrypted bytes never enter here.
+            const key = JSON.stringify([
+                msg.info.id,
+                part.id ?? partIndex,
+                contribution.texts,
+                contribution.mediaTokens,
+            ])
+            entries.set(key, { side: partSide, kind, tokens })
         }
     }
-    return totals
+    return { totals, entries }
 }
 
 /**
@@ -626,7 +687,7 @@ export function valueStagedQueueInProjectionCurrency(
     const views = renderProjectionValuationViews(input)
     const requestModel = selectReplayedRequestModel(input.messages)
     try {
-        const before = priceViewInProjectionCurrency(
+        const beforeDetail = priceDetailedProjectionView(
             views.beforeState,
             views.beforeMessages,
             views.counter,
@@ -634,7 +695,7 @@ export function valueStagedQueueInProjectionCurrency(
             "before",
             requestModel,
         )
-        const after = priceViewInProjectionCurrency(
+        const afterDetail = priceDetailedProjectionView(
             views.afterState,
             views.afterMessages,
             views.counter,
@@ -642,6 +703,23 @@ export function valueStagedQueueInProjectionCurrency(
             "after",
             requestModel,
         )
+        const before = beforeDetail.totals
+        const after = afterDetail.totals
+        let pre = { removed: emptyRemoval(), added: 0 }
+        let post = { removed: emptyRemoval(), added: 0 }
+        for (const [key, entry] of beforeDetail.entries) {
+            if (afterDetail.entries.has(key)) continue
+            const scope = entry.side === "pre" ? pre : post
+            const component = { ...emptyRemoval(), [entry.kind]: entry.tokens }
+            const next = { ...scope, removed: addRemoval(scope.removed, component) }
+            if (entry.side === "pre") pre = next
+            else post = next
+        }
+        for (const [key, entry] of afterDetail.entries) {
+            if (beforeDetail.entries.has(key)) continue
+            if (entry.side === "pre") pre = { ...pre, added: pre.added + entry.tokens }
+            else post = { ...post, added: post.added + entry.tokens }
+        }
         // SIGNED on both sides, and deliberately unclamped. A queue whose summary exceeds what it
         // removes is growth the projection must carry; clamping it to zero here would report a
         // saving that does not exist, which is the one error direction the transport floor cannot
@@ -653,6 +731,8 @@ export function valueStagedQueueInProjectionCurrency(
             beforeTokens: before.pre + before.post,
             afterTokens: after.pre + after.post,
             counterKind: views.counter.kind,
+            removalAccounting: { pre, post },
+            beforePostTokens: before.post,
         }
     } catch (error) {
         throw asProjectionValuationError(error)

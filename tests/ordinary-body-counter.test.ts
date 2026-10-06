@@ -437,12 +437,13 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
             // The list's DUTY is intact: it proves that identities reaching the legacy counter do
             // so for a named, discriminable reason, and the surviving rows still cover an
             // uncorroborated provider (`other`, `openrouter`), a gateway model nothing registers,
-            // an unregistered API id (`opus-5-thinking`, `claude-opus-5.1`), and an unresolved id
-            // (`apiModelId: null`). Only one cause lost its example, and it is the cause that no
+            // an unrecognized API id (`opus-5-thinking`), a pre-5 id (`claude-opus-4.1`), and an unresolved
+            // pre-5 id (`apiModelId: null`). CP065 admits recognizable Claude 5+ as a class proxy.
+            // Only one cause lost its example, and it is the cause that no
             // longer occurs. See `ordinary-counter-epoch.test.ts` for the same finding stated
             // where `isUnadmittedRegisteredModel` is pinned.
-            { providerId: "anthropic", modelId: "claude-opus-5.1", apiModelId: "claude-opus-5.1" },
-            { providerId: "anthropic", modelId: "claude-opus-5", apiModelId: null },
+            { providerId: "anthropic", modelId: "claude-opus-4.1", apiModelId: "claude-opus-4.1" },
+            { providerId: "anthropic", modelId: "claude-opus-4", apiModelId: null },
         ]
         for (const identity of fallbacks) {
             const label = JSON.stringify(identity)

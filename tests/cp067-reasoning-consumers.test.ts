@@ -10,7 +10,8 @@ import {
 import { applyQueueOnOverflowPreflight, updateContextUsage } from "../lib/hooks.js"
 import { loadSessionState, saveSessionState } from "../lib/state/persistence.js"
 import { setContextCount } from "../lib/state/context-count.js"
-import { hasLegacyOrdinaryArithmetic } from "../lib/state/ordinary-counter-epoch.js"
+import { LEGACY_BODY_PROFILE_ID } from "../lib/state/ordinary-counter-epoch.js"
+import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { buildOverflowProjectionTransaction } from "../lib/messages/overflow-currency.js"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation.js"
@@ -76,7 +77,9 @@ describe("CP-ctx-067 T11/T12 — message reasoning components", () => {
                           ordinaryCounters: (await injectedModernRegistry()).registry,
                       })
                     : productionFixture()
-                assert.equal(!hasLegacyOrdinaryArithmetic(f.state.ordinaryCounterEpoch!), modern)
+                const body = epochBodyDescriptor(f.state.ordinaryCounterEpoch)
+                assert.ok(body, "premise: the accepted BODY is countable")
+                assert.equal(body.profileId !== LEGACY_BODY_PROFILE_ID, modern)
                 f.raw.find((m) => m.info.id === "R1")!.parts.push(...encrypted(tokens))
                 await f.compress([f.outputRef("keepAA")])
                 const plan = f.state.stagedOps[0].plannedDelta

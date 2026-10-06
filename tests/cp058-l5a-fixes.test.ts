@@ -50,7 +50,8 @@ const GPT = { providerId: "openai", modelId: "gpt-5.6", apiModelId: null }
 /** Unqualified, non-Claude: the declared incumbent for overflow is BYTES. */
 const UNKNOWN = { providerId: "acme", modelId: "acme-1", apiModelId: null }
 /** An UNREGISTERED Anthropic route: qualifies no profile, so its declared incumbent keeps x1.35. */
-const HAIKU = { providerId: "anthropic", modelId: "claude-haiku-9", apiModelId: null }
+// CP065 now admits recognizable Claude 5+. This negative must be a pre-5 identity.
+const HAIKU = { providerId: "anthropic", modelId: "claude-haiku-4", apiModelId: null }
 
 const BOOM = "BOOM-UNCOUNTABLE"
 const noopLogger: any = {
@@ -724,7 +725,7 @@ describe("CP-058 L5a fixes 2 B5 — measured bases take Q, including a declared 
         const { registry: counters } = await registry()
         const state = measuredState(counters, OPUS, HAIKU)
         const messages = [
-            user(state, "u1", 50, { providerID: "anthropic", modelID: "claude-haiku-9" }),
+            user(state, "u1", 50, { providerID: "anthropic", modelID: "claude-haiku-4" }),
             assistant(state, "a1", 100, 90_000),
         ]
         updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)

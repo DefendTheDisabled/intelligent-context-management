@@ -1,6 +1,6 @@
 import type { SessionState, WithParts, PostManagementBaseline } from "./types"
 import { markPersistPending } from "./persistence"
-import { isMessageOutsideModelView } from "../shared-utils"
+import { getDisplayCeiling, isMessageOutsideModelView } from "../shared-utils"
 import { isVisibleHostUserMessage, findMessageIndex } from "../messages/utils"
 import { collectMessageContents } from "../token-utils"
 import { setContextCount } from "./context-count"
@@ -10,6 +10,15 @@ import { setContextCount } from "./context-count"
 import { activeOrdinaryCounter, countBody } from "./ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import { replayedReasoningTokens, selectReplayedRequestModel } from "../messages/replayed-reasoning"
+import { anchorPartSide } from "./utils"
+import {
+    GUARDED_STRUCTURE_REVISION,
+    type RemovalAdjustment,
+    type RemovalGuardHold,
+} from "../accounting/removal-guard"
+import { extractOverflowPresentedToolContent } from "../messages/overflow-protection"
+import type { CanonicalToolPart } from "./types"
+import { buildManagementActiveView } from "../messages/target-classification"
 
 /**
  * Sticky post-management baseline accounting (CP-ICM-sticky-baseline-accounting).
@@ -123,8 +132,17 @@ export function armPostManagementBaseline(
     messages: WithParts[],
     approxNewTokens: number,
     approxNewPct: number,
+    removalGuard?: RemovalAdjustment,
 ): void {
     const anchor = findLastAssistantMessage(messages)
+    const priorGuard = state.contextAwareness.postManagementBaseline?.removalGuard
+    const guard: RemovalGuardHold | null =
+        priorGuard || removalGuard?.withheldCredit
+            ? {
+                  structureRevision: GUARDED_STRUCTURE_REVISION,
+                  degraded: !!priorGuard?.degraded || !!removalGuard?.degraded,
+              }
+            : null
     // CP-ctx-058 L6b — THE `legacyNewTokens` PARAMETER AND ITS GUARD ARE GONE, WITH THE `source`
     // parameter that only ever labelled the twin's witness. The guard demanded "an independent
     // legacy-path count" from any caller whose selected counter was not the Claude-2 object; with
@@ -148,7 +166,10 @@ export function armPostManagementBaseline(
         // be a proxy for the reason: the anchorless rung passes `{ kind: "clear" }` and still
         // genuinely replaces the value, so a proxy would answer "carry" on exactly the path whose
         // own comment explains it is replacing a stale prior baseline.
-        basis: { kind: "establish" },
+        basis: {
+            kind: "establish",
+            removalGuard: guard,
+        },
     })
 
     if (anchor === null) {
@@ -164,10 +185,15 @@ export function armPostManagementBaseline(
         return
     }
 
+    const baselineCount = removalGuard?.baselineCount ?? approxNewTokens
+    const ceiling = getDisplayCeiling(state)
     state.contextAwareness.postManagementBaseline = {
         active: true,
-        baselineCount: approxNewTokens,
-        baselineUsagePct: approxNewPct,
+        baselineCount,
+        baselineUsagePct:
+            removalGuard?.baselineCount !== undefined && ceiling > 0
+                ? Math.round((baselineCount / ceiling) * 100)
+                : approxNewPct,
         anchorMessageId: anchor.info.id,
         anchorCreatedAt: anchor.info.time.created,
         // CP-ICM-reasoning-token-overflow-accounting (§2.3 Arm): capture R_prev — the reasoning
@@ -175,6 +201,7 @@ export function armPostManagementBaseline(
         // baseline so a HOLD can restore R_prev (the sticky-baseline growth math cannot). A repeat
         // management before RELEASE copies the already-accumulated carry, so reasoning can't fall out.
         overflowReasoningCarry: state.contextAwareness.overflowReasoningCarry,
+        ...(guard ? { removalGuard: guard } : {}),
     }
     markPersistPending(state, "post-management-baseline")
 }
@@ -193,14 +220,23 @@ export function estimatePostAnchorGrowth(
     baseline: PostManagementBaseline,
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter: OrdinaryBodyCounter = activeOrdinaryCounter(state),
+    includeAnchorFinalTools = false,
 ): number {
     const contents: string[] = []
     let messageCount = 0
     let reasoningTokens = 0
     const requestModel = selectReplayedRequestModel(messages)
+    const unwithheldActive =
+        state.overflowWithheldCallIds.size > 0
+            ? buildManagementActiveView(state, messages, state.overflowWithheldCallIds, new Set())
+            : undefined
     for (const msg of messages) {
+        const atAnchor = msg.info.id === baseline.anchorMessageId
         // strictly after the anchor
-        if (msg.info.id === baseline.anchorMessageId || msg.info.time.created <= baseline.anchorCreatedAt) {
+        if (
+            (atAnchor && !includeAnchorFinalTools) ||
+            (!atAnchor && msg.info.time.created <= baseline.anchorCreatedAt)
+        ) {
             continue
         }
         // compacted (pre-compaction boundary or already removed) — not live content
@@ -217,8 +253,7 @@ export function estimatePostAnchorGrowth(
         if (msg.info.role === "user" && !isVisibleHostUserMessage(msg)) {
             continue
         }
-        messageCount++
-        reasoningTokens += replayedReasoningTokens(msg, requestModel, "addition")
+        if (!atAnchor) reasoningTokens += replayedReasoningTokens(msg, requestModel, "addition")
         // CP-040 §4.1 — container visibility does not authorize counting every part.
         // `collectMessageContents` deliberately applies no message- or part-level filter ("which
         // messages are in scope is the caller's question", `token-utils.ts`), so the ignore check
@@ -227,8 +262,30 @@ export function estimatePostAnchorGrowth(
         // Filtered by shallow clone rather than inside the shared collector, whose other callers
         // ask a different question.
         const parts = Array.isArray(msg.parts) ? msg.parts : []
-        const visible = parts.filter((part: any) => !part.ignored)
-        contents.push(...collectMessageContents({ ...msg, parts: visible } as WithParts))
+        // The guard's basis differs from a held baseline's: final-step tool results on the
+        // provider-reading message are still unmeasured growth. Whole-message reasoning
+        // removal remains on the incumbent message-granular basis, not this tool-part split.
+        const visible = parts.filter(
+            (part) =>
+                (!("ignored" in part) || !part.ignored) &&
+                (!atAnchor || (part.type === "tool" && anchorPartSide(msg, part) !== "pre")),
+        )
+        if (!atAnchor || visible.length > 0) messageCount++
+        for (const part of visible) {
+            if (part.type === "tool") {
+                // Raw storage still holds a withheld body; growth must price the notice
+                // actually presented, including the retained input, just as removals do.
+                contents.push(
+                    ...extractOverflowPresentedToolContent(
+                        state,
+                        part as CanonicalToolPart,
+                        unwithheldActive?.get(part.callID),
+                    ),
+                )
+            } else {
+                contents.push(...collectMessageContents({ ...msg, parts: [part] } as WithParts))
+            }
+        }
     }
     return countBody(counter, contents) + messageCount * PER_MESSAGE_OVERHEAD + reasoningTokens
 }

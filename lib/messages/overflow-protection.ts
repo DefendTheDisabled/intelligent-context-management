@@ -5,6 +5,7 @@ import { effectiveDelivery } from "../request-context"
 import { replayedReasoningComponent, replayedReasoningComponentId, selectReplayedRequestModel } from "./replayed-reasoning"
 import { candidateOverflowRecoverable } from "../state/output-authority-candidate-render"
 import type { ActiveOutput, ActiveRepresentationTable, CanonicalToolPart } from "../state/types"
+import { REMOVAL_GUARD_QUALIFIER } from "../accounting/removal-guard"
 import {
     ensureEnrolledContextAwarenessPolicy,
     resolveReachBackstopPct,
@@ -904,8 +905,8 @@ export function buildOverflowDirectiveText(
     const stored = delivery === "refuse"
     const queueAppliedLine = queueApplied
         ? stored
-            ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first, leaving nothing staged.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continued from the transformed view." : ""}`
-            : `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first; nothing remains staged.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}`
+            ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first, leaving nothing staged.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continued from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
+            : `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first; nothing remains staged.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
         : ""
     const opening = hasWithheld
         ? "ICM withheld the output(s) below after its preflight projection crossed the safety buffer; each call ran and its full output is saved in your harness's session storage:"

@@ -1,4 +1,16 @@
 import { readHostMessages } from "./shared-utils"
+import {
+    guardQueueApplication,
+    prepareApplicationBaseline,
+    queueRemovalAccounting,
+} from "./tools/guarded-queue-accounting"
+import { projectPostInstallState } from "./tools/execute"
+import {
+    guardRemovalApplication,
+    removalTotal,
+    type RemovalAdjustment,
+    type ScopedRemovalAccounting,
+} from "./accounting/removal-guard"
 import { selectReplayedRequestModel } from "./messages/replayed-reasoning"
 import type { OpencodeClient } from "@opencode-ai/sdk"
 import { refreshToolCacheValuation } from "./state/tool-cache"
@@ -44,6 +56,7 @@ import {
     applyRetainedOverflowContinuation,
     buildOverflowProjectionTransaction,
     resolveTransactionCounter,
+    recordDegradation,
 } from "./messages/overflow-currency"
 // CP-ctx-058 L5a fixes B1 — needed to tell "this route qualifies nothing" from "this route
 // qualifies the legacy profile", which `resolvePreferred` deliberately does not distinguish.
@@ -574,6 +587,9 @@ export function applyQueueOnOverflowPreflight(
     const baseTokensBeforeApply = state.contextAwareness.lastTokenCount
 
     let applied: ApplyStagedQueueResult
+    let projectionGuard: RemovalAdjustment | undefined
+    let projectionAccountingForApplied: ScopedRemovalAccounting | undefined
+    let withheldProjectionCredit = 0
     // CP-ctx-058 §5.3 step 4 — the hoisted `appliedRepresentation` that used to live here is
     // GONE, and its removal is the point. It was computed as `bound ? "V3-bound-real" :
     // "V2-staged-placeholder"`, which is a proxy that can no longer answer the question: an
@@ -629,12 +645,76 @@ export function applyQueueOnOverflowPreflight(
         // has no persisted projection to keep faithful), so the record changes no number here;
         // building it the same way the explicit path does is what keeps ONE contract for "what
         // this application did" rather than two that happen to agree.
-        const effects = valueQueueApplication(
+        const guardedEffects = guardQueueApplication(
+            state,
+            commitPrepared,
+            valueQueueApplication(commitPrepared, bound, realSummaryValuation, logger),
+            messages,
+            bound,
+        )
+        // P can share E's counter without sharing its HOLD anchor. Partition the same
+        // typed effects against the projection walk, not the ordinary baseline's timestamp.
+        const projectionAnchorIndex = resolveOverflowAnchorIndex(state, messages)
+        const projectionAnchor = messages[projectionAnchorIndex]
+        const projectionBasis = {
+            id: projectionAnchor?.info.id ?? "",
+            created: projectionAnchor?.info.time.created ?? -1,
+            held: false,
+        }
+        const projectionAccounting =
+            projectionEffect?.removalAccounting ??
+            queueRemovalAccounting(commitPrepared, guardedEffects, bound, projectionBasis)
+        projectionAccountingForApplied = projectionAccounting
+        if (projectionAccounting) {
+            projectionGuard = guardRemovalApplication(
+                state.overflowBoundEffects?.transaction?.base ?? projection.components.baseTokens,
+                projection.components.postReadingGrowth,
+                projectionAccounting,
+                projectionEffect?.beforePostTokens ??
+                    estimatePostAnchorGrowth(
+                        state,
+                        messages,
+                        {
+                            active: true,
+                            baselineCount: 0,
+                            baselineUsagePct: 0,
+                            anchorMessageId: projectionBasis.id,
+                            anchorCreatedAt: projectionBasis.created,
+                            overflowReasoningCarry: 0,
+                        },
+                        compressionOmittedMessageIds,
+                        activeOrdinaryCounter(state),
+                        true,
+                    ),
+            )
+            if (projectionGuard.withheldCredit) {
+                // Restore all credit withheld by this application. The base's normal
+                // pre-anchor adjustment is still gated by the projection walk below;
+                // an unanchored whole-view walk must not debit the same content twice.
+                withheldProjectionCredit = Math.max(
+                    0,
+                    removalTotal(projectionAccounting.pre.removed) -
+                        projectionAccounting.pre.added +
+                        removalTotal(projectionAccounting.post.removed) -
+                        projectionAccounting.post.added -
+                        projectionGuard.preDelta -
+                        projectionGuard.postDelta,
+                )
+            }
+        }
+        // Prepare the tail on the existing detached post-install projection. A required
+        // counter failure still reaches the retain-and-withhold catch before live install.
+        const projected = projectPostInstallState(
+            state,
             commitPrepared,
             bound,
-            realSummaryValuation,
-            logger,
+            Date.now(),
+            evidenceCapture,
+            config,
+            messages,
+            guardedEffects,
         )
+        const effects = prepareApplicationBaseline(guardedEffects, projected, messages)
         applied = installStagedQueue(state, commitPrepared, bound, effects, logger)
     } catch (error) {
         // `prepareStagedQueue` settles its own throws before rethrowing; settling again is
@@ -653,17 +733,18 @@ export function applyQueueOnOverflowPreflight(
     // attempt.
     const isResetApply = evidenceCapture.wasResetActive && applied.opCount > 0
     const baseTokens = baseTokensBeforeApply
-    // §6.4's "post-apply projection". `preAnchorDelta`, not `totalDelta`: this path already
-    // corrects its own count by the pre-anchor half, and the completion test must measure the
-    // figure this path actually reports rather than the explicit path's arithmetic.
+    // Ordinary occupancy and the P transaction are distinct readers. The prepared E
+    // adjustment includes its own growth; P alone uses the projection's pre-anchor delta.
     let postApplyTokens: number | null = null
-    if (baseTokens !== null) {
-        const adjusted = Math.max(0, baseTokens - applied.preAnchorDelta)
+    if (baseTokens !== null || applied.removalGuard) {
+        const adjusted = applied.removalGuard
+            ? applied.removalGuard.count
+            : baseTokens! - applied.preAnchorDelta
         postApplyTokens = adjusted
         const displayCeiling = getDisplayCeiling(state)
         const adjustedPct =
             displayCeiling > 0 ? Math.round((adjusted / displayCeiling) * 100) : null
-        if (isResetApply && adjustedPct !== null) {
+        if ((isResetApply || applied.removalGuard) && adjustedPct !== null && applied.opCount > 0) {
             // §5.1 item 4 / §6.4 — SUPERSEDE the held pre-reset baseline at the first reset
             // apply. DD-18 now preserves that baseline through reset ENTRY, and this path
             // never armed, so without this line the stale pre-reset `baselineCount` would keep
@@ -679,7 +760,7 @@ export function applyQueueOnOverflowPreflight(
             // does its damage: the body count and reasoning carry are separate summed
             // contributions to the overflow projection, so a lost carry UNDER-projects the
             // next request, the one error direction the transport floor cannot absorb.
-            armPostManagementBaseline(state, messages, adjusted, adjustedPct)
+            armPostManagementBaseline(state, messages, adjusted, adjustedPct, applied.removalGuard)
             // §6.3's second half — the held baseline's validation flag goes with it. A fresh
             // baseline is not a restored one, so a pending "validate the restored baseline"
             // check has nothing left to mean.
@@ -800,8 +881,18 @@ export function applyQueueOnOverflowPreflight(
                     ? 0
                     : projectionEffect !== null
                       ? projectionEffect.preAnchorDelta
-                      : applied.preAnchorDelta
-            appliedTo.base = Math.max(0, appliedTo.base - baseCurrencyPreAnchorDelta)
+                      : projectionAccountingForApplied
+                        ? removalTotal(projectionAccountingForApplied.pre.removed) -
+                          projectionAccountingForApplied.pre.added
+                        : applied.preAnchorDelta
+            appliedTo.base = appliedTo.base - baseCurrencyPreAnchorDelta + withheldProjectionCredit
+            if (projectionGuard?.degraded) {
+                const previousDegradation = appliedTo.degradation
+                recordDegradation(appliedTo, "removal")
+                if (!previousDegradation && appliedTo.degradation) {
+                    appliedTo.degradation.status = "removal-guard-hold"
+                }
+            }
         }
     }
     // CP-036 §4.2 — capacity evidence on the overflow path.
@@ -856,6 +947,9 @@ export function applyQueueOnOverflowPreflight(
         opCount: applied.opCount,
         totalDelta: applied.totalDelta,
         completedReset: completesReset,
+        guardedRemoval: Boolean(
+            applied.removalGuard?.withheldCredit || projectionGuard?.withheldCredit,
+        ),
     }
     markPersistPending(state, "overflow-queue-apply")
     logger.info("Overflow queue-execution applied", {

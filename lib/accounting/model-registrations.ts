@@ -550,6 +550,25 @@ export const O200K_REFERENCE_EVIDENCE_REF =
 export const GPT_EXACT_ROUTE_EVIDENCE_REF =
     "testing/model-tokenizers/cp-ctx-058/results/gpt-exact-route-post-relogin-20260919.json"
 
+// CP-ctx-065 §7.1: a class default, not exact-model qualification. In particular, the
+// body pilot does not qualify long contexts or the price of private reasoning.
+export const CLAUDE_GENERATION_CLASS_POLICY_ID = "claude-generation-class-modern"
+export const CLAUDE_GENERATION_CLASS_EVIDENCE_REF =
+    "Artifacts_Agents/relay-files/2026-09-25T15-49_report_opus55-tokenizer-pilot-results.md"
+
+export function claudeGenerationClassProfileFor(
+    identity: string | null | undefined,
+): string | null {
+    if (typeof identity !== "string") return null
+    // Recognize the namespace, family and generation, not an arbitrary digit in an alias.
+    // Older number-first names (claude-3-5-sonnet) deliberately keep their incumbent.
+    const match = /^claude[-._]([a-z]+(?:[-._][a-z]+)*)[-._](\d+)(?=$|[-._])/i.exec(identity.trim())
+    if (!match) return null
+    const major = Number(match[2])
+    if (!Number.isSafeInteger(major) || major < 5) return null
+    return match[1]!.toLowerCase() === "sonnet" ? "claudeUtokV5Sonnet" : "claudeUtokV5Opus"
+}
+
 /**
  * The identity shell shared by every `openai` roster route, extracted at L7 when the roster
  * stopped being uniform. Holding it in one place keeps the promoted and unpromoted entries

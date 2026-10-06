@@ -432,12 +432,15 @@ export async function executePruneOperation(
     let regionPlanned = 0
 
     if (pruneToolIds.length > 0) {
+        const targetMasses: Record<string, { ordinary: number; framing: number; added: number }> =
+            Object.create(null)
         const targetDeltas = calculateToolTokenReductions(
             state,
             messages,
             pruneToolIds,
             compressionOmittedMessageIds,
             { compression, active: activeView },
+            targetMasses,
         )
         tokensSaved = Object.values(targetDeltas).reduce((sum, value) => sum + value, 0)
         // CP-ctx-065: an empty execute can close the phase during pre-commit awaits.
@@ -447,6 +450,7 @@ export async function executePruneOperation(
         const staged = stageOperation(state, {
             tool: "prune",
             targetDeltas,
+            targetMasses,
             callIDs: pruneToolIds,
             plannedDelta: tokensSaved,
             origins,

@@ -1,7 +1,9 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
-import { establishTestOrdinaryEpoch } from "./ordinary-epoch-fixture.js"
+import { establishTestOrdinaryEpoch, establishTestAcceptedReading } from "./ordinary-epoch-fixture.js"
+import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
+import { estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { createSessionState as createUnestablishedSessionState } from "../lib/state/state.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
@@ -280,6 +282,18 @@ function overflowConfig(overrides: any = {}): any {
 
 function messages(parts: any[]): any[] {
     return [userMessage(), assistantWithTools(parts)]
+}
+
+// Application fixtures declare their measured basis; withholding-only fixtures stay untouched.
+function acceptOverflowReading(state: any, msgs: any[]): any {
+    const reading = msgs.findLast((m: any) => m.info.role === "assistant" && m.info.tokens)
+    assert.ok(reading, "the application has an actual usage-bearing response")
+    state.sessionId ??= reading.info.sessionID
+    Object.assign(reading.info, { providerID: state.ordinaryReadingIdentity.providerId,
+        modelID: state.ordinaryReadingIdentity.modelId })
+    reading.info.tokens.input = state.contextAwareness.lastTokenCount - reading.info.tokens.output
+    establishTestAcceptedReading(state, reading)
+    return reading
 }
 
 function injectedText(messages: any[]): string {
@@ -1438,6 +1452,7 @@ describe("queue-first overflow preflight", () => {
         state.phaseReason = "capacity-threshold"
         const target = toolPart("call-old", "read", bigOutput(500))
         const msgs = [userMessage(), assistantMessage("a-old", [target]), assistantWithTokenReading("a-anchor", 49_000)]
+        acceptOverflowReading(state, msgs)
         stagePrune(state, "call-old", 5_000)
 
         const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs, new Set<string>())
@@ -1469,10 +1484,11 @@ describe("queue-first overflow preflight", () => {
         assert.match(text, /No text tool output was withheld/)
         assert.equal(state.persistPending, true)
         assert.equal(overflowPersistReason, "overflow-queue-apply")
-        assert.equal(state.contextAwareness.postManagementBaseline, null)
+        assert.equal(state.contextAwareness.postManagementBaseline?.baselineCount, 44_000)
+        assert.equal(state.contextAwareness.postManagementBaseline?.active, true)
     })
 
-    it("keeps A-currency overflow preflight available before request B and arms no sticky baseline", () => {
+    it("keeps A-currency overflow preflight available before request B and arms an A-currency HOLD", () => {
         const modelA = {
             providerId: "anthropic",
             modelId: "alias-a",
@@ -1500,6 +1516,7 @@ describe("queue-first overflow preflight", () => {
             reading,
             current,
         ]
+        acceptOverflowReading(state, msgs)
         stagePrune(state, "call-old", 5_000)
         const currency = resolveQueueCurrencyIdentity(state, makeConfig(), msgs)
 
@@ -1518,7 +1535,9 @@ describe("queue-first overflow preflight", () => {
         assert.equal(Object.hasOwn(state.outputAuthority.outputs.revisions, "call-old"), true)
         assert.deepEqual(state.ordinaryReadingIdentity, modelA)
         assert.equal(state.stats.counterEpoch, state.ordinaryCounterEpoch)
-        assert.equal(state.contextAwareness.postManagementBaseline, null)
+        assert.equal(state.contextAwareness.postManagementBaseline?.active, true)
+        assert.equal(state.contextAwareness.postManagementBaseline?.anchorMessageId, "a-reading")
+        assert.equal(state.contextAwareness.postManagementBaseline?.baselineCount, 44_000)
     })
 
     it("retains a stale-epoch queue without degrading, then lets overflow withhold", () => {
@@ -1574,7 +1593,7 @@ describe("queue-first overflow preflight", () => {
         assert.equal(state.overflowWithheldCallIds.has("call-old"), true)
     })
 
-    it("adjusts lastTokenCount by preAnchorDelta only", () => {
+    it("publishes one growth-inclusive prepared count while preserving nominal pre/post deltas", () => {
         const state = makeState(49_000, 50_000)
         state.contextAwareness.managementPhaseActive = true
         const oldPart = toolPart("call-old", "read", bigOutput(500))
@@ -1590,16 +1609,27 @@ describe("queue-first overflow preflight", () => {
         // A genuine tail must be identifiable and later than the reading. Date.now ties
         // formerly selected lexically-greater u1; a clock tick instead exposed id-less tools.
         msgs.forEach((message, index) => { message.info.time.created = index + 1 })
+        const reading = acceptOverflowReading(state, msgs)
+        const growth = estimatePostAnchorGrowth(state, msgs, {
+            active: true, baselineCount: 49_000, baselineUsagePct: 98,
+            anchorMessageId: reading.info.id, anchorCreatedAt: reading.info.time.created,
+            overflowReasoningCarry: 0,
+        }, new Set(), activeOrdinaryCounter(state), true)
+        assert.ok(growth > 100, "the post-anchor removal fits its independently priced tail")
         stagePrune(state, "call-old", 1_000)
-        stagePrune(state, "call-new", 2_000)
+        // The post-reading body prices near 1K. A 2K debit is now deliberately guarded,
+        // so the coherent scope-control uses a debit that can actually fit its growth.
+        stagePrune(state, "call-new", 100)
 
         const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs, new Set<string>())
 
         assert.equal(applied?.preAnchorDelta, 1_000)
-        assert.equal(applied?.postAnchorDelta, 2_000)
-        assert.equal(state.contextAwareness.lastTokenCount, 48_000)
+        assert.equal(applied?.postAnchorDelta, 100)
+        assert.equal(applied?.removalGuard?.withheldCredit, false)
+        assert.equal(state.contextAwareness.lastTokenCount, 49_000 + growth - 1_100)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
-        assert.equal(state.contextAwareness.postManagementBaseline, null)
+        assert.equal(state.contextAwareness.postManagementBaseline?.baselineCount,
+            state.contextAwareness.lastTokenCount)
     })
 
     it("clock-tie discriminator: id-less actual tail retains queue; an identifiable tied user tail can apply", () => {
@@ -1612,6 +1642,7 @@ describe("queue-first overflow preflight", () => {
             // discriminator into a tautology.
             const msgs = [userMessage(), assistantMessage("a-old", [toolPart("old", "read", bigOutput(500))]), assistantWithTokenReading("a-anchor", 49_000), assistantMessage("a-new", [idlessToolPart("new", "read", bigOutput(500))])]
             msgs.forEach((message, index) => { message.info.time.created = tied ? 1 : index + 1 })
+            acceptOverflowReading(state, msgs)
             stagePrune(state, "old", 1_000)
             stagePrune(state, "new", 2_000)
             const warnings: unknown[] = []
@@ -1632,6 +1663,7 @@ describe("queue-first overflow preflight", () => {
         const queued = toolPart("call-queued", "read", bigOutput(8_000))
         const stillRaw = toolPart("call-raw", "read", bigOutput(8_000))
         const msgs = messages([queued, stillRaw])
+        acceptOverflowReading(state, msgs)
         stagePrune(state, "call-queued", 500)
 
         applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs, new Set<string>())
@@ -1707,6 +1739,7 @@ describe("queue-first overflow preflight", () => {
             assistantMessage("a-new", [toolPart("call-new", "read", "new")]),
             assistantWithTokenReading("a-anchor", 49_000),
         ]
+        acceptOverflowReading(state, msgs)
 
         const applied = applyQueueOnOverflowPreflight(state, makeConfig(), logger, msgs, new Set<string>())
         assert.ok(applied, JSON.stringify(diagnostics, (_key, value) => value instanceof Error ? { message: value.message, stack: value.stack } : value))

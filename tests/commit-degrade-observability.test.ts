@@ -4,6 +4,8 @@ import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import {
     createTestSessionState as createSessionState,
     TEST_ORDINARY_EPOCH,
+    TEST_ORDINARY_READING,
+    establishTestAcceptedReading,
 } from "./ordinary-epoch-fixture.js"
 import {
     compileQueue,
@@ -153,8 +155,10 @@ function messagesWithProvableTail(): any[] {
             info: {
                 id: "a1",
                 role: "assistant",
+                providerID: TEST_ORDINARY_READING.providerId,
+                modelID: TEST_ORDINARY_READING.modelId,
                 time: { created: 200 },
-                tokens: { input: 900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+                tokens: { input: 198_900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
             },
             parts: [
                 { type: "step-finish", id: "sf1" },
@@ -183,6 +187,7 @@ function seededWithCompress(withAuthoredKey: boolean): SessionState {
     state.sessionId = "ses_degrade"
     state.modelContextLimit = 200_000
     state.contextAwareness.lastTokenCount = 199_000
+    establishTestAcceptedReading(state, messagesWithProvableTail()[1])
     stageOperation(state, {
         tool: "compress",
         plannedDelta: 400,
@@ -216,6 +221,7 @@ describe("F-7: the compile-invalid entrance carries the single-homed degrade sig
         // here would prove the address survives by a route production can no longer rely on.
         op.preserveRefLabels = [{ ref: "preserved-ref", callID: "call-preserved" }]
         const raw = messagesWithProvableTail()
+        raw[1].info.tokens.input = 189_900 // same accepted 190K basis as the seeded count
         const preserved = {
             type: "tool",
             id: "prt_preserved",

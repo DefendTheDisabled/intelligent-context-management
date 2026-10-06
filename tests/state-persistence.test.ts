@@ -28,9 +28,11 @@ let restoreFromPersistence: any
 let createSessionState: any
 let createLegacySessionState: any
 let establishTestOrdinaryEpoch: any
+let establishTestAcceptedReading: any
 let observeTestReadingRequest: any
 let buildOrdinaryCounterEpoch: any
 let LEGACY_STATS_EPOCH: string
+let LEGACY_STRUCTURE_REVISION: string
 let updateContextUsage: any
 let applyQueueOnOverflowPreflight: any
 let markPersistPending: any
@@ -123,9 +125,11 @@ before(async () => {
     const epochFixture = await import("./ordinary-epoch-fixture.js")
     const epochModule = await import("../lib/state/ordinary-counter-epoch.js")
     establishTestOrdinaryEpoch = epochFixture.establishTestOrdinaryEpoch
+    establishTestAcceptedReading = epochFixture.establishTestAcceptedReading
     observeTestReadingRequest = epochFixture.observeTestReadingRequest
     buildOrdinaryCounterEpoch = epochModule.buildOrdinaryCounterEpoch
     LEGACY_STATS_EPOCH = epochModule.LEGACY_STATS_EPOCH
+    LEGACY_STRUCTURE_REVISION = epochModule.LEGACY_STRUCTURE_REVISION
     createLegacySessionState = () => {
         const state = stateModule.createSessionState()
         state.agentName = "test-agent"
@@ -1389,7 +1393,10 @@ describe("flush-flag race (F1)", () => {
 // ================================================================
 describe("post-management baseline persistence (CP-ICM-sticky-baseline-accounting)", () => {
     it("round-trips an active baseline; seeds last%; flags MED-2; does NOT restore managementPhaseActive", async () => {
-        const s = createSessionState()
+        // This historical pre-binding HOLD has no epoch, not an uncorroborated v3 amount.
+        const s = createLegacySessionState()
+        assert.equal(s.ordinaryCounterEpoch, null)
+        assert.equal(s.acceptedReadingBinding, null)
         s.sessionId = "pmb-roundtrip"
         s.contextAwareness.activated = true
         s.contextAwareness.managementPhaseActive = true // must NOT be restored from the baseline
@@ -1498,7 +1505,10 @@ describe("post-management baseline persistence (CP-ICM-sticky-baseline-accountin
 describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)", () => {
     // T14 — the relocated direct save captures the management decision AND the baseline together.
     it("T14 atomicity: the direct save snapshots BOTH the prune decision and the baseline", async () => {
-        const s = createSessionState()
+        // Preserve the original pre-binding history; bound v1/v3 transfer is covered separately.
+        const s = createLegacySessionState()
+        assert.equal(s.ordinaryCounterEpoch, null)
+        assert.equal(s.acceptedReadingBinding, null)
         s.sessionId = "pmb-atomic"
         s.contextAwareness.activated = true
         // A management op: the prune decision...
@@ -1972,6 +1982,11 @@ describe("save-side cadence integration (F5)", () => {
                 parts: [{ type: "step-finish", id: "sf-a2" }],
             },
         ]
+        Object.assign(messages.at(-1)!.info, {
+            providerID: state.ordinaryReadingIdentity.providerId,
+            modelID: state.ordinaryReadingIdentity.modelId,
+        })
+        establishTestAcceptedReading(state, messages.at(-1)!)
 
         const applied = applyQueueOnOverflowPreflight(
             state,
@@ -2122,7 +2137,9 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
         )
 
         assert.equal(restored.contextAwareness.postManagementBaseline?.active, true)
-        assert.equal(restored.ordinaryCounterEpoch, buildOrdinaryCounterEpoch({ ...modelA, apiModelId: null }))
+        assert.equal(restored.ordinaryCounterEpoch,
+            buildOrdinaryCounterEpoch({ ...modelA, apiModelId: null }, undefined, LEGACY_STRUCTURE_REVISION),
+            "the migrated pre-binding HOLD adopts v1, not the fresh-reading v3 default")
         assert.equal(restored.accumulationCounter, 0)
         assert.equal(restored.accumulationAnchor, undefined)
         assert.equal(restored.accumulationAnchorNeedsReset, true)

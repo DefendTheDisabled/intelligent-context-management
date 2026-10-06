@@ -61,6 +61,7 @@ import {
     validateCompressionGraph,
 } from "./compress-journal"
 import { findLastTokenizedAssistantIndex } from "../messages/overflow-protection"
+import { OrdinaryAccountingError } from "./ordinary-accounting"
 // Value import into `lib/state/*` from `lib/messages/utils`, matching the established
 // direction at `post-management-baseline.ts:4`; no cycle is closed.
 import { getInstructionBeingExecuted } from "../messages/utils"
@@ -211,6 +212,7 @@ export interface AppliedStagedOperationSummary {
 }
 
 export interface ApplyStagedQueueResult {
+    removalGuard?: import("../accounting/removal-guard").RemovalAdjustment
     /**
      * CP-ctx-058 §5.3 step 4 — which arithmetic the deltas below are actually in, carried OFF THE
      * APPLIED ARM rather than re-derived by each caller from `bound ? … : …`.
@@ -1137,6 +1139,22 @@ export function deriveEffectiveOps(
         // Signed, exactly as `compress.ts` computes it at stage time: growth must stay visible.
         const plannedDelta = liveRemoved === null ? 0 : liveRemoved - op.newSummaryTokens
 
+        const removedByMessage = op.removedByMessage ? new Map(op.removedByMessage) : undefined
+        removedByMessage?.delete(live.info.id)
+        let removedComponents = op.removedComponents
+        if (removedComponents && op.liveRemoved !== null && liveRemoved !== null) {
+            const excluded = op.liveRemoved - liveRemoved
+            const framing = Math.max(0, removedComponents.framing - excluded)
+            removedComponents = {
+                reasoning: removedComponents.reasoning,
+                framing,
+                ordinary: Math.max(
+                    0,
+                    removedComponents.ordinary - Math.max(0, excluded - removedComponents.framing),
+                ),
+            }
+        }
+
         logger.debug("Current-turn message withheld from queue application", {
             seq: op.seq,
             messageId: live.info.id,
@@ -1148,6 +1166,8 @@ export function deriveEffectiveOps(
         admit({
             ...op,
             manageableMessageIds: surviving,
+            removedComponents,
+            removedByMessage,
             liveRemoved,
             plannedDelta,
         })
@@ -2420,6 +2440,7 @@ function degradedApplicationEffects(
             perIntentSiblingDelta,
         }
     } catch (error) {
+        if (error instanceof OrdinaryAccountingError) throw error
         logger?.warn(
             "Degraded queue application could not be denominated in committed bytes — reporting the staged plan",
             { error, representation: staged.representation },
@@ -2715,6 +2736,7 @@ export function installStagedQueue(
         // CP-ctx-058 §5.3 step 4 — read off the record the deltas below came from, in the same
         // object literal, so the label and the numbers cannot be sourced differently.
         representation: applied.representation,
+        removalGuard: applied.removalGuard,
         totalDelta: applied.totalDelta,
         preAnchorDelta: applied.preAnchorDelta,
         postAnchorDelta: applied.postAnchorDelta,
@@ -2901,6 +2923,41 @@ export function compileQueue(
                 before: beforeTokensOf(op),
                 after: afterTokensOf(op),
                 credit,
+                removed:
+                    op.tool === "compress"
+                        ? (op.removedComponents ?? {
+                              ordinary: op.liveRemoved ?? 0,
+                              reasoning: 0,
+                              framing: 0,
+                          })
+                        : isRegionPrune(op) || isRegionExtractDistill(op)
+                          ? {
+                                ordinary: (isRegionPrune(op) ? op.regions : [op.region])
+                                    .filter(
+                                        (target) =>
+                                            !stagedIntents.some(
+                                                (parent) =>
+                                                    parent.tool === "compress" &&
+                                                    parent.manageableMessageIds.includes(
+                                                        target.parentMessageId,
+                                                    ),
+                                            ),
+                                    )
+                                    .reduce((sum, target) => sum + target.beforeTokens, 0),
+                                reasoning: 0,
+                                framing: 0,
+                            }
+                          : op.tool === "prune" && !isBlockPrune(op) && op.targetMasses
+                            ? (contribution?.survivingCallIds ?? op.callIDs).reduce(
+                                  (sum, id) => ({
+                                      ordinary:
+                                          sum.ordinary + (op.targetMasses![id]?.ordinary ?? 0),
+                                      reasoning: 0,
+                                      framing: sum.framing + (op.targetMasses![id]?.framing ?? 0),
+                                  }),
+                                  { ordinary: 0, reasoning: 0, framing: 0 },
+                              )
+                            : { ordinary: beforeTokensOf(op), reasoning: 0, framing: 0 },
             }
             // Pre/post-reading attribution is a BIND-time property: it depends on the exact
             // provider reading the bound candidate anchors to, which an unbound plan has no

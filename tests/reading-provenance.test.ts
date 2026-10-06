@@ -13,7 +13,9 @@ import { resetOnCompaction } from "../lib/state/utils.js"
 import { createSessionDeletedHandler } from "../lib/session-delete.js"
 import { remapCurrentForkedState } from "../lib/fork.js"
 import type { SessionForkInfo } from "../lib/fork.js"
-import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
+import { buildOrdinaryCounterEpoch, GUARDED_STRUCTURE_REVISION, LEGACY_STRUCTURE_REVISION, parseOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
+import { LEGACY_BODY_COUNTER, LEGACY_BODY_PROFILE_ID } from "../lib/accounting/legacy-body-counter.js"
+import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { handleSweepCommand } from "../lib/commands/sweep.js"
@@ -80,13 +82,24 @@ function message(s: ReturnType<typeof setup>["state"], model = A, id = "a1", cre
             reasoning: 17, cache: { read: 0, write: 0 } } },
         parts: part ? [{ type: "step-finish", id: part }] : [] }
 }
-async function bound() {
+async function bound(historicalV1 = false) {
     const env = setup()
     await env.request("a1")
     const reading = message(env.state)
     env.accept([reading])
     assert.equal(env.state.acceptedReadingBinding?.identity.apiModelId, A.apiModelId)
+    if (historicalV1) establishHistoricalV1(env.state)
     return { ...env, reading }
+}
+
+/** The CP053 historical populations predate the v3 arithmetic, even on this legacy BODY. */
+function establishHistoricalV1(state: ReturnType<typeof setup>["state"]): void {
+    const body = epochBodyDescriptor(state.ordinaryCounterEpoch)
+    assert.ok(body)
+    assert.equal(body.profileId, LEGACY_BODY_PROFILE_ID, "premise: incumbent legacy BODY")
+    const epoch = buildOrdinaryCounterEpoch(state.ordinaryReadingIdentity!, body, LEGACY_STRUCTURE_REVISION)
+    assert.ok(epoch)
+    state.ordinaryCounterEpoch = epoch
 }
 
 async function owningApplyProbe(exactReading: boolean, owned: typeof A, withID: boolean, auxiliary?: typeof A) {
@@ -514,6 +527,7 @@ async function restartBaselineProbe(options: {
     assert.equal(e.state.acceptedReadingBinding?.reading.messageId, "a1", "real enrolled transform accepted A")
     assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, A.apiModelId)
     assert.equal(e.state.contextAwareness.lastTokenCount, 900_000)
+    establishHistoricalV1(e.state)
     const epoch = e.state.ordinaryCounterEpoch
     const owner = message(e.state, A, "b1", 200, null)
     delete owner.info.tokens
@@ -661,7 +675,10 @@ describe("CP053 legacy baseline admission across actual restart", () => {
             assert.equal(e.state.contextAwareness.postManagementBaseline, null)
             assert.equal(e.state.accumulationAnchor, count)
             assert.equal(e.state.accumulationAnchorNeedsReset, false)
-            assert.ok(e.entries.slice(afterHold).some((entry) => entry.message === "Post-management baseline" && entry.details.released))
+            assert.equal(parseOrdinaryCounterEpoch(e.state.ordinaryCounterEpoch)?.structureRevision, GUARDED_STRUCTURE_REVISION)
+            // A genuine reading adopts v3, so sync retires the old HOLD at its currency gate,
+            // before the same-epoch baseline discriminator emits an ordinary "released" event.
+            assert.ok(e.entries.slice(afterHold).some((entry) => entry.message === "Ordinary counter epoch observed" && entry.details.relation === "transition"))
         })
     }
 
@@ -693,7 +710,7 @@ describe("CP053 legacy baseline admission across actual restart", () => {
     it("new exact B evidence cannot turn a saved unresolved A into equivalent currency", async () => {
         const e = await restartBaselineProbe({ changeSnapshot(raw) {
             meta(raw).acceptedReadingBinding.identity.apiModelId = null
-            meta(raw).ordinaryCounterEpoch = buildOrdinaryCounterEpoch({ ...A, apiModelId: null })
+            meta(raw).ordinaryCounterEpoch = buildOrdinaryCounterEpoch({ ...A, apiModelId: null }, LEGACY_BODY_COUNTER, LEGACY_STRUCTURE_REVISION)
         } })
         assert.ok(e.state.contextAwareness.postManagementBaseline)
         e.finish()
@@ -721,7 +738,7 @@ describe("CP053 legacy baseline admission across actual restart", () => {
         const e = await restartBaselineProbe({ changeSnapshot(raw) {
             meta(raw).acceptedReadingBinding.identity.apiModelId = null
             meta(raw).acceptedReadingBinding.conflicted = true
-            meta(raw).ordinaryCounterEpoch = buildOrdinaryCounterEpoch({ ...A, apiModelId: null })
+            meta(raw).ordinaryCounterEpoch = buildOrdinaryCounterEpoch({ ...A, apiModelId: null }, LEGACY_BODY_COUNTER, LEGACY_STRUCTURE_REVISION)
         } })
         e.finish()
         await e.run()
@@ -901,7 +918,7 @@ describe("CP053 accepted binding persistence and corroboration", () => {
     })
 
     it("roundtrips binding with epoch/managed state, independent of the newer untokenized baseline anchor", async () => {
-        const e = await bound()
+        const e = await bound(true)
         seedCurrentOutputRepresentation(e.state, { callId: "managed-control" })
         e.state.stats.totalManageTokens = 123
         e.state.accumulationAnchor = 12_000
@@ -967,7 +984,7 @@ describe("CP053 accepted binding persistence and corroboration", () => {
     })
     for (const variant of ["bare", "bad-binding", "wrong-epoch", "old-modern"] as const) {
         it(`${variant} sidecar keeps representations/stats, not invented numeric continuity`, async () => {
-            const e = await bound()
+            const e = await bound(true)
             seedCurrentOutputRepresentation(e.state, { callId: "retained" })
             e.state.stats.totalManageTokens = 99
             e.state.accumulationAnchor = 100
@@ -976,7 +993,7 @@ describe("CP053 accepted binding persistence and corroboration", () => {
             const raw: any = snapshotPersistedSessionState(e.state)
             if (variant === "bare" || variant === "old-modern") delete meta(raw).acceptedReadingBinding
             if (variant === "bad-binding") meta(raw).acceptedReadingBinding.reading.timeCreated = -1
-            if (variant === "wrong-epoch") meta(raw).ordinaryCounterEpoch = buildOrdinaryCounterEpoch(B)
+            if (variant === "wrong-epoch") meta(raw).ordinaryCounterEpoch = buildOrdinaryCounterEpoch(B, LEGACY_BODY_COUNTER, LEGACY_STRUCTURE_REVISION)
             if (variant === "old-modern") meta(raw).ordinaryCounterEpoch = meta(raw).ordinaryCounterEpoch.replace("legacy-claude2", "modern-profile")
             assert.equal(await savePersistedSessionState(e.state.sessionId!, raw, logger, { raw: [e.reading] }), true)
             const restored = createSessionState()

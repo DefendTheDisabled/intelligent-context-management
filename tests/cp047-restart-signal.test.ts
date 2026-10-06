@@ -23,7 +23,7 @@
 
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
+import { createTestSessionState as createSessionState, establishTestAcceptedReading, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import {
@@ -55,8 +55,10 @@ function messages(): any[] {
             info: {
                 id: "a1",
                 role: "assistant",
+                providerID: TEST_ORDINARY_READING.providerId,
+                modelID: TEST_ORDINARY_READING.modelId,
                 time: { created: 200 },
-                tokens: { input: 900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+                tokens: { input: 49_900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
             },
             parts: [
                 { type: "step-finish", id: "sf1" },
@@ -78,6 +80,7 @@ function seededWithQueue(): SessionState {
     state.sessionId = "ses_cp047_restart"
     state.modelContextLimit = 200_000
     state.contextAwareness.lastTokenCount = 50_000
+    establishTestAcceptedReading(state, messages()[1])
     stageOperation(state, {
         tool: "prune",
         callIDs: ["c1"],

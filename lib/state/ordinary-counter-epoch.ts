@@ -23,6 +23,14 @@ export const ORDINARY_EPOCH_MEMBER_MAX_BYTES = 512
 export const ORDINARY_EPOCH_TOTAL_MAX_BYTES = 2048
 
 export const LEGACY_STRUCTURE_REVISION = "structure-v1"
+// B1's per-message floor(0.8 R) stays in replayed-reasoning.ts. This revision adds
+// typed removal and the application guard; neither v1 nor the unlanded hotfix's v2
+// amounts may be relabelled as this arithmetic.
+export { GUARDED_STRUCTURE_REVISION } from "../accounting/removal-guard"
+import { GUARDED_STRUCTURE_REVISION } from "../accounting/removal-guard"
+export function isKnownStructureRevision(value: string): boolean {
+    return value === LEGACY_STRUCTURE_REVISION || value === GUARDED_STRUCTURE_REVISION
+}
 export const NO_BRIDGE_REVISION = "none"
 
 export interface OrdinaryCounterDescriptor {
@@ -50,7 +58,9 @@ function validMember(value: unknown): value is string {
 export function buildOrdinaryCounterEpoch(
     identity: OrdinaryReadingIdentity,
     body: OrdinaryBodyCounterDescriptor = LEGACY_BODY_COUNTER,
+    structureRevision = GUARDED_STRUCTURE_REVISION,
 ): string | null {
+    if (!isKnownStructureRevision(structureRevision)) return null
     if (!validMember(identity.providerId) || !validMember(identity.modelId)) return null
     if (identity.apiModelId !== null && !validMember(identity.apiModelId)) return null
 
@@ -63,7 +73,7 @@ export function buildOrdinaryCounterEpoch(
         bodyProfileId: body.profileId,
         algorithmRevision: body.algorithmRevision,
         assetId: body.assetId,
-        structureRevision: LEGACY_STRUCTURE_REVISION,
+        structureRevision,
         bridgeRevision: NO_BRIDGE_REVISION,
     }
     const members = [

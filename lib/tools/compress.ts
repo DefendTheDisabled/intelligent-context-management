@@ -1031,6 +1031,8 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 newSummaryTokens,
                 liveRemoved,
                 plannedDelta,
+                removedComponents: estimate?.removedComponents,
+                removedByMessage: estimate?.removedByMessage,
                 // CP-037 B-1 — carry the guard REGIME to application. C-4 above validated the
                 // current turn as it stood at STAGE time; the current turn can change before
                 // this queue applies, so the property is re-evaluated at prepare. Config is
@@ -1178,6 +1180,34 @@ const MSG_OVERHEAD = 15 // per message: role, content array, JSON syntax
 const TOOL_OVERHEAD = 65 // per tool cycle: tool_use + tool_result wrappers, base64 IDs
 const THINKING_OVERHEAD = 12 // per thinking block: content block wrapper
 
+export interface PricedRemovedMass {
+    readonly ordinary: number
+    readonly reasoning: number
+    readonly framing: number
+}
+
+export function priceRemovedMass(
+    collected: CollectedRemovedMass,
+    counter: OrdinaryBodyCounter,
+): PricedRemovedMass {
+    const body = countBody(counter, collected.contents)
+    // Preserve the incumbent ONE joined batch. Attribution uses the marginal positive
+    // reasoning contribution; a non-additive tokenizer seam never invents negative removal.
+    const reasoningBody = !collected.reasoningContents?.length
+        ? 0
+        : Math.max(0, body - countBody(counter, collected.ordinaryContents ?? collected.contents))
+    return {
+        ordinary: body - reasoningBody,
+        reasoning:
+            reasoningBody +
+            collected.replayedReasoning.reduce(
+                (sum, amount) => sum + reasoningAmountTokens(amount, "removal"),
+                0,
+            ),
+        framing: removedMassOverhead(collected),
+    }
+}
+
 /**
  * Sum the live token size of the removed messages at their CURRENT representation. `messages`
  * is the post-applyManagement() clone; only ids in `removedIds` are counted — any synthetic summary that
@@ -1204,8 +1234,8 @@ export function sumRemovedMessages(
         unwithheldActive,
         requestModel,
     )
-    return countBody(counter, collected.contents) + removedMassOverhead(collected) +
-        collected.replayedReasoning.reduce((sum, amount) => sum + reasoningAmountTokens(amount, "removal"), 0)
+    const priced = priceRemovedMass(collected, counter)
+    return priced.ordinary + priced.reasoning + priced.framing
 }
 
 /**
@@ -1231,6 +1261,8 @@ export function sumRemovedMessages(
 export interface CollectedRemovedMass {
     /** Every presented text this range removes, in walk order. Priced by the caller's currency. */
     readonly contents: string[]
+    readonly ordinaryContents?: string[]
+    readonly reasoningContents?: string[]
     readonly msgCount: number
     readonly toolCount: number
     readonly thinkingCount: number
@@ -1247,6 +1279,8 @@ export function collectRemovedMass(
     requestModel: ReplayedRequestModel | null = selectReplayedRequestModel(messages),
 ): CollectedRemovedMass {
     const contents: string[] = []
+    const ordinaryContents: string[] = []
+    const reasoningContents: string[] = []
     let msgCount = 0
     let toolCount = 0
     let thinkingCount = 0
@@ -1265,20 +1299,36 @@ export function collectRemovedMass(
             const p = part as any
             if ((p.type === "text" || p.type === "reasoning") && typeof p.text === "string") {
                 contents.push(p.text)
+                const converted =
+                    msg.info.role === "assistant" &&
+                    requestModel !== null &&
+                    (msg.info.providerID !== requestModel.providerID ||
+                        msg.info.modelID !== requestModel.modelID)
+                ;(p.type === "reasoning" && !converted ? reasoningContents : ordinaryContents).push(
+                    p.text,
+                )
                 if (p.type === "reasoning") thinkingCount++
             } else if (p.type === "tool") {
-                contents.push(
-                    ...extractOverflowPresentedToolContent(
-                        state,
-                        p as CanonicalToolPart,
-                        typeof p.callID === "string" ? unwithheldActive?.get(p.callID) : undefined,
-                    ),
+                const presented = extractOverflowPresentedToolContent(
+                    state,
+                    p as CanonicalToolPart,
+                    typeof p.callID === "string" ? unwithheldActive?.get(p.callID) : undefined,
                 )
+                contents.push(...presented)
+                ordinaryContents.push(...presented)
                 toolCount++
             }
         }
     }
-    return { contents, msgCount, toolCount, thinkingCount, replayedReasoning: reasoning }
+    return {
+        contents,
+        ordinaryContents,
+        reasoningContents,
+        msgCount,
+        toolCount,
+        thinkingCount,
+        replayedReasoning: reasoning,
+    }
 }
 
 /**
@@ -1501,7 +1551,12 @@ export function computeLiveRemoved(
     manageableMessageIds: string[],
     consumedBlockIds: number[],
     activeBlocks?: ReadonlyMap<number, CompressSummary>,
-): { liveRemoved: number; consumedSummaryTokens: number } | null {
+): {
+    liveRemoved: number
+    consumedSummaryTokens: number
+    removedComponents: PricedRemovedMass
+    removedByMessage: ReadonlyMap<string, PricedRemovedMass>
+} | null {
     const counter = selectedBodyCounter(state)
     const representation = resolveRemovedMassRepresentation(
         state,
@@ -1528,9 +1583,38 @@ export function computeLiveRemoved(
     // current membership can recover what was absorbed, because the old value is not observable
     // from the surviving array. Removing the dependency is what makes the figure queue-independent
     // and therefore correct under every one of those transitions.
-    const liveRemoved = Math.max(0, sumRemovedMessages(estimateState, removedIds, removedCopy,
-        omittedMessageIds, counter, unwithheldActive, selectReplayedRequestModel(rawMessages))) + consumedSummaryTokens
-    return { liveRemoved, consumedSummaryTokens }
+    const requestModel = selectReplayedRequestModel(rawMessages)
+    const collected = collectRemovedMass(
+        estimateState,
+        removedIds,
+        removedCopy,
+        omittedMessageIds,
+        unwithheldActive,
+        requestModel,
+    )
+    const priced = priceRemovedMass(collected, counter)
+    const removedComponents = { ...priced, ordinary: priced.ordinary + consumedSummaryTokens }
+    const removedByMessage = new Map<string, PricedRemovedMass>()
+    for (const message of removedCopy) {
+        if (!removedIds.has(message.info.id)) continue
+        removedByMessage.set(
+            message.info.id,
+            priceRemovedMass(
+                collectRemovedMass(
+                    estimateState,
+                    new Set([message.info.id]),
+                    [message],
+                    omittedMessageIds,
+                    unwithheldActive,
+                    requestModel,
+                ),
+                counter,
+            ),
+        )
+    }
+    const liveRemoved =
+        removedComponents.ordinary + removedComponents.reasoning + removedComponents.framing
+    return { liveRemoved, consumedSummaryTokens, removedComponents, removedByMessage }
 }
 
 /**

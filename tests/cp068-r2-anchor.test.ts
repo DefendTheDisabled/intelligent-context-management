@@ -17,7 +17,8 @@ import { applyOverflowProtection } from "../lib/messages/overflow-protection.js"
 import { createChatMessageTransformHandler, preflightOverflowAccounting, updateContextUsage } from "../lib/hooks.js"
 import { createSessionForkedHandler } from "../lib/fork.js"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
-import { hasLegacyOrdinaryArithmetic } from "../lib/state/ordinary-counter-epoch.js"
+import { LEGACY_BODY_PROFILE_ID } from "../lib/state/ordinary-counter-epoch.js"
+import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { DISCRIMINATING_PRIMITIVE, injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import {
@@ -60,8 +61,10 @@ async function start(kind: Kind, counts: number[], injected?: SessionState["ordi
     const sid = newSessionId(`r2${kind}`)
     const p: Proc = { kind, sid, logger: makeLogger(), state: liveState(sid, registry), msgs: [], n: 0 }
     for (const count of counts) await apply(p, p.state, push(p, count))
-    assert.equal(hasLegacyOrdinaryArithmetic(p.state.ordinaryCounterEpoch), kind === "legacy",
-        `premise: ${kind} arithmetic`)
+    const body = epochBodyDescriptor(p.state.ordinaryCounterEpoch)
+    assert.ok(body, "premise: the accepted BODY is countable")
+    assert.equal(body.profileId === LEGACY_BODY_PROFILE_ID, kind === "legacy",
+        `premise: ${kind} BODY`)
     return p
 }
 

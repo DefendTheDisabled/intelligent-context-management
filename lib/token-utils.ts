@@ -552,6 +552,7 @@ export const calculateToolTokenReductions = (
     managedToolIds: string[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     current?: { compression: CurrentCompressionSnapshot; active: ActiveRepresentationTable },
+    pricedMasses?: Record<string, { ordinary: number; framing: number; added: number }>,
 ): Readonly<Record<string, number>> => {
     // Structural overhead: API counts tool_use + tool_result wrappers, base64 IDs, and content
     // block markers not in text content. Recovered only where the successor view holds no
@@ -622,11 +623,16 @@ export const calculateToolTokenReductions = (
     const result: Record<string, number> = Object.create(null)
     for (const id of new Set(managedToolIds)) {
         let ordinary = 0
+        const mass = { ordinary: 0, framing: 0, added: 0 }
         for (const term of terms.get(id) ?? []) {
             const before = countBody(counter, term.before)
             const after = term.after === undefined ? 0 : countBody(counter, term.after)
             ordinary += Math.max(0, before - after) + (term.structure ?? 0)
+            mass.ordinary += before
+            mass.framing += term.structure ?? 0
+            mass.added += after
         }
+        if (pricedMasses) pricedMasses[id] = mass
         result[id] = ordinary
     }
     return Object.freeze(result)

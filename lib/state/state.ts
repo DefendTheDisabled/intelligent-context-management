@@ -29,6 +29,7 @@ import { restComposedPlan } from "./composed-plan"
 import {
     LEGACY_STATS_EPOCH,
     buildOrdinaryCounterEpoch,
+    parseOrdinaryCounterEpoch,
     hasLegacyOrdinaryArithmetic,
 } from "./ordinary-counter-epoch"
 import { validateAcceptedReadingBinding } from "./reading-provenance"
@@ -570,8 +571,11 @@ export async function restoreFromPersistence(
     const bindingArithmeticMatches =
         validatedBinding !== null &&
         restoredCounter !== null &&
-        buildOrdinaryCounterEpoch(validatedBinding.identity, restoredCounter) ===
-            persisted.ordinaryCounterEpoch
+        buildOrdinaryCounterEpoch(
+            validatedBinding.identity,
+            restoredCounter,
+            parseOrdinaryCounterEpoch(persisted.ordinaryCounterEpoch)?.structureRevision,
+        ) === persisted.ordinaryCounterEpoch
     // Identity evidence and arithmetic availability are independent. A valid old-profile binding
     // may identify the same historical reading, but its unavailable BODY descriptor cannot restore
     // an active epoch or numeric continuity.

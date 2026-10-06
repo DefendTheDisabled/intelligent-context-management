@@ -22,6 +22,7 @@ import {
 import {
     buildOrdinaryCounterEpoch,
     hasLegacyOrdinaryArithmetic,
+    LEGACY_STRUCTURE_REVISION,
 } from "../lib/state/ordinary-counter-epoch.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import type { OrdinaryBodyCounterDescriptor } from "../lib/accounting/ordinary-body-counter.js"
@@ -251,7 +252,12 @@ async function writeSession(descriptor: OrdinaryBodyCounterDescriptor, registry:
     state.sessionId = `ses_cp058_pop_${Math.random().toString(36).slice(2)}`
     state.modelContextLimit = 1_000_000
     state.contextAwareness.usableCapacity = 1_000_000
-    const epoch = buildOrdinaryCounterEpoch(IDENTITY, counterFor(descriptor))!
+    // These are historical L2b/retained populations, not freshly priced CP065 amounts.
+    const epoch = buildOrdinaryCounterEpoch(
+        IDENTITY,
+        counterFor(descriptor),
+        LEGACY_STRUCTURE_REVISION,
+    )!
     state.ordinaryCounterEpoch = epoch
     state.ordinaryReadingIdentity = IDENTITY
     state.acceptedReadingBinding = {
@@ -306,7 +312,7 @@ async function buildArmedState(descriptor: OrdinaryBodyCounterDescriptor | null,
     // `null` descriptor means the LEGACY route: the epoch is built over the Claude-2 counter, which
     // is exactly what `hasLegacyOrdinaryArithmetic` recognises.
     const counter = descriptor === null ? LEGACY_BODY_COUNTER : counterFor(descriptor)
-    const epoch = buildOrdinaryCounterEpoch(IDENTITY, counter)!
+    const epoch = buildOrdinaryCounterEpoch(IDENTITY, counter, LEGACY_STRUCTURE_REVISION)!
     state.ordinaryCounterEpoch = epoch
     state.ordinaryReadingIdentity = IDENTITY
     state.acceptedReadingBinding = {
@@ -931,6 +937,7 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
         modern.ordinaryCounterEpoch = buildOrdinaryCounterEpoch(
             IDENTITY,
             counterFor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR),
+            LEGACY_STRUCTURE_REVISION,
         )!
         assert.equal(
             hasLegacyOrdinaryArithmetic(modern.ordinaryCounterEpoch),
