@@ -1665,6 +1665,31 @@ Plan the renewed context, stage its operations, and review the combined result b
                     prompt.includes("stored notice text counted separately in `notices`"),
                     history || held,
                 )
+                // Built-prompt gate SHOULD-1: the start-state notice's protection (P24) is stated
+                // wherever stored notices can exist, inside the protected-user-messages passage.
+                assert.equal(
+                    prompt.includes(
+                        "**User-authored messages are protected.** So is a stored notice that holds the session's starting context. Promoting one warrants",
+                    ),
+                    history || held,
+                )
+                if (!(history || held))
+                    assert.ok(
+                        prompt.includes(
+                            "**User-authored messages are protected.** Promoting one warrants",
+                        ),
+                    )
+                const unprotected = renderSystemPrompt({
+                    distill: true,
+                    prune: true,
+                    compress: true,
+                    contextAwareness: true,
+                    modeOptimize: true,
+                    noticeHistory: history,
+                    storedNotices: history || held,
+                    protectedUserMessages: false,
+                })
+                assert.ok(!unprotected.includes("holds the session's starting context"))
                 assert.ok(
                     prompt.includes(
                         ", or delivers a protocol when you start the capability it governs.",
@@ -1705,7 +1730,7 @@ Plan the renewed context, stage its operations, and review the combined result b
         for (const text of [
             "was applied first, leaving nothing staged.",
             "overflow recovery continued",
-            "ICM's preflight projection placed the request it was preparing",
+            "ICM's preflight projection placed the request it was then preparing",
             "When ICM wrote this, management tools were licensed;",
             "All of this is as of that request; base what you do next on your current phase and headroom, which `icm-cmd context-status` reports.",
         ])

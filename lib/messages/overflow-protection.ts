@@ -917,8 +917,8 @@ export function buildOverflowDirectiveText(
             : "ICM could not withhold any text tool output from the recent active view. It opened this overflow management phase so you can recover capacity if possible:"
     const headroomLine = stored
         ? headroom >= 0
-            ? `ICM's preflight projection placed the request it was preparing ~${formatTokenCount(headroom)} under the model input limit.`
-            : `ICM's preflight projection placed the request it was preparing ~${formatTokenCount(Math.abs(headroom))} over the model input limit.`
+            ? `ICM's preflight projection placed the request it was then preparing ~${formatTokenCount(headroom)} under the model input limit.`
+            : `ICM's preflight projection placed the request it was then preparing ~${formatTokenCount(Math.abs(headroom))} over the model input limit.`
         : headroom >= 0
           ? `ICM's preflight projection places this request ~${formatTokenCount(headroom)} under the model input limit.`
           : `ICM's preflight projection places this request ~${formatTokenCount(Math.abs(headroom))} over the model input limit.`

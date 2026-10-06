@@ -14,7 +14,7 @@ A message ref is its `<icm-id>` tag, `msgNNNN`.<compound-refs> A tool output's r
 <promotion-enabled>If your assessment identifies protected content that would genuinely benefit from optimization, `icm-cmd promote <ref> [<ref> ...]` makes it eligible for the current management phase.<managed-protected> Promote managed content when it warrants further refinement.</managed-protected> Batch promotions in one call. A message ref (e.g., `icm-cmd promote msg0012`) promotes all protected content within that message, or the message itself if it is protected<blocks-protected>; a block ref (`b3`) promotes that block</blocks-protected><task-protected>; an async Task callback's message ref promotes its returned content</task-protected>. Promotion is an intentional decision requiring the same deliberation as any irreversible operation — promoted items return to protected status when management concludes.</promotion-enabled>
 
 <protected-user-messages>
-**User-authored messages are protected.** Promoting one warrants enhanced scrutiny — the message is load-bearing while the work it governs is open, and ordinary once that work is trajectory-complete. A promoted one is reachable by compress alone.
+**User-authored messages are protected.**<stored-notices> So is a stored notice that holds the session's starting context.</stored-notices> Promoting one warrants enhanced scrutiny — the message is load-bearing while the work it governs is open, and ordinary once that work is trajectory-complete. A promoted one is reachable by compress alone.
 </protected-user-messages>
 
 ICM provides CLI commands you *run directly in Bash*, like any terminal command:
