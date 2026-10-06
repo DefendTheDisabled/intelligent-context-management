@@ -151,39 +151,87 @@ function isSuppressedErroredResponse(message: WithParts): boolean {
 }
 
 /**
+ * The exact call that started the episode: the recorded message, holding the recorded part, which
+ * is that Bash call. CB-3's part-level rule, by the IDs the invoker fence resolved rather than by
+ * re-resolving the call ID across the session, so a call elsewhere that reuses the ID
+ * (message-scoped IDs on some routes) is never mistaken for it. The first-presentation check, its
+ * storage corroboration and the QF-4 row all locate the call through this one rule.
+ */
+function locateRecordedInvoker(
+    messages: readonly WithParts[],
+    invoker: ToolCallBoundary,
+): { message: WithParts | undefined; part: any } {
+    const message = messages.find((m) => m?.info?.id === invoker.messageId)
+    const part = (message?.parts ?? []).find((p: any) => p?.id === invoker.partId) as any
+    const isCall = part?.type === "tool" && part.callID === invoker.callId
+    return { message, part: isCall ? part : undefined }
+}
+
+/**
  * Is the reset call's result, with the method, in the view ICM will send? Read off the prepared
  * view itself - after management materialization and overflow withholding - so every way the
- * method can fail to arrive is observed rather than inferred: the call is gone, OpenCode will
- * suppress its errored response, the call failed before the hook (status `error`, or never
- * completed), OpenCode will send a cleared placeholder, or the output no longer holds the
- * method (overflow withheld it, or the hook never ran).
+ * method can fail to arrive is observed rather than inferred: the call is not in the view,
+ * OpenCode will suppress its errored response, the call failed before the hook (status `error`,
+ * or never completed), OpenCode will send a cleared placeholder, or the output no longer holds
+ * the method (overflow withheld it, or the hook never ran).
  */
 export function findResetPresentation(
     messages: readonly WithParts[],
     invoker: ToolCallBoundary,
 ): ResetPresentationVerdict {
-    const method = renderResetMethodBlock()
-    for (const message of messages) {
-        for (const raw of message.parts ?? []) {
-            const part = raw as any
-            if (part?.type !== "tool" || part.callID !== invoker.callId) continue
-            if (isSuppressedErroredResponse(message)) {
-                return { presented: false, cause: "errored-response-suppressed" }
-            }
-            if (part.state?.status !== "completed") {
-                return { presented: false, cause: "call-not-completed" }
-            }
-            if (part.state.time?.compacted) {
-                return { presented: false, cause: "result-cleared" }
-            }
-            const result = part.state.output
-            if (typeof result !== "string" || !result.includes(method)) {
-                return { presented: false, cause: "method-absent" }
-            }
-            return { presented: true }
-        }
+    const { message, part } = locateRecordedInvoker(messages, invoker)
+    if (!message || !part) return { presented: false, cause: "call-absent" }
+    if (isSuppressedErroredResponse(message)) {
+        return { presented: false, cause: "errored-response-suppressed" }
     }
-    return { presented: false, cause: "call-absent" }
+    if (part.state?.status !== "completed") {
+        return { presented: false, cause: "call-not-completed" }
+    }
+    if (part.state.time?.compacted) {
+        return { presented: false, cause: "result-cleared" }
+    }
+    const result = part.state.output
+    if (typeof result !== "string" || !result.includes(renderResetMethodBlock())) {
+        return { presented: false, cause: "method-absent" }
+    }
+    return { presented: true }
+}
+
+/** What host storage says of the recorded reset call. */
+export type StoredInvokerVerdict = "intact" | "gone" | "unavailable"
+
+/**
+ * Corroborate a PENDING first presentation's call against host storage, when the view this host
+ * passed lacks it and the host named no `purpose` (audit S1). That view may be the native
+ * compactor's head, which can omit a freshly stored reset result while every numbered message
+ * survives, so the numbering reconcile has nothing to corroborate; this reads for the one call.
+ *
+ * Undefined - no read - in every other case: no pending presentation, a named purpose (whose
+ * paths decide as before), or the call in the view. A settled reset is never re-read, so there is
+ * no continuous monitoring. Storage is the full stored history (a paged database read, which
+ * native compaction never narrows), so where it answers, its verdict decides both the QF-4 row
+ * and the first-presentation check before any view-dependent rule. As for the numbering
+ * corroboration, a failed or empty read is no evidence: an empty read would "confirm" every
+ * deletion at once.
+ */
+export async function corroboratePendingResetInvoker(
+    state: SessionState,
+    messages: readonly WithParts[],
+    purpose: "prompt" | "compaction" | undefined,
+    readStored: () => Promise<readonly WithParts[]>,
+): Promise<StoredInvokerVerdict | undefined> {
+    const carrier = state.resetCarrier
+    if (!carrier || !state.resetActive || !carrier.presentationPending) return undefined
+    if (purpose !== undefined) return undefined
+    if (locateRecordedInvoker(messages, carrier.invoker).part) return undefined
+    let stored: readonly WithParts[]
+    try {
+        stored = await readStored()
+    } catch {
+        return "unavailable"
+    }
+    if (stored.length === 0) return "unavailable"
+    return locateRecordedInvoker(stored, carrier.invoker).part ? "intact" : "gone"
 }
 
 /**
@@ -310,6 +358,19 @@ export type ResetPresentationOutcome = "none" | "dropped" | "deferred" | "settle
  * whose view is the older head of history rather than what the agent is sent - named by the
  * host's `purpose`, or, on a host that supplies none, recognised by the numbering reconcile
  * finding numbered messages missing from the view that host storage still holds.
+ *
+ * On a host that supplies no `purpose`, a view WITHOUT the reset call is not by itself a view
+ * the agent is sent: the native compactor's head can omit a freshly stored reset result while
+ * every numbered message survives, so the numbering reconcile finds nothing to corroborate
+ * (audit S1). The check then decides by the evidence the QF-4 row reads (`resetInvokerEvidence`
+ * with this preparation's `stored` verdict on the recorded call, from
+ * `corroboratePendingResetInvoker`): it waits unless that evidence says the call is gone, so the
+ * two never disagree on one view - and where the evidence does say gone, the QF-4 row, which runs
+ * first, has already ended the episode. A failed storage read is no evidence, so the check waits
+ * and reads again at the next preparation. No `stored` verdict on such a view means the call was
+ * in the view before this preparation's own management removed it: the view ICM sends lacks it,
+ * so it ends. A host that names the request a `"prompt"` is sending exactly this view; there an
+ * absent call is not presented, whatever removed it.
  */
 export function checkResetFirstPresentation(
     state: SessionState,
@@ -318,6 +379,7 @@ export function checkResetFirstPresentation(
     messages: readonly WithParts[],
     purpose?: "prompt" | "compaction",
     numbering?: TransformNumberingOutcome,
+    stored?: StoredInvokerVerdict,
 ): ResetPresentationOutcome {
     const partialView =
         purpose === "compaction" ||
@@ -339,10 +401,24 @@ export function checkResetFirstPresentation(
             outcome = "deferred"
         } else {
             const verdict = findResetPresentation(messages, carrier.invoker)
+            const evidence =
+                !verdict.presented &&
+                verdict.cause === "call-absent" &&
+                purpose === undefined &&
+                stored !== undefined
+                    ? resetInvokerEvidence(carrier.invoker, messages, numbering, purpose, stored)
+                    : undefined
             if (verdict.presented) {
                 carrier.presentationPending = false
                 logger.info("Reset protocol presented", { callId: carrier.invoker.callId })
                 outcome = "settled"
+            } else if (evidence !== undefined && evidence !== "gone") {
+                logger.debug("Reset first-presentation check deferred - call outside this view", {
+                    callId: carrier.invoker.callId,
+                    stored,
+                    evidence,
+                })
+                outcome = "deferred"
             } else {
                 endResetElevation(state, "protocol-not-presented", logger)
                 cause = verdict.cause
@@ -381,19 +457,25 @@ export type ResetInvokerEvidence = "survives" | "gone" | "no-evidence"
  * request's view of the older head. When the whole message is gone, a host that names the
  * request a `"prompt"` is authoritative; otherwise the deletion must be the one the numbering
  * reconcile corroborated against host storage this preparation (`reconcileTransformNumbering`).
+ *
+ * `stored` is host storage's verdict on the recorded call, read only for a pending first
+ * presentation on a host that named no purpose (`corroboratePendingResetInvoker`). Storage is the
+ * full stored history, never narrowed, so it decides where it answers: a call stored intact is
+ * outside this view, not deleted; a call storage no longer holds is gone.
  */
 export function resetInvokerEvidence(
     invoker: ToolCallBoundary,
     messages: readonly WithParts[],
     numbering: TransformNumberingOutcome | undefined,
     purpose: "prompt" | "compaction" | undefined,
+    stored?: StoredInvokerVerdict,
 ): ResetInvokerEvidence {
-    const message = messages.find((m) => m?.info?.id === invoker.messageId)
-    if (message) {
-        const part = (message.parts ?? []).find((p: any) => p?.id === invoker.partId) as any
-        if (part?.type === "tool" && part.callID === invoker.callId) return "survives"
-    }
-    if (purpose === "compaction" || !isFullStoredHistory(messages)) return "no-evidence"
+    const { message, part } = locateRecordedInvoker(messages, invoker)
+    if (part) return "survives"
+    if (purpose === "compaction") return "no-evidence"
+    if (stored === "intact") return "no-evidence"
+    if (stored === "gone") return "gone"
+    if (!isFullStoredHistory(messages)) return "no-evidence"
     // The message survives without the call: part-level cleanup, observed directly.
     if (message) return "gone"
     if (purpose === "prompt") return "gone"
@@ -414,6 +496,9 @@ export type ResetInvokerReconciliation = "absent" | "retired" | "retained" | "no
  * `init-management` row then finds that phase orphaned too, closes it and restores its latch.
  * Sited before accounting so the transition computes from the repaired grants and phase. A phase
  * reset opened itself is decided after overflow handling (`decideResetEndPhase`).
+ *
+ * `stored` is this preparation's storage verdict on a pending first presentation's call
+ * (`corroboratePendingResetInvoker`); the first-presentation check reads the same verdict.
  */
 export function reconcileResetInvoker(
     state: SessionState,
@@ -421,17 +506,19 @@ export function reconcileResetInvoker(
     messages: readonly WithParts[],
     numbering: TransformNumberingOutcome | undefined,
     purpose: "prompt" | "compaction" | undefined,
+    stored?: StoredInvokerVerdict,
 ): ResetInvokerReconciliation {
     const carrier = state.resetCarrier
     if (!carrier) return "absent"
     if (retireEndedEpisode(state, logger)) return "retired"
-    const evidence = resetInvokerEvidence(carrier.invoker, messages, numbering, purpose)
+    const evidence = resetInvokerEvidence(carrier.invoker, messages, numbering, purpose, stored)
     if (evidence === "survives") return "retained"
     if (evidence === "no-evidence") {
         logger.debug("Reset invoker not found; this history is not evidence of deletion", {
             callId: carrier.invoker.callId,
             purpose,
             numbering: numbering?.kind,
+            stored,
         })
         return "no-evidence"
     }
