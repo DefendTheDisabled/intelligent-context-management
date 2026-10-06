@@ -329,18 +329,10 @@ export async function createOrdinaryCounterRegistry(
     const synchronousFallback = options.synchronousFallback ?? true
     // Snapshot qualification before await as well as runtime dependencies. A rollback can
     // prohibit NEW selection while resolveDescriptor still serves an already-active HOLD.
-    const qualified = new Map(
-        Array.from(
-            options.registrations ?? MODEL_REGISTRATIONS,
-            ([key, registration]) => [key, Object.freeze({ ...registration })] as const,
-        ),
-    )
-    const routes = new Map(
-        Array.from(
-            options.routes ?? ROUTE_REGISTRATIONS,
-            ([key, route]) => [key, Object.freeze({ ...route })] as const,
-        ),
-    )
+    const qualified = new Map(Array.from(options.registrations ?? MODEL_REGISTRATIONS,
+        ([key, registration]) => [key, Object.freeze({ ...registration })] as const))
+    const routes = new Map(Array.from(options.routes ?? ROUTE_REGISTRATIONS,
+        ([key, route]) => [key, Object.freeze({ ...route })] as const))
     const corroborators = new Map(options.providerCorroboration ?? PROVIDER_CORROBORATION)
     const classProxies = Object.freeze([...(options.classProxies ?? DEFAULT_CLASS_PROXIES)])
     // Validate every route's optional trio as a complete group BEFORE any lookup can consult a
@@ -429,10 +421,7 @@ export async function createOrdinaryCounterRegistry(
             synchronous: preparedSynchronously.has(dependencyId),
         })
 
-    const recordFailure = (
-        dependencyId: string,
-        failure: { code: string; reason: string },
-    ): void => {
+    const recordFailure = (dependencyId: string, failure: { code: string; reason: string }): void => {
         // Cached, deliberately: a failed engine is not retried per count. Retrying inside a
         // synchronous counting region is exactly the unbounded work the invariant forbids.
         engineFailures.set(dependencyId, failure)
@@ -620,7 +609,9 @@ export async function createOrdinaryCounterRegistry(
             // still attributed to the dependency it claimed rather than escaping as a defect.
             attributedDependencyId = profile.descriptor.assetId
             publishDependency(
-                new Map([[profile.descriptor.profileId, validatePrepared(profile, candidate)]]),
+                new Map([
+                    [profile.descriptor.profileId, validatePrepared(profile, candidate)],
+                ]),
             )
             injectedDependencies.add(profile.descriptor.assetId)
         } catch (error) {
@@ -762,18 +753,13 @@ export async function createOrdinaryCounterRegistry(
         //    ONLY inside a corroboration scope this route actually records. A first-party direct
         //    provider corroborates what it reports; a gateway echoing a familiar model name does
         //    not, and must never inherit that model's qualification.
-        const corroboration = route
-            ? route.corroboration
-            : (corroborators.get(identity.providerId) ?? null)
+        const corroboration = route ? route.corroboration : corroborators.get(identity.providerId) ?? null
         const claimedApiModelId = route?.apiModelId ?? identity.apiModelId
         // The gate is whether the corroboration COVERS this claim, not whether a record exists — and
         // "covers" now includes the IDENTITY NAMESPACE. A first-party provider vouches only for the
         // identities it serves, so an `openai` route reporting `claude-opus-5` no longer reaches the
         // Claude registration here; it falls through to the class policy or the declared fallback.
-        if (
-            corroboratesReportedApiModelId(corroboration, claimedApiModelId) &&
-            claimedApiModelId !== null
-        ) {
+        if (corroboratesReportedApiModelId(corroboration, claimedApiModelId) && claimedApiModelId !== null) {
             const registration = qualified.get(claimedApiModelId)
             const own = registration === undefined ? null : modelQualificationOf(registration)
             if (own) {

@@ -30,19 +30,17 @@ import { createToolOutputRefResolver } from "../messages/tool-output-ref-resolut
 import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs, parseBoundaryId } from "../message-ids"
-import { applyManagement, deriveCurrentCompressionSnapshot } from "../messages/apply-management"
+import {
+    applyManagement,
+    deriveCurrentCompressionSnapshot,
+} from "../messages/apply-management"
 import { Logger } from "../logger"
 import type { MeasureMessageTokens } from "../state/staged-queue"
 import { isStepProtected, stepChronology } from "../state/utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { activeOrdinaryCounter, countBody, selectedBodyCounter } from "../state/ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
-import {
-    replaysEncrypted,
-    replayedReasoning,
-    reasoningAmountTokens,
-    selectReplayedRequestModel,
-} from "../messages/replayed-reasoning"
+import { replaysEncrypted, replayedReasoning, reasoningAmountTokens, selectReplayedRequestModel } from "../messages/replayed-reasoning"
 import type { ReplayedReasoning, ReplayedRequestModel } from "../messages/replayed-reasoning"
 import {
     invocationCallId,
@@ -134,23 +132,24 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             topic: tool.schema
                 .string()
                 .describe("Short label (3-5 words) for display - e.g., 'Auth System Exploration'"),
-            content: tool.schema.object({
-                startId: tool.schema
-                    .string()
-                    .describe(
-                        "Start of the inclusive range: a current msgNNNN or bN ref. Message IDs are stable within a session.",
-                    ),
-                endId: tool.schema
-                    .string()
-                    .describe(
-                        "Last message or block in the range, at or after startId. Equal message IDs define a single-message range.",
-                    ),
-                summary: tool.schema
-                    .string()
-                    .describe(
-                        "Replacement synthesis for the range's eligible content, per **Summary quality**; carries any block in the range whose (bN) ends a line. Every block in the range must be carried or named in `replace`.",
-                    ),
-            }),
+            content: tool.schema
+                .object({
+                    startId: tool.schema
+                        .string()
+                        .describe(
+                            "Start of the inclusive range: a current msgNNNN or bN ref. Message IDs are stable within a session.",
+                        ),
+                    endId: tool.schema
+                        .string()
+                        .describe(
+                            "Last message or block in the range, at or after startId. Equal message IDs define a single-message range.",
+                        ),
+                    summary: tool.schema
+                        .string()
+                        .describe(
+                            "Replacement synthesis for the range's eligible content, per **Summary quality**; carries any block in the range whose (bN) ends a line. Every block in the range must be carried or named in `replace`.",
+                        ),
+                }),
             preserve: tool.schema
                 .array(tool.schema.string())
                 .optional()
@@ -183,964 +182,939 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
 
             try {
                 await toolCtx.ask({
-                    permission: "compress",
-                    patterns: ["*"],
-                    always: ["*"],
-                    metadata: {},
+                permission: "compress",
+                patterns: ["*"],
+                always: ["*"],
+                metadata: {},
                 })
 
-                // 1. Parse + validate args
-                const compressArgs = args as CompressToolArgs
-                validateCompressArgs(compressArgs)
+            // 1. Parse + validate args
+            const compressArgs = args as CompressToolArgs
+            validateCompressArgs(compressArgs)
 
-                // 2. Fetch raw messages
-                const rawMessages = await fetchSessionMessages(client, sessionId)
+            // 2. Fetch raw messages
+            const rawMessages = await fetchSessionMessages(client, sessionId)
 
-                await ensureSessionInitialized(state, sessionId, logger, rawMessages)
+            await ensureSessionInitialized(state, sessionId, logger, rawMessages)
 
-                // 3. Assign message refs (ensures refs are current)
-                assignMessageRefs(state, rawMessages)
+            // 3. Assign message refs (ensures refs are current)
+            assignMessageRefs(state, rawMessages)
 
-                // CP-ctx-054 §4.6 — delivery chronology is absolute over the full current raw
-                // transcript, before either range boundary narrows the operation. The CP-051
-                // journal-derived omission view is the same model-view authority `countSteps` and
-                // tool-cache use. `state.currentStep` remains the comparison clock: hooks derives it
-                // from the full transform transcript, and every body/list/promotion consumer reads
-                // that same value. A fresh tool-time fetch already contains the invoking assistant's
-                // `step-start`; treating its larger total as the clock here would release holds one
-                // step before those sibling consumers.
-                const compressionSnapshotForStage = deriveCurrentCompressionSnapshot(
-                    state,
-                    rawMessages,
-                )
-                const compressionOmittedMessageIds =
-                    compressionSnapshotForStage.view.omittedMessageIds
-                const absoluteChronology = stepChronology(
-                    state,
-                    rawMessages,
-                    compressionOmittedMessageIds,
-                    { includeToolParts: true },
-                )
-                // Classify once against the same full raw snapshot. Callback delivery age is
-                // message-granular by design; synchronous outputs use the chronology's distinct
-                // mid-message part index below.
-                const asyncClassifications = classifyAsyncCallbacks(rawMessages)
+            // CP-ctx-054 §4.6 — delivery chronology is absolute over the full current raw
+            // transcript, before either range boundary narrows the operation. The CP-051
+            // journal-derived omission view is the same model-view authority `countSteps` and
+            // tool-cache use. `state.currentStep` remains the comparison clock: hooks derives it
+            // from the full transform transcript, and every body/list/promotion consumer reads
+            // that same value. A fresh tool-time fetch already contains the invoking assistant's
+            // `step-start`; treating its larger total as the clock here would release holds one
+            // step before those sibling consumers.
+            const compressionSnapshotForStage = deriveCurrentCompressionSnapshot(
+                state,
+                rawMessages,
+            )
+            const compressionOmittedMessageIds = compressionSnapshotForStage.view.omittedMessageIds
+            const absoluteChronology = stepChronology(
+                state,
+                rawMessages,
+                compressionOmittedMessageIds,
+                { includeToolParts: true },
+            )
+            // Classify once against the same full raw snapshot. Callback delivery age is
+            // message-granular by design; synchronous outputs use the chronology's distinct
+            // mid-message part index below.
+            const asyncClassifications = classifyAsyncCallbacks(rawMessages)
 
-                // 4. Build search context
-                const searchContext = buildSearchContext(
-                    state,
-                    rawMessages,
-                    compressionSnapshotForStage,
-                )
+            // 4. Build search context
+            const searchContext = buildSearchContext(state, rawMessages, compressionSnapshotForStage)
 
-                // 5. Resolve boundary IDs
-                const { startReference, endReference } = resolveBoundaryIds(
-                    searchContext,
-                    state,
-                    compressArgs.content.startId,
-                    compressArgs.content.endId,
-                )
+            // 5. Resolve boundary IDs
+            const { startReference, endReference } = resolveBoundaryIds(
+                searchContext,
+                state,
+                compressArgs.content.startId,
+                compressArgs.content.endId,
+            )
 
-                // 6. Resolve range
-                const range = resolveRange(searchContext, startReference, endReference)
+            // 6. Resolve range
+            const range = resolveRange(searchContext, startReference, endReference)
 
-                // CP-ctx-061 §3.2 item 1 — ONE raw index for the whole call, established here rather
-                // than after the preserve block, because preserve resolution is now its first
-                // consumer. Building a second index for the resolver would let two snapshots of one
-                // conversation disagree about which message holds which output.
-                const rawIndexForStageGuards = compressionSnapshotForStage.raw
-                const indexedMessage = (id: string): WithParts | undefined => {
-                    const index = rawIndexForStageGuards.messageIndexById.get(id)
-                    return index === undefined ? undefined : rawMessages[index]
-                }
+            // CP-ctx-061 §3.2 item 1 — ONE raw index for the whole call, established here rather
+            // than after the preserve block, because preserve resolution is now its first
+            // consumer. Building a second index for the resolver would let two snapshots of one
+            // conversation disagree about which message holds which output.
+            const rawIndexForStageGuards = compressionSnapshotForStage.raw
+            const indexedMessage = (id: string): WithParts | undefined => {
+                const index = rawIndexForStageGuards.messageIndexById.get(id)
+                return index === undefined ? undefined : rawMessages[index]
+            }
 
-                // 7. ICM: Filter tool messages protected in the compress relation from the range.
-                // `tools.settings.protectedTools` independently governs the body tools, while
-                // `commands.protectedTools` governs sweep. The default compress list is [] (CP-ctx-067
-                // Part A), which makes every tool name ordinary for this relation.
-                const protectedTools = ctx.config.tools.compress.protectedTools
-                const protectedToolIds = new Set<string>()
-                const manageableToolIds: string[] = []
+            // 7. ICM: Filter tool messages protected in the compress relation from the range.
+            // `tools.settings.protectedTools` independently governs the body tools, while
+            // `commands.protectedTools` governs sweep. The default compress list is [] (CP-ctx-067
+            // Part A), which makes every tool name ordinary for this relation.
+            const protectedTools = ctx.config.tools.compress.protectedTools
+            const protectedToolIds = new Set<string>()
+            const manageableToolIds: string[] = []
 
-                // Resolve preserve refs to their current identities (§5.5 — retained beside the summary)
-                //
-                // CP-ctx-061 §3.2 — IDENTITY RESOLVED IN THE COMPRESSION DOMAIN. `preserve` asks
-                // whether a named output should SURVIVE this message-range replacement;
-                // `manageableIdMap` answers whether a BODY tool may alter an output's interior.
-                // Reading the second as the first made every body-protected output — visible, in
-                // range, and explicitly NOT compress-protected — unpreservable, while the error said
-                // it was "not found in range". Compress now consults neither the map nor any
-                // protection list here; preserving an output grants no body authority and mints no
-                // promotion grant.
-                //
-                // CP-040 §4.4/§4.6 survives unchanged in what the two selector forms MEAN: a
-                // tool-output COMPOUND ref keeps that output with its message's reasoning and text,
-                // while the message's OTHER tool outputs remain compress candidates unless
-                // independently protected or preserved (CP-ctx-047 Block 11); a MESSAGE ref keeps
-                // every part of that message, which is what retains a promoted callback whose Task
-                // hold the grant has released. A callback REGION still exists below the scale compress
-                // operates at — but its SPELLING never decides, because a minted CallID fragment can
-                // be region-shaped (`task_result`, `task_r`) and name a real synchronous output.
-                //
-                // BOTH forms prove the same two things about their PARENT first: inside the selected
-                // range, and still in the model's view. Only then does a compound target enumerate
-                // siblings.
-                const preserveCallIds = new Set<string>()
-                const preserveMessageIds = new Set<string>()
-                const preserveRefLabels: Array<{ ref: string; callID: string }> = []
-                const preserveRefs = compressArgs.preserve
-                if (preserveRefs && preserveRefs.length > 0) {
-                    const rangeMessageIdSet = new Set(range.messageIds)
-                    // ONE resolver instance for this call; its parent-keyed sibling cache dies with it.
-                    const refResolver = createToolOutputRefResolver({
-                        messageIdsByRef: state.messageRefs.byRef,
-                        raw: rawIndexForStageGuards,
-                    })
-                    // THREE INTERNALLY DISTINCT CAUSES, ONE VISIBLE BODY (§4.3): unresolved sticky
-                    // mapping, parent outside the selected range, parent outside the active view. The
-                    // agent holds its own range and the visible IDs and acts identically for all
-                    // three, so the text states the one fact it lacks and invents no direction.
-                    const parentUnavailable = (ref: string): Error =>
-                        new Error(`preserve ref ${ref}: not found`)
-                    const parentIsSelectedAndCurrent = (rawId: string): boolean => {
-                        if (!rangeMessageIdSet.has(rawId)) return false
-                        const parentMessage = indexedMessage(rawId)
-                        if (!parentMessage) return false
-                        return !isMessageOutsideModelView(
-                            state,
-                            parentMessage,
-                            compressionOmittedMessageIds,
-                        )
-                    }
-                    for (const ref of preserveRefs) {
-                        if (isMessageRef(ref)) {
-                            const rawId = state.messageRefs.byRef.get(ref)
-                            if (!rawId || !parentIsSelectedAndCurrent(rawId)) {
-                                throw parentUnavailable(ref)
-                            }
-                            preserveMessageIds.add(rawId)
-                            continue
-                        }
-                        const parent = refResolver.resolveParent(ref)
-                        if (parent.kind === "invalid-ref") {
-                            throw new Error(
-                                `preserve ref ${ref}: not a valid message ref or synchronous tool-output compound ref`,
-                            )
-                        }
-                        if (parent.kind === "unknown-message") throw parentUnavailable(ref)
-                        if (!parentIsSelectedAndCurrent(parent.target.parentMessageId)) {
-                            throw parentUnavailable(ref)
-                        }
-                        // CONCRETE LOOKUP BEFORE GRAMMAR KIND. Only a genuine zero synchronous match
-                        // may reach the region verdict.
-                        const output = refResolver.resolveOutput(parent.target)
-                        if (output.kind === "output-ambiguous") {
-                            throw new Error(
-                                `preserve ref ${ref}: ambiguous, ${output.candidateCount} candidates`,
-                            )
-                        }
-                        if (output.kind === "region-ref") {
-                            throw new Error(`preserve ref ${ref}: region refs not accepted`)
-                        }
-                        if (output.kind === "output-not-found") {
-                            throw new Error(`preserve ref ${ref}: no match`)
-                        }
-                        if (!preserveCallIds.has(output.callID)) {
-                            preserveCallIds.add(output.callID)
-                            // §3.4 — a bounded DIAGNOSTIC label, never identity or policy evidence:
-                            // one entry per distinct resolved CallID, in first-submitted-ref order.
-                            preserveRefLabels.push({ ref, callID: output.callID })
-                        }
-                    }
-                }
-
-                const compressProtectsTask = protectedTools.includes("task")
-
-                // File and step holds are representation-independent hard holds, not authority
-                // grants. Derive them from raw in-range parts exactly once. File paths come directly
-                // from `part.state.input`, so FIFO cache eviction cannot withdraw the hold. Step age
-                // comes from the absolute pre-range walk above; a missing or ambiguous relation fails
-                // the containing message closed while step protection is active.
-                const hardHeldToolIds = new Set<string>()
-                const hardHeldMessageIds = new Set<string>()
-                // CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, item A/E) —
-                // ADDITIVE evidence only: `fileHeldToolIds`/`stepHeldToolIds` record the SAME two
-                // booleans this loop already computes, kept SEPARATE (rather than merged into
-                // `hardHeldToolIds` as before) so canonical parent evidence can name file-hold and
-                // step-hold as INDEPENDENT bases even though the existing `hardHeldToolIds` union
-                // below is untouched and still drives every real protection decision exactly as
-                // before.
-                const fileHeldToolIds = new Set<string>()
-                const stepHeldToolIds = new Set<string>()
-                // CP-ctx-066 P6(c) — messages this call retains by a step hold whose delivery step is
-                // KNOWN, for the empty-range refusal to name. A hold applied only because a message's
-                // step cannot be determined stays out: "delivered too recently" would be false there.
-                const knownStepHeldMessageIds = new Set<string>()
-                const stepProtectionActive = isStepProtected(state, ctx.config, state.currentStep)
-                for (let index = startReference.rawIndex; index <= endReference.rawIndex; index++) {
-                    const message = rawMessages[index]
-                    if (!message) continue
-                    if (isMessageOutsideModelView(state, message, compressionOmittedMessageIds))
-                        continue
-                    const parts = Array.isArray(message.parts) ? message.parts : []
-                    for (const part of parts) {
-                        if (part.type !== "tool") continue
-                        const fileHeld = isProtected(
-                            getFilePathsFromParameters(part.tool ?? "", part.state?.input),
-                            ctx.config.protectedFilePatterns,
-                        )
-                        const deliveryStep = absoluteChronology.toolStepAtPart.get(part)
-                        const chronologyUnknown =
-                            deliveryStep === undefined ||
-                            absoluteChronology.ambiguousMessageIds.has(message.info.id)
-                        const stepHeld =
-                            stepProtectionActive &&
-                            (chronologyUnknown || isStepProtected(state, ctx.config, deliveryStep))
-                        if (fileHeld && part.callID) fileHeldToolIds.add(part.callID)
-                        if (stepHeld && part.callID) stepHeldToolIds.add(part.callID)
-                        if (stepHeld && !chronologyUnknown)
-                            knownStepHeldMessageIds.add(message.info.id)
-                        if (!fileHeld && !stepHeld) continue
-                        hardHeldMessageIds.add(message.info.id)
-                        if (part.callID) hardHeldToolIds.add(part.callID)
-                    }
-                }
-
-                for (const toolCallId of range.toolIds) {
-                    const parent =
-                        rawIndexForStageGuards.toolsByCallId.get(toolCallId)?.parentMessageId
-                    if (parent && preserveMessageIds.has(parent)) continue
-                    const toolName = rawIndexForStageGuards.toolsByCallId.get(toolCallId)?.tool
-                    // Protection check with promotion override (§5.5)
-                    if (
-                        hardHeldToolIds.has(toolCallId) ||
-                        (toolName &&
-                            protectedTools.includes(toolName) &&
-                            !state.allPromoted &&
-                            !state.promotedCallIds.has(toolCallId))
-                    ) {
-                        protectedToolIds.add(toolCallId)
-                    } else if (preserveCallIds.has(toolCallId)) {
-                        // Preserve parameter (compound ref) - protects THIS output only. Its message is
-                        // retained because it holds a protected part, but the message's OTHER tool
-                        // outputs still fall to `manageableToolIds` below and are removed by this
-                        // compress unless separately protected (CP-ctx-047 Block 11)
-                        protectedToolIds.add(toolCallId)
-                    } else {
-                        manageableToolIds.push(toolCallId)
-                    }
-                }
-
-                if (protectedToolIds.size > 0) {
-                    logger.info(
-                        `Compress: preserved ${protectedToolIds.size} protected/preserved tool(s) within range`,
+            // Resolve preserve refs to their current identities (§5.5 — retained beside the summary)
+            //
+            // CP-ctx-061 §3.2 — IDENTITY RESOLVED IN THE COMPRESSION DOMAIN. `preserve` asks
+            // whether a named output should SURVIVE this message-range replacement;
+            // `manageableIdMap` answers whether a BODY tool may alter an output's interior.
+            // Reading the second as the first made every body-protected output — visible, in
+            // range, and explicitly NOT compress-protected — unpreservable, while the error said
+            // it was "not found in range". Compress now consults neither the map nor any
+            // protection list here; preserving an output grants no body authority and mints no
+            // promotion grant.
+            //
+            // CP-040 §4.4/§4.6 survives unchanged in what the two selector forms MEAN: a
+            // tool-output COMPOUND ref keeps that output with its message's reasoning and text,
+            // while the message's OTHER tool outputs remain compress candidates unless
+            // independently protected or preserved (CP-ctx-047 Block 11); a MESSAGE ref keeps
+            // every part of that message, which is what retains a promoted callback whose Task
+            // hold the grant has released. A callback REGION still exists below the scale compress
+            // operates at — but its SPELLING never decides, because a minted CallID fragment can
+            // be region-shaped (`task_result`, `task_r`) and name a real synchronous output.
+            //
+            // BOTH forms prove the same two things about their PARENT first: inside the selected
+            // range, and still in the model's view. Only then does a compound target enumerate
+            // siblings.
+            const preserveCallIds = new Set<string>()
+            const preserveMessageIds = new Set<string>()
+            const preserveRefLabels: Array<{ ref: string; callID: string }> = []
+            const preserveRefs = compressArgs.preserve
+            if (preserveRefs && preserveRefs.length > 0) {
+                const rangeMessageIdSet = new Set(range.messageIds)
+                // ONE resolver instance for this call; its parent-keyed sibling cache dies with it.
+                const refResolver = createToolOutputRefResolver({
+                    messageIdsByRef: state.messageRefs.byRef,
+                    raw: rawIndexForStageGuards,
+                })
+                // THREE INTERNALLY DISTINCT CAUSES, ONE VISIBLE BODY (§4.3): unresolved sticky
+                // mapping, parent outside the selected range, parent outside the active view. The
+                // agent holds its own range and the visible IDs and acts identically for all
+                // three, so the text states the one fact it lacks and invents no direction.
+                const parentUnavailable = (ref: string): Error =>
+                    new Error(`preserve ref ${ref}: not found`)
+                const parentIsSelectedAndCurrent = (rawId: string): boolean => {
+                    if (!rangeMessageIdSet.has(rawId)) return false
+                    const parentMessage = indexedMessage(rawId)
+                    if (!parentMessage) return false
+                    return !isMessageOutsideModelView(
+                        state,
+                        parentMessage,
+                        compressionOmittedMessageIds,
                     )
                 }
+                for (const ref of preserveRefs) {
+                    if (isMessageRef(ref)) {
+                        const rawId = state.messageRefs.byRef.get(ref)
+                        if (!rawId || !parentIsSelectedAndCurrent(rawId)) {
+                            throw parentUnavailable(ref)
+                        }
+                        preserveMessageIds.add(rawId)
+                        continue
+                    }
+                    const parent = refResolver.resolveParent(ref)
+                    if (parent.kind === "invalid-ref") {
+                        throw new Error(
+                            `preserve ref ${ref}: not a valid message ref or synchronous tool-output compound ref`,
+                        )
+                    }
+                    if (parent.kind === "unknown-message") throw parentUnavailable(ref)
+                    if (!parentIsSelectedAndCurrent(parent.target.parentMessageId)) {
+                        throw parentUnavailable(ref)
+                    }
+                    // CONCRETE LOOKUP BEFORE GRAMMAR KIND. Only a genuine zero synchronous match
+                    // may reach the region verdict.
+                    const output = refResolver.resolveOutput(parent.target)
+                    if (output.kind === "output-ambiguous") {
+                        throw new Error(
+                            `preserve ref ${ref}: ambiguous, ${output.candidateCount} candidates`,
+                        )
+                    }
+                    if (output.kind === "region-ref") {
+                        throw new Error(`preserve ref ${ref}: region refs not accepted`)
+                    }
+                    if (output.kind === "output-not-found") {
+                        throw new Error(`preserve ref ${ref}: no match`)
+                    }
+                    if (!preserveCallIds.has(output.callID)) {
+                        preserveCallIds.add(output.callID)
+                        // §3.4 — a bounded DIAGNOSTIC label, never identity or policy evidence:
+                        // one entry per distinct resolved CallID, in first-submitted-ref order.
+                        preserveRefLabels.push({ ref, callID: output.callID })
+                    }
+                }
+            }
 
-                // CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, items A/E) —
-                // ADDITIVE, INDEPENDENT evidence collection. Each basis below is checked on its own
-                // — not short-circuited behind the `if/else if` chains above/below — so a parent
-                // held for SEVERAL simultaneous reasons has ALL of them recorded, matching what the
-                // existing control flow's first-match short-circuit cannot express. Reads the SAME
-                // underlying facts (`protectedTools`, `state.allPromoted`/`promotedCallIds`,
-                // `ctx.config.protectedUserMessages`, `asyncClassifications`, `compressProtectsTask`,
-                // `stepProtectionActive`) the existing branches already consult; writes to none of
-                // their variables and changes no existing decision.
-                const configuredProtectedToolIds: string[] = []
-                for (const toolCallId of range.toolIds) {
-                    const toolName = rawIndexForStageGuards.toolsByCallId.get(toolCallId)?.tool
-                    if (
-                        toolName &&
+            const compressProtectsTask = protectedTools.includes("task")
+
+            // File and step holds are representation-independent hard holds, not authority
+            // grants. Derive them from raw in-range parts exactly once. File paths come directly
+            // from `part.state.input`, so FIFO cache eviction cannot withdraw the hold. Step age
+            // comes from the absolute pre-range walk above; a missing or ambiguous relation fails
+            // the containing message closed while step protection is active.
+            const hardHeldToolIds = new Set<string>()
+            const hardHeldMessageIds = new Set<string>()
+            // CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, item A/E) —
+            // ADDITIVE evidence only: `fileHeldToolIds`/`stepHeldToolIds` record the SAME two
+            // booleans this loop already computes, kept SEPARATE (rather than merged into
+            // `hardHeldToolIds` as before) so canonical parent evidence can name file-hold and
+            // step-hold as INDEPENDENT bases even though the existing `hardHeldToolIds` union
+            // below is untouched and still drives every real protection decision exactly as
+            // before.
+            const fileHeldToolIds = new Set<string>()
+            const stepHeldToolIds = new Set<string>()
+            // CP-ctx-066 P6(c) — messages this call retains by a step hold whose delivery step is
+            // KNOWN, for the empty-range refusal to name. A hold applied only because a message's
+            // step cannot be determined stays out: "delivered too recently" would be false there.
+            const knownStepHeldMessageIds = new Set<string>()
+            const stepProtectionActive = isStepProtected(state, ctx.config, state.currentStep)
+            for (let index = startReference.rawIndex; index <= endReference.rawIndex; index++) {
+                const message = rawMessages[index]
+                if (!message) continue
+                if (isMessageOutsideModelView(state, message, compressionOmittedMessageIds))
+                    continue
+                const parts = Array.isArray(message.parts) ? message.parts : []
+                for (const part of parts) {
+                    if (part.type !== "tool") continue
+                    const fileHeld = isProtected(
+                        getFilePathsFromParameters(part.tool ?? "", part.state?.input),
+                        ctx.config.protectedFilePatterns,
+                    )
+                    const deliveryStep = absoluteChronology.toolStepAtPart.get(part)
+                    const chronologyUnknown =
+                        deliveryStep === undefined ||
+                        absoluteChronology.ambiguousMessageIds.has(message.info.id)
+                    const stepHeld =
+                        stepProtectionActive &&
+                        (chronologyUnknown ||
+                            isStepProtected(state, ctx.config, deliveryStep))
+                    if (fileHeld && part.callID) fileHeldToolIds.add(part.callID)
+                    if (stepHeld && part.callID) stepHeldToolIds.add(part.callID)
+                    if (stepHeld && !chronologyUnknown) knownStepHeldMessageIds.add(message.info.id)
+                    if (!fileHeld && !stepHeld) continue
+                    hardHeldMessageIds.add(message.info.id)
+                    if (part.callID) hardHeldToolIds.add(part.callID)
+                }
+            }
+
+            for (const toolCallId of range.toolIds) {
+                const parent = rawIndexForStageGuards.toolsByCallId.get(toolCallId)?.parentMessageId
+                if (parent && preserveMessageIds.has(parent)) continue
+                const toolName = rawIndexForStageGuards.toolsByCallId.get(toolCallId)?.tool
+                // Protection check with promotion override (§5.5)
+                if (
+                    hardHeldToolIds.has(toolCallId) ||
+                    (toolName &&
                         protectedTools.includes(toolName) &&
                         !state.allPromoted &&
-                        !state.promotedCallIds.has(toolCallId)
-                    ) {
-                        configuredProtectedToolIds.push(toolCallId)
-                    }
+                        !state.promotedCallIds.has(toolCallId))
+                ) {
+                    protectedToolIds.add(toolCallId)
+                } else if (preserveCallIds.has(toolCallId)) {
+                    // Preserve parameter (compound ref) - protects THIS output only. Its message is
+                    // retained because it holds a protected part, but the message's OTHER tool
+                    // outputs still fall to `manageableToolIds` below and are removed by this
+                    // compress unless separately protected (CP-ctx-047 Block 11)
+                    protectedToolIds.add(toolCallId)
+                } else {
+                    manageableToolIds.push(toolCallId)
                 }
-                const protectedUserMessageIds: string[] = []
-                // Integration verification item 2 — SEPARATE message-scoped sets, not one collapsed
-                // `stepHeldCallback || taskHeld` list. Rev3 requires every independently applicable
-                // basis recorded: a callback held by BOTH step age and Task-name protection must
-                // yield canonical `['step-hold','callback-hold']`, not a single `callback-hold`.
-                // `callbackHeldMessageIds` is Task-hold-only (an unreleased async Task callback, or
-                // a not-yet-finalized `retryable` candidate — see the `else if` arm below, which the
-                // evidence pass previously omitted entirely because it lives outside the
-                // `isClassifiedAsyncCallback` branch this loop checks).
-                const stepHeldMessageIds: string[] = []
-                const callbackHeldMessageIds: string[] = []
-                for (const msgId of range.messageIds) {
-                    const msg = indexedMessage(msgId)
-                    if (!msg) continue
-                    if (
-                        ctx.config.protectedUserMessages &&
-                        isUserAuthoredMessage(msg) &&
-                        !state.allPromoted &&
-                        !state.promotedCallIds.has(messageGrantKey(msg.info.id))
-                    ) {
-                        protectedUserMessageIds.push(msgId)
-                    }
-                    const asyncOutcomeForEvidence = asyncClassifications.get(msgId)
-                    if (isClassifiedAsyncCallback(asyncOutcomeForEvidence)) {
-                        const deliveryStep = absoluteChronology.stepAtMessage.get(msgId)
-                        const stepHeldCallback =
-                            stepProtectionActive &&
-                            !isMessageOutsideModelView(state, msg, compressionOmittedMessageIds) &&
-                            (deliveryStep === undefined ||
-                                absoluteChronology.ambiguousMessageIds.has(msgId) ||
-                                isStepProtected(state, ctx.config, deliveryStep))
-                        const taskHeld =
-                            compressProtectsTask &&
-                            !(
-                                state.allPromoted ||
-                                state.promotedCallIds.has(
-                                    regionGrantKey(
-                                        msgId,
-                                        asyncOutcomeForEvidence.witness.partId,
-                                        asyncOutcomeForEvidence.value.regionTag,
-                                    ),
-                                )
-                            )
-                        if (stepHeldCallback) stepHeldMessageIds.push(msgId)
-                        if (taskHeld) callbackHeldMessageIds.push(msgId)
-                        // CP-ctx-066 P6(c) — the KNOWN half of `stepHeldCallback`. A hold applied
-                        // because the delivery step is missing or ambiguous is not named "delivered
-                        // too recently".
-                        if (
-                            stepHeldCallback &&
-                            deliveryStep !== undefined &&
-                            !absoluteChronology.ambiguousMessageIds.has(msgId)
-                        ) {
-                            knownStepHeldMessageIds.add(msgId)
-                        }
-                    } else if (
-                        asyncOutcomeForEvidence?.kind === "retryable" &&
-                        compressProtectsTask
-                    ) {
-                        // Mirrors the main filtering loop's own `retryable` arm below (§4.3's
-                        // fast-callback race, held with no promotion escape): a real, currently
-                        // effective hold on this message that the evidence pass must not omit
-                        // merely because it lives in a different classification branch.
-                        callbackHeldMessageIds.push(msgId)
-                    }
-                }
-                const outputAuthorityEvidence = buildOutputAuthorityEvidence(
-                    rawIndexForStageGuards,
-                    {
-                        messagePreserveIds: [...preserveMessageIds],
-                        configuredProtectedToolIds,
-                        fileHeldToolIds: [...fileHeldToolIds],
-                        stepHeldToolIds: [...stepHeldToolIds],
-                        stepHeldMessageIds,
-                        protectedUserMessageIds,
-                        callbackHeldMessageIds,
-                    },
-                )
+            }
 
-                // Filter message IDs: only remove messages where ALL tool parts are
-                // unprotected (or the message has no tool parts). Messages containing
-                // any protected tool part must be preserved to keep that content in context.
-                const manageableMessageIds: string[] = []
-                for (const msgId of range.messageIds) {
-                    const msg = indexedMessage(msgId)
-                    if (!msg) {
-                        manageableMessageIds.push(msgId)
-                        continue
-                    }
-                    if (hardHeldMessageIds.has(msgId)) {
-                        continue
-                    }
-                    // CP-037 C-3 — the user-role veto takes the shape its protected-tool sibling
-                    // above already has: a protection test with a promotion escape.
-                    //
-                    // RE-AUTHORED BY CP-040 §4.1, because the premise this comment rested on is no
-                    // longer true. It used to say `resolveRange` drops every `isIgnoredUserMessage`
-                    // message, "so ICM's own U1/U2, compress-summary carriers and all-synthetic
-                    // async Task callbacks never reach this test at all". `resolveRange` now admits
-                    // VISIBLE HOST messages (`compress-utils.ts`), so the third of those three DOES
-                    // reach here. Half the old claim survives: ICM's own U1/U2 and summary carriers
-                    // are still excluded upstream, now by `isIcmGeneratedMessage` inside
-                    // `isVisibleHostUserMessage` rather than by an all-synthetic proxy.
-                    //
-                    // What that means HERE: an all-synthetic host message — async callback,
-                    // compaction continuation, command summary, shell wrapper — reaches this test
-                    // and fails it, because it holds no part that is neither ignored nor synthetic.
-                    // So the veto does not fire and it stays ordinary message-scale manageable
-                    // content, which is exactly the §3.1.3 default CP-040 sets for host-synthetic
-                    // producers: visible and accounted, NOT covered by `protectedUserMessages`.
-                    //
-                    // DISCHARGED BY CP-040 lane 4c — the block immediately above this one. The note
-                    // that stood here said a classified callback was "compressible without its Task
-                    // hold" because no classifier existed; it exists now (lane 4b) and steps 1-3
-                    // below apply the hold. What remains true from that note is the reason the order
-                    // matters, which §4.6 states outright: if this generic role check runs FIRST,
-                    // promotion can never make a callback foldable.
-                    //
-                    // §4.6 STEPS 1-3, in the CP's order.
-                    //
-                    // Step 1-2 — recognize a classified async Task occurrence and apply logical
-                    // Task-name protection with its promotion escape. This is the same shape as the
-                    // protected-TOOL test above and the user-role test below: a protection test with
-                    // a promotion escape, reading the ONE grant datum. The grant it reads is the
-                    // region key, because that is what `icm-cmd promote msgNNNN` mints for this
-                    // class (§4.2) — a message-scale `msg:` key is a DIFFERENT class and must not
-                    // be consulted here, or a promoted user message would silently release a
-                    // callback's Task hold.
-                    const asyncOutcome = asyncClassifications.get(msgId)
-                    if (isClassifiedAsyncCallback(asyncOutcome)) {
-                        const deliveryStep = absoluteChronology.stepAtMessage.get(msgId)
-                        if (
-                            stepProtectionActive &&
-                            !isMessageOutsideModelView(state, msg, compressionOmittedMessageIds) &&
-                            (deliveryStep === undefined ||
-                                absoluteChronology.ambiguousMessageIds.has(msgId) ||
-                                isStepProtected(state, ctx.config, deliveryStep))
-                        ) {
-                            continue
-                        }
-                        const granted =
+            if (protectedToolIds.size > 0) {
+                logger.info(
+                    `Compress: preserved ${protectedToolIds.size} protected/preserved tool(s) within range`,
+                )
+            }
+
+            // CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, items A/E) —
+            // ADDITIVE, INDEPENDENT evidence collection. Each basis below is checked on its own
+            // — not short-circuited behind the `if/else if` chains above/below — so a parent
+            // held for SEVERAL simultaneous reasons has ALL of them recorded, matching what the
+            // existing control flow's first-match short-circuit cannot express. Reads the SAME
+            // underlying facts (`protectedTools`, `state.allPromoted`/`promotedCallIds`,
+            // `ctx.config.protectedUserMessages`, `asyncClassifications`, `compressProtectsTask`,
+            // `stepProtectionActive`) the existing branches already consult; writes to none of
+            // their variables and changes no existing decision.
+            const configuredProtectedToolIds: string[] = []
+            for (const toolCallId of range.toolIds) {
+                const toolName = rawIndexForStageGuards.toolsByCallId.get(toolCallId)?.tool
+                if (
+                    toolName &&
+                    protectedTools.includes(toolName) &&
+                    !state.allPromoted &&
+                    !state.promotedCallIds.has(toolCallId)
+                ) {
+                    configuredProtectedToolIds.push(toolCallId)
+                }
+            }
+            const protectedUserMessageIds: string[] = []
+            // Integration verification item 2 — SEPARATE message-scoped sets, not one collapsed
+            // `stepHeldCallback || taskHeld` list. Rev3 requires every independently applicable
+            // basis recorded: a callback held by BOTH step age and Task-name protection must
+            // yield canonical `['step-hold','callback-hold']`, not a single `callback-hold`.
+            // `callbackHeldMessageIds` is Task-hold-only (an unreleased async Task callback, or
+            // a not-yet-finalized `retryable` candidate — see the `else if` arm below, which the
+            // evidence pass previously omitted entirely because it lives outside the
+            // `isClassifiedAsyncCallback` branch this loop checks).
+            const stepHeldMessageIds: string[] = []
+            const callbackHeldMessageIds: string[] = []
+            for (const msgId of range.messageIds) {
+                const msg = indexedMessage(msgId)
+                if (!msg) continue
+                if (
+                    ctx.config.protectedUserMessages &&
+                    isUserAuthoredMessage(msg) &&
+                    !state.allPromoted &&
+                    !state.promotedCallIds.has(messageGrantKey(msg.info.id))
+                ) {
+                    protectedUserMessageIds.push(msgId)
+                }
+                const asyncOutcomeForEvidence = asyncClassifications.get(msgId)
+                if (isClassifiedAsyncCallback(asyncOutcomeForEvidence)) {
+                    const deliveryStep = absoluteChronology.stepAtMessage.get(msgId)
+                    const stepHeldCallback =
+                        stepProtectionActive &&
+                        !isMessageOutsideModelView(state, msg, compressionOmittedMessageIds) &&
+                        (deliveryStep === undefined ||
+                            absoluteChronology.ambiguousMessageIds.has(msgId) ||
+                            isStepProtected(state, ctx.config, deliveryStep))
+                    const taskHeld =
+                        compressProtectsTask &&
+                        !(
                             state.allPromoted ||
                             state.promotedCallIds.has(
                                 regionGrantKey(
                                     msgId,
-                                    asyncOutcome.witness.partId,
-                                    asyncOutcome.value.regionTag,
+                                    asyncOutcomeForEvidence.witness.partId,
+                                    asyncOutcomeForEvidence.value.regionTag,
                                 ),
                             )
-                        if (compressProtectsTask && !granted) {
-                            continue
-                        }
-                        // Promoted (or `task` unprotected): fall through. Step 4 below still decides
-                        // whether a co-part anchors it — which is why the fold is NOT unconditional
-                        // here. A decorated callback carrying genuine typed user text reaches the
-                        // user-role veto and is held there; a purely synthetic reminder co-part
-                        // leaves it all-synthetic, so the veto does not fire and it folds (§4.6).
-                    } else if (asyncOutcome?.kind === "retryable" && compressProtectsTask) {
-                        // CP-040 wave-end fix 4 — THE PRE-CLASSIFICATION WINDOW, held closed.
-                        //
-                        // `retryable` is the fast-callback race (§4.3): the callback has arrived but
-                        // the Task start claiming its child session is still in flight in THIS
-                        // snapshot. Without this branch the window inverted the CP's whole regime for
-                        // the newest message in the session — the callback is all-synthetic, so it
-                        // fails the user-role veto below, and it carries no tool part, so it reaches
-                        // `manageableMessageIds` and folds with NO promotion act; meanwhile `promote`
-                        // refuses it (`promote.ts`, "has not finalized yet"). Unprotected AND
-                        // unpromotable is the exact opposite of protected-by-default,
-                        // manageable-by-promotion, and §0.7 does not authorize it: it describes
-                        // protection as following successful 1:1 pairing and is silent here.
-                        //
-                        // REACHABLE, traced rather than assumed. `ctx.metadata()` stamps
-                        // `sessionId`/`parentSessionId` onto the still-running Task part before the
-                        // tool returns (OpenCode `tool/task.ts:591-602`), which is precisely the
-                        // in-flight shape the classifier keys `retryable` on; and
-                        // `injectBackgroundResult` delivers the callback by PROMPTING the parent
-                        // session (`:883-895`), which opens a turn and therefore a transform. The two
-                        // paths are independent, so a snapshot holding both is not excluded by
-                        // construction. Unreachability could not be shown, and the classifier carries
-                        // a dedicated branch for this state — so the fail-closed reading governs.
-                        //
-                        // NO PROMOTION ESCAPE, deliberately: there is nothing to promote yet. A
-                        // region key needs a validated witness and region tag, and `retryable` has
-                        // neither. `allPromoted` does not release it either, for the same reason —
-                        // it means every PROMOTABLE occurrence is promoted, and this one is not.
-                        // The hold is transient by construction: it lifts the moment the source
-                        // finalizes, exactly as step protection does.
-                        continue
-                    }
-
-                    // Step 3 — explicit `preserve` for the callback's own `msgNNNN`. Placed after
-                    // Task protection to match §4.6's stated order; both outcomes are "anchor", so
-                    // the order changes which reason applies rather than the result.
-                    if (preserveMessageIds.has(msgId)) {
-                        continue
-                    }
-
+                        )
+                    if (stepHeldCallback) stepHeldMessageIds.push(msgId)
+                    if (taskHeld) callbackHeldMessageIds.push(msgId)
+                    // CP-ctx-066 P6(c) — the KNOWN half of `stepHeldCallback`. A hold applied
+                    // because the delivery step is missing or ambiguous is not named "delivered
+                    // too recently".
                     if (
-                        ctx.config.protectedUserMessages &&
-                        isUserAuthoredMessage(msg) &&
-                        !state.allPromoted &&
-                        !state.promotedCallIds.has(messageGrantKey(msg.info.id))
+                        stepHeldCallback &&
+                        deliveryStep !== undefined &&
+                        !absoluteChronology.ambiguousMessageIds.has(msgId)
+                    ) {
+                        knownStepHeldMessageIds.add(msgId)
+                    }
+                } else if (asyncOutcomeForEvidence?.kind === "retryable" && compressProtectsTask) {
+                    // Mirrors the main filtering loop's own `retryable` arm below (§4.3's
+                    // fast-callback race, held with no promotion escape): a real, currently
+                    // effective hold on this message that the evidence pass must not omit
+                    // merely because it lives in a different classification branch.
+                    callbackHeldMessageIds.push(msgId)
+                }
+            }
+            const outputAuthorityEvidence = buildOutputAuthorityEvidence(rawIndexForStageGuards, {
+                messagePreserveIds: [...preserveMessageIds],
+                configuredProtectedToolIds,
+                fileHeldToolIds: [...fileHeldToolIds],
+                stepHeldToolIds: [...stepHeldToolIds],
+                stepHeldMessageIds,
+                protectedUserMessageIds,
+                callbackHeldMessageIds,
+            })
+
+            // Filter message IDs: only remove messages where ALL tool parts are
+            // unprotected (or the message has no tool parts). Messages containing
+            // any protected tool part must be preserved to keep that content in context.
+            const manageableMessageIds: string[] = []
+            for (const msgId of range.messageIds) {
+                const msg = indexedMessage(msgId)
+                if (!msg) {
+                    manageableMessageIds.push(msgId)
+                    continue
+                }
+                if (hardHeldMessageIds.has(msgId)) {
+                    continue
+                }
+                // CP-037 C-3 — the user-role veto takes the shape its protected-tool sibling
+                // above already has: a protection test with a promotion escape.
+                //
+                // RE-AUTHORED BY CP-040 §4.1, because the premise this comment rested on is no
+                // longer true. It used to say `resolveRange` drops every `isIgnoredUserMessage`
+                // message, "so ICM's own U1/U2, compress-summary carriers and all-synthetic
+                // async Task callbacks never reach this test at all". `resolveRange` now admits
+                // VISIBLE HOST messages (`compress-utils.ts`), so the third of those three DOES
+                // reach here. Half the old claim survives: ICM's own U1/U2 and summary carriers
+                // are still excluded upstream, now by `isIcmGeneratedMessage` inside
+                // `isVisibleHostUserMessage` rather than by an all-synthetic proxy.
+                //
+                // What that means HERE: an all-synthetic host message — async callback,
+                // compaction continuation, command summary, shell wrapper — reaches this test
+                // and fails it, because it holds no part that is neither ignored nor synthetic.
+                // So the veto does not fire and it stays ordinary message-scale manageable
+                // content, which is exactly the §3.1.3 default CP-040 sets for host-synthetic
+                // producers: visible and accounted, NOT covered by `protectedUserMessages`.
+                //
+                // DISCHARGED BY CP-040 lane 4c — the block immediately above this one. The note
+                // that stood here said a classified callback was "compressible without its Task
+                // hold" because no classifier existed; it exists now (lane 4b) and steps 1-3
+                // below apply the hold. What remains true from that note is the reason the order
+                // matters, which §4.6 states outright: if this generic role check runs FIRST,
+                // promotion can never make a callback foldable.
+                //
+                // §4.6 STEPS 1-3, in the CP's order.
+                //
+                // Step 1-2 — recognize a classified async Task occurrence and apply logical
+                // Task-name protection with its promotion escape. This is the same shape as the
+                // protected-TOOL test above and the user-role test below: a protection test with
+                // a promotion escape, reading the ONE grant datum. The grant it reads is the
+                // region key, because that is what `icm-cmd promote msgNNNN` mints for this
+                // class (§4.2) — a message-scale `msg:` key is a DIFFERENT class and must not
+                // be consulted here, or a promoted user message would silently release a
+                // callback's Task hold.
+                const asyncOutcome = asyncClassifications.get(msgId)
+                if (isClassifiedAsyncCallback(asyncOutcome)) {
+                    const deliveryStep = absoluteChronology.stepAtMessage.get(msgId)
+                    if (
+                        stepProtectionActive &&
+                        !isMessageOutsideModelView(
+                            state,
+                            msg,
+                            compressionOmittedMessageIds,
+                        ) &&
+                        (deliveryStep === undefined ||
+                            absoluteChronology.ambiguousMessageIds.has(msgId) ||
+                            isStepProtected(state, ctx.config, deliveryStep))
                     ) {
                         continue
                     }
-                    const parts = Array.isArray(msg.parts) ? msg.parts : []
-                    const hasProtectedPart = parts.some(
-                        (part) =>
-                            part.type === "tool" &&
-                            part.callID &&
-                            protectedToolIds.has(part.callID),
-                    )
-                    if (!hasProtectedPart) {
-                        manageableMessageIds.push(msgId)
-                    }
-                }
-
-                // CP-037 C-4 — the current-turn re-check, REQUIRED and validation-time.
-                //
-                // This is the ONLY current-turn guard on the reset path. Under `allPromoted` the
-                // veto's `!state.allPromoted` conjunct short-circuits, so every user-authored
-                // message is selectable with NO per-message promotion act — which means C-2's
-                // promotion-time guard never runs there. This stands between the agent and
-                // compressing the instruction it is executing, on the path that sweeps widest.
-                //
-                // It rejects the WHOLE operation rather than dropping the message from the
-                // selection: a silent drop would leave the agent believing it had consolidated a
-                // range it had not, and §3.4 makes this the one guard that is not
-                // judgment-mediated.
-                //
-                // Scoped to `protectedUserMessages` deliberately. That key is what constitutes
-                // user messages as a protected class at all, and this guard is the innermost floor
-                // of that class's protection; an operator who turns it off has said to treat user
-                // messages as ordinary content, and T-10 requires that configuration to behave as
-                // it does today.
-                //
-                // CP-040 §4.1 — SELECTS BY AUTHORSHIP, not by position, and this guard is the one
-                // that made the distinction load-bearing. Reading `getLastUserMessage` here failed
-                // in BOTH directions once a delivered async task return occupies the last user-role
-                // position: (1) over-protection — it refused every range covering the callback,
-                // making §4.2's promotion path and §4.6's foldable outcome unreachable for the
-                // common case; and (2) fail-open — with the callback selected, the user's actual
-                // instruction is no longer "the current turn", so this guard and B-1 both go inert
-                // and the instruction becomes compressible. A reset-path guard sweep found nothing
-                // else protecting it. The user ruled 2026-08-26 that a task return is protected as
-                // a task return — by promotion — and is not user direction; that ruling is what
-                // separates the two regimes here.
-                //
-                // A conjunct on the already-selected message was considered and rejected: it closes
-                // (1) only, and VOIDS §3.4 for the authored class whenever a host-synthetic message
-                // sits last. Re-selecting on authorship preserves §3.4 exactly.
-                if (ctx.config.protectedUserMessages) {
-                    const instruction = getInstructionBeingExecuted(rawMessages)
-                    if (instruction && manageableMessageIds.includes(instruction.info.id)) {
-                        // Interpolate the ref the agent needs to ACT on. A refusal arrives at a
-                        // moment of blocked action, and on a wide reset sweep the boundary is
-                        // exactly what must be re-issued — naming the constraint without the handle
-                        // makes the recipient re-derive it. The sibling `preserve` error two blocks
-                        // up already interpolates. No plumbing: the raw ID is in hand and
-                        // `messageRefs.byRawId` is the same state this function already reads.
-                        const ref = state.messageRefs.byRawId.get(instruction.info.id)
-                        const named = ref ? ` (${ref})` : ""
-                        throw new Error(
-                            `Compress failed: the range covers the instruction you are currently executing${named}, which cannot be compressed. No changes applied. End the range before that message.`,
+                    const granted =
+                        state.allPromoted ||
+                        state.promotedCallIds.has(
+                            regionGrantKey(
+                                msgId,
+                                asyncOutcome.witness.partId,
+                                asyncOutcome.value.regionTag,
+                            ),
                         )
+                    if (compressProtectsTask && !granted) {
+                        continue
                     }
+                    // Promoted (or `task` unprotected): fall through. Step 4 below still decides
+                    // whether a co-part anchors it — which is why the fold is NOT unconditional
+                    // here. A decorated callback carrying genuine typed user text reaches the
+                    // user-role veto and is held there; a purely synthetic reminder co-part
+                    // leaves it all-synthetic, so the veto does not fire and it folds (§4.6).
+                } else if (asyncOutcome?.kind === "retryable" && compressProtectsTask) {
+                    // CP-040 wave-end fix 4 — THE PRE-CLASSIFICATION WINDOW, held closed.
+                    //
+                    // `retryable` is the fast-callback race (§4.3): the callback has arrived but
+                    // the Task start claiming its child session is still in flight in THIS
+                    // snapshot. Without this branch the window inverted the CP's whole regime for
+                    // the newest message in the session — the callback is all-synthetic, so it
+                    // fails the user-role veto below, and it carries no tool part, so it reaches
+                    // `manageableMessageIds` and folds with NO promotion act; meanwhile `promote`
+                    // refuses it (`promote.ts`, "has not finalized yet"). Unprotected AND
+                    // unpromotable is the exact opposite of protected-by-default,
+                    // manageable-by-promotion, and §0.7 does not authorize it: it describes
+                    // protection as following successful 1:1 pairing and is silent here.
+                    //
+                    // REACHABLE, traced rather than assumed. `ctx.metadata()` stamps
+                    // `sessionId`/`parentSessionId` onto the still-running Task part before the
+                    // tool returns (OpenCode `tool/task.ts:591-602`), which is precisely the
+                    // in-flight shape the classifier keys `retryable` on; and
+                    // `injectBackgroundResult` delivers the callback by PROMPTING the parent
+                    // session (`:883-895`), which opens a turn and therefore a transform. The two
+                    // paths are independent, so a snapshot holding both is not excluded by
+                    // construction. Unreachability could not be shown, and the classifier carries
+                    // a dedicated branch for this state — so the fail-closed reading governs.
+                    //
+                    // NO PROMOTION ESCAPE, deliberately: there is nothing to promote yet. A
+                    // region key needs a validated witness and region tag, and `retryable` has
+                    // neither. `allPromoted` does not release it either, for the same reason —
+                    // it means every PROMOTABLE occurrence is promoted, and this one is not.
+                    // The hold is transient by construction: it lifts the moment the source
+                    // finalizes, exactly as step protection does.
+                    continue
                 }
 
-                // Empty-removal-set guard (§1.3.5 / DD-4): if every item in range is retained by
-                // relation protection, a file/step hold, or `preserve`, compress would only inject
-                // a summary → net GROWTH. ICM preserves at message-level granularity, so a tight
-                // held range is genuinely empty. Error with actionable feedback rather than grow.
-                if (manageableMessageIds.length === 0 && manageableToolIds.length === 0) {
-                    const refusal =
-                        "Nothing to compress in range — every message and tool output is retained by compress protection, user-message protection, a file-pattern or step hold, or `preserve`. No changes applied. Choose a range containing at least one eligible message or tool output."
-                    // CP-ctx-066 P6(c) — when a step hold with a KNOWN delivery step retains part of
-                    // the range, say where it starts, so the agent can end the range before that
-                    // message or wait. The cause-complete refusal stays one literal, byte-identical;
-                    // the sentence goes after its list of causes. A hold assumed only because a
-                    // message's step cannot be determined is not in the set, and its refusal is
-                    // unchanged.
-                    const firstHeld = range.messageIds.find((id) => knownStepHeldMessageIds.has(id))
-                    const heldRef =
-                        firstHeld === undefined
-                            ? undefined
-                            : state.messageRefs.byRawId.get(firstHeld)
-                    if (heldRef === undefined) throw new Error(refusal)
-                    const causesEnd = refusal.indexOf("`preserve`.") + "`preserve`.".length
+                // Step 3 — explicit `preserve` for the callback's own `msgNNNN`. Placed after
+                // Task protection to match §4.6's stated order; both outcomes are "anchor", so
+                // the order changes which reason applies rather than the result.
+                if (preserveMessageIds.has(msgId)) {
+                    continue
+                }
+
+                if (
+                    ctx.config.protectedUserMessages &&
+                    isUserAuthoredMessage(msg) &&
+                    !state.allPromoted &&
+                    !state.promotedCallIds.has(messageGrantKey(msg.info.id))
+                ) {
+                    continue
+                }
+                const parts = Array.isArray(msg.parts) ? msg.parts : []
+                const hasProtectedPart = parts.some(
+                    (part) =>
+                        part.type === "tool" && part.callID && protectedToolIds.has(part.callID),
+                )
+                if (!hasProtectedPart) {
+                    manageableMessageIds.push(msgId)
+                }
+            }
+
+            // CP-037 C-4 — the current-turn re-check, REQUIRED and validation-time.
+            //
+            // This is the ONLY current-turn guard on the reset path. Under `allPromoted` the
+            // veto's `!state.allPromoted` conjunct short-circuits, so every user-authored
+            // message is selectable with NO per-message promotion act — which means C-2's
+            // promotion-time guard never runs there. This stands between the agent and
+            // compressing the instruction it is executing, on the path that sweeps widest.
+            //
+            // It rejects the WHOLE operation rather than dropping the message from the
+            // selection: a silent drop would leave the agent believing it had consolidated a
+            // range it had not, and §3.4 makes this the one guard that is not
+            // judgment-mediated.
+            //
+            // Scoped to `protectedUserMessages` deliberately. That key is what constitutes
+            // user messages as a protected class at all, and this guard is the innermost floor
+            // of that class's protection; an operator who turns it off has said to treat user
+            // messages as ordinary content, and T-10 requires that configuration to behave as
+            // it does today.
+            //
+            // CP-040 §4.1 — SELECTS BY AUTHORSHIP, not by position, and this guard is the one
+            // that made the distinction load-bearing. Reading `getLastUserMessage` here failed
+            // in BOTH directions once a delivered async task return occupies the last user-role
+            // position: (1) over-protection — it refused every range covering the callback,
+            // making §4.2's promotion path and §4.6's foldable outcome unreachable for the
+            // common case; and (2) fail-open — with the callback selected, the user's actual
+            // instruction is no longer "the current turn", so this guard and B-1 both go inert
+            // and the instruction becomes compressible. A reset-path guard sweep found nothing
+            // else protecting it. The user ruled 2026-08-26 that a task return is protected as
+            // a task return — by promotion — and is not user direction; that ruling is what
+            // separates the two regimes here.
+            //
+            // A conjunct on the already-selected message was considered and rejected: it closes
+            // (1) only, and VOIDS §3.4 for the authored class whenever a host-synthetic message
+            // sits last. Re-selecting on authorship preserves §3.4 exactly.
+            if (ctx.config.protectedUserMessages) {
+                const instruction = getInstructionBeingExecuted(rawMessages)
+                if (instruction && manageableMessageIds.includes(instruction.info.id)) {
+                    // Interpolate the ref the agent needs to ACT on. A refusal arrives at a
+                    // moment of blocked action, and on a wide reset sweep the boundary is
+                    // exactly what must be re-issued — naming the constraint without the handle
+                    // makes the recipient re-derive it. The sibling `preserve` error two blocks
+                    // up already interpolates. No plumbing: the raw ID is in hand and
+                    // `messageRefs.byRawId` is the same state this function already reads.
+                    const ref = state.messageRefs.byRawId.get(instruction.info.id)
+                    const named = ref ? ` (${ref})` : ""
                     throw new Error(
-                        `${refusal.slice(0, causesEnd)} From \`${heldRef}\` on, this range holds outputs delivered too recently to manage; step protection clears on its own.${refusal.slice(causesEnd)}`,
+                        `Compress failed: the range covers the instruction you are currently executing${named}, which cannot be compressed. No changes applied. End the range before that message.`,
                     )
                 }
+            }
 
-                // 8. Resolve anchor message ID
-                const anchorMessageId = resolveAnchorMessageId(range.startReference)
+            // Empty-removal-set guard (§1.3.5 / DD-4): if every item in range is retained by
+            // relation protection, a file/step hold, or `preserve`, compress would only inject
+            // a summary → net GROWTH. ICM preserves at message-level granularity, so a tight
+            // held range is genuinely empty. Error with actionable feedback rather than grow.
+            if (manageableMessageIds.length === 0 && manageableToolIds.length === 0) {
+                const refusal =
+                    "Nothing to compress in range — every message and tool output is retained by compress protection, user-message protection, a file-pattern or step hold, or `preserve`. No changes applied. Choose a range containing at least one eligible message or tool output."
+                // CP-ctx-066 P6(c) — when a step hold with a KNOWN delivery step retains part of
+                // the range, say where it starts, so the agent can end the range before that
+                // message or wait. The cause-complete refusal stays one literal, byte-identical;
+                // the sentence goes after its list of causes. A hold assumed only because a
+                // message's step cannot be determined is not in the set, and its refusal is
+                // unchanged.
+                const firstHeld = range.messageIds.find((id) => knownStepHeldMessageIds.has(id))
+                const heldRef =
+                    firstHeld === undefined ? undefined : state.messageRefs.byRawId.get(firstHeld)
+                if (heldRef === undefined) throw new Error(refusal)
+                const causesEnd = refusal.indexOf("`preserve`.") + "`preserve`.".length
+                throw new Error(
+                    `${refusal.slice(0, causesEnd)} From \`${heldRef}\` on, this range holds outputs delivered too recently to manage; step protection clears on its own.${refusal.slice(causesEnd)}`,
+                )
+            }
 
-                // CP-033 §4.2 — resolve `replace` to canonical block IDs, then check eligibility.
-                //
-                // Eligibility is checked HERE rather than inside `validateSummaryPlaceholders`
-                // because that validator is pure over the summary and the range, while eligibility
-                // is a fact about the promotion grant. The split matches the authority model:
-                // `replace` names what this operation DOES to a block; the grant decides whether it
-                // MAY. Reading `allPromoted` first is what gives reset block reach with no
-                // reset-specific machinery.
-                //
-                // CP-ctx-067 Part A — the grant is consulted only while `protectedCompressedBlocks` is
-                // on. Off, naming a block in `replace` is itself the deliberate act; the schema still
-                // requires every in-range block to be carried or named, so a rewrite is never implicit.
-                const blocksProtected = compressedBlocksProtected(ctx.config)
-                const replaceBlockIds: number[] = []
-                for (const ref of compressArgs.replace ?? []) {
-                    const blockId = parseBlockRef(ref)
-                    if (blockId === null) {
-                        throw new Error(
-                            `Compress failed: "${ref}" is not a compressed-block ID. Use the canonical form, e.g. b3. No changes applied.`,
-                        )
-                    }
-                    if (
-                        blocksProtected &&
-                        !state.allPromoted &&
-                        !state.promotedCallIds.has(blockGrantKey(blockId))
-                    ) {
-                        throw new Error(
-                            `Compress failed: b${blockId} is not eligible for management. Make it eligible with \`icm-cmd promote b${blockId}\`, or carry its text with (b${blockId}) instead. No changes applied.`,
-                        )
-                    }
-                    // Staged-ownership is NOT checked here. It moved to one check over every
-                    // CONSUMED block, after injection — see `assertNotAlreadyStaged` below. Checking
-                    // it here reached only `replace` and missed the carry path entirely, which is
-                    // the ordinary one.
-                    replaceBlockIds.push(blockId)
-                }
+            // 8. Resolve anchor message ID
+            const anchorMessageId = resolveAnchorMessageId(range.startReference)
 
-                // 9-10. Parse and validate block placeholders from summary
-                const parsedPlaceholders = parseBlockPlaceholders(compressArgs.content.summary)
-                // CP-ctx-063 C4 — the ONLY logging this CP adds, deliberately in the shape the
-                // successor observability CP's R1 proposes, so that general contract absorbs it
-                // without a rewrite. The 17 silent tool classes and 8 silent CLI classes its sweep
-                // enumerated are the successor's, not this CP's. `compress-utils.ts` imports no
-                // logger and should not start; the session-scoped logger already exists here.
-                //
-                // MEASUREMENT as much as diagnosis. Compress writes no invocation line and no
-                // refusal line, so the only trace of a placeholder rejection is an orphaned
-                // `preserved N protected/preserved tool(s)` INFO — itself conditional on the range
-                // holding a protected output, so a rejection in a clean range leaves literally no
-                // line. This class's frequency is therefore unmeasurable from the operator log, and
-                // C1's effect could not be confirmed in the field without this.
-                //
-                // WHAT IT CANNOT COUNT, so the log is not over-read: the C1 residual. A line-final
-                // prose reference naming an IN-RANGE block validates, stages, and throws nothing —
-                // it emits no refusal and is indistinguishable here from an intended carry. This
-                // counts refusals, which is what shows the rule being misapplied in the LOUD
-                // direction; the silent direction would need the authored summary compared against
-                // the agent's intent, which no log line can do.
-                try {
-                    validateSummaryPlaceholders(
-                        parsedPlaceholders,
-                        range.requiredBlockIds,
-                        searchContext.summaryByBlockId,
-                        replaceBlockIds,
+            // CP-033 §4.2 — resolve `replace` to canonical block IDs, then check eligibility.
+            //
+            // Eligibility is checked HERE rather than inside `validateSummaryPlaceholders`
+            // because that validator is pure over the summary and the range, while eligibility
+            // is a fact about the promotion grant. The split matches the authority model:
+            // `replace` names what this operation DOES to a block; the grant decides whether it
+            // MAY. Reading `allPromoted` first is what gives reset block reach with no
+            // reset-specific machinery.
+            //
+            // CP-ctx-067 Part A — the grant is consulted only while `protectedCompressedBlocks` is
+            // on. Off, naming a block in `replace` is itself the deliberate act; the schema still
+            // requires every in-range block to be carried or named, so a rewrite is never implicit.
+            const blocksProtected = compressedBlocksProtected(ctx.config)
+            const replaceBlockIds: number[] = []
+            for (const ref of compressArgs.replace ?? []) {
+                const blockId = parseBlockRef(ref)
+                if (blockId === null) {
+                    throw new Error(
+                        `Compress failed: "${ref}" is not a compressed-block ID. Use the canonical form, e.g. b3. No changes applied.`,
                     )
-                } catch (error) {
-                    const refusal = (error as Error)?.message
-                    logger.info("compress refused - block placeholder", {
-                        range: `${boundaryRefForLog(compressArgs.content.startId)}→${boundaryRefForLog(compressArgs.content.endId)}`,
-                        required: range.requiredBlockIds,
-                        carried: parsedPlaceholders.map((p) => p.blockId),
-                        replace: replaceBlockIds,
-                        // `undefined` rather than `""` when absent, so `formatData`'s skip-on-nullish
-                        // branch still drops the field exactly as it did before C4 was made
-                        // one-line-safe.
-                        message: typeof refusal === "string" ? toSingleLogLine(refusal) : undefined,
-                    })
-                    throw error
                 }
+                if (
+                    blocksProtected &&
+                    !state.allPromoted &&
+                    !state.promotedCallIds.has(blockGrantKey(blockId))
+                ) {
+                    throw new Error(
+                        `Compress failed: b${blockId} is not eligible for management. Make it eligible with \`icm-cmd promote b${blockId}\`, or carry its text with (b${blockId}) instead. No changes applied.`,
+                    )
+                }
+                // Staged-ownership is NOT checked here. It moved to one check over every
+                // CONSUMED block, after injection — see `assertNotAlreadyStaged` below. Checking
+                // it here reached only `replace` and missed the carry path entirely, which is
+                // the ordinary one.
+                replaceBlockIds.push(blockId)
+            }
 
-                // 11. Inject block placeholders, and consume replaced blocks
-                const injected = injectBlockPlaceholders(
-                    compressArgs.content.summary,
+            // 9-10. Parse and validate block placeholders from summary
+            const parsedPlaceholders = parseBlockPlaceholders(compressArgs.content.summary)
+            // CP-ctx-063 C4 — the ONLY logging this CP adds, deliberately in the shape the
+            // successor observability CP's R1 proposes, so that general contract absorbs it
+            // without a rewrite. The 17 silent tool classes and 8 silent CLI classes its sweep
+            // enumerated are the successor's, not this CP's. `compress-utils.ts` imports no
+            // logger and should not start; the session-scoped logger already exists here.
+            //
+            // MEASUREMENT as much as diagnosis. Compress writes no invocation line and no
+            // refusal line, so the only trace of a placeholder rejection is an orphaned
+            // `preserved N protected/preserved tool(s)` INFO — itself conditional on the range
+            // holding a protected output, so a rejection in a clean range leaves literally no
+            // line. This class's frequency is therefore unmeasurable from the operator log, and
+            // C1's effect could not be confirmed in the field without this.
+            //
+            // WHAT IT CANNOT COUNT, so the log is not over-read: the C1 residual. A line-final
+            // prose reference naming an IN-RANGE block validates, stages, and throws nothing —
+            // it emits no refusal and is indistinguishable here from an intended carry. This
+            // counts refusals, which is what shows the rule being misapplied in the LOUD
+            // direction; the silent direction would need the authored summary compared against
+            // the agent's intent, which no log line can do.
+            try {
+                validateSummaryPlaceholders(
                     parsedPlaceholders,
+                    range.requiredBlockIds,
                     searchContext.summaryByBlockId,
                     replaceBlockIds,
                 )
-
-                // CP-033 §4.2's *"block already targeted by another staged operation"* — ONE check
-                // over every block this operation CONSUMES, in BOTH directions.
-                //
-                // Sited here rather than in the `replace` loop, and driven off
-                // `injected.consumedBlockIds`, because that set is the authoritative union of
-                // carried placeholders and replaced blocks (§4.6: at the journal level the two are
-                // IDENTICAL — both consume the block). The former check reached `replace` only, so
-                // the CARRY path had no check at all — and carry is MANDATORY for any in-range
-                // block (§4.4's explicit-disposition rule), which made the gap the ordinary path
-                // rather than an exotic one.
-                //
-                // Bidirectional for the same reason. `stageBlockPrune` already refuses a block owned
-                // by a queued compress, so `compress` → `prune bN` rejected cleanly while
-                // `prune bN` → `compress` staged BOTH. At execute, two records would then carry a
-                // consumed edge on the same block under one commit boundary, and
-                // `validateCommitGroups`' `consumedOwner` map throws `CompressionGraphError` —
-                // fail-closed, so not data loss, but precisely the *"hard failure far from its
-                // cause, and after the agent believed both operations were accepted"* this guard
-                // exists to prevent.
-                for (const blockId of injected.consumedBlockIds) {
-                    const owner = state.stagedOps.find(
-                        (op) =>
-                            (op.tool === "compress" && op.consumedBlockIds.includes(blockId)) ||
-                            (isBlockPrune(op) && op.blocks.some((b) => b.blockId === blockId)),
-                    )
-                    if (!owner) continue
-                    // Name the tool whose queue must be cleared, so the guidance is actionable
-                    // rather than generic.
-                    const queued = isBlockPrune(owner) ? "prune" : "compress"
-                    throw new Error(
-                        `Compress failed: b${blockId} is already targeted by a queued ${queued} operation. Execute the queue first, or run \`icm-cmd queue-clear ${queued}\` and re-queue. No changes applied.`,
-                    )
-                }
-
-                // CP-033 §4.7 — semantic effect guard, restored from the inherited §6.7.
-                //
-                // The empty-removal-set guard above CANNOT see this case, which is why a second one
-                // earns its place. For a block-only range `resolveRange` walks from the block's
-                // anchor to itself and pushes that one anchor message into `messageIds`, so
-                // `manageableMessageIds` is non-empty and the earlier guard passes — while the
-                // operation removes zero live content and merely re-wraps the block's own bytes
-                // under a new ID.
-                //
-                // Rejects ONLY the identity case: one block in range, carried rather than replaced,
-                // no tool relief, no raw-message relief beyond the block's own anchor, and nothing
-                // authored beyond the marker itself. Every real benefit leaves a conjunct false —
-                // consolidating raw conversation, merging several blocks into one, or writing
-                // genuine synthesis around the carried body.
-                //
-                // DELIBERATELY NOT A TOKEN TEST. ICM optimizes capability, not token reduction: a
-                // stale 2,000-token block replaced by a sharper 2,100-token synthesis is a GOOD
-                // operation, and a degraded estimate (`null` from `computeLiveRemoved`) means "not
-                // safely estimated", never "no benefit". Token delta belongs in the surfaced
-                // result, not in the capability gate.
-                //
-                // RESIDUAL, recorded rather than silently skipped: §4.7 also calls for this guard
-                // at BIND, where the view is authoritative rather than a preview. Not implemented
-                // here. The stage-time gap it would close is narrow — reaching bind as a no-op
-                // requires the block set to change between staging and apply, and the staged-block
-                // overlap check above already rejects the reachable way that happens. Deferred with
-                // the rest of the bind-side work rather than expanding this increment's surface.
-                const carriedBlockIds = new Set(parsedPlaceholders.map((p) => p.blockId))
-                const inRangeBlockAnchors = new Set(
-                    range.requiredBlockIds
-                        .map((id) => searchContext.summaryByBlockId.get(id)?.anchorMessageId)
-                        .filter((id): id is string => typeof id === "string"),
-                )
-                const rawMessageRelief = manageableMessageIds.filter(
-                    (id) => !inRangeBlockAnchors.has(id),
-                )
-                if (
-                    range.requiredBlockIds.length === 1 &&
-                    carriedBlockIds.size === 1 &&
-                    replaceBlockIds.length === 0 &&
-                    manageableToolIds.length === 0 &&
-                    rawMessageRelief.length === 0 &&
-                    authoredBodyWithoutPlaceholders(
-                        compressArgs.content.summary,
-                        parsedPlaceholders,
-                    ).length === 0
-                ) {
-                    const only = range.requiredBlockIds[0]
-                    throw new Error(
-                        `Compress failed: this would only re-wrap b${only} under a new block ID — its text is carried verbatim, nothing else in the range is removed, and your summary adds nothing beyond the (b${only}) marker. No changes applied. Widen the range to consolidate conversation alongside it, or ${blocksProtected ? `make b${only} eligible and name it in replace` : `name b${only} in replace`} to supersede its text.`,
-                    )
-                }
-
-                // CP-ctx-054 Addendum 1 Rev3 P1 — stale authored compound-preserve evidence remains
-                // a strict fresh-raw precondition. Ordinary overlap stays at incumbent v6's
-                // message-only authority until cutover; candidate topology is captured only by
-                // `compileQueue` and direct candidate tests.
-                assertNoStaleQueuedCompressPreserve(
-                    state,
-                    rawIndexForStageGuards,
-                    rawMessages,
-                    compressionOmittedMessageIds,
-                )
-
-                // === Compress post-op estimate: single-pass subset delta (anchored on lastTokens) ===
-                // This block runs before staging. The staged summary stores expandedSummary only;
-                // execution allocates the real blockId and header/footer. Queue-time telemetry uses a
-                // placeholder blockId solely to approximate header/footer token overhead (D3).
-                const lastTokens = state.contextAwareness.lastTokenCount
-                const counter = selectedBodyCounter(state)
-                const newSummaryTokens = countBody(
-                    counter,
-                    addCompressedBlockHeader(
-                        PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE,
-                        injected.expandedSummary,
-                    ),
-                )
-                const estimate = computeLiveRemoved(
-                    state,
-                    ctx.config,
-                    rawMessages,
-                    manageableMessageIds,
-                    injected.consumedBlockIds,
-                    compressionSnapshotForStage.view.activeBlocks,
-                )
-                const liveRemoved = estimate === null ? null : estimate.liveRemoved
-                if (estimate === null) {
-                    // Degradation rung (DD-5): clone/transform failure ⇒ skip the corrected estimate +
-                    // baseline THIS op. Do NOT fall back to the old buggy subset sum; the next genuine
-                    // reading self-corrects.
-                    logger.warn("compress estimate skipped (clone/transform failed)")
-                } else {
-                    logger.debug("compress estimate", {
-                        liveRemoved: estimate.liveRemoved,
-                        consumedSummaryTokens: estimate.consumedSummaryTokens,
-                        newSummaryTokens,
-                        lastTokens,
-                        // This is removed-parent mass only. B4 prices induced sibling changes
-                        // separately, without changing plannedDelta or its application meaning.
-                        removedMessages: manageableMessageIds.length,
-                        manageableTools: manageableToolIds.length,
-                    })
-                }
-                const plannedDelta = liveRemoved === null ? 0 : liveRemoved - newSummaryTokens
-                // CP-ctx-057 C2.1 — all four collections, named. The first two continue to drive
-                // the CallID loop; the message-domain pair lets the region loop decide subsumption
-                // against what this compress will actually remove or explicitly preserve, rather
-                // than against its span.
-                const compositionNotes = formatCompressCompositionNotes(state, {
-                    manageableToolIds,
-                    preserveCallIds,
-                    manageableMessageIds,
-                    preserveMessageIds,
+            } catch (error) {
+                const refusal = (error as Error)?.message
+                logger.info("compress refused - block placeholder", {
+                    range: `${boundaryRefForLog(compressArgs.content.startId)}→${boundaryRefForLog(compressArgs.content.endId)}`,
+                    required: range.requiredBlockIds,
+                    carried: parsedPlaceholders.map((p) => p.blockId),
+                    replace: replaceBlockIds,
+                    // `undefined` rather than `""` when absent, so `formatData`'s skip-on-nullish
+                    // branch still drops the field exactly as it did before C4 was made
+                    // one-line-safe.
+                    message: typeof refusal === "string" ? toSingleLogLine(refusal) : undefined,
                 })
-                // `counterEpoch` is stamped by `stageOperation` (CP-ctx-053), not by call sites —
-                // the same omission the block/region staging inputs use in `staged-queue.ts`.
-                const stagedInput: Omit<
-                    import("../state/types").StagedCompressOperation,
-                    "seq" | "counterEpoch"
-                > = {
-                    tool: "compress",
-                    anchorMessageId,
-                    expandedSummary: injected.expandedSummary,
-                    consumedBlockIds: injected.consumedBlockIds,
-                    manageableToolIds,
-                    manageableMessageIds,
-                    preserveCallIds: [...preserveCallIds],
-                    // CP-ctx-061 §3.4 — process-local diagnostic labels. Never identity, authority,
-                    // topology, effect, record or fork evidence; they die with the phase-local queue.
-                    preserveRefLabels,
-                    outputAuthorityEvidence,
-                    // §2.14 authored position, captured at stage time (Strain-1: optional here;
-                    // `compileQueue` requires it at record production because every compress intent
-                    // is counted). Resolved against the same raw fetch this call used.
-                    authoredKey:
-                        resolveAuthoredKey(
-                            rawMessages,
-                            toolCtx.messageID,
-                            "compress",
-                            invocationCallId(toolCtx),
-                        ) ?? undefined,
-                    newSummaryTokens,
-                    liveRemoved,
-                    plannedDelta,
-                    removedComponents: estimate?.removedComponents,
-                    removedByMessage: estimate?.removedByMessage,
-                    // CP-037 B-1 — carry the guard REGIME to application. C-4 above validated the
-                    // current turn as it stood at STAGE time; the current turn can change before
-                    // this queue applies, so the property is re-evaluated at prepare. Config is
-                    // init-only, so this value is the same one application would read.
-                    guardCurrentTurn: ctx.config.protectedUserMessages,
-                    // CP-033 §4.7 — the evidence the APPLY-time half of this guard needs. Every
-                    // value is the one the stage-time conjunction above just used, captured rather
-                    // than recomputed so the two halves cannot drift into asking different
-                    // questions. `authoredBodyEmpty` in particular is unrecoverable after staging:
-                    // `expandedSummary` already carries its placeholders injected.
-                    semanticGuard: {
-                        inRangeBlockCount: range.requiredBlockIds.length,
-                        carriedBlockCount: carriedBlockIds.size,
-                        replacedAny: replaceBlockIds.length > 0,
-                        inRangeBlockAnchors: [...inRangeBlockAnchors],
-                        authoredBodyEmpty:
-                            authoredBodyWithoutPlaceholders(
-                                compressArgs.content.summary,
-                                parsedPlaceholders,
-                            ).length === 0,
-                    },
-                    origins: new Map(),
-                }
-                validateNoStagedCompressOverlap(state, rawIndexForStageGuards, {
-                    ...stagedInput,
-                    seq: -1,
-                })
-                try {
-                    stagedInput.siblingEstimate = valueCompressStagingSiblings(
-                        state,
-                        rawMessages,
-                        stagedInput,
-                        rawIndexForStageGuards,
-                    )
-                } catch (error) {
-                    const cause =
-                        error instanceof CompressStagingValuationError ? error.cause : error
-                    logger.debug("Compress staging sibling valuation refused", {
-                        detail: toSingleLogLine(
-                            cause instanceof Error ? cause.message : String(cause),
-                        ),
-                    })
-                    throw error
-                }
-                const staged = stageOperation(state, stagedInput)
-                logger.debug("Operation staged", {
-                    tool: "compress",
-                    seq: staged.operation.seq,
-                    messages: manageableMessageIds.length,
-                    tools: manageableToolIds.length,
-                    plannedTokens: plannedDelta,
-                    siblingEstimate: stagedInput.siblingEstimate,
-                })
+                throw error
+            }
 
-                // §5.3 row 1 — staging revises the plan. Compiled against `rawMessages`, the same
-                // raw fetch this call resolved its authored key and its range against, so the
-                // preview cannot describe a conversation shape the staged intent was not built on.
-                recomposeStagedPlan(
-                    state,
-                    rawMessages,
-                    resolveQueueCurrencyIdentity(state, ctx.config, rawMessages),
+            // 11. Inject block placeholders, and consume replaced blocks
+            const injected = injectBlockPlaceholders(
+                compressArgs.content.summary,
+                parsedPlaceholders,
+                searchContext.summaryByBlockId,
+                replaceBlockIds,
+            )
+
+            // CP-033 §4.2's *"block already targeted by another staged operation"* — ONE check
+            // over every block this operation CONSUMES, in BOTH directions.
+            //
+            // Sited here rather than in the `replace` loop, and driven off
+            // `injected.consumedBlockIds`, because that set is the authoritative union of
+            // carried placeholders and replaced blocks (§4.6: at the journal level the two are
+            // IDENTICAL — both consume the block). The former check reached `replace` only, so
+            // the CARRY path had no check at all — and carry is MANDATORY for any in-range
+            // block (§4.4's explicit-disposition rule), which made the gap the ordinary path
+            // rather than an exotic one.
+            //
+            // Bidirectional for the same reason. `stageBlockPrune` already refuses a block owned
+            // by a queued compress, so `compress` → `prune bN` rejected cleanly while
+            // `prune bN` → `compress` staged BOTH. At execute, two records would then carry a
+            // consumed edge on the same block under one commit boundary, and
+            // `validateCommitGroups`' `consumedOwner` map throws `CompressionGraphError` —
+            // fail-closed, so not data loss, but precisely the *"hard failure far from its
+            // cause, and after the agent believed both operations were accepted"* this guard
+            // exists to prevent.
+            for (const blockId of injected.consumedBlockIds) {
+                const owner = state.stagedOps.find(
+                    (op) =>
+                        (op.tool === "compress" && op.consumedBlockIds.includes(blockId)) ||
+                        (isBlockPrune(op) && op.blocks.some((b) => b.blockId === blockId)),
                 )
+                if (!owner) continue
+                // Name the tool whose queue must be cleared, so the guidance is actionable
+                // rather than generic.
+                const queued = isBlockPrune(owner) ? "prune" : "compress"
+                throw new Error(
+                    `Compress failed: b${blockId} is already targeted by a queued ${queued} operation. Execute the queue first, or run \`icm-cmd queue-clear ${queued}\` and re-queue. No changes applied.`,
+                )
+            }
 
-                // Construct raw-index result objects for notification
-                const rawStartResult = {
-                    messageId: getBoundaryMessageId(startReference),
-                    messageIndex: startReference.rawIndex,
-                }
-                const rawEndResult = {
-                    messageId: getBoundaryMessageId(endReference),
-                    messageIndex: endReference.rawIndex,
-                }
+            // CP-033 §4.7 — semantic effect guard, restored from the inherited §6.7.
+            //
+            // The empty-removal-set guard above CANNOT see this case, which is why a second one
+            // earns its place. For a block-only range `resolveRange` walks from the block's
+            // anchor to itself and pushes that one anchor message into `messageIds`, so
+            // `manageableMessageIds` is non-empty and the earlier guard passes — while the
+            // operation removes zero live content and merely re-wraps the block's own bytes
+            // under a new ID.
+            //
+            // Rejects ONLY the identity case: one block in range, carried rather than replaced,
+            // no tool relief, no raw-message relief beyond the block's own anchor, and nothing
+            // authored beyond the marker itself. Every real benefit leaves a conjunct false —
+            // consolidating raw conversation, merging several blocks into one, or writing
+            // genuine synthesis around the carried body.
+            //
+            // DELIBERATELY NOT A TOKEN TEST. ICM optimizes capability, not token reduction: a
+            // stale 2,000-token block replaced by a sharper 2,100-token synthesis is a GOOD
+            // operation, and a degraded estimate (`null` from `computeLiveRemoved`) means "not
+            // safely estimated", never "no benefit". Token delta belongs in the surfaced
+            // result, not in the capability gate.
+            //
+            // RESIDUAL, recorded rather than silently skipped: §4.7 also calls for this guard
+            // at BIND, where the view is authoritative rather than a preview. Not implemented
+            // here. The stage-time gap it would close is narrow — reaching bind as a no-op
+            // requires the block set to change between staging and apply, and the staged-block
+            // overlap check above already rejects the reachable way that happens. Deferred with
+            // the rest of the bind-side work rather than expanding this increment's surface.
+            const carriedBlockIds = new Set(parsedPlaceholders.map((p) => p.blockId))
+            const inRangeBlockAnchors = new Set(
+                range.requiredBlockIds
+                    .map((id) => searchContext.summaryByBlockId.get(id)?.anchorMessageId)
+                    .filter((id): id is string => typeof id === "string"),
+            )
+            const rawMessageRelief = manageableMessageIds.filter(
+                (id) => !inRangeBlockAnchors.has(id),
+            )
+            if (
+                range.requiredBlockIds.length === 1 &&
+                carriedBlockIds.size === 1 &&
+                replaceBlockIds.length === 0 &&
+                manageableToolIds.length === 0 &&
+                rawMessageRelief.length === 0 &&
+                authoredBodyWithoutPlaceholders(compressArgs.content.summary, parsedPlaceholders)
+                    .length === 0
+            ) {
+                const only = range.requiredBlockIds[0]
+                throw new Error(
+                    `Compress failed: this would only re-wrap b${only} under a new block ID — its text is carried verbatim, nothing else in the range is removed, and your summary adds nothing beyond the (b${only}) marker. No changes applied. Widen the range to consolidate conversation alongside it, or ${blocksProtected ? `make b${only} eligible and name it in replace` : `name b${only} in replace`} to supersede its text.`,
+                )
+            }
 
-                const currentParams = getCurrentParams(state, rawMessages, logger)
-                await sendCompressNotification(
-                    client,
-                    logger,
-                    ctx.config,
-                    state,
-                    sessionId,
-                    manageableToolIds,
-                    manageableMessageIds,
-                    compressArgs.topic,
+            // CP-ctx-054 Addendum 1 Rev3 P1 — stale authored compound-preserve evidence remains
+            // a strict fresh-raw precondition. Ordinary overlap stays at incumbent v6's
+            // message-only authority until cutover; candidate topology is captured only by
+            // `compileQueue` and direct candidate tests.
+            assertNoStaleQueuedCompressPreserve(
+                state,
+                rawIndexForStageGuards,
+                rawMessages,
+                compressionOmittedMessageIds,
+            )
+
+            // === Compress post-op estimate: single-pass subset delta (anchored on lastTokens) ===
+            // This block runs before staging. The staged summary stores expandedSummary only;
+            // execution allocates the real blockId and header/footer. Queue-time telemetry uses a
+            // placeholder blockId solely to approximate header/footer token overhead (D3).
+            const lastTokens = state.contextAwareness.lastTokenCount
+            const counter = selectedBodyCounter(state)
+            const newSummaryTokens = countBody(
+                counter,
+                addCompressedBlockHeader(
+                    PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE,
                     injected.expandedSummary,
-                    rawStartResult,
-                    rawEndResult,
-                    rawMessages.length,
+                ),
+            )
+            const estimate = computeLiveRemoved(
+                state,
+                ctx.config,
+                rawMessages,
+                manageableMessageIds,
+                injected.consumedBlockIds,
+                compressionSnapshotForStage.view.activeBlocks,
+            )
+            const liveRemoved = estimate === null ? null : estimate.liveRemoved
+            if (estimate === null) {
+                // Degradation rung (DD-5): clone/transform failure ⇒ skip the corrected estimate +
+                // baseline THIS op. Do NOT fall back to the old buggy subset sum; the next genuine
+                // reading self-corrects.
+                logger.warn("compress estimate skipped (clone/transform failed)")
+            } else {
+                logger.debug("compress estimate", {
+                    liveRemoved: estimate.liveRemoved,
+                    consumedSummaryTokens: estimate.consumedSummaryTokens,
                     newSummaryTokens,
-                    protectedToolIds.size,
-                    liveRemoved,
-                    currentParams,
-                )
+                    lastTokens,
+                    // This is removed-parent mass only. B4 prices induced sibling changes
+                    // separately, without changing plannedDelta or its application meaning.
+                    removedMessages: manageableMessageIds.length,
+                    manageableTools: manageableToolIds.length,
+                })
+            }
+            const plannedDelta = liveRemoved === null ? 0 : liveRemoved - newSummaryTokens
+            // CP-ctx-057 C2.1 — all four collections, named. The first two continue to drive
+            // the CallID loop; the message-domain pair lets the region loop decide subsumption
+            // against what this compress will actually remove or explicitly preserve, rather
+            // than against its span.
+            const compositionNotes = formatCompressCompositionNotes(state, {
+                manageableToolIds,
+                preserveCallIds,
+                manageableMessageIds,
+                preserveMessageIds,
+            })
+            // `counterEpoch` is stamped by `stageOperation` (CP-ctx-053), not by call sites —
+            // the same omission the block/region staging inputs use in `staged-queue.ts`.
+            const stagedInput: Omit<
+                import("../state/types").StagedCompressOperation,
+                "seq" | "counterEpoch"
+            > = {
+                tool: "compress",
+                anchorMessageId,
+                expandedSummary: injected.expandedSummary,
+                consumedBlockIds: injected.consumedBlockIds,
+                manageableToolIds,
+                manageableMessageIds,
+                preserveCallIds: [...preserveCallIds],
+                // CP-ctx-061 §3.4 — process-local diagnostic labels. Never identity, authority,
+                // topology, effect, record or fork evidence; they die with the phase-local queue.
+                preserveRefLabels,
+                outputAuthorityEvidence,
+                // §2.14 authored position, captured at stage time (Strain-1: optional here;
+                // `compileQueue` requires it at record production because every compress intent
+                // is counted). Resolved against the same raw fetch this call used.
+                authoredKey:
+                    resolveAuthoredKey(
+                        rawMessages,
+                        toolCtx.messageID,
+                        "compress",
+                        invocationCallId(toolCtx),
+                    ) ?? undefined,
+                newSummaryTokens,
+                liveRemoved,
+                plannedDelta,
+                removedComponents: estimate?.removedComponents,
+                removedByMessage: estimate?.removedByMessage,
+                // CP-037 B-1 — carry the guard REGIME to application. C-4 above validated the
+                // current turn as it stood at STAGE time; the current turn can change before
+                // this queue applies, so the property is re-evaluated at prepare. Config is
+                // init-only, so this value is the same one application would read.
+                guardCurrentTurn: ctx.config.protectedUserMessages,
+                // CP-033 §4.7 — the evidence the APPLY-time half of this guard needs. Every
+                // value is the one the stage-time conjunction above just used, captured rather
+                // than recomputed so the two halves cannot drift into asking different
+                // questions. `authoredBodyEmpty` in particular is unrecoverable after staging:
+                // `expandedSummary` already carries its placeholders injected.
+                semanticGuard: {
+                    inRangeBlockCount: range.requiredBlockIds.length,
+                    carriedBlockCount: carriedBlockIds.size,
+                    replacedAny: replaceBlockIds.length > 0,
+                    inRangeBlockAnchors: [...inRangeBlockAnchors],
+                    authoredBodyEmpty:
+                        authoredBodyWithoutPlaceholders(
+                            compressArgs.content.summary,
+                            parsedPlaceholders,
+                        ).length === 0,
+                },
+                origins: new Map(),
+            }
+            validateNoStagedCompressOverlap(state, rawIndexForStageGuards, { ...stagedInput, seq: -1 })
+            try {
+                stagedInput.siblingEstimate = valueCompressStagingSiblings(state, rawMessages, stagedInput, rawIndexForStageGuards)
+            } catch (error) {
+                const cause = error instanceof CompressStagingValuationError ? error.cause : error
+                logger.debug("Compress staging sibling valuation refused", {
+                    detail: toSingleLogLine(cause instanceof Error ? cause.message : String(cause)),
+                })
+                throw error
+            }
+            const staged = stageOperation(state, stagedInput)
+            logger.debug("Operation staged", {
+                tool: "compress",
+                seq: staged.operation.seq,
+                messages: manageableMessageIds.length,
+                tools: manageableToolIds.length,
+                plannedTokens: plannedDelta,
+                siblingEstimate: stagedInput.siblingEstimate,
+            })
 
-                state.contextAwareness.lastManagementTimestamp = Date.now()
-                state.lastManagementSucceeded = true
+            // §5.3 row 1 — staging revises the plan. Compiled against `rawMessages`, the same
+            // raw fetch this call resolved its authored key and its range against, so the
+            // preview cannot describe a conversation shape the staged intent was not built on.
+            recomposeStagedPlan(
+                state,
+                rawMessages,
+                resolveQueueCurrencyIdentity(state, ctx.config, rawMessages),
+            )
 
-                // 19. Return result. Report the ACTUAL removal counts (§1.3.5), not the span:
-                // messagesCompressed was endIndex−startIndex+1 (the whole range), which overstates
-                // what was removed when the range contains protected/preserved/user messages.
-                const messagesCompressed = manageableMessageIds.length
-                let compressResult = `Queued compress for message range ${compressArgs.content.startId} to ${compressArgs.content.endId}: ${messagesCompressed} message(s) (${manageableToolIds.length} tool call(s)) planned for summary replacement.`
-                if (protectedToolIds.size > 0) {
-                    compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`
-                }
-                compressResult += `\nPlanned reduction: ~${formatSignedTopologyTokens(plannedDelta + (stagedInput.siblingEstimate ?? 0))}.`
-                compressResult += `\n${buildQueuedProjectionLines(state, ctx.config, rawMessages).join("\n")}`
-                if (compositionNotes.length > 0) {
-                    compressResult += `\n${compositionNotes.join("\n")}`
-                }
+            // Construct raw-index result objects for notification
+            const rawStartResult = {
+                messageId: getBoundaryMessageId(startReference),
+                messageIndex: startReference.rawIndex,
+            }
+            const rawEndResult = {
+                messageId: getBoundaryMessageId(endReference),
+                messageIndex: endReference.rawIndex,
+            }
 
-                // Persist the staging mutation directly; staged records themselves are process-local
-                // and not serialized. Awaited + checked (CP-038 §2.14 / DD-61 `required` half):
-                // `saveSessionState` never rejects, so the former `.catch()` was dead code. Staging
-                // already applied in memory, so a failed write must not fail the tool call — surface
-                // it and re-arm the coalesced flush instead of diverging from disk permanently.
-                if (!(await saveSessionState(state, logger, rawMessages))) {
-                    logger.error("Failed to persist state", { sessionId: state.sessionId })
-                    markPersistPending(state, "compress-stage-save-failed")
-                }
+            const currentParams = getCurrentParams(state, rawMessages, logger)
+            await sendCompressNotification(
+                client,
+                logger,
+                ctx.config,
+                state,
+                sessionId,
+                manageableToolIds,
+                manageableMessageIds,
+                compressArgs.topic,
+                injected.expandedSummary,
+                rawStartResult,
+                rawEndResult,
+                rawMessages.length,
+                newSummaryTokens,
+                protectedToolIds.size,
+                liveRemoved,
+                currentParams,
+            )
+
+            state.contextAwareness.lastManagementTimestamp = Date.now()
+            state.lastManagementSucceeded = true
+
+            // 19. Return result. Report the ACTUAL removal counts (§1.3.5), not the span:
+            // messagesCompressed was endIndex−startIndex+1 (the whole range), which overstates
+            // what was removed when the range contains protected/preserved/user messages.
+            const messagesCompressed = manageableMessageIds.length
+            let compressResult = `Queued compress for message range ${compressArgs.content.startId} to ${compressArgs.content.endId}: ${messagesCompressed} message(s) (${manageableToolIds.length} tool call(s)) planned for summary replacement.`
+            if (protectedToolIds.size > 0) {
+                compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`
+            }
+            compressResult += `\nPlanned reduction: ~${formatSignedTopologyTokens(plannedDelta + (stagedInput.siblingEstimate ?? 0))}.`
+            compressResult += `\n${buildQueuedProjectionLines(state, ctx.config, rawMessages).join("\n")}`
+            if (compositionNotes.length > 0) {
+                compressResult += `\n${compositionNotes.join("\n")}`
+            }
+
+            // Persist the staging mutation directly; staged records themselves are process-local
+            // and not serialized. Awaited + checked (CP-038 §2.14 / DD-61 `required` half):
+            // `saveSessionState` never rejects, so the former `.catch()` was dead code. Staging
+            // already applied in memory, so a failed write must not fail the tool call — surface
+            // it and re-arm the coalesced flush instead of diverging from disk permanently.
+            if (!(await saveSessionState(state, logger, rawMessages))) {
+                logger.error("Failed to persist state", { sessionId: state.sessionId })
+                markPersistPending(state, "compress-stage-save-failed")
+            }
 
                 return compressResult
             } catch (error) {
@@ -1451,24 +1425,15 @@ export function resolveRemovedMassRepresentation(
         // Value the same certified blocks the public address resolves. The full-raw snapshot
         // is supplied by production staging; standalone callers derive it once, never from
         // the subset rendered below. Earlier staged consumption cannot earn the credit twice.
-        const unavailable = new Set(
-            state.stagedOps.flatMap((op) =>
-                isBlockPrune(op)
-                    ? op.blocks.map((block) => block.blockId)
-                    : op.tool === "compress"
-                      ? op.consumedBlockIds
-                      : [],
-            ),
-        )
+        const unavailable = new Set(state.stagedOps.flatMap((op) =>
+            isBlockPrune(op) ? op.blocks.map((block) => block.blockId) :
+                op.tool === "compress" ? op.consumedBlockIds : []))
         // Gate C B1 — the authoritative transcript, indexed once. It is the survival domain for
         // the subset render below (an operation's executor commonly sits outside the range being
         // removed) and the block domain when a caller supplied no certified map.
         const authoritativeRaw = buildRawMessageIndex(rawMessages)
-        const blocks: ReadonlyMap<number, CompressSummary> =
-            activeBlocks ??
-            (consumedBlockIds.length > 0
-                ? deriveCurrentCompressionSnapshot(state, authoritativeRaw).view.activeBlocks
-                : new Map<number, CompressSummary>())
+        const blocks: ReadonlyMap<number, CompressSummary> = activeBlocks ?? (consumedBlockIds.length > 0
+            ? deriveCurrentCompressionSnapshot(state, authoritativeRaw).view.activeBlocks : new Map<number, CompressSummary>())
         consumedSummaries = []
         for (const id of new Set(consumedBlockIds)) {
             const summary = blocks.get(id)
@@ -1483,7 +1448,8 @@ export function resolveRemovedMassRepresentation(
             // Fallback: JSON round-trip (drops functions/undefined — fine for token counting).
             removedCopy = JSON.parse(JSON.stringify(onlyRemoved))
         }
-        const stagedEstimate = buildStagedEstimateState(state, removedIds, authoritativeRaw)
+        const stagedEstimate =
+            buildStagedEstimateState(state, removedIds, authoritativeRaw)
         estimateState = stagedEstimate.state
         // Speculative: `removedCopy` is a SUBSET of the conversation, so a block anchored
         // outside it is out of scope rather than anchor loss (CJ-7 fires before model
@@ -1570,14 +1536,8 @@ export function computeLiveRemoved(
         activeBlocks,
     )
     if (!representation) return null
-    const {
-        estimateState,
-        removedCopy,
-        omittedMessageIds,
-        unwithheldActive,
-        consumedSummaries,
-        removedIds,
-    } = representation
+    const { estimateState, removedCopy, omittedMessageIds, unwithheldActive, consumedSummaries, removedIds } =
+        representation
     const consumedSummaryTokens = countBody(counter, consumedSummaries)
     // CP-ctx-058 L6b — THE FIFTH AND LAST `unwrapCounter` TWIN SITE WAS HERE. It asked whether the
     // selected counter was the same OBJECT as the Claude-2 twin, so that one count could serve
@@ -1725,13 +1685,9 @@ function buildStagedEstimateState(
         regionEvidence: { ...state.manage.regionEvidence },
     }
     const outputAuthority = structuredClone(state.outputAuthority)
-    const overlay = (
-        callId: string,
-        representation: import("../state/types").ToolRepresentation,
-    ): void => {
+    const overlay = (callId: string, representation: import("../state/types").ToolRepresentation): void => {
         const revision: import("../state/types").ToolRevision = {
-            representation,
-            commit: { kind: "legacy-unanchored" },
+            representation, commit: { kind: "legacy-unanchored" },
             source: representation.kind === "prune" ? "prune" : "extract-distill",
         }
         const stream = outputAuthority.outputs.revisions[callId]

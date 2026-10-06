@@ -209,13 +209,12 @@ export interface CapacityFigure {
 /** One pure selector for displayed and injection-time capacity amounts. */
 export function getCapacityFigure(state: SessionState): CapacityFigure | null {
     const estimate = state.nextRequestEstimate
-    if (estimate)
-        return {
-            count: estimate.count,
-            provenance: "derived",
-            currency: { kind: "projection", identity: estimate.currency },
-            requiresPValuation: estimate.requiresPValuation,
-        }
+    if (estimate) return {
+        count: estimate.count,
+        provenance: "derived",
+        currency: { kind: "projection", identity: estimate.currency },
+        requiresPValuation: estimate.requiresPValuation,
+    }
     const ca = state.contextAwareness
     if (ca.lastTokenCount === null || ca.lastTokenCountProvenance === null) return null
     return {
@@ -226,11 +225,8 @@ export function getCapacityFigure(state: SessionState): CapacityFigure | null {
     }
 }
 
-export function getCapacityThresholdPct(
-    state: SessionState,
-    count = getCapacityFigure(state)?.count,
-): number {
+export function getCapacityThresholdPct(state: SessionState, count = getCapacityFigure(state)?.count): number {
     if (count === undefined || !state.modelContextLimit) return 0
     const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit
-    return usable > 0 ? Math.round((count / usable) * 100) : 0
+    return usable > 0 ? Math.round(count / usable * 100) : 0
 }

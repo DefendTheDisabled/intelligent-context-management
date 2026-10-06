@@ -250,7 +250,8 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     const currencyTransition = ordinaryCurrency.relation === "transition"
     const establishingCurrency = ordinaryCurrency.relation === "unestablished"
     const baselineAllowed =
-        !currencyTransition && (!establishingCurrency || ordinaryCurrency.preserveLegacyBaseline)
+        !currencyTransition &&
+        (!establishingCurrency || ordinaryCurrency.preserveLegacyBaseline)
     const baseline = baselineAllowed ? state.contextAwareness.postManagementBaseline : null
     let nextBaseline: PostManagementBaseline | null = baseline
     let resumedGuardOccupancy: number | null = null
@@ -655,9 +656,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     let nextAdvisoryShown = state.contextAwareness.advisoryShown
     const advisoryRearmed =
         !freezeOrdinaryDecisions &&
-        nextAdvisoryShown &&
-        policy.thresholds.advisory > 0 &&
-        thresholdPct < policy.thresholds.advisory
+        nextAdvisoryShown && policy.thresholds.advisory > 0 && thresholdPct < policy.thresholds.advisory
     if (advisoryRearmed) nextAdvisoryShown = false
 
     let nextManagementPhaseShown = state.contextAwareness.managementPhaseShown

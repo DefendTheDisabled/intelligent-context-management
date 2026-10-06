@@ -58,10 +58,7 @@ export function countBody(counter: OrdinaryBodyCounter, text: string | readonly 
         if (!Number.isSafeInteger(count) || count < 0) throw new Error("Invalid body count")
         return count
     } catch (cause) {
-        throw new OrdinaryAccountingError(
-            `Ordinary body count failed (${counter.profileId})`,
-            cause,
-        )
+        throw new OrdinaryAccountingError(`Ordinary body count failed (${counter.profileId})`, cause)
     }
 }
 /**
@@ -252,10 +249,7 @@ export function unwrapCounter(counter: OrdinaryBodyCounter): OrdinaryBodyCounter
     return underlyingCounters.get(counter) ?? counter
 }
 
-export function resolveEpochBodyCounter(
-    state: SessionState,
-    epoch: unknown,
-): OrdinaryBodyCounter | null {
+export function resolveEpochBodyCounter(state: SessionState, epoch: unknown): OrdinaryBodyCounter | null {
     const descriptor = epochBodyDescriptor(epoch)
     const resolved = descriptor
         ? (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).resolveDescriptor(descriptor)

@@ -7,10 +7,7 @@
 
 import { validateOutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
 import { deriveCurrentCompressionSnapshot } from "./current-compression"
-import {
-    activeManagedCallIds,
-    materializeCandidateActiveTable,
-} from "./output-authority-candidate-render"
+import { activeManagedCallIds, materializeCandidateActiveTable } from "./output-authority-candidate-render"
 import { buildRawMessageIndex } from "../messages/active-representation"
 import { computeOrderedPartIdsFingerprint } from "./fingerprints"
 import { findLastCompactionTimestamp } from "./compaction-timestamp"
@@ -42,11 +39,8 @@ import {
 } from "./compress-journal"
 import { PersistedStateError, V4_CONVERSION_VERSION, validatePersistedV4 } from "./migration"
 import {
-    CandidateSidecarTransaction,
-    decodeCandidateV7,
-    serializeCandidateV7,
-    type CandidateV7Envelope,
-    type CandidateSidecarStorage,
+    CandidateSidecarTransaction, decodeCandidateV7, serializeCandidateV7,
+    type CandidateV7Envelope, type CandidateSidecarStorage,
 } from "./output-authority-transaction-candidate"
 import type { WithParts } from "./types"
 import {
@@ -108,16 +102,9 @@ export type LegacyPersistedManage = PersistedManage & {
 export type JournalAuthorityPersistedManage = PersistedManage
 
 /** Current non-output metadata. Historical output authorities are excluded structurally. */
-export type CurrentSessionMetadata = Omit<
-    PersistedSessionState,
-    | "manage"
-    | "compressSummaries"
-    | "compressJournal"
-    | "legacyCompressedMessageIds"
-    | "compressionOmissionAuthority"
-    | "nextCompressBlockId"
-    | "extractDistillReplacements"
-    | "persistedVersion"
+export type CurrentSessionMetadata = Omit<PersistedSessionState,
+    "manage" | "compressSummaries" | "compressJournal" | "legacyCompressedMessageIds" |
+    "compressionOmissionAuthority" | "nextCompressBlockId" | "extractDistillReplacements" | "persistedVersion"
 > & { manage: Pick<PersistedManage, "regionRevisions" | "regionEvidence"> }
 
 /**
@@ -292,8 +279,7 @@ export type LegacyPersistedSessionState = Omit<
 export type JournalAuthorityPersistedSessionState = PersistedSessionState
 
 export type DecodedPersistedSessionState =
-    | LegacyPersistedSessionState
-    | JournalAuthorityPersistedSessionState
+    LegacyPersistedSessionState | JournalAuthorityPersistedSessionState
 
 /** Current on-disk schema version (DD-4/B3). Bump when the persisted shape changes
  *  in a way that needs migration logic beyond per-field presence guards.
@@ -713,41 +699,26 @@ export async function savePersistedSessionState(
         await ensureStorageDir()
         const filePath = getSessionFilePath(sessionId)
         let original: Buffer | undefined
-        try {
-            original = await fs.readFile(filePath)
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
-        }
+        try { original = await fs.readFile(filePath) }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error }
         if (original) {
             // Reuse the validated backup/publication transaction. Never rename the old
             // canonical file away before knowing the replacement can publish.
-            const transaction = new CandidateSidecarTransaction(
-                original,
-                options.raw,
-                owned,
-                options.backupExisting === true ? "fork-full-replacement" : "derived",
-            )
+            const transaction = new CandidateSidecarTransaction(original, options.raw, owned,
+                options.backupExisting === true ? "fork-full-replacement" : "derived")
             const result = await transaction.publish(sessionId, sidecarStorage(filePath))
             if (result.status !== "published" && result.status !== "published-after-error") {
-                logger.error("Fork authority publication refused", {
-                    sessionId,
-                    status: result.status,
-                    backup: result.backup,
-                })
+                logger.error("Fork authority publication refused", { sessionId, status: result.status, backup: result.backup })
                 return false
             }
             candidatePublishedSessions.delete(sessionId)
             return true
         }
         await withSessionPersistenceQueue(sessionId, () =>
-            writeStateFile(sessionId, content, logger, Buffer.byteLength(content, "utf8"), 0),
-        )
+            writeStateFile(sessionId, content, logger, Buffer.byteLength(content, "utf8"), 0))
         return true
     } catch (error) {
-        logger.error("Failed to save persisted session state", {
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
-        })
+        logger.error("Failed to save persisted session state", { sessionId, error: error instanceof Error ? error.message : String(error) })
         return false
     }
 }
@@ -922,11 +893,7 @@ export function markPersistPending(state: SessionState, reason: string): void {
  * success then clears that just-set mark — which could otherwise silently drop a lifecycle save
  * (e.g. activated=true) and reproduce ISSUE-6 on a restart.
  */
-export async function flushPendingPersistence(
-    state: SessionState,
-    logger: Logger,
-    raw: readonly WithParts[],
-): Promise<void> {
+export async function flushPendingPersistence(state: SessionState, logger: Logger, raw: readonly WithParts[]): Promise<void> {
     if (!state.persistPending || !state.sessionId) {
         return
     }
@@ -984,14 +951,11 @@ export function normalizeLegacyPersisted(parsed: any): any {
     return parsed
 }
 
-const pendingLoadedMigrations = new WeakMap<
-    CandidateV7Envelope,
-    {
-        transaction: CandidateSidecarTransaction
-        storage: CandidateSidecarStorage
-        path: string
-    }
->()
+const pendingLoadedMigrations = new WeakMap<CandidateV7Envelope, {
+    transaction: CandidateSidecarTransaction
+    storage: CandidateSidecarStorage
+    path: string
+}>()
 
 function sidecarStorage(path: string): CandidateSidecarStorage {
     return {
@@ -1021,9 +985,8 @@ export async function loadSessionState(
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
             path = getLegacySessionFilePath(sessionId)
-            try {
-                bytes = await fs.readFile(path)
-            } catch (legacyError) {
+            try { bytes = await fs.readFile(path) }
+            catch (legacyError) {
                 if ((legacyError as NodeJS.ErrnoException).code === "ENOENT") return null
                 throw legacyError
             }
@@ -1031,11 +994,7 @@ export async function loadSessionState(
         const version = JSON.parse(bytes.toString("utf8"))?.persistedVersion
         if (version === 7) return structuredClone(decodeCandidateV7(bytes, raw))
         if (raw === undefined) {
-            throw new PersistedStateError(
-                "historical migration requires fresh raw evidence",
-                sessionId,
-                path,
-            )
+            throw new PersistedStateError("historical migration requires fresh raw evidence", sessionId, path)
         }
         const transaction = new CandidateSidecarTransaction(bytes, raw)
         const envelope = transaction.snapshot().candidate
@@ -1064,20 +1023,15 @@ export async function loadSessionState(
             // "historical-upgrade") and carrying that forward would preserve a second falsehood.
             const syntheticPath =
                 error.filePath === "injected-sidecar" || error.filePath === "original-sidecar"
-            throw syntheticPath ? new PersistedStateError(error.detail, sessionId, path) : error
+            throw syntheticPath
+                ? new PersistedStateError(error.detail, sessionId, path)
+                : error
         }
         if (error instanceof DuplicateHistoricalBlockIdsError) {
-            logger.warn("Refused duplicate block IDs in historical saved state", {
-                sessionId,
-                duplicateBlockIds: error.blockIds,
-            })
+            logger.warn("Refused duplicate block IDs in historical saved state", { sessionId, duplicateBlockIds: error.blockIds })
             throw new PersistedStateError(error.message, sessionId, path)
         }
-        throw new PersistedStateError(
-            "invalid or unreadable canonical saved state",
-            sessionId,
-            path,
-        )
+        throw new PersistedStateError("invalid or unreadable canonical saved state", sessionId, path)
     }
 }
 
@@ -1093,8 +1047,7 @@ export async function completeLoadedStatePublication(
     if (result.status !== "published" && result.status !== "published-after-error") {
         throw new PersistedStateError(
             `authority publication ${result.status}; verified backup: ${result.backup ?? "not established"}`,
-            sessionId,
-            pending.path,
+            sessionId, pending.path,
         )
     }
     pendingLoadedMigrations.delete(envelope)
@@ -1133,12 +1086,7 @@ export async function loadLegacySessionState(
 }
 
 /** Incumbent historical decoder shared by reads and the original-byte-bound transaction. */
-export function decodeLegacySessionBytes(
-    bytes: Uint8Array,
-    sessionId: string,
-    logger: Logger,
-    filePath: string,
-): DecodedPersistedSessionState {
+export function decodeLegacySessionBytes(bytes: Uint8Array, sessionId: string, logger: Logger, filePath: string): DecodedPersistedSessionState {
     try {
         const content = Buffer.from(bytes).toString("utf8")
         // CP-ICM-schema-coherence: forward-migrate a legacy `prune`-keyed file before the typed read.
@@ -1371,46 +1319,27 @@ export async function loadAllSessionStats(
                     const messages = await readRaw(file.slice(0, -5))
                     const bytes = Buffer.from(content, "utf8")
                     const value: unknown = JSON.parse(content)
-                    const version =
-                        value && typeof value === "object" && "persistedVersion" in value
-                            ? value.persistedVersion
-                            : undefined
+                    const version = value && typeof value === "object" && "persistedVersion" in value ? value.persistedVersion : undefined
                     // Historical decoding is pure here: a stats read never publishes a migration.
-                    const envelope =
-                        version === 7
-                            ? decodeCandidateV7(bytes, messages)
-                            : new CandidateSidecarTransaction(bytes, messages).snapshot().candidate
+                    const envelope = version === 7 ? decodeCandidateV7(bytes, messages)
+                        : new CandidateSidecarTransaction(bytes, messages).snapshot().candidate
                     const raw = buildRawMessageIndex(messages)
                     // Admission remains strict and independent. Its unsuppressed structural
                     // replay is not the model's current population after F17 certification.
                     validateOutputAuthorityCandidateGraph(envelope.graph, raw)
-                    const compression = deriveCurrentCompressionSnapshot(
-                        { outputAuthority: envelope.graph },
-                        raw,
-                    )
+                    const compression = deriveCurrentCompressionSnapshot({ outputAuthority: envelope.graph }, raw)
                     const metadata = envelope.session as CurrentSessionMetadata
                     const cutoff = findLastCompactionTimestamp(messages)
-                    const compactedCallIds = new Set(
-                        raw.orderedToolCallIds.filter((id) => {
-                            const parent = raw.toolsByCallId.get(id)!.parentMessageId
-                            return raw.messagesById.get(parent)!.info.time.created < cutoff
-                        }),
-                    )
-                    const table = materializeCandidateActiveTable(
-                        {
-                            state: envelope.graph.outputs,
-                            raw,
-                            targetCallIds: raw.orderedToolCallIds,
-                            compressionView: compression.view,
-                            withholdingView: {
-                                withheldCallIds: new Set(metadata.overflowWithheldCallIds ?? []),
-                                storageOnlyCallIds: new Set(),
-                            },
-                            nativeCompactionView: { compactedCallIds },
-                        },
-                        computeOrderedPartIdsFingerprint,
-                        compression.commitSurvives,
-                    )
+                    const compactedCallIds = new Set(raw.orderedToolCallIds.filter((id) => {
+                        const parent = raw.toolsByCallId.get(id)!.parentMessageId
+                        return raw.messagesById.get(parent)!.info.time.created < cutoff
+                    }))
+                    const table = materializeCandidateActiveTable({
+                        state: envelope.graph.outputs, raw, targetCallIds: raw.orderedToolCallIds,
+                        compressionView: compression.view,
+                        withholdingView: { withheldCallIds: new Set(metadata.overflowWithheldCallIds ?? []), storageOnlyCallIds: new Set() },
+                        nativeCompactionView: { compactedCallIds },
+                    }, computeOrderedPartIdsFingerprint, compression.commitSurvives)
                     // CP-ctx-053: the NUMERIC totals carry a currency, so they are read through
                     // the epoch that produced them rather than summed blind. `stats` is not an
                     // output-authority field, so this is the same `stats` record CP-ctx-053 read
@@ -1438,9 +1367,7 @@ export async function loadAllSessionStats(
                     // The evidenced counts stay all-era and come from the certified graph, never
                     // from a retired flat store (`manage.toolIds`) or a graph-cardinality proxy.
                     result.totalTools += activeManagedCallIds(table).size
-                    result.totalMessages += [...compression.view.omittedMessageIds].filter((id) =>
-                        raw.messagesById.has(id),
-                    ).length
+                    result.totalMessages += [...compression.view.omittedMessageIds].filter((id) => raw.messagesById.has(id)).length
                     result.sessionCount++
                     const hasOtherEpochActivity =
                         (epoch !== selectedEpoch && (tokens !== 0 || pendingTokens !== 0)) ||
@@ -1453,10 +1380,7 @@ export async function loadAllSessionStats(
                     if (hasOtherEpochActivity) result.omittedEpochSidecars++
                 } catch (error) {
                     result.unavailableSessionCount = (result.unavailableSessionCount ?? 0) + 1
-                    logger.warn(
-                        "Session excluded from replayed statistics: evidence unavailable or invalid",
-                        { file, error: error instanceof Error ? error.message : String(error) },
-                    )
+                    logger.warn("Session excluded from replayed statistics: evidence unavailable or invalid", { file, error: error instanceof Error ? error.message : String(error) })
                 }
             }
         }
@@ -1572,10 +1496,9 @@ export async function loadAllSessionStatsFromCounters(
                     // v7 carries its metadata under `session`; every earlier era is flat, and
                     // `normalizeLegacyPersisted` is what makes a pre-rename sidecar's
                     // `pruneTokenCounter`/`totalPruneTokens` readable under the current names.
-                    const metadata =
-                        parsed?.persistedVersion === 7
-                            ? parsed.session
-                            : normalizeLegacyPersisted(parsed)
+                    const metadata = parsed?.persistedVersion === 7
+                        ? parsed.session
+                        : normalizeLegacyPersisted(parsed)
                     const stats = metadata?.stats
                     if (!stats || typeof stats !== "object") throw new Error("stats missing")
 
@@ -1591,8 +1514,7 @@ export async function loadAllSessionStatsFromCounters(
                     // CP053's own validator is the authority for the tagged map — canonical modern
                     // keys plus nonnegative safe-integer pairs. Reused rather than re-checked, so
                     // the leaves below are already proven and need no second coercion.
-                    if (stats.epochTotals !== undefined)
-                        assertValidOrdinaryEpochTotals(stats.epochTotals)
+                    if (stats.epochTotals !== undefined) assertValidOrdinaryEpochTotals(stats.epochTotals)
                     const epochTotals = stats.epochTotals ?? {}
                     const selectedTagged = epochTotals[selectedEpoch]
                     result.totalTokens += selectedTagged
@@ -1612,13 +1534,10 @@ export async function loadAllSessionStatsFromCounters(
                     if (hasOtherEpochActivity) result.omittedEpochSidecars++
                 } catch (error) {
                     result.unavailableSessionCount++
-                    logger.warn(
-                        "Session excluded from counter statistics: counter metadata unreadable or invalid",
-                        {
-                            file,
-                            error: error instanceof Error ? error.message : String(error),
-                        },
-                    )
+                    logger.warn("Session excluded from counter statistics: counter metadata unreadable or invalid", {
+                        file,
+                        error: error instanceof Error ? error.message : String(error),
+                    })
                 }
             }
         }

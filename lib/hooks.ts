@@ -335,10 +335,8 @@ export function applyQueueOnOverflowPreflight(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
 ): ApplyStagedQueueResult | null {
-    if (
-        state.persistedStateUnreadable ||
-        state.outputAuthority?.outputs.outputRepresentationAuthority !== "journal"
-    ) {
+    if (state.persistedStateUnreadable ||
+        state.outputAuthority?.outputs.outputRepresentationAuthority !== "journal") {
         logger.warn("Overflow autoapply refused: journal authority is not installed")
         return null
     }
@@ -401,14 +399,11 @@ export function applyQueueOnOverflowPreflight(
     // It joins the persistence-health gate above for the reason that one sits there: both answer
     // "may this queue be applied at all", which is prior to "what is it worth".
     if (hasStaleOrdinaryEpochOperation(state)) {
-        logger.warn(
-            "Overflow queue auto-apply skipped — stale ordinary counter epoch; withholding instead",
-            {
-                disposition: "retained-and-withheld",
-                opCount: state.stagedOps.length,
-                ordinaryCounterEpoch: state.ordinaryCounterEpoch,
-            },
-        )
+        logger.warn("Overflow queue auto-apply skipped — stale ordinary counter epoch; withholding instead", {
+            disposition: "retained-and-withheld",
+            opCount: state.stagedOps.length,
+            ordinaryCounterEpoch: state.ordinaryCounterEpoch,
+        })
         return null
     }
 
@@ -1225,7 +1220,8 @@ export function updateContextUsage(
             holdBaseline.anchorMessageId,
             holdBaseline.anchorCreatedAt,
         )
-    const measuredBase = Boolean(ordinary.selected) && ordinary.currency != null && releasesHold
+    const measuredBase =
+        Boolean(ordinary.selected) && ordinary.currency != null && releasesHold
     const projectionTransaction = buildOverflowProjectionTransaction({
         identity: overflowCounterIdentity,
         epoch: ordinary.currency?.epoch ?? state.ordinaryCounterEpoch,
@@ -1272,7 +1268,8 @@ export function updateContextUsage(
         modelId: state.modelLimitsFor?.modelId ?? "unknown-model",
         apiModelId: state.modelLimitsFor?.apiModelId ?? null,
     }
-    const fallbackEpoch = state.ordinaryCounterEpoch ?? buildOrdinaryCounterEpoch(fallbackIdentity)
+    const fallbackEpoch =
+        state.ordinaryCounterEpoch ?? buildOrdinaryCounterEpoch(fallbackIdentity)
     if (!fallbackEpoch) {
         bindConservativeOverflowEffects()
         return freezeOrdinaryDecisions
@@ -1392,7 +1389,11 @@ export function updateContextUsage(
     projectionTransaction.countedScope = state.ordinaryCounterEpoch
 
     if (outcome.transition.ordinary.epochRelation !== "same") {
-        recomposeStagedPlan(state, messages, resolveQueueCurrencyIdentity(state, config, messages))
+        recomposeStagedPlan(
+            state,
+            messages,
+            resolveQueueCurrencyIdentity(state, config, messages),
+        )
     }
     logOrdinaryEpochObservation(logger, {
         source: "ordinary-accounting",
@@ -1414,17 +1415,9 @@ function enterCapacityPhaseOnFigure(
     logger: Logger,
     freezeOrdinaryDecisions: boolean,
 ): void {
-    if (
-        !config.contextAwareness.enabled ||
-        freezeOrdinaryDecisions ||
-        state.contextAwareness.managementPhaseActive
-    )
-        return
-    const policy = ensureEnrolledContextAwarenessPolicy(
-        state,
-        config.contextAwareness,
-        (message, details) => logger.warn(message, details),
-    )
+    if (!config.contextAwareness.enabled || freezeOrdinaryDecisions || state.contextAwareness.managementPhaseActive) return
+    const policy = ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness,
+        (message, details) => logger.warn(message, details))
     const threshold = policy?.thresholds.managementPhase ?? 0
     const figure = getCapacityFigure(state)
     const storedCount = state.contextAwareness.lastTokenCount
@@ -1433,11 +1426,7 @@ function enterCapacityPhaseOnFigure(
     if (thresholdPct < threshold) return
     // An image-only crossing carries no late-entry authority. Overflow owns its own image rule.
     const imageMediaTokens = state.nextRequestEstimate?.imageMediaTokens ?? 0
-    if (
-        imageMediaTokens > 0 &&
-        getCapacityThresholdPct(state, figure.count - imageMediaTokens) < threshold
-    )
-        return
+    if (imageMediaTokens > 0 && getCapacityThresholdPct(state, figure.count - imageMediaTokens) < threshold) return
 
     const wasActivated = state.contextAwareness.activated
     const hadCheckpoint = state.assessmentCheckpointActive
@@ -2052,9 +2041,7 @@ function hasCurrentModelLimits(state: SessionState, identity: ModelLimitIdentity
 }
 
 type CatalogFetchResult =
-    | { kind: "response"; response: unknown }
-    | { kind: "error" }
-    | { kind: "timeout" }
+    { kind: "response"; response: unknown } | { kind: "error" } | { kind: "timeout" }
 
 /**
  * Supply the missing current-request model limits before the existing accounting gate. This is a
@@ -2243,7 +2230,11 @@ function applyCurrencyMetadataOnly(
         markPersistPending(state, `ordinary-counter-epoch-${currency.relation}`)
     }
     if (currency.relation !== "same") {
-        recomposeStagedPlan(state, messages, resolveQueueCurrencyIdentity(state, config, messages))
+        recomposeStagedPlan(
+            state,
+            messages,
+            resolveQueueCurrencyIdentity(state, config, messages),
+        )
     }
     logOrdinaryEpochObservation(logger, {
         source: "overflow-only",
@@ -2810,14 +2801,7 @@ export function createChatMessageTransformHandler(
         // from that reading alone. The selection is passed in rather than taken inside the helper
         // because `messages/sync` already imports from `state/ordinary-accounting`.
         await prepareOrdinaryDependencies(state, selectProviderReading(output.messages))
-        const freezeOrdinaryDecisions = updateContextUsage(
-            state,
-            config,
-            slog,
-            output.messages,
-            preAccountingOmissions,
-            isNewTurn,
-        )
+        const freezeOrdinaryDecisions = updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 
         // §9.4 F2-FIRST-PROJECTION has NO retirement step here, and its absence is the fix.
@@ -2843,6 +2827,7 @@ export function createChatMessageTransformHandler(
 
         syncToolCache(state, config, slog, output.messages, preAccountingOmissions, null)
         buildToolIdList(state, output.messages, slog, preAccountingOmissions)
+
 
         applyQueueOnOverflowPreflight(state, config, slog, output.messages, preAccountingOmissions)
 
@@ -3296,12 +3281,7 @@ export function createCommandExecuteHandler(
                 state = createSessionState(ordinaryCounters)
                 state.sessionId = input.sessionID
                 // Don't add to sessions Map — this is a temporary state for commands only
-                const restored = await restoreFromPersistence(
-                    state,
-                    input.sessionID,
-                    slog,
-                    messages,
-                )
+                const restored = await restoreFromPersistence(state, input.sessionID, slog, messages)
                 // CP-ctx-068 R3 — process a pending compaction before any command reads or
                 // writes this state. A restore that found no sidecar writes nothing.
                 if (restored !== null && state.persistedStateUnreadable === null) {

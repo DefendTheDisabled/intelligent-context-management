@@ -427,20 +427,10 @@ export function observeReadingCurrency(
             ? parseOrdinaryCounterEpoch(state.ordinaryCounterEpoch)?.structureRevision
             : undefined,
     )
-    const legacyAdmission =
-        legacyEpoch !== null &&
-        messageBelongs &&
-        !conflicted &&
+    const legacyAdmission = legacyEpoch !== null && messageBelongs && !conflicted &&
         canPreserveLegacyBaseline(state, messages, selected, identity, legacyEpoch, saved)
-    if (
-        baseline?.active &&
-        isAtOrBeforeAnchor(
-            selected.info.id,
-            selected.info.time?.created ?? 0,
-            baseline.anchorMessageId,
-            baseline.anchorCreatedAt,
-        )
-    ) {
+    if (baseline?.active && isAtOrBeforeAnchor(selected.info.id, selected.info.time?.created ?? 0,
+        baseline.anchorMessageId, baseline.anchorCreatedAt)) {
         const inActiveArithmetic =
             active &&
             buildOrdinaryCounterEpoch(
@@ -448,14 +438,9 @@ export function observeReadingCurrency(
                 active,
                 parseOrdinaryCounterEpoch(state.ordinaryCounterEpoch)?.structureRevision,
             )
-        const modelRelation =
-            inActiveArithmetic &&
-            classifyOrdinaryEpochRelation(
-                currentEpoch,
-                inActiveArithmetic,
-                identity,
-                sameReading && !conflicted,
-            )
+        const modelRelation = inActiveArithmetic && classifyOrdinaryEpochRelation(
+            currentEpoch, inActiveArithmetic, identity, sameReading && !conflicted,
+        )
         if (active && (modelRelation === "same" || modelRelation === "refinement")) counter = active
         else if (currentEpoch === null && legacyAdmission) counter = counters.legacy
     }
@@ -497,8 +482,7 @@ export function observeReadingCurrency(
             relation === "unestablished" &&
             messageBelongs &&
             !conflicted &&
-            hasLegacyOrdinaryArithmetic(epoch) &&
-            legacyAdmission,
+            hasLegacyOrdinaryArithmetic(epoch) && legacyAdmission,
     }
 }
 

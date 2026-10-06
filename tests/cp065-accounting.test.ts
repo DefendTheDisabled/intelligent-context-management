@@ -311,7 +311,11 @@ describe("CP065 §7.2 — scoped guard, including the three worked examples", ()
         assert.equal(value.withheldCredit, false)
         assert.equal(value.count, 80)
         const impossible = guardRemovalApplication(
-            -900, 1_000, { pre: scope(100, 0), post: scope(0, 0) }, 1_000, 100,
+            -900,
+            1_000,
+            { pre: scope(100, 0), post: scope(0, 0) },
+            1_000,
+            100,
         )
         assert.equal(impossible.degraded, true)
         assert.equal(impossible.count, 100)
@@ -567,7 +571,10 @@ describe("CP065 accounting producer → bind → persist → install → fresh r
         const resumed = createSessionState(f.state.ordinaryCounters)
         await restoreFromPersistence(resumed, f.state.sessionId!, f.logger, f.raw)
         assert.equal(resumed.ordinaryCounterEpoch, f.state.ordinaryCounterEpoch)
-        assert.equal(resumed.contextAwareness.lastTokenCount, f.state.contextAwareness.lastTokenCount)
+        assert.equal(
+            resumed.contextAwareness.lastTokenCount,
+            f.state.contextAwareness.lastTokenCount,
+        )
         assert.equal(resumed.contextAwareness.postManagementBaseline!.removalGuard, undefined)
         assert.equal(resumed.contextCountBasis!.degradation, null)
     })
@@ -996,7 +1003,14 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
         assert.ok(decodeCandidateV7(bytes, f.raw))
         assert.deepEqual(
             Object.keys(envelope.session.contextAwareness.postManagementBaseline).sort(),
-            ["active", "baselineCount", "baselineUsagePct", "anchorMessageId", "anchorCreatedAt", "overflowReasoningCarry"].sort(),
+            [
+                "active",
+                "baselineCount",
+                "baselineUsagePct",
+                "anchorMessageId",
+                "anchorCreatedAt",
+                "overflowReasoningCarry",
+            ].sort(),
         )
         for (const revision of [
             undefined,
@@ -1139,8 +1153,19 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
         assert.equal(restored.contextAwareness.postManagementBaseline, null)
         assert.equal(restored.contextCountBasis!.degradation, null)
         const counter = restored.accumulationCounter
-        updateContextUsage(restored, f.config, f.logger, f.raw, currentOmissions({ ...f, state: restored }), false)
-        assert.equal(restored.accumulationCounter, counter, "the same reading cannot add the correction twice")
+        updateContextUsage(
+            restored,
+            f.config,
+            f.logger,
+            f.raw,
+            currentOmissions({ ...f, state: restored }),
+            false,
+        )
+        assert.equal(
+            restored.accumulationCounter,
+            counter,
+            "the same reading cannot add the correction twice",
+        )
     })
     it("an unheld old-v1 resume starts one v3 stats key and resets accumulation once, never relabels old amounts", async () => {
         const modern = await injectedModernRegistry()

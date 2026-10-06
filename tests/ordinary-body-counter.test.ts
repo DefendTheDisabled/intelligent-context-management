@@ -424,11 +424,7 @@ describe("CP-ctx-053 C1 — immutable exact-route registry", () => {
             // profile and reaches the legacy counter only because the engine is unprepared here.
             // Every assertion in this loop would still have passed, testing nothing about
             // name-inheritance. The duty needs a gateway model nothing registers.
-            {
-                providerId: "opencode-go",
-                modelId: "unregistered-gateway-model",
-                apiModelId: "claude-opus-5",
-            },
+            { providerId: "opencode-go", modelId: "unregistered-gateway-model", apiModelId: "claude-opus-5" },
             { providerId: "anthropic", modelId: "opus-5-thinking", apiModelId: "opus-5-thinking" },
             // SUPERSEDED ROW, AND NOT REPLACED THIS TIME. `claude-sonnet-5` sat here as a
             // registered-but-unadmitted id until L2b admitted it on its own conformance evidence;

@@ -353,10 +353,7 @@ describe("CP-ctx-058 L6 fixes — every reach to Claude-2 in lib/ is enumerated 
         // reached a real corpus first, so everything below is a statement about `lib/` rather than
         // about an empty list. This is the stage CP-ctx-052's guard left uncontrolled.
         const files = sourceFiles(LIB)
-        assert.ok(
-            files.length > 50,
-            `HARVEST CONTROL: the walk found only ${files.length} lib/ files`,
-        )
+        assert.ok(files.length > 50, `HARVEST CONTROL: the walk found only ${files.length} lib/ files`)
 
         const reaches = censusLib()
         const inLegacyCounter = reaches.filter((r) =>
@@ -386,10 +383,7 @@ describe("CP-ctx-058 L6 fixes — every reach to Claude-2 in lib/ is enumerated 
         // arms twice over). Declaring the multiplicity keeps the drift property intact in BOTH
         // directions: a third copy appearing, or one of the two disappearing, fails here.
         assert.deepEqual(
-            SANCTIONED.map((site) => [
-                site.id,
-                reaches.filter((r) => r.sanction === site.id).length,
-            ]),
+            SANCTIONED.map((site) => [site.id, reaches.filter((r) => r.sanction === site.id).length]),
             SANCTIONED.map((site) => [site.id, site.sites ?? 1]),
             "each sanctioned relationship governs exactly the number of live reaches it declares",
         )
@@ -408,10 +402,7 @@ describe("CP-ctx-058 L6 fixes — every reach to Claude-2 in lib/ is enumerated 
             ["route 3 (batch)", "    void estimateTokensBatch(bodies)"],
             ["route 3 (primitive)", "    void countLegacyBody(body)"],
             ["root", '    import { countTokens } from "@anthropic-ai/tokenizer"'],
-            [
-                "root (CP-ctx-069 binding)",
-                '    import { getTokenizer } from "@anthropic-ai/tokenizer"',
-            ],
+            ["root (CP-ctx-069 binding)", '    import { getTokenizer } from "@anthropic-ai/tokenizer"'],
             ["root (construction)", "    const tokenizer = getTokenizer()"],
             ["root (kept instance)", '    void legacyTokenizer?.encode(body, "all")'],
         ] as const) {

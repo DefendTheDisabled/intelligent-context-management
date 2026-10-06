@@ -462,7 +462,9 @@ export type StagedOperation =
     | StagedRegionExtractDistillOperation
     | StagedCompressOperation
 
-type StripStageOwnedFields<T> = T extends StagedOperation ? Omit<T, "seq" | "counterEpoch"> : never
+type StripStageOwnedFields<T> = T extends StagedOperation
+    ? Omit<T, "seq" | "counterEpoch">
+    : never
 
 export type StagedOperationDraft = StripStageOwnedFields<StagedOperation>
 
@@ -1096,15 +1098,15 @@ export interface SessionState {
      */
     overflowBoundEffects: {
         fullProjectionRequired: boolean
-        /**
-         * R10 — this step REFUSED an unprovable projection lineage, as a decision rather than an absence.
-         *
-         * Distinct from "no transaction" because the two are different facts with different answers: an
-         * unbound caller legitimately reads the shared scalar (the pre-transaction path R4 preserves),
-         * while a refused lineage must take §5.2's null-base row. Clearing the transaction alone made
-         * them identical, so the retained number was handed back under no proved currency at all.
-         */
-        projectionRefused?: boolean
+    /**
+     * R10 — this step REFUSED an unprovable projection lineage, as a decision rather than an absence.
+     *
+     * Distinct from "no transaction" because the two are different facts with different answers: an
+     * unbound caller legitimately reads the shared scalar (the pre-transaction path R4 preserves),
+     * while a refused lineage must take §5.2's null-base row. Clearing the transaction alone made
+     * them identical, so the retained number was handed back under no proved currency at all.
+     */
+    projectionRefused?: boolean
         growthCharge: number
         reading?: ProviderReadingIdentity | null
         /**
@@ -1664,11 +1666,7 @@ export type ExactCompressCommitRecordCandidate = Omit<
 > & {
     /** Replaces the live record's `inducedOutputIds: string[]`. */
     outputEffects: CompressOutputEffect[]
-    preserveEvidence: Array<{
-        callId: string
-        parentMessageId: string
-        reason: "authored-preserve"
-    }>
+    preserveEvidence: Array<{ callId: string; parentMessageId: string; reason: "authored-preserve" }>
 }
 
 /**
@@ -1694,11 +1692,7 @@ export interface ExactCandidateTopology {
     retainedMessageIds: string[]
     omittedMessageIds: string[]
     outputEffects: CompressOutputEffect[]
-    preserveEvidence: Array<{
-        callId: string
-        parentMessageId: string
-        reason: "authored-preserve"
-    }>
+    preserveEvidence: Array<{ callId: string; parentMessageId: string; reason: "authored-preserve" }>
 }
 
 /**
@@ -1854,14 +1848,11 @@ export interface RawMessageIndex {
     messagesById: ReadonlyMap<string, DeepReadonly<WithParts>>
     messageIndexById: ReadonlyMap<string, number>
     toolRankByCallId: ReadonlyMap<string, number>
-    partsByMessageId: ReadonlyMap<
-        string,
-        {
-            orderedIds: readonly string[]
-            ids: ReadonlySet<string>
-            toolPairs: ReadonlySet<string>
-        }
-    >
+    partsByMessageId: ReadonlyMap<string, {
+        orderedIds: readonly string[]
+        ids: ReadonlySet<string>
+        toolPairs: ReadonlySet<string>
+    }>
     toolsByCallId: ReadonlyMap<
         string,
         {
@@ -1930,11 +1921,7 @@ export interface ResolvedNonterminalTarget extends ResolvedTargetBase {
 
 export type ResolvedTargetIdentity = ResolvedTerminalTarget | ResolvedNonterminalTarget
 
-export type TargetAbsentReason =
-    | "missing-target"
-    | "missing-parent"
-    | "missing-part"
-    | "fork-filtered"
+export type TargetAbsentReason = "missing-target" | "missing-parent" | "missing-part" | "fork-filtered"
 
 /**
  * AM-2: identity resolution can return `absent` WITHOUT fabricating a parent/part.
@@ -1953,11 +1940,7 @@ export type ActivePruneRepr =
           form: "question-error"
           retained: "host-error-or-interrupted-output"
       }
-    | {
-          kind: "error-input-scrub"
-          form: "ordinary-error"
-          retained: "host-error-or-interrupted-output"
-      }
+    | { kind: "error-input-scrub"; form: "ordinary-error"; retained: "host-error-or-interrupted-output" }
 
 /** ICM body/form after materialization, BEFORE request adornment (AM-4). */
 export type CanonicalToolPart = DeepReadonly<ToolPart>
@@ -2019,12 +2002,7 @@ export type ActiveOutput =
           canonicalPart: CanonicalToolPart
       }
     | { kind: "external-bodyless"; address?: TargetAddress; reason: ExternalBodylessReason }
-    | {
-          kind: "nonterminal"
-          address: TargetAddress
-          status: "pending" | "running" | "unknown"
-          historicalPartSuppressed?: true
-      }
+    | { kind: "nonterminal"; address: TargetAddress; status: "pending" | "running" | "unknown"; historicalPartSuppressed?: true }
     | { kind: "absent"; callID: string; reason: TargetAbsentReason }
 
 export type ActiveRepresentationTable = ReadonlyMap<string, ActiveOutput>
@@ -2562,13 +2540,7 @@ export type PersistedPostManagementBaseline =
 export interface ContextUsageTransition {
     providerReading: {
         identity: ProviderReadingIdentity
-        usage: {
-            input: number
-            output: number
-            reasoning: number
-            cacheRead: number
-            cacheWrite: number
-        }
+        usage: { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number }
         provider: string
         model: string
         /** Where the provider request semantically ended (PA-3's classification input). */

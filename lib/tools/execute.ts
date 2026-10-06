@@ -2,12 +2,7 @@ import { tool } from "@opencode-ai/plugin"
 import { guardQueueApplication, prepareApplicationBaseline } from "./guarded-queue-accounting"
 import { REMOVAL_GUARD_QUALIFIER, type RemovalAdjustment } from "../accounting/removal-guard"
 import type { ManageToolContext } from "./types"
-import type {
-    AppliedEffectsRecord,
-    ApplyStagedQueueResult,
-    SessionState,
-    WithParts,
-} from "../state"
+import type { AppliedEffectsRecord, ApplyStagedQueueResult, SessionState, WithParts } from "../state"
 import type { CommitReadyQueueApplication, RealSummaryValuation } from "../state/staged-queue"
 import { createCertifiedSiblingValuer } from "../messages/certified-closure-valuation"
 import {
@@ -655,7 +650,7 @@ export function withBoundEffects(
  * containers. A field added to install lands in the projection automatically.
  *
  * Only the PERSISTED subset must be faithful, because `saveSessionState` reads nothing
- * else: the canonical `outputAuthority`, region `manage` stores, `stats`, and
+    * else: the canonical `outputAuthority`, region `manage` stores, `stats`, and
  * `contextAwareness` (timestamp + baseline). `managementActivityGeneration`, `stagedOps`,
  * `phaseHadManagementTool` and the retry flag are process-local (QF-3); they are cloned
  * only so this throwaway run cannot touch live state, not because they are persisted.
@@ -747,7 +742,10 @@ export function projectPostInstallState(
     // bytes beside a bound-real live install, and a defaulted disagreement is worse than a
     // compile error. Callers wanting that disposition now pass the record explicitly.
     const record = effects
-    const applied = withBoundEffects(installStagedQueue(projected, prepared, bound, record), record)
+    const applied = withBoundEffects(
+        installStagedQueue(projected, prepared, bound, record),
+        record,
+    )
     projected.lastManagementSucceeded = true
     projected.contextAwareness.lastManagementTimestamp = now
     // CP-036 §4.2 — the evidence must be in the PERSISTED bytes, not written to live state
@@ -841,8 +839,7 @@ function armCumulativeBaseline(
     // above is that base, applied to the same `totalDelta` the install committed.
     armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct, adjustment)
 
-    const boundary =
-        getEffectiveInputBoundary(state, config) ?? state.modelContextLimit ?? displayCeiling
+    const boundary = getEffectiveInputBoundary(state, config) ?? state.modelContextLimit ?? displayCeiling
     return { approxNewPct, remaining: Math.max(0, boundary - approxNewTokens) }
 }
 

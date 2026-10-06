@@ -96,16 +96,14 @@ function events(f: any, level: string, prefix: string) {
  * the placement-invariance control's other arm, and `bodyBB` already lives there, so the arm is
  * the same one the committed anchor-partition suite uses for its 389/0 control.
  */
-function build(
-    options: {
-        identity?: any
-        stepProtection?: number
-        resetActive?: boolean
-        anchorEarly?: string[]
-        anchorFinal?: string[]
-        earlier?: string[]
-    } = {},
-) {
+function build(options: {
+    identity?: any
+    stepProtection?: number
+    resetActive?: boolean
+    anchorEarly?: string[]
+    anchorFinal?: string[]
+    earlier?: string[]
+} = {}) {
     const f = productionFixture({ identity: options.identity ?? MISMATCHED })
     // Pin the factor. Left at the config default of 1.35 an Anthropic route's declared incumbent is
     // `claude2x1.35`, so a fixture meant to be MATCHED is silently a mismatch (§7.50's own finding).
@@ -265,9 +263,7 @@ async function stageAndApply(f: any, callIDs: string[]) {
     const anchorIdx = arm(f)
     const probe = projectOverflow(f.state, f.config, f.raw, new Set())
     assert.ok(
-        probe &&
-            Number.isFinite(probe.triggerThreshold) &&
-            probe.projected > probe.triggerThreshold,
+        probe && Number.isFinite(probe.triggerThreshold) && probe.projected > probe.triggerThreshold,
         "fixture premise: overflow genuinely triggers, so a null return can only be a gate's decision",
     )
     const baseBefore = (f.state.overflowBoundEffects as any).transaction.base as number
@@ -289,16 +285,8 @@ describe("CP-ctx-058 L9-R1 — the anchor message's tool parts, priced by the st
         // that simply lost the part.
         const a = locate(onAnchor, "earlyAA")!
         const b = locate(onEarlier, "earlyAA")!
-        assert.equal(
-            a.index,
-            onAnchor.raw.length - 1,
-            "premise: arm A puts earlyAA ON the anchor message",
-        )
-        assert.equal(
-            a.laterStepStart,
-            true,
-            "premise: and in an EARLIER step of it — a step-start follows",
-        )
+        assert.equal(a.index, onAnchor.raw.length - 1, "premise: arm A puts earlyAA ON the anchor message")
+        assert.equal(a.laterStepStart, true, "premise: and in an EARLIER step of it — a step-start follows")
         assert.equal(b.index, 2, "premise: arm B puts the same output on the pre-anchor message P")
 
         arm(onAnchor)
@@ -329,16 +317,8 @@ describe("CP-ctx-058 L9-R1 — the anchor message's tool parts, priced by the st
 
         const a = locate(onAnchor, "lateBBB")!
         const b = locate(onEarlier, "lateBBB")!
-        assert.equal(
-            a.index,
-            onAnchor.raw.length - 1,
-            "premise: arm A puts lateBBB ON the anchor message",
-        )
-        assert.equal(
-            a.laterStepStart,
-            false,
-            "premise: and at its FINAL step — no step-start follows",
-        )
+        assert.equal(a.index, onAnchor.raw.length - 1, "premise: arm A puts lateBBB ON the anchor message")
+        assert.equal(a.laterStepStart, false, "premise: and at its FINAL step — no step-start follows")
         assert.equal(b.index, 2, "premise: arm B moves it to the pre-anchor message P")
 
         arm(onAnchor)
@@ -357,17 +337,12 @@ describe("CP-ctx-058 L9-R1 — the anchor message's tool parts, priced by the st
     })
 
     it("FINAL-STEP TARGET (stepProtection 0), P != E: the base is NOT the saving's home", async () => {
-        const r = await stageAndApply(
-            build({ anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] }),
-            ["lateBBB"],
-        )
+        const r = await stageAndApply(build({ anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] }), [
+            "lateBBB",
+        ])
         const p = pFigure(r.f)
         assert.ok(p.total > 0, "premise: a non-zero saving, so two agreeing zeros cannot pass")
-        assert.equal(
-            p.pre,
-            0,
-            "the reading never held a FINAL-step part, so nothing is the base's business",
-        )
+        assert.equal(p.pre, 0, "the reading never held a FINAL-step part, so nothing is the base's business")
         assert.equal(p.post, p.total, "the whole saving is the growth term's")
         assert.equal(
             r.baseAfter,
@@ -390,10 +365,7 @@ describe("CP-ctx-058 L9-R1 — the anchor message's tool parts, priced by the st
             resetActive: true,
         })
         const staged: any = await f.body("prune", "lateBBB")
-        assert.ok(
-            !staged?.isError,
-            `fixture: the reset bypass admitted the final-step output (${staged?.output ?? ""})`,
-        )
+        assert.ok(!staged?.isError, `fixture: the reset bypass admitted the final-step output (${staged?.output ?? ""})`)
         // The reset ends; admission LATCHES, because `syncToolCache` short-circuits on an existing
         // entry. Production re-syncs on every transform, which `arm` drives.
         f.state.resetActive = false
@@ -416,18 +388,13 @@ describe("CP-ctx-058 L9-R1 — the anchor message's tool parts, priced by the st
         assert.ok(p.total > 0, "premise: a non-zero saving")
         assert.equal(p.pre, 0, "the admitting route does not change which step delivered the part")
         assert.equal(baseAfter, baseBefore, "so the base is untouched here too")
-        assert.equal(
-            before.projected - after.projected,
-            p.total,
-            "THE INVARIANT, on the reset route",
-        )
+        assert.equal(before.projected - after.projected, p.total, "THE INVARIANT, on the reset route")
     })
 
     it("EARLIER-STEP TARGET, P != E: the base carries it and the WALK MUST NOT", async () => {
-        const r = await stageAndApply(
-            build({ anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] }),
-            ["earlyAA"],
-        )
+        const r = await stageAndApply(build({ anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] }), [
+            "earlyAA",
+        ])
         const p = pFigure(r.f)
         assert.ok(p.total > 0, "premise: a non-zero saving")
         assert.equal(p.pre, p.total, "a part the reading held IS the base's business")
@@ -488,21 +455,14 @@ describe("CP-ctx-058 L9-R1 — the anchor message's tool parts, priced by the st
         }
         const early = await single("earlyAA")
         const late = await single("lateBBB")
-        assert.ok(
-            early.pre > 0 && late.post > 0,
-            "premise: both singles carry a real, non-zero saving",
-        )
+        assert.ok(early.pre > 0 && late.post > 0, "premise: both singles carry a real, non-zero saving")
 
         const both = await stageAndApply(
             build({ anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] }),
             ["earlyAA", "lateBBB"],
         )
         const p = pFigure(both.f)
-        assert.equal(
-            p.pre,
-            early.pre,
-            "the earlier-step target's saving lands pre-anchor, undiluted",
-        )
+        assert.equal(p.pre, early.pre, "the earlier-step target's saving lands pre-anchor, undiluted")
         assert.equal(p.post, late.post, "the final-step target's lands post-anchor, undiluted")
         assert.equal(
             both.baseAfter,
@@ -521,16 +481,8 @@ describe("CP-ctx-058 L9-R1 — the rule itself", () => {
         const late = parts.find((p) => p.type === "tool" && p.callID === "lateBBB")
         const trailing = parts.find((p) => p.type === "tool" && p.callID === "execute-call")
 
-        assert.equal(
-            anchorPartSide(anchor, early),
-            "pre",
-            "a step-start follows it — the reading held it",
-        )
-        assert.equal(
-            anchorPartSide(anchor, late),
-            "post",
-            "nothing follows it — it is the final step's",
-        )
+        assert.equal(anchorPartSide(anchor, early), "pre", "a step-start follows it — the reading held it")
+        assert.equal(anchorPartSide(anchor, late), "post", "nothing follows it — it is the final step's")
         assert.equal(
             anchorPartSide(anchor, trailing),
             "post",
@@ -545,10 +497,7 @@ describe("CP-ctx-058 L9-R1 — the rule itself", () => {
         const stepless = productionFixture({})
         const bare = stepless.raw[stepless.raw.length - 1]!
         const barePart = (bare.parts as any[]).find((p) => p.type === "tool")
-        assert.ok(
-            barePart,
-            "premise: the step-less message really does carry a tool part to classify",
-        )
+        assert.ok(barePart, "premise: the step-less message really does carry a tool part to classify")
         assert.equal(
             anchorPartSide(bare, barePart),
             null,
@@ -573,15 +522,8 @@ describe("CP-ctx-058 L9-R1 — the rule itself", () => {
         const f = build({ anchorEarly: ["earlyAA"] })
         const anchor = f.raw[f.raw.length - 1]!
         const foreign = (f.raw[2]!.parts as any[])[0]
-        assert.ok(
-            foreign,
-            "premise: the foreign part exists, so `null` is not simply 'undefined in'",
-        )
-        assert.equal(
-            anchorPartSide(anchor, foreign),
-            null,
-            "a part it does not hold is not its to place",
-        )
+        assert.ok(foreign, "premise: the foreign part exists, so `null` is not simply 'undefined in'")
+        assert.equal(anchorPartSide(anchor, foreign), null, "a part it does not hold is not its to place")
     })
 })
 

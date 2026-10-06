@@ -23,7 +23,11 @@ import {
     type QueueCurrencyIdentity,
 } from "../state/staged-queue"
 import type { CommitBoundary } from "../state/types"
-import { bindPreparedQueue, resolveRequestTailBoundary, type BoundCommit } from "../state/bind"
+import {
+    bindPreparedQueue,
+    resolveRequestTailBoundary,
+    type BoundCommit,
+} from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import { activeOrdinaryCounter, countBody } from "../state/ordinary-accounting"
 import { createCertifiedSiblingValuer } from "../messages/certified-closure-valuation"
@@ -97,10 +101,7 @@ import {
  * zero by absence, and must never abort transport.
  */
 export class ProjectionValuationError extends Error {
-    constructor(
-        message: string,
-        readonly cause?: unknown,
-    ) {
+    constructor(message: string, readonly cause?: unknown) {
         super(message)
         this.name = "ProjectionValuationError"
     }

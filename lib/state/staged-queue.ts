@@ -1,15 +1,9 @@
-import {
-    validateOutputAuthorityCandidateGraph,
-    type OutputAuthorityCandidateGraph,
-} from "./output-authority-candidate-graph"
+import { validateOutputAuthorityCandidateGraph, type OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
 import type { AppliedEffectsRecord, StagedApplicationEffects, ToolRevision } from "./types"
 // TYPE-ONLY, and that is what keeps this edge free: the import erases at compile time, so no
 // runtime `lib/state` -> `lib/messages` dependency is created by naming the valuer's contract here.
 import type { CertifiedSiblingValuer } from "../messages/certified-closure-valuation"
-import {
-    buildDirectCB3RevisionCandidate,
-    buildCompressInducedRevisionCandidates,
-} from "./output-authority-graded-revisions"
+import { buildDirectCB3RevisionCandidate, buildCompressInducedRevisionCandidates } from "./output-authority-graded-revisions"
 import type { ToolContext } from "@opencode-ai/plugin"
 import type {
     ActiveRepresentationTable,
@@ -960,7 +954,10 @@ function stagedDeltasOf(op: StagedOperation | StagedOperationDraft): number {
         return op.blocks.reduce((sum, target) => sum + target.tokens!, 0)
     }
     if (isRegionPrune(op)) {
-        return op.regions.reduce((sum, target) => sum + target.beforeTokens - target.afterTokens, 0)
+        return op.regions.reduce(
+            (sum, target) => sum + target.beforeTokens - target.afterTokens,
+            0,
+        )
     }
     if (isRegionExtractDistill(op)) {
         return op.region.beforeTokens - op.region.afterTokens
@@ -1299,14 +1296,8 @@ function computeQueueApplication(
     // Retain the anti-collision floor, but derive it from ALL recorded identities, never a
     // summary scratch array or merely the visible population. One pass for the whole batch.
     let nextBlockId = state.outputAuthority.records.reduce(
-        (next, record) =>
-            Math.max(
-                next,
-                (record.kind === "recorded-v6-exact-compress"
-                    ? record.record.createdBlockId
-                    : record.createdBlockId) + 1,
-            ),
-        highWater,
+        (next, record) => Math.max(next, (record.kind === "recorded-v6-exact-compress"
+            ? record.record.createdBlockId : record.createdBlockId) + 1), highWater,
     )
     // Compared by SUBTRACTION, never by addition. `nextBlockId + compressCount - 1 >
     // MAX_SAFE_INTEGER` looks equivalent and is not: at the ceiling, `MAX + 2` is not
@@ -1423,8 +1414,7 @@ function computeQueueApplication(
             // commit installs the region journal this operation's rendering depends on. On the
             // unbound route `applyStagedQueue` withholds them whole rather than crediting a
             // replacement that was never written. See `regionApplications`' own docblock.
-            for (const target of regionTargetsOf(op))
-                regionApplications.regionKeys.push(target.regionKey)
+            for (const target of regionTargetsOf(op)) regionApplications.regionKeys.push(target.regionKey)
             // The COUNTED delta, so a fully subsumed region withholds nothing: it already
             // contributes nothing to the totals, and withholding it again would subtract a
             // saving the batch never claimed.
@@ -1621,14 +1611,8 @@ function installQueueApplication(
     // `extractDistillReplacements`, `nextCompressBlockId`) are deliberately absent: under v7 the
     // bound commit installs those effects into the output-authority graph, and the fields it wrote
     // to no longer exist on SessionState.
-    const removed = new Set(
-        bound?.removalRecords.flatMap((record) =>
-            record.consumedBlocks.map((edge) => edge.blockId),
-        ),
-    )
-    state.compressSummaries = candidate.compressSummaries.filter(
-        (summary) => !removed.has(summary.blockId),
-    )
+    const removed = new Set(bound?.removalRecords.flatMap((record) => record.consumedBlocks.map((edge) => edge.blockId)))
+    state.compressSummaries = candidate.compressSummaries.filter((summary) => !removed.has(summary.blockId))
     // Block identity/high-water lives in the installed graph, independently of this token credit.
     state.stats.manageTokenCounter += credit
 }
@@ -1781,7 +1765,9 @@ function buildDegradedCommitCandidate(
     // pre-application floor. Every legacy record this candidate adopts shares that commit-unit
     // evidence, including a bridge that would otherwise vanish when its summary is consumed.
     // Every predecessor is already in current graph history; only migration bridges old bytes.
-    const sealed = records.map((record) => sealLegacyRecord(record, legacyCompressedMessageIds))
+    const sealed = records.map((record) =>
+        sealLegacyRecord(record, legacyCompressedMessageIds),
+    )
 
     // Validate the prospective persisted graph, not only the record skeletons. A consumed edge
     // that resolved solely through a transient bridge but would have no producer after install
@@ -1820,43 +1806,24 @@ function buildDegradedCommitCandidate(
         if (op.tool === "compress") {
             const result = deriveOutputAuthorityCandidate(prepared.raw, op)
             if (!result.valid) throw new Error(result.error.message)
-            const surviving = result.topology.outputEffects.filter(
-                (effect) => !removedParents.has(effect.parentMessageId),
-            )
+            const surviving = result.topology.outputEffects.filter((effect) => !removedParents.has(effect.parentMessageId))
             for (const [callId, revision] of buildCompressInducedRevisionCandidates(surviving)) {
                 append(callId, revision)
             }
         } else if (op.tool === "extract-distill" && "callID" in op) {
             const parent = prepared.raw.toolsByCallId.get(op.callID)?.parentMessageId
-            if (parent && survivingDirect.has(op.callID))
-                append(
-                    op.callID,
-                    buildDirectCB3RevisionCandidate({
-                        callId: op.callID,
-                        tool: "extract-distill",
-                        representation: { kind: "extract-distill", text: op.replacementText },
-                        origin: op.origins.get(op.callID),
-                    }),
-                )
+            if (parent && survivingDirect.has(op.callID)) append(op.callID, buildDirectCB3RevisionCandidate({
+                callId: op.callID, tool: "extract-distill", representation: { kind: "extract-distill", text: op.replacementText }, origin: op.origins.get(op.callID),
+            }))
         } else if (op.tool === "prune" && "callIDs" in op) {
             for (const callId of op.callIDs) {
                 const parent = prepared.raw.toolsByCallId.get(callId)?.parentMessageId
-                if (parent && survivingDirect.has(callId))
-                    append(
-                        callId,
-                        buildDirectCB3RevisionCandidate({
-                            callId,
-                            tool: "prune",
-                            representation: { kind: "prune" },
-                            origin: op.origins.get(callId),
-                        }),
-                    )
+                if (parent && survivingDirect.has(callId)) append(callId, buildDirectCB3RevisionCandidate({ callId, tool: "prune", representation: { kind: "prune" }, origin: op.origins.get(callId) }))
             }
         }
     }
     validateOutputAuthorityCandidateGraph(graph, prepared.raw, {
-        rawMode: "historical",
-        requireRenderableBlockIds: new Set(records.map((record) => record.createdBlockId)),
+        rawMode: "historical", requireRenderableBlockIds: new Set(records.map((record) => record.createdBlockId)),
     })
     return { graph }
 }
@@ -2083,39 +2050,23 @@ export function prepareStagedQueue(
                 }
             }
         }
-        const recordedBlockIds = new Set(
-            state.outputAuthority.records.map((record) =>
-                record.kind === "recorded-v6-exact-compress"
-                    ? record.record.createdBlockId
-                    : record.createdBlockId,
-            ),
-        )
+        const recordedBlockIds = new Set(state.outputAuthority.records.map((record) =>
+            record.kind === "recorded-v6-exact-compress" ? record.record.createdBlockId : record.createdBlockId))
         // Revalidate block reach once per application, before exact/degraded branching. A
         // source cleanup since staging may kill or suppress the block while leaving its record.
         for (const op of effectiveOps) {
-            const targets = isBlockPrune(op)
-                ? op.blocks.map((block) => block.blockId)
-                : op.tool === "compress"
-                  ? op.consumedBlockIds
-                  : []
+            const targets = isBlockPrune(op) ? op.blocks.map((block) => block.blockId)
+                : op.tool === "compress" ? op.consumedBlockIds : []
             for (const blockId of targets) {
                 // Missing producers retain the existing exact/CB3 structural refusal and
                 // error class. This guard closes the distinct, previously valid-but-now-dead
                 // (or consumed/suppressed) producer path without replacing those diagnostics.
                 if (recordedBlockIds.has(blockId) && !compression.view.activeBlocks.has(blockId)) {
-                    throw new Error(
-                        `Queued operation targets inactive compressed block b${blockId}; nothing applied.`,
-                    )
+                    throw new Error(`Queued operation targets inactive compressed block b${blockId}; nothing applied.`)
                 }
             }
         }
-        const candidate = computeQueueApplication(
-            state,
-            effectiveOps,
-            messages,
-            logger,
-            compression.view.activeBlocks,
-        )
+        const candidate = computeQueueApplication(state, effectiveOps, messages, logger, compression.view.activeBlocks)
         return {
             raw,
             ops,
@@ -2808,14 +2759,8 @@ export function installStagedQueue(
             // total. Reporting a corrected grand total over closure-blind rows would be the
             // internal inconsistency b2-i's line-item work exists to prevent, one term later.
             // Absent entry, not zero: a route that valued no closure leaves the row as staged.
-            const before =
-                summary.beforeTokens + (applied.perIntentSiblingDelta.get(summary.seq) ?? 0)
-            return {
-                ...summary,
-                beforeTokens: before,
-                afterTokens: after,
-                plannedDelta: before - after,
-            }
+            const before = summary.beforeTokens + (applied.perIntentSiblingDelta.get(summary.seq) ?? 0)
+            return { ...summary, beforeTokens: before, afterTokens: after, plannedDelta: before - after }
         }),
     }
 }
@@ -3120,10 +3065,7 @@ export function compileQueue(
                 // candidate, exactly as the field's non-gating contract requires.
                 rawIndexForCandidates ??= buildRawMessageIndex(rawMessages)
                 try {
-                    draft.outputAuthorityCandidate = deriveOutputAuthorityCandidate(
-                        rawIndexForCandidates,
-                        op,
-                    )
+                    draft.outputAuthorityCandidate = deriveOutputAuthorityCandidate(rawIndexForCandidates, op)
                 } catch (candidateError: any) {
                     draft.outputAuthorityCandidate = {
                         valid: false,
@@ -3608,8 +3550,7 @@ function removeSupersededRegion(state: SessionState, regionKey: string): Superse
         if (isRegionPrune(op) && op.regions.some((target) => target.regionKey === regionKey)) {
             const nextRegions = op.regions.filter((target) => target.regionKey !== regionKey)
             const removedOperation = nextRegions.length === 0
-            const ref =
-                op.regions.find((target) => target.regionKey === regionKey)?.ref ?? regionKey
+            const ref = op.regions.find((target) => target.regionKey === regionKey)?.ref ?? regionKey
             superseded.push({ callID: ref, tool: op.tool, seq: op.seq, removedOperation })
             if (!removedOperation) {
                 remaining.push({
@@ -3715,7 +3656,9 @@ function removeSupersededTarget(state: SessionState, callID: string): Superseded
             if (!removedOperation) {
                 const targetDeltas = op.targetDeltas
                     ? Object.freeze(
-                          Object.fromEntries(nextCallIDs.map((id) => [id, op.targetDeltas![id]])),
+                          Object.fromEntries(
+                              nextCallIDs.map((id) => [id, op.targetDeltas![id]]),
+                          ),
                       )
                     : undefined
                 const next = { ...op, callIDs: nextCallIDs, targetDeltas }
@@ -3827,8 +3770,9 @@ function targetPositions(op: StagedOperation, messages: WithParts[]): TargetPosi
         return toolPartPositions([op.callID], messages)
     }
 
-    const messageIds =
-        op.manageableMessageIds.length > 0 ? op.manageableMessageIds : [op.anchorMessageId]
+    const messageIds = op.manageableMessageIds.length > 0
+        ? op.manageableMessageIds
+        : [op.anchorMessageId]
     const positions = wholeMessagePositions(messageIds, messages)
     if (positions.length > 0) {
         return positions

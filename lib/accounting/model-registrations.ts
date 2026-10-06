@@ -257,10 +257,7 @@ export function modelQualificationOf(
         }
     }
     if (registration.admission === "class-proxy") {
-        if (
-            typeof registration.classProxyId !== "string" ||
-            registration.classProxyId.length === 0
-        ) {
+        if (typeof registration.classProxyId !== "string" || registration.classProxyId.length === 0) {
             throw new TypeError(
                 `Model registration ${registration.apiModelId} admits as class-proxy without naming its class policy; a class proxy is admitted on a policy's evidence and must say which`,
             )
@@ -371,18 +368,14 @@ function immutableMap<K, V>(entries: readonly (readonly [K, V])[]): ReadonlyMap<
     const source = new Map(entries)
     let result: ReadonlyMap<K, V>
     const view = {
-        get size() {
-            return source.size
-        },
+        get size() { return source.size },
         get: (key: K) => source.get(key),
         has: (key: K) => source.has(key),
         entries: () => source.entries(),
         keys: () => source.keys(),
         values: () => source.values(),
-        forEach: (
-            callback: (value: V, key: K, map: ReadonlyMap<K, V>) => void,
-            thisArg?: unknown,
-        ) => source.forEach((value, key) => callback.call(thisArg, value, key, result)),
+        forEach: (callback: (value: V, key: K, map: ReadonlyMap<K, V>) => void, thisArg?: unknown) =>
+            source.forEach((value, key) => callback.call(thisArg, value, key, result)),
         [Symbol.iterator]: () => source[Symbol.iterator](),
     }
     result = Object.freeze(view)
@@ -1127,33 +1120,22 @@ export const MODEL_REGISTRATIONS: ReadonlyMap<string, ModelProfileRegistration> 
     string,
     ModelProfileRegistration
 >([
-    [
-        "claude-opus-5",
-        Object.freeze({
-            apiModelId: "claude-opus-5",
-            admission: "exact" as const,
-            bodyProfileId: "claudeUtokV5Opus",
-            evidenceRef:
-                "testing/model-tokenizers/cp-ctx-058/results/opus-profile2-conformance.json",
-        }),
-    ],
-    [
-        "claude-sonnet-5",
-        Object.freeze({
-            apiModelId: "claude-sonnet-5",
-            admission: "exact" as const,
-            bodyProfileId: "claudeUtokV5Sonnet",
-            evidenceRef:
-                "testing/model-tokenizers/cp-ctx-058/results/sonnet-profile3-conformance.json",
-        }),
-    ],
-    [
-        "claude-fable-5-1",
-        Object.freeze({
-            apiModelId: "claude-fable-5-1",
-            admission: "exact" as const,
-            bodyProfileId: "claudeUtokV5Opus",
-            evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/fable-5-1-shared-core.json",
-        }),
-    ],
+    ["claude-opus-5", Object.freeze({
+        apiModelId: "claude-opus-5",
+        admission: "exact" as const,
+        bodyProfileId: "claudeUtokV5Opus",
+        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/opus-profile2-conformance.json",
+    })],
+    ["claude-sonnet-5", Object.freeze({
+        apiModelId: "claude-sonnet-5",
+        admission: "exact" as const,
+        bodyProfileId: "claudeUtokV5Sonnet",
+        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/sonnet-profile3-conformance.json",
+    })],
+    ["claude-fable-5-1", Object.freeze({
+        apiModelId: "claude-fable-5-1",
+        admission: "exact" as const,
+        bodyProfileId: "claudeUtokV5Opus",
+        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/fable-5-1-shared-core.json",
+    })],
 ])

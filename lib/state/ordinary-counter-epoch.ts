@@ -15,11 +15,7 @@ import {
 import { MODEL_REGISTRATIONS, PROVIDER_CORROBORATION } from "../accounting/model-registrations"
 export { MODEL_REGISTRATIONS } from "../accounting/model-registrations"
 export type { ModelAdmission, ModelProfileRegistration } from "../accounting/model-registrations"
-export {
-    LEGACY_BODY_PROFILE_ID,
-    LEGACY_ALGORITHM_REVISION,
-    LEGACY_ASSET_ID,
-} from "../accounting/legacy-body-counter"
+export { LEGACY_BODY_PROFILE_ID, LEGACY_ALGORITHM_REVISION, LEGACY_ASSET_ID } from "../accounting/legacy-body-counter"
 
 export const ORDINARY_EPOCH_PREFIX = "ordinary-delta:v1:"
 export const LEGACY_STATS_EPOCH = "legacy-unscoped"

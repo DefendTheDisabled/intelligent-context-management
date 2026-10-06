@@ -238,29 +238,11 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
         state.sessionId = "ses_bound"
         state.modelLimitsFor = { ...previous, apiModelId: null }
         state.ordinaryCounterEpoch = buildOrdinaryCounterEpoch(previous)
-        state.acceptedReadingBinding = {
-            sessionId: state.sessionId,
-            reading: { messageId: "a1", timeCreated: 100 },
-            identity: previous,
-        }
-        const messages: any[] = [
-            {
-                info: {
-                    id: "a1",
-                    role: "assistant",
-                    time: { created: 100 },
-                    providerID: previous.providerId,
-                    modelID: previous.modelId,
-                    tokens: { output: 1 },
-                },
-                parts: [],
-            },
-        ]
-        const resolved = observeReadingCurrency(
-            state,
-            messages,
-            selectProviderReading(messages)!,
-        )!.identity
+        state.acceptedReadingBinding = { sessionId: state.sessionId,
+            reading: { messageId: "a1", timeCreated: 100 }, identity: previous }
+        const messages: any[] = [{ info: { id: "a1", role: "assistant", time: { created: 100 },
+            providerID: previous.providerId, modelID: previous.modelId, tokens: { output: 1 } }, parts: [] }]
+        const resolved = observeReadingCurrency(state, messages, selectProviderReading(messages)!)!.identity
 
         assert.deepEqual(resolved, previous)
         assert.equal(
@@ -348,14 +330,8 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
             classifyOrdinaryEpochRelation(unresolved, resolved, resolvedIdentity, true),
             "refinement",
         )
-        assert.equal(
-            classifyOrdinaryEpochRelation(unresolved, resolved, resolvedIdentity),
-            "transition",
-        )
-        assert.equal(
-            classifyOrdinaryEpochRelation(resolved, unresolved, unresolvedIdentity, true),
-            "transition",
-        )
+        assert.equal(classifyOrdinaryEpochRelation(unresolved, resolved, resolvedIdentity), "transition")
+        assert.equal(classifyOrdinaryEpochRelation(resolved, unresolved, unresolvedIdentity, true), "transition")
         assert.equal(
             classifyOrdinaryEpochRelation(
                 resolved,

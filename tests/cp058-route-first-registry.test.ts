@@ -28,10 +28,7 @@ import {
 import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
 import { DEFAULT_CLASS_PROXIES, DEFAULT_PROFILE_REGISTRATIONS } from "../lib/accounting/registry.js"
 import { createSessionState } from "../lib/state/state.js"
-import {
-    createReadingProvenanceHandler,
-    observeReadingCurrency,
-} from "../lib/state/reading-provenance.js"
+import { createReadingProvenanceHandler, observeReadingCurrency } from "../lib/state/reading-provenance.js"
 import { selectProviderReading } from "../lib/messages/sync.js"
 import { COUNTER_CAUSES, decideObservationCounter } from "../lib/messages/context-observation.js"
 import { parseOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
@@ -168,11 +165,7 @@ async function bothFacadesRegistry(
     return { registry, opus, sonnet }
 }
 
-const DIRECT_OPUS = {
-    providerId: "anthropic",
-    modelId: "claude-opus-5",
-    apiModelId: "claude-opus-5",
-}
+const DIRECT_OPUS = { providerId: "anthropic", modelId: "claude-opus-5", apiModelId: "claude-opus-5" }
 const DIRECT_SONNET = {
     providerId: "anthropic",
     modelId: "claude-sonnet-5",
@@ -248,10 +241,7 @@ describe("CP-ctx-058 L1 — route-first resolution and scoped corroboration", ()
             },
         }
         const routes = new Map([
-            [
-                routeKey(corroboratingGateway.providerId, corroboratingGateway.modelId),
-                corroboratingGateway,
-            ],
+            [routeKey(corroboratingGateway.providerId, corroboratingGateway.modelId), corroboratingGateway],
         ])
         const { registry, selected } = await registryWith({ routes })
 
@@ -295,15 +285,12 @@ describe("CP-ctx-058 L1 — route-first resolution and scoped corroboration", ()
         // self-qualification. If step 1 were not doing the work, this would still be admitted.
         const { registry: bare } = await registryWith({
             routes: new Map([
-                [
-                    routeKey(hosted.providerId, hosted.modelId),
-                    {
-                        providerId: hosted.providerId,
-                        modelId: hosted.modelId,
-                        apiModelId: null,
-                        corroboration: null,
-                    } satisfies RouteRegistration,
-                ],
+                [routeKey(hosted.providerId, hosted.modelId), {
+                    providerId: hosted.providerId,
+                    modelId: hosted.modelId,
+                    apiModelId: null,
+                    corroboration: null,
+                } satisfies RouteRegistration],
             ]),
         })
         assert.equal(bare.selectPreferred(identity).counter, bare.legacy)
@@ -380,10 +367,7 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             // admission and evidenceRef deliberately absent
         } as RouteRegistration
         await assert.rejects(
-            () =>
-                registryWith({
-                    routes: new Map([[routeKey("opencode", "half-qualified"), partial]]),
-                }),
+            () => registryWith({ routes: new Map([[routeKey("opencode", "half-qualified"), partial]]) }),
             /half-qualified/,
         )
         // POSITIVE COUNTERPART: the guard can pass — a wholly unqualified route is legitimate.
@@ -394,19 +378,14 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             corroboration: null,
         }
         assert.equal(routeSelfQualification(complete), null)
-        await registryWith({
-            routes: new Map([[routeKey("opencode", "half-qualified"), complete]]),
-        })
+        await registryWith({ routes: new Map([[routeKey("opencode", "half-qualified"), complete]]) })
     })
 
     it("enforces the minting rule: a changed algorithm revision under a reused profileId is not admitted", async () => {
         // EP-D-ii — any changed rule/preprocessing/frame/asset mints a NEW profileId. Reusing the
         // id with different arithmetic identity must fail to load, not silently count.
         const mutated = createOrdinaryBodyCounter(
-            {
-                ...CLAUDE_UTOK_V5_OPUS_DESCRIPTOR,
-                algorithmRevision: "utok-wasm-all-family-v1-tweaked",
-            },
+            { ...CLAUDE_UTOK_V5_OPUS_DESCRIPTOR, algorithmRevision: "utok-wasm-all-family-v1-tweaked" },
             (text) => LEGACY_BODY_COUNTER.count(text) + 1,
         )
         const warnings: unknown[] = []
@@ -530,11 +509,7 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             "exactly one registered route remains on the class policy after the merge",
         )
         for (const [key, route] of ROUTE_REGISTRATIONS) {
-            assert.equal(
-                key,
-                routeKey(route.providerId, route.modelId),
-                "route key is its identity",
-            )
+            assert.equal(key, routeKey(route.providerId, route.modelId), "route key is its identity")
             const own = routeSelfQualification(route)
             assert.ok(own, `${key} must qualify itself; it reports no trustworthy API identity`)
             assert.ok(own.evidenceRef.length > 0)
@@ -769,10 +744,10 @@ describe("CP-ctx-058 L1 — representation guards", () => {
         // would let either rule's qualification stand in for the other's — which is precisely what
         // A2 qualifies the facades separately to prevent (3,095 body rows at family 2; 63
         // full-message rows at family 3 are different populations, not one).
-        assert.deepEqual([...new Set(profileByModel.values())].sort(), [
-            "claudeUtokV5Opus",
-            "claudeUtokV5Sonnet",
-        ])
+        assert.deepEqual(
+            [...new Set(profileByModel.values())].sort(),
+            ["claudeUtokV5Opus", "claudeUtokV5Sonnet"],
+        )
         assert.notEqual(
             evidenceByModel.get("claude-opus-5"),
             evidenceByModel.get("claude-sonnet-5"),
@@ -797,7 +772,10 @@ describe("CP-ctx-058 L1 — representation guards", () => {
             evidenceByModel.get("claude-opus-5"),
             "sharing a rule is a finding; sharing an evidence reference would be inheritance",
         )
-        assert.match(evidenceByModel.get("claude-fable-5-1") ?? "", /fable-5-1-shared-core\.json$/)
+        assert.match(
+            evidenceByModel.get("claude-fable-5-1") ?? "",
+            /fable-5-1-shared-core\.json$/,
+        )
 
         // THE GENERAL INVARIANT, which the three named checks above are instances of. Stated over
         // the whole table so a fourth admitted model cannot quietly reuse an existing reference:
@@ -1207,10 +1185,7 @@ describe("CP-ctx-058 B-L6 - T2: the measured hosted routes through observeReadin
             assert.equal(selection.classProxyId, null)
             // ITS OWN evidence, named rather than merely non-null: a shared campaign is not a
             // shared qualification, and the file is what distinguishes them.
-            assert.ok(
-                selection.evidenceRef?.endsWith(evidenceFile),
-                selection.evidenceRef ?? "null",
-            )
+            assert.ok(selection.evidenceRef?.endsWith(evidenceFile), selection.evidenceRef ?? "null")
             // Nothing fell back: not `engine-not-prepared`, not `engine-unavailable`, not
             // `no-qualified-profile`. A promoted route that silently failed to load would show up
             // here rather than as a quietly legacy count.
@@ -1411,10 +1386,7 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
 
         // Both really did resolve through the ROUTE, with the modern counter.
         for (const r of [unadmittedEcho, admittedEcho]) {
-            assert.equal(
-                r.registry.selectPreferred(r.observed.identity).basis,
-                "route-qualification",
-            )
+            assert.equal(r.registry.selectPreferred(r.observed.identity).basis, "route-qualification")
             assert.equal(
                 parseOrdinaryCounterEpoch(r.observed.epoch)?.bodyProfileId,
                 r.selected.profileId,
@@ -1472,11 +1444,7 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
                     } satisfies RouteRegistration,
                 ],
             ])
-        const echoes = {
-            providerId: "trusted-gw",
-            modelId: "passthrough",
-            apiModelId: "claude-opus-5",
-        }
+        const echoes = { providerId: "trusted-gw", modelId: "passthrough", apiModelId: "claude-opus-5" }
 
         // COVERING scope -> the echoed identity reaches the model registration.
         const covering = await registryWith({
@@ -1557,10 +1525,7 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
         } as unknown as ModelProfileRegistration
         assert.equal(isQualifiedRegistration(unevidenced), false, "empty evidence is not evidence")
         assert.equal(
-            isQualifiedRegistration({
-                ...unevidenced,
-                bodyProfileId: "",
-            } as ModelProfileRegistration),
+            isQualifiedRegistration({ ...unevidenced, bodyProfileId: "" } as ModelProfileRegistration),
             false,
         )
         // POSITIVE COUNTERPART through the same predicate.
@@ -1606,10 +1571,7 @@ describe("CP-ctx-058 L1a fixes — admission is decided by the registry that sel
             logger: noopLogger,
             selectedCounterLoader: async () => modernCounter(),
             registrations: new Map([
-                [
-                    "claude-opus-5",
-                    { apiModelId: "claude-opus-5", admission: "unavailable" as const },
-                ],
+                ["claude-opus-5", { apiModelId: "claude-opus-5", admission: "unavailable" as const }],
             ]),
         })
         const declined = wellFormedUnadmitted.selectPreferred(DIRECT_OPUS)

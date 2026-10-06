@@ -114,12 +114,7 @@ function assistant(
             providerID: model.providerId,
             modelID: model.modelId,
             time: { created },
-            tokens: {
-                input: total - 100,
-                output: 100,
-                reasoning: 11,
-                cache: { read: 0, write: 0 },
-            },
+            tokens: { input: total - 100, output: 100, reasoning: 11, cache: { read: 0, write: 0 } },
         },
         parts: [{ type: "step-finish", id: `${id}-finish` }],
     } as unknown as WithParts
@@ -406,11 +401,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
 
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
-        assert.equal(
-            tx.currency.profile,
-            null,
-            "no qualified profile, so the declared incumbent applies",
-        )
+        assert.equal(tx.currency.profile, null, "no qualified profile, so the declared incumbent applies")
         // CP-ctx-058 L5a fixes 2 B5 — SUPERSEDED DUTY. This fixture is a fresh reading with no
         // hold, so it IS a provider-measured base and correctly takes §5.2 row 1. The row-4
         // contrast this case exists for is untouched: `profile` is still null and the counter
@@ -440,10 +431,7 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         // the descriptor is carried EXPLICITLY rather than reconstructed from an ordinary/legacy
         // pair. (Its retention across the NEXT transform is EP-D-ii and belongs to L5b.)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
-        assert.equal(
-            state.overflowBoundEffects.transaction?.currency.profile?.profileId,
-            boundProfile,
-        )
+        assert.equal(state.overflowBoundEffects.transaction?.currency.profile?.profileId, boundProfile)
         assert.equal(state.contextAwareness.overflowReasoningCarry, 0, "reasoning consumed once")
     })
 
@@ -497,10 +485,7 @@ describe("CP-ctx-058 L5a §5.3 step 3 — P stays fixed through the step", () =>
         // profile would satisfy a test that only checked the profile.
         const projection = projectOverflow(state, testConfig(), messages, new Set())
         assert.equal(projection?.components.baseTokens, 250_000, "the base follows the real write")
-        assert.equal(
-            state.overflowBoundEffects.transaction?.currency.profile?.profileId,
-            boundProfile,
-        )
+        assert.equal(state.overflowBoundEffects.transaction?.currency.profile?.profileId, boundProfile)
         assert.equal(state.overflowBoundEffects.transaction?.origin, boundOrigin)
         assert.equal(
             resolveStepOverflowCounter(state, testConfig(), messages).kind,
@@ -804,12 +789,7 @@ describe("CP-ctx-058 L5a §5.4 — a counter failure never aborts the request", 
             },
         })
         const hostile = {
-            info: {
-                id: "m1",
-                sessionID: state.sessionId!,
-                role: "assistant",
-                time: { created: 200 },
-            },
+            info: { id: "m1", sessionID: state.sessionId!, role: "assistant", time: { created: 200 } },
             parts: [hostilePart],
         } as unknown as WithParts
         assert.throws(
