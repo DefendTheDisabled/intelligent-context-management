@@ -151,7 +151,8 @@ export interface ContextAwarenessConfig {
      *  a COST and STALENESS control, not a cache safeguard - the request-only tail is excluded
      *  from breakpoint selection either way (grounding 6.6) - and it does not mean silent steps
      *  inject nothing: U1 still rides every management step. "every-step": legacy per-step
-     *  injection (rollback escape + CP-OC-ephemeral-cache-breakpoints adversarial test vector). */
+     *  injection (rollback escape + CP-OC-ephemeral-cache-breakpoints adversarial test vector).
+     *  Applies to request-only delivery; stored delivery ignores every-step and warns once. */
     statusInjection: "event-gated" | "every-step"
     /** Annotate `icm-cmd enumerate` rows (and promote confirmations) with a context-depth
      *  position hint `(pos ~N%)` (CP-ICM-cache-aware-operations F3). Default true. Tells the agent

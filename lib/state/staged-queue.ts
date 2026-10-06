@@ -2668,6 +2668,10 @@ export function installStagedQueue(
         state.turnHasUnresolvedManagementRetry = false
     }
 
+    // CP-ctx-065: only an actual application owes a new figure/map, not staging or an
+    // all-dropped attempt. A primitive keeps candidate-before-persist notification private.
+    if (effectiveOps.length - withheldSeqCount > 0) state.managementAppliedSinceNotice = true
+
     clearStagedOps(state)
 
     // Gate C B2a — when a commit exists, the aggregates this application REPORTS are read back

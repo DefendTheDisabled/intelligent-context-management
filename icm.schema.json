@@ -501,7 +501,7 @@
                     "type": "string",
                     "enum": ["event-gated", "every-step"],
                     "default": "event-gated",
-                    "description": "Context-status injection cadence. 'event-gated' (default): inject the [context: N%] status line only at meaningful events (turn starts, phase transitions, assessment checkpoints, threshold crossings, after management operations) so ordinary in-loop steps stay cache-clean. 'every-step': legacy per-step injection."
+                    "description": "Request-only context-status injection cadence. 'event-gated' (default): inject the [context: N%] status line only at meaningful events (turn starts, phase transitions, assessment checkpoints, threshold crossings, after management operations). 'every-step': legacy per-step request-only injection. Stored delivery ignores 'every-step' and logs one configuration warning per process."
                 },
                 "positionHints": {
                     "type": "boolean",

@@ -584,12 +584,16 @@ export function projectCandidateModelView(
     messages: readonly DeepReadonly<WithParts>[],
     table: ActiveRepresentationTable,
     omittedMessageIds?: ReadonlySet<string>,
+    declare?: import("../request-context").PresentationDeclare,
 ): readonly DeepReadonly<WithParts>[] {
     const projected: DeepReadonly<WithParts>[] = []
     const messagesToRemove = new Set<string>()
 
     for (const msg of messages) {
-        if (omittedMessageIds?.has(msg.info.id)) continue
+        if (omittedMessageIds?.has(msg.info.id)) {
+            declare?.([msg.info.id])
+            continue
+        }
         const parts: readonly DeepReadonly<WithParts["parts"][number]>[] = msg.parts ?? []
         let ownedParts = false
         let removedAnyPart = false
@@ -620,11 +624,13 @@ export function projectCandidateModelView(
                 case "replace":
                     verifyIdentityOrThrow(part.callID, addressOf(active), msg.info.id, part.id)
                     nextParts.push(structuredClone(disposition.canonicalPart))
+                    declare?.([part.id])
                     ownedParts = true
                     break
                 case "remove-part":
                     verifyIdentityOrThrow(part.callID, addressOf(active), msg.info.id, part.id)
                     removedAnyPart = true
+                    declare?.([part.id])
                     break
                 case "remove-parent-message":
                     // SAFETY CORRECTION (integration review): an absent OR mismatched address now
@@ -646,9 +652,13 @@ export function projectCandidateModelView(
 
         if (parentCompressed) {
             messagesToRemove.add(msg.info.id)
+            declare?.([msg.info.id])
             continue
         }
-        if (removedAnyPart && nextParts.length === 0) messagesToRemove.add(msg.info.id)
+        if (removedAnyPart && nextParts.length === 0) {
+            messagesToRemove.add(msg.info.id)
+            declare?.([msg.info.id])
+        }
         projected.push(ownedParts || removedAnyPart ? { ...msg, parts: nextParts } : msg)
     }
 

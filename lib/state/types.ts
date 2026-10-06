@@ -1292,6 +1292,10 @@ export interface SessionState {
      *  compressed notice still counts. Read by the topology's `notices` column/`/icm context` row
      *  render condition and by the system-prompt legend flag. Per-step transient - NOT persisted. */
     historyHoldsNotice: boolean
+    /** CP-ctx-065 §4.7/4.9: process-only cadence and notice-opened lifetime evidence. */
+    noticeDelivery: import("./notice-delivery").NoticeDeliveryState
+    /** A successful nonempty application since the last preparation, never a staging signal. */
+    managementAppliedSinceNotice: boolean
     /** True on the first transform step of a management phase (managementPhaseActive false->true),
      *  regardless of entry path (capacity / init-management / reset). Drives the status line to
      *  accompany the entry-step carrier. Per-step transient - NOT persisted. */

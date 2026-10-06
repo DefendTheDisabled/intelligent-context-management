@@ -1524,9 +1524,9 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
                 messages[0],
                 "entry delivery has a real user carrier",
             )
-            insertManagementContext(state, cfg, log, messages)
-            assert.ok(messages.length > 1, "the renderer actually delivered the directive")
-            const texts = messages
+            const stored = insertManagementContext(state, cfg, log, messages)
+            assert.ok(stored?.text || messages.length > 1, "the renderer captured or delivered the directive")
+            const texts = stored?.text ?? messages
                 .flatMap((m) => m.parts ?? [])
                 .map((p) => p.text ?? "")
                 .join("\n")

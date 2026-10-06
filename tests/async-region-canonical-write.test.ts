@@ -22,6 +22,7 @@ import { bindPreparedQueue } from "../lib/state/bind.js"
 import { regionGrantKey } from "../lib/messages/utils.js"
 import { countTokens } from "../lib/token-utils.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
+import { applyDeclarations } from "./cp065-barrier-replica.js"
 
 /**
  * CP-040 §4.5 (lane B5) — THE CANONICAL ASYNC-REGION WRITER, proved at the byte level.
@@ -91,6 +92,21 @@ const config: any = {
     contextAwareness: { enabled: true },
     tools: { settings: { protectedTools: [] } },
 }
+
+describe("CP065 H8 — canonical asynchronous products declare their ACTUAL text part", () => {
+    for (const representation of [{ kind: "prune" } as const, { kind: "extract-distill", text: "DISTILLED H8 BODY" } as const]) {
+        it(`${representation.kind} survives the declaration barrier; absent declarations restore raw bytes`, () => {
+            const s = scene("completed.evidence_line", representation)
+            const certified = structuredClone(s.messages)
+            const declared = new Set<string>()
+            applyManagement(s.state, noopLogger, config, s.messages, {}, ids => ids.forEach(id => declared.add(id)))
+            assert.notEqual(s.rendered(), s.raw, "premise: actual canonical region write")
+            assert.ok(declared.has(s.callbackPartId))
+            assert.deepEqual(applyDeclarations(certified, s.messages, declared), s.messages)
+            assert.deepEqual(applyDeclarations(certified, s.messages, new Set()), certified)
+        })
+    }
+})
 
 /* ------------------------------------------------------------------------------------------- *
  * The independent expectation — end-anchored search, never the production offsets.

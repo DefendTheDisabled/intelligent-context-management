@@ -1,6 +1,7 @@
 import { buildManagementActiveView } from "./target-classification"
 import { capacityThresholdHolds, resolveCapacityThreshold } from "../compact-threshold"
 import type { ServingModel } from "../request-context"
+import { effectiveDelivery } from "../request-context"
 import { replayedReasoningComponent, replayedReasoningComponentId, selectReplayedRequestModel } from "./replayed-reasoning"
 import { candidateOverflowRecoverable } from "../state/output-authority-candidate-render"
 import type { ActiveOutput, ActiveRepresentationTable, CanonicalToolPart } from "../state/types"
@@ -1063,6 +1064,7 @@ export function applyOverflowProtection(
     compressionOmittedMessageIds: ReadonlySet<string>,
     preManagementClassifications?: AsyncCallbackClassificationMap,
     resolveUnwithheldActive?: () => ActiveRepresentationTable,
+    declare?: import("../request-context").PresentationDeclare,
 ): OverflowProtectionResult {
     state.overflowEventThisStep = false
     state.nextRequestEstimate = null
@@ -1081,6 +1083,7 @@ export function applyOverflowProtection(
         compressionOmittedMessageIds,
         resolveClassifications,
         resolveActive,
+        declare,
     )
 
     const cfg = getOverflowConfig(config)
@@ -1361,7 +1364,7 @@ export function applyOverflowProtection(
             netSaved: c.netSaved,
         })
     }
-    applyRequestPresentation(messages, { operations: withholdingOperations }, logger)
+    applyRequestPresentation(messages, { operations: withholdingOperations }, logger, declare)
 
     const projectedAfter = Math.max(0, projectedBefore - netSaved)
     const withholdingCapped =
@@ -1574,6 +1577,7 @@ function reapplyWithheldNotices(
     compressionOmittedMessageIds: ReadonlySet<string>,
     resolveClassifications: () => AsyncCallbackClassificationMap,
     resolveActive: () => ActiveRepresentationTable,
+    declare?: import("../request-context").PresentationDeclare,
 ): void {
     const hasOutputs = state.overflowWithheldOutputs.size > 0
     const hasRegions = state.overflowWithheldRegionKeys.size > 0
@@ -1604,7 +1608,7 @@ function reapplyWithheldNotices(
             operations,
             resolveActive(),
         )
-    applyRequestPresentation(messages, { operations }, logger)
+    applyRequestPresentation(messages, { operations }, logger, declare)
 }
 
 function collectToolOutputReapplyOperations(
@@ -1890,7 +1894,9 @@ function estimateCurrentProjection(
         postReadingGrowth,
         imageMediaTokens,
         providerToolOverhead: toolCount * TOOL_RESULT_OVERHEAD,
-        futureIcmInjection: FUTURE_ICM_INJECTION_BUDGET,
+        // H2 writes after this response: none of that future notice is in THIS request.
+        // Tags keep their separate presentation allowance.
+        futureIcmInjection: effectiveDelivery(state.requestContext) === "refuse" ? 0 : FUTURE_ICM_INJECTION_BUDGET,
         messageIdTags,
     }
 }

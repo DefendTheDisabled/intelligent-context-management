@@ -103,6 +103,7 @@ export function applyRequestPresentation(
     messages: WithParts[],
     plan: RequestPresentationPlan,
     logger?: Logger,
+    declare?: import("../request-context").PresentationDeclare,
 ): WithParts[] {
     if (plan.operations.length === 0) return messages
 
@@ -119,6 +120,7 @@ export function applyRequestPresentation(
             }
             case "append-part-text": {
                 if (!appendPartText(index, operation)) unmatched.push(describe(operation))
+                else declare?.([operation.partId])
                 break
             }
             case "replace-tool-output": {
@@ -130,6 +132,7 @@ export function applyRequestPresentation(
                     // a string is exactly the one that must still be replaced by the notice.
                     if (p.state?.status !== "completed") continue
                     p.state.output = operation.text
+                    declare?.([p.id])
                     applied++
                 }
                 if (applied === 0) unmatched.push(describe(operation))
@@ -137,6 +140,7 @@ export function applyRequestPresentation(
             }
             case "replace-async-region-part-text": {
                 if (!replaceAsyncRegionPartText(index, operation)) unmatched.push(describe(operation))
+                else declare?.([operation.partId])
                 break
             }
         }

@@ -45,11 +45,14 @@ import {
 import { buildOverflowDirectiveText } from "./overflow-protection"
 import { applyRequestPresentation } from "./request-presentation"
 import { TASK_FOLD_LINE } from "./task-fold-line"
-import { buildStarvationFooter, type EligiblePopulation, type EnabledBodyOperations } from "./starvation-footer"
+import { buildStarvationFooter, buildStarvationClearingLine, type EligiblePopulation, type EnabledBodyOperations } from "./starvation-footer"
 import { formatTopologyTokens } from "./topology-surface"
 import { reRefinementGrantRequired } from "./body-protected"
 import { getCapacityFigure, getCapacityThresholdPct } from "../state/context-count"
 import { capacityThresholdHolds, resolveCapacityThreshold } from "../compact-threshold"
+import { effectiveDelivery } from "../request-context"
+import { recordRequestOnlyPresentation } from "../state/notice-delivery"
+import { composeStoredNotice, warnStoredEveryStep, type PreparedIcmNotice } from "./stored-notices"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -987,11 +990,23 @@ export const insertManagementContext = (
      * caller already holds would move the pipeline-point knowledge to the wrong module.
      */
     topologyBlock?: string,
-): void => {
+): PreparedIcmNotice | undefined => {
+    const delivery = effectiveDelivery(state.requestContext)
+    const storedDelivery = delivery === "refuse"
+    const notice = state.noticeDelivery
+    const shown: Array<() => void> = []
+    if (storedDelivery && config.contextAwareness.statusInjection === "every-step") {
+        warnStoredEveryStep(logger)
+    }
     // === ACTIVATION GATE ===
     // If ICM has not activated, no operational injection of any kind
     if (!state.contextAwareness.activated) {
         unwindUnavailableDisposition(state, logger, "inactive")
+        if (storedDelivery && notice.restartPhaseDue) {
+            const phase = buildPhaseIndicator(state, config)
+            notice.phaseLine = phase
+            return composeStoredNotice(state, phase ? [phase] : [], [], shown)
+        }
         return
     }
 
@@ -1150,9 +1165,34 @@ export const insertManagementContext = (
               ? !ca.managementPhaseShown
               : thresholds.advisory > 0 && thresholdPct >= thresholds.advisory
                 ? !ca.advisoryShown
-                : false
+                 : false
 
-    const statusInjectThisStep =
+    // Stored cadence follows EVENTS, not staging results or per-step ambient carriers. The
+    // observed band is not a "shown" latch: it advances at capture even when an ordinary store
+    // error follows, so no renderer or state change is re-run to retry delivery (P10).
+    const checkpointFirstStep = state.assessmentCheckpointActive && state.assessmentStepCounter === 1
+    const checkpointNoticeDue = checkpointFirstStep &&
+        (!(storedDelivery || notice.checkpoint?.requestOnly === false) || notice.checkpointAnnouncedEpoch !== state.checkpointEpoch)
+    const resetAvailabilityDue = isResetNoticeDue(state, config, enrolledPolicy.configuredMode, capabilities)
+    const resetNoticeDue = resetAvailabilityDue && (!storedDelivery || !notice.resetAvailabilityDue)
+    const thresholdBand = getCapacityFigure(state) && ca.usableCapacity !== null
+        ? JSON.stringify([
+            thresholds.advisory > 0 && thresholdPct >= thresholds.advisory,
+            managementThresholdHeld,
+            thresholds.critical > 0 && thresholdPct >= thresholds.critical,
+        ])
+        : null
+    const thresholdChanged = thresholdBand !== null && thresholdBand !== notice.thresholdBand
+    const appliedTransformation = state.managementAppliedSinceNotice || state.overflowEventThisStep
+    if (storedDelivery) {
+        if (thresholdBand !== null) notice.thresholdBand = thresholdBand
+        notice.resetAvailabilityDue = resetAvailabilityDue
+    }
+
+    const statusInjectThisStep = storedDelivery
+        ? state.isNewTurnThisStep || state.managementPhaseEntryThisStep || appliedTransformation ||
+            checkpointNoticeDue || thresholdChanged
+        :
         config.contextAwareness.statusInjection === "every-step" ||
         state.isNewTurnThisStep || // turn start (cache-free position)
         state.managementPhaseEntryThisStep || // management phase entry (list + entry directive accompany)
@@ -1183,13 +1223,26 @@ export const insertManagementContext = (
     const carrierTakesFigure = state.contextAwareness.managementPhaseActive
     let carrierFigure: string | null = null
     if (statusInjectThisStep) {
+        // Only records that a notice was SHOWN are deferred until H2 returns stored/existing.
+        // The ordinary path retains its original single call and latch timing byte for byte.
+        const statusState = storedDelivery
+            ? { ...state, ordinaryCounters: state.ordinaryCounters, contextAwareness: { ...ca } }
+            : state
         const contextStatus = buildContextStatus(
-            state,
+            statusState,
             config,
             thresholds,
             thresholdPct,
             managementThresholdHeld,
         )
+        if (storedDelivery) {
+            for (const key of ["advisoryShown", "managementPhaseShown", "criticalShown"] as const) {
+                if (statusState.contextAwareness[key] !== ca[key]) {
+                    const value = statusState.contextAwareness[key]
+                    shown.push(() => { ca[key] = value })
+                }
+            }
+        }
         if (contextStatus) {
             if (carrierTakesFigure) carrierFigure = contextStatus
             else contentParts.push(contextStatus)
@@ -1199,7 +1252,7 @@ export const insertManagementContext = (
                 carrier: carrierTakesFigure,
             })
         }
-    } else if (carrierTakesFigure) {
+    } else if (carrierTakesFigure && !storedDelivery) {
         // §3.4: on a management step with NO existing trigger the carrier calls the PURE
         // formatter once. `formatContextFigure` is documented non-mutating, so no latch fires on
         // a step that did not qualify for status - the same discipline the gate above enforces,
@@ -1211,7 +1264,7 @@ export const insertManagementContext = (
 
     // === ASSESSMENT CHECKPOINT NOTICE (E.1) ===
     // Injected once when checkpoint fires (assessmentStepCounter === 1 = first step)
-    if (state.assessmentCheckpointActive && state.assessmentStepCounter === 1) {
+    if (checkpointNoticeDue) {
         // A7/B3: terse function-call invoking the Assessment-Checkpoint Protocol (mode-optimize.md)
         // + Context Optimization (system.md), rendered as a <system-reminder> directive (Mode B:
         // fires once; durability carried by U1's `· ASSESSMENT OPEN` sub-state).
@@ -1224,6 +1277,16 @@ export const insertManagementContext = (
             epoch: state.checkpointEpoch,
             stepCounter: state.assessmentStepCounter,
         })
+        if (storedDelivery) {
+            notice.checkpointAnnouncedEpoch = state.checkpointEpoch
+            notice.checkpoint = {
+                key: state.requestContext.responseID ? `prep:${state.requestContext.responseID}` : null,
+                firstResponseID: null,
+                lastResponseID: null,
+                requestOnly: false,
+                epoch: state.checkpointEpoch,
+            }
+        }
     }
 
     // === ASSESSMENT COMPLETE NOTICE (E.3) ===
@@ -1244,7 +1307,7 @@ export const insertManagementContext = (
     // mode-cyclic: when managementCycleCount >= cyclicTriggerCount, at management entry.
     // Firing condition is isResetNoticeDue (shared with the status-injection event predicate
     // above, so the status line always accompanies this notice).
-    if (isResetNoticeDue(state, config, enrolledPolicy.configuredMode, capabilities)) {
+    if (resetNoticeDue) {
         // Rendered as a <system-reminder> directive (A7/B3). CP-036 §7.1 REPLACED the content —
         // the note that once stood here saying it was "unchanged (per scope)" was true only of
         // the injection-redesign CP that wrote it.
@@ -1262,11 +1325,15 @@ export const insertManagementContext = (
                 `IN-SESSION RESET AVAILABLE. Capacity-conditioned management has applied in this session, which makes \`icm-cmd reset\` (Bash CLI) available: one management phase for deep re-curation of your whole context — tool-name and step protection are lifted, and the per-cycle retention floor is suspended; how you manage is otherwise exactly as configured. Availability is mechanical; it does not establish that reset is warranted. Weigh it against continuing ordinary management and against carrying the work to a fresh session. Entered under capacity pressure, reset persists until your management recovers capacity below the capacity-threshold. If you proceed, persist state-worthy understanding first — then enter with \`icm-cmd reset\`; entry requires an empty management queue.`,
             ),
         )
-        state.resetNoticeShown = true
+        const recordResetNoticeShown = () => {
+            state.resetNoticeShown = true
+            markPersistPending(state, "reset-notice-shown-e12")
+        }
+        if (storedDelivery) shown.push(recordResetNoticeShown)
+        else recordResetNoticeShown()
         // Own flag-set (CP A1): E.12 is OUTSIDE the cooldown block and reachable on a
         // non-flushing step (e.g. an assessment-checkpoint step), so the cooldown-block
         // flag would miss it — leaving DD-3's anti-re-injection guarantee a reachable hole.
-        markPersistPending(state, "reset-notice-shown-e12")
         logger.info("Reset availability notice injected (E.12)", {
             configuredMode: enrolledPolicy.configuredMode,
             resolvedMode: state.resolvedMode,
@@ -1486,7 +1553,7 @@ export const insertManagementContext = (
         if (state.managementPhaseEntryThisStep) {
             const entryCycleN = state.contextAwareness.managementCycleCount + 1
             if (state.phaseReason === "overflow") {
-                contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
+                contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config, delivery)))
                 overflowDirectiveEmitted = true
             } else {
                 const capacityLabel =
@@ -1506,7 +1573,7 @@ export const insertManagementContext = (
         }
 
         if (state.overflowEventThisStep && !overflowDirectiveEmitted) {
-            contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
+            contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config, delivery)))
         }
 
     }
@@ -1545,8 +1612,21 @@ export const insertManagementContext = (
     // indicator), so normalizeMessages never drops it (L-1).
     const u1Parts: string[] = []
     const phaseIndicator = buildPhaseIndicator(state, config)
-    if (phaseIndicator) {
+    if (phaseIndicator && (!storedDelivery || notice.phaseLine !== phaseIndicator || notice.restartPhaseDue)) {
         u1Parts.push(phaseIndicator)
+    }
+    if (storedDelivery) {
+        notice.phaseLine = phaseIndicator
+        if (state.managementPhaseEntryThisStep && state.contextAwareness.managementPhaseActive) {
+            notice.management = {
+                key: state.requestContext.responseID ? `prep:${state.requestContext.responseID}` : null,
+                firstResponseID: null,
+                lastResponseID: null,
+                requestOnly: false,
+            }
+            notice.footer = undefined
+            notice.footerStored = false
+        }
     }
     // §3.3's fixed carrier order is phase indicator, figure, topology, queue line, footer. The
     // figure (B) has moved into the carrier and the queue line (E) followed it there, so the
@@ -1578,6 +1658,7 @@ export const insertManagementContext = (
     // a caller that supplies no block still gets nothing (the adapter suite's negative control).
     if (
         topologyBlock &&
+        (!storedDelivery || state.managementPhaseEntryThisStep || appliedTransformation || checkpointNoticeDue) &&
         (state.contextAwareness.managementPhaseActive || state.assessmentCheckpointActive)
     ) {
         u1Parts.push(topologyBlock)
@@ -1614,9 +1695,19 @@ export const insertManagementContext = (
                 regionInput,
             ),
         })
-        if (starvationFooter) {
+        const footerChanged = notice.footer !== starvationFooter
+        if (starvationFooter && (!storedDelivery || state.managementPhaseEntryThisStep || footerChanged)) {
             u1Parts.push(starvationFooter)
+            if (storedDelivery) shown.push(() => { notice.footerStored = true })
+        } else if (storedDelivery && footerChanged && notice.footerStored && starvationFooter === null) {
+            const clearing = buildStarvationClearingLine(enabledBodyOps)
+            if (clearing) u1Parts.push(clearing)
+            shown.push(() => { notice.footerStored = false })
         }
+        if (storedDelivery) notice.footer = starvationFooter
+    } else if (storedDelivery) {
+        notice.footer = undefined
+        notice.footerStored = false
     }
 
     if (u1Parts.length === 0 && u2Parts.length === 0) {
@@ -1630,6 +1721,13 @@ export const insertManagementContext = (
             anyToolEnabled,
             cooldownPending: state.cooldownPending,
         })
+    }
+
+    // Every block assembled above goes through this ONE composer. It is intentionally not a
+    // list of selected notice types: reset disclosure and accounting qualifiers added by other
+    // streams flow through exactly the same U1/U2 order without special cases.
+    if (storedDelivery) {
+        return composeStoredNotice(state, u1Parts, u2Parts, shown)
     }
 
     // Capture the base ONCE, before appending anything — so it resolves the real last user
@@ -1685,4 +1783,5 @@ export const insertManagementContext = (
     }
 
     applyRequestPresentation(messages, { operations }, logger)
+    recordRequestOnlyPresentation(state)
 }

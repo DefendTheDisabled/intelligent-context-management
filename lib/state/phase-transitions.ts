@@ -20,6 +20,8 @@ export type TerminalGrade = "V" | "I"
 export interface ExitEvaluationInput {
     /** Compact has neither the hard-floor closer nor the six-step sunset. */
     compact?: boolean
+    /** Only a response generated after the phase notice's first sight can close its lifetime. */
+    noticeEvidence?: boolean
     /** Exact compact boundary, including reserve form; null is not recovery evidence. */
     capacityHeld?: boolean | null
     thresholdPct: number
@@ -100,7 +102,7 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
         return {
             exitTier: null,
             shouldExit: false,
-            turnBoundaryConsumed: false,
+            turnBoundaryConsumed: input.noticeEvidence === false && turnBoundaryExit,
             newStepsSinceManagement: 0,
             executeCompletedConsumed: executeCompleted,
             admittedTurnBoundaryGrade: null,
@@ -137,7 +139,7 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
     // TIER 2: Turn-end closure (primary exit)
     let staleTurnBoundaryConsumed = false
     if (turnBoundaryExit) {
-        if (turnBoundaryGeneration === managementActivityGeneration) {
+        if (input.noticeEvidence !== false && turnBoundaryGeneration === managementActivityGeneration) {
             return {
                 exitTier: 2,
                 shouldExit: true,
@@ -153,7 +155,7 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
     }
 
     // TIER 3: Within-turn sunset (fallback)
-    if (input.compact)
+    if (input.compact || input.noticeEvidence === false)
         return {
             exitTier: null,
             shouldExit: false,

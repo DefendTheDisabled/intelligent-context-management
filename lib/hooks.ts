@@ -149,6 +149,8 @@ import {
     reconcileTransformNumbering,
 } from "./message-ids"
 import { historyHoldsNotice } from "./messages/notice"
+import { beginNoticePreparation, observeNoticePresentation } from "./state/notice-delivery"
+import { storePreparedNotice } from "./messages/stored-notices"
 import { MESSAGE_REF_PATTERN_SOURCE } from "./ref-grammar"
 import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
@@ -2656,7 +2658,7 @@ export function createChatMessageTransformHandler(
 
         // Strip hallucinated ICM tags from prior assistant output before any processing.
         // Models sometimes echo <icm-id> tags; stripping early prevents reinforcement.
-        stripHallucinations(output.messages)
+        stripHallucinations(output.messages, requestContext.declare)
 
         // CP-ctx-051 §4.4 boundary 1 — fail-closed certification after compaction reset,
         // raw-dependent migrations/reconciliation and raw normalization. This stack-scoped
@@ -2727,6 +2729,7 @@ export function createChatMessageTransformHandler(
         // counts. Transient, set every transform; the topology's `notices` column and the
         // system-prompt legend flag read it.
         state.historyHoldsNotice = historyHoldsNotice(output.messages)
+        beginNoticePreparation(state, output.messages)
 
         // CP-042: terminal evidence comes from the latest completed assistant record, not from
         // admission of the next user message. Observe before exit evaluation below.
@@ -2909,7 +2912,7 @@ export function createChatMessageTransformHandler(
         const rawPersistenceEvidence = [...output.messages]
         const renderSnapshot = applyManagement(state, slog, config, output.messages, {
             preManagementClassifications,
-        })
+        }, requestContext.declare)
         refreshToolCacheValuation(state, renderSnapshot.activeTable)
 
         const pendingUserWarnings: Pick<OverflowWarning, "message">[] = []
@@ -2961,6 +2964,7 @@ export function createChatMessageTransformHandler(
             renderSnapshot.view.omittedMessageIds,
             preManagementClassifications,
             renderSnapshot.resolveUnwithheldActive,
+            requestContext.declare,
         )
         pendingUserWarnings.push(...overflowResult.warnings)
         enterCapacityPhaseOnFigure(state, config, slog, freezeOrdinaryDecisions)
@@ -3123,6 +3127,7 @@ export function createChatMessageTransformHandler(
                 // (CP-ctx-066 P6(a)). Built only here, where a topology renders.
                 toolStepByPart: toolStepsByPartKey(preManagementChronology),
                 omitBodyProtected: checkpointRender,
+                noticeDelivery: effectiveDelivery(state.requestContext),
             })
             topologyBlock = topologyView.block
             // CP-ctx-058 L10d — THE CAUSE'S NEW HOME. The `fixed` row now prints a bare
@@ -3162,7 +3167,8 @@ export function createChatMessageTransformHandler(
         // transforms.
         capturePresentationCoordinate(state, output.messages)
 
-        insertManagementContext(
+        observeNoticePresentation(state, output.messages)
+        const preparedNotice = insertManagementContext(
             state,
             config,
             slog,
@@ -3172,6 +3178,14 @@ export function createChatMessageTransformHandler(
             observedActiveTable,
             topologyBlock,
         )
+        state.noticeDelivery.firstPreparation = false
+        state.noticeDelivery.restartPhaseDue = false
+        state.managementAppliedSinceNotice = false
+        if (!state.assessmentCheckpointActive) state.noticeDelivery.checkpoint = null
+        if (!state.contextAwareness.managementPhaseActive) state.noticeDelivery.management = null
+        if (effectiveDelivery(state.requestContext) === "refuse") {
+            await storePreparedNotice(state, preparedNotice, slog)
+        }
 
         // CP-ICM-cache-injection-gating: remember the phase-active level for the NEXT step's
         // entry detection. Read AFTER inject — inject flips managementPhaseActive=false on the
@@ -3183,7 +3197,7 @@ export function createChatMessageTransformHandler(
         state.managementStatusDueThisStep = false
 
         // Insert <icm-id> tags into each message (must come after all other injections)
-        insertMessageIdContext(state, config, slog, output.messages)
+        insertMessageIdContext(state, config, slog, output.messages, requestContext.declare)
 
         await emitUserFacingWarnings(
             client,
@@ -3333,6 +3347,7 @@ export function createCommandExecuteHandler(
                     logger: slog,
                     sessionId: input.sessionID,
                     messages,
+                    noticeDelivery: effectiveDelivery(state.requestContext),
                 })
                 throw new Error("__ICM_CONTEXT_HANDLED__")
             }

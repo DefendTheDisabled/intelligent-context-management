@@ -73,6 +73,7 @@ export const applyManagement = (
      * second pass.
      */
     options: ApplyManagementOptions = {},
+    declare?: import("../request-context").PresentationDeclare,
 ): CompressionSnapshot & {
     activeTable: import("../state/types").ActiveRepresentationTable
     resolveUnwithheldActive: () => import("../state/types").ActiveRepresentationTable
@@ -231,8 +232,8 @@ export const applyManagement = (
             },
         }, computeOrderedPartIdsFingerprint, replaySnapshot.commitSurvives)
     }
-    filterCompressedRanges(state, logger, messages, compressionView)
-    const canonical = projectCandidateModelView(messages, active, compressionView.omittedMessageIds)
+    filterCompressedRanges(state, logger, messages, compressionView, declare)
+    const canonical = projectCandidateModelView(messages, active, compressionView.omittedMessageIds, declare)
     // Projection already deep-copies addressed raw/replacement tool parts. Complete mutable
     // ownership for its borrowed tool arms here, paying only for those remaining subtrees.
     // Text containers are detached for the downstream region/presentation writers.
@@ -254,6 +255,7 @@ export const applyManagement = (
             preFilterCompactedMessageIds,
             regionRevisionKeys,
             replaySnapshot.commitSurvives,
+            declare,
         )
     }
     return { ...compressionSnapshot, activeTable: active, resolveUnwithheldActive, resolveCurrentActive }
@@ -371,6 +373,7 @@ const writeCanonicalAsyncRegions = (
      * The subset stays the population rendered and counted; only the survival QUESTION widens.
      */
     commitSurvives: (commit: CommitBoundary) => boolean,
+    declare?: import("../request-context").PresentationDeclare,
 ): void => {
     // Indexed over the POST-filter array on purpose: a callback whose message the compression
     // view omitted is not in `messages` at all, so there is no part to write and the lookup
@@ -419,6 +422,7 @@ const writeCanonicalAsyncRegions = (
         if (!part || part.type !== "text") continue
 
         part.text = result.canonicalPartText
+        declare?.([result.target.partId])
         written++
     }
 
@@ -608,6 +612,7 @@ const filterCompressedRanges = (
     logger: Logger,
     messages: WithParts[],
     view: DerivedCompressionView,
+    declare?: import("../request-context").PresentationDeclare,
 ): void => {
     // EX-2(i) — NO early return on an empty omit set. A compress whose range yields zero
     // removable messages but at least one manageable tool output is legal, and arises
@@ -642,6 +647,8 @@ const filterCompressedRanges = (
             if (alreadyInjected) {
                 if (!omitted.has(msgId)) {
                     result.push(msg)
+                } else {
+                    declare?.([msgId])
                 }
                 continue
             }
@@ -665,6 +672,7 @@ const filterCompressedRanges = (
                         summary.anchorMessageId,
                     ),
                 )
+                declare?.([syntheticId])
 
                 logger.info("Injected compress summary", {
                     anchorMessageId: msgId,
@@ -679,6 +687,7 @@ const filterCompressedRanges = (
 
         // Skip messages the derived view omits (CJ-1 replay ∪ the CJ-8 legacy floor).
         if (omitted.has(msgId)) {
+            declare?.([msgId])
             continue
         }
 

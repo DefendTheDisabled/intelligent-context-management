@@ -369,6 +369,7 @@ export const insertMessageIdContext = (
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
+    declare?: import("./request-context").PresentationDeclare,
 ): void => {
     // Always-on — not gated on activation. Only check compress permission.
     if (config.tools.compress.permission === "deny") {
@@ -466,5 +467,5 @@ export const insertMessageIdContext = (
         })
     }
 
-    applyRequestPresentation(messages, { operations }, logger)
+    applyRequestPresentation(messages, { operations }, logger, declare)
 }

@@ -23,6 +23,7 @@ import {
 } from "./utils"
 import { decideRestoredCompaction } from "./compaction-witness"
 import { getLastUserMessage } from "../shared-utils"
+import { createNoticeDeliveryState } from "./notice-delivery"
 import { setContextCount } from "./context-count"
 import { restComposedPlan } from "./composed-plan"
 import {
@@ -221,6 +222,8 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         persistedStateUnreadableShown: false,
         // CP-ICM-cache-injection-gating transients (NOT persisted)
         isNewTurnThisStep: false,
+        noticeDelivery: createNoticeDeliveryState(),
+        managementAppliedSinceNotice: false,
         managementPhaseEntryThisStep: false,
         managementPhaseActiveLastStep: false,
         managementStatusDueThisStep: false,
@@ -400,6 +403,8 @@ export function resetSessionState(state: SessionState): void {
     state.persistedStateUnreadableShown = false
     // CP-ICM-cache-injection-gating transients (NOT persisted)
     state.isNewTurnThisStep = false
+    state.noticeDelivery = createNoticeDeliveryState()
+    state.managementAppliedSinceNotice = false
     state.managementPhaseEntryThisStep = false
     state.managementPhaseActiveLastStep = false
     state.managementStatusDueThisStep = false

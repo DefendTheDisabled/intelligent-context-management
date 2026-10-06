@@ -876,11 +876,13 @@ export function parseBlockRef(ref: string): number | null {
  * pattern on subsequent turns. Runs early in the message transform pipeline
  * to clean history before it's sent back to the API.
  */
-export const stripHallucinations = (messages: WithParts[]): void => {
+export const stripHallucinations = (messages: WithParts[], declare?: import("../request-context").PresentationDeclare): void => {
     for (const message of messages) {
         for (const part of message.parts) {
             if (part.type === "text" && typeof part.text === "string") {
-                part.text = part.text.replace(ICM_MESSAGE_ID_TAG_REGEX, "")
+                const clean = part.text.replace(ICM_MESSAGE_ID_TAG_REGEX, "")
+                if (clean !== part.text) declare?.([part.id])
+                part.text = clean
             }
 
             if (
@@ -888,7 +890,9 @@ export const stripHallucinations = (messages: WithParts[]): void => {
                 part.state?.status === "completed" &&
                 typeof part.state.output === "string"
             ) {
-                part.state.output = part.state.output.replace(ICM_MESSAGE_ID_TAG_REGEX, "")
+                const clean = part.state.output.replace(ICM_MESSAGE_ID_TAG_REGEX, "")
+                if (clean !== part.state.output) declare?.([part.id])
+                part.state.output = clean
             }
         }
     }

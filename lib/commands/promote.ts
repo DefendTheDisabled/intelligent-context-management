@@ -32,6 +32,7 @@
 import type { CompressSummary, SessionState, WithParts, ToolParameterEntry } from "../state"
 import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
+import { isContextNoticeMessage } from "../messages/notice"
 // sendIgnoredMessage removed — handlers called from IPC server (F46).
 // Feedback via IPC JSON response + hook injection on next step.
 import {
@@ -688,7 +689,7 @@ function promoteUserAuthoredMessage(
         parts.map((part: any) => (typeof part.text === "string" ? part.text : "")),
     )
     const tokenStr = tokens !== undefined && tokens > 0 ? ` (~${formatTopologyTokens(tokens)})` : ""
-    return { successes: [`${msgRef}: user-authored message${tokenStr}`], failures: [] }
+    return { successes: [`${msgRef}: ${isContextNoticeMessage(msg) ? "stored notice" : "user-authored message"}${tokenStr}`], failures: [] }
 }
 
 /**

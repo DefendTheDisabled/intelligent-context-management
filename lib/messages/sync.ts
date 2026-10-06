@@ -28,6 +28,7 @@ import { OrdinaryAccountingError, resolveEpochBodyCounter } from "../state/ordin
 import { evaluateExitCondition } from "../state/phase-transitions"
 import { capacityThresholdHolds, resolveCapacityThreshold } from "../compact-threshold"
 import { selectLastStepFinishIdentity } from "./reading-identity"
+import { effectiveDelivery } from "../request-context"
 
 /**
  * Sync manage origins with current message state.
@@ -506,9 +507,19 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // --- assessment closure -----------------------------------------------
     // Reads the POST-fire value, exactly as the pre-extraction source did: a checkpoint
     // firing this step immediately advances its own step counter 0 → 1.
-    if (nextCheckpointActive && !freezeOrdinaryDecisions) {
+    const storedNoticeDelivery = effectiveDelivery(state.requestContext) === "refuse"
+    // Lifetime origin survives a serving-model/policy switch. First sight on an allowing
+    // request still cannot credit the response that preceded that presentation.
+    const checkpointNoticeGated = storedNoticeDelivery || state.noticeDelivery.checkpoint?.requestOnly === false
+    const managementNoticeGated = storedNoticeDelivery || state.noticeDelivery.management?.requestOnly === false
+    if (nextCheckpointActive && !freezeOrdinaryDecisions &&
+        (!checkpointNoticeGated || state.noticeDelivery.checkpointEvidence || checkpointFired)) {
         nextAssessmentStepCounter++
-        if (isNewTurn) {
+        // A newly fired stored checkpoint reserves counter 1 for its one-time directive, but
+        // cannot close on the response or user boundary that preceded first presentation.
+        if (checkpointNoticeGated && checkpointFired) {
+            // First-sight evidence is sampled by the transform, not manufactured here.
+        } else if (isNewTurn) {
             nextCheckpointActive = false
             nextAssessmentCompletePending = true
             assessmentClosed = "turn-boundary"
@@ -600,6 +611,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
 
         const exitResult = evaluateExitCondition({
             compact: effectiveMode === "compact",
+            noticeEvidence: !managementNoticeGated || state.noticeDelivery.managementEvidence,
             capacityHeld,
             thresholdPct,
             managementPhaseThreshold,
