@@ -1249,6 +1249,8 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
     const MODE_TEXT: Record<string, string> = {
         optimize: "This mode uses periodic **assessment** checkpoints.",
         cyclic: "Context management operates in cycles, not continuously.",
+        // mode-compact.md also carries optimize's checkpoint sentence; this heading is its own.
+        compact: "## Structured Context Renewal",
     }
 
     const observedModel = (): any => ({
@@ -1259,6 +1261,8 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
     async function systemPromptFor(state: any, mode = "optimize"): Promise<string> {
         const config = makeConfig()
         config.contextAwareness.mode = mode
+        // Compact needs stored delivery; under request-only delivery it resolves to optimize.
+        if (mode === "compact") state.requestContext = { requestOnly: "refuse" }
         const sessions = new Map<string, any>([["ses_ri", state]])
         const handler = createSystemPromptHandler(sessions, noopLogger, config)
         const output = { system: ["base system"] }
@@ -1271,6 +1275,8 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
         state.resetCarrier = {
             invoker: { kind: "tool-call", messageId: "a-reset", partId: "p-reset", callId: "c-reset" },
             appended: false,
+            presentationPending: true,
+            retargetedPhase: null,
         }
         const output = { title: "icm-cmd reset", output: "In-session reset initiated.\n", metadata: {} }
         const appended = appendResetMethod(
@@ -1306,16 +1312,17 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
         assert.equal(result.output, "In-session reset initiated.\n", "the call's own output only")
     })
 
-    it("while the reset is ACTIVE the system prompt still carries none, in optimize and cyclic; the reset call's result carries the method", async () => {
+    it("while the reset is ACTIVE the system prompt still carries none, in optimize, cyclic and compact; the reset call's result carries the method", async () => {
         // The former CONTROL rendered `reset.md` here. Its job - proving the absence above is not
         // a handler that cannot produce the method - now falls to the carrier, and each mode's own
         // text proves the handler rendered that mode rather than returning early.
-        for (const mode of ["optimize", "cyclic"]) {
+        for (const mode of ["optimize", "cyclic", "compact"]) {
             const state = u4State()
             assert.equal(state.resetActive, true, "precondition: an active reset")
 
             const system = await systemPromptFor(state, mode)
 
+            assert.equal(state.resolvedMode, mode, `${mode}: precondition: that mode resolved`)
             assert.ok(system.includes(MODE_TEXT[mode]), `${mode}: the mode's prompt rendered`)
             assert.ok(!system.includes(RESET_PROMPT_MARKER), `${mode}: no reset text in the system prompt`)
 

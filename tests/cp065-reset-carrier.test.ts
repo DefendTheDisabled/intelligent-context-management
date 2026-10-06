@@ -25,17 +25,19 @@ import { withLegacyProtection } from "./legacy-protection-fixture.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
 import { handleReset } from "../lib/commands/reset.js"
+import { handleInitManagement } from "../lib/commands/init-management.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { __resetLanesForTests } from "../lib/state/mutation-lane.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { saveSessionState } from "../lib/state/persistence.js"
 import { restoreFromPersistence } from "../lib/state/state.js"
-import { RESET_NOT_PRESENTED_TEXT } from "../lib/messages/inject.js"
+import { RESET_INVOKER_GONE_TEXT, RESET_NOT_PRESENTED_TEXT } from "../lib/messages/inject.js"
 import {
     checkResetFirstPresentation,
     createResetCarrierHandler,
     findResetPresentation,
     renderResetMethodBlock,
+    resetInvokerEvidence,
 } from "../lib/messages/reset-carrier.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
@@ -49,6 +51,11 @@ const HEADING = "ICM · Reset protocol."
 const NOT_PRESENTED =
     "ICM · Reset inactive. Initial delivery of its protocol could not be confirmed. Reset protection grants and any remaining staged operations were cleared; applied changes were retained."
 const NOT_PRESENTED_DIRECTIVE = `<system-reminder>\n${NOT_PRESENTED}\n</system-reminder>`
+const INVOKER_GONE =
+    "ICM · Reset inactive. Its initiating call could not be confirmed in this branch. Reset protection grants and staged operations were cleared."
+const INVOKER_GONE_DIRECTIVE = `<system-reminder>\n${INVOKER_GONE}\n</system-reminder>`
+// The reset-availability notice (E.12), withheld beside either disclosure.
+const AVAILABLE = "IN-SESSION RESET AVAILABLE."
 // The ordinary no-management close (E.4b) a phase without reset takes.
 const NO_MANAGEMENT_CLOSE = "Management phase closed"
 const OVERFLOW_HEAD = "OVERFLOW-THRESHOLD."
@@ -240,15 +247,145 @@ async function startReset(
     return output.output
 }
 
-async function prepare(state: any, config: any, messages: any[], logger: any): Promise<string> {
+async function prepare(
+    state: any,
+    config: any,
+    messages: any[],
+    logger: any,
+    input: any = {},
+    client: any = fakeClient(),
+): Promise<string> {
     const handler = createChatMessageTransformHandler(
-        fakeClient(),
+        client,
         new Map([[SES, state]]),
         logger,
         config,
     )
-    await handler({}, { messages })
+    await handler(input, { messages })
     return injectedText(messages)
+}
+
+/** Compact needs stored delivery; under request-only delivery it resolves to optimize. */
+const modeInput = (mode: string): any =>
+    mode === "compact" ? { notices: { requestOnly: "refuse" } } : {}
+
+/** A client whose storage answers the numbering reconcile's corroboration read. */
+function storingClient(stored: () => any[]): any {
+    return { session: { prompt: async () => {}, messages: async () => ({ data: stored() }) } }
+}
+
+// --- multi-turn history, for cleanup (QF-4) and retargeted phases -----------------------------
+
+const B = 1_700_000_000_000
+const textPart = (id: string, text: string): any => ({ type: "text", id: `prt_${id}`, text })
+
+/** A finished tool-calls step carrying `parts`, with its own reading. */
+function step(id: string, created: number, parts: any[], total = 300_000): any {
+    return assistantMessage(id, created, parts, {
+        finish: "tool-calls",
+        tokens: { input: total - 100, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+}
+
+const INIT_INVOKER: any = {
+    kind: "tool-call",
+    messageId: "a-a",
+    partId: "prt_call-init",
+    callId: "call-init",
+}
+
+function initPart(): any {
+    const input = { command: "icm-cmd init-management", description: "Enter management" }
+    return {
+        type: "tool",
+        id: "prt_call-init",
+        callID: "call-init",
+        tool: "bash",
+        state: {
+            status: "completed",
+            input,
+            output: "Management phase initiated.\n",
+            title: "icm-cmd init-management",
+            metadata: {},
+        },
+    }
+}
+
+/** Earlier work - with the relief read, so a staged prune has a target that outlives the undo. */
+const turn0 = (): any[] => [userMessage("u-0", B), step("a-0", B + 1, [reliefPart()])]
+/** The turn that ran `icm-cmd init-management`. */
+const turnA = (): any[] => [userMessage("u-a", B + 10), step("a-a", B + 11, [initPart()])]
+/** The turn that ran `icm-cmd reset` (the same IDs `startReset`'s invoker names). */
+const turnB = (resetParts: any[]): any[] => [
+    userMessage("u-current", B + 20),
+    assistantMessage("a-001", B + 21, resetParts),
+    readingMessage("a-002", B + 22, 300_000, 0),
+]
+const laterTurn = (): any[] => [
+    userMessage("u-later", B + 30),
+    step("a-later", B + 31, [textPart("a-later", "later work")]),
+]
+/** The user's prompt after an `/undo`. */
+const nextPrompt = (): any[] => [userMessage("u-next", B + 40)]
+
+/** A completed native compaction, as `findLatestCompletedCompaction` recognises it. */
+const compactionPair = (created: number): any[] => [
+    {
+        info: {
+            id: "u_compact",
+            sessionID: SES,
+            role: "user",
+            time: { created },
+            agent: "build",
+            model: { providerID: "anthropic", modelID: "claude-test" },
+        },
+        parts: [{ type: "compaction", id: "u_compact_c", auto: false }],
+    },
+    {
+        info: {
+            id: "a_summary",
+            sessionID: SES,
+            role: "assistant",
+            time: { created: created + 1, completed: created + 2 },
+            summary: true,
+            finish: "stop",
+            parentID: "u_compact",
+        },
+        parts: [textPart("a_summary", "COMPACTION SUMMARY")],
+    },
+]
+
+async function enterInitManagement(state: any, config: any, logger: any): Promise<void> {
+    const result = await handleInitManagement({
+        client: {},
+        state,
+        config,
+        logger,
+        sessionId: SES,
+        messages: [],
+        invoker: INIT_INVOKER,
+    })
+    assert.equal(result.success, true, `precondition: init-management admitted (${result.message})`)
+    assert.equal(state.phaseReason, "optimization-checkpoint")
+}
+
+/**
+ * An optimize session whose reset settled first presentation on a full history: optionally begun
+ * inside an `init-management` phase (turn A), with turn B's reset call holding the method.
+ */
+async function settledReset(
+    config: any,
+    logger: any,
+    init = false,
+): Promise<{ state: any; full: () => any[] }> {
+    const state = sessionState()
+    if (init) await enterInitManagement(state, config, logger)
+    const stored = await startReset(state, config, logger)
+    const full = (): any[] => [...turn0(), ...(init ? turnA() : []), ...turnB([resetPart(stored)])]
+    await prepare(state, config, full(), logger, { purpose: "prompt" })
+    assert.equal(logged(logger, "Reset protocol presented").length, 1, "precondition: presented")
+    assert.equal(state.resetActive, true, "precondition: the reset stands")
+    return { state, full }
 }
 
 // --- IPC harness (as `invoker-fence.test.ts`: the real request path, `Bun.serve` stubbed) -----
@@ -307,6 +444,7 @@ describe("CP-ctx-065 §6 — the method block", () => {
 
     it("the §8.6 disclosure the source delivers is the CP's string", () => {
         assert.equal(`ICM · ${RESET_NOT_PRESENTED_TEXT}`, NOT_PRESENTED)
+        assert.equal(`ICM · ${RESET_INVOKER_GONE_TEXT}`, INVOKER_GONE)
     })
 })
 
@@ -318,6 +456,8 @@ describe("CP-ctx-065 §6 — ICM's tool.execute.after handler", () => {
         state.resetCarrier = {
             invoker: { kind: "tool-call", messageId: "a-001", partId: "prt_r", callId: RESET_CALL },
             appended: false,
+            presentationPending: true,
+            retargetedPhase: null,
         }
         return state
     }
@@ -447,6 +587,8 @@ describe("CP-ctx-065 §6 — the carrier is written by the reset the IPC fence a
                 callId: "call_bash_reset",
             },
             appended: false,
+            presentationPending: true,
+            retargetedPhase: null,
         })
 
         const output = { title: "icm-cmd reset", output: `${body.message}\n`, metadata: {} }
@@ -553,7 +695,7 @@ describe("CP-ctx-065 §6 — the presentation verdict", () => {
 })
 
 describe("CP-ctx-065 §6 — first presentation through the real transform", () => {
-    for (const mode of ["optimize", "cyclic"]) {
+    for (const mode of ["optimize", "cyclic", "compact"]) {
         it(`SETTLED (${mode}): the result with the method is in the view - reset stays active and nothing is disclosed`, async () => {
             const config = transformConfig(mode)
             const logger = captureLogger()
@@ -561,10 +703,24 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
             const stored = await startReset(state, config, logger)
             assert.equal(occurrences(stored, HEADING), 1, "the method rides the call's result")
 
-            const text = await prepare(state, config, view([resetPart(stored)]), logger)
+            const text = await prepare(
+                state,
+                config,
+                view([resetPart(stored)]),
+                logger,
+                modeInput(mode),
+            )
 
+            // The transform reads `resolvedMode ?? configuredMode`; without H4 only compact resolves
+            // here (the system-prompt handler resolves the others).
+            assert.equal(
+                state.resolvedMode ?? state.enrolledContextAwareness.configuredMode,
+                mode,
+                "precondition: the mode under test is the effective mode",
+            )
             assert.equal(logged(logger, "Reset protocol presented").length, 1)
-            assert.equal(state.resetCarrier, null, "the check is consumed")
+            assert.equal(state.resetCarrier.presentationPending, false, "the check is consumed")
+            assert.equal(state.resetCarrier.invoker.callId, RESET_CALL, "QF-4 keeps watching it")
             assert.equal(state.resetActive, true)
             assert.equal(state.allPromoted, true)
             assert.equal(state.contextAwareness.managementPhaseActive, true)
@@ -588,7 +744,23 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
             const cycleBefore = state.contextAwareness.managementCycleCount
             const resetCountBefore = state.resetCount
 
-            const text = await prepare(state, config, view([reliefPart(), resetPart(null)]), logger)
+            const text = await prepare(
+                state,
+                config,
+                view([reliefPart(), resetPart(null)]),
+                logger,
+                modeInput(mode),
+            )
+
+            // The transform reads `resolvedMode ?? configuredMode`; without H4 only compact resolves
+            // here (the system-prompt handler resolves the others).
+            assert.equal(
+                state.resolvedMode ?? state.enrolledContextAwareness.configuredMode,
+                mode,
+                "precondition: the mode under test is the effective mode",
+            )
+            assert.ok(!text.includes(AVAILABLE), "no availability notice beside the disclosure")
+            assert.equal(state.resetNoticeShown, false, "its latch stays unset")
 
             const ended = logged(logger, "Reset elevation ended - protocol not presented")
             assert.equal(ended.length, 1)
@@ -766,6 +938,308 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
         assert.equal(state.resetCarrier, null)
         assert.ok(!text.includes(NOT_PRESENTED))
     })
+})
+
+describe("CP-ctx-065 §6 — an elevation that ends inside a phase reset did not open returns that phase", () => {
+    it("RETARGETED (optimize): a failed first presentation inside an init-management phase gives it back its reason, open; no availability notice beside the disclosure, which keeps its ordinary later trigger", async () => {
+        const config = transformConfig("optimize")
+        const logger = captureLogger()
+        const state = sessionState()
+        await enterInitManagement(state, config, logger)
+        state.managementPhaseActiveLastStep = true // the phase's entry preparation already ran
+        await startReset(state, config, logger)
+        assert.deepEqual(state.resetCarrier.retargetedPhase, {
+            reason: "optimization-checkpoint",
+            entryTokenCount: 0,
+        })
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-relief"],
+            plannedDelta: 3_000,
+            origins: new Map(),
+        })
+        const failed = (): any[] => [...turn0(), ...turnA(), ...turnB([resetPart(null)])]
+
+        const text = await prepare(state, config, failed(), logger, { purpose: "prompt" })
+
+        const ended = logged(logger, "Reset elevation ended - protocol not presented")
+        assert.equal(ended.length, 1)
+        assert.equal(ended[0].data.cause, "call-not-completed")
+        assert.equal(ended[0].data.phase, "restored")
+        assert.equal(ended[0].data.discardedOps, 1)
+        assert.equal(state.resetActive, false)
+        assert.equal(state.allPromoted, false)
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(
+            state.contextAwareness.managementPhaseActive,
+            true,
+            "the agent's phase stays open",
+        )
+        assert.equal(state.phaseReason, "optimization-checkpoint", "with its own reason")
+        assert.equal(state.initManagementUsedThisEpoch, true, "the entry it spent is this phase")
+        assert.ok(state.initControlRecord, "the init-management record stands: its call survives")
+        assert.equal(occurrences(text, NOT_PRESENTED_DIRECTIVE), 1)
+        assert.ok(!text.includes(NO_MANAGEMENT_CLOSE), "nothing closed it")
+        assert.ok(!text.includes(AVAILABLE), "no availability notice beside the disclosure")
+        assert.equal(state.resetNoticeShown, false, "its latch stays unset")
+
+        // The next preparation is the notice's ordinary trigger: the phase is open, reset eligible.
+        const next = [...failed(), step("a-003", B + 23, [textPart("a-003", "work")])]
+        const later = await prepare(state, config, next, logger, { purpose: "prompt" })
+        assert.equal(occurrences(later, AVAILABLE), 1, "it appears at its ordinary later trigger")
+        assert.equal(state.resetNoticeShown, true)
+        assert.ok(!later.includes(NOT_PRESENTED), "the disclosure belonged to one preparation")
+    })
+})
+
+describe("CP-038 QF-4's reset row — cleanup that removes reset's initiating call ends the elevation", () => {
+    const GONE_LOG = "Reset elevation ended - its initiating call was removed by cleanup"
+
+    it("UNDO PAST THE RESET CALL after first presentation: §8.6's string; the phase reset opened closes as it would without reset", async () => {
+        const config = transformConfig("optimize")
+        const logger = captureLogger()
+        const { state } = await settledReset(config, logger)
+        const resetCountBefore = state.resetCount
+
+        const text = await prepare(state, config, [...turn0(), ...nextPrompt()], logger, {
+            purpose: "prompt",
+        })
+
+        assert.equal(logged(logger, GONE_LOG).length, 1)
+        assert.equal(state.resetActive, false)
+        assert.equal(state.allPromoted, false)
+        assert.equal(state.resetCarrier, null)
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.resetCount, resetCountBefore, "no completion is recorded")
+        assert.equal(occurrences(text, INVOKER_GONE_DIRECTIVE), 1, "disclosed once, verbatim")
+        assert.ok(!text.includes(NOT_PRESENTED))
+        assert.ok(text.includes(NO_MANAGEMENT_CLOSE), "the ordinary no-management close")
+        assert.ok(text.indexOf(INVOKER_GONE) < text.indexOf(NO_MANAGEMENT_CLOSE))
+        assert.ok(!text.includes(AVAILABLE))
+        assert.equal(state.resetNoticeShown, false)
+    })
+
+    it("CONTROL: an undo that removes only later messages keeps the call - the reset is unchanged", async () => {
+        const config = transformConfig("optimize")
+        const logger = captureLogger()
+        const { state, full } = await settledReset(config, logger)
+        await prepare(state, config, [...full(), ...laterTurn()], logger, { purpose: "prompt" })
+
+        const text = await prepare(state, config, [...full(), ...nextPrompt()], logger, {
+            purpose: "prompt",
+        })
+
+        assert.equal(
+            logged(logger, "Message numbering rebuilt from stored history").length,
+            1,
+            "precondition: this history IS evidence of deletion",
+        )
+        assert.equal(logged(logger, GONE_LOG).length, 0)
+        assert.equal(state.resetActive, true)
+        assert.equal(state.allPromoted, true)
+        assert.equal(state.phaseReason, "in-session-reset")
+        assert.ok(!text.includes("Reset inactive"))
+    })
+
+    it("NARROWED: a history native compaction narrowed is never evidence of deletion - the same undo leaves the reset standing", async () => {
+        const config = transformConfig("optimize")
+        const logger = captureLogger()
+        const state = sessionState()
+        // ICM already ran its compaction reset for that compaction; the reset began afterwards.
+        state.lastCompaction = B - 99
+        const stored = await startReset(state, config, logger)
+        const compacted = (): any[] => compactionPair(B - 100)
+        await prepare(
+            state,
+            config,
+            [...compacted(), ...turn0(), ...turnB([resetPart(stored)])],
+            logger,
+            { purpose: "prompt" },
+        )
+        assert.equal(logged(logger, "Reset protocol presented").length, 1, "precondition")
+
+        const text = await prepare(
+            state,
+            config,
+            [...compacted(), ...turn0(), ...nextPrompt()],
+            logger,
+            { purpose: "prompt" },
+        )
+
+        assert.equal(logged(logger, GONE_LOG).length, 0)
+        assert.equal(
+            logged(logger, "Reset invoker not found; this history is not evidence of deletion")
+                .length,
+            1,
+        )
+        assert.equal(state.resetActive, true)
+        assert.equal(state.allPromoted, true)
+        assert.ok(!text.includes("Reset inactive"))
+    })
+
+    for (const corroborated of [true, false]) {
+        it(`TODAY'S HOST (no purpose): a deletion host storage ${corroborated ? "confirms is evidence" : "contradicts is not"}`, async () => {
+            const config = transformConfig("optimize")
+            const logger = captureLogger()
+            const { state, full } = await settledReset(config, logger)
+            const afterUndo = (): any[] => [...turn0(), ...nextPrompt()]
+            // The same transform view; only what host storage holds differs.
+            const client = storingClient(corroborated ? afterUndo : full)
+
+            const text = await prepare(state, config, afterUndo(), logger, {}, client)
+
+            assert.equal(state.resetActive, !corroborated)
+            assert.equal(logged(logger, GONE_LOG).length, corroborated ? 1 : 0)
+            assert.equal(occurrences(text, INVOKER_GONE_DIRECTIVE), corroborated ? 1 : 0)
+        })
+    }
+
+    it("the evidence rule: survival by the recorded part; absence counts only on a full history the host or storage confirms", () => {
+        const invoker: any = {
+            kind: "tool-call",
+            messageId: "a-001",
+            partId: "prt_call-reset",
+            callId: RESET_CALL,
+        }
+        const withCall = [...turn0(), ...turnB([resetPart("x")])]
+        const withoutPart = [...turn0(), ...turnB([textPart("a-001", "the call was cut")])]
+        const gone = [...turn0(), ...nextPrompt()]
+        const narrowed = [...compactionPair(B - 100), ...gone]
+        const rebuilt = (deleted: string[]): any => ({
+            kind: "rebuilt",
+            rebuild: { deleted, droppedRefs: 0, rekeyedRefs: 0 },
+        })
+        const skipped: any = { kind: "skipped", reason: "not-corroborated", suspected: 3 }
+
+        assert.equal(resetInvokerEvidence(invoker, withCall, undefined, undefined), "survives")
+        // A later call reusing the ID elsewhere does not unsettle the recorded boundary.
+        const reused = [...withCall, step("a-x", B + 50, [resetPart("y")])]
+        assert.equal(resetInvokerEvidence(invoker, reused, undefined, undefined), "survives")
+        assert.equal(resetInvokerEvidence(invoker, withoutPart, undefined, undefined), "gone")
+        assert.equal(resetInvokerEvidence(invoker, gone, undefined, "prompt"), "gone")
+        assert.equal(resetInvokerEvidence(invoker, gone, rebuilt(["a-001"]), undefined), "gone")
+        assert.equal(
+            resetInvokerEvidence(invoker, gone, rebuilt(["u-later"]), undefined),
+            "no-evidence",
+        )
+        assert.equal(resetInvokerEvidence(invoker, gone, skipped, undefined), "no-evidence")
+        assert.equal(resetInvokerEvidence(invoker, gone, undefined, "compaction"), "no-evidence")
+        assert.equal(resetInvokerEvidence(invoker, narrowed, undefined, "prompt"), "no-evidence")
+        assert.equal(
+            resetInvokerEvidence(
+                invoker,
+                [...compactionPair(B - 100), ...withoutPart],
+                undefined,
+                "prompt",
+            ),
+            "no-evidence",
+        )
+    })
+})
+
+describe("CP-038 QF-4 — the reset row runs before the init-management row", () => {
+    it("UNDO PAST BOTH CALLS: one coherent state - the elevation ends, the init-management phase reset retargeted closes, and its latch is restored", async () => {
+        const config = transformConfig("optimize")
+        const logger = captureLogger()
+        const { state } = await settledReset(config, logger, true)
+        assert.equal(state.initManagementUsedThisEpoch, true, "precondition")
+
+        const text = await prepare(state, config, [...turn0(), ...nextPrompt()], logger, {
+            purpose: "prompt",
+        })
+
+        assert.equal(state.resetActive, false)
+        assert.equal(state.allPromoted, false)
+        assert.equal(state.contextAwareness.managementPhaseActive, false, "no orphan phase")
+        assert.equal(state.phaseReason, null)
+        assert.equal(state.initControlRecord, null)
+        assert.equal(state.initManagementUsedThisEpoch, false, "the pre-command latch is restored")
+        assert.equal(occurrences(text, INVOKER_GONE_DIRECTIVE), 1)
+        assert.ok(!text.includes(AVAILABLE))
+    })
+
+    it("UNDO PAST THE RESET CALL ONLY: the init-management phase gets its reason back and stays open; its record and spent latch stand", async () => {
+        const config = transformConfig("optimize")
+        const logger = captureLogger()
+        const { state } = await settledReset(config, logger, true)
+
+        const text = await prepare(
+            state,
+            config,
+            [...turn0(), ...turnA(), ...nextPrompt()],
+            logger,
+            { purpose: "prompt" },
+        )
+
+        assert.equal(state.resetActive, false)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.phaseReason, "optimization-checkpoint")
+        assert.ok(state.initControlRecord)
+        assert.equal(state.initManagementUsedThisEpoch, true)
+        assert.equal(occurrences(text, INVOKER_GONE_DIRECTIVE), 1)
+        assert.ok(!text.includes(NO_MANAGEMENT_CLOSE))
+        assert.ok(!text.includes(AVAILABLE), "no availability notice beside the disclosure")
+        assert.equal(state.resetNoticeShown, false)
+    })
+})
+
+describe("CP-ctx-065 §6 — a partial view defers the first-presentation check", () => {
+    it("a native-compaction request the host names defers the check; the next prompt settles it", async () => {
+        const config = transformConfig()
+        const logger = captureLogger()
+        const state = sessionState()
+        const stored = await startReset(state, config, logger)
+
+        // The summarizer's view: the older head of history, without the reset step.
+        await prepare(state, config, [...turn0()], logger, { purpose: "compaction" })
+
+        assert.equal(
+            logged(logger, "Reset first-presentation check deferred - partial history view").length,
+            1,
+        )
+        assert.equal(state.resetActive, true)
+        assert.equal(state.resetCarrier.presentationPending, true)
+
+        await prepare(state, config, [...turn0(), ...turnB([resetPart(stored)])], logger, {
+            purpose: "prompt",
+        })
+        assert.equal(logged(logger, "Reset protocol presented").length, 1)
+        assert.equal(state.resetActive, true)
+    })
+
+    for (const stillStored of [true, false]) {
+        it(`OLD HOST (no purpose): a head view whose missing messages storage ${stillStored ? "still holds is partial - deferred" : "no longer holds is not - the check fails it"}`, async () => {
+            const config = transformConfig()
+            const logger = captureLogger()
+            const state = sessionState()
+            const turnX = (): any[] => [
+                userMessage("u-x", B + 5),
+                step("a-x", B + 6, [textPart("a-x", "earlier")]),
+            ]
+            await prepare(state, config, [...turn0(), ...turnX()], logger, { purpose: "prompt" })
+            const stored = await startReset(state, config, logger)
+            const storage = stillStored
+                ? (): any[] => [...turn0(), ...turnX(), ...turnB([resetPart(stored)])]
+                : (): any[] => [...turn0()]
+
+            const text = await prepare(
+                state,
+                config,
+                [...turn0()],
+                logger,
+                {},
+                storingClient(storage),
+            )
+
+            assert.equal(state.resetActive, stillStored)
+            assert.equal(
+                logged(logger, "Reset first-presentation check deferred - partial history view")
+                    .length,
+                stillStored ? 1 : 0,
+            )
+            assert.equal(occurrences(text, NOT_PRESENTED_DIRECTIVE), stillStored ? 0 : 1)
+        })
+    }
 })
 
 describe("CP-ctx-065 §6 — restart", () => {

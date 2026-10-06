@@ -197,6 +197,13 @@ const buildContextStatus = (
 export const RESET_NOT_PRESENTED_TEXT =
     "Reset inactive. Initial delivery of its protocol could not be confirmed. Reset protection grants and any remaining staged operations were cleared; applied changes were retained."
 
+/**
+ * CP-ctx-065 §8.6 - reset ended because its invoking call is gone (all modes; CP-038 QF-4's
+ * `reset` row, `reconcileResetInvoker` in `reset-carrier.ts`).
+ */
+export const RESET_INVOKER_GONE_TEXT =
+    "Reset inactive. Its initiating call could not be confirmed in this branch. Reset protection grants and staged operations were cleared."
+
 // CP-ICM-injection-redesign (B3): wrap an imperative directive in the <system-reminder>
 // convention with the `ICM ·` attribution prefix. The agent honors `ICM ·` directives per the
 // How ICM Communicates section of system.md (CP-ctx-062 S11). Used for the
@@ -886,6 +893,31 @@ const unwindUnavailableDisposition = (
     }
 }
 
+/**
+ * B3 PATH A - does capacity authority hold an open management phase at the current figure?
+ * Compact reads its exact boundary, where an unknown figure holds; the other modes read the
+ * percentage. Shared with the reset-end phase decision (`reset-carrier.ts`) so the two cannot
+ * disagree about what "capacity holds it" means.
+ */
+export const capacityPathAHolds = (
+    state: SessionState,
+    policy: EnrolledContextAwarenessPolicy,
+    logger: Logger,
+): boolean => {
+    const thresholds = policy.thresholds
+    if (state.resolvedMode === "compact") {
+        const exactHeld = capacityThresholdHolds(
+            resolveCapacityThreshold(state, policy, (message, details) =>
+                logger.warn(message, details),
+            ),
+            getCapacityFigure(state)?.count ?? null,
+            state.contextAwareness.usableCapacity,
+        )
+        return exactHeld !== false
+    }
+    return thresholds.managementPhase > 0 && getThresholdPct(state) >= thresholds.managementPhase
+}
+
 /** Resolve every provisional exit against the freshest post-overflow lifecycle state. */
 const resolvePostOverflowDisposition = (
     state: SessionState,
@@ -896,17 +928,7 @@ const resolvePostOverflowDisposition = (
     const terminalGrade = exitTier === 2 ? (state.turnBoundaryVoluntary ? "V" : "I") : null
     const thresholdPct = getThresholdPct(state)
     const thresholds = policy.thresholds
-    const exactHeld = capacityThresholdHolds(
-        resolveCapacityThreshold(state, policy, (message, details) =>
-            logger.warn(message, details),
-        ),
-        getCapacityFigure(state)?.count ?? null,
-        state.contextAwareness.usableCapacity,
-    )
-    const pathABinds =
-        state.resolvedMode === "compact"
-            ? exactHeld !== false
-            : thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
+    const pathABinds = capacityPathAHolds(state, policy, logger)
 
     if (pathABinds && state.contextAwareness.managementPhaseActive) {
         // B3 PATH A holds on EVERY high-figure step, not just when unwinding an exit.
@@ -1246,14 +1268,21 @@ export const insertManagementContext = (
         logger.info("Assessment complete notice injected")
     }
 
-    // === RESET ELEVATION ENDED — PROTOCOL NOT PRESENTED (CP-ctx-065 §6, §8.6) ===
-    // Set by this preparation's first-presentation check (`reset-carrier.ts`), which already
-    // cleared the grants and staged operations and decided the phase; this only reports it. Any
-    // close notice and this preparation's overflow directive follow from that decision below.
-    if (state.resetPresentationDisclosurePending) {
-        contentParts.push(wrapDirective(RESET_NOT_PRESENTED_TEXT))
-        state.resetPresentationDisclosurePending = false
-        logger.info("Reset elevation disclosure injected")
+    // === RESET ELEVATION ENDED WITHOUT COMPLETING (CP-ctx-065 §6, §8.6; CP-038 QF-4) ===
+    // Set this preparation by the first-presentation check or the invoker reconciliation
+    // (`reset-carrier.ts`), which already cleared the grants and staged operations and decided
+    // the phase; this only reports it. Any close notice and this preparation's overflow directive
+    // follow from that decision below. The transform clears the record after this build.
+    const resetEnd = state.resetEndThisPreparation
+    if (resetEnd) {
+        contentParts.push(
+            wrapDirective(
+                resetEnd.cause === "invoker-gone"
+                    ? RESET_INVOKER_GONE_TEXT
+                    : RESET_NOT_PRESENTED_TEXT,
+            ),
+        )
+        logger.info("Reset elevation disclosure injected", { cause: resetEnd.cause })
     }
 
     // === RESET AVAILABILITY NOTICE (E.12) — ONE-SHOT (§13.5.2) ===
@@ -1262,7 +1291,10 @@ export const insertManagementContext = (
     // mode-cyclic: when managementCycleCount >= cyclicTriggerCount, at management entry.
     // Firing condition is isResetNoticeDue (shared with the status-injection event predicate
     // above, so the status line always accompanies this notice).
-    if (isResetNoticeDue(state, config, enrolledPolicy.configuredMode, capabilities)) {
+    // CP-ctx-065 §6: never beside a "Reset inactive" disclosure - an availability invitation in
+    // the same notice invites an immediate retry into the same failure. The latch stays unset, so
+    // the notice keeps its ordinary later trigger.
+    if (!resetEnd && isResetNoticeDue(state, config, enrolledPolicy.configuredMode, capabilities)) {
         // Rendered as a <system-reminder> directive (A7/B3). CP-036 §7.1 REPLACED the content —
         // the note that once stood here saying it was "unchanged (per scope)" was true only of
         // the injection-redesign CP that wrote it.

@@ -226,7 +226,7 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         managementStatusDueThisStep: false,
         // CP-ctx-065 §6 reset carrier (process-local, NOT persisted)
         resetCarrier: null,
-        resetPresentationDisclosurePending: false,
+        resetEndThisPreparation: null,
     }
     // Process capability is deliberately absent from snapshots, JSON, equality/census tools,
     // and structuredClone. Production projections that execute arithmetic copy it explicitly.
@@ -407,7 +407,7 @@ export function resetSessionState(state: SessionState): void {
     state.managementPhaseActiveLastStep = false
     state.managementStatusDueThisStep = false
     state.resetCarrier = null
-    state.resetPresentationDisclosurePending = false
+    state.resetEndThisPreparation = null
 }
 
 /**

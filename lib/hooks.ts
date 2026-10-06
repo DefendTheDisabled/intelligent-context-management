@@ -72,7 +72,7 @@ import { observeReadingCurrency, sameAcceptedReadingBinding } from "./state/read
 import { recomposeStagedPlan } from "./state/bind"
 import { reconcileInitControlRecord } from "./state/init-control"
 import { renderSystemPrompt } from "./prompts"
-import { checkResetFirstPresentation } from "./messages/reset-carrier"
+import { checkResetFirstPresentation, reconcileResetInvoker } from "./messages/reset-carrier"
 import { readTransformInput, effectiveDelivery } from "./request-context"
 import { refreshTransformRequestMode, resolveRequestMode } from "./request-mode"
 import { capacityThresholdHolds, resolveCapacityThreshold } from "./compact-threshold"
@@ -2778,6 +2778,13 @@ export function createChatMessageTransformHandler(
                         p.tool === "execute-management"),
             ) ?? false
 
+        // CP-038 QF-4 - the `reset` row (CP-ctx-065 §6), BEFORE the `init-management` row: when
+        // cleanup removed reset's initiating call, the elevation ends and a phase reset retargeted
+        // gets its own reason back, so the row below then judges that phase as it stood before
+        // reset - one cleanup removing both calls ends in one coherent state. Deletion evidence
+        // is the numbering reconcile's above, never a narrowed history.
+        reconcileResetInvoker(state, slog, output.messages, numbering, requestContext.purpose)
+
         // CP-038 QF-4 / DD-40 — the `init-management` row of the cleanup reconciliation.
         //
         // Sited BEFORE accounting, and the ordering is the substantive part: if cleanup
@@ -2965,7 +2972,14 @@ export function createChatMessageTransformHandler(
         // shaped the view this request sends, before the topology, phase line, eligibility and
         // notices below are built, so each of them reads the outcome. A failed check ends the
         // reset elevation only; this preparation's overflow facts stay.
-        checkResetFirstPresentation(state, config, slog, output.messages)
+        checkResetFirstPresentation(
+            state,
+            config,
+            slog,
+            output.messages,
+            requestContext.purpose,
+            numbering,
+        )
         // CP-ctx-047 S3 — `renderSnapshot.activeTable` was materialized at :2084, BEFORE the call
         // above. Overflow may withhold (adding members) and may clear (removing them); either way
         // that table can now describe a transcript that no longer exists. Both consumers below
@@ -3183,8 +3197,8 @@ export function createChatMessageTransformHandler(
         // CP-ICM-cache-injection-gating (audit M1/M2): consume the one-shot CLI-management status
         // signal AFTER inject has read it, so promote/reset surface status for exactly one step.
         state.managementStatusDueThisStep = false
-        // CP-ctx-065 §6 - the reset-elevation disclosure belongs to this preparation only.
-        state.resetPresentationDisclosurePending = false
+        // CP-ctx-065 §6 - a reset end and its disclosure belong to this preparation only.
+        state.resetEndThisPreparation = null
 
         // Insert <icm-id> tags into each message (must come after all other injections)
         insertMessageIdContext(state, config, slog, output.messages)
