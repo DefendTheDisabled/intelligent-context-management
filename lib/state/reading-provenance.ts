@@ -14,6 +14,7 @@ import {
     buildOrdinaryCounterEpoch,
     classifyOrdinaryEpochRelation,
     hasLegacyOrdinaryArithmetic,
+    LEGACY_STRUCTURE_REVISION,
     parseOrdinaryCounterEpoch,
     requestMatchesOrdinaryReading,
 } from "./ordinary-counter-epoch"
@@ -424,11 +425,12 @@ export function observeReadingCurrency(
         identity,
         counters.legacy,
         baseline?.active
-            ? parseOrdinaryCounterEpoch(state.ordinaryCounterEpoch)?.structureRevision
+            ? parseOrdinaryCounterEpoch(state.ordinaryCounterEpoch)?.structureRevision ?? LEGACY_STRUCTURE_REVISION
             : undefined,
     )
     const legacyAdmission = legacyEpoch !== null && messageBelongs && !conflicted &&
         canPreserveLegacyBaseline(state, messages, selected, identity, legacyEpoch, saved)
+    let admittedLegacyEpoch: string | null = null
     if (baseline?.active && isAtOrBeforeAnchor(selected.info.id, selected.info.time?.created ?? 0,
         baseline.anchorMessageId, baseline.anchorCreatedAt)) {
         const inActiveArithmetic =
@@ -442,7 +444,10 @@ export function observeReadingCurrency(
             currentEpoch, inActiveArithmetic, identity, sameReading && !conflicted,
         )
         if (active && (modelRelation === "same" || modelRelation === "refinement")) counter = active
-        else if (currentEpoch === null && legacyAdmission) counter = counters.legacy
+        else if (currentEpoch === null && legacyAdmission) {
+            counter = counters.legacy
+            admittedLegacyEpoch = legacyEpoch
+        }
     }
     const retainedRevision =
         baseline?.active &&
@@ -455,7 +460,9 @@ export function observeReadingCurrency(
         )
             ? parseOrdinaryCounterEpoch(state.ordinaryCounterEpoch)?.structureRevision
             : undefined
-    const epoch = buildOrdinaryCounterEpoch(identity, counter, retainedRevision)
+    // The pre-binding HOLD admits the historical epoch, not a newly priced v3 base.
+    // Only the stale-reading branch above can select it; a post-anchor reading stays fresh.
+    const epoch = admittedLegacyEpoch ?? buildOrdinaryCounterEpoch(identity, counter, retainedRevision)
     if (!epoch) return null
     const binding = bindSelectedReading(state.sessionId, selected, identity, epoch, conflicted)
     // A different reading on resume continues the restored epoch only under CP-ctx-068 R1's

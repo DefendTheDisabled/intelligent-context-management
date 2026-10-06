@@ -142,7 +142,7 @@ export function hasLegacyOrdinaryArithmetic(epoch: unknown): boolean {
         d.bodyProfileId === LEGACY_BODY_PROFILE_ID &&
         d.algorithmRevision === LEGACY_ALGORITHM_REVISION &&
         d.assetId === LEGACY_ASSET_ID &&
-        isKnownStructureRevision(d.structureRevision) &&
+        d.structureRevision === LEGACY_STRUCTURE_REVISION &&
         d.bridgeRevision === NO_BRIDGE_REVISION
     )
 }

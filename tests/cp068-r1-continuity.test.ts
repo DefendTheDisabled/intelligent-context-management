@@ -12,7 +12,8 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { saveSessionState } from "../lib/state/persistence.js"
 import { createSystemPromptHandler } from "../lib/hooks.js"
-import { hasLegacyOrdinaryArithmetic } from "../lib/state/ordinary-counter-epoch.js"
+import { LEGACY_BODY_PROFILE_ID } from "../lib/state/ordinary-counter-epoch.js"
+import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
@@ -50,8 +51,10 @@ async function oldProcess(kind: Kind, options: {
     const saved = [u1, a1, u2, a2]
     accept(state, logger, saved)
     assert.equal(state.acceptedReadingBinding?.reading.messageId, "a2", "premise: a2 accepted and bound")
-    assert.equal(hasLegacyOrdinaryArithmetic(state.ordinaryCounterEpoch), kind === "legacy",
-        `premise: ${kind} arithmetic`)
+    const body = epochBodyDescriptor(state.ordinaryCounterEpoch)
+    assert.ok(body, "premise: the accepted BODY is countable")
+    assert.equal(body.profileId === LEGACY_BODY_PROFILE_ID, kind === "legacy",
+        `premise: ${kind} BODY`)
     if ((options.a2Record ?? "agree") === "agree") {
         assert.equal(state.accumulationCounter, 50_000, "premise: 50K accumulated over anchor 100K")
     }
