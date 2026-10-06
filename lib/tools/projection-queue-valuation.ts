@@ -510,7 +510,7 @@ export function priceViewInProjectionCurrency(
     counter: OverflowTokenCounter,
     partition: ViewSidePartition,
     view: "before" | "after",
-    requestModel = selectReplayedRequestModel(viewMessages),
+    requestModel = selectReplayedRequestModel(viewMessages, viewState.requestContext?.servingModel),
 ): ScopedViewTotals {
     return priceDetailedProjectionView(
         viewState,
@@ -528,7 +528,7 @@ function priceDetailedProjectionView(
     counter: OverflowTokenCounter,
     partition: ViewSidePartition,
     view: "before" | "after",
-    requestModel = selectReplayedRequestModel(viewMessages),
+    requestModel = selectReplayedRequestModel(viewMessages, viewState.requestContext?.servingModel),
 ): {
     totals: ScopedViewTotals
     entries: Map<string, { side: "pre" | "post"; kind: keyof RemovalComponents; tokens: number }>
@@ -685,7 +685,7 @@ export function valueStagedQueueInProjectionCurrency(
     input: ProjectionValuationInput,
 ): ProjectionQueueEffect {
     const views = renderProjectionValuationViews(input)
-    const requestModel = selectReplayedRequestModel(input.messages)
+    const requestModel = selectReplayedRequestModel(input.messages, input.state.requestContext?.servingModel)
     try {
         const beforeDetail = priceDetailedProjectionView(
             views.beforeState,

@@ -401,7 +401,7 @@ export function computeJournalReconciliation(input: {
     })
 
     let compressionUndoGrowth = 0
-    const requestModel = selectReplayedRequestModel(messages)
+    const requestModel = selectReplayedRequestModel(messages, state.requestContext?.servingModel)
     // Parents whose ENTIRE content the restoration loop below charges via
     // `collectMessageContents`. The output half must not charge a body inside one of them a
     // second time — that is the subsumed-by-parent-removal case, already covered here.

@@ -561,7 +561,7 @@ function computeSuppressionCharge(
     })
 
     let charge = 0
-    const requestModel = selectReplayedRequestModel(messages)
+    const requestModel = selectReplayedRequestModel(messages, state.requestContext?.servingModel)
 
     // A predecessor the suppressed record had consumed renders again — the dominant term, and
     // the one the sealed case is made of (25,601 o200k tokens as the fixture landed; the audit

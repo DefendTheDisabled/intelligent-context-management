@@ -386,7 +386,10 @@ function coveredPartsForView(
     counter: OverflowTokenCounter,
 ): CoveredProjectionPart[] {
     const covered: CoveredProjectionPart[] = []
-    const requestModel = state.replayedRequestModel ?? selectReplayedRequestModel(messages)
+    const requestModel = selectReplayedRequestModel(
+        messages,
+        state.requestContext?.servingModel ?? state.replayedRequestModel,
+    )
     for (const msg of messages) {
         if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         const reasoning = replayedReasoningComponent(msg, requestModel)
@@ -1942,7 +1945,10 @@ function estimatePostReadingGrowthForOverflow(
      */
     let changedCoveredDelta = 0
     let reasoningGrowth = 0
-    const requestModel = state.replayedRequestModel ?? selectReplayedRequestModel(messages)
+    const requestModel = selectReplayedRequestModel(
+        messages,
+        state.requestContext?.servingModel ?? state.replayedRequestModel,
+    )
     for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
