@@ -20,7 +20,7 @@ import { buildRawMessageIndex } from "../messages/active-representation"
 import {
     getInstructionBeingExecuted,
     isMessageRef,
-    isUserAuthoredMessage,
+    isProtectedUserMessage,
     messageGrantKey,
     parseBlockRef,
     blockGrantKey,
@@ -29,7 +29,12 @@ import {
 import { createToolOutputRefResolver } from "../messages/tool-output-ref-resolution"
 import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import { sendCompressNotification } from "../ui/notification"
-import { assignMessageRefs, parseBoundaryId } from "../message-ids"
+import {
+    assignMessageRefs,
+    isFullStoredHistory,
+    parseBoundaryId,
+    rebuildNumberingIfDeleted,
+} from "../message-ids"
 import {
     applyManagement,
     deriveCurrentCompressionSnapshot,
@@ -197,7 +202,22 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
 
             await ensureSessionInitialized(state, sessionId, logger, rawMessages)
 
-            // 3. Assign message refs (ensures refs are current)
+            // 3. Assign message refs (ensures refs are current).
+            // CP-ctx-065 P19 — this fetch IS the full stored history, so a numbered message it no
+            // longer holds was deleted (`/undo`); rebuild the numbering from it before numbering
+            // anything new, exactly as the transform and a restart do. A history holding a
+            // completed native compaction is never read as deletion (CP-ctx-068 R3 owns that).
+            if (isFullStoredHistory(rawMessages)) {
+                const rebuild = rebuildNumberingIfDeleted(state, rawMessages)
+                if (rebuild) {
+                    logger.info("Message numbering rebuilt from stored history", {
+                        site: "compress",
+                        deleted: rebuild.deleted.length,
+                        rekeyedRefs: rebuild.rekeyedRefs,
+                        droppedRefs: rebuild.droppedRefs,
+                    })
+                }
+            }
             assignMessageRefs(state, rawMessages)
 
             // CP-ctx-054 §4.6 — delivery chronology is absolute over the full current raw
@@ -465,9 +485,12 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             for (const msgId of range.messageIds) {
                 const msg = indexedMessage(msgId)
                 if (!msg) continue
+                // CP-ctx-065 §4.3 — the HOLD asks the protected-message class (authored messages
+                // plus `"context"` notices), never authorship alone; the current-instruction
+                // re-check below keeps asking authorship.
                 if (
                     ctx.config.protectedUserMessages &&
-                    isUserAuthoredMessage(msg) &&
+                    isProtectedUserMessage(msg) &&
                     !state.allPromoted &&
                     !state.promotedCallIds.has(messageGrantKey(msg.info.id))
                 ) {
@@ -646,9 +669,12 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     continue
                 }
 
+                // CP-ctx-065 §4.3 / P24 — SAMS's stored session-start state (a `"context"`
+                // notice) is held here exactly as a user-authored message is, and released by the
+                // same `msg:` grant. An `"event"` notice is ordinary history and is not held.
                 if (
                     ctx.config.protectedUserMessages &&
-                    isUserAuthoredMessage(msg) &&
+                    isProtectedUserMessage(msg) &&
                     !state.allPromoted &&
                     !state.promotedCallIds.has(messageGrantKey(msg.info.id))
                 ) {
@@ -1037,6 +1063,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     detail: toSingleLogLine(cause instanceof Error ? cause.message : String(cause)),
                 })
                 throw error
+            }
+            // CP-ctx-065: an empty execute may close the phase while this call awaits validation.
+            // Recheck immediately before the synchronous queue commit, not only at tool entry.
+            if (!state.contextAwareness.managementPhaseActive) {
+                throw new Error("Invalid ICM tool use; respect phase boundaries.")
             }
             const staged = stageOperation(state, stagedInput)
             logger.debug("Operation staged", {

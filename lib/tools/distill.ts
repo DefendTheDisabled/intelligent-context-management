@@ -805,6 +805,10 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     // below. `origins` is empty rather than fabricated: `ManageOrigin` is keyed by
                     // callID and a region has none, the same ruling the block prune records.
                     for (const s of regionSuccesses) {
+                        // CP-ctx-065: entry preceded awaits; empty execution may have closed it.
+                        if (!state.contextAwareness.managementPhaseActive) {
+                            throw new Error("Invalid ICM tool use; respect phase boundaries.")
+                        }
                         const staged = stageOperation(state, {
                             tool: "extract-distill",
                             region: s.target,
@@ -830,6 +834,9 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                                 source: "extract-distill",
                                 originMessageId,
                             })
+                        }
+                        if (!state.contextAwareness.managementPhaseActive) {
+                            throw new Error("Invalid ICM tool use; respect phase boundaries.")
                         }
                         const staged = stageOperation(state, {
                             tool: "extract-distill",

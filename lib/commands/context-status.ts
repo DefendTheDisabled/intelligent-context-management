@@ -8,7 +8,7 @@
 
 import { resolveEnrolledContextAwarenessPolicy, type PluginConfig } from "../config"
 import type { ManagementMode, SessionState } from "../state"
-import { formatContextFigure } from "../messages/inject"
+import { buildPhaseIndicator, formatContextFigure } from "../messages/inject"
 import { formatTopologyTokens } from "../messages/topology-surface"
 import { getCapacityFigure } from "../state/context-count"
 import type { CommandResult } from "./types"
@@ -32,10 +32,15 @@ export const CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE =
  * already-established live state; it performs no scan, model lookup, derivation, or state write.
  */
 export function formatContextReadout(state: SessionState, config: PluginConfig): string {
-    if (!config.contextAwareness.enabled) return CONTEXT_STATUS_DISABLED_MESSAGE
-    if (!getCapacityFigure(state)) return NO_USAGE_READING_MESSAGE
-    if (!state.modelContextLimit) return UNKNOWN_CONTEXT_LIMIT_MESSAGE
-    return formatContextFigure(state, config) || NO_USAGE_READING_MESSAGE
+    const figure = !config.contextAwareness.enabled
+        ? CONTEXT_STATUS_DISABLED_MESSAGE
+        : !getCapacityFigure(state)
+          ? NO_USAGE_READING_MESSAGE
+          : !state.modelContextLimit
+            ? UNKNOWN_CONTEXT_LIMIT_MESSAGE
+            : formatContextFigure(state, config) || NO_USAGE_READING_MESSAGE
+    const phase = buildPhaseIndicator(state, config)
+    return phase ? `${phase}\n${figure}` : figure
 }
 
 export function hasCheckpointDistanceAuthority(state: SessionState): boolean {
@@ -57,7 +62,7 @@ function getEffectiveMode(
 export function handleContextStatus(ctx: ContextStatusContext): CommandResult {
     const { state, config } = ctx
     const figure = formatContextReadout(state, config)
-    if (!config.contextAwareness.enabled || !figure.startsWith("ICM · [context:")) {
+    if (!config.contextAwareness.enabled || !figure.includes("\nICM · [context:")) {
         return { success: true, message: figure }
     }
 
@@ -76,9 +81,11 @@ export function handleContextStatus(ctx: ContextStatusContext): CommandResult {
 
     const effectiveMode = getEffectiveMode(state, config, enrolledPolicy.configuredMode)
     const accumulationInterval =
-        effectiveMode === "optimize"
-            ? enrolledPolicy.accumulationInterval.optimize
-            : enrolledPolicy.accumulationInterval.cyclic
+        effectiveMode === "compact"
+            ? enrolledPolicy.accumulationInterval.compact
+            : effectiveMode === "optimize"
+              ? enrolledPolicy.accumulationInterval.optimize
+              : enrolledPolicy.accumulationInterval.cyclic
 
     if (accumulationInterval === 0) {
         return {

@@ -945,7 +945,10 @@ export type AsyncRegionListEntry = {
  * callID and is absent from `manageableIdMap` (§11 B2), so without a sibling enumeration a
  * promoted region would have no membership record at all. Appending here at the grant is what
  * closes that gap, and appending is all it does: the map is never rebuilt mid-phase, so an
- * in-flight ref stays valid for the whole phase exactly as a callID ref does.
+ * in-flight ref stays valid for the whole phase exactly as a callID ref does — with ONE exception,
+ * CP-ctx-065 P19: when a numbered message is deleted (`/undo`), `rebuildNumberingIfDeleted`
+ * (`message-ids.ts`) renumbers from stored history and REKEYS each entry here to its message's
+ * current number (same region, new message part), dropping entries whose message is gone.
  */
 export type AsyncRegionListMap = Map<string, AsyncRegionListEntry>
 

@@ -28,6 +28,7 @@ import { createReadingProvenanceHandler } from "./lib/state/reading-provenance"
 import { configureClientAuth, isSecureMode } from "./lib/auth"
 import { createIcmIpcServer } from "./lib/ipc-server"
 import { createResetCarrierHandler } from "./lib/messages/reset-carrier"
+import { recommendCompactDelivery } from "./lib/request-mode"
 import { installArchiveReader, runMaintenanceSweep } from "./lib/log-maintenance"
 import { createOrdinaryCounterRegistry } from "./lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "./lib/accounting/legacy-body-counter"
@@ -259,6 +260,7 @@ const plugin: Plugin = (async (ctx) => {
         },
 
         config: async (opencodeConfig: any) => {
+            recommendCompactDelivery(opencodeConfig, config)
             // Capture OpenCode's resolved compaction reserve so computeUsableCapacity mirrors
             // isOverflow's ACTUAL reserve (CP-ICM-displaypct-input-ceiling DD-2 refinement).
             // Schema: config.compaction.reserved — number|undefined (config/config.ts:1189,

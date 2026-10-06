@@ -3,7 +3,13 @@ import { generateStableId, isVisibleHostUserMessage } from "./messages/utils"
 import { applyRequestPresentation } from "./messages/request-presentation"
 import type { PluginConfig } from "./config"
 import type { Logger } from "./logger"
-import { MESSAGE_REF_MIN_INDEX, formatMessageRef, parseMessageRef } from "./ref-grammar"
+import {
+    MESSAGE_REF_MIN_INDEX,
+    formatMessageRef,
+    parseCompoundRef,
+    parseMessageRef,
+} from "./ref-grammar"
+import { findLatestCompletedCompaction } from "./state/compaction-timestamp"
 
 const BLOCK_REF_REGEX = /^b([1-9]\d*)$/
 const MESSAGE_ID_TAG_NAME = "icm-id"
@@ -103,11 +109,226 @@ export function assignMessageRefs(state: SessionState, messages: WithParts[]): n
 }
 
 /**
+ * CP-ctx-065 §4.3 "Numbering" / P19 — the numbered messages a FULL stored history no longer holds.
+ *
+ * ICM numbers messages in the order it first meets them and, while it runs, never renumbers one.
+ * That matches what a restarted ICM produces only while messages are only ADDED: `/undo` deletes
+ * the newest messages, yet a running ICM kept their numbers and its next number, so messages
+ * written after the undo were numbered higher than a restart numbers them — and the restart then
+ * changed the `<icm-id>` text in front of every later response's thinking.
+ *
+ * The caller decides whether `history` is the full stored history; this function only compares.
+ * A history narrowed by native compaction is NEVER evidence of deletion (see
+ * `isFullStoredHistory`), and the empty result is the common case on every step.
+ */
+export function findDeletedNumberedMessages(
+    state: SessionState,
+    history: readonly WithParts[],
+): string[] {
+    if (state.messageRefs.byRawId.size === 0) return []
+    // An EMPTY history is not evidence of deletion: `fetchSessionMessages` returns `[]` for an
+    // unreadable response, and renumbering on that would release every number at once.
+    if (history.length === 0) return []
+    const present = new Set<string>()
+    for (const message of history) {
+        const id = message?.info?.id
+        if (typeof id === "string" && id.length > 0) present.add(id)
+    }
+    const missing: string[] = []
+    for (const rawId of state.messageRefs.byRawId.keys()) {
+        if (!present.has(rawId)) missing.push(rawId)
+    }
+    return missing
+}
+
+/**
+ * Is this array a FULL stored history in the sense P19 needs — one a restarted ICM would number
+ * identically?
+ *
+ * A history holding a completed native compaction is narrowed by the host
+ * (`message-v2.ts` `filterCompacted`), and ICM's numbering there is owned by the compaction reset
+ * (CP-ctx-068 R3), which this rebuild never runs. So such a history is never read as deletion,
+ * and P19's guarantee is scoped to sessions native compaction has not narrowed — the CP's own
+ * standing condition ("native compaction stays off").
+ *
+ * The native-compaction REQUEST's own transform carries no completed compaction yet presents only
+ * the older head of history, so it cannot be recognised from the array; callers recognise it from
+ * the transform input's `purpose` or by corroborating against host storage (`hooks.ts`).
+ */
+export function isFullStoredHistory(history: readonly WithParts[]): boolean {
+    return findLatestCompletedCompaction(history as WithParts[]) === null
+}
+
+export interface NumberingRebuild {
+    /** Raw IDs whose numbers were released because the full stored history no longer holds them. */
+    readonly deleted: readonly string[]
+    /** Open-phase compound refs dropped because their message (or tool call) is gone. */
+    readonly droppedRefs: number
+    /** Open-phase compound refs moved to their message's new number. */
+    readonly rekeyedRefs: number
+}
+
+/**
+ * CP-ctx-065 P19 — when the FULL stored history no longer holds a message ICM numbered, rebuild the
+ * numbering from that history BEFORE numbering anything new, exactly as a restart does.
+ *
+ * Returns `null` when nothing was deleted (the ordinary step). Otherwise every message keeps the
+ * number a restart gives it: each message before the undo point keeps its own, a kept closure
+ * record takes the next free one, and the freed numbers are reused for new messages.
+ *
+ * NOTHING NEW IS SAVED. Stored history is the durable evidence (the project's restart rule); the
+ * numbering is still never persisted. Staged operations and protection grants hold RAW identities
+ * (`state/types.ts` staged targets; `promote.ts` grant keys), so the rebuild cannot redirect them.
+ * Compressed-block summaries and earlier tool inputs keep, as text, the numbers they were written
+ * with — nothing rewrites history.
+ *
+ * During an open management phase the two compound-reference maps are keyed by message number, so
+ * they are REKEYED here from each message's current number (same tool call or region, new message
+ * part), and an entry whose message — or whose tool call within it — is gone is dropped.
+ *
+ * NEVER the native-compaction reset (`state/utils.ts` `resetOnCompaction`): that trigger is
+ * CP-ctx-068 R3's, and this function touches only `messageRefs` and the two phase maps.
+ */
+export function rebuildNumberingIfDeleted(
+    state: SessionState,
+    history: readonly WithParts[],
+): NumberingRebuild | null {
+    const deleted = findDeletedNumberedMessages(state, history)
+    if (deleted.length === 0) return null
+
+    const previousByRef = new Map(state.messageRefs.byRef)
+    state.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
+    assignMessageRefs(state, history as WithParts[])
+
+    const callIdsByMessage = new Map<string, Set<string>>()
+    for (const message of history) {
+        const ids = new Set<string>()
+        for (const part of Array.isArray(message.parts) ? message.parts : []) {
+            if ((part as any)?.type === "tool" && typeof (part as any).callID === "string") {
+                ids.add((part as any).callID)
+            }
+        }
+        callIdsByMessage.set(message.info.id, ids)
+    }
+    const currentRefFor = (oldRef: string): string | null => {
+        const rawId = previousByRef.get(oldRef)
+        return rawId === undefined ? null : (state.messageRefs.byRawId.get(rawId) ?? null)
+    }
+
+    let droppedRefs = 0
+    let rekeyedRefs = 0
+
+    const nextManageable = new Map<string, string>()
+    for (const [ref, callID] of state.manageableIdMap) {
+        const parsed = parseCompoundRef(ref)
+        const newRef = parsed ? currentRefFor(parsed.messageRef) : null
+        const rawId = parsed ? previousByRef.get(parsed.messageRef) : undefined
+        // A surviving message can still have lost the call: `/undo` at a part boundary removes the
+        // tail of the boundary message's parts. An entry naming a call that is gone is dropped.
+        if (!parsed || !newRef || !rawId || !callIdsByMessage.get(rawId)?.has(callID)) {
+            droppedRefs++
+            continue
+        }
+        const nextKey = `${newRef}-${parsed.fragment}`
+        if (nextKey !== ref) rekeyedRefs++
+        nextManageable.set(nextKey, callID)
+    }
+    state.manageableIdMap = nextManageable
+
+    const nextRegions: typeof state.asyncRegionListMap = new Map()
+    for (const [ref, entry] of state.asyncRegionListMap) {
+        const parsed = parseCompoundRef(ref)
+        const newRef = parsed ? currentRefFor(parsed.messageRef) : null
+        if (!parsed || !newRef) {
+            droppedRefs++
+            continue
+        }
+        const nextKey = `${newRef}-${parsed.fragment}`
+        if (nextKey !== ref) rekeyedRefs++
+        nextRegions.set(nextKey, { ...entry, messageRef: newRef })
+    }
+    state.asyncRegionListMap = nextRegions
+
+    return { deleted, droppedRefs, rekeyedRefs }
+}
+
+export type TransformNumberingOutcome =
+    | { readonly kind: "unchanged" }
+    | {
+          readonly kind: "skipped"
+          readonly reason:
+              | "compaction-request"
+              | "narrowed-history"
+              | "not-corroborated"
+              | "corroboration-failed"
+          readonly suspected: number
+      }
+    | { readonly kind: "rebuilt"; readonly rebuild: NumberingRebuild }
+
+/**
+ * CP-ctx-065 P19 at the TRANSFORM allocation site — run before the transform numbers anything.
+ *
+ * The transform's loaded history is the full stored history when no native compaction has
+ * narrowed it, with one exception the array cannot reveal: OpenCode's native-compaction REQUEST
+ * runs this same transform over a working copy of the older head of history
+ * (`session/compaction.ts`, `structuredClone(selected.head)`), so its newest messages are absent
+ * without having been deleted. Two guards keep that from reading as deletion:
+ *
+ *  - a host that supplies the transform input (H4) names the request's `purpose`; a
+ *    `"compaction"` request is never examined, and a `"prompt"` request's history is
+ *    authoritative;
+ *  - on a host that supplies no purpose, a suspected deletion is CORROBORATED against host
+ *    storage before anything is renumbered. If any suspected message is still stored the array was
+ *    a partial view and nothing changes; if the read fails, nothing changes either — renumbering on
+ *    uncorroborated evidence would itself change tags.
+ *
+ * The read happens only when a deletion is suspected, which ordinary steps never are.
+ */
+export async function reconcileTransformNumbering(
+    state: SessionState,
+    loaded: readonly WithParts[],
+    purpose: "prompt" | "compaction" | undefined,
+    readStored: () => Promise<readonly WithParts[]>,
+): Promise<TransformNumberingOutcome> {
+    if (purpose === "compaction") {
+        const suspected = findDeletedNumberedMessages(state, loaded).length
+        return suspected === 0
+            ? { kind: "unchanged" }
+            : { kind: "skipped", reason: "compaction-request", suspected }
+    }
+    const deleted = findDeletedNumberedMessages(state, loaded)
+    if (deleted.length === 0) return { kind: "unchanged" }
+    if (!isFullStoredHistory(loaded)) {
+        return { kind: "skipped", reason: "narrowed-history", suspected: deleted.length }
+    }
+    if (purpose !== "prompt") {
+        let stored: readonly WithParts[]
+        try {
+            stored = await readStored()
+        } catch {
+            return { kind: "skipped", reason: "corroboration-failed", suspected: deleted.length }
+        }
+        // An empty read is no evidence: it would "corroborate" every number at once.
+        if (stored.length === 0) {
+            return { kind: "skipped", reason: "corroboration-failed", suspected: deleted.length }
+        }
+        const storedIds = new Set(stored.map((message) => message?.info?.id))
+        if (deleted.some((rawId) => storedIds.has(rawId))) {
+            return { kind: "skipped", reason: "not-corroborated", suspected: deleted.length }
+        }
+    }
+    const rebuild = rebuildNumberingIfDeleted(state, loaded)
+    return rebuild ? { kind: "rebuilt", rebuild } : { kind: "unchanged" }
+}
+
+/**
  * CP-040 §3.2.1 — allocation walks without a capacity ceiling, widening the rendered ref on
  * crossing (`msg9999` → `msg10000`). PAST REFS KEEP THEIR BYTES: a ref's width is fixed at
- * allocation and nothing is renumbered, so a long session carries mixed widths by design. That is
- * what makes widening cache-safe where reclamation would not be — a renumbered ref would change an
- * `<icm-id>` tag already embedded in cached request text.
+ * allocation and nothing is renumbered while messages are only added, so a long session carries
+ * mixed widths by design. That is what makes widening cache-safe where reclamation would not be —
+ * a renumbered ref would change an `<icm-id>` tag already embedded in cached request text. The
+ * one renumbering is CP-ctx-065 P19's (`rebuildNumberingIfDeleted`): after a deletion, matching a
+ * restart is the only way the running and restarted numbering can agree.
  *
  * The remaining throw is a SAFE-INTEGER BACKSTOP, not a capacity limit: 2^53 aliases is
  * unreachable, and the guard exists so a corrupted index fails loudly instead of rendering as

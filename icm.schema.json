@@ -4,6 +4,25 @@
     "title": "ICM Plugin Configuration",
     "description": "Configuration schema for the Intelligent Context Management plugin",
     "type": "object",
+    "definitions": {
+        "compactThreshold": {
+            "description": "Exactly one compact capacity-threshold form. percent: 0 disables capacity entry and hold, but not checkpoints or manual entry. reserveTokens: 0 binds at the full usable capacity. Invalid values inherit; reserveTokens must be smaller than usable capacity.",
+            "oneOf": [
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["percent"],
+                    "properties": { "percent": { "type": "number", "minimum": 0, "maximum": 100 } }
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["reserveTokens"],
+                    "properties": { "reserveTokens": { "type": "integer", "minimum": 0 } }
+                }
+            ]
+        }
+    },
     "additionalProperties": false,
     "properties": {
         "$schema": {
@@ -121,7 +140,7 @@
         "protectedUserMessages": {
             "type": "boolean",
             "default": true,
-            "description": "Protect user-authored messages from management operations. When true, a user-authored message passes through compress ranges until it is promoted (`icm-cmd promote msgNNNN`) or an in-session reset lifts protection; tool outputs inside user messages are skipped by extract-distill and prune. Protection is promotion-liftable, not absolute. The instruction currently being executed is never promotable. This setting governs user-AUTHORED content, not every message the host records with role 'user': an asynchronous Task callback is delivered as a synthetic user-role message and is governed by Task protection instead, independently of this setting."
+            "description": "Protect user-authored messages from management operations. When true, a user-authored message passes through compress ranges until it is promoted (`icm-cmd promote msgNNNN`) or an in-session reset lifts protection; tool outputs inside user messages are skipped by extract-distill and prune. Protection is promotion-liftable, not absolute. The instruction currently being executed is never promotable. This setting governs user-AUTHORED content, not every message the host records with role 'user': an asynchronous Task callback is delivered as a synthetic user-role message and is governed by Task protection instead, independently of this setting. One stored notice is held the same way: standing context a notice marks as kind 'context' (SAMS's stored session-start state) passes through compress ranges until promoted, though it is never the instruction being executed; every other stored notice is ordinary history."
         },
         "protectedCompressedBlocks": {
             "type": "boolean",
@@ -227,6 +246,7 @@
                     "enum": [
                         "cyclic",
                         "optimize",
+                        "compact",
                         "auto",
                         "active",
                         "performance-plus-cache",
@@ -274,9 +294,16 @@
                             "default": 150000,
                             "minimum": 0,
                             "description": "Accumulation interval for mode-optimize (default 150000)"
+                        },
+                        "compact": {
+                            "type": "number",
+                            "default": 250000,
+                            "minimum": 0,
+                            "description": "Compact checkpoint interval; 0 disables checkpoints, not manual entry or overflow safety."
                         }
                     }
                 },
+                "compactThreshold": { "$ref": "#/definitions/compactThreshold" },
                 "assessmentStepLimit": {
                     "type": "number",
                     "default": 6,
@@ -414,7 +441,7 @@
                     "type": "object",
                     "additionalProperties": { "type": "string" },
                     "default": {},
-                    "description": "Per-model mode overrides. Keys are model identifiers, values are mode names."
+                    "description": "Serving-model mode rules: exact provider/model keys are preferred; legacy bare model IDs remain supported. Recognized values are cyclic, optimize and compact. A matching serving-model rule outranks an agent mode preference; compact requires effective stored delivery."
                 },
                 "agentModes": {
                     "type": "object",
@@ -435,7 +462,7 @@
                         "properties": {
                             "mode": {
                                 "type": "string",
-                                "enum": ["cyclic", "optimize", "auto"]
+                                "enum": ["cyclic", "optimize", "compact", "auto"]
                             },
                             "thresholds": {
                                 "type": "object",
@@ -455,12 +482,14 @@
                                 "additionalProperties": false,
                                 "properties": {
                                     "cyclic": { "type": "number", "minimum": 0 },
-                                    "optimize": { "type": "number", "minimum": 0 }
+                                    "optimize": { "type": "number", "minimum": 0 },
+                                    "compact": { "type": "number", "minimum": 0 }
                                 }
-                            }
+                            },
+                            "compactThreshold": { "$ref": "#/definitions/compactThreshold" }
                         }
                     },
-                    "description": "Sparse per-agent context-awareness overrides selected once when a session enrolls. Each omitted mode, threshold, or accumulation-interval leaf inherits the fully merged global value. Exact agent names are opaque keys. Changes apply only to newly enrolled sessions and require a full OpenCode restart because ICM configuration is loaded at plugin initialization."
+                    "description": "Sparse per-agent context-awareness settings. Numeric policy is selected once when a session enrolls; each omitted threshold, interval or compactThreshold inherits the fully merged global value. A serving-model mode rule outranks the agent's mode preference. Exact agent names are opaque keys. Configuration changes require a full OpenCode restart because ICM configuration is loaded at plugin initialization."
                 },
                 "disabledAgents": {
                     "type": "array",

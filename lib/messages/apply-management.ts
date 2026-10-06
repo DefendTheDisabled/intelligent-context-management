@@ -16,7 +16,7 @@ import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { buildRawMessageIndex, commitSurvives } from "./active-representation"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
-import { isNativelyCompacted, getLastUserMessage } from "../shared-utils"
+import { isNativelyCompacted, getCompressedBlockMetadataDonor } from "../shared-utils"
 // CP-ctx-058 L5a fixes B2 — §5.4's guarded surface for the suppression charge's positive terms.
 import { degradedBatchTokens, degradedTokens, tryCount, tryCountBatch } from "./overflow-currency"
 import { collectMessageContents } from "../token-utils"
@@ -645,9 +645,13 @@ const filterCompressedRanges = (
                 }
                 continue
             }
-            // Find user message for variant and as base for synthetic message
+            // Find user message for variant and as base for synthetic message.
+            // CP-ctx-065 §4.3 (R25-01): when no turn-boundary user message precedes the anchor —
+            // a range starting at SAMS's stored start state, before the first user message — the
+            // donor is the anchor itself (a notice carries the fields) or the first turn-boundary
+            // user message after it. Without that fallback the range vanished with no summary.
             const msgIndex = messages.indexOf(msg)
-            const userMessage = getLastUserMessage(messages, msgIndex)
+            const userMessage = getCompressedBlockMetadataDonor(messages, msgIndex)
 
             if (userMessage) {
                 const userInfo = userMessage.info as UserMessage

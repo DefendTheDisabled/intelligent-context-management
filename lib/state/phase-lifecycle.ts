@@ -87,6 +87,24 @@ export function exitManagementPhase(state: SessionState): void {
     state.turnHasUnresolvedManagementRetry = false
 }
 
+/** Ordinary close counts a completed cycle only when a nonempty queue previously applied. */
+export function closeOrdinaryManagementPhase(state: SessionState): number {
+    if (state.phaseHadManagementTool) state.contextAwareness.managementCycleCount++
+    const cycleCount = state.contextAwareness.managementCycleCount
+    exitManagementPhase(state)
+    return cycleCount
+}
+
+/** Empty execution earns no apply credit; closing still settles any earlier applied reset work. */
+export function closeEmptyCompactPhase(state: SessionState): void {
+    if (state.resetActive) {
+        if (state.phaseHadManagementTool) completeAppliedReset(state, Date.now())
+        else cancelUnappliedReset(state)
+    } else {
+        closeOrdinaryManagementPhase(state)
+    }
+}
+
 /** Clear every field carried by a terminal-assistant boundary signal. */
 export function clearTurnBoundary(state: SessionState): void {
     state.turnBoundaryExit = false

@@ -47,6 +47,7 @@ import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import { hostSessionClient } from "./host-session-fixture.js"
 import { withLegacyProtection, LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 import { cp067Fence } from "./cp067-prompt-fences.js"
+import { beforeCp065 } from "./cp065-prompt-fences.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -761,7 +762,11 @@ describe("CP-ctx-067 T7 — all-on renders map exactly back to 149f6fa's", () =>
                     return [k, v === "1"]
                 }),
             )
-            const text = renderSystemPrompt({ ...flags, ...ALL_ON_FLAGS } as ToolFlags)
+            // Retain the immutable Part-B oracle; invert only CP065's separately pinned layer.
+            const text = beforeCp065(
+                renderSystemPrompt({ ...flags, ...ALL_ON_FLAGS } as ToolFlags),
+                "system.md",
+            )
             const occurrences = text.split(CLI_NEW).length - 1
             assert.ok(occurrences <= 1, key)
             if (occurrences === 1) mapped++
@@ -807,8 +812,9 @@ describe("CP-ctx-067 T7 — all-on renders map exactly back to 149f6fa's", () =>
         } as ToolFlags
         const expected = baseline.fullAllOnOptimize.replace(CLI_OLD, CLI_NEW).replace(LEGEND_OLD, LEGEND_NEW)
         assert.notEqual(expected, baseline.fullAllOnOptimize, "FIXTURE GUARD: the line was present")
-        assert.equal(renderSystemPrompt(flags), expected)
-        assert.equal(renderSystemPrompt(flags), partB.fullAllOnOptimize)
+        const text = beforeCp065(renderSystemPrompt(flags), "system.md")
+        assert.equal(text, expected)
+        assert.equal(text, partB.fullAllOnOptimize)
         assert.equal(mappedBack(partB.fullAllOnOptimize), baseline.fullAllOnOptimize)
     })
 })

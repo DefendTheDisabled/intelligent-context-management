@@ -74,10 +74,18 @@ export interface TopologyObservationInput {
     readonly bodyProtected?: BodyProtectedMembership
     /** §2.6's withheld line. Omitted when none were observed; never a standing `0`. */
     readonly withheldOutputs?: number
+    /**
+     * CP-ctx-065 §7.4 — render the `notices` column. True under `"refuse"` delivery and wherever
+     * the session's stored history holds a notice; false (the default) leaves every row exactly as
+     * today, with any notice text folded back into `user` where it was always counted, so band
+     * totals are unchanged in both renders.
+     */
+    readonly noticesColumn?: boolean
 }
 
 interface BandAccumulator {
     user: number
+    notices: number
     assistant: number
     reasoning: number
     tools: number
@@ -92,6 +100,7 @@ interface BandAccumulator {
 
 const emptyBand = (): BandAccumulator => ({
     user: 0,
+    notices: 0,
     assistant: 0,
     reasoning: 0,
     tools: 0,
@@ -209,9 +218,13 @@ export function buildTopologyObservation(
         }
     }
 
+    const noticesColumn = input.noticesColumn === true
     const rows = bands.map((acc): TopologyBand => {
         const base: TopologyBand = {
-            user: cell(acc.user),
+            // CP-ctx-065 §7.4 — without the column, notice text stays where it was always
+            // counted, in `user`, so the map is byte-identical to today and band totals hold.
+            user: cell(noticesColumn ? acc.user : acc.user + acc.notices),
+            ...(noticesColumn ? { notices: cell(acc.notices) } : {}),
             assistant: cell(acc.assistant),
             reasoning: cell(acc.reasoning),
             tools: cell(acc.tools),

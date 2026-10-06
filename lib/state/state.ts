@@ -87,6 +87,8 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         isSubAgent: false,
         agentName: undefined,
         modelId: undefined,
+        requestContext: {},
+        historyHoldsNotice: false,
         manage: {
             regionRevisions: {},
             regionEvidence: {},
@@ -364,6 +366,8 @@ export function resetSessionState(state: SessionState): void {
     state.resetNoticeShown = false
     state.enrolledContextAwareness = undefined
     state.resolvedMode = undefined
+    state.requestContext = {}
+    state.historyHoldsNotice = false
     state.lastExitTier = null
     state.phaseHadManagementTool = false
     state.cliManagementOccurredLastStep = false

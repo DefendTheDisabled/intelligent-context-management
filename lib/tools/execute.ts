@@ -29,7 +29,13 @@ import {
     qualifiesForResetCompletion,
     type PreApplyEvidenceCapture,
 } from "../state/reset-eligibility"
-import { completeAppliedReset, settleAppliedReset } from "../state/phase-lifecycle"
+import {
+    completeAppliedReset,
+    settleAppliedReset,
+    closeEmptyCompactPhase,
+} from "../state/phase-lifecycle"
+import { capacityThresholdHolds, resolveCapacityThreshold } from "../compact-threshold"
+import { markPersistPending } from "../state/persistence"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { getCurrentParams } from "../token-utils"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
@@ -68,7 +74,14 @@ interface ExplicitQueueCandidate {
 export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof tool> {
     return tool({
         description: EXECUTE_MANAGEMENT_DESCRIPTION,
-        args: {},
+        args: {
+            continuity: tool.schema
+                .string()
+                .optional()
+                .describe(
+                    "Optional addendum to your staged operations: corrections, clarifications or additions that reviewing your queue shows they need, and understanding from this management pass that the work ahead needs but your retained content and summaries do not state. Hold it to **Summary quality**; it stays in your context as part of this call.",
+                ),
+        },
         async execute(_args, toolCtx) {
             const { client, config } = ctx
             const sessionId = toolCtx.sessionID
@@ -80,6 +93,24 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
             }
 
             if (state.stagedOps.length === 0) {
+                const policy = ensureEnrolledContextAwarenessPolicy(
+                    state,
+                    config.contextAwareness,
+                    (message, details) => logger.warn(message, details),
+                )
+                if (
+                    state.resolvedMode === "compact" &&
+                    policy &&
+                    capacityThresholdHolds(
+                        resolveCapacityThreshold(state, policy),
+                        state.contextAwareness.lastTokenCount,
+                        state.contextAwareness.usableCapacity,
+                    ) === false
+                ) {
+                    closeEmptyCompactPhase(state)
+                    markPersistPending(state, "compact-empty-execute-close")
+                    return "Queue is empty — management phase closed."
+                }
                 return "Queue is empty — nothing to execute."
             }
 
@@ -197,6 +228,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     state,
                     evidencePolicy?.thresholds.managementPhase ?? 0,
                     "explicit",
+                    evidencePolicy ? resolveCapacityThreshold(state, evidencePolicy) : undefined,
                 )
 
                 const durableMutation = {
@@ -458,6 +490,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                 state,
                                 postApplyTokenEstimate(state, applied.totalDelta),
                             ),
+                            postApplyTokenEstimate(state, applied.totalDelta),
                         )
                         if (evidenceCapture.wasResetActive && applied.opCount > 0) {
                             // §5.1 item 4 / §6.3 — the FIRST reset apply releases the held
@@ -756,6 +789,7 @@ export function projectPostInstallState(
         evidenceCapture,
         applied.opCount,
         postApplyThresholdPct(projected, postApplyTokenEstimate(projected, applied.totalDelta)),
+        postApplyTokenEstimate(projected, applied.totalDelta),
     )
     // CP-037 B-1F — the same `opCount > 0` gate the live install applies. These two sites must
     // reach the same verdict or the persisted candidate would carry a baseline the session

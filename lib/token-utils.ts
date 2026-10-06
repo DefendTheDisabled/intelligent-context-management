@@ -245,8 +245,8 @@ export function getCurrentParams(
     if (!userMsg) {
         logger.debug("No user message found when determining current params")
         return {
-            providerId: undefined,
-            modelId: undefined,
+            providerId: state.requestContext.servingModel?.providerID,
+            modelId: state.requestContext.servingModel?.modelID,
             agent: undefined,
             variant: state.variant,
         }
@@ -255,8 +255,10 @@ export function getCurrentParams(
     const agent: string = userInfo.agent
     // Some historical/test message records omit model identity. Callers that require an exact
     // current tuple must fail closed rather than turning that absence into a transform failure.
-    const providerId: string | undefined = userInfo.model?.providerID
-    const modelId: string | undefined = userInfo.model?.modelID
+    const providerId: string | undefined =
+        state.requestContext.servingModel?.providerID ?? userInfo.model?.providerID
+    const modelId: string | undefined =
+        state.requestContext.servingModel?.modelID ?? userInfo.model?.modelID
     const variant: string | undefined = state.variant ?? userInfo.variant
 
     return { providerId, modelId, agent, variant }

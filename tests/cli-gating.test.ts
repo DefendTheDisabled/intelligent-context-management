@@ -374,7 +374,10 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         const result = handleContextStatus({ state, config })
 
         assert.equal(result.success, true)
-        assert.match(result.message, /^ICM · \[context: 250\.0K\/1000\.0K tokens \(25%\)/)
+        assert.match(
+            result.message,
+            /^ICM · WORK PHASE\nICM · \[context: 250\.0K\/1000\.0K tokens \(25%\)/,
+        )
         assert.match(result.message, /Next assessment checkpoint: ~110\.0K more tokens/)
         assert.deepEqual(
             {

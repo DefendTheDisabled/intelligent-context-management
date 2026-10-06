@@ -19,10 +19,15 @@ import { readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { loadPrompt, renderSystemPrompt, type ToolFlags } from "../lib/prompts/index.js"
-import { SYSTEM } from "../lib/prompts/_codegen/system.generated.js"
-import { MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated.js"
-import { EXECUTE_MANAGEMENT } from "../lib/prompts/_codegen/execute-management.generated.js"
+import {
+    loadPrompt as loadCurrentPrompt,
+    renderSystemPrompt as renderCurrentPrompt,
+    type ToolFlags,
+} from "../lib/prompts/index.js"
+import { SYSTEM as CURRENT_SYSTEM } from "../lib/prompts/_codegen/system.generated.js"
+import { MODE_OPTIMIZE as CURRENT_MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated.js"
+import { EXECUTE_MANAGEMENT as CURRENT_EXECUTE_MANAGEMENT } from "../lib/prompts/_codegen/execute-management.generated.js"
+import { beforeCp065 } from "./cp065-prompt-fences.js"
 import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
 import { CP067_FENCES, CP067_B2_LEGEND } from "./cp067-prompt-fences.js"
 
@@ -31,6 +36,14 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 const BASE = "b2cd574f0cb5b2a21f34dc8d3ae933708dc621d3"
 
 const lf = (text: string): string => text.replaceAll("\r\n", "\n")
+// CP066's entire historical layer is retained; cp065-modes independently pins the new layer.
+const SYSTEM = beforeCp065(lf(CURRENT_SYSTEM), "system.md")
+const MODE_OPTIMIZE = beforeCp065(lf(CURRENT_MODE_OPTIMIZE), "mode-optimize.md")
+const EXECUTE_MANAGEMENT = beforeCp065(lf(CURRENT_EXECUTE_MANAGEMENT), "execute-management.md")
+const renderSystemPrompt = (flags: ToolFlags): string =>
+    beforeCp065(lf(renderCurrentPrompt(flags)), "system.md")
+const loadPrompt = (name: string): string =>
+    beforeCp065(lf(loadCurrentPrompt(name)), "execute-management.md")
 const read = (rel: string): string => lf(readFileSync(join(ROOT, rel), "utf8"))
 
 /** Non-overlapping occurrences of a non-empty needle. */
@@ -53,14 +66,13 @@ const LATEST_067 = new Set(["lib/prompts/system.md"])
 function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
-    const later = LATEST_067.has(rel)
     assert.match(
         source.slice(0, eol),
-        later ? PROVENANCE_067 : PROVENANCE,
-        `${rel}: line 1 is its ${later ? "CP-ctx-067" : "CP-ctx-066"} provenance`,
+        /^<!-- Edited by: Partner-GPT \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} — CP-ctx-065[^\n]* -->$/,
+        `${rel}: line 1 is its latest CP-ctx-065 provenance`,
     )
     assert.equal(count(source, "<!--"), 1, `${rel}: one comment only - latest-only provenance`)
-    return source.slice(eol + 1)
+    return beforeCp065(source.slice(eol + 1), rel)
 }
 
 /** CP-ctx-067 Part A's pairs for one source, applied after CP-ctx-066's (each CURRENT once). */

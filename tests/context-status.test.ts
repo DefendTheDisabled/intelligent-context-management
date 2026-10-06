@@ -39,7 +39,7 @@ function makeState(tokens = 240_000, usagePct = 24): any {
         configuredMode: "optimize",
         modeSource: "global",
         thresholds: Object.freeze({ advisory: 0, managementPhase: 90, critical: 94 }),
-        accumulationInterval: Object.freeze({ cyclic: 0, optimize: 175_000 }),
+        accumulationInterval: Object.freeze({ cyclic: 0, optimize: 175_000, compact: 250_000 }),
     })
     state.resolvedMode = "optimize"
     return state
@@ -100,7 +100,7 @@ describe("CP-045 pure context-figure formatter", () => {
 })
 
 describe("CP-045 context-status command output", () => {
-    it("returns the current figure plus checkpoint distance and excludes phase, refs, and timestamps", () => {
+    it("returns the live phase, current figure and checkpoint distance, excluding refs and timestamps", () => {
         const state = makeState()
         const config = makeConfig()
         state.contextAwareness.activated = true
@@ -116,9 +116,9 @@ describe("CP-045 context-status command output", () => {
         assert.deepEqual(result, {
             success: true,
             message:
-                "ICM · [context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]\nNext assessment checkpoint: ~110.0K more tokens of accumulated work",
+                "ICM · MANAGEMENT PHASE · cycle 9\nICM · [context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]\nNext assessment checkpoint: ~110.0K more tokens of accumulated work",
         })
-        assert.doesNotMatch(result.message, /(?:WORK|MANAGEMENT) PHASE|ASSESSMENT OPEN|cycle 8/)
+        assert.match(result.message, /^ICM · MANAGEMENT PHASE · cycle 9/)
         assert.doesNotMatch(result.message, /msg0007|aBc123|manageable-outputs/)
         assert.doesNotMatch(result.message, /\d{4}-\d{2}-\d{2}T\d{2}:/)
     })
@@ -129,7 +129,7 @@ describe("CP-045 context-status command output", () => {
 
         assert.deepEqual(result, {
             success: true,
-            message: NO_USAGE_READING_MESSAGE,
+            message: `ICM · WORK PHASE\n${NO_USAGE_READING_MESSAGE}`,
         })
         assert.equal(state.contextAwareness.activated, false)
         assert.equal(state.managementStatusDueThisStep, false)
@@ -144,16 +144,22 @@ describe("CP-045 context-status command output", () => {
         assert.equal(formatContextReadout(disabled, disabledConfig), CONTEXT_STATUS_DISABLED_MESSAGE)
 
         const absent = createSessionState()
-        assert.equal(formatContextReadout(absent, config), NO_USAGE_READING_MESSAGE)
+        assert.equal(
+            formatContextReadout(absent, config),
+            `ICM · WORK PHASE\n${NO_USAGE_READING_MESSAGE}`,
+        )
 
         const unknownLimit = createSessionState()
         unknownLimit.contextAwareness.lastTokenCount = 240_000
         unknownLimit.contextAwareness.lastTokenCountProvenance = "derived"
-        assert.equal(formatContextReadout(unknownLimit, config), UNKNOWN_CONTEXT_LIMIT_MESSAGE)
+        assert.equal(
+            formatContextReadout(unknownLimit, config),
+            `ICM · WORK PHASE\n${UNKNOWN_CONTEXT_LIMIT_MESSAGE}`,
+        )
 
         const complete = makeState()
         const before = structuredClone(complete.contextAwareness)
-        assert.match(formatContextReadout(complete, config), /^ICM · \[context:/)
+        assert.match(formatContextReadout(complete, config), /^ICM · WORK PHASE\nICM · \[context:/)
         assert.deepEqual(complete.contextAwareness, before)
     })
 
@@ -229,7 +235,7 @@ describe("CP-045 context-status command output", () => {
         assert.deepEqual(result, {
             success: true,
             message:
-                "ICM · [context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]",
+                "ICM · WORK PHASE\nICM · [context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]",
         })
     })
 
@@ -239,14 +245,17 @@ describe("CP-045 context-status command output", () => {
             configuredMode: "cyclic",
             modeSource: "agentOverride",
             thresholds: Object.freeze({ advisory: 0, managementPhase: 90, critical: 94 }),
-            accumulationInterval: Object.freeze({ cyclic: 0, optimize: 175_000 }),
+            accumulationInterval: Object.freeze({ cyclic: 0, optimize: 175_000, compact: 250_000 }),
         })
         state.resolvedMode = "cyclic"
 
         const result = handleContextStatus({ state, config: makeConfig() })
 
         assert.equal(result.success, true)
-        assert.match(result.message, /^ICM · \[context: 240\.0K\/1000\.0K tokens \(24%\)/)
+        assert.match(
+            result.message,
+            /^ICM · WORK PHASE\nICM · \[context: 240\.0K\/1000\.0K tokens \(24%\)/,
+        )
         assert.match(result.message, /No assessment checkpoint is scheduled for this session\.$/)
         assert.doesNotMatch(result.message, /cyclic|effective mode|accumulation checkpoint/)
     })
@@ -261,7 +270,7 @@ describe("CP-045 context-status command output", () => {
 
         assert.equal(
             result.message,
-            `ICM · [context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]\n${CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE}`,
+            `ICM · WORK PHASE\nICM · [context: 240.0K/1000.0K tokens (24%) | ~760.0K before model input limit]\n${CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE}`,
         )
         assert.doesNotMatch(result.message, /~175(?:\.0)?K/)
         assert.equal(state.accumulationNeedsDerive, true, "pure read does not consume derive state")

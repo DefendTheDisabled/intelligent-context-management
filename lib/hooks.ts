@@ -73,6 +73,9 @@ import { recomposeStagedPlan } from "./state/bind"
 import { reconcileInitControlRecord } from "./state/init-control"
 import { renderSystemPrompt } from "./prompts"
 import { checkResetFirstPresentation } from "./messages/reset-carrier"
+import { readTransformInput, effectiveDelivery } from "./request-context"
+import { refreshTransformRequestMode, resolveRequestMode } from "./request-mode"
+import { capacityThresholdHolds, resolveCapacityThreshold } from "./compact-threshold"
 import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
 import { handleHelpCommand } from "./commands/help"
@@ -141,7 +144,12 @@ import {
     resolvePostManagementUsage,
     validateRestoredBaseline,
 } from "./state/post-management-baseline"
-import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
+import {
+    assignMessageRefs,
+    insertMessageIdContext,
+    reconcileTransformNumbering,
+} from "./message-ids"
+import { historyHoldsNotice } from "./messages/notice"
 import { MESSAGE_REF_PATTERN_SOURCE } from "./ref-grammar"
 import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
@@ -551,6 +559,7 @@ export function applyQueueOnOverflowPreflight(
         state,
         evidencePolicy?.thresholds.managementPhase ?? 0,
         "overflow",
+        evidencePolicy ? resolveCapacityThreshold(state, evidencePolicy) : undefined,
     )
     // Capture the pre-apply value before installation changes the representation.
     //
@@ -817,6 +826,7 @@ export function applyQueueOnOverflowPreflight(
         evidenceCapture,
         applied.opCount,
         postApplyThresholdPct(state, postApplyTokens),
+        postApplyTokens,
     )
     if (completesReset) {
         completeAppliedReset(state, Date.now())
@@ -1072,7 +1082,11 @@ export function updateContextUsage(
     // that: the deterministic function's INPUT was changing. This is the same structural fact
     // that makes `reading` an identity rather than a re-scan, which is why both travel on the
     // same record.
-    const overflowCounterIdentity = resolveOverflowCounterIdentity(config, messages)
+    const overflowCounterIdentity = resolveOverflowCounterIdentity(
+        config,
+        messages,
+        state.requestContext.servingModel,
+    )
     // CP-ctx-058 §5.3 steps 1-2 — BIND THE LINEAGE, not just the identity.
     //
     // P comes from the OBSERVER'S OWN DECISION, which has already run at `:1076`: the transition
@@ -1316,24 +1330,50 @@ export function updateContextUsage(
 }
 
 /** CP-ctx-067 B3 item 4: late entry, AFTER overflow and BEFORE every entry-step surface. */
-function enterCapacityPhaseOnFigure(
+export function enterCapacityPhaseOnFigure(
     state: SessionState,
     config: PluginConfig,
     logger: Logger,
     freezeOrdinaryDecisions: boolean,
 ): void {
-    if (!config.contextAwareness.enabled || freezeOrdinaryDecisions || state.contextAwareness.managementPhaseActive) return
-    const policy = ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness,
-        (message, details) => logger.warn(message, details))
-    const threshold = policy?.thresholds.managementPhase ?? 0
+    if (
+        !config.contextAwareness.enabled ||
+        freezeOrdinaryDecisions ||
+        state.contextAwareness.managementPhaseActive
+    )
+        return
+    const policy = ensureEnrolledContextAwarenessPolicy(
+        state,
+        config.contextAwareness,
+        (message, details) => logger.warn(message, details),
+    )
+    if (!policy) return
+    const capacity = resolveCapacityThreshold(state, policy, (message, details) =>
+        logger.warn(message, details),
+    )
+    const threshold =
+        capacity.kind === "percent" ? capacity.percent : policy.thresholds.managementPhase
     const figure = getCapacityFigure(state)
     const storedCount = state.contextAwareness.lastTokenCount
-    if (threshold <= 0 || !figure || storedCount === null) return
+    if (
+        !figure ||
+        storedCount === null ||
+        capacityThresholdHolds(capacity, figure.count, state.contextAwareness.usableCapacity) !==
+            true
+    )
+        return
     const thresholdPct = getCapacityThresholdPct(state)
-    if (thresholdPct < threshold) return
     // An image-only crossing carries no late-entry authority. Overflow owns its own image rule.
     const imageMediaTokens = state.nextRequestEstimate?.imageMediaTokens ?? 0
-    if (imageMediaTokens > 0 && getCapacityThresholdPct(state, figure.count - imageMediaTokens) < threshold) return
+    if (
+        imageMediaTokens > 0 &&
+        capacityThresholdHolds(
+            capacity,
+            figure.count - imageMediaTokens,
+            state.contextAwareness.usableCapacity,
+        ) !== true
+    )
+        return
 
     const wasActivated = state.contextAwareness.activated
     const hadCheckpoint = state.assessmentCheckpointActive
@@ -1360,7 +1400,9 @@ function enterCapacityPhaseOnFigure(
         source: "capacity-figure",
         figure: figure.count,
         storedCount,
+        // Compatibility percentage; the exact boundary below governs reserve-form compact.
         managementPhaseThreshold: threshold,
+        capacityThreshold: capacity,
     })
 }
 
@@ -1634,7 +1676,11 @@ export function preflightOverflowAccounting(
     // installing a reading, but `applyManagement` still runs and can still compute a charge.
     // Tying the identity to a found reading would leave exactly that step identity-less. The
     // rule is per-STEP, not per-reading.
-    state.overflowBoundEffects.counter = resolveOverflowCounterIdentity(config, messages)
+    state.overflowBoundEffects.counter = resolveOverflowCounterIdentity(
+        config,
+        messages,
+        state.requestContext.servingModel,
+    )
 
     // CP-ctx-058 R11 — RETIRE THE PREVIOUS TRANSFORM'S REFUSAL. This is the measured defect.
     //
@@ -1925,15 +1971,6 @@ function narrowCatalogLimit(
     }
 }
 
-function resolveModeForLimit(
-    enrolledPolicy: EnrolledContextAwarenessPolicy,
-    contextLimit: number,
-    autoThreshold: number,
-) {
-    if (enrolledPolicy.configuredMode !== "auto") return enrolledPolicy.configuredMode
-    return contextLimit >= autoThreshold ? "optimize" : "cyclic"
-}
-
 function hasCurrentModelLimits(state: SessionState, identity: ModelLimitIdentity): boolean {
     return (
         state.modelLimitsFor?.providerId === identity.providerId &&
@@ -1975,13 +2012,30 @@ export async function hydrateCurrentModelLimits(
         return "current"
     }
 
+    const fallback = (reason: string): "fallback" => {
+        if (state.requestContext.servingModel) {
+            logger.warn(
+                "Serving-model limits unavailable; message transform retains the prior limit cache",
+                {
+                    reason,
+                    servingModel: state.requestContext.servingModel,
+                    limitsFor: state.modelLimitsFor ?? null,
+                    contextLimit: state.modelContextLimit,
+                    inputLimit: state.modelInputLimit,
+                    usableCapacity: state.contextAwareness.usableCapacity,
+                },
+            )
+        }
+        return "fallback"
+    }
+
     if (!client.config || typeof client.config.providers !== "function") {
         logger.debug("Model-limit catalog hydration unavailable", {
             providerId: identity.providerId,
             modelId: identity.modelId,
             reason: "method-absent",
         })
-        return "fallback"
+        return fallback("method-absent")
     }
 
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -2003,7 +2057,7 @@ export async function hydrateCurrentModelLimits(
             modelId: identity.modelId,
             timeoutMs,
         })
-        return "fallback"
+        return fallback("timeout")
     }
     if (result.kind === "error") {
         logger.warn("Model-limit catalog hydration failed", {
@@ -2011,14 +2065,14 @@ export async function hydrateCurrentModelLimits(
             modelId: identity.modelId,
             reason: "request-error",
         })
-        return "fallback"
+        return fallback("request-error")
     }
     if (!isRecord(result.response) || !("data" in result.response)) {
         logger.debug("Model-limit catalog hydration returned no data", {
             providerId: identity.providerId,
             modelId: identity.modelId,
         })
-        return "fallback"
+        return fallback("no-data")
     }
 
     const observation = narrowCatalogLimit(result.response.data, identity)
@@ -2028,7 +2082,7 @@ export async function hydrateCurrentModelLimits(
             modelId: identity.modelId,
             reason: "tuple-or-limit-invalid",
         })
-        return "fallback"
+        return fallback("tuple-or-limit-invalid")
     }
     const usableCapacity = computeUsableCapacity(
         { limit: observation.limit },
@@ -2040,7 +2094,7 @@ export async function hydrateCurrentModelLimits(
             modelId: identity.modelId,
             reason: "capacity-non-positive",
         })
-        return "fallback"
+        return fallback("capacity-non-positive")
     }
 
     const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
@@ -2048,13 +2102,7 @@ export async function hydrateCurrentModelLimits(
         config.contextAwareness,
         (message, details) => logger.warn(message, details),
     )
-    if (!enrolledPolicy) return "fallback"
-    const resolvedMode = resolveModeForLimit(
-        enrolledPolicy,
-        observation.limit.context,
-        config.contextAwareness.modeAutoThreshold,
-    )
-
+    if (!enrolledPolicy) return fallback("not-enrolled")
     // No await occurs between validation and this synchronous commit. Explicit undefined clears a
     // stale input ceiling when switching to a model without a dedicated input limit.
     state.modelContextLimit = observation.limit.context
@@ -2064,7 +2112,12 @@ export async function hydrateCurrentModelLimits(
         ...observation.identity,
         apiModelId: observation.apiModelId,
     }
-    state.resolvedMode = resolvedMode
+    const resolvedMode = resolveRequestMode(
+        state,
+        config,
+        { providerID: identity.providerId, modelID: identity.modelId },
+        (message, details) => logger.warn(message, details),
+    )
     logger.debug("Hydrated current-request model limits", {
         providerId: identity.providerId,
         modelId: identity.modelId,
@@ -2250,7 +2303,13 @@ export function createSystemPromptHandler(
         }
 
         // Cache model limits on the session-specific state
-        if (input.model?.limit?.context) {
+        const suppliedModel = state.requestContext.servingModel
+        const observedId = input.model?.modelID ?? input.model?.id
+        const matchingObservation =
+            !suppliedModel ||
+            (suppliedModel.providerID === input.model?.providerID &&
+                suppliedModel.modelID === observedId)
+        if (matchingObservation && input.model?.limit?.context) {
             state.modelContextLimit = input.model.limit.context
             // Display ceiling for input-limited models (codex/GPT-5.x): undefined for
             // Anthropic/Google. Consumed by getDisplayCeiling (CP-ICM-displaypct-input-ceiling).
@@ -2288,17 +2347,15 @@ export function createSystemPromptHandler(
         )
         if (!enrolledPolicy) return
 
-        // === AUTO-MODE RESOLUTION (§2.1) ===
-        // Resolve the enrolled "auto" policy against the current model context limit on every
-        // system hook. Explicit enrolled modes remain pinned for the session.
-        const resolvedMode = state.modelContextLimit
-            ? resolveModeForLimit(
-                  enrolledPolicy,
-                  state.modelContextLimit,
-                  config.contextAwareness.modeAutoThreshold,
-              )
-            : enrolledPolicy.configuredMode
-        state.resolvedMode = resolvedMode
+        // === REQUEST-MODE RESOLUTION (CP-ctx-065 §4.8) ===
+        // A supplied serving-model rule wins mode preferences; older hosts keep enrollment's
+        // mode fallback. Numeric enrollment policy remains pinned in either path.
+        const resolvedMode = resolveRequestMode(
+            state,
+            config,
+            { providerID: input.model?.providerID, modelID: observedId },
+            (message, details) => slog.warn(message, details),
+        )
 
         // CP-036 change 20 — the third of three sites that independently computed the
         // stage-tool view (with `inject.ts` and the reset predicate). Host permissions
@@ -2314,6 +2371,10 @@ export function createSystemPromptHandler(
             contextAwareness: config.contextAwareness.enabled,
             modeOptimize: resolvedMode === "optimize",
             modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",
+            modeCompact: resolvedMode === "compact",
+            noticeHistory: effectiveDelivery(state.requestContext) === "refuse",
+            storedNotices:
+                effectiveDelivery(state.requestContext) === "refuse" || state.historyHoldsNotice,
             // CP-037 C-6.1 — the one supply site for the `protected-user-messages` conditional.
             // This is the only render path that already sees config, which is why `system.md`
             // can be gated while `compress.md` must condition-scope its sentence in prose: tool
@@ -2391,10 +2452,11 @@ export function createChatMessageTransformHandler(
     config: PluginConfig,
     modelLimitCatalogTimeoutMs = MODEL_LIMIT_CATALOG_TIMEOUT_MS,
 ) {
-    return async (input: {}, output: { messages: WithParts[] }) => {
-        // Extract sessionID from messages — messages.transform input is {}
+    return async (input: unknown, output: { messages: WithParts[] }) => {
+        const requestContext = readTransformInput(input)
+        // H4's request/session tuple is authoritative; {} retains the historical lookup.
         const lastUser = getLastUserMessage(output.messages)
-        const sessionID = lastUser?.info.sessionID
+        const sessionID = requestContext.sessionID ?? lastUser?.info.sessionID
         if (!sessionID) {
             return
         }
@@ -2404,6 +2466,14 @@ export function createChatMessageTransformHandler(
         if (!state) {
             return
         }
+
+        state.requestContext = requestContext
+        refreshTransformRequestMode(
+            state,
+            config,
+            (lastUser?.info as any)?.model,
+            (message, details) => logger.forSession(sessionID).warn(message, details),
+        )
 
         // CP-ctx-047 §3.6 — advance transform identity BEFORE anything that can abort. Sited here
         // because this is the first point at which a session exists: the two returns above have no
@@ -2617,8 +2687,43 @@ export function createChatMessageTransformHandler(
         )
         state.currentStep = preManagementChronology.total
 
+        // CP-ctx-065 P19 — before numbering anything new, rebuild the numbering from the full
+        // stored history when a message ICM numbered is gone (`/undo`), exactly as a restart
+        // does. Never on a narrowed history, never the native-compaction reset.
+        const numbering = await reconcileTransformNumbering(
+            state,
+            output.messages,
+            requestContext.purpose,
+            // Corroboration needs IDs only, so this reads storage leniently rather than through
+            // `readHostMessages`, whose assistant-identity validation is a different duty. A
+            // non-array response throws, and the rebuild is then skipped.
+            async () => {
+                const response = await client.session.messages({ path: { id: sessionID } })
+                if (!Array.isArray(response?.data)) throw new Error("Stored messages unavailable")
+                return response.data as WithParts[]
+            },
+        )
+        if (numbering.kind === "rebuilt") {
+            slog.info("Message numbering rebuilt from stored history", {
+                deleted: numbering.rebuild.deleted.length,
+                rekeyedRefs: numbering.rebuild.rekeyedRefs,
+                droppedRefs: numbering.rebuild.droppedRefs,
+            })
+        } else if (numbering.kind === "skipped") {
+            slog.debug("Message numbering rebuild skipped", {
+                reason: numbering.reason,
+                suspected: numbering.suspected,
+            })
+        }
+
         // Assign message refs early — establishes msg0000-style IDs for compress boundaries
         assignMessageRefs(state, output.messages)
+
+        // CP-ctx-065 §4.7/§7.4 — does the session's history hold a stored notice? Read from the
+        // loaded history BEFORE management folds anything out, so a compressed notice still
+        // counts. Transient, set every transform; the topology's `notices` column and the
+        // system-prompt legend flag read it.
+        state.historyHoldsNotice = historyHoldsNotice(output.messages)
 
         // CP-042: terminal evidence comes from the latest completed assistant record, not from
         // admission of the next user message. Observe before exit evaluation below.
@@ -2688,6 +2793,13 @@ export function createChatMessageTransformHandler(
             slog,
             output.messages,
             modelLimitCatalogTimeoutMs,
+        )
+        // A current catalog tuple may return without hydration; policy still belongs to THIS call.
+        refreshTransformRequestMode(
+            state,
+            config,
+            (lastUser?.info as any)?.model,
+            (message, details) => slog.warn(message, details),
         )
         // CP-ctx-058 L1b-ii — TRANSFORM-HOOK INGRESS, the hot path. This is the last `await`
         // before the synchronous accounting region immediately below, and that region may not

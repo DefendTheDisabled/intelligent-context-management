@@ -26,6 +26,7 @@ import {
 } from "../state/post-management-baseline"
 import { OrdinaryAccountingError, resolveEpochBodyCounter } from "../state/ordinary-accounting"
 import { evaluateExitCondition } from "../state/phase-transitions"
+import { capacityThresholdHolds, resolveCapacityThreshold } from "../compact-threshold"
 import { selectLastStepFinishIdentity } from "./reading-identity"
 
 /**
@@ -437,9 +438,11 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             contextLimit >= config.contextAwareness.modeAutoThreshold ? "optimize" : "cyclic"
     }
     const accumulationInterval =
-        effectiveMode === "optimize"
-            ? policy.accumulationInterval.optimize
-            : policy.accumulationInterval.cyclic
+        effectiveMode === "compact"
+            ? policy.accumulationInterval.compact
+            : effectiveMode === "optimize"
+              ? policy.accumulationInterval.optimize
+              : policy.accumulationInterval.cyclic
 
     const freezeOrdinaryDecisions = ordinaryCurrency.requestMismatch
     // Freeze ordinary accumulation consumption, not mandatory currency sanitation.
@@ -458,10 +461,9 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     }
 
     const managementPhaseThreshold = policy.thresholds.managementPhase
-    const wouldCapacityFire =
-        managementPhaseThreshold > 0 &&
-        thresholdPct >= managementPhaseThreshold &&
-        !state.contextAwareness.managementPhaseActive
+    const capacity = resolveCapacityThreshold(state, policy)
+    const capacityHeld = capacityThresholdHolds(capacity, count, usable)
+    const wouldCapacityFire = capacityHeld === true && !state.contextAwareness.managementPhaseActive
 
     // --- assessment checkpoint trigger ------------------------------------
     let nextActivated = state.contextAwareness.activated
@@ -527,7 +529,9 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // --- entry-relative hard floor (§11) -----------------------------------
     // Uses the PRE-entry managementEntryTokenCount, as the source does.
     const hardFloorTokens =
-        config.contextAwareness.hardFloor.enabled && !state.resetActive
+        config.contextAwareness.hardFloor.enabled &&
+        !state.resetActive &&
+        effectiveMode !== "compact"
             ? state.managementEntryTokenCount * config.contextAwareness.hardFloor.retentionPct
             : 0
     const overManagementFloor = hardFloorTokens > 0 ? (hardFloorTokens / usable) * 100 : 0
@@ -538,11 +542,8 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     let nextPhaseReason = state.phaseReason
     let capacityEntered = false
 
-    if (!freezeOrdinaryDecisions && managementPhaseThreshold > 0) {
-        if (
-            thresholdPct >= managementPhaseThreshold &&
-            !state.contextAwareness.managementPhaseActive
-        ) {
+    if (!freezeOrdinaryDecisions && (capacity.kind === "reserve" || capacity.enabled)) {
+        if (capacityHeld === true && !state.contextAwareness.managementPhaseActive) {
             // §3.3: capacity threshold overrides an open assessment checkpoint.
             if (nextCheckpointActive) {
                 nextCheckpointActive = false
@@ -595,9 +596,11 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         stickyBaselineAvertedPathAPin =
             managementPhaseThreshold > 0 &&
             rawThresholdPct >= managementPhaseThreshold &&
-            thresholdPct < managementPhaseThreshold
+            capacityHeld === false
 
         const exitResult = evaluateExitCondition({
+            compact: effectiveMode === "compact",
+            capacityHeld,
             thresholdPct,
             managementPhaseThreshold,
             overManagementFloor,
@@ -644,8 +647,8 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     const managementPhaseRearmed =
         !freezeOrdinaryDecisions &&
         nextManagementPhaseShown &&
-        managementPhaseThreshold > 0 &&
-        thresholdPct < managementPhaseThreshold
+        (capacity.kind === "reserve" || capacity.enabled) &&
+        capacityHeld === false
     if (managementPhaseRearmed) nextManagementPhaseShown = false
 
     let nextCriticalShown = state.contextAwareness.criticalShown

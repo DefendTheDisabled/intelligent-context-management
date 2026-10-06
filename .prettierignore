@@ -21,3 +21,6 @@
 # `expectedRuntimeManifest`, not because a formatter could break the build.
 /lib/accounting/assets/
 /lib/accounting/licenses/
+
+# CP-ctx-065 §8: approved model-visible payloads are byte-exact, not formatter-owned prose.
+/lib/prompts/*.md

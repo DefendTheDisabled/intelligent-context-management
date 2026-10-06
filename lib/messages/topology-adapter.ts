@@ -64,6 +64,7 @@ import { renderTopology, renderTopologyUnavailable } from "./topology-surface"
 import { buildObservationSpine, type ObservationSpine } from "./observation-spine"
 import { isUserAuthoredMessage, regionGrantKey } from "./utils"
 import { selectReplayedRequestModel } from "./replayed-reasoning"
+import { firstReadingNoticeTexts, noticesColumnRenders } from "./context-observation"
 
 export interface TopologyAdapterInput {
     readonly state: SessionState
@@ -135,6 +136,13 @@ export interface TopologyAdapterInput {
      * which is not the same as rendering it zero (§3.2, §5.2).
      */
     readonly omitBodyProtected?: boolean
+    /**
+     * CP-ctx-065 §4.7/§7.4 — the serving model's notice delivery for this request. ABSENT MEANS
+     * REQUEST-ONLY (`"allow"`), today's behaviour; the stream that wires stored delivery passes
+     * `"refuse"`. Together with the stored history it decides whether the `notices` column renders
+     * (`noticesColumnRenders`).
+     */
+    readonly noticeDelivery?: "allow" | "refuse"
 }
 
 /**
@@ -322,9 +330,27 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
               : null
     const firstUserTokens =
         endpointOwnershipCause !== null || firstUserText === null ? null : countEndpoint(firstUserText)
+    // CP-ctx-065 §7.4 — the notices the first-reading request carried, counted PER PART as the
+    // census counts `notice-text` units, so the subtraction removes exactly what the `notices`
+    // column adds. One uncountable part makes the whole subtraction unusable: a partial sum would
+    // be a plausible wrong `fixed`, which is what the unusable-endpoint cause exists to prevent.
+    const noticeTexts =
+        endpointOwnershipCause !== null
+            ? null
+            : firstReadingNoticeTexts(raw, firstReading?.info.id ?? null)
+    let firstReadingNoticeTokens: number | undefined = 0
+    for (const text of noticeTexts ?? []) {
+        const counted = countEndpoint(text)
+        if (counted === undefined) {
+            firstReadingNoticeTokens = undefined
+            break
+        }
+        firstReadingNoticeTokens += counted
+    }
     const endpointUnusable =
         endpointOwnershipCause ??
-        (firstUserText !== null && firstUserTokens === undefined
+        ((firstUserText !== null && firstUserTokens === undefined) ||
+        firstReadingNoticeTokens === undefined
             ? FIXED_TIER_CAUSES.endpointUncountable
             : null)
 
@@ -334,6 +360,7 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
         // missing endpoint, so ask whether the message was found, not whether it counted to zero.
         firstUserTokens: firstUserTokens ?? null,
         endpointUnusable,
+        firstReadingNoticeTokens: firstReadingNoticeTokens ?? 0,
     })
 
     // --- the census over the PRESENTED array --------------------------------------------------
@@ -412,6 +439,9 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
         fixed,
         bodyProtected,
         withheldOutputs: withheldOutputs > 0 ? withheldOutputs : undefined,
+        // CP-ctx-065 §7.4 — decided on the PRE-management stored array, so a notice the agent has
+        // compressed still keeps the column (the session's history holds it).
+        noticesColumn: noticesColumnRenders(raw, input.noticeDelivery),
     })
 
     // §4.4's observer cache falls out of THIS walk, never a second one. A separate census for

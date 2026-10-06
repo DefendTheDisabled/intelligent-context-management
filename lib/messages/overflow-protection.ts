@@ -1,4 +1,6 @@
 import { buildManagementActiveView } from "./target-classification"
+import { capacityThresholdHolds, resolveCapacityThreshold } from "../compact-threshold"
+import type { ServingModel } from "../request-context"
 import { replayedReasoningComponent, replayedReasoningComponentId, selectReplayedRequestModel } from "./replayed-reasoning"
 import { candidateOverflowRecoverable } from "../state/output-authority-candidate-render"
 import type { ActiveOutput, ActiveRepresentationTable, CanonicalToolPart } from "../state/types"
@@ -597,8 +599,9 @@ function getProjectionBase(state: SessionState): number | null {
 export function resolveOverflowCounter(
     config: PluginConfig,
     messages: WithParts[],
+    serving?: ServingModel,
 ): OverflowTokenCounter {
-    return resolveOverflowTokenCounter(resolveOverflowCounterIdentity(config, messages))
+    return resolveOverflowTokenCounter(resolveOverflowCounterIdentity(config, messages, serving))
 }
 
 /**
@@ -615,8 +618,9 @@ export function resolveOverflowCounter(
 export function resolveOverflowCounterIdentity(
     config: PluginConfig,
     messages: WithParts[],
+    servingModel?: ServingModel,
 ): OverflowCounterIdentity {
-    const model = (getLastUserMessage(messages)?.info as any)?.model
+    const model = servingModel ?? (getLastUserMessage(messages)?.info as any)?.model
     return {
         providerId: model?.providerID,
         modelId: model?.modelID,
@@ -665,7 +669,9 @@ export function resolveStepOverflowCounter(
     const transaction = boundProjectionTransaction(state)
     if (transaction) return resolveTransactionCounter(state, transaction)
     const bound = state.overflowBoundEffects?.counter
-    return bound ? resolveOverflowTokenCounter(bound) : resolveOverflowCounter(config, messages)
+    return bound
+        ? resolveOverflowTokenCounter(bound)
+        : resolveOverflowCounter(config, messages, state.requestContext.servingModel)
 }
 
 /**
@@ -831,7 +837,11 @@ Task transcript: ${entry.childSessionId} (when available)
 Do not re-run this to recover it — it may duplicate completed work. To recover the exact returned body, read the saved callback in parent session storage. To inspect the subagent transcript, read session ${entry.childSessionId}, or keep working without it.`
 }
 
-export function buildOverflowDirectiveText(state: SessionState, config: PluginConfig): string {
+export function buildOverflowDirectiveText(
+    state: SessionState,
+    config: PluginConfig,
+    delivery: "allow" | "refuse" = "allow",
+): string {
     const lines: string[] = []
     let total = 0
     const effectiveBoundary = getEffectiveInputBoundary(state, config) ?? 0
@@ -890,18 +900,26 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
     // own. The queue-applied fact and the reset-completion fact are one event told in order,
     // and the agent reads them in one place. The marker is the only carrier available:
     // `completeAppliedReset` cleared `resetActive` before this builder ever runs.
+    const stored = delivery === "refuse"
     const queueAppliedLine = queueApplied
-        ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first; nothing remains staged.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}`
+        ? stored
+            ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first, leaving nothing staged.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continued from the transformed view." : ""}`
+            : `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first; nothing remains staged.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}`
         : ""
     const opening = hasWithheld
         ? "ICM withheld the output(s) below after its preflight projection crossed the safety buffer; each call ran and its full output is saved in your harness's session storage:"
         : queueApplied
           ? "ICM did not withhold text tool output after applying the queue:"
-          : "ICM could not withhold any text tool output from the recent active view. It opened this overflow management phase so you can recover capacity if possible:"
-    const headroomLine =
-        headroom >= 0
-            ? `ICM's preflight projection places this request ~${formatTokenCount(headroom)} under the model input limit.`
-            : `ICM's preflight projection places this request ~${formatTokenCount(Math.abs(headroom))} over the model input limit.`
+          : stored
+            ? "ICM could not withhold any text tool output from the recent active view. It opened an overflow management phase so you could recover capacity if possible:"
+            : "ICM could not withhold any text tool output from the recent active view. It opened this overflow management phase so you can recover capacity if possible:"
+    const headroomLine = stored
+        ? headroom >= 0
+            ? `ICM's preflight projection placed the request it was preparing ~${formatTokenCount(headroom)} under the model input limit.`
+            : `ICM's preflight projection placed the request it was preparing ~${formatTokenCount(Math.abs(headroom))} over the model input limit.`
+        : headroom >= 0
+          ? `ICM's preflight projection places this request ~${formatTokenCount(headroom)} under the model input limit.`
+          : `ICM's preflight projection places this request ~${formatTokenCount(Math.abs(headroom))} over the model input limit.`
     // CP-036 F-1 (§13.5 design/integration audit, HIGH). A site-(a) overflow completion closes
     // the phase INSIDE the preflight, and this builder then runs with `managementPhaseActive`
     // false — a state that could not arise before CP-036, because a staged queue implied an
@@ -925,6 +943,7 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
     // snapshot without one is not taken as under the trigger.
     const lastProjection = state.lastOverflowProjection
     const policy = state.enrolledContextAwareness
+    const capacity = policy ? resolveCapacityThreshold(state, policy) : null
     const usable = state.contextAwareness.usableCapacity
     const queueLeftRoom =
         Boolean(queueApplied) &&
@@ -934,11 +953,11 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
         lastProjection.triggerThreshold !== undefined &&
         lastProjection.projectedTokens <= lastProjection.triggerThreshold &&
         policy !== undefined &&
-        policy.thresholds.managementPhase > 0 &&
+        capacity !== null &&
+        (capacity.kind === "reserve" || capacity.enabled) &&
         usable !== null &&
         usable > 0 &&
-        Math.round((lastProjection.projectedTokens / usable) * 100) <
-            policy.thresholds.managementPhase
+        capacityThresholdHolds(capacity, lastProjection.projectedTokens, usable) === false
     const taskFoldLine =
         toolsLicensed && !config.tools.compress.protectedTools.includes("task")
             ? TASK_FOLD_LINE
@@ -948,23 +967,33 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
         : "What to do next is your call:"
     const recoverAction = toolsLicensed
         ? "• Recover capacity if possible with extract-distill, compress, or prune; non-withholdable content may require starting a new session or avoiding more context."
-        : "• The applied queue already recovered capacity; no management phase is open, so recovering more would need a new one — do so as your mode and configuration provide."
+        : stored
+          ? "• The applied queue had already recovered capacity and the management phase had closed; if recovering more would serve, enter management as your mode and configuration provide."
+          : "• The applied queue already recovered capacity; no management phase is open, so recovering more would need a new one — do so as your mode and configuration provide."
     const actionLines = hasWithheld
         ? `• To bring one back: a file read or search returns the same output when re-run; a state-changing command must not be re-run — read its saved output from session storage instead. A large output may not fit until you recover capacity — how much to recover is your judgment.
 • Or keep working without it.`
         : queueLeftRoom
-          ? `• Keep working if the work ahead fits well within that margin: it runs to the model input limit, and the capacity-threshold comes first.
+          ? stored
+              ? `• Keep working if the work ahead fits well within your current headroom: it runs to the model input limit, and the capacity-threshold comes first.
 • If the work ahead needs more room, stage and execute more, weighing the reprocessing cost of another application.`
-          : `${recoverAction}
+              : `• Keep working if the work ahead fits well within that margin: it runs to the model input limit, and the capacity-threshold comes first.
+• If the work ahead needs more room, stage and execute more, weighing the reprocessing cost of another application.`
+          : stored
+            ? `${recoverAction}
+• Or keep working if the work ahead fits your current headroom.`
+            : `${recoverAction}
 • Or keep working if ICM's preflight projection places the request under the model input limit.`
     const closingLine = toolsLicensed
-        ? "Management tools are licensed; `<context-topology>` reports what your context holds and `icm-cmd enumerate` names its occurrences."
+        ? stored
+            ? "When ICM wrote this, management tools were licensed; `<context-topology>` reports what your context holds and `icm-cmd enumerate` names its occurrences."
+            : "Management tools are licensed; `<context-topology>` reports what your context holds and `icm-cmd enumerate` names its occurrences."
         : "The reset completed and this management phase closed; ordinary management authority resumes from the transformed context."
     return `OVERFLOW-THRESHOLD. ICM's preflight projection initially crossed the safety-buffer threshold below — and indicated risk of exceeding — the model input limit, the hard ceiling past which a request cannot be sent. ${opening}
 
 ${queueAppliedLine ? `${queueAppliedLine}\n\n` : ""}${lines.join("\n")}
 
-${headroomLine}${taskFoldLine} ${recoverLine}
+${headroomLine}${stored ? " All of this is as of that request; base what you do next on your current phase and headroom, which `icm-cmd context-status` reports." : ""}${taskFoldLine} ${recoverLine}
 ${actionLines}
 
 ${closingLine}`

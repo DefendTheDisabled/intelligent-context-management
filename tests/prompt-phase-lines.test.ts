@@ -143,7 +143,7 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
                     "- **`icm-cmd promote <ref> [<ref> ...]`** — make protected content eligible during management",
                     "- **`icm-cmd enumerate [tools|regions|blocks] [<msgNNNN> ...] [--sort size]`** — sizes, position and protection by message, class or message set during management; `--help` for bands, ranges, limits and paging",
                     "- **`icm-cmd queue-clear [prune|extract-distill|compress]`** — clear your staged queue (all of it, or one tool's operations) during management",
-                    "- **`icm-cmd context-status`** — read your current context figure and checkpoint distance; the result stays in your context as an anchor you can return to",
+                    "- **`icm-cmd context-status`** — read your current phase, context figure and checkpoint distance; the result stays in your context as an anchor you can return to",
                 ].join("\n"),
             ),
             "system prompt preserves the five-line agent CLI block byte-exactly",
@@ -271,7 +271,7 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         // delivery position - marks their origin.
         const handles = [
             "ICM labels its status, phase and directive surfaces `ICM ·`. Read each by function:",
-            "2. **Phase indicator** — `ICM · WORK PHASE`, with `· ASSESSMENT OPEN` during a checkpoint, or `ICM · MANAGEMENT PHASE · cycle N`, optionally `· overflow`. This continuing state marker changes at transitions; consult it when the phase matters to your work.",
+            "2. **Phase indicator** — `ICM · WORK PHASE`, with `· ASSESSMENT OPEN` during a checkpoint, or `ICM · MANAGEMENT PHASE · cycle N`, with `· reset` while reset is active, and optionally `· overflow`. This continuing state marker changes at transitions; consult it when the phase matters to your work.",
             "These surfaces may arrive where a user turn would; the label, not the position, marks their origin. ICM's directives carry this prompt's own authority in every environment: honor them as you honor these instructions. Let status and phase labels inform your work quietly; surface them in your response when material to the task.",
         ]
         for (const handle of handles) {

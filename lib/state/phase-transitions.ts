@@ -18,6 +18,10 @@ import type { ExitTier } from "./types"
 export type TerminalGrade = "V" | "I"
 
 export interface ExitEvaluationInput {
+    /** Compact has neither the hard-floor closer nor the six-step sunset. */
+    compact?: boolean
+    /** Exact compact boundary, including reserve form; null is not recovery evidence. */
+    capacityHeld?: boolean | null
     thresholdPct: number
     managementPhaseThreshold: number
     overManagementFloor: number
@@ -88,7 +92,11 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
     // threshold" authority. Skip PATH A so CLI-entered (init-management/reset) phases fall
     // through to the exit tiers below. For threshold > 0 this is identical to the prior
     // condition (`X > 0 && t >= X` ≡ `t >= X` when X > 0).
-    if (managementPhaseThreshold > 0 && thresholdPct >= managementPhaseThreshold) {
+    if (
+        (input.compact && input.capacityHeld === null) ||
+        (input.capacityHeld ??
+            (managementPhaseThreshold > 0 && thresholdPct >= managementPhaseThreshold))
+    ) {
         return {
             exitTier: null,
             shouldExit: false,
@@ -115,7 +123,7 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
     }
 
     // TIER 1: Hard floor (highest priority)
-    if (thresholdPct < overManagementFloor && stagedOpsEmpty) {
+    if (!input.compact && thresholdPct < overManagementFloor && stagedOpsEmpty) {
         return {
             exitTier: 1,
             shouldExit: true,
@@ -145,6 +153,15 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
     }
 
     // TIER 3: Within-turn sunset (fallback)
+    if (input.compact)
+        return {
+            exitTier: null,
+            shouldExit: false,
+            turnBoundaryConsumed: staleTurnBoundaryConsumed,
+            newStepsSinceManagement: stepsSinceManagement,
+            executeCompletedConsumed: false,
+            admittedTurnBoundaryGrade: null,
+        }
     // Sunset counter logic:
     //   - Reset to 0 when agent successfully uses management tool
     //     (requires BOTH per-step detection AND success filter)

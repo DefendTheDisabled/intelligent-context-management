@@ -1108,8 +1108,8 @@ describe("CP-045 context-status read remains injection-neutral", () => {
         assert.equal(result.success, true)
         assert.match(
             result.message,
-            /^ICM · \[context:/,
-            "the pull itself returns a context figure",
+            /^ICM · WORK PHASE\nICM · \[context:/,
+            "the pull itself returns the live phase and a context figure",
         )
         assert.equal(state.managementStatusDueThisStep, false)
 

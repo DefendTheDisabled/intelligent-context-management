@@ -28,11 +28,32 @@
  * definitions. It cannot be walked, because it never appears in the array. It is instead derived
  * from the one request that measured it - the session's first - as:
  *
- *     fixed = (first provider reading's full input side) - (local count of the first user message)
+ *     fixed = (first provider reading's full input side)
+ *             - (local count of the first user message's authored text)
+ *             - (local count of every stored notice created before the first-reading response)
  *
- * The first request's input side is the fixed tier plus the first real user message and nothing
- * else, so the subtraction isolates the tier. Its only error is the counter's basis difference on
- * that one user message: bounded, and small against a tier of tens of thousands of tokens.
+ * CORRECTED PREMISE (CP-ctx-065 §7.4; drift item "Fixed-tier derivation: the first-input
+ * composition premise omits later plugin injections"). This block used to say the first request's
+ * input side is "the fixed tier plus the first real user message and nothing else", so that the
+ * subtraction's only error was the counter's basis difference on that one message. That was never
+ * established for the request the provider measured: plugins transform the request in sequence,
+ * and a plugin running AFTER ICM (SAMS, under the operative order) can add request-only content
+ * ICM never observes — its session-start state, prepended after ICM's transform. That content sits
+ * inside the provider's first reading and, being outside ICM's array, inside this residual.
+ *
+ * What the subtraction now removes, and why it is counted once. A stored notice (H1 marker) that
+ * the first-reading request carried — SAMS's session-start state stored as an admission notice,
+ * a single-step agent's last-step prompt stored before its first response — is IN ICM's array and
+ * is counted in the map's `notices` column, so it is subtracted here as well; otherwise it would be
+ * counted twice, in `fixed` and in `notices`. "Carried" is decided by stored order: every notice
+ * created before the response that produced the first reading is present, unchanged, in that
+ * response's request, unless a management application ran before it (§7.4's disclosed residual).
+ *
+ * What it still does NOT remove: request-only content from a plugin that runs after ICM and does
+ * not store it (a SAMS that still injects its start state request-only), and host synthetic parts
+ * on the first user message (attached-file expansions, a stored plan/build reminder), which the
+ * endpoint deliberately excludes because it counts authored parts only. Both stay inside `fixed`,
+ * and the counter's basis difference on everything subtracted remains a further, bounded error.
  *
  * `/icm context` has derived a System figure this way since long before this CP, and D-8 requires
  * the topology surface to derive `fixed` from THAT derivation rather than a second copy of it -
@@ -62,6 +83,7 @@ import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
 import { bodyCounterId, countBody, resolveEpochBodyCounter } from "../state/ordinary-accounting"
 import { matchCallbackEnvelope } from "./async-task-return"
 import { generateStableId, isIcmGeneratedMessage } from "./utils"
+import { historyHoldsNotice, isNoticeMessage } from "./notice"
 import { replaysEncrypted, replayedReasoning, reasoningAmountTokens, selectReplayedRequestModel, type ReplayedReasoning, type ReplayedRequestModel } from "./replayed-reasoning"
 import type { CompressSummary } from "../state/types"
 import { requestMatchesOrdinaryReading } from "../state/ordinary-counter-epoch"
@@ -137,8 +159,16 @@ export function deriveFixedTier(input: {
      * subtraction would mix two models' arithmetic.
      */
     readonly endpointUnusable?: string | null
+    /**
+     * CP-ctx-065 §7.4 — the local count of every stored notice created before the response that
+     * produced the first reading, counted as the `notices` column counts it. Absent or `0` when
+     * there is none. A notice that could not be counted is reported by the caller as
+     * `endpointUnusable: endpointUncountable`, never passed here as a guessed number.
+     */
+    readonly firstReadingNoticeTokens?: number
 }): FixedTierValue {
     const { firstReadingInputSide, firstUserTokens, endpointUnusable } = input
+    const noticeTokens = input.firstReadingNoticeTokens ?? 0
     if (firstReadingInputSide === null) {
         return { kind: "unavailable", cause: FIXED_TIER_CAUSES.noReading }
     }
@@ -151,11 +181,64 @@ export function deriveFixedTier(input: {
     if (firstUserTokens === null) {
         return { kind: "unavailable", cause: FIXED_TIER_CAUSES.noFirstUserMessage }
     }
-    const tokens = firstReadingInputSide - firstUserTokens
+    const tokens = firstReadingInputSide - firstUserTokens - noticeTokens
     if (tokens <= 0) {
         return { kind: "unavailable", cause: FIXED_TIER_CAUSES.notPositive }
     }
     return { kind: "available", tokens }
+}
+
+/**
+ * CP-ctx-065 §7.4 — the `notices` column (topology map) and the Notices row (`/icm context`)
+ * render under `"refuse"` delivery and wherever the session's stored history already holds a
+ * notice, so a session whose model changes to one that allows request-only notices still counts
+ * the notices it holds. Elsewhere both surfaces are byte-identical to the pre-column render.
+ * Homed here, beside the shared fixed-tier derivation, so the two consumers cannot disagree about
+ * when the column exists (D-8's "shared, not duplicated").
+ *
+ * `delivery` absent means request-only (`"allow"`), today's behaviour; the stream that wires
+ * stored delivery supplies `"refuse"`.
+ */
+export function noticesColumnRenders(
+    history: readonly WithParts[],
+    delivery: "allow" | "refuse" = "allow",
+): boolean {
+    return delivery === "refuse" || historyHoldsNotice(history)
+}
+
+/**
+ * CP-ctx-065 §7.4 — the text of every stored notice created before the response that produced the
+ * first reading: the notices that first request carried, which the provider counted inside its
+ * reading and which the `notices` column counts again.
+ *
+ * "Created before" is read from STORED ORDER, the order the host creates and returns messages in.
+ * That is what makes each case come out right without naming it: SAMS's admission notice precedes
+ * the first user message; a single-step agent's last-step prompt is stored before its first
+ * response; a notice stored during a first request whose response failed with no reading precedes
+ * the response that did produce one; and a notice stored while preparing the first request sorts
+ * AFTER that request's response, so it is correctly not subtracted — it was first sent in the
+ * second request.
+ *
+ * Returns the notices' countable text parts, one entry per part — the same units the census emits
+ * as `notice-text`, so the subtraction is counted as the column counts it. Ignored parts are
+ * skipped, as the census skips them. `null` when there is no first reading, or when the reading's
+ * message is not in the array (nothing can then be said about what preceded it).
+ */
+export function firstReadingNoticeTexts(
+    raw: readonly WithParts[],
+    firstReadingMessageId: string | null,
+): string[] | null {
+    if (firstReadingMessageId === null) return null
+    const texts: string[] = []
+    for (const message of raw) {
+        if (message.info.id === firstReadingMessageId) return texts
+        if (!isNoticeMessage(message)) continue
+        for (const part of Array.isArray(message.parts) ? (message.parts as any[]) : []) {
+            if (part?.type !== "text" || part.ignored) continue
+            if (typeof part.text === "string" && part.text.length > 0) texts.push(part.text)
+        }
+    }
+    return null
 }
 
 /**
@@ -307,9 +390,12 @@ export function firstReadingSharesBasis(
  * THE UNIT CENSUS (§2.2-§2.4) - the composition half
  * ============================================================================================== */
 
-/** B2's prose split records the owner role and part kind, never the text's topic. */
+/** B2's prose split records the owner role and part kind, never the text's topic. CP-ctx-065
+ *  §7.4 adds `notice-text`: text in a stored-notice record (H1 marker), which neither the user nor
+ *  the agent wrote, so it is no longer counted as the user's words. */
 export type UnitChannel =
     | "user-text"
+    | "notice-text"
     | "assistant-text"
     | "reasoning"
     | "tool-input"
@@ -321,15 +407,23 @@ export type UnitChannel =
     | "block-carrier"
 
 /** §2.3's base columns. Named for the CONTAINER, not the direction (`tools` counts input too). */
-export type BaseColumn = "user" | "assistant" | "reasoning" | "tools" | "regions" | "blocks"
+export type BaseColumn =
+    | "user"
+    | "notices"
+    | "assistant"
+    | "reasoning"
+    | "tools"
+    | "regions"
+    | "blocks"
 export type OverlayColumn = Extract<BaseColumn, "tools" | "regions" | "blocks">
 export const isOverlayColumn = (column: BaseColumn): column is OverlayColumn =>
     column === "tools" || column === "regions" || column === "blocks"
 export const emptyBaseColumns = (): Record<BaseColumn, number> =>
-    ({ user: 0, assistant: 0, reasoning: 0, tools: 0, regions: 0, blocks: 0 })
+    ({ user: 0, notices: 0, assistant: 0, reasoning: 0, tools: 0, regions: 0, blocks: 0 })
 
 export const CHANNEL_COLUMN: Readonly<Record<UnitChannel, BaseColumn>> = {
     "user-text": "user",
+    "notice-text": "notices",
     "assistant-text": "assistant",
     reasoning: "reasoning",
     "tool-input": "tools",
@@ -842,7 +936,17 @@ export function censusComposition(input: CensusInput): CensusComposition {
             if (part?.type === "text" || part?.type === "reasoning") {
                 const text: unknown = part.text
                 if (typeof text === "string" && text.length > 0) {
-                    const channel = part.type === "reasoning" ? "reasoning" : message.info.role === "user" ? "user-text" : "assistant-text"
+                    // CP-ctx-065 §7.4 — a stored notice's text is its own channel. The MARKER on the
+                    // record decides, never the part flags or an imitation `<notice>` wrapper in
+                    // ordinary user text.
+                    const channel =
+                        part.type === "reasoning"
+                            ? "reasoning"
+                            : message.info.role === "user"
+                              ? isNoticeMessage(message)
+                                  ? "notice-text"
+                                  : "user-text"
+                              : "assistant-text"
                     units.push({ owner: owner(), channel, text, managed: false })
                 }
                 continue
