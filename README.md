@@ -470,7 +470,7 @@ Every protection is a setting, and **by default ICM protects only user-authored 
 | `commands.protectedTools` | `/icm sweep` | `[]` |
 | `protectedCompressedBlocks` | prune of an active compressed block (`bN`), and rewriting it through compress's `replace` | `false` |
 | `protectedDistilledOutputs` | extract-distill and prune of content whose current form is an extract-distill replacement — a tool output or a Task callback region | `false` |
-| `protectedUserMessages` | compress folding user-authored messages; extract-distill and prune of tool outputs inside them | `true` |
+| `protectedUserMessages` | compress folding user-authored messages, and SAMS's stored session-start state (a `"context"` notice); extract-distill and prune of tool outputs inside them. Other stored notices are ordinary history | `true` |
 
 A protected item behaves exactly as before: `icm-cmd promote` it, then manage it. An unprotected one is managed directly, and promoting it answers `already eligible`. Two things hold whatever these settings say: carrying a block unchanged with `(bN)` never needs a promote, and rewriting a block always requires naming it in compress's `replace`.
 

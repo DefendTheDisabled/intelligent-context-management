@@ -1338,7 +1338,9 @@ export function renderMessageRow(
     const ref = state.messageRefs?.byRawId?.get(msg.messageId) ?? msg.messageId
 
     const classes: string[] = []
-    const textTokens = msg.columns.user + msg.columns.assistant
+    // CP-ctx-065 §7.4 — enumerate gains nothing for notices: a notice's text stays `text`, exactly
+    // as it read when the census counted it under `user`.
+    const textTokens = msg.columns.user + msg.columns.notices + msg.columns.assistant
     if (textTokens > 0) classes.push(`text ~${formatTopologyTokens(textTokens)}`)
     if (msg.columns.reasoning > 0) classes.push(`reasoning ~${formatTopologyTokens(msg.columns.reasoning)}`)
     if (msg.columns.tools > 0)

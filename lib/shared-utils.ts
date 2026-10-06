@@ -101,6 +101,55 @@ export const getLastUserMessage = (
     return null
 }
 
+/**
+ * CP-ctx-065 §4.3 (R25-01) — which message lends a compressed block its session, agent and model?
+ *
+ * The block carrier is a synthetic user message, so it needs those fields from somewhere. Today
+ * that is the latest turn-boundary user message at or before the range's first message
+ * (`getLastUserMessage(messages, anchorIndex)`), and ranges that have one are UNCHANGED.
+ *
+ * The new case is a range starting before the session's first user message — SAMS's stored
+ * session-start state, an admission notice placed just before that message. There the backward
+ * scan finds nothing, and the renderer used to insert no block while still omitting the range,
+ * so the compressed messages vanished with no summary. The fallback, in order:
+ *
+ *   1. the anchor itself, when it is a user-role record carrying the fields — every stored notice
+ *      does, because the host copies them onto the record;
+ *   2. otherwise the first turn-boundary user message after the anchor.
+ *
+ * SUPPLYING METADATA IS NOT TURNHOOD. The anchor is never treated as a turn or an instruction
+ * here; this helper exists beside `getLastUserMessage` rather than inside it, so turn selection
+ * and every other consumer of that function are untouched. The block's carrier is built from
+ * explicit fields (`createSyntheticUserMessage`), so it carries no notice marker either.
+ */
+export const getCompressedBlockMetadataDonor = (
+    messages: WithParts[],
+    anchorIndex: number,
+): WithParts | null => {
+    const preceding = getLastUserMessage(messages, anchorIndex)
+    if (preceding) return preceding
+    const anchor = messages[anchorIndex]
+    if (anchor && carriesPromptFields(anchor)) return anchor
+    for (let i = anchorIndex + 1; i < messages.length; i++) {
+        if (isIcmTurnBoundaryMessage(messages[i])) return messages[i]
+    }
+    return null
+}
+
+/** The four fields the block carrier copies: a user-role record carrying session, agent, model. */
+const carriesPromptFields = (message: WithParts): boolean => {
+    if (message.info.role !== "user") return false
+    const info = message.info as any
+    const nonEmpty = (value: unknown): boolean => typeof value === "string" && value.length > 0
+    return (
+        nonEmpty(info.sessionID) &&
+        nonEmpty(info.agent) &&
+        !!info.model &&
+        nonEmpty(info.model.providerID) &&
+        nonEmpty(info.model.modelID)
+    )
+}
+
 /** Check the host's v2 assistant identity at the plugin SDK's v1 transport boundary. */
 export async function readHostMessages(client: Pick<OpencodeClient, "session">, sessionId: string): Promise<WithParts[]> {
     const response = await client.session.messages({ path: { id: sessionId } })

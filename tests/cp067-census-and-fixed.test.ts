@@ -80,8 +80,12 @@ describe("CP-ctx-067 T18/T19 — three prose columns and message-owned R", () =>
         const valued = valueCensus(census, LENGTH)
         assert.equal(valued.kind, "valued")
         if (valued.kind !== "valued") return
+        // CP-ctx-065 §7.4 adds the `notices` base column. The `msg_icm_summary_notice` fixture above
+        // is an ICM-built carrier, NOT a stored notice (no H1 marker), so it stays excluded and the
+        // column is a known zero.
         assert.deepEqual(valued.columns, {
             user: 3,
+            notices: 0,
             assistant: 6,
             reasoning: 1018,
             tools: 0,
