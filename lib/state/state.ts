@@ -16,11 +16,7 @@ import type {
 } from "./persistence"
 import type { CandidateV7Envelope } from "./output-authority-transaction-candidate"
 import { PersistedStateError, REGION_STATE_VERSION, V4_CONVERSION_VERSION } from "./migration"
-import {
-    isSubAgentSession,
-    findLastCompactionTimestamp,
-    resetOnCompaction,
-} from "./utils"
+import { isSubAgentSession, findLastCompactionTimestamp, resetOnCompaction } from "./utils"
 import { decideRestoredCompaction } from "./compaction-witness"
 import { getLastUserMessage } from "../shared-utils"
 import { setContextCount } from "./context-count"
@@ -28,6 +24,7 @@ import { restComposedPlan } from "./composed-plan"
 import {
     LEGACY_STATS_EPOCH,
     buildOrdinaryCounterEpoch,
+    parseOrdinaryCounterEpoch,
     hasLegacyOrdinaryArithmetic,
 } from "./ordinary-counter-epoch"
 import { validateAcceptedReadingBinding } from "./reading-provenance"
@@ -66,7 +63,9 @@ export const checkSession = async (
     }
 }
 
-export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = LEGACY_ONLY_REGISTRY): SessionState {
+export function createSessionState(
+    ordinaryCounters: OrdinaryCounterRegistry = LEGACY_ONLY_REGISTRY,
+): SessionState {
     // CP-ctx-058 R5 — THE CAST IS GONE, so the compiler requires every field structurally.
     //
     // This literal used to end `as unknown as SessionState`, a double cast that erased
@@ -200,12 +199,12 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         overflowBoundEffects: { fullProjectionRequired: false, growthCharge: 0 },
         overflowQueueAppliedThisStep: undefined,
         lastOverflowProjection: undefined,
-            compactionMisconfigWarned: false,
-            overflowMarginConfigWarned: false,
-            protectionConfigLogged: false,
-            pendingDegradeWarnings: 0,
-            pendingUnrenderableBlockIds: [],
-            unrenderableBlocksWarned: new Set<number>(),
+        compactionMisconfigWarned: false,
+        overflowMarginConfigWarned: false,
+        protectionConfigLogged: false,
+        pendingDegradeWarnings: 0,
+        pendingUnrenderableBlockIds: [],
+        unrenderableBlocksWarned: new Set<number>(),
         // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
         // Persistence transients (NOT persisted)
         persistPending: false,
@@ -372,14 +371,14 @@ export function resetSessionState(state: SessionState): void {
     state.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: 0 }
     state.overflowQueueAppliedThisStep = undefined
     state.lastOverflowProjection = undefined
-        state.compactionMisconfigWarned = false
-        state.overflowMarginConfigWarned = false
-        state.protectionConfigLogged = false
-        state.pendingDegradeWarnings = 0
-        state.pendingUnrenderableBlockIds = []
-        // Cleared with the journals this reset retires: a block that no longer exists cannot
-        // be re-reported, and a later block reusing an ID must not inherit its silence.
-        state.unrenderableBlocksWarned = new Set<number>()
+    state.compactionMisconfigWarned = false
+    state.overflowMarginConfigWarned = false
+    state.protectionConfigLogged = false
+    state.pendingDegradeWarnings = 0
+    state.pendingUnrenderableBlockIds = []
+    // Cleared with the journals this reset retires: a block that no longer exists cannot
+    // be re-reported, and a later block reusing an ID must not inherit its silence.
+    state.unrenderableBlocksWarned = new Set<number>()
     // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
     // Persistence transients (NOT persisted)
     state.persistPending = false
@@ -556,8 +555,11 @@ export async function restoreFromPersistence(
     const bindingArithmeticMatches =
         validatedBinding !== null &&
         restoredCounter !== null &&
-        buildOrdinaryCounterEpoch(validatedBinding.identity, restoredCounter) ===
-            persisted.ordinaryCounterEpoch
+        buildOrdinaryCounterEpoch(
+            validatedBinding.identity,
+            restoredCounter,
+            parseOrdinaryCounterEpoch(persisted.ordinaryCounterEpoch)?.structureRevision,
+        ) === persisted.ordinaryCounterEpoch
     // Identity evidence and arithmetic availability are independent. A valid old-profile binding
     // may identify the same historical reading, but its unavailable BODY descriptor cannot restore
     // an active epoch or numeric continuity.
@@ -585,9 +587,13 @@ export async function restoreFromPersistence(
             ? epochTotals[state.ordinaryCounterEpoch]
             : undefined
     state.stats = {
-        manageTokenCounter: resumedModern?.manageTokenCounter ?? persisted.stats?.manageTokenCounter ?? 0,
-        totalManageTokens: resumedModern?.totalManageTokens ?? persisted.stats?.totalManageTokens ?? 0,
-        counterEpoch: resumedModern ? state.ordinaryCounterEpoch! : persisted.stats?.counterEpoch ?? LEGACY_STATS_EPOCH,
+        manageTokenCounter:
+            resumedModern?.manageTokenCounter ?? persisted.stats?.manageTokenCounter ?? 0,
+        totalManageTokens:
+            resumedModern?.totalManageTokens ?? persisted.stats?.totalManageTokens ?? 0,
+        counterEpoch: resumedModern
+            ? state.ordinaryCounterEpoch!
+            : (persisted.stats?.counterEpoch ?? LEGACY_STATS_EPOCH),
         ...(Object.keys(epochTotals).length > 0 ? { epochTotals: { ...epochTotals } } : {}),
     }
     // CP-ctx-068 R2 - every currency route: `boundCurrentArithmetic` already requires the saved
@@ -689,6 +695,9 @@ export async function restoreFromPersistence(
                 anchorMessageId: pb.anchorMessageId,
                 anchorCreatedAt: pb.anchorCreatedAt,
                 overflowReasoningCarry: pb.overflowReasoningCarry,
+                ...(pb.removalGuard && typeof pb.removalGuard.degraded === "boolean"
+                    ? { removalGuard: { ...pb.removalGuard } }
+                    : {}),
             }
             setContextCount(state, {
                 count: pb.baselineCount,
@@ -884,7 +893,8 @@ export async function restoreFromPersistence(
     try {
         await completeLoadedStatePublication(sessionId, envelope)
     } catch (error) {
-        target.persistedStateUnreadable = error instanceof Error ? error.message : "Authority publication failed"
+        target.persistedStateUnreadable =
+            error instanceof Error ? error.message : "Authority publication failed"
         target.persistFailedOutstanding = true
         throw error
     }

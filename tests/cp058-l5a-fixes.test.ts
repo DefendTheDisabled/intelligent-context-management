@@ -50,7 +50,8 @@ const GPT = { providerId: "openai", modelId: "gpt-5.6", apiModelId: null }
 /** Unqualified, non-Claude: the declared incumbent for overflow is BYTES. */
 const UNKNOWN = { providerId: "acme", modelId: "acme-1", apiModelId: null }
 /** An UNREGISTERED Anthropic route: qualifies no profile, so its declared incumbent keeps x1.35. */
-const HAIKU = { providerId: "anthropic", modelId: "claude-haiku-9", apiModelId: null }
+// CP065 now admits recognizable Claude 5+. This negative must be a pre-5 identity.
+const HAIKU = { providerId: "anthropic", modelId: "claude-haiku-4", apiModelId: null }
 
 const BOOM = "BOOM-UNCOUNTABLE"
 const noopLogger: any = {
@@ -79,7 +80,10 @@ function collectingLogger() {
     return { logger, records }
 }
 
-async function registry(primitive?: (text: string) => number, opts: { failSelected?: boolean } = {}) {
+async function registry(
+    primitive?: (text: string) => number,
+    opts: { failSelected?: boolean } = {},
+) {
     const selected = createOrdinaryBodyCounter(
         CLAUDE_UTOK_V5_OPUS_DESCRIPTOR,
         primitive ?? ((text) => LEGACY_BODY_COUNTER.count(text)),
@@ -104,7 +108,13 @@ function failingPrimitive(text: string): number {
     return LEGACY_BODY_COUNTER.count(text)
 }
 
-function assistant(state: SessionState, id: string, created: number, total = 80_000, model: any = OPUS): WithParts {
+function assistant(
+    state: SessionState,
+    id: string,
+    created: number,
+    total = 80_000,
+    model: any = OPUS,
+): WithParts {
     return {
         info: {
             id,
@@ -113,7 +123,12 @@ function assistant(state: SessionState, id: string, created: number, total = 80_
             providerID: model.providerId,
             modelID: model.modelId,
             time: { created },
-            tokens: { input: total - 100, output: 100, reasoning: 11, cache: { read: 0, write: 0 } },
+            tokens: {
+                input: total - 100,
+                output: 100,
+                reasoning: 11,
+                cache: { read: 0, write: 0 },
+            },
         },
         parts: [{ type: "step-finish", id: `${id}-finish` }],
     } as unknown as WithParts
@@ -121,7 +136,14 @@ function assistant(state: SessionState, id: string, created: number, total = 80_
 
 function user(state: SessionState, id: string, created: number, model: any): WithParts {
     return {
-        info: { id, sessionID: state.sessionId!, role: "user", agent: "test-agent", time: { created }, model },
+        info: {
+            id,
+            sessionID: state.sessionId!,
+            role: "user",
+            agent: "test-agent",
+            time: { created },
+            model,
+        },
         parts: [{ type: "text", id: `${id}-t`, text: "hello" }],
     } as unknown as WithParts
 }
@@ -227,7 +249,11 @@ describe("CP-058 L5a fixes B4 — the overflow path counts literal text", () => 
      */
     it("a literal special-token string counts as TEXT on the overflow path, matching ordinary", () => {
         const gpt = resolveOverflowTokenCounter({ modelId: "gpt-5.6" })
-        assert.equal(gpt.count("<|endoftext|>"), 7, "literal markers are body text, not frame markers")
+        assert.equal(
+            gpt.count("<|endoftext|>"),
+            7,
+            "literal markers are body text, not frame markers",
+        )
         assert.equal(gpt.countBatch(["<|endoftext|>"]), 7)
         // ⚠ STRUCTURAL-MODE NEGATIVE: `allowedSpecial` would collapse this to ONE id (199999).
         // Asserting `!== 1` is what separates "counts literally" from "counts structurally"; a
@@ -259,7 +285,11 @@ describe("CP-058 L5a fixes B1 — lineage discrimination at binding", () => {
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
         assert.equal(tx.base, 90_000, "the provider total is never retokenized")
-        assert.equal(tx.currency.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P = Q")
+        assert.equal(
+            tx.currency.profile?.profileId,
+            O200K_BODY_COUNTER_DESCRIPTOR.profileId,
+            "P = Q",
+        )
         assert.notEqual(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
         assert.equal(tx.origin, "provider-measured")
     })
@@ -276,7 +306,11 @@ describe("CP-058 L5a fixes B1 — lineage discrimination at binding", () => {
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
         assert.equal(tx.base, 90_000)
-        assert.equal(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "P = Q")
+        assert.equal(
+            tx.currency.profile?.profileId,
+            CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
+            "P = Q",
+        )
     })
 
     it("CONFUSABLE NEGATIVE — an ordinary-DERIVED base still binds E, not Q", async () => {
@@ -293,7 +327,11 @@ describe("CP-058 L5a fixes B1 — lineage discrimination at binding", () => {
         assert.ok(tx)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
         assert.equal(tx.base, 400_000)
-        assert.equal(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "P = E")
+        assert.equal(
+            tx.currency.profile?.profileId,
+            CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
+            "P = E",
+        )
         assert.equal(tx.origin, "ordinary-epoch")
     })
 
@@ -307,15 +345,33 @@ describe("CP-058 L5a fixes B1 — lineage discrimination at binding", () => {
         const { registry: counters } = await registry()
         await counters.prepareFor(GPT as any)
         const mismatched = measuredState(counters, OPUS, GPT)
-        updateContextUsage(state0(mismatched), testConfig(), noopLogger, [assistant(mismatched, "a1", 100, 90_000)], new Set(), false)
+        updateContextUsage(
+            state0(mismatched),
+            testConfig(),
+            noopLogger,
+            [assistant(mismatched, "a1", 100, 90_000)],
+            new Set(),
+            false,
+        )
         const tx = mismatched.overflowBoundEffects.transaction
         assert.ok(tx)
-        assert.equal(tx.requiresPValuation, true, "P != E: staged E-valued effects are unvalued in P")
+        assert.equal(
+            tx.requiresPValuation,
+            true,
+            "P != E: staged E-valued effects are unvalued in P",
+        )
 
         // ⚠ CONFUSABLE NEGATIVE through the same field: P == E must stay auto-appliable, or the
         // flag would disable queue-first recovery for every ordinary session.
         const matched = measuredState(counters, OPUS, OPUS)
-        updateContextUsage(matched, testConfig(), noopLogger, [assistant(matched, "a1", 100, 90_000)], new Set(), false)
+        updateContextUsage(
+            matched,
+            testConfig(),
+            noopLogger,
+            [assistant(matched, "a1", 100, 90_000)],
+            new Set(),
+            false,
+        )
         assert.equal(matched.overflowBoundEffects.transaction?.requiresPValuation, false)
     })
 })
@@ -353,7 +409,10 @@ describe("CP-058 L5b-i(b2-ii) fixes — the P != E retain gate is ENFORCED, not 
         // Pinned to 1 in BOTH arms so the factor can never be the thing that differs between them.
         ;(f.config as any).contextAwareness.overflowProtection.anthropicTokenFactor = 1
         const staged: any = await f.compress([f.outputRef("keepAA")])
-        assert.ok(!staged?.isError, `fixture: compress staged (${JSON.stringify(staged)?.slice(0, 160)})`)
+        assert.ok(
+            !staged?.isError,
+            `fixture: compress staged (${JSON.stringify(staged)?.slice(0, 160)})`,
+        )
         assert.equal(f.state.stagedOps.length, 1, "fixture: exactly one queued operation")
         // THE STEP THE EXISTING CASES SKIP — bind the transaction so the gate has something to read.
         //
@@ -432,7 +491,10 @@ describe("CP-058 L5b-i(b2-ii) fixes — the P != E retain gate is ENFORCED, not 
 
         // THE DISCRIMINATOR, and its premise stated first: if the two figures were equal this would
         // assert nothing at all, which is how an E-figure regression would pass unnoticed.
-        assert.ok(valued.preAnchorDelta !== 0, `PREMISE: the P figure is non-zero (${valued.preAnchorDelta})`)
+        assert.ok(
+            valued.preAnchorDelta !== 0,
+            `PREMISE: the P figure is non-zero (${valued.preAnchorDelta})`,
+        )
         assert.notEqual(
             valued.preAnchorDelta,
             applied.preAnchorDelta,
@@ -588,7 +650,10 @@ describe("CP-058 L5a fixes B3 — failure and declared fallback are different th
 
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
-        assert.ok(tx.currency.profile, "P WAS selected — this is a failure case, not a declared fallback")
+        assert.ok(
+            tx.currency.profile,
+            "P WAS selected — this is a failure case, not a declared fallback",
+        )
 
         let result: any
         assert.doesNotThrow(() => {
@@ -600,7 +665,10 @@ describe("CP-058 L5a fixes B3 — failure and declared fallback are different th
         const degradation = state.overflowBoundEffects.transaction?.degradation
         assert.ok(degradation, "the unavailable engine is recorded")
         assert.equal(degradation.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
-        assert.equal(degradation.status, degradedStatusFor(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId))
+        assert.equal(
+            degradation.status,
+            degradedStatusFor(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId),
+        )
     })
 
     it("CONFUSABLE NEGATIVE — an UNQUALIFIED route keeps its declared incumbent unchanged", async () => {
@@ -677,7 +745,10 @@ describe("CP-058 L5a fixes — should-fix set", () => {
         const summary = records.filter((r) => r.message === "Overflow transaction degradation")
         assert.equal(summary.length, 1, "exactly one degradation record per transaction")
         assert.ok(summary[0]!.fields.droppedCandidates.includes("m1-call"))
-        assert.equal(summary[0]!.fields.degradedFromProfileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
+        assert.equal(
+            summary[0]!.fields.degradedFromProfileId,
+            CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
+        )
     })
 
     // CP-ctx-058 L5a fixes 3 — SUPERSEDED TITLE AND DUTY. This said overflow arithmetic marks
@@ -724,7 +795,7 @@ describe("CP-058 L5a fixes 2 B5 — measured bases take Q, including a declared 
         const { registry: counters } = await registry()
         const state = measuredState(counters, OPUS, HAIKU)
         const messages = [
-            user(state, "u1", 50, { providerID: "anthropic", modelID: "claude-haiku-9" }),
+            user(state, "u1", 50, { providerID: "anthropic", modelID: "claude-haiku-4" }),
             assistant(state, "a1", 100, 90_000),
         ]
         updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
@@ -765,9 +836,17 @@ describe("CP-058 L5a fixes 2 B5 — measured bases take Q, including a declared 
         updateContextUsage(state, testConfig(), noopLogger, [anchor, fresh], new Set(), false)
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
-        assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured", "the HOLD released")
+        assert.equal(
+            state.contextAwareness.lastTokenCountProvenance,
+            "measured",
+            "the HOLD released",
+        )
         assert.equal(tx.origin, "provider-measured")
-        assert.equal(tx.currency.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P = Q")
+        assert.equal(
+            tx.currency.profile?.profileId,
+            O200K_BODY_COUNTER_DESCRIPTOR.profileId,
+            "P = Q",
+        )
     })
 
     it("B5(b) CONFUSABLE NEGATIVE — a reading that does NOT release the HOLD still binds E", async () => {
@@ -782,7 +861,11 @@ describe("CP-058 L5a fixes 2 B5 — measured bases take Q, including a declared 
         const tx = state.overflowBoundEffects.transaction
         assert.ok(tx)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived", "still holding")
-        assert.equal(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "P = E")
+        assert.equal(
+            tx.currency.profile?.profileId,
+            CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
+            "P = E",
+        )
     })
 })
 
@@ -812,7 +895,11 @@ describe("CP-058 L5a fixes 2 B6 — legacy arithmetic is an E", () => {
             LEGACY_BODY_PROFILE_ID,
             "the reading's route must qualify nothing, or this tests the wrong thing",
         )
-        assert.equal(tx.currency.profile?.profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId, "P = Q")
+        assert.equal(
+            tx.currency.profile?.profileId,
+            O200K_BODY_COUNTER_DESCRIPTOR.profileId,
+            "P = Q",
+        )
         assert.equal(tx.requiresPValuation, true, "legacy E vs o200k P is a real mismatch")
     })
 
@@ -1017,7 +1104,14 @@ describe("CP-058 L5a fixes 3 B8 - the queue gate keys on ACTUAL arithmetic ident
     it("CONTROL: a modern P equal to E installs", async () => {
         const { registry: counters } = await registry()
         const state = measuredState(counters, OPUS, OPUS)
-        updateContextUsage(state, testConfig(), noopLogger, [assistant(state, "a1", 100, 90_000)], new Set(), false)
+        updateContextUsage(
+            state,
+            testConfig(),
+            noopLogger,
+            [assistant(state, "a1", 100, 90_000)],
+            new Set(),
+            false,
+        )
         assert.equal(state.overflowBoundEffects.transaction?.requiresPValuation, false)
     })
 })

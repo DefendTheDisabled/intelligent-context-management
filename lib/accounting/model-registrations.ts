@@ -257,7 +257,10 @@ export function modelQualificationOf(
         }
     }
     if (registration.admission === "class-proxy") {
-        if (typeof registration.classProxyId !== "string" || registration.classProxyId.length === 0) {
+        if (
+            typeof registration.classProxyId !== "string" ||
+            registration.classProxyId.length === 0
+        ) {
             throw new TypeError(
                 `Model registration ${registration.apiModelId} admits as class-proxy without naming its class policy; a class proxy is admitted on a policy's evidence and must say which`,
             )
@@ -368,14 +371,18 @@ function immutableMap<K, V>(entries: readonly (readonly [K, V])[]): ReadonlyMap<
     const source = new Map(entries)
     let result: ReadonlyMap<K, V>
     const view = {
-        get size() { return source.size },
+        get size() {
+            return source.size
+        },
         get: (key: K) => source.get(key),
         has: (key: K) => source.has(key),
         entries: () => source.entries(),
         keys: () => source.keys(),
         values: () => source.values(),
-        forEach: (callback: (value: V, key: K, map: ReadonlyMap<K, V>) => void, thisArg?: unknown) =>
-            source.forEach((value, key) => callback.call(thisArg, value, key, result)),
+        forEach: (
+            callback: (value: V, key: K, map: ReadonlyMap<K, V>) => void,
+            thisArg?: unknown,
+        ) => source.forEach((value, key) => callback.call(thisArg, value, key, result)),
         [Symbol.iterator]: () => source[Symbol.iterator](),
     }
     result = Object.freeze(view)
@@ -549,6 +556,25 @@ export const O200K_REFERENCE_EVIDENCE_REF =
  */
 export const GPT_EXACT_ROUTE_EVIDENCE_REF =
     "testing/model-tokenizers/cp-ctx-058/results/gpt-exact-route-post-relogin-20260919.json"
+
+// CP-ctx-065 §7.1: a class default, not exact-model qualification. In particular, the
+// body pilot does not qualify long contexts or the price of private reasoning.
+export const CLAUDE_GENERATION_CLASS_POLICY_ID = "claude-generation-class-modern"
+export const CLAUDE_GENERATION_CLASS_EVIDENCE_REF =
+    "Artifacts_Agents/relay-files/2026-09-25T15-49_report_opus55-tokenizer-pilot-results.md"
+
+export function claudeGenerationClassProfileFor(
+    identity: string | null | undefined,
+): string | null {
+    if (typeof identity !== "string") return null
+    // Recognize the namespace, family and generation, not an arbitrary digit in an alias.
+    // Older number-first names (claude-3-5-sonnet) deliberately keep their incumbent.
+    const match = /^claude[-._]([a-z]+(?:[-._][a-z]+)*)[-._](\d+)(?=$|[-._])/i.exec(identity.trim())
+    if (!match) return null
+    const major = Number(match[2])
+    if (!Number.isSafeInteger(major) || major < 5) return null
+    return match[1]!.toLowerCase() === "sonnet" ? "claudeUtokV5Sonnet" : "claudeUtokV5Opus"
+}
 
 /**
  * The identity shell shared by every `openai` roster route, extracted at L7 when the roster
@@ -1101,22 +1127,33 @@ export const MODEL_REGISTRATIONS: ReadonlyMap<string, ModelProfileRegistration> 
     string,
     ModelProfileRegistration
 >([
-    ["claude-opus-5", Object.freeze({
-        apiModelId: "claude-opus-5",
-        admission: "exact" as const,
-        bodyProfileId: "claudeUtokV5Opus",
-        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/opus-profile2-conformance.json",
-    })],
-    ["claude-sonnet-5", Object.freeze({
-        apiModelId: "claude-sonnet-5",
-        admission: "exact" as const,
-        bodyProfileId: "claudeUtokV5Sonnet",
-        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/sonnet-profile3-conformance.json",
-    })],
-    ["claude-fable-5-1", Object.freeze({
-        apiModelId: "claude-fable-5-1",
-        admission: "exact" as const,
-        bodyProfileId: "claudeUtokV5Opus",
-        evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/fable-5-1-shared-core.json",
-    })],
+    [
+        "claude-opus-5",
+        Object.freeze({
+            apiModelId: "claude-opus-5",
+            admission: "exact" as const,
+            bodyProfileId: "claudeUtokV5Opus",
+            evidenceRef:
+                "testing/model-tokenizers/cp-ctx-058/results/opus-profile2-conformance.json",
+        }),
+    ],
+    [
+        "claude-sonnet-5",
+        Object.freeze({
+            apiModelId: "claude-sonnet-5",
+            admission: "exact" as const,
+            bodyProfileId: "claudeUtokV5Sonnet",
+            evidenceRef:
+                "testing/model-tokenizers/cp-ctx-058/results/sonnet-profile3-conformance.json",
+        }),
+    ],
+    [
+        "claude-fable-5-1",
+        Object.freeze({
+            apiModelId: "claude-fable-5-1",
+            admission: "exact" as const,
+            bodyProfileId: "claudeUtokV5Opus",
+            evidenceRef: "testing/model-tokenizers/cp-ctx-058/results/fable-5-1-shared-core.json",
+        }),
+    ],
 ])

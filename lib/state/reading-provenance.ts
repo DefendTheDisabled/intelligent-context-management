@@ -420,19 +420,57 @@ export function observeReadingCurrency(
         state.ordinaryReadingIdentity !== null || sameReading || restoredContinuity
             ? state.ordinaryCounterEpoch
             : null
-    const legacyEpoch = buildOrdinaryCounterEpoch(identity, counters.legacy)
-    const legacyAdmission = legacyEpoch !== null && messageBelongs && !conflicted &&
+    const legacyEpoch = buildOrdinaryCounterEpoch(
+        identity,
+        counters.legacy,
+        baseline?.active
+            ? parseOrdinaryCounterEpoch(state.ordinaryCounterEpoch)?.structureRevision
+            : undefined,
+    )
+    const legacyAdmission =
+        legacyEpoch !== null &&
+        messageBelongs &&
+        !conflicted &&
         canPreserveLegacyBaseline(state, messages, selected, identity, legacyEpoch, saved)
-    if (baseline?.active && isAtOrBeforeAnchor(selected.info.id, selected.info.time?.created ?? 0,
-        baseline.anchorMessageId, baseline.anchorCreatedAt)) {
-        const inActiveArithmetic = active && buildOrdinaryCounterEpoch(identity, active)
-        const modelRelation = inActiveArithmetic && classifyOrdinaryEpochRelation(
-            currentEpoch, inActiveArithmetic, identity, sameReading && !conflicted,
+    if (
+        baseline?.active &&
+        isAtOrBeforeAnchor(
+            selected.info.id,
+            selected.info.time?.created ?? 0,
+            baseline.anchorMessageId,
+            baseline.anchorCreatedAt,
         )
+    ) {
+        const inActiveArithmetic =
+            active &&
+            buildOrdinaryCounterEpoch(
+                identity,
+                active,
+                parseOrdinaryCounterEpoch(state.ordinaryCounterEpoch)?.structureRevision,
+            )
+        const modelRelation =
+            inActiveArithmetic &&
+            classifyOrdinaryEpochRelation(
+                currentEpoch,
+                inActiveArithmetic,
+                identity,
+                sameReading && !conflicted,
+            )
         if (active && (modelRelation === "same" || modelRelation === "refinement")) counter = active
         else if (currentEpoch === null && legacyAdmission) counter = counters.legacy
     }
-    const epoch = buildOrdinaryCounterEpoch(identity, counter)
+    const retainedRevision =
+        baseline?.active &&
+        active === counter &&
+        isAtOrBeforeAnchor(
+            selected.info.id,
+            selected.info.time?.created ?? 0,
+            baseline.anchorMessageId,
+            baseline.anchorCreatedAt,
+        )
+            ? parseOrdinaryCounterEpoch(state.ordinaryCounterEpoch)?.structureRevision
+            : undefined
+    const epoch = buildOrdinaryCounterEpoch(identity, counter, retainedRevision)
     if (!epoch) return null
     const binding = bindSelectedReading(state.sessionId, selected, identity, epoch, conflicted)
     // A different reading on resume continues the restored epoch only under CP-ctx-068 R1's
@@ -459,7 +497,8 @@ export function observeReadingCurrency(
             relation === "unestablished" &&
             messageBelongs &&
             !conflicted &&
-            hasLegacyOrdinaryArithmetic(epoch) && legacyAdmission,
+            hasLegacyOrdinaryArithmetic(epoch) &&
+            legacyAdmission,
     }
 }
 

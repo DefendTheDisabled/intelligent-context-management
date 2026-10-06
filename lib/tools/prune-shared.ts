@@ -97,9 +97,7 @@ export async function executePruneOperation(
 
     if (!ids || ids.length === 0) {
         logger.debug(`${toolName} tool called but ids is empty or undefined`)
-        throw new Error(
-            `No IDs provided.`,
-        )
+        throw new Error(`No IDs provided.`)
     }
 
     const validRefs = ids.filter((id) => id && typeof id === "string" && id.trim() !== "")
@@ -150,7 +148,13 @@ export async function executePruneOperation(
     const compressionOmittedMessageIds = compression.view.omittedMessageIds
     // Cache valuation already covers the raw tool population. Share that same table with
     // body resolution instead of replaying/materializing the requested subset again.
-    const activeView = buildManagementActiveView(state, messages, compression.raw.orderedToolCallIds, undefined, compression)
+    const activeView = buildManagementActiveView(
+        state,
+        messages,
+        compression.raw.orderedToolCallIds,
+        undefined,
+        compression,
+    )
     syncToolCache(state, config, logger, messages, compressionOmittedMessageIds, activeView)
 
     // CP-033 §4.5 — the block domain has its own resolution, its own guards and its own result
@@ -159,7 +163,15 @@ export async function executePruneOperation(
     // applies (protected tool, protected file path, protected user message, the §2.11 matrix)
     // is a fact about a tool output. Reusing it would mean disabling all of them.
     if (blockRefs.length > 0) {
-        return await stageBlockPrune(ctx, toolCtx, blockRefs, toolName, messages, compression.view.activeBlocks, invokingCallId)
+        return await stageBlockPrune(
+            ctx,
+            toolCtx,
+            blockRefs,
+            toolName,
+            messages,
+            compression.view.activeBlocks,
+            invokingCallId,
+        )
     }
 
     // CP-040 §3.5.2 — REGION REFS SPLIT OUT HERE, INSIDE the body-tool path rather than beside
@@ -432,17 +444,21 @@ export async function executePruneOperation(
     let regionPlanned = 0
 
     if (pruneToolIds.length > 0) {
+        const targetMasses: Record<string, { ordinary: number; framing: number; added: number }> =
+            Object.create(null)
         const targetDeltas = calculateToolTokenReductions(
             state,
             messages,
             pruneToolIds,
             compressionOmittedMessageIds,
             { compression, active: activeView },
+            targetMasses,
         )
         tokensSaved = Object.values(targetDeltas).reduce((sum, value) => sum + value, 0)
         const staged = stageOperation(state, {
             tool: "prune",
             targetDeltas,
+            targetMasses,
             callIDs: pruneToolIds,
             plannedDelta: tokensSaved,
             origins,

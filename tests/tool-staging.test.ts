@@ -205,7 +205,12 @@ function rendered(state: any, messages: any[], config: any): string {
     return JSON.stringify(copy)
 }
 
-async function runPrune(state: any, messages: any[], config = makeConfig(), ref = "msg0001-read01") {
+async function runPrune(
+    state: any,
+    messages: any[],
+    config = makeConfig(),
+    ref = "msg0001-read01",
+) {
     const capture = { prompts: [] as string[] }
     const client = makeClient(messages, capture)
     const result = await executePruneOperation(
@@ -223,20 +228,17 @@ async function runPrune(state: any, messages: any[], config = makeConfig(), ref 
     return { result, capture }
 }
 
-async function runRegisteredPrune(
-    state: any,
-    messages: any[],
-    args: any,
-    config = makeConfig(),
-) {
+async function runRegisteredPrune(state: any, messages: any[], args: any, config = makeConfig()) {
     const capture = { prompts: [] as string[] }
     const tool = createPruneTool(context(state, makeClient(messages, capture), config)) as any
-    const result = await tool.execute(args, // `messageID` is required since staging began resolving its own §2.14 authored
+    const result = await tool.execute(
+        args, // `messageID` is required since staging began resolving its own §2.14 authored
         // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
         // faithful value here: no message resolves, so the scan returns null and the intent
         // carries no authored key — legitimate under Strain-1, which makes the key optional
         // at the intent and required only at bind.
-        { sessionID: null as any, messageID: "" })
+        { sessionID: null as any, messageID: "" },
+    )
     return { result, capture }
 }
 
@@ -274,10 +276,10 @@ async function runCompress(
     const capture = { prompts: [] as string[] }
     const client = makeClient(messages, capture)
     const tool = createCompressTool(context(state, client, config)) as any
-    const result = await tool.execute(
-        preserve === undefined ? args : { ...args, preserve },
-        { sessionID: null as any, ask: async () => {} },
-    )
+    const result = await tool.execute(preserve === undefined ? args : { ...args, preserve }, {
+        sessionID: null as any,
+        ask: async () => {},
+    })
     return { result, capture }
 }
 
@@ -288,7 +290,10 @@ async function runExecute(state: any, messages: any[], config = makeConfig()) {
     // Actual owner metadata establishes alias-scoped currency. Missing part IDs still exercise
     // the intended CB-3 attribution degrade, independently of that model-currency prerequisite.
     const owner = [...messages].reverse().find((message) => message.info.role === "assistant")
-    const result = await tool.execute({}, { sessionID: null as any, messageID: owner?.info.id ?? "" })
+    const result = await tool.execute(
+        {},
+        { sessionID: null as any, messageID: owner?.info.id ?? "" },
+    )
     return { result, capture }
 }
 
@@ -360,15 +365,27 @@ describe("prune tool staging", () => {
 
         const { result } = await runPrune(state, messages, config)
 
-        assert.match(result, /Replaced the previously queued extract-distill operation for msg0001-read01\./)
+        assert.match(
+            result,
+            /Replaced the previously queued extract-distill operation for msg0001-read01\./,
+        )
         // CP-ctx-057 C2.4 — the reverse-order ordinary PRUNE note is deleted: the queued range
         // removes the target anyway, so the note reported an outcome with no consequence. The
         // replacement line asserted above is the precondition that keeps this silence
         // attributable to the formatter rather than to a call that never staged.
         assert.deepEqual(compositionNotes(result), [])
-        assert.equal(state.stagedOps.some((op: any) => op.tool === "extract-distill"), false)
-        assert.equal(state.stagedOps.some((op: any) => op.tool === "compress"), true)
-        assert.equal(state.stagedOps.some((op: any) => op.tool === "prune"), true)
+        assert.equal(
+            state.stagedOps.some((op: any) => op.tool === "extract-distill"),
+            false,
+        )
+        assert.equal(
+            state.stagedOps.some((op: any) => op.tool === "compress"),
+            true,
+        )
+        assert.equal(
+            state.stagedOps.some((op: any) => op.tool === "prune"),
+            true,
+        )
     })
 
     it("rejects invalid, protected, and empty prune requests at queue time", async () => {
@@ -389,10 +406,7 @@ describe("prune tool staging", () => {
         // here.
         await assert.rejects(
             () => runPrune(state, messages, config, "missing-ref"),
-            (e: Error) =>
-                e.message.includes(
-                    "missing-ref: no matching tool output.",
-                ),
+            (e: Error) => e.message.includes("missing-ref: no matching tool output."),
         )
         await assert.rejects(
             () => runPrune(state, messages, config, "msg0001-task01"),
@@ -406,11 +420,11 @@ describe("prune tool staging", () => {
                 executePruneOperation(
                     context(state, makeClient(messages, { prompts: [] }), config),
                     // `messageID` is required since staging began resolving its own §2.14 authored
-        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
-        // faithful value here: no message resolves, so the scan returns null and the intent
-        // carries no authored key — legitimate under Strain-1, which makes the key optional
-        // at the intent and required only at bind.
-        { sessionID: null as any, messageID: "" },
+                    // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+                    // faithful value here: no message resolves, so the scan returns null and the intent
+                    // carries no authored key — legitimate under Strain-1, which makes the key optional
+                    // at the intent and required only at bind.
+                    { sessionID: null as any, messageID: "" },
                     [],
                     "noise",
                     "Prune",
@@ -427,7 +441,9 @@ describe("extract-distill tool staging", () => {
         const config = makeConfig()
         const messages = [
             userMessage(),
-            assistantMessage([toolPart("call_read01aaaa", "read", "ORIGINAL CONTENT ".repeat(200))]),
+            assistantMessage([
+                toolPart("call_read01aaaa", "read", "ORIGINAL CONTENT ".repeat(200)),
+            ]),
         ]
         const before = rendered(state, messages, config)
 
@@ -438,7 +454,11 @@ describe("extract-distill tool staging", () => {
         assert.equal((state.stagedOps[0] as any).callID, "call_read01aaaa")
         assert.match((state.stagedOps[0] as any).replacementText, /\[extract-distill output\]/)
         assert.equal(state.outputAuthority.outputs.revisions["call_read01aaaa"], undefined)
-        assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "no replacement authority before execution")
+        assert.deepEqual(
+            state.outputAuthority.outputs.revisions,
+            {},
+            "no replacement authority before execution",
+        )
         assert.equal(rendered(state, messages, config), before)
         assert.equal(state.contextAwareness.postManagementBaseline, null)
         assert.equal(state.phaseHadManagementTool, false)
@@ -455,7 +475,9 @@ describe("extract-distill tool staging", () => {
         const config = makeConfig()
         const messages = [
             userMessage(),
-            assistantMessage([toolPart("call_read01aaaa", "read", "ORIGINAL CONTENT ".repeat(200))]),
+            assistantMessage([
+                toolPart("call_read01aaaa", "read", "ORIGINAL CONTENT ".repeat(200)),
+            ]),
         ]
         stageOperation(state, {
             tool: "prune",
@@ -486,15 +508,21 @@ describe("extract-distill tool staging", () => {
         // assertion was a two-fragment partial match on prose shared with the prune note, so it
         // would have survived the rewrite it exists to detect; asserting the ARRAY also pins
         // that no second note appeared.
-        assert.deepEqual(
-            compositionNotes(result),
-            [
-                "Note: a queued compression removes msg0001-read01, including its queued extract-distill result.",
-            ],
+        assert.deepEqual(compositionNotes(result), [
+            "Note: a queued compression removes msg0001-read01, including its queued extract-distill result.",
+        ])
+        assert.equal(
+            state.stagedOps.some((op: any) => op.tool === "prune"),
+            false,
         )
-        assert.equal(state.stagedOps.some((op: any) => op.tool === "prune"), false)
-        assert.equal(state.stagedOps.some((op: any) => op.tool === "compress"), true)
-        assert.equal(state.stagedOps.some((op: any) => op.tool === "extract-distill"), true)
+        assert.equal(
+            state.stagedOps.some((op: any) => op.tool === "compress"),
+            true,
+        )
+        assert.equal(
+            state.stagedOps.some((op: any) => op.tool === "extract-distill"),
+            true,
+        )
     })
 
     it("reports floor advisory from the entry-relative over-management floor", async () => {
@@ -506,7 +534,9 @@ describe("extract-distill tool staging", () => {
         })
         const messages = [
             userMessage(),
-            assistantMessage([toolPart("call_read01aaaa", "read", "ORIGINAL CONTENT ".repeat(200))]),
+            assistantMessage([
+                toolPart("call_read01aaaa", "read", "ORIGINAL CONTENT ".repeat(200)),
+            ]),
         ]
 
         const { result } = await runDistill(state, messages, config)
@@ -524,22 +554,25 @@ describe("extract-distill tool staging", () => {
         const invalid = await tool.execute(
             { targets: [{ id: "missing-ref", distillation: "short" }] },
             // `messageID` is required since staging began resolving its own §2.14 authored
-        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
-        // faithful value here: no message resolves, so the scan returns null and the intent
-        // carries no authored key — legitimate under Strain-1, which makes the key optional
-        // at the intent and required only at bind.
-        { sessionID: null as any, messageID: "" },
+            // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+            // faithful value here: no message resolves, so the scan returns null and the intent
+            // carries no authored key — legitimate under Strain-1, which makes the key optional
+            // at the intent and required only at bind.
+            { sessionID: null as any, messageID: "" },
         )
         assert.match(invalid, /Extract-distill failed for all targets:/)
         assert.equal(state.stagedOps.length, 0)
 
         await assert.rejects(
-            () => tool.execute({ targets: [] }, // `messageID` is required since staging began resolving its own §2.14 authored
-        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
-        // faithful value here: no message resolves, so the scan returns null and the intent
-        // carries no authored key — legitimate under Strain-1, which makes the key optional
-        // at the intent and required only at bind.
-        { sessionID: null as any, messageID: "" }),
+            () =>
+                tool.execute(
+                    { targets: [] }, // `messageID` is required since staging began resolving its own §2.14 authored
+                    // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+                    // faithful value here: no message resolves, so the scan returns null and the intent
+                    // carries no authored key — legitimate under Strain-1, which makes the key optional
+                    // at the intent and required only at bind.
+                    { sessionID: null as any, messageID: "" },
+                ),
             /Missing targets/,
         )
 
@@ -615,7 +648,11 @@ describe("compress tool staging", () => {
             compressOp.liveRemoved >= countTokens(rawOutput),
             "the raw output is valued, not a stub that will never exist",
         )
-        assert.equal(state.outputAuthority.outputs.revisions["call_read01aaaa"], undefined, "estimate does not create authority")
+        assert.equal(
+            state.outputAuthority.outputs.revisions["call_read01aaaa"],
+            undefined,
+            "estimate does not create authority",
+        )
         assert.equal(
             Object.keys(state.outputAuthority.outputs.revisions).length,
             0,
@@ -653,10 +690,9 @@ describe("compress tool staging", () => {
         // DELETED. Asserting the whole note array pins both at once: the surviving text, and
         // the silence where `msg0001-otherr`'s prune note used to be. Two separate matchers
         // could not have shown the deletion.
-        assert.deepEqual(
-            compositionNotes(result),
-            ["Note: the range removes msg0001-read01, including its queued extract-distill result."],
-        )
+        assert.deepEqual(compositionNotes(result), [
+            "Note: the range removes msg0001-read01, including its queued extract-distill result.",
+        ])
     })
 
     it("surfaces rule 3 concert and rule 8 preserved-prune notes", async () => {
@@ -691,10 +727,9 @@ describe("compress tool staging", () => {
         // CP-ctx-057 C2.4 — the preserved+extract-distill note is DELETED (a distilled output
         // riding alongside the summary is exactly what the agent asked for by preserving it),
         // and the preserved+prune note is rewritten as a fact in the C2.3 grammar.
-        assert.deepEqual(
-            compositionNotes(result),
-            ["Note: msg0001-otherr is in `preserve` and queued for prune; it remains as a removal stub."],
-        )
+        assert.deepEqual(compositionNotes(result), [
+            "Note: msg0001-otherr is in `preserve` and queued for prune; it remains as a removal stub.",
+        ])
         // Both old notes began "preserved…" rather than "Note:", so the filter above could not
         // by itself show the deleted one is gone. This is the assertion that does.
         assert.doesNotMatch(result, /^preserved/m, result)
@@ -940,9 +975,20 @@ describe("execute-management tool", () => {
                 "a-direct",
                 200,
             ),
-            assistantMessage([toolPart("call-compress", "read", "COMPRESS OUTPUT ".repeat(120))], "a-range", 300),
-            assistantMessage([toolPart("call-execute", "execute-management", "")], "execute-step", 400),
+            assistantMessage(
+                [toolPart("call-compress", "read", "COMPRESS OUTPUT ".repeat(120))],
+                "a-range",
+                300,
+            ),
+            assistantMessage(
+                [toolPart("call-execute", "execute-management", "")],
+                "execute-step",
+                400,
+            ),
         ]
+        // The guard debits a provider-reading scope, not an invented scalar with no reading.
+        // Put the fixture's 1,000-token accepted basis at the actual execution message.
+        messages.at(-1)!.info.tokens = { input: 999, output: 1, cache: { read: 0, write: 0 } }
         return { state, messages, config: makeConfig() }
     }
 
@@ -954,18 +1000,43 @@ describe("execute-management tool", () => {
 
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.stagedPrimaryTargets.size, 0)
-        assert.equal(state.outputAuthority.outputs.revisions["call-prune"].revisions.at(-1).representation.kind, "prune")
-        assert.equal(state.outputAuthority.outputs.revisions["call-distill"].revisions.at(-1).representation.kind, "extract-distill")
-        assert.ok(state.outputAuthority.records.some((record: { kind: string }) => record.kind === "legacy-compress"), "degraded compression has journal authority")
-        assert.equal(state.outputAuthority.outputs.revisions["call-distill"].revisions.at(-1).representation.text, "distilled replacement")
-        assert.equal(state.compressSummaries.at(-1)?.blockId, 3, "block ID allocated at execution time")
+        assert.equal(
+            state.outputAuthority.outputs.revisions["call-prune"].revisions.at(-1).representation
+                .kind,
+            "prune",
+        )
+        assert.equal(
+            state.outputAuthority.outputs.revisions["call-distill"].revisions.at(-1).representation
+                .kind,
+            "extract-distill",
+        )
+        assert.ok(
+            state.outputAuthority.records.some(
+                (record: { kind: string }) => record.kind === "legacy-compress",
+            ),
+            "degraded compression has journal authority",
+        )
+        assert.equal(
+            state.outputAuthority.outputs.revisions["call-distill"].revisions.at(-1).representation
+                .text,
+            "distilled replacement",
+        )
+        assert.equal(
+            state.compressSummaries.at(-1)?.blockId,
+            3,
+            "block ID allocated at execution time",
+        )
         assert.match(state.compressSummaries.at(-1)?.summary ?? "", /<icm-id>b3<\/icm-id>/)
         assert.equal(state.stats.manageTokenCounter, 0)
         assert.equal(state.stats.totalManageTokens, 382, "initial 5 + folded (7 + 370)")
         assert.equal(state.phaseHadManagementTool, true)
         assert.equal(state.lastManagementSucceeded, true)
         assert.equal(state.turnHasUnresolvedManagementRetry, false)
-        assert.equal(state.managementActivityGeneration, 4, "three stages + one application attempt")
+        assert.equal(
+            state.managementActivityGeneration,
+            4,
+            "three stages + one application attempt",
+        )
         assert.equal(state.executeCompletedPendingExit, true)
         assert.equal(state.contextAwareness.postManagementBaseline?.anchorMessageId, "execute-step")
         assert.equal(state.contextAwareness.postManagementBaseline?.baselineCount, 630)
@@ -1007,7 +1078,10 @@ describe("execute-management tool", () => {
         // (`24` committed, `24 + 90 = 114` removed). The totals it feeds are identical, which is
         // what `~370`/`~382` above establish.
         assert.match(capture.prompts[0], /compress 1 \(~114→~24\)/)
-        assert.match(capture.prompts[0], /total ~370 recovered; session total ~382 tokens managed\./)
+        assert.match(
+            capture.prompts[0],
+            /total ~370 recovered; session total ~382 tokens managed\./,
+        )
     })
 
     it("allows A-currency staging during request-B mismatch but rejects execute before fetch or mutation", async () => {
@@ -1046,7 +1120,10 @@ describe("execute-management tool", () => {
         assert.deepEqual(state.contextAwareness.postManagementBaseline, before.baseline)
         assert.equal(state.persistPending, before.persistPending)
         assert.equal(state.managementActivityGeneration, before.generation)
-        assert.deepEqual(Object.keys(state.outputAuthority.outputs.revisions).sort(), before.managedTools)
+        assert.deepEqual(
+            Object.keys(state.outputAuthority.outputs.revisions).sort(),
+            before.managedTools,
+        )
     })
 
     it("rejects an unestablished currency before fetch and retains the queue", async () => {
@@ -1132,12 +1209,23 @@ describe("execute-management tool", () => {
 
         assert.equal(state.stats.counterEpoch, state.ordinaryCounterEpoch)
         assert.equal(state.stats.manageTokenCounter, 0)
-        assert.equal(state.stats.totalManageTokens, 370, "old-group values were reset, not appended")
+        assert.equal(
+            state.stats.totalManageTokens,
+            370,
+            "old-group values were reset, not appended",
+        )
     })
 
     it("empty queue is a no-op with no flags, baseline, notification, or record changes", async () => {
         const state = makeState()
-        const messages = [userMessage(), assistantMessage([toolPart("call-execute", "execute-management", "")], "execute-step", 400)]
+        const messages = [
+            userMessage(),
+            assistantMessage(
+                [toolPart("call-execute", "execute-management", "")],
+                "execute-step",
+                400,
+            ),
+        ]
 
         const { result, capture } = await runExecute(state, messages)
 
@@ -1217,7 +1305,10 @@ describe("execute-management tool", () => {
         const journal = state.outputAuthority.records
         assert.ok(journal.length >= 1, "at least one compress record was written")
         for (const record of journal) {
-            assert.ok(!("inducedOutputIds" in record), "current records cannot regain retired flat topology")
+            assert.ok(
+                !("inducedOutputIds" in record),
+                "current records cannot regain retired flat topology",
+            )
             assert.ok(
                 !("outputAuthorityCandidate" in record),
                 "the inert candidate field never reaches any persisted record",
@@ -1228,9 +1319,14 @@ describe("execute-management tool", () => {
         // not something this Addendum's lane changes. Where an exact record DOES appear (either
         // in this fixture under different conditions, or in general), it still carries the LIVE
         // v6 `inducedOutputIds` shape, never the candidate's `outputEffects`.
-        const exactRecord = journal.find((record: { kind: string }) => record.kind === "exact-compress")
+        const exactRecord = journal.find(
+            (record: { kind: string }) => record.kind === "exact-compress",
+        )
         if (exactRecord) {
-            assert.ok(Array.isArray(exactRecord.outputEffects), "an exact record requires complete canonical effects")
+            assert.ok(
+                Array.isArray(exactRecord.outputEffects),
+                "an exact record requires complete canonical effects",
+            )
         }
         assert.doesNotMatch(
             JSON.stringify(journal),
@@ -1299,11 +1395,11 @@ describe("CP-042 observable retry state", () => {
         const allResult = await allTool.execute(
             { targets: [{ id: "msg9999-badref", distillation: "x" }] },
             // `messageID` is required since staging began resolving its own §2.14 authored
-        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
-        // faithful value here: no message resolves, so the scan returns null and the intent
-        // carries no authored key — legitimate under Strain-1, which makes the key optional
-        // at the intent and required only at bind.
-        { sessionID: null as any, messageID: "" },
+            // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+            // faithful value here: no message resolves, so the scan returns null and the intent
+            // carries no authored key — legitimate under Strain-1, which makes the key optional
+            // at the intent and required only at bind.
+            { sessionID: null as any, messageID: "" },
         )
         assert.match(allResult, /failed for all targets/)
         assert.equal(allFailed.turnHasUnresolvedManagementRetry, true)
@@ -1322,11 +1418,11 @@ describe("CP-042 observable retry state", () => {
                 ],
             },
             // `messageID` is required since staging began resolving its own §2.14 authored
-        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
-        // faithful value here: no message resolves, so the scan returns null and the intent
-        // carries no authored key — legitimate under Strain-1, which makes the key optional
-        // at the intent and required only at bind.
-        { sessionID: null as any, messageID: "" },
+            // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+            // faithful value here: no message resolves, so the scan returns null and the intent
+            // carries no authored key — legitimate under Strain-1, which makes the key optional
+            // at the intent and required only at bind.
+            { sessionID: null as any, messageID: "" },
         )
         assert.match(mixedResult, /Failed:/)
         assert.equal(mixed.stagedOps.length, 1)
@@ -1367,7 +1463,11 @@ describe("CP-042 observable retry state", () => {
             () => execute.execute({}, { sessionID: null as any, messageID: "execute-step" }),
             /fetch failed/,
         )
-        assert.equal(state.managementActivityGeneration, 1, "stage only; replay was never attempted")
+        assert.equal(
+            state.managementActivityGeneration,
+            1,
+            "stage only; replay was never attempted",
+        )
         assert.equal(state.turnHasUnresolvedManagementRetry, true)
         assert.equal(state.lastManagementSucceeded, false)
         assert.equal(state.stagedOps.length, 1)
@@ -1431,7 +1531,8 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
 
     async function runExecuteFrom(state: any, messages: any[]) {
         // Persistence controls use a distinct test session; their fetched records belong to it.
-        if (state.sessionId) for (const message of messages) message.info.sessionID = state.sessionId
+        if (state.sessionId)
+            for (const message of messages) message.info.sessionID = state.sessionId
         const client = makeClient(messages, { prompts: [] as string[] })
         const execute = createExecuteTool(context(state, client, makeConfig())) as any
         // A messageID that RESOLVES — `resolveAuthoredKey` must find a unique
@@ -1454,7 +1555,9 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
         // only when `bound` is non-null. An earlier draft of this fixture asserted the
         // queue alone and passed while the authored key never resolved and bind never ran.
         assert.ok(
-            state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.some((r: { commit: { kind: string } }) => r.commit.kind === "tool-call"),
+            state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.some(
+                (r: { commit: { kind: string } }) => r.commit.kind === "tool-call",
+            ),
             "bind produced output revisions, so the corrupted case below fails at bind",
         )
     })
@@ -1526,7 +1629,11 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
         }
 
         assert.equal(state.stagedOps.length, 1, "nothing applied; the queue is retained whole")
-        assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "and live state was never touched")
+        assert.deepEqual(
+            state.outputAuthority.outputs.revisions,
+            {},
+            "and live state was never touched",
+        )
         assert.equal(state.lastManagementSucceeded, false)
         assert.equal(state.turnHasUnresolvedManagementRetry, true, "retry is marked")
         assert.equal(state.cooldownPending, false, "stay-open: cooldown cleared")
@@ -1624,9 +1731,19 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
 
             // It APPLIED — degrading is not refusing.
             assert.equal(state.stagedOps.length, 0, "the queue applied")
-            assert.equal(state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.at(-1).representation.kind, "prune", "and reached live state")
+            assert.equal(
+                state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.at(-1)
+                    .representation.kind,
+                "prune",
+                "and reached live state",
+            )
             // …and committed NOTHING. This is the half that distinguishes degrade from bind.
-            assert.equal(state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.at(-1).commit.kind, "legacy-unanchored", "degraded authority is not an exact commit")
+            assert.equal(
+                state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.at(-1).commit
+                    .kind,
+                "legacy-unanchored",
+                "degraded authority is not an exact commit",
+            )
             assert.deepEqual(state.outputAuthority.records, [], "and no compression records")
 
             const signature = warnings.filter((w) => w.message === COMMIT_BOUNDARY_UNRESOLVED)
@@ -1648,7 +1765,9 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
 
         assert.equal(state.stagedOps.length, 0, "the queue applied")
         assert.ok(
-            state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.some((r: { commit: { kind: string } }) => r.commit.kind === "tool-call"),
+            state.outputAuthority.outputs.revisions["call_read01aaaa"].revisions.some(
+                (r: { commit: { kind: string } }) => r.commit.kind === "tool-call",
+            ),
             "and BOUND — revisions exist, which only `installBoundCommit` writes",
         )
         assert.equal(
@@ -2046,7 +2165,11 @@ describe("CP-033 §4.7 — semantic effect guard at the compress tool", () => {
             topic: "Real",
             // RE-AIMED by CP-ctx-063 C1 — the axis is 4.7's conjunction (genuine synthesis
             // around a carried body defeats the identity-only guard), not the marker's position.
-            content: { startId: "b1", endId: "b1", summary: "(b1)\nand a genuinely new conclusion" },
+            content: {
+                startId: "b1",
+                endId: "b1",
+                summary: "(b1)\nand a genuinely new conclusion",
+            },
         })
 
         assert.equal(state.stagedOps.length, 1, result)
@@ -2281,7 +2404,11 @@ async function runCp055ParallelCompressFixture(
     const state = makeState()
     const config = makeConfig()
     const rangeMessages = Array.from({ length: partCount }, (_, index) =>
-        assistantMessage([text(`range body ${index + 1}`)], `range-${index + 1}`, 200 + index * 100),
+        assistantMessage(
+            [text(`range body ${index + 1}`)],
+            `range-${index + 1}`,
+            200 + index * 100,
+        ),
     )
     const compressParts = Array.from({ length: partCount }, (_, index) => ({
         ...toolPart(`call-compress-${index + 1}`, "compress", "", {
@@ -2383,8 +2510,9 @@ describe("CP-ctx-055 §8.1 — same-message compress attribution", () => {
         it(`${partCount}-part: one exact compress record exists per staging call`, async () => {
             const { state } = await runCp055ParallelCompressFixture(partCount)
             assert.equal(
-                state.outputAuthority.records.filter((record: any) => record.kind === "exact-compress")
-                    .length,
+                state.outputAuthority.records.filter(
+                    (record: any) => record.kind === "exact-compress",
+                ).length,
                 partCount,
             )
         })
@@ -2413,8 +2541,7 @@ describe("CP-ctx-055 §8.1 — same-message compress attribution", () => {
                 (record: any) => record.kind === "exact-compress",
             )
             const authoredOrder = [...exactRecords].sort(
-                (left: any, right: any) =>
-                    left.authoredKey.partIndex - right.authoredKey.partIndex,
+                (left: any, right: any) => left.authoredKey.partIndex - right.authoredKey.partIndex,
             )
             assert.deepEqual(
                 authoredOrder.map((record: any) => record.createdBlockId),
@@ -2424,11 +2551,11 @@ describe("CP-ctx-055 §8.1 — same-message compress attribution", () => {
     }
 
     it("falls back to the name scan and degrades when invocation callID is absent", async () => {
-        const { state, entries, stagedAuthoredKeys } =
-            await runCp055ParallelCompressFixture(2, false)
-        const unresolved = entries.filter(
-            (entry) => entry.message === COMMIT_BOUNDARY_UNRESOLVED,
+        const { state, entries, stagedAuthoredKeys } = await runCp055ParallelCompressFixture(
+            2,
+            false,
         )
+        const unresolved = entries.filter((entry) => entry.message === COMMIT_BOUNDARY_UNRESOLVED)
         const exactRecords = state.outputAuthority.records.filter(
             (record: any) => record.kind === "exact-compress",
         )

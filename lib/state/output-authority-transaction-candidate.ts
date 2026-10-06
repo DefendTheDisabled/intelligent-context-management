@@ -11,7 +11,13 @@ import {
     composeLegacyCompressionJournal,
     convertUnmarkedFloor,
 } from "./compress-journal"
-import { validatePersistedV4, recomputeRecordIntegrity, migratePersistedStateToV4, isNonNegativeSafeInteger, type LegacyV3MigrationState } from "./migration"
+import {
+    validatePersistedV4,
+    recomputeRecordIntegrity,
+    migratePersistedStateToV4,
+    isNonNegativeSafeInteger,
+    type LegacyV3MigrationState,
+} from "./migration"
 import { findLastCompactionTimestamp } from "./compaction-timestamp"
 import { Logger } from "../logger"
 import {
@@ -36,6 +42,7 @@ import {
     type OutputAuthorityCandidateGraph,
 } from "./output-authority-candidate-graph"
 import type { WithParts } from "./types"
+import { GUARDED_STRUCTURE_REVISION } from "../accounting/removal-guard"
 
 export interface CandidateV7Envelope {
     persistedVersion: 7
@@ -211,8 +218,19 @@ function validateMetadata(s: Record<string, unknown>): void {
                     "anchorMessageId",
                     "anchorCreatedAt",
                     "overflowReasoningCarry",
+                    "removalGuard",
                 ])
                 for (const [name, leaf] of Object.entries(baseline)) {
+                    if (name === "removalGuard") {
+                        const guard = record(leaf)
+                        closed(guard, ["degraded", "structureRevision"])
+                        if (
+                            typeof guard.degraded !== "boolean" ||
+                            guard.structureRevision !== GUARDED_STRUCTURE_REVISION
+                        )
+                            throw new Error("Malformed removal guard")
+                        continue
+                    }
                     const valid =
                         name === "active"
                             ? typeof leaf === "boolean"
@@ -255,7 +273,10 @@ function validateMetadata(s: Record<string, unknown>): void {
 /** Bytes are the boundary: parsing creates an independent plain-JSON tree. Defaults follow
  * loadSessionState + restoreFromPersistence, including summary bridge and high-water recovery.
  * No general old-version migration: this entry accepts v6 only. */
-export function normalizeCandidateV6Bytes(bytes: Uint8Array, originBytes: Uint8Array = bytes): PersistedSessionState {
+export function normalizeCandidateV6Bytes(
+    bytes: Uint8Array,
+    originBytes: Uint8Array = bytes,
+): PersistedSessionState {
     const text = Buffer.from(bytes).toString("utf8")
     if (!Buffer.from(text, "utf8").equals(Buffer.from(bytes)))
         throw new Error("Invalid UTF-8 sidecar")
@@ -346,18 +367,30 @@ export function normalizeCandidateV6Bytes(bytes: Uint8Array, originBytes: Uint8A
  * this normalized v6 value is never written to the canonical sidecar. */
 export class DuplicateHistoricalBlockIdsError extends Error {
     constructor(readonly blockIds: number[]) {
-        super(`duplicate block IDs in historical summaries: ${blockIds.join(", ")}; canonical graph requires unique identity`)
+        super(
+            `duplicate block IDs in historical summaries: ${blockIds.join(", ")}; canonical graph requires unique identity`,
+        )
     }
 }
 
-export function normalizeHistoricalSidecarBytes(bytes: Uint8Array, raw: readonly WithParts[]): PersistedSessionState {
+export function normalizeHistoricalSidecarBytes(
+    bytes: Uint8Array,
+    raw: readonly WithParts[],
+): PersistedSessionState {
     const text = Buffer.from(bytes).toString("utf8")
-    if (!Buffer.from(text, "utf8").equals(Buffer.from(bytes))) throw new Error("Invalid UTF-8 sidecar")
+    if (!Buffer.from(text, "utf8").equals(Buffer.from(bytes)))
+        throw new Error("Invalid UTF-8 sidecar")
     const parsed = record(JSON.parse(text))
     const version = Object.hasOwn(parsed, "persistedVersion") ? parsed.persistedVersion : 0
-    if (!Number.isSafeInteger(version) || typeof version !== "number" || version < 0 || version > 6) throw new Error("Unsupported historical sidecar version")
+    if (!Number.isSafeInteger(version) || typeof version !== "number" || version < 0 || version > 6)
+        throw new Error("Unsupported historical sidecar version")
     if (version === 6) return normalizeCandidateV6Bytes(bytes)
-    if (["outputRepresentationAuthority", "graph", "session"].some((key) => Object.hasOwn(parsed, key))) throw new Error("Mixed historical/current authority")
+    if (
+        ["outputRepresentationAuthority", "graph", "session"].some((key) =>
+            Object.hasOwn(parsed, key),
+        )
+    )
+        throw new Error("Mixed historical/current authority")
     const logger = new Logger(false)
     const old = decodeLegacySessionBytes(bytes, "historical-upgrade", logger, "original-sidecar")
     const seenBlocks = new Set<number>()
@@ -372,13 +405,16 @@ export function normalizeHistoricalSidecarBytes(bytes: Uint8Array, raw: readonly
         const legacy = old as LegacyPersistedSessionState
         const carrier: LegacyV3MigrationState = {
             manage: { toolIds: new Set(old.manage.toolIds), revisions: {} },
-            extractDistillReplacements: new Map(Object.entries(old.extractDistillReplacements ?? {})),
+            extractDistillReplacements: new Map(
+                Object.entries(old.extractDistillReplacements ?? {}),
+            ),
             overflowWithheldCallIds: new Set(old.overflowWithheldCallIds ?? []),
             lastCompaction: findLastCompactionTimestamp([...raw]),
             pendingLegacyManageMessageIds: legacy.manage.messageIds ?? [],
             legacyPersistedMigrationPending: true,
             compressSummaries: old.compressSummaries,
-            compressJournal: [], legacyCompressedMessageIds: [],
+            compressJournal: [],
+            legacyCompressedMessageIds: [],
             nextCompressBlockId: old.nextCompressBlockId ?? 1,
         }
         migratePersistedStateToV4(carrier, raw, logger)
@@ -400,7 +436,9 @@ export function normalizeHistoricalSidecarBytes(bytes: Uint8Array, raw: readonly
     normalized.persistedVersion = 6
     // The incumbent restore ignored retired top-level fields (for example messageRefs and
     // accumulationCounter). Retain only its serialized projection, not arbitrary old baggage.
-    const projected = Object.fromEntries(Object.entries(normalized).filter(([key]) => oldKeys.includes(key)))
+    const projected = Object.fromEntries(
+        Object.entries(normalized).filter(([key]) => oldKeys.includes(key)),
+    )
     return normalizeCandidateV6Bytes(Buffer.from(JSON.stringify(projected), "utf8"), bytes)
 }
 

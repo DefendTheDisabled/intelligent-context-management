@@ -828,7 +828,10 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         // relieve the `removed`/`held` contradiction check at `:252-254`, never provoke it.
         const outputEffects = exactTopology.outputEffects.filter(
             (effect) =>
-                !(effect.disposition === "surviving-revision" && omitted.has(effect.parentMessageId)),
+                !(
+                    effect.disposition === "surviving-revision" &&
+                    omitted.has(effect.parentMessageId)
+                ),
         )
         // CP-ctx-058 §5.3 step 4 — this walk is ALSO the closure's sibling membership: every
         // `surviving-revision` here is an output this commit prunes in a parent it keeps.
@@ -1182,7 +1185,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         }
         const before = entry.before + (siblingDeltasBySeq.get(Number(seqKey)) ?? 0)
         const credit = Math.max(0, before - boundAfter)
-        ordinaryPerIntent[seqKey] = { before, after: boundAfter, credit }
+        ordinaryPerIntent[seqKey] = { ...entry, before, after: boundAfter, credit }
         nonnegativeManagedCredit += credit
     }
 
@@ -1206,8 +1209,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // provider reading this candidate anchors to, which an unbound plan has no commit for.
     // A target at or before the reading's message was already counted in that reading, so
     // removing it reduces the ESTABLISHED base; a target after it reduces projected growth.
-    const readingOrdinal =
-        reading === null ? -1 : raw.orderedMessageIds.indexOf(reading.messageId)
+    const readingOrdinal = reading === null ? -1 : raw.orderedMessageIds.indexOf(reading.messageId)
     const overflowPerIntent: OverflowCurrencyEffects["perIntent"] = {}
     let preReadingDelta = 0
     let postReadingDelta = 0
@@ -1338,7 +1340,9 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         // allocated IDs is the quiet kind of false this file's notes keep having to correct.
         // (The value is also carried inside `removals` below; a hash covering a datum twice is
         // harmless, whereas a name that misdescribes its contents is not.)
-        allocatedIds: [...compressRecords, ...removalRecords].map((record) => record.createdBlockId),
+        allocatedIds: [...compressRecords, ...removalRecords].map(
+            (record) => record.createdBlockId,
+        ),
         outputRevisions,
         // The topology projection, deliberately NOT the record objects: a record carries the
         // origin proof and integrity fingerprint that are DERIVED from this digest, so
@@ -1412,7 +1416,12 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
             commit,
             ...currentTopology
         } = record
-        record.recordIntegrityFingerprint = computeRecordIntegrityFingerprint({ originProof, currentTopology, currentCommit: commit, forkLineage })
+        record.recordIntegrityFingerprint = computeRecordIntegrityFingerprint({
+            originProof,
+            currentTopology,
+            currentCommit: commit,
+            forkLineage,
+        })
     }
 
     const outputAuthority = structuredClone(state.outputAuthority)
@@ -1424,7 +1433,8 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         else outputAuthority.outputs.revisions[callID] = { renderFrom: 0, revisions: [revision] }
     }
     validateOutputAuthorityCandidateGraph(outputAuthority, raw, {
-        rawMode: "historical", bindingCommit: commitBoundary,
+        rawMode: "historical",
+        bindingCommit: commitBoundary,
         preCommitOmittedMessageIds: preCommitOmitted,
     })
 

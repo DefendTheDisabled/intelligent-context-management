@@ -12,7 +12,11 @@ import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
 // and it is type-only, so this edge is a leaf and closes nothing.
 import { markCounterUsed } from "../accounting/basis-notice"
 import type { SessionState } from "./types"
-import { parseOrdinaryCounterEpoch, LEGACY_STRUCTURE_REVISION, NO_BRIDGE_REVISION } from "./ordinary-counter-epoch"
+import {
+    parseOrdinaryCounterEpoch,
+    isKnownStructureRevision,
+    NO_BRIDGE_REVISION,
+} from "./ordinary-counter-epoch"
 
 export function bodyCounterId(counter: OrdinaryBodyCounterDescriptor): string {
     return JSON.stringify([counter.profileId, counter.algorithmRevision, counter.assetId])
@@ -54,7 +58,10 @@ export function countBody(counter: OrdinaryBodyCounter, text: string | readonly 
         if (!Number.isSafeInteger(count) || count < 0) throw new Error("Invalid body count")
         return count
     } catch (cause) {
-        throw new OrdinaryAccountingError(`Ordinary body count failed (${counter.profileId})`, cause)
+        throw new OrdinaryAccountingError(
+            `Ordinary body count failed (${counter.profileId})`,
+            cause,
+        )
     }
 }
 /**
@@ -78,7 +85,9 @@ export function selectedBodyCounter(state: SessionState): OrdinaryBodyCounter {
 
 export function epochBodyDescriptor(epoch: unknown): OrdinaryBodyCounterDescriptor | null {
     const d = parseOrdinaryCounterEpoch(epoch)
-    return d && d.structureRevision === LEGACY_STRUCTURE_REVISION && d.bridgeRevision === NO_BRIDGE_REVISION
+    return d &&
+        isKnownStructureRevision(d.structureRevision) &&
+        d.bridgeRevision === NO_BRIDGE_REVISION
         ? { profileId: d.bodyProfileId, algorithmRevision: d.algorithmRevision, assetId: d.assetId }
         : null
 }
@@ -243,7 +252,10 @@ export function unwrapCounter(counter: OrdinaryBodyCounter): OrdinaryBodyCounter
     return underlyingCounters.get(counter) ?? counter
 }
 
-export function resolveEpochBodyCounter(state: SessionState, epoch: unknown): OrdinaryBodyCounter | null {
+export function resolveEpochBodyCounter(
+    state: SessionState,
+    epoch: unknown,
+): OrdinaryBodyCounter | null {
     const descriptor = epochBodyDescriptor(epoch)
     const resolved = descriptor
         ? (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).resolveDescriptor(descriptor)

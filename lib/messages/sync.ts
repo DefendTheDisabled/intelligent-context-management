@@ -23,6 +23,7 @@ import {
     estimatePostAnchorGrowth,
     maxRealMessageCreatedAt,
     resolvePostManagementUsage,
+    isAtOrBeforeAnchor,
 } from "../state/post-management-baseline"
 import { OrdinaryAccountingError, resolveEpochBodyCounter } from "../state/ordinary-accounting"
 import { evaluateExitCondition } from "../state/phase-transitions"
@@ -249,10 +250,10 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     const currencyTransition = ordinaryCurrency.relation === "transition"
     const establishingCurrency = ordinaryCurrency.relation === "unestablished"
     const baselineAllowed =
-        !currencyTransition &&
-        (!establishingCurrency || ordinaryCurrency.preserveLegacyBaseline)
+        !currencyTransition && (!establishingCurrency || ordinaryCurrency.preserveLegacyBaseline)
     const baseline = baselineAllowed ? state.contextAwareness.postManagementBaseline : null
     let nextBaseline: PostManagementBaseline | null = baseline
+    let resumedGuardOccupancy: number | null = null
     let provenance: "measured" | "derived"
     let nextCarry: number
     let ranCleanTotal = false
@@ -297,12 +298,23 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         // walk. The narrowing still matters: catching broadly here would convert ANY structural
         // invariant that later brackets this block into a silent conservative step and destroy the
         // evidence it exists to produce. Only a count-time failure is a §5.4 failure.
+        const derivingGuardRelease =
+            state.accumulationNeedsDerive &&
+            baseline.removalGuard &&
+            !isAtOrBeforeAnchor(
+                assistantInfo.id,
+                selectedCreatedAt,
+                baseline.anchorMessageId,
+                baseline.anchorCreatedAt,
+            )
         const walked = ((): { growth: number } | null => {
             try {
                 return {
                     growth: estimatePostAnchorGrowth(
                         state,
-                        messages,
+                        derivingGuardRelease
+                            ? messages.slice(0, messages.indexOf(selected))
+                            : messages,
                         baseline,
                         compressionOmittedMessageIds,
                         ordinaryCounter,
@@ -330,6 +342,12 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             maxRealMessageCreatedAt: maxRealMessageCreatedAt(messages),
         })
         count = resolved.effectiveCount
+        if (derivingGuardRelease && resolved.released) {
+            // Resume reconstructs progress from a saved effective accumulation anchor.
+            // Reconstruct the prior HOLD occupancy, not the provider correction; the
+            // normal positive-delta suppression below does not run on a derive step.
+            resumedGuardOccupancy = baseline.baselineCount + growth
+        }
         // CP-ctx-058 L6b — THE SECOND `resolvePostManagementUsage` AND ITS DIVERGENCE THROW ARE
         // GONE. The throw ("Ordinary and legacy sticky-baseline freshness dispositions diverged")
         // compared the twin's held/released/reconciled disposition against the ordinary one; with
@@ -405,7 +423,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         durableReasons.push("ordinary-counter-epoch-reanchor")
     } else if (state.accumulationNeedsDerive) {
         if (state.accumulationAnchor !== undefined) {
-            nextCounter = Math.max(0, count - state.accumulationAnchor)
+            nextCounter = Math.max(0, (resumedGuardOccupancy ?? count) - state.accumulationAnchor)
         }
         nextNeedsDerive = false
     } else if (ranCleanTotal) {
@@ -424,7 +442,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // double-count a resume-mid-hold RELEASE whose genuine reading exceeds the estimate.
     if (previousTokenCount !== null && !derivedThisStep && !resetsAccumulation) {
         const delta = count - previousTokenCount
-        if (delta > 0) nextCounter += delta
+        if (delta > 0 && !(baseline?.removalGuard && diagBaseline?.released)) nextCounter += delta
     }
 
     // --- mode / interval / capacity precedence ----------------------------
@@ -637,7 +655,9 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     let nextAdvisoryShown = state.contextAwareness.advisoryShown
     const advisoryRearmed =
         !freezeOrdinaryDecisions &&
-        nextAdvisoryShown && policy.thresholds.advisory > 0 && thresholdPct < policy.thresholds.advisory
+        nextAdvisoryShown &&
+        policy.thresholds.advisory > 0 &&
+        thresholdPct < policy.thresholds.advisory
     if (advisoryRearmed) nextAdvisoryShown = false
 
     let nextManagementPhaseShown = state.contextAwareness.managementPhaseShown
@@ -854,7 +874,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
                 // producer never runs (`readingUsable: false` returns above the applier), so nothing
                 // is written and the O value and its basis survive intact — which is exactly the
                 // state R2's binders read to continue the projection in O's own currency.
-                basis: { kind: "establish" },
+                basis: { kind: "establish", removalGuard: nextBaseline?.removalGuard ?? null },
             },
             overflowReasoningCarry: nextCarry,
             activated: nextActivated,

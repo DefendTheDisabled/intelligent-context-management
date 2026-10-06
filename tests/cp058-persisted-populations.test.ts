@@ -22,6 +22,7 @@ import {
 import {
     buildOrdinaryCounterEpoch,
     hasLegacyOrdinaryArithmetic,
+    LEGACY_STRUCTURE_REVISION,
 } from "../lib/state/ordinary-counter-epoch.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import type { OrdinaryBodyCounterDescriptor } from "../lib/accounting/ordinary-body-counter.js"
@@ -192,48 +193,52 @@ async function loadModuleAt(commit: string, entry: string): Promise<any> {
         target: "node24",
         nodePaths: [join(ROOT, "node_modules")],
         logLevel: "silent",
-        plugins: [{
-            name: "exact-git-object-reader",
-            setup(esbuild) {
-                esbuild.onResolve({ filter: /^old:/ }, (args) => ({
-                    path: args.path.slice("old:".length),
-                    namespace: "old",
-                }))
-                esbuild.onResolve({ filter: /.*/, namespace: "old" }, async (args) => {
-                    if (!args.path.startsWith(".")) {
-                        // EXTERNAL, not bundled. Third-party packages reached from `state.ts` are
-                        // CJS (`@anthropic-ai/tokenizer` -> `tiktoken`), and inlining them into an
-                        // ESM bundle produces a `require` shim that dies on `require("path")`.
-                        // Leaving them external also keeps the evidentiary claim exact rather than
-                        // weakening it: ICM's own source still comes from Git-object bytes at the
-                        // commit under test, while its dependencies load from the installed tree —
-                        // which is the tree that build ran against.
-                        return { path: args.path, external: true }
-                    }
-                    const raw = posix.normalize(posix.join(posix.dirname(args.importer), args.path))
-                    // `lib/` mixes extensionless and ESM `.js` specifiers, and the `.js` form has
-                    // no file behind it in the tree — the source is `.ts`. Stripping the extension
-                    // is what lets the bundle resolve at all.
-                    const base = raw.endsWith(".js") ? raw.slice(0, -3) : raw
-                    const candidates = [
-                        raw,
-                        `${raw}.ts`,
-                        `${raw}.json`,
-                        `${base}.ts`,
-                        `${base}.json`,
-                        posix.join(base, "index.ts"),
-                    ]
-                    const path = candidates.find(exists)
-                    if (!path) throw new Error(`Source import not found at ${commit}: ${raw}`)
-                    return { path, namespace: "old" }
-                })
-                esbuild.onLoad({ filter: /.*/, namespace: "old" }, (args) => ({
-                    contents: readGit(args.path),
-                    loader: args.path.endsWith(".json") ? "json" : "ts",
-                    resolveDir: ROOT,
-                }))
+        plugins: [
+            {
+                name: "exact-git-object-reader",
+                setup(esbuild) {
+                    esbuild.onResolve({ filter: /^old:/ }, (args) => ({
+                        path: args.path.slice("old:".length),
+                        namespace: "old",
+                    }))
+                    esbuild.onResolve({ filter: /.*/, namespace: "old" }, async (args) => {
+                        if (!args.path.startsWith(".")) {
+                            // EXTERNAL, not bundled. Third-party packages reached from `state.ts` are
+                            // CJS (`@anthropic-ai/tokenizer` -> `tiktoken`), and inlining them into an
+                            // ESM bundle produces a `require` shim that dies on `require("path")`.
+                            // Leaving them external also keeps the evidentiary claim exact rather than
+                            // weakening it: ICM's own source still comes from Git-object bytes at the
+                            // commit under test, while its dependencies load from the installed tree —
+                            // which is the tree that build ran against.
+                            return { path: args.path, external: true }
+                        }
+                        const raw = posix.normalize(
+                            posix.join(posix.dirname(args.importer), args.path),
+                        )
+                        // `lib/` mixes extensionless and ESM `.js` specifiers, and the `.js` form has
+                        // no file behind it in the tree — the source is `.ts`. Stripping the extension
+                        // is what lets the bundle resolve at all.
+                        const base = raw.endsWith(".js") ? raw.slice(0, -3) : raw
+                        const candidates = [
+                            raw,
+                            `${raw}.ts`,
+                            `${raw}.json`,
+                            `${base}.ts`,
+                            `${base}.json`,
+                            posix.join(base, "index.ts"),
+                        ]
+                        const path = candidates.find(exists)
+                        if (!path) throw new Error(`Source import not found at ${commit}: ${raw}`)
+                        return { path, namespace: "old" }
+                    })
+                    esbuild.onLoad({ filter: /.*/, namespace: "old" }, (args) => ({
+                        contents: readGit(args.path),
+                        loader: args.path.endsWith(".json") ? "json" : "ts",
+                        resolveDir: ROOT,
+                    }))
+                },
             },
-        }],
+        ],
     })
     // CP-ctx-068 T22 - later readers (`01ed438`, `b2cd574`) read `qualified-inventory.json` at
     // import time from their own module's directory (`new URL("./qualified-inventory.json",
@@ -241,7 +246,8 @@ async function loadModuleAt(commit: string, entry: string): Promise<any> {
     // module IS the bundle, so the commit's own inventory bytes are placed beside it. Readers that
     // predate the inventory (`54a33bc`) have no such file and get none.
     const inventory = "lib/accounting/qualified-inventory.json"
-    if (exists(inventory)) writeFileSync(join(evidenceRoot, "qualified-inventory.json"), readGit(inventory))
+    if (exists(inventory))
+        writeFileSync(join(evidenceRoot, "qualified-inventory.json"), readGit(inventory))
     return import(`${pathToFileURL(outfile).href}?commit=${commit}&entry=${entry}`)
 }
 
@@ -251,7 +257,12 @@ async function writeSession(descriptor: OrdinaryBodyCounterDescriptor, registry:
     state.sessionId = `ses_cp058_pop_${Math.random().toString(36).slice(2)}`
     state.modelContextLimit = 1_000_000
     state.contextAwareness.usableCapacity = 1_000_000
-    const epoch = buildOrdinaryCounterEpoch(IDENTITY, counterFor(descriptor))!
+    // These are historical L2b/retained populations, not freshly priced CP065 amounts.
+    const epoch = buildOrdinaryCounterEpoch(
+        IDENTITY,
+        counterFor(descriptor),
+        LEGACY_STRUCTURE_REVISION,
+    )!
     state.ordinaryCounterEpoch = epoch
     state.ordinaryReadingIdentity = IDENTITY
     state.acceptedReadingBinding = {
@@ -306,7 +317,7 @@ async function buildArmedState(descriptor: OrdinaryBodyCounterDescriptor | null,
     // `null` descriptor means the LEGACY route: the epoch is built over the Claude-2 counter, which
     // is exactly what `hasLegacyOrdinaryArithmetic` recognises.
     const counter = descriptor === null ? LEGACY_BODY_COUNTER : counterFor(descriptor)
-    const epoch = buildOrdinaryCounterEpoch(IDENTITY, counter)!
+    const epoch = buildOrdinaryCounterEpoch(IDENTITY, counter, LEGACY_STRUCTURE_REVISION)!
     state.ordinaryCounterEpoch = epoch
     state.ordinaryReadingIdentity = IDENTITY
     state.acceptedReadingBinding = {
@@ -676,7 +687,10 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
             modernSidecar.raw.includes("postManagementBaseline"),
             "CP-ctx-068 R2: the modern sidecar's BYTES now carry the live post-management baseline",
         )
-        assert.equal(modernSidecar.parsed.session.contextAwareness.postManagementBaseline.baselineCount, 12_345)
+        assert.equal(
+            modernSidecar.parsed.session.contextAwareness.postManagementBaseline.baselineCount,
+            12_345,
+        )
         assert.equal(
             modernSidecar.parsed.session.accumulationAnchor,
             7_000,
@@ -713,7 +727,10 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
         // a SHAPE comparison against a sidecar the pre-CP-058 writer actually wrote, in BOTH
         // arithmetic regimes, because a schema difference that appears only under one of them would
         // be invisible to a single-regime check.
-        for (const [label, built] of [["modern", modern], ["legacy", legacy]] as const) {
+        for (const [label, built] of [
+            ["modern", modern],
+            ["legacy", legacy],
+        ] as const) {
             const oldSidecar = await saveAndRead(
                 oldWriter,
                 `${built.state.sessionId}_old`,
@@ -728,22 +745,26 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
             )
             const oldKeys = keyPaths(oldSidecar.parsed)
             const newKeys = keyPaths(newSidecar.parsed)
-            assert.ok(oldKeys.length > 10, `PREMISE (${label}): the key walk actually reached a shape`)
+            assert.ok(
+                oldKeys.length > 10,
+                `PREMISE (${label}): the key walk actually reached a shape`,
+            )
             // CP-ctx-068 R2: on the MODERN route this build now also writes the hold and the
             // anchor - keys the old writer already wrote on the legacy route, inside the same
             // closed v7 codec. Nothing else is new, and the legacy route gains nothing.
-            const r2Keys = label === "modern"
-                ? [
-                      "session.accumulationAnchor",
-                      "session.contextAwareness.postManagementBaseline",
-                      "session.contextAwareness.postManagementBaseline.active",
-                      "session.contextAwareness.postManagementBaseline.anchorCreatedAt",
-                      "session.contextAwareness.postManagementBaseline.anchorMessageId",
-                      "session.contextAwareness.postManagementBaseline.baselineCount",
-                      "session.contextAwareness.postManagementBaseline.baselineUsagePct",
-                      "session.contextAwareness.postManagementBaseline.overflowReasoningCarry",
-                  ]
-                : []
+            const r2Keys =
+                label === "modern"
+                    ? [
+                          "session.accumulationAnchor",
+                          "session.contextAwareness.postManagementBaseline",
+                          "session.contextAwareness.postManagementBaseline.active",
+                          "session.contextAwareness.postManagementBaseline.anchorCreatedAt",
+                          "session.contextAwareness.postManagementBaseline.anchorMessageId",
+                          "session.contextAwareness.postManagementBaseline.baselineCount",
+                          "session.contextAwareness.postManagementBaseline.baselineUsagePct",
+                          "session.contextAwareness.postManagementBaseline.overflowReasoningCarry",
+                      ]
+                    : []
             assert.deepEqual(
                 newKeys.filter((k) => !oldKeys.includes(k)).sort(),
                 r2Keys,
@@ -832,7 +853,8 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
             BASELINE,
         )
         assert.equal(
-            oldSidecar.parsed.session.contextAwareness.postManagementBaseline.overflowReasoningCarry,
+            oldSidecar.parsed.session.contextAwareness.postManagementBaseline
+                .overflowReasoningCarry,
             CARRY,
         )
         // The accumulation anchor rides the SAME `!modernArithmetic` WRITE gate as the baseline
@@ -867,7 +889,10 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
         // CARRY — admitted onto the baseline AND seeded live, which is the pair that rehydrates
         // `lastTokenCount + carry = overflow base`. A restore that kept one and dropped the other
         // would under-project by R_prev on the first held request.
-        assert.equal(restored.contextAwareness.postManagementBaseline?.overflowReasoningCarry, CARRY)
+        assert.equal(
+            restored.contextAwareness.postManagementBaseline?.overflowReasoningCarry,
+            CARRY,
+        )
         assert.equal(restored.contextAwareness.overflowReasoningCarry, CARRY)
         // ⚠ MEASURED, AND IT CORRECTS THE OBVIOUS PREDICTION — the two fields ride the same WRITE
         // gate and DIFFERENT READ gates, so "persisted together" does not mean "restored together".
@@ -931,6 +956,7 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
         modern.ordinaryCounterEpoch = buildOrdinaryCounterEpoch(
             IDENTITY,
             counterFor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR),
+            LEGACY_STRUCTURE_REVISION,
         )!
         assert.equal(
             hasLegacyOrdinaryArithmetic(modern.ordinaryCounterEpoch),
@@ -991,7 +1017,11 @@ describe("CP-ctx-068 T22 - rollback readers admit a modern sidecar carrying anch
         state.accumulationCounter = 5_345
         const sidecar = await saveAndRead(THIS_BUILD_WRITER, state.sessionId, state, messages)
         // Effective anchor: 12,345 - 5,345. Non-round, safe integer.
-        assert.equal(sidecar.parsed.session.accumulationAnchor, 7_000, "PREMISE: the anchor is written")
+        assert.equal(
+            sidecar.parsed.session.accumulationAnchor,
+            7_000,
+            "PREMISE: the anchor is written",
+        )
         assert.equal(
             sidecar.parsed.session.contextAwareness.postManagementBaseline?.baselineCount,
             12_345,
@@ -1004,28 +1034,55 @@ describe("CP-ctx-068 T22 - rollback readers admit a modern sidecar carrying anch
             const registry = await currentRegistry()
             const oldReader = await loadReaderAt(commit)
             const modern = await written(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR, registry)
-            assert.equal(hasLegacyOrdinaryArithmetic(modern.epoch), false, "PREMISE: modern arithmetic")
+            assert.equal(
+                hasLegacyOrdinaryArithmetic(modern.epoch),
+                false,
+                "PREMISE: modern arithmetic",
+            )
             const restored: any = oldReader.createSessionState(registry)
             restored.sessionId = modern.sessionId
-            const decoded = await oldReader.restoreFromPersistence(restored, modern.sessionId, noopLogger, modern.messages)
+            const decoded = await oldReader.restoreFromPersistence(
+                restored,
+                modern.sessionId,
+                noopLogger,
+                modern.messages,
+            )
             assert.ok(decoded, "the rollback reader admits the sidecar")
             assert.equal(restored.persistedStateUnreadable, null, "and does not refuse it")
             assert.equal(restored.accumulationAnchor, undefined, "the modern anchor is cleared")
             assert.equal(restored.accumulationAnchorNeedsReset, true, "and its capture re-armed")
             assert.equal(restored.accumulationNeedsDerive, false)
             assert.equal(restored.accumulationCounter, 0)
-            assert.equal(restored.contextAwareness.postManagementBaseline, null, "the modern hold is not restored")
+            assert.equal(
+                restored.contextAwareness.postManagementBaseline,
+                null,
+                "the modern hold is not restored",
+            )
 
             // CONTROL - the same old reader over a LEGACY sidecar restores both.
             const legacy = await written(null, registry)
-            assert.equal(hasLegacyOrdinaryArithmetic(legacy.epoch), true, "PREMISE: legacy arithmetic")
+            assert.equal(
+                hasLegacyOrdinaryArithmetic(legacy.epoch),
+                true,
+                "PREMISE: legacy arithmetic",
+            )
             const control: any = oldReader.createSessionState(registry)
             control.sessionId = legacy.sessionId
-            assert.ok(await oldReader.restoreFromPersistence(control, legacy.sessionId, noopLogger, legacy.messages))
+            assert.ok(
+                await oldReader.restoreFromPersistence(
+                    control,
+                    legacy.sessionId,
+                    noopLogger,
+                    legacy.messages,
+                ),
+            )
             assert.equal(control.accumulationAnchor, 7_000, "CONTROL: a legacy anchor is restored")
             assert.equal(control.accumulationNeedsDerive, true)
-            assert.equal(control.contextAwareness.postManagementBaseline?.baselineCount, 12_345,
-                "CONTROL: a legacy hold is restored")
+            assert.equal(
+                control.contextAwareness.postManagementBaseline?.baselineCount,
+                12_345,
+                "CONTROL: a legacy hold is restored",
+            )
         })
     }
 })

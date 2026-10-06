@@ -1,8 +1,15 @@
 import { buildRawMessageIndex, classifyOperation } from "./messages/active-representation"
 import { materializeCandidateActiveTable } from "./state/output-authority-candidate-render"
-import { certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } from "./state/current-compression"
+import {
+    certifiedCurrentCompressionSnapshot,
+    type CurrentCompressionSnapshot,
+} from "./state/current-compression"
 import { computeOrderedPartIdsFingerprint } from "./state/fingerprints"
-import type { ActiveOutput, ActiveRepresentationTable, ToolRevisionStreamJournal } from "./state/types"
+import type {
+    ActiveOutput,
+    ActiveRepresentationTable,
+    ToolRevisionStreamJournal,
+} from "./state/types"
 import { SessionState, WithParts } from "./state"
 import { AssistantMessage, UserMessage } from "@opencode-ai/sdk/v2"
 import { Logger } from "./logger"
@@ -114,7 +121,10 @@ export function findFirstProviderReading(messages: readonly WithParts[]): WithPa
  * `overflow-protection.ts` and `hooks.ts` all already depend on it, while `shared-utils.ts`
  * cannot host it — `token-utils` imports THAT, so the arrow would close a cycle.
  */
-export function requiresFullCurrentViewProjection(state: SessionState, messages: WithParts[]): boolean {
+export function requiresFullCurrentViewProjection(
+    state: SessionState,
+    messages: WithParts[],
+): boolean {
     const cutoff = state.contextAwareness.inheritedReadingCutoff
     if (cutoff === undefined) return false
     return !hasEarnedReadingAfter(messages, cutoff)
@@ -550,6 +560,7 @@ export const calculateToolTokenReductions = (
     managedToolIds: string[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     current?: { compression: CurrentCompressionSnapshot; active: ActiveRepresentationTable },
+    pricedMasses?: Record<string, { ordinary: number; framing: number; added: number }>,
 ): Readonly<Record<string, number>> => {
     // Structural overhead: API counts tool_use + tool_result wrappers, base64 IDs, and content
     // block markers not in text content. Recovered only where the successor view holds no
@@ -569,19 +580,39 @@ export const calculateToolTokenReductions = (
     try {
         // Production prune/sweep hand over their certified before-view. The hypothetical
         // successor still materializes separately, over the same raw index and survival memo.
-        const compression = current ? certifiedCurrentCompressionSnapshot(state, messages, current.compression) : undefined
+        const compression = current
+            ? certifiedCurrentCompressionSnapshot(state, messages, current.compression)
+            : undefined
         const raw = compression?.raw ?? buildRawMessageIndex(messages)
-        const compactedCallIds = new Set(raw.orderedToolCallIds.filter((id) => {
-            const location = raw.toolsByCallId.get(id)!
-            return raw.messagesById.get(location.parentMessageId)!.info.time.created < state.lastCompaction
-        }))
+        const compactedCallIds = new Set(
+            raw.orderedToolCallIds.filter((id) => {
+                const location = raw.toolsByCallId.get(id)!
+                return (
+                    raw.messagesById.get(location.parentMessageId)!.info.time.created <
+                    state.lastCompaction
+                )
+            }),
+        )
         const snapshot = {
-            raw, targetCallIds: [...new Set(managedToolIds)],
-            compressionView: compression?.view ?? { omittedMessageIds: compressionOmittedMessageIds, compressedParentCallIds: new Set<string>(), activeBlocks: new Map() },
-            withholdingView: { withheldCallIds: state.overflowWithheldCallIds, storageOnlyCallIds: new Set<string>() },
+            raw,
+            targetCallIds: [...new Set(managedToolIds)],
+            compressionView: compression?.view ?? {
+                omittedMessageIds: compressionOmittedMessageIds,
+                compressedParentCallIds: new Set<string>(),
+                activeBlocks: new Map(),
+            },
+            withholdingView: {
+                withheldCallIds: state.overflowWithheldCallIds,
+                storageOnlyCallIds: new Set<string>(),
+            },
             nativeCompactionView: { compactedCallIds },
         }
-        const before = current?.active ?? materializeCandidateActiveTable({ ...snapshot, state: state.outputAuthority.outputs }, computeOrderedPartIdsFingerprint)
+        const before =
+            current?.active ??
+            materializeCandidateActiveTable(
+                { ...snapshot, state: state.outputAuthority.outputs },
+                computeOrderedPartIdsFingerprint,
+            )
         const revisions: ToolRevisionStreamJournal = { ...state.outputAuthority.outputs.revisions }
         const applicable: string[] = []
         for (const id of snapshot.targetCallIds) {
@@ -590,9 +621,26 @@ export const calculateToolTokenReductions = (
             if (classifyOperation(active, "prune").kind === "reject") continue
             applicable.push(id)
             // Valuation-only successor; never installed or serialized.
-            revisions[id] = { renderFrom: 0, revisions: [{ source: "prune", representation: { kind: "prune" }, commit: { kind: "legacy-unanchored" } }] }
+            revisions[id] = {
+                renderFrom: 0,
+                revisions: [
+                    {
+                        source: "prune",
+                        representation: { kind: "prune" },
+                        commit: { kind: "legacy-unanchored" },
+                    },
+                ],
+            }
         }
-        const after = materializeCandidateActiveTable({ ...snapshot, targetCallIds: applicable, state: { ...state.outputAuthority.outputs, revisions } }, computeOrderedPartIdsFingerprint, compression?.commitSurvives)
+        const after = materializeCandidateActiveTable(
+            {
+                ...snapshot,
+                targetCallIds: applicable,
+                state: { ...state.outputAuthority.outputs, revisions },
+            },
+            computeOrderedPartIdsFingerprint,
+            compression?.commitSurvives,
+        )
         for (const id of applicable) {
             const beforeBody = bodyOf(before.get(id))
             // Defensive: `classifyOperation(..., "prune")` already rejects every bodyless form, so
@@ -620,18 +668,27 @@ export const calculateToolTokenReductions = (
     const result: Record<string, number> = Object.create(null)
     for (const id of new Set(managedToolIds)) {
         let ordinary = 0
+        const mass = { ordinary: 0, framing: 0, added: 0 }
         for (const term of terms.get(id) ?? []) {
             const before = countBody(counter, term.before)
             const after = term.after === undefined ? 0 : countBody(counter, term.after)
             ordinary += Math.max(0, before - after) + (term.structure ?? 0)
+            mass.ordinary += before
+            mass.framing += term.structure ?? 0
+            mass.added += after
         }
+        if (pricedMasses) pricedMasses[id] = mass
         result[id] = ordinary
     }
     return Object.freeze(result)
 }
 
 export const calculateTokensSaved = (
-    state: SessionState, messages: WithParts[], managedToolIds: string[],
+    state: SessionState,
+    messages: WithParts[],
+    managedToolIds: string[],
     compressionOmittedMessageIds: ReadonlySet<string>,
-): number => Object.values(calculateToolTokenReductions(state, messages, managedToolIds, compressionOmittedMessageIds))
-    .reduce((sum, value) => sum + value, 0)
+): number =>
+    Object.values(
+        calculateToolTokenReductions(state, messages, managedToolIds, compressionOmittedMessageIds),
+    ).reduce((sum, value) => sum + value, 0)

@@ -1,7 +1,12 @@
 import { buildManagementActiveView } from "./target-classification"
-import { replayedReasoningComponent, replayedReasoningComponentId, selectReplayedRequestModel } from "./replayed-reasoning"
+import {
+    replayedReasoningComponent,
+    replayedReasoningComponentId,
+    selectReplayedRequestModel,
+} from "./replayed-reasoning"
 import { candidateOverflowRecoverable } from "../state/output-authority-candidate-render"
 import type { ActiveOutput, ActiveRepresentationTable, CanonicalToolPart } from "../state/types"
+import { REMOVAL_GUARD_QUALIFIER } from "../accounting/removal-guard"
 import {
     ensureEnrolledContextAwarenessPolicy,
     resolveReachBackstopPct,
@@ -709,12 +714,11 @@ export function resolveQueueCurrencyIdentity(
                 ? "provider-usage"
                 : "icm-estimate",
         ordinaryCounterEpoch: state.ordinaryCounterEpoch,
-        reading:
-            state.overflowBoundEffects?.reading ?? {
-                messageId: "",
-                stepFinishPartId: "",
-                timeCreated: 0,
-            },
+        reading: state.overflowBoundEffects?.reading ?? {
+            messageId: "",
+            stepFinishPartId: "",
+            timeCreated: 0,
+        },
         overflowCounterId: `overflow-${counter.kind}`,
         provider: transaction ? (transaction.outgoing.providerId ?? "") : (model?.providerID ?? ""),
         model: transaction ? (transaction.outgoing.modelId ?? "") : (model?.modelID ?? ""),
@@ -891,7 +895,7 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
     // and the agent reads them in one place. The marker is the only carrier available:
     // `completeAppliedReset` cleared `resetActive` before this builder ever runs.
     const queueAppliedLine = queueApplied
-        ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first; nothing remains staged.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}`
+        ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first; nothing remains staged.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
         : ""
     const opening = hasWithheld
         ? "ICM withheld the output(s) below after its preflight projection crossed the safety buffer; each call ran and its full output is saved in your harness's session storage:"
@@ -1038,8 +1042,17 @@ export function applyOverflowProtection(
     state.overflowEventThisStep = false
     state.nextRequestEstimate = null
     let active: ActiveRepresentationTable | undefined
-    const resolveActive = (): ActiveRepresentationTable => active ??= resolveUnwithheldActive?.() ?? buildManagementActiveView(state, messages,
-        messages.flatMap((message) => message.parts.flatMap((part) => part.type === "tool" ? [part.callID] : [])), new Set())
+    const resolveActive = (): ActiveRepresentationTable =>
+        (active ??=
+            resolveUnwithheldActive?.() ??
+            buildManagementActiveView(
+                state,
+                messages,
+                messages.flatMap((message) =>
+                    message.parts.flatMap((part) => (part.type === "tool" ? [part.callID] : [])),
+                ),
+                new Set(),
+            ))
     // One resolver, threaded to both region walks. Returns the caller's pre-management verdict
     // when there is one; otherwise classifies the presented array ONCE, on first demand.
     let fallback: AsyncCallbackClassificationMap | undefined
@@ -1081,8 +1094,13 @@ export function applyOverflowProtection(
         recoveryTarget,
         effectiveBoundary,
     } = projection
-    const nextRequestCount = (projected: number) => Math.max(0,
-        projected - projection.components.futureIcmInjection - projection.components.messageIdTags)
+    const nextRequestCount = (projected: number) =>
+        Math.max(
+            0,
+            projected -
+                projection.components.futureIcmInjection -
+                projection.components.messageIdTags,
+        )
     const retainNextRequestEstimate = (projected: number): void => {
         const transaction = boundProjectionTransaction(state)
         state.nextRequestEstimate = {
@@ -1131,7 +1149,8 @@ export function applyOverflowProtection(
         // rewrites an epoch and never claims the unchanged provider base was bytes, which is why
         // `boundProjectionProfile` (the original P) is logged BESIDE the degraded status rather
         // than replaced by it. "No number from X is reported solely as Y."
-        boundProjectionProfile: state.overflowBoundEffects?.transaction?.currency.profile?.profileId ?? null,
+        boundProjectionProfile:
+            state.overflowBoundEffects?.transaction?.currency.profile?.profileId ?? null,
         boundProjectionOrigin: state.overflowBoundEffects?.transaction?.origin ?? null,
         boundProjectionScope: state.overflowBoundEffects?.transaction?.countedScope ?? null,
         ...(degradationLogFields(state.overflowBoundEffects?.transaction?.degradation) ?? {}),
@@ -1848,11 +1867,7 @@ function estimateCurrentProjection(
         // coverage set can never suppress growth for a step it does not belong to.
         coverageFor(boundProjectionTransaction(state)),
     )
-    const messageIdTags = estimateMessageIdTagBudget(
-        state,
-        messages,
-        compressionOmittedMessageIds,
-    )
+    const messageIdTags = estimateMessageIdTagBudget(state, messages, compressionOmittedMessageIds)
     return {
         baseTokens,
         // CP-ICM-reasoning-token-overflow-accounting (§2.5): exact reasoning absent from D, added
@@ -2010,7 +2025,8 @@ function estimatePostReadingGrowthForOverflow(
             // ii-b-2 — added AFTER the degradation branch, never inside it: this term is already a
             // difference of two counted values, so byte-degrading it would mix a measurement with
             // an estimate on the two sides of one subtraction.
-            changedCoveredDelta + reasoningGrowth,
+            changedCoveredDelta +
+            reasoningGrowth,
         imageMediaTokens,
         toolCount,
     }

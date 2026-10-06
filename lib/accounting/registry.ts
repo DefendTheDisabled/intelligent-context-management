@@ -52,6 +52,9 @@ import {
 import { isEnginePendingElsewhere } from "./wasm-asset-engine.js"
 
 import {
+    CLAUDE_GENERATION_CLASS_POLICY_ID,
+    CLAUDE_GENERATION_CLASS_EVIDENCE_REF,
+    claudeGenerationClassProfileFor,
     MODEL_REGISTRATIONS,
     corroboratesReportedApiModelId,
     GPT_GENERATION_CLASS_PATTERN,
@@ -77,17 +80,42 @@ export interface OrdinaryCounterRegistryLogger {
  * A generation-class policy: a labelled proxy that selects a counter WITHOUT claiming exact-model
  * validation. Registered as data so the registry never imports state-bearing `token-utils.ts`.
  */
+export interface ClassProxyMatchContext {
+    readonly corroboration: IdentityCorroboration | null
+    readonly corroboratedApiModelId: string | null
+    readonly claimedApiModelId?: string | null
+}
+
 export interface ClassProxyPolicy {
     readonly id: string
     readonly bodyProfileId: string
     readonly evidenceRef: string
-    matches(identity: OrdinaryCounterLookupIdentity): boolean
+    matches(identity: OrdinaryCounterLookupIdentity, context?: ClassProxyMatchContext): boolean
+    readonly bodyProfileIdFor?: (
+        identity: OrdinaryCounterLookupIdentity,
+        context: ClassProxyMatchContext,
+    ) => string | null
+}
+
+function claudeClassSelection(
+    identity: OrdinaryCounterLookupIdentity,
+    context: ClassProxyMatchContext,
+): string | null {
+    if (
+        context.corroboration?.namespace !== "claude" ||
+        context.corroboration.scope !== "reported-api-model-id"
+    )
+        return null
+    if (context.claimedApiModelId && context.corroboratedApiModelId === null) return null
+    // A corroborated API identity is authoritative even when it declines the class.
+    return claudeGenerationClassProfileFor(context.corroboratedApiModelId ?? identity.modelId)
 }
 
 /**
- * CP-ctx-058 A3 — the production class-proxy set. One policy: the GPT generation class over o200k.
+ * Production class proxies: CP-ctx-058's provider-scoped GPT rule and CP-ctx-065's
+ * corroborated Claude 5+ rule. Neither closes an exact model's qualification cell.
  *
- * PROVIDER-SCOPED, and that is a deliberate TIGHTENING against the overflow path's rule. The overflow
+ * The GPT rule remains PROVIDER-SCOPED, a deliberate TIGHTENING against the overflow path's rule. The overflow
  * resolver matches on model name alone, which is safe there because every arm of that resolver
  * over-projects by construction. Ordinary counting has no such cushion, so matching a name alone would
  * let any gateway serving a model it calls "gpt-6" inherit the o200k qualification from the NAME — the
@@ -95,11 +123,10 @@ export interface ClassProxyPolicy {
  * merge only on corroboration". A non-`openai` provider therefore keeps the incumbent declared
  * fallback, however GPT-like its model id looks.
  *
- * ⚠ AN L4 OBLIGATION THIS DOES NOT DISCHARGE. `id` is the proxy POLICY's identity, and EP-G promises
- * basis text "naming the proxy and its pending confirmation". The class-proxy branch of
- * `decideObservationCounter` currently carries only the executable's `counterId`, so a class proxy
- * still renders naming the counter that counted rather than this policy. L4 owns threading the policy
- * identity through the decision; naming it here is the half that landing needs, not the whole promise.
+ * Claude instead requires corroboration scoped to the reported Claude API identity.
+ * A gateway's echoed name alone earns nothing. `id` identifies the policy, separately
+ * from its executable counter; `decideObservationCounter` carries this classProxyId
+ * to the declared-fallback readout, without representing a proxy as exact qualification.
  */
 export const DEFAULT_CLASS_PROXIES: readonly ClassProxyPolicy[] = Object.freeze([
     Object.freeze({
@@ -112,6 +139,14 @@ export const DEFAULT_CLASS_PROXIES: readonly ClassProxyPolicy[] = Object.freeze(
                 GPT_GENERATION_CLASS_PATTERN.test(identity.modelId.toLowerCase().trim())
             )
         },
+    }),
+    Object.freeze({
+        id: CLAUDE_GENERATION_CLASS_POLICY_ID,
+        bodyProfileId: "claudeUtokV5Opus",
+        evidenceRef: CLAUDE_GENERATION_CLASS_EVIDENCE_REF,
+        matches: (identity: OrdinaryCounterLookupIdentity, context?: ClassProxyMatchContext) =>
+            context !== undefined && claudeClassSelection(identity, context) !== null,
+        bodyProfileIdFor: claudeClassSelection,
     }),
 ])
 
@@ -294,10 +329,18 @@ export async function createOrdinaryCounterRegistry(
     const synchronousFallback = options.synchronousFallback ?? true
     // Snapshot qualification before await as well as runtime dependencies. A rollback can
     // prohibit NEW selection while resolveDescriptor still serves an already-active HOLD.
-    const qualified = new Map(Array.from(options.registrations ?? MODEL_REGISTRATIONS,
-        ([key, registration]) => [key, Object.freeze({ ...registration })] as const))
-    const routes = new Map(Array.from(options.routes ?? ROUTE_REGISTRATIONS,
-        ([key, route]) => [key, Object.freeze({ ...route })] as const))
+    const qualified = new Map(
+        Array.from(
+            options.registrations ?? MODEL_REGISTRATIONS,
+            ([key, registration]) => [key, Object.freeze({ ...registration })] as const,
+        ),
+    )
+    const routes = new Map(
+        Array.from(
+            options.routes ?? ROUTE_REGISTRATIONS,
+            ([key, route]) => [key, Object.freeze({ ...route })] as const,
+        ),
+    )
     const corroborators = new Map(options.providerCorroboration ?? PROVIDER_CORROBORATION)
     const classProxies = Object.freeze([...(options.classProxies ?? DEFAULT_CLASS_PROXIES)])
     // Validate every route's optional trio as a complete group BEFORE any lookup can consult a
@@ -386,7 +429,10 @@ export async function createOrdinaryCounterRegistry(
             synchronous: preparedSynchronously.has(dependencyId),
         })
 
-    const recordFailure = (dependencyId: string, failure: { code: string; reason: string }): void => {
+    const recordFailure = (
+        dependencyId: string,
+        failure: { code: string; reason: string },
+    ): void => {
         // Cached, deliberately: a failed engine is not retried per count. Retrying inside a
         // synchronous counting region is exactly the unbounded work the invariant forbids.
         engineFailures.set(dependencyId, failure)
@@ -574,9 +620,7 @@ export async function createOrdinaryCounterRegistry(
             // still attributed to the dependency it claimed rather than escaping as a defect.
             attributedDependencyId = profile.descriptor.assetId
             publishDependency(
-                new Map([
-                    [profile.descriptor.profileId, validatePrepared(profile, candidate)],
-                ]),
+                new Map([[profile.descriptor.profileId, validatePrepared(profile, candidate)]]),
             )
             injectedDependencies.add(profile.descriptor.assetId)
         } catch (error) {
@@ -718,13 +762,18 @@ export async function createOrdinaryCounterRegistry(
         //    ONLY inside a corroboration scope this route actually records. A first-party direct
         //    provider corroborates what it reports; a gateway echoing a familiar model name does
         //    not, and must never inherit that model's qualification.
-        const corroboration = route ? route.corroboration : corroborators.get(identity.providerId) ?? null
+        const corroboration = route
+            ? route.corroboration
+            : (corroborators.get(identity.providerId) ?? null)
         const claimedApiModelId = route?.apiModelId ?? identity.apiModelId
         // The gate is whether the corroboration COVERS this claim, not whether a record exists — and
         // "covers" now includes the IDENTITY NAMESPACE. A first-party provider vouches only for the
         // identities it serves, so an `openai` route reporting `claude-opus-5` no longer reaches the
         // Claude registration here; it falls through to the class policy or the declared fallback.
-        if (corroboratesReportedApiModelId(corroboration, claimedApiModelId) && claimedApiModelId !== null) {
+        if (
+            corroboratesReportedApiModelId(corroboration, claimedApiModelId) &&
+            claimedApiModelId !== null
+        ) {
             const registration = qualified.get(claimedApiModelId)
             const own = registration === undefined ? null : modelQualificationOf(registration)
             if (own) {
@@ -777,12 +826,39 @@ export async function createOrdinaryCounterRegistry(
 
         // 3. CLASS PROXY. A labelled generation-class match, never promoted to exact-model
         //    validation and never closing that model's qualification cell.
+        // A recognizable configured Claude identity may supply a class hint when no API id
+        // was reported, but may not bypass that same identity's explicit withdrawal.
+        if (
+            claimedApiModelId === null &&
+            corroboration?.namespace === "claude" &&
+            corroboration.scope === "reported-api-model-id" &&
+            qualified.get(identity.modelId)?.admission === "unavailable"
+        ) {
+            return {
+                kind: "fallback",
+                value: fallback(
+                    `model ${identity.modelId} is registered but not admitted`,
+                    "registered-not-admitted",
+                ),
+            }
+        }
         for (const policy of classProxies) {
-            if (!policy.matches(identity)) continue
+            const context: ClassProxyMatchContext = {
+                corroboration,
+                claimedApiModelId,
+                corroboratedApiModelId: corroboratesReportedApiModelId(
+                    corroboration,
+                    claimedApiModelId,
+                )
+                    ? claimedApiModelId
+                    : null,
+            }
+            if (!policy.matches(identity, context)) continue
             return {
                 kind: "association",
                 value: {
-                    bodyProfileId: policy.bodyProfileId,
+                    bodyProfileId:
+                        policy.bodyProfileIdFor?.(identity, context) ?? policy.bodyProfileId,
                     admission: "class-proxy",
                     evidenceRef: policy.evidenceRef,
                     basis: "class-proxy",

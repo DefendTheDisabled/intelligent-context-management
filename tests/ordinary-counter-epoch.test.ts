@@ -39,8 +39,8 @@ const exact = (modelId = "opus-alias", apiModelId = "claude-opus-5") => ({
 })
 
 describe("CP-ctx-053 Phase A — canonical ordinary counter epoch", () => {
-    it("renders the exact seven-member incumbent vector", () => {
-        const epoch = buildOrdinaryCounterEpoch(exact())
+    it("renders the exact seven-member historical incumbent vector without relabelling", () => {
+        const epoch = buildOrdinaryCounterEpoch(exact(), undefined, LEGACY_STRUCTURE_REVISION)
         assert.equal(
             epoch,
             ORDINARY_EPOCH_PREFIX +
@@ -238,11 +238,29 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
         state.sessionId = "ses_bound"
         state.modelLimitsFor = { ...previous, apiModelId: null }
         state.ordinaryCounterEpoch = buildOrdinaryCounterEpoch(previous)
-        state.acceptedReadingBinding = { sessionId: state.sessionId,
-            reading: { messageId: "a1", timeCreated: 100 }, identity: previous }
-        const messages: any[] = [{ info: { id: "a1", role: "assistant", time: { created: 100 },
-            providerID: previous.providerId, modelID: previous.modelId, tokens: { output: 1 } }, parts: [] }]
-        const resolved = observeReadingCurrency(state, messages, selectProviderReading(messages)!)!.identity
+        state.acceptedReadingBinding = {
+            sessionId: state.sessionId,
+            reading: { messageId: "a1", timeCreated: 100 },
+            identity: previous,
+        }
+        const messages: any[] = [
+            {
+                info: {
+                    id: "a1",
+                    role: "assistant",
+                    time: { created: 100 },
+                    providerID: previous.providerId,
+                    modelID: previous.modelId,
+                    tokens: { output: 1 },
+                },
+                parts: [],
+            },
+        ]
+        const resolved = observeReadingCurrency(
+            state,
+            messages,
+            selectProviderReading(messages)!,
+        )!.identity
 
         assert.deepEqual(resolved, previous)
         assert.equal(
@@ -330,8 +348,14 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
             classifyOrdinaryEpochRelation(unresolved, resolved, resolvedIdentity, true),
             "refinement",
         )
-        assert.equal(classifyOrdinaryEpochRelation(unresolved, resolved, resolvedIdentity), "transition")
-        assert.equal(classifyOrdinaryEpochRelation(resolved, unresolved, unresolvedIdentity, true), "transition")
+        assert.equal(
+            classifyOrdinaryEpochRelation(unresolved, resolved, resolvedIdentity),
+            "transition",
+        )
+        assert.equal(
+            classifyOrdinaryEpochRelation(resolved, unresolved, unresolvedIdentity, true),
+            "transition",
+        )
         assert.equal(
             classifyOrdinaryEpochRelation(
                 resolved,
