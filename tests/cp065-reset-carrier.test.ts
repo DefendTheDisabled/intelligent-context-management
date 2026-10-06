@@ -25,6 +25,7 @@ import { withLegacyProtection } from "./legacy-protection-fixture.js"
 import { createChatMessageTransformHandler, updateContextUsage } from "../lib/hooks.js"
 import { assignMessageRefs } from "../lib/message-ids.js"
 import { createPruneTool } from "../lib/tools/prune.js"
+import { createExecuteTool } from "../lib/tools/execute.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
 import { handleReset } from "../lib/commands/reset.js"
 import { handleInitManagement } from "../lib/commands/init-management.js"
@@ -1490,5 +1491,221 @@ describe("CP-ctx-065 §6 — restart", () => {
         assert.equal(restored.resetActive, true)
         assert.equal(restored.resetCarrier.invoker.callId, "call-reset-2")
         assert.equal(occurrences(second, HEADING), 1, "a new method-bearing result")
+    })
+})
+
+// --- §12.1 coverage-map rows Z3 and Z4: ICM level, with a fake H2 notice writer -------------
+
+/** A fake H2 writer under `"refuse"`: it accepts and records every stored notice. */
+function noticeWriter(): { input: any; writes: any[] } {
+    const writes: any[] = []
+    return {
+        writes,
+        input: {
+            notices: {
+                requestOnly: "refuse",
+                store: async (notice: any) => {
+                    writes.push(notice)
+                    return "stored"
+                },
+            },
+        },
+    }
+}
+
+// CP §8.11's stored variant - wording a request-only directive never carries.
+const STORED_LICENSED_CLOSE = "When ICM wrote this, management tools were licensed;"
+const STORED_AS_OF = "All of this is as of that request;"
+const STORED_QUEUE_APPLIED = "was applied first, leaving nothing staged."
+const ENDED_LOG = "Reset elevation ended - protocol not presented"
+const DROPPED_LOG = "Reset first-presentation check dropped - its episode already ended"
+
+/**
+ * The overflow directive's own block within a composed notice. An ordinary capacity entry
+ * directive in the same notice also says "Management tools are licensed;", so the wording
+ * checks read this block alone.
+ */
+function overflowBlock(text: string): string {
+    const start = text.indexOf(OVERFLOW_HEAD)
+    if (start < 0) return ""
+    const end = text.indexOf("</system-reminder>", start)
+    return text.slice(start, end < 0 ? undefined : end)
+}
+
+describe("§12.1 Z3 - the reset result withheld by overflow, under stored delivery", () => {
+    for (const [label, managementPhase, holder] of [
+        [
+            "capacity holds the phase, after overflow applied the queue",
+            undefined,
+            "capacity-threshold",
+        ],
+        ["overflow holds the phase, capacity phases off", 0, "overflow"],
+    ] as const) {
+        it(`ONE STORED NOTICE carries the disclosure and §8.11's stored overflow directive; no request-only tail; applied edits, the count and the held phase stay (${label})`, async () => {
+            const config = transformConfig("cyclic", managementPhase)
+            const logger = captureLogger()
+            const state = sessionState()
+            const stored = await startReset(state, config, logger)
+            const appliesQueue = holder === "capacity-threshold"
+            // Over the 998,000 trigger. With the queue, the applied relief prune still leaves the
+            // projection over it and the count above reset's completion target; either way the
+            // reset call's result is the only withholdable text tool output.
+            const messages = appliesQueue
+                ? view([reliefPart(10_000), resetPart(stored)], {
+                      total: 960_000,
+                      reasoning: 100_000,
+                  })
+                : view([resetPart(stored)], { total: 850_000, reasoning: 148_500 })
+            if (appliesQueue) await stageReliefPrune(state, config, logger, messages)
+            const resetCountBefore = state.resetCount
+            const cycleBefore = state.contextAwareness.managementCycleCount
+            const messageCount = messages.length
+            const writer = noticeWriter()
+
+            await prepare(state, config, messages, logger, writer.input)
+
+            // The input this row names: overflow actually withheld the reset result, here.
+            assert.ok(state.overflowWithheldCallIds.has(RESET_CALL), "precondition: withheld")
+            const ended = logged(logger, ENDED_LOG)
+            assert.equal(ended.length, 1)
+            assert.equal(ended[0].data.cause, "method-absent")
+
+            // ONE composed stored notice carries both, the disclosure first.
+            assert.equal(writer.writes.length, 1, "one store for this preparation")
+            const notice = writer.writes[0]
+            assert.equal(notice.producer, "icm")
+            assert.equal(notice.kind, "event")
+            assert.equal(occurrences(notice.text, NOT_PRESENTED_DIRECTIVE), 1)
+            assert.equal(occurrences(notice.text, OVERFLOW_HEAD), 1)
+            assert.ok(notice.text.indexOf(NOT_PRESENTED) < notice.text.indexOf(OVERFLOW_HEAD))
+            const directive = overflowBlock(notice.text)
+            assert.ok(
+                directive.includes(`bash (call ${RESET_CALL})`),
+                "it lists the withheld result",
+            )
+            assert.ok(directive.includes(STORED_AS_OF), "§8.11's as-of sentence")
+            assert.ok(directive.includes(STORED_LICENSED_CLOSE), "§8.11's stored closing line")
+            assert.ok(!directive.includes(LICENSED_CLOSE), "not the request-only closing line")
+            assert.ok(!directive.includes(RESET_COMPLETED_CLOSE))
+            assert.ok(!notice.text.includes(AVAILABLE), "no availability notice beside it")
+            assert.ok(!notice.text.includes(NO_MANAGEMENT_CLOSE), "nothing closed the phase")
+            assert.ok(notice.text.includes("ICM · MANAGEMENT PHASE · cycle"), "the phase line")
+            assert.ok(!notice.text.includes("· reset"), "decided as without reset")
+            assert.equal(notice.text.includes("· overflow"), holder === "overflow")
+
+            // No request-only tail: nothing was appended to, or written into, the request.
+            assert.equal(messages.length, messageCount)
+            const requestText = injectedText(messages)
+            assert.ok(!requestText.includes("Reset inactive"))
+            assert.ok(!requestText.includes(OVERFLOW_HEAD))
+
+            // Applied edits and the count stay; the phase stays held by capacity or overflow.
+            assert.equal(state.resetCount, resetCountBefore, "no completion is recorded")
+            assert.equal(state.contextAwareness.managementCycleCount, cycleBefore)
+            if (appliesQueue) {
+                assert.equal(state.overflowQueueAppliedThisStep?.opCount, 1, "precondition")
+                assert.equal(state.overflowQueueAppliedThisStep?.completedReset, false)
+                assert.ok(directive.includes(STORED_QUEUE_APPLIED), "§8.11's queue line")
+                assert.equal(
+                    state.outputAuthority.outputs.revisions["call-relief"].revisions.at(-1)
+                        .representation.kind,
+                    "prune",
+                    "the applied prune stays",
+                )
+            }
+            assert.equal(state.resetActive, false)
+            assert.equal(state.allPromoted, false)
+            assert.equal(state.overflowEventThisStep, true)
+            assert.ok(state.lastOverflowProjection, "the projection is kept")
+            assert.equal(state.contextAwareness.managementPhaseActive, true)
+            assert.equal(state.phaseReason, holder)
+        })
+    }
+})
+
+describe("§12.1 Z4 - a cancelled episode's pending first-presentation check", () => {
+    /**
+     * Compact under stored delivery, resolved by a real preparation, then an admitted reset whose
+     * call failed before the hook: its first presentation is still pending, and a check that ran
+     * on this view would end the elevation and disclose.
+     */
+    async function pendingCompactReset(logger: any): Promise<{ config: any; state: any }> {
+        const config = transformConfig("compact")
+        const state = sessionState()
+        await prepare(state, config, view([]), logger, modeInput("compact"))
+        assert.equal(state.resolvedMode, "compact", "precondition: compact is the effective mode")
+        await startReset(state, config, logger)
+        assert.equal(state.resetCarrier.presentationPending, true, "precondition: check pending")
+        return { config, state }
+    }
+
+    it("CANCELLED BY THE COMPACT EMPTY EXECUTE: the next real preparation drops the check - no false disclosure, no accounting change, no failure log", async () => {
+        const logger = captureLogger()
+        const { config, state } = await pendingCompactReset(logger)
+        // The real cancellation: execute-management with an empty queue below compact capacity
+        // closes the reset phase as an unapplied cancellation, between preparations.
+        const executed = await (
+            createExecuteTool({
+                client: fakeClient(),
+                config,
+                logger,
+                getState: () => state,
+                workingDirectory: "",
+            } as any) as any
+        ).execute({}, { sessionID: SES, messageID: "a-001", callID: "call-exec" })
+        assert.equal(executed, "Queue is empty — management phase closed.")
+        assert.equal(state.resetActive, false, "precondition: the episode was cancelled")
+        assert.equal(state.resetCarrier?.presentationPending, true, "precondition: still pending")
+        const resetCountBefore = state.resetCount
+        const cycleBefore = state.contextAwareness.managementCycleCount
+        const evidenceBefore = state.capacityManagementOccurred
+        const accountingBefore = logged(logger, "Context usage updated").length
+        const mark = logger.entries.length
+
+        const text = await prepare(
+            state,
+            config,
+            view([resetPart(null)]),
+            logger,
+            modeInput("compact"),
+        )
+
+        assert.equal(logged(logger, DROPPED_LOG).length, 1, "the check is dropped")
+        assert.equal(logged(logger, ENDED_LOG).length, 0, "no failure log")
+        assert.equal(state.resetCarrier, null)
+        assert.ok(!text.includes("Reset inactive"), "no false disclosure")
+        assert.equal(state.resetCount, resetCountBefore)
+        assert.equal(state.contextAwareness.managementCycleCount, cycleBefore)
+        assert.equal(state.capacityManagementOccurred, evidenceBefore)
+        assert.equal(
+            logged(logger, "Context usage updated").length,
+            accountingBefore + 1,
+            "one ordinary accounting pass",
+        )
+        assert.deepEqual(
+            logger.entries.slice(mark).filter((e: any) => e.level === "error"),
+            [],
+        )
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+    })
+
+    it("CONTROL: the same preparation with the episode still active runs the check - it ends the elevation and discloses", async () => {
+        const logger = captureLogger()
+        const { config, state } = await pendingCompactReset(logger)
+
+        const text = await prepare(
+            state,
+            config,
+            view([resetPart(null)]),
+            logger,
+            modeInput("compact"),
+        )
+
+        assert.equal(logged(logger, DROPPED_LOG).length, 0)
+        const ended = logged(logger, ENDED_LOG)
+        assert.equal(ended.length, 1, "the check ran")
+        assert.equal(ended[0].data.cause, "call-not-completed")
+        assert.equal(state.resetActive, false)
+        assert.equal(occurrences(text, NOT_PRESENTED_DIRECTIVE), 1)
     })
 })
