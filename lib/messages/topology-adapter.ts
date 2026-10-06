@@ -70,7 +70,7 @@ export interface TopologyAdapterInput {
     readonly state: SessionState
     /** §2.1's pipeline point: post-management, post-overflow, pre-ICM-injection. */
     readonly presented: readonly WithParts[]
-    /** Pre-management stored array: fixed endpoints and B1's configured request identity. */
+    /** Pre-management stored array: fixed endpoints and B1's legacy request-identity fallback. */
     readonly raw: readonly WithParts[]
     readonly activeTable: ActiveRepresentationTable
     /**
@@ -366,7 +366,7 @@ export function buildTopologyView(input: TopologyAdapterInput): TopologyView {
     // --- the census over the PRESENTED array --------------------------------------------------
     const censusInput: CensusInput = {
         messages: presented,
-        requestModel: selectReplayedRequestModel(raw),
+        requestModel: selectReplayedRequestModel(raw, state.requestContext?.servingModel),
         activeTable,
         activeBlocks,
         callbacks,

@@ -2690,7 +2690,10 @@ export function createChatMessageTransformHandler(
         }
 
         await checkSession(state, slog, output.messages)
-        state.replayedRequestModel = selectReplayedRequestModel(output.messages)
+        state.replayedRequestModel = selectReplayedRequestModel(
+            output.messages,
+            state.requestContext.servingModel,
+        )
         state.overflowQueueAppliedThisStep = undefined
 
         // MED-2 (CP-ICM-sticky-baseline-accounting): a restore rehydrated a baseline without a

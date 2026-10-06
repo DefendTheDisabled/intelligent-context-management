@@ -225,7 +225,7 @@ export function estimatePostAnchorGrowth(
     const contents: string[] = []
     let messageCount = 0
     let reasoningTokens = 0
-    const requestModel = selectReplayedRequestModel(messages)
+    const requestModel = selectReplayedRequestModel(messages, state.requestContext?.servingModel)
     const unwithheldActive =
         state.overflowWithheldCallIds.size > 0
             ? buildManagementActiveView(state, messages, state.overflowWithheldCallIds, new Set())

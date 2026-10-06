@@ -1224,7 +1224,7 @@ export function sumRemovedMessages(
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter: OrdinaryBodyCounter = activeOrdinaryCounter(state),
     unwithheldActive?: ActiveRepresentationTable,
-    requestModel: ReplayedRequestModel | null = selectReplayedRequestModel(messages),
+    requestModel: ReplayedRequestModel | null = selectReplayedRequestModel(messages, state.requestContext?.servingModel),
 ): number {
     const collected = collectRemovedMass(
         state,
@@ -1276,7 +1276,7 @@ export function collectRemovedMass(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     unwithheldActive?: ActiveRepresentationTable,
-    requestModel: ReplayedRequestModel | null = selectReplayedRequestModel(messages),
+    requestModel: ReplayedRequestModel | null = selectReplayedRequestModel(messages, state.requestContext?.servingModel),
 ): CollectedRemovedMass {
     const contents: string[] = []
     const ordinaryContents: string[] = []
@@ -1583,7 +1583,7 @@ export function computeLiveRemoved(
     // current membership can recover what was absorbed, because the old value is not observable
     // from the surviving array. Removing the dependency is what makes the figure queue-independent
     // and therefore correct under every one of those transitions.
-    const requestModel = selectReplayedRequestModel(rawMessages)
+    const requestModel = selectReplayedRequestModel(rawMessages, state.requestContext?.servingModel)
     const collected = collectRemovedMass(
         estimateState,
         removedIds,

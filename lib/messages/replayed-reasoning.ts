@@ -1,5 +1,6 @@
 import type { WithParts } from "../state/types"
 import { isCompleteClosurePair } from "./closure-record"
+import { isNoticeMessage } from "./notice"
 import { isIcmGeneratedMessage } from "./utils"
 
 export interface ReplayedRequestModel {
@@ -25,14 +26,18 @@ function compareChronological(a: WithParts, b: WithParts): number {
     return a.info.id < b.info.id ? -1 : a.info.id > b.info.id ? 1 : 0
 }
 
-/** This selector is deliberately independent of the array-order turn selectors. */
+/** H4's serving tuple (or its cached result) wins; only its absence reaches the chronological
+ * history fallback. Replay compatibility is independent of the bound E/P counter currencies. */
 export function selectReplayedRequestModel(
     messages: readonly WithParts[],
+    suppliedRequestModel?: ReplayedRequestModel | null,
 ): ReplayedRequestModel | null {
+    if (suppliedRequestModel) return { ...suppliedRequestModel }
     let latest: WithParts | undefined
     for (const message of messages) {
         if (
             message.info.role !== "user" ||
+            isNoticeMessage(message) ||
             isIcmGeneratedMessage(message) ||
             isCompleteClosurePair(message)
         )
