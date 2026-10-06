@@ -28,6 +28,7 @@ let restoreFromPersistence: any
 let createSessionState: any
 let createLegacySessionState: any
 let establishTestOrdinaryEpoch: any
+let establishTestAcceptedReading: any
 let observeTestReadingRequest: any
 let buildOrdinaryCounterEpoch: any
 let LEGACY_STATS_EPOCH: string
@@ -123,6 +124,7 @@ before(async () => {
     const epochFixture = await import("./ordinary-epoch-fixture.js")
     const epochModule = await import("../lib/state/ordinary-counter-epoch.js")
     establishTestOrdinaryEpoch = epochFixture.establishTestOrdinaryEpoch
+    establishTestAcceptedReading = epochFixture.establishTestAcceptedReading
     observeTestReadingRequest = epochFixture.observeTestReadingRequest
     buildOrdinaryCounterEpoch = epochModule.buildOrdinaryCounterEpoch
     LEGACY_STATS_EPOCH = epochModule.LEGACY_STATS_EPOCH
@@ -1972,6 +1974,11 @@ describe("save-side cadence integration (F5)", () => {
                 parts: [{ type: "step-finish", id: "sf-a2" }],
             },
         ]
+        Object.assign(messages.at(-1)!.info, {
+            providerID: state.ordinaryReadingIdentity.providerId,
+            modelID: state.ordinaryReadingIdentity.modelId,
+        })
+        establishTestAcceptedReading(state, messages.at(-1)!)
 
         const applied = applyQueueOnOverflowPreflight(
             state,

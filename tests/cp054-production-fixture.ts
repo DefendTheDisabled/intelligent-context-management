@@ -146,8 +146,56 @@ export function productionFixture(options: {
             await epochFixture.establishExactOwningCurrency(state, [messageID], identity)
         }
     }
+    // A scalar overwrite is not a provider reading. Tests establishing a new measured basis
+    // after an application append an actual response, record its request and run real sync.
+    // Keep imports lazy: the pinned v6 overlay does not have these current-currency helpers.
+    let readingSequence = 0
+    const freshReading = async (count: number) => {
+        assert.ok(epochFixture, "fresh readings use the current producer, not the historical overlay")
+        assert.ok(count > 1)
+        const id = `fresh-reading-${++readingSequence}`
+        const created = Math.max(...raw.map((m) => m.info.time.created)) + 1
+        const tokens = { input: count - 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
+        const reading = message(id, created, [
+            { id: `prt_${id}_start`, type: "step-start" },
+            { id: `prt_${id}_finish`, type: "step-finish", tokens },
+        ])
+        Object.assign(reading.info, { sessionID: state.sessionId, providerID: identity.providerId,
+            modelID: identity.modelId, tokens })
+        raw.push(reading)
+        await epochFixture.observeTestReadingRequest(state, id, identity)
+        // This fixture accepts a response; it does NOT prepare an outgoing request. The full
+        // hook also caches that request's P transaction, which is the wrong observation here.
+        // Use the same ordinary producer/applier, including its journal reconciliation.
+        const { selectProviderReading, computeReconciliation } = await import("../lib/messages/sync.js")
+        const { observeReadingCurrency } = await import("../lib/state/reading-provenance.js")
+        const { applyContextUsageTransition } = await import("../lib/hooks.js")
+        const { ensureEnrolledContextAwarenessPolicy } = await import("../lib/config.js")
+        const { computeJournalReconciliation } = await import("../lib/messages/journal-reconciliation.js")
+        const { resolveOverflowCounter } = await import("../lib/messages/overflow-protection.js")
+        const { deriveCurrentCompressionSnapshot } = await import("../lib/messages/apply-management.js")
+        const selected = selectProviderReading(raw)
+        assert.ok(selected)
+        const policy = ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness, () => {})
+        assert.ok(policy)
+        const counter = resolveOverflowCounter(config, raw)
+        const currency = observeReadingCurrency(state, raw, selected)
+        assert.ok(currency, "the actual usage-bearing response has ordinary currency")
+        const outcome = computeReconciliation({
+            state, config, policy, messages: raw, selectedReading: selected,
+            compressionOmittedMessageIds: deriveCurrentCompressionSnapshot(state, raw).view.omittedMessageIds,
+            isNewTurn: false, ordinaryCurrency: currency,
+            journalReconciliation: (cutoff) => computeJournalReconciliation({ state, messages: raw, counter, cutoff }),
+        })
+        assert.ok(outcome.readingUsable)
+        applyContextUsageTransition(state, outcome.transition)
+        assert.equal(state.acceptedReadingBinding?.reading.messageId, id, "the actual response was accepted")
+        assert.equal(state.contextAwareness.postManagementBaseline, null, "the new response releases any old HOLD")
+        assert.equal(state.contextAwareness.lastTokenCount, count)
+        return reading
+    }
     return {
-        state, config, logger, events, context, callContext, ref, outputRef, ready, own, accept,
+        state, config, logger, events, context, callContext, ref, outputRef, ready, own, accept, freshReading,
         get raw() { return raw }, set raw(value: WithParts[]) { raw = value },
         async compress(preserve: string[] = [], start = "R1", end = "R2", second = false, summary = "SUMMARY PROOF") {
             ready()

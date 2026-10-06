@@ -61,6 +61,7 @@ import {
 import { serializeCandidateV7 } from "../lib/state/output-authority-transaction-candidate.js"
 import { historicalV6Snapshot } from "./output-authority-fixtures.js"
 import { hostSessionClient } from "./host-session-fixture.js"
+import { establishTestAcceptedReading } from "./ordinary-epoch-fixture.js"
 import type {
     ActiveRepresentationTable,
     AuthoredMutationKey,
@@ -573,6 +574,18 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
             basis: { kind: "establish" },
         })
         const messages = queueMessages(preflightState)
+        const reading = messages[1]
+        assert.ok(reading.info.role === "assistant")
+        reading.info.tokens.input = 998_999
+        establishTestAcceptedReading(preflightState, reading)
+        const growth = estimatePostAnchorGrowth(preflightState, messages, {
+            active: true, baselineCount: 999_000, baselineUsagePct: 100,
+            anchorMessageId: "m1", anchorCreatedAt: 200, overflowReasoningCarry: 0,
+        }, new Set(), selectedBodyCounter(preflightState), true)
+        // m2 has four tools, each with input {} and body "body", plus one message frame.
+        assert.equal(growth, 4 * (countBody(selectedBodyCounter(preflightState), "{}") +
+            countBody(selectedBodyCounter(preflightState), "body")) + 4)
+        assert.equal(growth, 12)
         stageOperation(preflightState, {
             tool: "prune",
             plannedDelta: 999,
@@ -612,7 +625,7 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
         )
         assert.equal(
             preflightState.contextAwareness.lastTokenCount,
-            999_000 - applied.preAnchorDelta,
+            999_000 + growth - applied.totalDelta,
         )
         assert.equal(preflightState.stagedOps.length, 0)
     })

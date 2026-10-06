@@ -55,17 +55,19 @@ export function guardRemovalApplication(
     growth: number,
     accounting: ScopedRemovalAccounting,
     postRemovalBasis = growth,
+    preRemovalBasis = base,
 ): RemovalAdjustment {
     const scopedDebit = (scope: RemovalScope, reasoning: boolean) =>
         scope.removed.ordinary + scope.removed.framing + (reasoning ? scope.removed.reasoning : 0)
     const contradictory = (reasoning: boolean) =>
-        scopedDebit(accounting.pre, reasoning) > base ||
+        scopedDebit(accounting.pre, reasoning) > preRemovalBasis ||
         scopedDebit(accounting.post, reasoning) > Math.max(0, postRemovalBasis) ||
         // A continued projection can already hold post-reading content in its base. Its
         // gross priced footprint is the debit basis; net re-pricing is still the count's
         // growth. The combined check prevents those overlapping budgets buying two debits.
-        scopedDebit(accounting.pre, reasoning) + scopedDebit(accounting.post, reasoning) >
-            base + growth
+        (scopedDebit(accounting.pre, reasoning) + scopedDebit(accounting.post, reasoning) > 0 &&
+            scopedDebit(accounting.pre, reasoning) + scopedDebit(accounting.post, reasoning) >=
+                base + growth)
     const contradicted = contradictory(true)
     const omitReasoning =
         contradicted &&

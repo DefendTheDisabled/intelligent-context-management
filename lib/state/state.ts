@@ -695,9 +695,6 @@ export async function restoreFromPersistence(
                 anchorMessageId: pb.anchorMessageId,
                 anchorCreatedAt: pb.anchorCreatedAt,
                 overflowReasoningCarry: pb.overflowReasoningCarry,
-                ...(pb.removalGuard && typeof pb.removalGuard.degraded === "boolean"
-                    ? { removalGuard: { ...pb.removalGuard } }
-                    : {}),
             }
             setContextCount(state, {
                 count: pb.baselineCount,

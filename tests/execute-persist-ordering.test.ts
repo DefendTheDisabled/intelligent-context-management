@@ -6,7 +6,7 @@ import { readFile, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createTestSessionState as createSessionState, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
+import { createTestSessionState as createSessionState, TEST_ORDINARY_READING, establishTestAcceptedReading } from "./ordinary-epoch-fixture.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import {
     installStagedQueue,
@@ -157,6 +157,13 @@ function toolClient(rawMessages: any[]): any {
 }
 
 function manageToolContext(state: SessionState, rawMessages: any[]): any {
+    // The real execute cases must reach the writer/fence, not fail on an unqualified 1.2K
+    // reading beside their seeded 50K scalar. Do not repair deliberately sessionless states.
+    if (state.sessionId && !state.acceptedReadingBinding) {
+        const reading = rawMessages.find((m) => m.info.id === "a1")
+        reading.info.tokens.input = state.contextAwareness.lastTokenCount! - reading.info.tokens.output
+        establishTestAcceptedReading(state, reading)
+    }
     return {
         client: toolClient(rawMessages),
         config: makeConfig(),

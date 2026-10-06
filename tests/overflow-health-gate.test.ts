@@ -6,7 +6,7 @@ import { buildManagementActiveView } from "../lib/messages/target-classification
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { join } from "node:path"
-import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
+import { createTestSessionState as createSessionState, establishTestAcceptedReading, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
@@ -79,8 +79,10 @@ function messages(): any[] {
             info: {
                 id: "a1",
                 role: "assistant",
+                providerID: TEST_ORDINARY_READING.providerId,
+                modelID: TEST_ORDINARY_READING.modelId,
                 time: { created: 200 },
-                tokens: { input: 900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+                tokens: { input: 49_900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
             },
             parts: [{ type: "step-finish", id: "sf1" }, { type: "tool", id: "p-c1", callID: "c1", tool: "read", state: { status: "completed", input: {}, output: "raw" } }],
         },
@@ -92,6 +94,7 @@ function seededWithQueue(): SessionState {
     state.sessionId = "ses_health"
     state.modelContextLimit = 200_000
     state.contextAwareness.lastTokenCount = 50_000
+    establishTestAcceptedReading(state, messages()[1])
     stageOperation(state, {
         tool: "prune",
         callIDs: ["c1"],

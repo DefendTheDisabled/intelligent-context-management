@@ -2,7 +2,6 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { productionFixture, observe, message, cold } from "./cp054-production-fixture.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
-import { setContextCount } from "../lib/state/context-count.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
 import { sumRemovedMessages } from "../lib/tools/compress.js"
 import { createPruneTool } from "../lib/tools/prune.js"
@@ -39,12 +38,7 @@ const RANGE = ["R1", "P", "R2"]
 async function fixture() {
     const { registry } = await injectedModernRegistry()
     const f = productionFixture({ identity: IDENTITY, ordinaryCounters: registry })
-    setContextCount(f.state, {
-        count: BASE,
-        usagePct: 10,
-        provenance: "measured",
-        basis: { kind: "establish" },
-    })
+    await f.freshReading(BASE)
     return f
 }
 
@@ -186,6 +180,8 @@ describe("Gate C5 — per-target synchronous subsumption, one derivation, every 
             it(`BOUNDARY prune spans the range, exact=${exact}, insideFirst=${insideFirst}`, async () => {
                 const f = await fixture()
                 addOutside(f)
+                // Its saving belongs to the declared base, not an unmeasured later tail.
+                await f.freshReading(BASE)
                 const real = preBatch(f)
 
                 // ONE multi-target prune call whose targets straddle the compress boundary.

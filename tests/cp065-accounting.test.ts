@@ -292,6 +292,31 @@ describe("CP065 §7.2 — scoped guard, including the three worked examples", ()
         assert.equal(adjustment.count, 105)
     })
 
+    it("removal at the whole occupancy is contradictory even when additions would hide zero", () => {
+        const ordinary = guard(100, 100, 0, 20)
+        assert.equal(ordinary.withheldCredit, true)
+        assert.equal(ordinary.degraded, true)
+        assert.equal(ordinary.count, 120)
+        const reasoning = guard(100, 0, 100, 0)
+        assert.equal(reasoning.withheldCredit, true)
+        assert.equal(reasoning.degraded, false)
+        assert.equal(reasoning.count, 100)
+        assert.equal(guard(100, 99, 0, 0).count, 1)
+        assert.equal(guard(100, 99, 0, 0).withheldCredit, false)
+    })
+
+    it("a negative HOLD offset is not the pre-removal budget; combined occupancy remains the bound", () => {
+        const accounting = { pre: scope(20, 0), post: scope(0, 0) }
+        const value = guardRemovalApplication(-900, 1_000, accounting, 1_000, 100)
+        assert.equal(value.withheldCredit, false)
+        assert.equal(value.count, 80)
+        const impossible = guardRemovalApplication(
+            -900, 1_000, { pre: scope(100, 0), post: scope(0, 0) }, 1_000, 100,
+        )
+        assert.equal(impossible.degraded, true)
+        assert.equal(impossible.count, 100)
+    })
+
     it("400 − 100 − 500 + 20 recounts as 320K, never clamped zero", () => {
         const value = guard(400_000, 100_000, 500_000, 20_000)
         assert.equal(value.count, 320_000)
@@ -530,10 +555,7 @@ describe("CP065 accounting producer → bind → persist → install → fresh r
         const saved = await loadSessionState(f.state.sessionId!, f.logger, f.raw)
         assert.ok(saved)
         assert.equal(savedBaseline(saved).baselineCount, f.state.contextAwareness.lastTokenCount)
-        assert.deepEqual(savedBaseline(saved).removalGuard, {
-            structureRevision: GUARDED_STRUCTURE_REVISION,
-            degraded: false,
-        })
+        assert.equal(Object.hasOwn(savedBaseline(saved), "removalGuard"), false)
     })
     it("holds an impossible ordinary remainder and marks degradation before persist/install", async () => {
         const f = await guardedFixture(true)
@@ -541,11 +563,13 @@ describe("CP065 accounting producer → bind → persist → install → fresh r
         assert.ok(f.state.contextAwareness.lastTokenCount! > 400_000)
         assert.equal(f.state.contextCountBasis!.degradation!.status, "removal-guard-hold")
         const saved = await loadSessionState(f.state.sessionId!, f.logger, f.raw)
-        assert.equal(savedBaseline(saved!).removalGuard!.degraded, true)
+        assert.equal(Object.hasOwn(savedBaseline(saved!), "removalGuard"), false)
         const resumed = createSessionState(f.state.ordinaryCounters)
         await restoreFromPersistence(resumed, f.state.sessionId!, f.logger, f.raw)
         assert.equal(resumed.ordinaryCounterEpoch, f.state.ordinaryCounterEpoch)
-        assert.equal(resumed.contextCountBasis!.degradation!.status, "removal-guard-hold")
+        assert.equal(resumed.contextAwareness.lastTokenCount, f.state.contextAwareness.lastTokenCount)
+        assert.equal(resumed.contextAwareness.postManagementBaseline!.removalGuard, undefined)
+        assert.equal(resumed.contextCountBasis!.degradation, null)
     })
     for (const count of [420_000, 300_000])
         it(`genuine ${count} reading replaces the guard without false accumulation`, async () => {
@@ -964,25 +988,31 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
         await releaseAt(f, 11_000)
         assert.equal(f.state.accumulationCounter, before + 11_000 - count)
     })
-    it("the v7 marker accepts only the exact v3 identity; absent, old and malformed identities refuse", async () => {
+    it("the guarded writer keeps the old closed v7 baseline shape; a persisted marker still refuses", async () => {
         const f = await guardedFixture(true)
         await f.execute()
         const envelope = snapshotPersistedSessionState(f.state) as any
         const bytes = serializeCandidateV7(envelope, f.raw)
         assert.ok(decodeCandidateV7(bytes, f.raw))
+        assert.deepEqual(
+            Object.keys(envelope.session.contextAwareness.postManagementBaseline).sort(),
+            ["active", "baselineCount", "baselineUsagePct", "anchorMessageId", "anchorCreatedAt", "overflowReasoningCarry"].sort(),
+        )
         for (const revision of [
             undefined,
             "structure-v1",
             "structure-v2-opaque-reasoning-removal",
+            GUARDED_STRUCTURE_REVISION,
             3,
         ]) {
             const changed = structuredClone(envelope)
-            const marker = changed.session.contextAwareness.postManagementBaseline.removalGuard
-            if (revision === undefined) delete marker.structureRevision
-            else marker.structureRevision = revision
+            changed.session.contextAwareness.postManagementBaseline.removalGuard = {
+                degraded: true,
+                ...(revision === undefined ? {} : { structureRevision: revision }),
+            }
             assert.throws(
                 () => decodeCandidateV7(Buffer.from(JSON.stringify(changed)), f.raw),
-                /removal guard/,
+                /Unknown or mixed authority field/,
             )
         }
     })
@@ -1059,7 +1089,7 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
         )
         assert.ok(after < 12_000)
     })
-    it("a guard surviving restart suppresses a higher first genuine reading, not just a running-process release", async () => {
+    it("restart keeps the held amount but loses the process-local mark; a higher reading can advance the checkpoint once", async () => {
         const f = await guardedFixture(true)
         await f.execute()
         const restored = createSessionState(f.state.ordinaryCounters)
@@ -1072,6 +1102,9 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
         restored.modelContextLimit = restored.modelInputLimit = 1_000_000
         restored.contextAwareness.usableCapacity = 968_000
         const oldCount = f.state.contextAwareness.lastTokenCount!
+        assert.equal(restored.contextAwareness.lastTokenCount, oldCount)
+        assert.equal(restored.contextAwareness.postManagementBaseline!.removalGuard, undefined)
+        assert.equal(restored.contextCountBasis!.degradation, null)
         const next = message("zz-resumed-reading", 30, [
             { id: "resumed-text", type: "text", text: "fresh" },
         ])
@@ -1100,11 +1133,14 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
         assert.equal(restored.contextAwareness.lastTokenCount, oldCount + 50_000)
         assert.equal(
             restored.accumulationCounter,
-            f.state.accumulationCounter,
-            "first-reading derivation must not reclassify correction as work",
+            f.state.accumulationCounter + 50_000,
+            "the permitted restart cost is one unsuppressed correction delta",
         )
         assert.equal(restored.contextAwareness.postManagementBaseline, null)
         assert.equal(restored.contextCountBasis!.degradation, null)
+        const counter = restored.accumulationCounter
+        updateContextUsage(restored, f.config, f.logger, f.raw, currentOmissions({ ...f, state: restored }), false)
+        assert.equal(restored.accumulationCounter, counter, "the same reading cannot add the correction twice")
     })
     it("an unheld old-v1 resume starts one v3 stats key and resets accumulation once, never relabels old amounts", async () => {
         const modern = await injectedModernRegistry()
@@ -1186,7 +1222,7 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
         assert.equal(restored.stats.epochTotals![old].totalManageTokens, 37)
     })
     for (const priorR of [0, 1000]) {
-        it(`characterizes reachable whole-anchor B1 removal with ${priorR} earlier-step R, without inventing a stepwise credit policy`, async () => {
+        it(`characterizes §7.2's disclosed coherent whole-anchor B1 mispricing with ${priorR} earlier-step R`, async () => {
             const id = { providerId: "openai", modelId: "gpt-5.6", apiModelId: "gpt-5.6" }
             const f = productionFixture({ identity: id })
             delete (f.raw.at(-1)!.info as any).tokens
@@ -1267,7 +1303,7 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
         )
         assert.equal(f.state.contextAwareness.lastTokenCount, ordinary.count)
     })
-    it("characterizes a managed callback tail's negative subtraction offset, without inventing a qualified-base policy", async () => {
+    it("a managed callback tail keeps its negative reconstruction offset while a later legitimate prune earns credit", async () => {
         const modern = await injectedModernRegistry()
         const f = productionFixture({
             identity: INJECTED_OPUS_ALIAS_IDENTITY,
@@ -1351,10 +1387,12 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
             "never silently clamped at publication",
         )
         await f.body("prune", "keepAA")
-        assert.equal(
-            preparedGuard(f).degraded,
-            true,
-            "current guard cannot treat a negative subtraction offset as an independently qualified pre basis",
-        )
+        const later = preparedGuard(f)
+        assert.equal(later.degraded, false)
+        assert.equal(later.withheldCredit, false)
+        assert.ok(later.preDelta > 0, "the legitimate pre-anchor prune earns its credit")
+        assert.equal(later.count, value.count - later.preDelta - later.postDelta)
+        assert.equal(String(await f.execute()).includes(REMOVAL_GUARD_QUALIFIER), false)
+        assert.equal(f.state.contextAwareness.lastTokenCount, later.count)
     })
 })

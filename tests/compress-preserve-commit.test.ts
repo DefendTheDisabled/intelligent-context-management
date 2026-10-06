@@ -23,6 +23,7 @@ import assert from "node:assert/strict"
 import {
     createTestSessionState as createRawSessionState,
     establishTestOrdinaryEpoch,
+    establishTestAcceptedReading,
     observeTestReadingRequest,
     TEST_EXACT_READING,
 } from "./ordinary-epoch-fixture.js"
@@ -177,6 +178,7 @@ function stateFor(messages: any[]): any {
     state.modelInputLimit = 0
     state.managementEntryTokenCount = 200_000
     state.resolvedMode = "optimize"
+    acceptReading(state, messages, 200_000)
     messages.forEach((m, i) => {
         const ref = `msg${String(i).padStart(4, "0")}`
         state.messageRefs.byRef.set(ref, m.info.id)
@@ -187,6 +189,18 @@ function stateFor(messages: any[]): any {
     state.manageableIdMap.set("msg0001-sib000", SIB)
     state.manageableIdMap.set("msg0002-gone00", GONE)
     return state
+}
+
+/** The 200K scalar is the accepted usage at a3, outside the removable range. */
+function acceptReading(state: any, messages: any[], count: number): void {
+    const reading = messages.find((m) => m.info.id === "a3")
+    assert.ok(reading)
+    for (const m of messages.filter((m) => m.info.role === "assistant")) {
+        m.info.providerID = TEST_EXACT_READING.providerId
+        m.info.modelID = TEST_EXACT_READING.modelId
+    }
+    reading.info.tokens = { input: count - 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
+    establishTestAcceptedReading(state, reading, TEST_EXACT_READING)
 }
 
 function makeClient(messages: any[]): any {
@@ -484,6 +498,7 @@ function stateWithRealMap(messages: any[], config: any): any {
     state.managementEntryTokenCount = 200_000
     state.resolvedMode = "optimize"
     state.phaseReason = "agent-initiated"
+    acceptReading(state, messages, 200_000)
     // FALSE so the production builder actually runs; fixtures that set these true SKIP the build.
     state.managementListInitialized = false
     state.manageableIdMapFrozen = false
@@ -890,6 +905,7 @@ describe("CP-ctx-061 T-5 — composition and topology from the real S=1/C=0 prod
                 state.modelContextLimit = 2_000
                 state.contextAwareness.usableCapacity = 1_600
                 state.contextAwareness.lastTokenCount = 1_900
+                acceptReading(state, messages, 1_900)
                 const projection = projectOverflow(state, config, messages, new Set<string>())
                 assert.ok(
                     projection && projection.projected > projection.triggerThreshold,
@@ -1294,6 +1310,7 @@ describe("CP-ctx-061 item 1 — a queued preserve whose parent leaves the VIEW f
             state.modelContextLimit = 2_000
             state.contextAwareness.usableCapacity = 1_600
             state.contextAwareness.lastTokenCount = 1_900
+            acceptReading(state, messages, 1_900)
             const projection = projectOverflow(state, config, messages, new Set<string>())
             assert.ok(
                 projection && projection.projected > projection.triggerThreshold,

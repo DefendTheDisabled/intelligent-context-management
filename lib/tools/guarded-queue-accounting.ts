@@ -229,7 +229,12 @@ export function guardQueueApplication(
               !held,
           )
         : 0
-    const adjustment = guardRemovalApplication(base, growth, accounting)
+    // A HOLD's baselineCount is a reconstruction offset, not an independently
+    // qualified pre-anchor budget. Managed callback tails can make it negative.
+    // Test pre-anchor removal against the reconstructed held occupancy while
+    // preserving the unclamped offset and the same tail in the count arithmetic.
+    const preRemovalBasis = held ? base + growth : base
+    const adjustment = guardRemovalApplication(base, growth, accounting, growth, preRemovalBasis)
     // The guard changes only contradictory occupancy; normal local before/after estimates
     // and their lifetime statistics retain the incumbent convention, as §7.2 requires.
     return { ...effects, removalAccounting: accounting, removalGuard: adjustment }

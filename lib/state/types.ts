@@ -493,6 +493,8 @@ export interface PostManagementBaseline {
     /** OPTIONAL telemetry: raw mgmt-step tokens seen while holding; never a discriminator. */
     staleRefDebug?: number
     /** A scoped guard correction is not new accumulated work at provider release. */
+    /** Process-local correction/degradation debt. Closed pre-CP065 v7 readers refuse a new
+     * persisted key; restart preserves the held amount but loses this mark until a reading. */
     removalGuard?: import("../accounting/removal-guard").RemovalGuardHold
 }
 

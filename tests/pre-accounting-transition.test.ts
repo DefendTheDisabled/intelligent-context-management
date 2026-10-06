@@ -403,7 +403,7 @@ describe("CP-038 §14 — full resulting-state equality", () => {
                 // R1 — the transition producer now STATES its provenance, so the datum it emits
                 // carries it. Superseded duty: this expectation previously pinned the pre-R1 shape,
                 // in which the disposition was inferred downstream from `provenance`.
-                basis: { kind: "establish" },
+                basis: { kind: "establish", removalGuard: null },
             },
             overflowReasoningCarry: 0,
             activated: true,
@@ -663,7 +663,7 @@ describe("CP-ctx-053 Phase A — accepted-reading currency boundary", () => {
             usagePct: 8,
             provenance: "measured",
             // R1 — as above: the emitted datum states its disposition.
-            basis: { kind: "establish" },
+            basis: { kind: "establish", removalGuard: null },
         })
         assert.equal(outcome.transition.resultingContextAwareness.postManagementBaseline, null)
         assert.equal(outcome.transition.resultingContextAwareness.overflowReasoningCarry, 17)

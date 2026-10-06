@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
+import { createTestSessionState as createRawSessionState, establishTestOrdinaryEpoch, establishTestAcceptedReading } from "./ordinary-epoch-fixture.js"
 import { formatContextFigure, insertManagementContext } from "../lib/messages/inject.js"
 import {
     createChatMessageTransformHandler,
@@ -1582,6 +1582,9 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         const state = createSessionState()
         state.sessionId = "ses_test"
         state.agentName = "test-agent"
+        const identity = { providerId: "anthropic", modelId: "claude-test", apiModelId: null }
+        establishTestOrdinaryEpoch(state, identity)
+        state.modelLimitsFor = identity
         state.contextAwareness.activated = true
         state.contextAwareness.managementPhaseActive = true
         state.managementPhaseActiveLastStep = true
@@ -1606,6 +1609,8 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         }
         const earlier = makeAssistantMessage("a-001", earlierParts)
         const terminal = makeAssistantWithTokens("a-002", terminalTokens)
+        terminal.info.providerID = identity.providerId
+        terminal.info.modelID = identity.modelId
         terminal.info.finish = "stop"
         terminal.info.tokens.reasoning = 120_000
         const current = makeUserMessage("u-current")
@@ -1614,6 +1619,7 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         // message, so this is the one that decides the projection's arithmetic.
         current.info.model = { providerID: "anthropic", modelID: "claude-test" }
         const messages = [makeUserMessage("u-old"), earlier, terminal, current]
+        establishTestAcceptedReading(state, terminal)
         const config = makeConfig("event-gated")
         config.compactionAuto = false
         config.contextAwareness.stepProtection = 0
@@ -1757,6 +1763,8 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         assert.equal(closed.state.managementEntryTokenCount, 890_000)
 
         const reentryReading = makeAssistantWithTokens("a-003", 920_000)
+        reentryReading.info.providerID = "anthropic"
+        reentryReading.info.modelID = "claude-test"
         reentryReading.info.finish = "tool-calls"
         closed.messages.push(reentryReading)
         await closed.handler({}, { messages: closed.messages })

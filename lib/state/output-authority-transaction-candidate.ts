@@ -42,7 +42,6 @@ import {
     type OutputAuthorityCandidateGraph,
 } from "./output-authority-candidate-graph"
 import type { WithParts } from "./types"
-import { GUARDED_STRUCTURE_REVISION } from "../accounting/removal-guard"
 
 export interface CandidateV7Envelope {
     persistedVersion: 7
@@ -218,19 +217,8 @@ function validateMetadata(s: Record<string, unknown>): void {
                     "anchorMessageId",
                     "anchorCreatedAt",
                     "overflowReasoningCarry",
-                    "removalGuard",
                 ])
                 for (const [name, leaf] of Object.entries(baseline)) {
-                    if (name === "removalGuard") {
-                        const guard = record(leaf)
-                        closed(guard, ["degraded", "structureRevision"])
-                        if (
-                            typeof guard.degraded !== "boolean" ||
-                            guard.structureRevision !== GUARDED_STRUCTURE_REVISION
-                        )
-                            throw new Error("Malformed removal guard")
-                        continue
-                    }
                     const valid =
                         name === "active"
                             ? typeof leaf === "boolean"

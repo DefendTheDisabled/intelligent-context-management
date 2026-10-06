@@ -2,7 +2,6 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { productionFixture, observe, message } from "./cp054-production-fixture.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
-import { setContextCount } from "../lib/state/context-count.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
 import { sumRemovedMessages } from "../lib/tools/compress.js"
 import { createDistillTool } from "../lib/tools/distill.js"
@@ -47,12 +46,7 @@ async function fixture() {
     // A measured count WITH its legacy counterpart, before any execute. Without it the first
     // application arms a cumulative baseline from a derived count that has no counterpart and
     // `currentLegacyPathCount` throws — a fixture defect, not a product one.
-    setContextCount(f.state, {
-        count: 19_999,
-        usagePct: 100,
-        provenance: "measured",
-        basis: { kind: "establish" },
-    })
+    await f.freshReading(19_999)
     return f
 }
 
@@ -137,12 +131,7 @@ async function run(opts: { text: string; start: string; end: string; removed: st
     const removed = new Set(opts.removed)
     const expectedM = sumRemovedMessages(f.state, removed, presented, new Set(), activeOrdinaryCounter(f.state))
     const expectedL = sumRemovedMessages(f.state, removed, presented, new Set(), f.state.ordinaryCounters.legacy)
-    setContextCount(f.state, {
-        count: BASE,
-        usagePct: 10,
-        provenance: "measured",
-        basis: { kind: "establish" },
-    })
+    await f.freshReading(BASE)
     await f.compress([], opts.start, opts.end)
     const op: any = f.state.stagedOps.at(-1)
     assert.deepEqual([...op.manageableMessageIds].sort(), [...removed].sort(), "fixture: the intended removal set")
@@ -235,12 +224,7 @@ describe("Gate C3 R1-C — committed region valuation is correlation-domain inde
         const removed = new Set(["callback", "R2"])
         const expectedM = sumRemovedMessages(f.state, removed, presented, new Set(), activeOrdinaryCounter(f.state))
         assert.ok(expectedM > 10_000, "fixture: owner death restored the raw callback body")
-        setContextCount(f.state, {
-            count: BASE,
-            usagePct: 10,
-            provenance: "measured",
-            basis: { kind: "establish" },
-        })
+        await f.freshReading(BASE)
         await f.compress([], "callback", "R2")
         const op: any = f.state.stagedOps.at(-1)
         assert.equal(op.liveRemoved, expectedM, "a dead commit is priced at raw, correlation notwithstanding")

@@ -2,7 +2,6 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { productionFixture, observe, message, cold } from "./cp054-production-fixture.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
-import { setContextCount } from "../lib/state/context-count.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
 import { sumRemovedMessages } from "../lib/tools/compress.js"
 import { createDistillTool } from "../lib/tools/distill.js"
@@ -45,12 +44,7 @@ const SMALL = "SMALL REGION"
 async function fixture() {
     const { registry } = await injectedModernRegistry()
     const f = productionFixture({ identity: IDENTITY, ordinaryCounters: registry })
-    setContextCount(f.state, {
-        count: BASE,
-        usagePct: 10,
-        provenance: "measured",
-        basis: { kind: "establish" },
-    })
+    await f.freshReading(BASE)
     return f
 }
 
@@ -145,6 +139,8 @@ async function run(opts: { text: string; exact: boolean; withPrune?: boolean }) 
         f.ready()
     }
 
+    // The 100K reading includes the optional sibling too; its removal is not unmeasured tail.
+    await f.freshReading(BASE)
     f.ready()
     await f.own("body-author")
     await createDistillTool(f.context).execute(

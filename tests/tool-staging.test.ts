@@ -4,6 +4,7 @@ import {
     createTestSessionState as createSessionState,
     observeTestReadingRequest,
     TEST_ORDINARY_READING,
+    establishTestAcceptedReading,
 } from "./ordinary-epoch-fixture.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { createPruneTool } from "../lib/tools/prune.js"
@@ -284,6 +285,7 @@ async function runCompress(
 }
 
 async function runExecute(state: any, messages: any[], config = makeConfig()) {
+    acceptExecutionReading(state, messages)
     const capture = { prompts: [] as string[] }
     const client = makeClient(messages, capture)
     const tool = createExecuteTool(context(state, client, config)) as any
@@ -295,6 +297,19 @@ async function runExecute(state: any, messages: any[], config = makeConfig()) {
         { sessionID: null as any, messageID: owner?.info.id ?? "" },
     )
     return { result, capture }
+}
+
+/** Application fixtures have one real accepted response at their latest assistant. Do this
+ * only at setup; repeated applications must retain the original usage, not rewrite it from HOLD. */
+function acceptExecutionReading(state: any, messages: any[]): void {
+    if (state.acceptedReadingBinding) return
+    state.sessionId ??= "ses_tool_staging"
+    for (const message of messages) message.info.sessionID = state.sessionId
+    const reading = [...messages].reverse().find((m) => m.info.role === "assistant")
+    assert.ok(reading)
+    reading.info.tokens ??= { input: state.contextAwareness.lastTokenCount - 1,
+        output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
+    establishTestAcceptedReading(state, reading)
 }
 
 function compressMessages(
@@ -989,6 +1004,7 @@ describe("execute-management tool", () => {
         // The guard debits a provider-reading scope, not an invented scalar with no reading.
         // Put the fixture's 1,000-token accepted basis at the actual execution message.
         messages.at(-1)!.info.tokens = { input: 999, output: 1, cache: { read: 0, write: 0 } }
+        acceptExecutionReading(state, messages)
         return { state, messages, config: makeConfig() }
     }
 
@@ -1039,8 +1055,10 @@ describe("execute-management tool", () => {
         )
         assert.equal(state.executeCompletedPendingExit, true)
         assert.equal(state.contextAwareness.postManagementBaseline?.anchorMessageId, "execute-step")
-        assert.equal(state.contextAwareness.postManagementBaseline?.baselineCount, 630)
-        assert.equal(state.contextAwareness.lastTokenCount, 630)
+        // CP065 publishes D + G - the nominal 370-token net removal. The reading is 1,000;
+        // its own no-step-boundary execute input is post-reading growth (9 tokens + 4 framing).
+        assert.equal(state.contextAwareness.postManagementBaseline?.baselineCount, 1_000 + 13 - 370)
+        assert.equal(state.contextAwareness.lastTokenCount, 1_000 + 13 - 370)
         // CP-ctx-060 BLOCKS 27 + 18 — the model-facing result is now ONE line carrying the only
         // fact the agent cannot see: the MEASURED outcome. Asserted whole, because every deleted
         // part is a substring-adjacent hazard that `toContain` could not discriminate.
@@ -1053,7 +1071,8 @@ describe("execute-management tool", () => {
         // the other side — "the 14-token gap … Only the compress's own per-operation before/after
         // line items move; every total, the baseline and the percentages are unchanged" — and that
         // is exactly what happened: `before` and `after` each rose by 14 while `plannedDelta`
-        // (414 − 44 = 370), `totalManageTokens` (382) and `baselineCount` (630) are untouched.
+        // (414 − 44 = 370) and `totalManageTokens` (382) are untouched. CP065 independently adds
+        // the 13-token priced tail to occupancy above; it does not change these nominal figures.
         //
         // NEITHER BRANCH'S SUITE COULD SEE THIS. Base and CP-058 both assert this readout with
         // `assert.match(result, /^Executed management queue — 3 operations applied…/)`, a prefix
@@ -1177,6 +1196,10 @@ describe("execute-management tool", () => {
         state.ordinaryReadingIdentity = modelB
         state.modelLimitsFor = modelB
         state.sessionId = "ses_tool_staging"
+        const reading = messages.at(-1)!
+        reading.info.providerID = modelB.providerId
+        reading.info.modelID = modelB.modelId
+        establishTestAcceptedReading(state, reading, modelB)
         await observeTestReadingRequest(state, "execute-step", modelB)
         const before = structuredClone(state.stagedOps)
         let fetches = 0
@@ -1530,6 +1553,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
     }
 
     async function runExecuteFrom(state: any, messages: any[]) {
+        acceptExecutionReading(state, messages)
         // Persistence controls use a distinct test session; their fetched records belong to it.
         if (state.sessionId)
             for (const message of messages) message.info.sessionID = state.sessionId
@@ -1681,6 +1705,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
     }
 
     async function runExecuteObserved(state: any, messages: any[]) {
+        acceptExecutionReading(state, messages)
         const { logger, warnings } = capturingLogger()
         const client = makeClient(messages, { prompts: [] as string[] })
         const execute = createExecuteTool({
@@ -2464,6 +2489,7 @@ async function runCp055ParallelCompressFixture(
     }
 
     const stagedAuthoredKeys = state.stagedOps.map((operation: any) => operation.authoredKey)
+    acceptExecutionReading(state, messages)
     const execute = createExecuteTool(toolContext) as any
     await execute.execute(
         {},
@@ -2748,6 +2774,7 @@ async function runCp055ConcurrentExecuteFixture(): Promise<{
     ]
     const bothFetched = cp055Deferred()
     for (const message of messages) message.info.sessionID = state.sessionId
+    acceptExecutionReading(state, messages)
     const persistEntered = cp055Deferred()
     const releasePersist = cp055Deferred()
     let fetchCount = 0
@@ -2895,6 +2922,7 @@ describe("CP-ctx-055 C4 — commit-boundary keying observability", () => {
             ),
         ]
         const { logger, entries } = cp055RecordingLogger()
+        acceptExecutionReading(state, messages)
         const execute = createExecuteTool({
             client: makeClient(messages, { prompts: [] }),
             config: makeConfig(),

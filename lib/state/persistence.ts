@@ -131,7 +131,6 @@ export type CurrentSessionMetadata = Omit<
  * INPUT — it is not superseded prose, it is the shape still on disk.
  */
 export interface PersistedPostManagementBaselineV3 {
-    removalGuard?: import("../accounting/removal-guard").RemovalGuardHold
     active: boolean
     baselineCount: number
     baselineUsagePct: number
@@ -634,13 +633,6 @@ export function snapshotPersistedSessionState(
                 ? {
                       postManagementBaseline: {
                           active: true,
-                          ...(sessionState.contextAwareness.postManagementBaseline.removalGuard
-                              ? {
-                                    removalGuard:
-                                        sessionState.contextAwareness.postManagementBaseline
-                                            .removalGuard,
-                                }
-                              : {}),
                           baselineCount:
                               sessionState.contextAwareness.postManagementBaseline.baselineCount,
                           baselineUsagePct:

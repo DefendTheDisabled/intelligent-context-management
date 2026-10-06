@@ -2,7 +2,6 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
-import { setContextCount } from "../lib/state/context-count.js"
 import type {
     StagedCompressOperation,
     UnboundComposedQueuePlan,
@@ -46,16 +45,12 @@ async function stagedCase(registry: Awaited<ReturnType<typeof counters>>, withhe
     located.parent.parts = [located.part]
     located.part.state.input = TOOL_INPUT
     located.part.state.output = RAW_BODY
-    setContextCount(f.state, {
-        count: BASE,
-        usagePct: 100,
-        provenance: "measured",
-        basis: { kind: "establish" },
-    })
     if (withheld) {
         f.state.overflowWithheldCallIds.add("bodyBB")
         f.state.overflowWithheldOutputs.set("bodyBB", ENTRY)
     }
+    // The measured basis includes the presented form, not a scalar unrelated to its reading.
+    await f.freshReading(BASE)
 
     const presented = structuredClone(f.raw)
     if (withheld) {
@@ -188,7 +183,7 @@ describe("D2b overflow-withheld compress valuation", () => {
             assert.equal(withheld.f.state.contextAwareness.lastTokenCount, BASE - expectedMDelta)
             assert.equal(
                 withheld.f.state.contextAwareness.postManagementBaseline?.baselineCount,
-                path === "explicit" ? BASE - expectedMDelta : undefined,
+                BASE - expectedMDelta,
             )
 
             const projection = projectOverflow(

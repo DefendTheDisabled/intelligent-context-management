@@ -38,7 +38,7 @@
  */
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
-import { TEST_ORDINARY_EPOCH, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
+import { TEST_ORDINARY_EPOCH, TEST_ORDINARY_READING, establishTestAcceptedReading } from "./ordinary-epoch-fixture.js"
 import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { createCompressTool, measureMessageTokensFor } from "../lib/tools/compress.js"
@@ -2383,6 +2383,11 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
         state.modelInputLimit = 0
         state.contextAwareness.usableCapacity = 218_000
         state.contextAwareness.lastTokenCount = 200_000
+        const reading = msgs.find((m: any) => m.info.id === "a1")
+        Object.assign(reading.info, { providerID: TEST_ORDINARY_READING.providerId,
+            modelID: TEST_ORDINARY_READING.modelId })
+        reading.info.tokens.input = 199_900
+        establishTestAcceptedReading(state, reading)
         state.contextAwareness.activated = true
         state.contextAwareness.managementPhaseActive = true
         state.resolvedMode = "optimize"
