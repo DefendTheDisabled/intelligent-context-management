@@ -943,7 +943,9 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
             assert.equal(state.phaseReason, holder, "decided as without reset")
 
             assert.equal(occurrences(text, OVERFLOW_HEAD), 1, "one overflow directive")
-            assert.ok(text.includes(LICENSED_CLOSE), "it truthfully says the tools are licensed")
+            // Scoped to the overflow block: capacity entry's own directive carries the same words.
+            const overflowBlock = text.slice(text.indexOf(OVERFLOW_HEAD)).split("</system-reminder>")[0]
+            assert.ok(overflowBlock.includes(LICENSED_CLOSE), "it truthfully says the tools are licensed")
             assert.ok(!text.includes(RESET_COMPLETED_CLOSE), "and does not claim a completed reset")
             assert.equal(occurrences(text, NOT_PRESENTED_DIRECTIVE), 1)
             assert.ok(!text.includes(NO_MANAGEMENT_CLOSE), "nothing closed the phase")
