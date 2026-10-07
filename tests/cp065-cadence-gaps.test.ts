@@ -14,7 +14,7 @@ import {
     recordAliasProvenance,
     establishTestOrdinaryEpoch,
 } from "./ordinary-epoch-fixture"
-import type { NoticeStoreInput } from "../lib/request-context"
+import type { NoticeStoreInput, RequestOnlyPolicy } from "../lib/request-context"
 import { compoundRefFragmentKind } from "../lib/messages/utils"
 
 const model = { providerID: "unknown-provider", modelID: "unknown-model" }
@@ -149,11 +149,12 @@ async function beginPruneAwait(h: ReturnType<typeof harness>, authorID: string) 
 /** A fake H2, not a host database/barrier. Allocate the current response in storage, but omit it
  * from this preparation's loaded array. The writer places its notice after that response and never
  * mutates the current request; only the next preparation loads it (CP-ocp-048 §3.2). */
-function harness(label: string, interval = 0) {
+function harness(label: string, interval = 0, delivery: RequestOnlyPolicy = "refuse") {
     const config = deepCloneConfig(defaultConfig)
     config.snapshots = "off"
     config.contextAwareness.mode = "compact"
     config.contextAwareness.accumulationInterval.compact = interval
+    config.contextAwareness.accumulationInterval.optimize = interval
     config.contextAwareness.thresholds = { advisory: 60, managementPhase: 90, critical: 95 }
     config.contextAwareness.hardFloor.enabled = false
     config.contextAwareness.overflowProtection.enabled = false
@@ -179,6 +180,13 @@ function harness(label: string, interval = 0) {
     )
     const raw: any[] = [user("u_first", state.sessionId)]
     const stores: NoticeStoreInput[] = []
+    const events: string[] = []
+    const sessionLogger: any = {
+        ...logger,
+        info(message: string) {
+            events.push(message)
+        },
+    }
     let serial = 0
     let fetchPause: (() => Promise<void>) | null = null
     const client: any = {
@@ -195,10 +203,16 @@ function harness(label: string, interval = 0) {
     const handler = createChatMessageTransformHandler(
         client,
         new Map([[state.sessionId, state]]),
-        logger,
+        sessionLogger,
         config,
     )
-    const toolContext: any = { config, logger, client, workingDirectory: "", getState: () => state }
+    const toolContext: any = {
+        config,
+        logger: sessionLogger,
+        client,
+        workingDirectory: "",
+        getState: () => state,
+    }
     const execute = () =>
         createExecuteTool(toolContext).execute({}, { sessionID: state.sessionId } as any)
     async function prepare() {
@@ -215,7 +229,7 @@ function harness(label: string, interval = 0) {
                 responseID: id,
                 model,
                 notices: {
-                    requestOnly: "refuse",
+                    requestOnly: delivery,
                     store: async (input: NoticeStoreInput) => {
                         const existing = raw.some(
                             (m) =>
@@ -250,10 +264,12 @@ function harness(label: string, interval = 0) {
             },
             { messages: loaded },
         )
-        assert.ok(
-            !loaded.some((m) => String(m.info.id).startsWith("icm-u")),
-            "refuse path never appends a request-only carrier",
-        )
+        if (delivery === "refuse") {
+            assert.ok(
+                !loaded.some((m) => String(m.info.id).startsWith("icm-u")),
+                "refuse path never appends a request-only carrier",
+            )
+        }
         assert.ok(stores.length - before <= 1, "one notice per preparation")
         return {
             id,
@@ -272,6 +288,7 @@ function harness(label: string, interval = 0) {
         state,
         raw,
         stores,
+        events,
         client,
         toolContext,
         prepare,
@@ -286,13 +303,9 @@ beforeEach(() => __setPhysicalWriteForTests(async () => {}))
 afterEach(() => __setPhysicalWriteForTests(null))
 
 describe("CP065 §12.1 ICM cadence gaps", () => {
-    it(
-        "C1: a checkpoint created at a new-user preparation survives that boundary and prior completion, then closes after first sight",
-        {
-            todo: "BLOCKED: Principal-Opus / CP-ctx-065 C1, 2026-10-06 — sync.ts retains new-turn deferral; CP wording and the creation premise need disposition, not an unauthorized trigger change.",
-        },
-        async () => {
-            const h = harness("c1", 2_000)
+    it("C1: first-sight new-user boundary preserves a stored checkpoint, while request-only presentation closes there", async () => {
+        for (const delivery of ["refuse", "allow"] as const) {
+            const h = harness(`c1_${delivery}`, 2_000, delivery)
             const initial = await h.prepare()
             initial.complete(1_000)
             const warm = await h.prepare()
@@ -306,69 +319,110 @@ describe("CP065 §12.1 ICM cadence gaps", () => {
                 1_000,
                 "real handler accepted the provider reading",
             )
-            warm.complete(5_000, "stop")
+            warm.complete(5_000)
             assert.equal(
                 h.state.lastUserMessageId,
                 "u_first",
                 "not a first-observation status flag",
             )
-            h.raw.push(user("u_new", h.state.sessionId!))
             const writing = await h.prepare()
             assert.equal(
                 h.state.isNewTurnThisStep,
-                true,
-                "this is a real new-user boundary, not first observation",
+                false,
+                "N fires mid-turn at the retained trigger",
             )
-            assert.ok(
-                h.state.accumulationCounter >= 2_000 || h.state.checkpointEpoch > 0,
-                "positive growth reached the interval through the handler",
-            )
+            assert.equal(h.state.contextAwareness.lastTokenCount, 5_000)
+            assert.equal(h.state.checkpointEpoch, 1, "real positive growth fired the checkpoint")
             assert.equal(
                 h.state.assessmentCheckpointActive,
                 true,
-                "C1 requires creation on this new-user preparation",
+                "N creates the checkpoint through the real handler",
             )
+            assert.equal(h.state.resolvedMode, delivery === "refuse" ? "compact" : "optimize")
             assert.equal(
                 h.state.assessmentStepCounter,
                 1,
-                "writing boundary cannot close the newly created checkpoint",
+                "N reserves the directive's first counter",
             )
-            assert.equal(
-                writing.notices.filter((n) => n.text.includes("ASSESSMENT CHECKPOINT.")).length,
-                1,
-            )
-            assert.ok(
-                !writing.messages.some((m) => m.info.notice?.key === writing.notices[0].key),
-                "the storing request cannot contain its new notice",
-            )
-            assert.equal(h.state.noticeDelivery.checkpoint!.firstResponseID, null)
+            let storedKey: string | undefined
+            if (delivery === "refuse") {
+                assert.equal(
+                    writing.notices.filter((n) => n.text.includes("ASSESSMENT CHECKPOINT.")).length,
+                    1,
+                )
+                storedKey = writing.notices[0].key
+                assert.ok(
+                    !writing.messages.some((m) => m.info.notice?.key === storedKey),
+                    "N cannot contain the notice it stores",
+                )
+                assert.equal(h.state.noticeDelivery.checkpoint!.firstResponseID, null)
+            } else {
+                assert.equal(writing.notices.length, 0, "allow stores no ICM notice")
+                assert.ok(
+                    writing.messages.some((m) =>
+                        m.parts.some((p: any) => p.text?.includes("ASSESSMENT CHECKPOINT.")),
+                    ),
+                    "under allow the request-only checkpoint is presented at N",
+                )
+            }
             writing.complete(5_000, "stop")
             h.config.contextAwareness.assessmentStepLimit = 2
+            h.raw.push(user("u_new", h.state.sessionId!))
             const presenting = await h.prepare()
             assert.equal(
-                h.state.assessmentCheckpointActive,
+                h.state.isNewTurnThisStep,
                 true,
-                "completion preceding first sight cannot close it",
+                "N+1 is the actual next user turn's first preparation",
             )
-            assert.equal(h.state.assessmentStepCounter, 1)
-            assert.equal(h.state.noticeDelivery.checkpoint!.firstResponseID, presenting.id)
-            assert.ok(
-                presenting.messages.some((m) => m.info.notice?.key === writing.notices[0].key),
-            )
+            assert.equal(h.state.lastUserMessageId, "u_new")
+            if (delivery === "refuse") {
+                assert.equal(
+                    h.state.assessmentCheckpointActive,
+                    true,
+                    "first sight cannot close on its new-user boundary or unseen response N",
+                )
+                assert.equal(h.state.assessmentStepCounter, 1, "unseen response adds no step")
+                assert.equal(h.state.noticeDelivery.checkpoint!.firstResponseID, presenting.id)
+                assert.ok(presenting.messages.some((m) => m.info.notice?.key === storedKey))
+                assert.ok(!h.events.some((event) => event.startsWith("Assessment closed")))
+            } else {
+                assert.equal(
+                    h.state.assessmentCheckpointActive,
+                    false,
+                    "allow presented at N, so N+1's boundary closes it as today",
+                )
+                assert.equal(
+                    h.events.filter((event) => event === "Assessment closed — turn boundary")
+                        .length,
+                    1,
+                )
+            }
             presenting.complete(5_000, "stop")
             const following = await h.prepare()
             assert.equal(
                 h.state.assessmentCheckpointActive,
                 false,
-                "presenting response is eligible evidence",
+                "at N+2 the presenting response is eligible evidence",
             )
-            assert.equal(
-                following.notices.filter((n) => n.text.includes("ASSESSMENT CHECKPOINT CLOSED"))
-                    .length,
-                1,
-            )
-        },
-    )
+            if (delivery === "refuse") {
+                assert.equal(
+                    following.notices.filter((n) => n.text.includes("ASSESSMENT CHECKPOINT CLOSED"))
+                        .length,
+                    1,
+                )
+                assert.equal(
+                    h.events.filter((event) => event === "Assessment closed — step limit").length,
+                    1,
+                )
+            } else {
+                assert.equal(
+                    h.events.filter((event) => event.startsWith("Assessment closed")).length,
+                    1,
+                    "the request-only close is not repeated at N+2",
+                )
+            }
+        }
+    })
 
     it("K2: absent compactThreshold inherits the configured percentage, not a fixed default, at adjacent rounded-token entry boundaries with U=968000", () => {
         for (const [percent, count, expected] of [
