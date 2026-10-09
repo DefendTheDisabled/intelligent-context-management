@@ -10,7 +10,8 @@ import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { createCompressTool } from "../lib/tools/compress.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
+import { continuityTokenCount, createExecuteTool } from "../lib/tools/execute.js"
+import { formatTokenCount } from "../lib/ui/utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
@@ -1030,6 +1031,50 @@ describe("execute-management tool", () => {
         // what `~370`/`~382` above establish.
         assert.match(capture.prompts[0], /compress 1 \(~114→~24\)/)
         assert.match(capture.prompts[0], /total ~370 recovered; session total ~382 tokens managed\./)
+    })
+
+    // User request 2026-10-09: the operator's execute report states the approximate size of the
+    // call's `continuity` addendum, which stays in context with the call. The agent-facing result
+    // stays exactly as above (BLOCK 27): the agent wrote the addendum and holds it.
+    async function runExecuteWithArgs(args: any) {
+        const { state, messages, config } = stagedExecuteFixture()
+        const capture = { prompts: [] as string[] }
+        const tool = createExecuteTool(context(state, makeClient(messages, capture), config)) as any
+        const result = await tool.execute(args, { sessionID: null as any, messageID: "execute-step" })
+        return { state, result, capture }
+    }
+
+    it("reports the continuity addendum's approximate tokens on the operator report only", async () => {
+        const continuity = "Correction to the compress summary: the fixture premise was re-derived from the committed form. ".repeat(60)
+        const { state, result, capture } = await runExecuteWithArgs({ continuity })
+        const expected = countBody(activeOrdinaryCounter(state), continuity)
+        assert.ok(expected >= 1_000, "PREMISE: large enough to render in thousands")
+        assert.equal(result, "Executed: 3 ops, ~414 → ~44.", "the agent-facing result is unchanged")
+        const lines = capture.prompts[0].split("\n")
+        assert.equal(lines.length, 2, "the report gains exactly one line")
+        assert.match(lines[0], /^Executed management queue — 3 ops:/)
+        assert.equal(lines[1], `continuity: ~${formatTokenCount(expected)}`)
+        assert.match(lines[1], /^continuity: ~\d+(\.\d)?K tokens$/)
+    })
+
+    it("CONTROL: no continuity line when the addendum is absent, empty or whitespace", async () => {
+        for (const args of [{}, { continuity: "" }, { continuity: "  \n\t " }]) {
+            const { result, capture } = await runExecuteWithArgs(args)
+            assert.equal(result, "Executed: 3 ops, ~414 → ~44.")
+            assert.ok(!capture.prompts[0].includes("continuity"), `no line for ${JSON.stringify(args)}`)
+            assert.equal(capture.prompts[0].split("\n").length, 1)
+        }
+    })
+
+    it("a continuity count that fails omits the line and warns, without throwing", () => {
+        const warnings: string[] = []
+        const count = continuityTokenCount(
+            { ordinaryCounterEpoch: "unresolvable" } as any,
+            "some addendum",
+            { warn: (message: string) => warnings.push(message) },
+        )
+        assert.equal(count, null)
+        assert.deepEqual(warnings, ["Continuity token count unavailable; the execute report omits it"])
     })
 
     it("allows A-currency staging during request-B mismatch but rejects execute before fetch or mutation", async () => {

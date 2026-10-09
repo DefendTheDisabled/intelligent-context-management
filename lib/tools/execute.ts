@@ -84,7 +84,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     "Optional addendum to your staged operations: corrections, clarifications or additions that reviewing your queue shows they need, and understanding from this management pass that the work ahead needs but your retained content and summaries do not state. Hold it to **Summary quality**; it stays in your context as part of this call.",
                 ),
         },
-        async execute(_args, toolCtx) {
+        async execute(args, toolCtx) {
             const { client, config } = ctx
             const sessionId = toolCtx.sessionID
             const logger = ctx.logger.forSession(sessionId)
@@ -564,6 +564,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     applied,
                     getCurrentParams(state, messages, logger),
                     completedReset,
+                    continuityTokenCount(state, args?.continuity, logger),
                 )
 
                 // `approx` is deliberately still COMPUTED above and still carried in the
@@ -879,6 +880,34 @@ function armCumulativeBaseline(
 
     const boundary = getEffectiveInputBoundary(state, config) ?? state.modelContextLimit ?? displayCeiling
     return { approxNewPct, remaining: Math.max(0, boundary - approxNewTokens) }
+}
+
+/**
+ * The approximate size of the call's `continuity` addendum, for the OPERATOR's execute report only.
+ *
+ * The user asked for it (2026-10-09): the addendum stays in context as part of this call, so the
+ * report states what it adds beside what the queue recovered. The agent-facing result does not
+ * carry it — the agent wrote the text and holds it (CP-ctx-060 BLOCK 27's rule for that result).
+ *
+ * Counted with the session's selected body counter, the one the per-operation figures in the same
+ * report use. `null` means "no line": an absent, empty or whitespace-only addendum, or a count that
+ * failed. A failure must not throw — this runs after a successful install, inside the catch that
+ * settles PRE-install failures, so a throw here would mark landed work as a failed attempt.
+ */
+export function continuityTokenCount(
+    state: SessionState,
+    continuity: unknown,
+    logger: { warn(message: string, details?: Record<string, unknown>): void },
+): number | null {
+    if (typeof continuity !== "string" || continuity.trim() === "") return null
+    try {
+        return countBody(activeOrdinaryCounter(state), continuity)
+    } catch (error) {
+        logger.warn("Continuity token count unavailable; the execute report omits it", {
+            error: error instanceof Error ? error.message : String(error),
+        })
+        return null
+    }
 }
 
 function buildExecuteResult(applied: ApplyStagedQueueResult, completedReset: boolean): string {
