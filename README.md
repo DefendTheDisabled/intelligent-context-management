@@ -1,5 +1,11 @@
 # Intelligent Context Management (ICM)
 
+Edited by: Partner-GPT 2026-10-12T20:20-05:00 — CP-ctx-065 canonical documentation: serving-mode selection, compact/stored notices, reset-result carrier, notice accounting and Claude class counting. Unrelated pre-v2 sections remain historical pending their scoped refresh.
+
+**Measurement scope:** the 636-file / 11.0 MB packed / 16.9 MB unpacked package cost below is the
+CP-ctx-058 measurement, not a package-size rerun after CP065. CP065 changed no package/lock or
+vocabulary asset; its current source/dist file counts are not that earlier package measurement.
+
 Edited by: Partner-GPT 2026-09-05T23:20-05:00 — document unreleased CP-ctx-053 exact-Opus ordinary body accounting
 Edited by: Principal-GPT 2026-09-06T02:47-05:00 — distinguish local estimates from duration guarantees and state the legacy projection-base contract
 Edited by: Partner-Opus 2026-09-17T23:09-05:00 — CP-ctx-058 L9: replace the Opus-only/unchanged-overflow/twin description with the as-built model coverage, notice and fallback semantics, transition limits, Bun requirement and measured cost
@@ -15,7 +21,12 @@ A conservation-first context management plugin for [OpenCode](https://github.com
 
 ## What ICM Does
 
-ICM gives the model tools and guidance to manage its own context window intelligently — pruning, distilling, and compressing content when capacity genuinely threatens reasoning quality. Unlike traditional approaches that treat context accumulation as a problem to solve continuously, ICM defaults to retention and activates management only when configured thresholds are reached.
+ICM gives the model tools and guidance to manage its own context intelligently, defaulting to
+retention rather than treating accumulation as debt. Optimize offers assessment checkpoints,
+cyclic defaults to capacity-driven phases, and compact prepares the whole working model in one
+deliberate pass with selective tools. Capacity management and autonomous overflow protection remain
+shared. Management is not universally gated on a percentage: compact permits deliberate work-phase
+manual entry, and every mode keeps explicit phase-gated tools.
 
 The model's context window is its working mind. What it holds — and how it interrelates — shapes what it can reason about, connect, and discover. Premature pruning destroys information density that the model needs to make good decisions about what to keep and what to release. ICM is designed so that when management does occur, it happens with maximum information available — producing better decisions about what matters.
 
@@ -28,8 +39,8 @@ ICM counts your context locally to decide what is worth managing. By default it 
 | Treatment | What it means | Routes |
 |---|---|---|
 | **Exact** | The model's own tokenizer, checked against that model's own reference counts | `anthropic/opus-5`, `anthropic/sonnet-5`, `anthropic/fable-5-1`; `openai/gpt-6-astra`, `openai/gpt-5.6-sol`; `opencode/kimi-k3`, `opencode-go/glm-5.3`, `opencode-go/glm-5.3-flash`, `opencode-go/deepseek-v4-pro`, `opencode-go/deepseek-v4.1-flash`, `google/antigravity-gemini-3.8-flash-high` |
-| **Class proxy** | A conformed tokenizer for the model's *class*, not confirmed against the hosted route itself | `openai/gpt-5.6-terra` (o200k) |
-| **Fallback** | No qualified tokenizer, so ICM uses its general-purpose estimate | `google/antigravity-gemini-3.1-pro`; and any model not listed |
+| **Class proxy** | A conformed tokenizer for the model's *class*, not confirmed against the hosted route itself | `openai/gpt-5.6-terra` (o200k); corroborated Claude 5-or-later identities without an overriding exact registration or explicit decline (CP-ctx-065) |
+| **Fallback** | No admitted counter association, so ICM uses its general-purpose estimate | `google/antigravity-gemini-3.1-pro`; other routes without exact/proxy admission |
 
 A class proxy is deliberately not called exact. Each counter is conformed offline against official reference counts, but nothing has yet confirmed that the hosted route serves that same tokenizer — so ICM reports what it has established rather than what it hopes.
 
@@ -49,7 +60,7 @@ Five were measured by **usage-differencing**: paired same-topology requests agai
 
 **Where this is recorded.** Which counter a session actually used is written to the debug log, not announced to you: `ordinaryBodyProfileId` on each `Context usage updated` entry, alongside the registry's own selection and preparation-failure warnings. An earlier build on this branch also raised a one-off "token counts are approximate" message in the conversation; it was withdrawn on 2026-09-18 because it told a reader nothing they could act on. A `basis:` line inside the agent-facing `<context-topology>` block named the same thing to the agent, and was withdrawn the same day on the same reasoning — so the debug log is now the only place the counter is named.
 
-**Adding a model.** `testing/model-tokenizers/cp-ctx-058/README.md` is the procedure for qualifying a route — generate fixtures, run the conformance comparison, commit the result the registration points at. A model outside the table is not broken: it takes the fallback, and the debug log records that it did.
+**Adding a model.** `testing/model-tokenizers/cp-ctx-058/README.md` is the procedure for qualifying a route. An unlisted identity can take an admitted class policy or the declared fallback; neither is exact qualification. CP065's `claude-generation-class-modern` requires Claude reported-API-model corroboration and a recognizable Claude family/major ≥5: Sonnet uses the Sonnet rule, other lines the Opus rule as a generic proxy. A gateway echo or known decline cannot inherit qualification. The debug log records the selected profile. This counting rule is separate from compact's exact-key mode/default-refusal rules below (`lib/accounting/model-registrations.ts`, `registry.ts`).
 
 **Limits worth knowing.**
 
@@ -250,19 +261,33 @@ ICM does not run automatic pruning strategies. All context management is deliber
 | `/icm sweep` | Prune all tool outputs since the last user message. Optional count: `/icm sweep 10` prunes the last 10. Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages`, and step protection. Known bodyless or nonterminal outputs are skipped as inoperable; missing protection metadata is reported separately as unknown. Each output counts under its first matching skip category |
 | `/icm help` | Detailed help information |
 
+Under effective `"refuse"`, or once stored history holds a notice, `/icm context` additionally
+reports **Notices**, subtracted from Assistant's residual; topology adds `notices` after `user`.
+First-reading notices are also subtracted from the fixed/System tier, so admission state is not
+counted twice. Required count failures withhold dependent quantities, not substitute zero
+(`lib/messages/context-observation.ts`; `lib/commands/context.ts`; CP-ctx-065 §7.4).
+
 ## Architecture Overview
 
 ### Hook Lifecycle
 
 ICM operates through these OpenCode plugin hooks:
 
-1. **System Prompt Transform** (`experimental.chat.system.transform`): Injects the ICM system prompt into `output.system[]`. Present from turn 1 — no activation gate on the prompt itself. Part of the static cached prefix. Conditional sections render based on mode (cyclic vs. active) and enabled tools.
+1. **System Prompt Transform** (`experimental.chat.system.transform`): Supplies the shared and active mode prompt from turn 1. Conditional sections render for cyclic/optimize/compact, effective delivery, stored-notice history and enabled tools/protection. Reset no longer appends to this prefix.
 
 2. **Message Transform** (`experimental.chat.messages.transform`): Runs on every turn. Updates context usage tracking, syncs the tool cache, re-applies existing prune/distill results to the outgoing messages, and gates operational injection.
 
 3. **Command Execute** (`command.execute.before`): Handles `/icm` slash commands.
 
 4. **Session Forked** (`experimental.session.forked`): When OpenCode exposes the CP-008 fork-coordination hook, copies and remaps ICM's per-session state file before the fork's first message. Stock OpenCode builds without this hook continue to fork with fresh ICM state; the ACF OpenCode fork includes the patch path for fork-state inheritance.
+
+5. **Tool Execute After** (`tool.execute.after`): Appends reset's canonical method to the initiating
+   Bash result once in every mode. Its first-presentation check can end reset elevation if that result
+   fails to reach the prepared view, without undoing applied edits or losing current overflow facts.
+6. **Config**: Recommends `notices.requestOnly: "refuse"` for configured compact rules where the user
+   supplied no setting. Provider/model keys create overlays as needed; bare-id rules cover existing
+   host entries unless a provider/model key overrides them. Explicit user policy wins
+   (`lib/request-mode.ts`). Both are exact names, not future-version patterns.
 
 ### Operational Injection Gating
 
@@ -277,7 +302,7 @@ This means "dormant" behavior emerges naturally from thresholds being unmet — 
 
 ICM is designed to minimize cache invalidation — zero at the system tier, minimal at the message tier:
 
-- **System prompt**: Static from turn 1. Never changes, never removed. Zero cost after initial cache.write.
+- **System prompt**: Stable for the current mode/delivery/history render, not a guarantee of constant bytes across a serving-model mode change, a build/instruction change or the first stored-notice legend. Reset's method is no longer a system-tier mutation.
 - **Tool definitions**: Static from turn 1. ~2K tokens total, part of the cached prefix.
 - **Operational injection**: Targets recent messages (typically already `cache.write`). Minimal cache impact — content before the injection point remains `cache.read`.
 - **Management operations**: Only cause message-tier invalidation from the modification point forward. Tools + system + earlier messages remain cached.
@@ -302,20 +327,52 @@ ICM uses `icm.jsonc` (or `icm.json`) for configuration. Legacy `dcp.jsonc`/`dcp.
 
 **Precedence**: Defaults → Global → Config Dir → Project. Each level overrides the previous. Per-agent override objects merge sparsely by agent and by individual leaf across these layers.
 
-Restart OpenCode fully after making ICM config changes. Within one running process, a session's enrolled policy is immutable. A process restart reloads the current config, and a session with authoritative agent identity derives a fresh policy when `chat.message` enrolls it again or when cold recovery restores it from persisted state; the old process-local policy is not persisted across the restart.
+Restart OpenCode fully after ICM config changes. Enrolled **numeric** policy is immutable within the
+process; CP065 refreshes only mode from the serving request when the host supplies its tuple. Restart
+reloads config and derives fresh policy at enrollment/cold recovery; that process-local policy is not
+persisted across restart.
 
 ### Per-agent context-awareness overrides
 
-`contextAwareness.agentOverrides` can sparsely override an exact agent name's mode, thresholds, and accumulation intervals. Omitted leaves inherit the fully merged global `contextAwareness` values; setting a mode does not reset that agent's threshold or interval leaves.
+`contextAwareness.agentOverrides` can sparsely override an exact agent name's mode, thresholds,
+cyclic/optimize/compact interval leaves and optional `compactThreshold`. Omitted leaves inherit the
+merged globals; changing mode does not reset numeric leaves.
 
-Mode selection at enrollment uses this precedence:
+Without a serving tuple from the host, mode selection at enrollment keeps this precedence:
 
 1. `agentOverrides[agent].mode`
 2. legacy `agentModes[agent]`
 3. legacy `modelModes[enrollmentModel]`
 4. global `contextAwareness.mode`
 
-Threshold and accumulation-interval leaves use `agentOverrides[agent]` when explicitly present and otherwise inherit global values. Agent and model changes observed after enrollment do not reselect the policy. If the enrolled configured mode is `auto`, later system hooks may re-resolve only `resolvedMode` from the current model context limit and the global auto cutoff; they do not change the enrolled mode source, thresholds, intervals, agent, or enrollment model.
+With the host's serving provider/model tuple, a matching `modelModes` rule (exact `provider/model`,
+then bare model id) outranks the agent mode preferences **for that request**. Numeric thresholds,
+intervals and compact-threshold leaves stay enrolled. `auto` resolves optimize/cyclic by current
+window and auto cutoff; a mode-only change does not apply/discard the queue or lift protections.
+(`lib/request-mode.ts`; `config.ts::resolveEnrolledContextAwarenessPolicy`.)
+
+### Mode-compact and stored notices
+
+Compact prepares the whole working context with the ordinary selective tools, reviews one staged
+queue and applies it once. It defaults to `accumulationInterval.compact: 250000`; zero disables
+checkpoints, not manual work-phase entry. Optional `compactThreshold` is exactly `{ percent: N }`
+or `{ reserveTokens: N }`; absent it inherits the management percentage. Compact has no hard floor
+or six-step sunset; below capacity it closes on execute (empty included) or a qualified turn end.
+
+Compact requires effective host `notices.requestOnly: "refuse"` and a full notice-aware host.
+On allow/missing policy it runs optimize with one warning instead. Refusal stores one composed
+`<notice producer="icm">` event per qualifying preparation, first seen at the next model call,
+not a moving request-only suffix. Allow retains the existing tails. Stored events stay ordinary
+numbered/compressible history; use `icm-cmd context-status` for live phase/figure. Copied reset
+method text grants no authority; reset is always delivered in its own invoking Bash result.
+
+Mode keys are **exact**, not future-version patterns; add each new serving ID's rule as needed.
+ICM recommends refusal for compact keys where no explicit user setting exists, but cannot override
+the user's allow. An automatic later-Claude mode rule is not implemented. `execute-management`
+accepts optional `continuity` in every mode, ordinary call input for queue-review additions and
+understanding the retained context does not state. Full contract and carried limits: CP-ctx-065,
+`lib/request-mode.ts`, `lib/compact-threshold.ts`, `lib/messages/stored-notices.ts`,
+`lib/messages/reset-carrier.ts`, `lib/tools/execute.ts` (canonical code `9acf6b1`).
 
 If `chat.message` provides no authoritative agent identity, ICM emits a bounded invariant warning and does not insert the session into its managed-session map. A later authoritative `chat.message` may enroll the session normally. Cold recovery without persisted agent identity likewise warns and leaves the session outside managed recovery; it does not pin a global or model-only policy.
 
