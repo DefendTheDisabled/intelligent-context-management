@@ -1,9 +1,13 @@
 import { ASSESSMENT_CHECKPOINT_PROTOCOL } from "../lib/prompts/_codegen/assessment-checkpoint-protocol.generated"
+import { beforeCp070 } from "./cp070-prompt-fences"
 
-/** Invert ONLY CP065's approved layer for historical CP062/066 fidelity gates.
+/** Invert CP065's approved layer for historical CP062/066 fidelity gates.
  * Raw-source/rendered-byte gates in cp065-modes.test.ts independently pin this layer.
+ * CP-ctx-070 is later than CP065, so its layer is inverted FIRST: every pre-CP065 view is also a
+ * pre-CP070 view. cp070-prompt-contract.test.ts independently pins that layer.
  */
-export function beforeCp065(text: string, file: string): string {
+export function beforeCp065(input: string, file: string): string {
+    const text = beforeCp070(input)
     if (file.endsWith("mode-optimize.md"))
         return text.replace(
             "{{assessment-checkpoint-protocol}}",

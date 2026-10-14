@@ -8,6 +8,7 @@ import {
     processConditionals,
 } from "../lib/prompts/index.js"
 import { cp066Fence } from "./cp066-prompt-fences.js"
+import { CP070_C3_COMPACT_SENTENCE, CP070_C3_STANDARD_SENTENCE } from "./cp070-prompt-fences.js"
 
 // ================================================================
 // Pass 3 (CP-ICM-injection-redesign §9 Stage B step 6): the static
@@ -222,8 +223,17 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         // the paragraph whole, and CP-ctx-066 §3.1 (P1) replaced S09: position locates content, and
         // applications set the reprocessing cost. The pin stays exact over the approved fence rather
         // than loosening to a regex; S09's beat and the Block 5 wording are pinned absent so neither
-        // can return as a second home.
-        const positionSentence = cp066Fence("3.1").proposed
+        // can return as a second home. CP-ctx-070 C3 then replaced that paragraph's batching sentence
+        // for optimize and cyclic (this render is a standard mode); compact keeps CP-ctx-066's text.
+        assert.equal(
+            cp066Fence("3.1").proposed.split(CP070_C3_COMPACT_SENTENCE).length - 1,
+            1,
+            "CALIBRATION: CP-ctx-070's compact sentence is CP-ctx-066 §3.1's batching sentence",
+        )
+        const positionSentence = cp066Fence("3.1").proposed.replace(
+            CP070_C3_COMPACT_SENTENCE,
+            () => CP070_C3_STANDARD_SENTENCE,
+        )
         // CP-ctx-062 S11 (DD-2) replaced this passage whole: the status item is `**Status**`,
         // labelled `ICM ·`. The pre-CP item is pinned absent below so it cannot return.
         const statusLine =

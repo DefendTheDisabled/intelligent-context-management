@@ -62,15 +62,26 @@ const PROVENANCE_067 =
     /^<!-- Edited by: Partner-GPT \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-067 Part B[^\n]* -->$/
 const LATEST_067 = new Set(["lib/prompts/system.md"])
 
+/** CP-ctx-070 edited system.md and mode-optimize.md last, so their line 1 is its (latest-only). */
+const LATEST_070 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
+
 /** A prompt source without its provenance line: exactly the payload the generator emits. */
 function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
-    assert.match(
-        source.slice(0, eol),
-        /^<!-- Edited by: Partner-GPT \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} — CP-ctx-065[^\n]* -->$/,
-        `${rel}: line 1 is its latest CP-ctx-065 provenance`,
-    )
+    if (LATEST_070.has(rel)) {
+        assert.match(
+            source.slice(0, eol),
+            /^<!-- Edited by: Principal-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-070 [^\n]* -->$/,
+            `${rel}: line 1 is its latest CP-ctx-070 provenance`,
+        )
+    } else {
+        assert.match(
+            source.slice(0, eol),
+            /^<!-- Edited by: Partner-GPT \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} — CP-ctx-065[^\n]* -->$/,
+            `${rel}: line 1 is its latest CP-ctx-065 provenance`,
+        )
+    }
     assert.equal(count(source, "<!--"), 1, `${rel}: one comment only - latest-only provenance`)
     return beforeCp065(source.slice(eol + 1), rel)
 }

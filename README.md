@@ -1,5 +1,6 @@
 # Intelligent Context Management (ICM)
 
+Edited by: Principal-Opus 2026-10-13T22:51-05:00 — CP-ctx-070: optimize also prepares the whole working model when it manages.
 Edited by: Partner-GPT 2026-10-12T20:20-05:00 — CP-ctx-065 canonical documentation: serving-mode selection, compact/stored notices, reset-result carrier, notice accounting and Claude class counting. Unrelated pre-v2 sections remain historical pending their scoped refresh.
 
 **Measurement scope:** the 636-file / 11.0 MB packed / 16.9 MB unpacked package cost below is the
@@ -22,9 +23,10 @@ A conservation-first context management plugin for [OpenCode](https://github.com
 ## What ICM Does
 
 ICM gives the model tools and guidance to manage its own context intelligently, defaulting to
-retention rather than treating accumulation as debt. Optimize offers assessment checkpoints,
-cyclic defaults to capacity-driven phases, and compact prepares the whole working model in one
-deliberate pass with selective tools. Capacity management and autonomous overflow protection remain
+retention rather than treating accumulation as debt. Optimize offers assessment checkpoints and,
+whenever it manages, prepares the whole working model and applies one warranted plan; cyclic
+defaults to capacity-driven phases; and compact prepares the whole working model in one deliberate
+renewal with selective tools. Capacity management and autonomous overflow protection remain
 shared. Management is not universally gated on a percentage: compact permits deliberate work-phase
 manual entry, and every mode keeps explicit phase-gated tools.
 

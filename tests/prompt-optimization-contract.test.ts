@@ -287,6 +287,10 @@ const LATEST_066 = new Set(["lib/prompts/mode-optimize.md"])
 const PROVENANCE_067 =
     /^<!-- Edited by: Partner-GPT \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-067 Part B[^\n]* -->$/
 const LATEST_067 = new Set(["lib/prompts/system.md"])
+/** CP-ctx-070 edited system.md and mode-optimize.md last, so their line 1 is its (latest-only). */
+const LATEST_070 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
+const PROVENANCE_070 =
+    /^<!-- Edited by: Principal-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-070 [^\n]* -->$/
 const LATEST_065 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
 const PROVENANCE_065 =
     /^<!-- Edited by: Partner-GPT \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} — CP-ctx-065[^\n]* -->$/
@@ -300,14 +304,18 @@ const loadPrompt = (name: string): string => loadCurrentPrompt(name)
 function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
-    const pattern = LATEST_065.has(rel)
+    const pattern = LATEST_070.has(rel)
+        ? PROVENANCE_070
+        : LATEST_065.has(rel)
         ? PROVENANCE_065
         : LATEST_067.has(rel)
           ? PROVENANCE_067
           : LATEST_066.has(rel)
             ? PROVENANCE_066
             : PROVENANCE
-    const latest = LATEST_065.has(rel)
+    const latest = LATEST_070.has(rel)
+        ? "CP-ctx-070"
+        : LATEST_065.has(rel)
         ? "CP-ctx-065"
         : LATEST_067.has(rel)
           ? "CP-ctx-067"
