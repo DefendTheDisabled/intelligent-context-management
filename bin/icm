@@ -1,2 +1,6 @@
 #!/usr/bin/env sh
-exec "$ICM_RUNTIME" "$ICM_CLI" "$@"
+if [ -z "$ICM_RUNTIME" ] || [ -z "$ICM_CLI" ]; then
+    echo "icm-cmd: run this inside an OpenCode session with the ICM plugin loaded" >&2
+    exit 127
+fi
+BUN_BE_BUN=1 exec "$ICM_RUNTIME" "$ICM_CLI" "$@"

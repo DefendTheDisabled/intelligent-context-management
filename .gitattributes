@@ -1,4 +1,7 @@
 /bin/icm-cmd text eol=lf
+/bin/icm text eol=lf
+/bin/icm-cmd.cmd text eol=crlf
+/bin/icm.cmd text eol=crlf
 
 # Preserve the byte identities verified by the runtime asset build and provenance.
 /lib/accounting/assets/** -text

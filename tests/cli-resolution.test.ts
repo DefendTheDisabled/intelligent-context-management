@@ -1,6 +1,14 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import {
+    copyFileSync,
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -23,11 +31,92 @@ const gitIndexMode = (relativePath: string): string => {
     return match[1]
 }
 
-const CANONICAL_POSIX_BYTES = Buffer.from(
-    '#!/usr/bin/env sh\nexec "$ICM_RUNTIME" "$ICM_CLI" "$@"\n',
-)
-const POSIX_WRAPPER_LINES = ["#!/usr/bin/env sh", 'exec "$ICM_RUNTIME" "$ICM_CLI" "$@"', ""]
-const WINDOWS_WRAPPER_LINES = ['@"%ICM_RUNTIME%" "%ICM_CLI%" %*', ""]
+const LAUNCHER_ERROR = "icm-cmd: run this inside an OpenCode session with the ICM plugin loaded"
+const POSIX_WRAPPER_LINES = [
+    "#!/usr/bin/env sh",
+    'if [ -z "$ICM_RUNTIME" ] || [ -z "$ICM_CLI" ]; then',
+    `    echo "${LAUNCHER_ERROR}" >&2`,
+    "    exit 127",
+    "fi",
+    'BUN_BE_BUN=1 exec "$ICM_RUNTIME" "$ICM_CLI" "$@"',
+    "",
+]
+const CANONICAL_POSIX_BYTES = Buffer.from(POSIX_WRAPPER_LINES.join("\n"))
+const WINDOWS_WRAPPER_LINES = [
+    "@echo off",
+    "setlocal",
+    "if not defined ICM_RUNTIME (",
+    `    echo ${LAUNCHER_ERROR} >&2`,
+    "    exit /b 127",
+    ")",
+    "if not defined ICM_CLI (",
+    `    echo ${LAUNCHER_ERROR} >&2`,
+    "    exit /b 127",
+    ")",
+    'set "BUN_BE_BUN=1"',
+    '"%ICM_RUNTIME%" "%ICM_CLI%" %*',
+    "exit /b %errorlevel%",
+    "",
+]
+const LAUNCHER_ARGS = ["alpha beta", "omega", "", "dollar$value", "amp&value"]
+
+function launcherFixture() {
+    const scratch = mkdtempSync(path.join(tmpdir(), "icm cmd test "))
+    const probe = path.join(scratch, "probe fixture.mjs")
+    const runtime = path.join(
+        scratch,
+        process.platform === "win32" ? "node runtime.exe" : "node runtime",
+    )
+    if (process.platform === "win32") copyFileSync(process.execPath, runtime)
+    else symlinkSync(process.execPath, runtime)
+    writeFileSync(
+        probe,
+        "console.log(JSON.stringify({ args: process.argv.slice(2), bunMode: process.env.BUN_BE_BUN }))\n" +
+            "process.exit(Number(process.env.ICM_TEST_LAUNCHER_EXIT))\n",
+    )
+    return { scratch, env: { ...process.env, ICM_RUNTIME: runtime, ICM_CLI: probe } }
+}
+
+/** Inspect the environment before/after in the same calling shell, not in Node's parent. */
+function runLauncher(scratch: string, wrapper: string, env: NodeJS.ProcessEnv) {
+    if (process.platform === "win32") {
+        const caller = path.join(scratch, "calling cmd fixture.cmd")
+        writeFileSync(
+            caller,
+            [
+                "@echo off",
+                "echo ICM_TEST_BEFORE=[%BUN_BE_BUN%]",
+                `call "${wrapper}" ${LAUNCHER_ARGS.map((arg) => `"${arg}"`).join(" ")}`,
+                'set "ICM_TEST_CHILD_STATUS=%errorlevel%"',
+                "echo ICM_TEST_AFTER=[%BUN_BE_BUN%]",
+                "exit /b %ICM_TEST_CHILD_STATUS%",
+                "",
+            ].join("\r\n"),
+        )
+        return spawnSync("cmd.exe", ["/d", "/q", "/c", `call "${caller}"`], {
+            env,
+            encoding: "utf8",
+            windowsVerbatimArguments: true,
+        })
+    }
+    return spawnSync(
+        "sh",
+        [
+            "-c",
+            [
+                'printf "ICM_TEST_BEFORE=[%s]\\n" "${BUN_BE_BUN-}"',
+                'wrapper=$1; shift; sh "$wrapper" "$@"',
+                "child_status=$?",
+                'printf "ICM_TEST_AFTER=[%s]\\n" "${BUN_BE_BUN-}"',
+                'exit "$child_status"',
+            ].join("\n"),
+            "icm-caller",
+            wrapper,
+            ...LAUNCHER_ARGS,
+        ],
+        { env, encoding: "utf8" },
+    )
+}
 
 const currentActionSurfaces = [
     "lib/cli.ts",
@@ -72,25 +161,30 @@ const allToolFlags = {
 
 describe("CP-043 icm-cmd command address", () => {
     it("enforces LF for the canonical POSIX wrapper and preserves wrapper semantics", () => {
-        const attributes = spawnSync(
-            "git",
-            ["check-attr", "-z", "text", "eol", "--", "bin/icm-cmd"],
-            { cwd: root, encoding: "utf8" },
-        )
-        assert.equal(attributes.status, 0, attributes.stderr)
-        assert.deepEqual(attributes.stdout.split("\0"), [
-            "bin/icm-cmd",
-            "text",
-            "set",
-            "bin/icm-cmd",
-            "eol",
-            "lf",
-            "",
-        ])
-        assert.deepEqual(bytes("bin/icm-cmd"), CANONICAL_POSIX_BYTES)
+        for (const wrapper of ["bin/icm-cmd", "bin/icm"]) {
+            const attributes = spawnSync(
+                "git",
+                ["check-attr", "-z", "text", "eol", "--", wrapper],
+                { cwd: root, encoding: "utf8" },
+            )
+            assert.equal(attributes.status, 0, attributes.stderr)
+            assert.deepEqual(attributes.stdout.split("\0"), [
+                wrapper,
+                "text",
+                "set",
+                wrapper,
+                "eol",
+                "lf",
+                "",
+            ])
+            assert.deepEqual(bytes(wrapper), CANONICAL_POSIX_BYTES)
+        }
         assert.deepEqual(semanticLines("bin/icm-cmd.cmd"), WINDOWS_WRAPPER_LINES)
         assert.deepEqual(semanticLines("bin/icm"), POSIX_WRAPPER_LINES)
         assert.deepEqual(semanticLines("bin/icm.cmd"), WINDOWS_WRAPPER_LINES)
+        for (const wrapper of ["bin/icm-cmd.cmd", "bin/icm.cmd"]) {
+            assert.equal(bytes(wrapper).toString("utf8"), WINDOWS_WRAPPER_LINES.join("\r\n"))
+        }
     })
 
     it("protects canonical and legacy wrapper modes in the source Git index", () => {
@@ -108,45 +202,77 @@ describe("CP-043 icm-cmd command address", () => {
         },
     )
 
-    it("forwards spaced paths and arguments and propagates child exit status", () => {
-        const scratch = mkdtempSync(path.join(tmpdir(), "icm cmd test "))
-        const probe = path.join(scratch, "probe fixture.mjs")
-        writeFileSync(
-            probe,
-            "console.log(JSON.stringify(process.argv.slice(2)))\nprocess.exit(37)\n",
-            "utf8",
+    for (const windows of [false, true]) {
+        it(
+            `T-B${windows ? "2" : "1"}: forwards argv and exit 0/3; Bun mode stays in the child`,
+            { skip: windows !== (process.platform === "win32") },
+            () => {
+                const { scratch, env } = launcherFixture()
+                try {
+                    for (const name of ["icm-cmd", "icm"]) {
+                        const wrapper = path.join(root, "bin", `${name}${windows ? ".cmd" : ""}`)
+                        for (const initial of [undefined, "caller-sentinel"]) {
+                            for (const status of [0, 3]) {
+                                const childEnv: NodeJS.ProcessEnv = {
+                                    ...env,
+                                    ICM_TEST_LAUNCHER_EXIT: String(status),
+                                }
+                                if (initial === undefined) delete childEnv.BUN_BE_BUN
+                                else childEnv.BUN_BE_BUN = initial
+                                const result = runLauncher(scratch, wrapper, childEnv)
+                                assert.equal(result.status, status, result.stderr)
+                                const report = JSON.parse(
+                                    result.stdout
+                                        .split(/\r?\n/)
+                                        .find((line) => line.startsWith("{")) ?? "null",
+                                )
+                                assert.deepEqual(report, { args: LAUNCHER_ARGS, bunMode: "1" })
+                                assert.ok(
+                                    result.stdout.includes(`ICM_TEST_BEFORE=[${initial ?? ""}]`),
+                                    result.stdout,
+                                )
+                                assert.ok(
+                                    result.stdout.includes(`ICM_TEST_AFTER=[${initial ?? ""}]`),
+                                    result.stdout,
+                                )
+                            }
+                        }
+                    }
+                } finally {
+                    rmSync(scratch, { recursive: true, force: true })
+                }
+            },
         )
-
-        try {
-            const env = {
-                ...process.env,
-                ICM_RUNTIME: process.execPath,
-                ICM_CLI: probe,
-            }
-            const wrapper = path.join(
-                root,
-                process.platform === "win32" ? "bin/icm-cmd.cmd" : "bin/icm-cmd",
-            )
-            const result =
-                process.platform === "win32"
-                    ? spawnSync("cmd.exe", ["/d", "/q"], {
-                          cwd: root,
-                          env,
-                          encoding: "utf8",
-                          input: `call "${wrapper}" "alpha beta" omega\r\nexit /b %errorlevel%\r\n`,
-                      })
-                    : spawnSync(wrapper, ["alpha beta", "omega"], {
-                          cwd: root,
-                          env,
-                          encoding: "utf8",
-                      })
-
-            assert.equal(result.status, 37, result.stderr)
-            assert.match(result.stdout, /\["alpha beta","omega"\]/)
-        } finally {
-            rmSync(scratch, { recursive: true, force: true })
-        }
-    })
+        it(
+            `T-B${windows ? "2" : "1"}: each missing launcher variable reports stderr and exit 127`,
+            { skip: windows !== (process.platform === "win32") },
+            () => {
+                const { scratch, env } = launcherFixture()
+                try {
+                    for (const name of ["icm-cmd", "icm"]) {
+                        const wrapper = path.join(root, "bin", `${name}${windows ? ".cmd" : ""}`)
+                        for (const missing of ["ICM_RUNTIME", "ICM_CLI"]) {
+                            const childEnv: NodeJS.ProcessEnv = {
+                                ...env,
+                                BUN_BE_BUN: "caller-sentinel",
+                            }
+                            delete childEnv[missing]
+                            const result = runLauncher(scratch, wrapper, childEnv)
+                            assert.equal(result.status, 127, result.stderr)
+                            assert.equal(result.stderr.trim(), LAUNCHER_ERROR)
+                            assert.ok(!result.stdout.includes('{"args":'), "the CLI did not run")
+                            assert.ok(
+                                result.stdout.includes("ICM_TEST_AFTER=[caller-sentinel]"),
+                                result.stdout,
+                            )
+                        }
+                    }
+                } finally {
+                    rmSync(scratch, { recursive: true, force: true })
+                }
+            },
+        )
+    }
 
     it("uses the canonical basename in CLI usage while retaining all five controls", () => {
         const cli = source("lib/cli.ts")
