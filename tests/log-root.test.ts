@@ -433,6 +433,109 @@ describe("CP-ctx-072 T-D4 - an unavailable root does not stop the plugin", () =>
         assert.equal(existsSync(join(opencode, "logs")), false)
     })
 
+    function blockGlobalTemplate(): { path: string; code: string; restore: () => void } {
+        const opencode = join(PLUGIN_HOME, "opencode")
+        rmSync(opencode, { recursive: true, force: true })
+        writeFileSync(opencode, "a file occupies the config directory")
+        const path = join(opencode, "icm.jsonc")
+        let code = ""
+        try {
+            writeFileSync(path, "this must fail")
+        } catch (error) {
+            code = (error as NodeJS.ErrnoException).code ?? ""
+        }
+        assert.notEqual(code, "", "control: this path cannot accept the optional template")
+        return {
+            path,
+            code,
+            restore() {
+                rmSync(opencode, { force: true })
+                mkdirSync(opencode)
+            },
+        }
+    }
+
+    it("D4: failed optional template creation warns once and hooks still load", async () => {
+        const blocked = blockGlobalTemplate()
+        useConfigHome(PLUGIN_HOME)
+        const warning = mock.method(console, "warn", () => {})
+        const stderr = mock.method(console, "error", () => {})
+        try {
+            const hooks = await initPlugin()
+            assert.equal(typeof hooks["experimental.chat.messages.transform"], "function")
+            assert.equal(typeof hooks["shell.env"], "function")
+            assert.ok("compress" in hooks.tool && "execute-management" in hooks.tool)
+            const lines = warning.mock.calls.map((call) => String(call.arguments[0]))
+            assert.equal(lines.length, 1)
+            assert.match(lines[0], /^\[ICM\] Could not create default config at /)
+            assert.ok(lines[0].includes(blocked.path), lines[0])
+            assert.ok(lines[0].includes(`(${blocked.code})`), lines[0])
+            assert.equal(existsSync(blocked.path), false)
+            assert.equal(logRoot.currentLogRoot().available, false)
+        } finally {
+            stderr.mock.restore()
+            warning.mock.restore()
+            blocked.restore()
+        }
+    })
+
+    it("D4: a failed template does not bypass configDir or project overrides", () => {
+        const blocked = blockGlobalTemplate()
+        const configDir = fresh("d4-config-dir")
+        writeFileSync(
+            join(configDir, "icm.jsonc"),
+            JSON.stringify({ debug: true, stepProtection: { steps: 2 } }),
+        )
+        const ctx = pluginContext()
+        writeFileSync(
+            join(ctx.directory, ".opencode", "icm.jsonc"),
+            JSON.stringify({ stepProtection: { steps: 7 } }),
+        )
+        const prior = process.env.OPENCODE_CONFIG_DIR
+        process.env.OPENCODE_CONFIG_DIR = configDir
+        const warning = mock.method(console, "warn", () => {})
+        try {
+            const config = configApi.getConfig(ctx)
+            assert.equal(config.debug, true, "configDir overrides the built-in default")
+            assert.equal(config.stepProtection.steps, 7, "project overrides configDir")
+            assert.equal(warning.mock.calls.length, 1)
+        } finally {
+            warning.mock.restore()
+            if (prior === undefined) delete process.env.OPENCODE_CONFIG_DIR
+            else process.env.OPENCODE_CONFIG_DIR = prior
+            blocked.restore()
+        }
+    })
+
+    it("D4: an existing invalid config keeps its parse-error handling, not template fallback", (t) => {
+        const path = join(PLUGIN_HOME, "opencode", "icm.jsonc")
+        const invalid = "not JSONC"
+        assert.ok(configApi.parseConfigContent(invalid).parseError, "control: parser rejects input")
+        writeFileSync(path, invalid)
+        const ctx = pluginContext()
+        const toasts: any[] = []
+        ctx.client.tui.showToast = async (toast: any) => {
+            toasts.push(toast)
+        }
+        t.mock.timers.enable({ apis: ["setTimeout"] })
+        const warning = mock.method(console, "warn", () => {})
+        try {
+            const config = configApi.getConfig(ctx)
+            assert.equal(config.debug, configApi.defaultConfig.debug)
+            assert.equal(readFileSync(path, "utf8"), invalid, "invalid input is not overwritten")
+            assert.equal(warning.mock.calls.length, 0, "no optional-template warning")
+            assert.equal(toasts.length, 0, "the existing parse toast remains delayed")
+            t.mock.timers.tick(7000)
+            assert.equal(toasts.length, 1)
+            assert.equal(toasts[0].body.title, "ICM: Invalid config")
+            assert.ok(toasts[0].body.message.includes(path))
+            assert.match(toasts[0].body.message, /Using default values/)
+        } finally {
+            warning.mock.restore()
+            t.mock.timers.reset()
+        }
+    })
+
     it("initialization gates the reader install and the automatic sweep on the root", () => {
         // Source-level contract, as T-43 checks the install-then-sweep chain: an unavailable
         // root starts neither (D3), and the root is resolved before the base Logger (D2).

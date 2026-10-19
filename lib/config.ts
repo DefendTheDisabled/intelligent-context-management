@@ -2545,8 +2545,16 @@ export function getConfig(ctx: PluginInput): PluginConfig {
             }
         }
     } else {
-        // No config exists, create default
-        createDefaultConfig()
+        // CP-ctx-072 D4: the schema-only template is optional. A read-only global
+        // folder must not stop defaults or the later configDir/project layers loading.
+        try {
+            createDefaultConfig()
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException | null)?.code ?? "UNKNOWN"
+            console.warn(
+                `[ICM] Could not create default config at ${GLOBAL_CONFIG_PATH_JSONC} (${code}); using defaults and any later config layers`,
+            )
+        }
     }
 
     // Load and merge $OPENCODE_CONFIG_DIR/icm.jsonc|json (overrides global)

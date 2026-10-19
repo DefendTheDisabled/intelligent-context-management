@@ -1,6 +1,6 @@
 # Intelligent Context Management (ICM)
 
-Edited by: Partner-GPT 2026-10-19T16:16-05:00 — CP-ctx-072 candidate: Linux launcher/install requirements, canonical log-root behavior, private POSIX folders and the remaining read-only-config bootstrap limit.
+Edited by: Partner-GPT 2026-10-19T17:06-05:00 — CP-ctx-072 D4: optional default-config creation warns and continues; existing parsing, validation and later config layers remain in force.
 
 Edited by: Principal-Opus 2026-10-13T22:51-05:00 — CP-ctx-070: optimize also prepares the whole working model when it manages.
 Edited by: Partner-GPT 2026-10-12T20:20-05:00 — CP-ctx-065 canonical documentation: serving-mode selection, compact/stored notices, reset-result carrier, notice accounting and Claude class counting. Unrelated pre-v2 sections remain historical pending their scoped refresh.
@@ -125,10 +125,11 @@ Linux logs stay under `$XDG_CONFIG_HOME/opencode/logs/icm` (default
 `$XDG_DATA_HOME/opencode/storage/plugin/icm` (default `~/.local/share/opencode/storage/plugin/icm`).
 The log-root and permission rules are described under **Log retention and `icm-cmd log-sweep`**.
 
-**Known first-start limit:** a readable but read-only global config directory must already contain
-an ICM config file (`icm.jsonc` containing `{}` is sufficient). Otherwise the existing default-config
-creation step still fails with a permission error before initialization reaches logging. This is a
-separate bootstrap issue, not fixed by the log-root fallback below.
+If the default `icm.jsonc` template cannot be created, ICM prints one `[ICM]` warning naming its
+path and the error code, then continues with built-in defaults and any configDir/project settings.
+A read-only global config directory therefore does not require a pre-existing template. Existing
+config files still receive normal parsing and validation; this fallback applies only to creation
+of the optional template.
 
 It is recommended to disable OpenCode's built-in `compaction.prune` when using ICM, as prune() is cache-destructive and redundant when ICM handles context management:
 
