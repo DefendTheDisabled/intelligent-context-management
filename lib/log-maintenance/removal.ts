@@ -14,6 +14,8 @@ import {
     isErrno,
 } from "./path-confinement"
 import type { PromotionProvenance } from "./types"
+import { identityFromStats, mayBeSameObject, sameIncarnation } from "./object-identity"
+import type { ObjectIdentity } from "./object-identity"
 
 /**
  * §5.3 step 5 — the class-directed destructive allowlist.
@@ -201,10 +203,7 @@ function assertContextDirectory(logRoot: string, contextDirectory: string): void
     }
 }
 
-interface Identity {
-    dev: bigint
-    ino: bigint
-}
+type Identity = ObjectIdentity
 
 /**
  * Identity is read with `lstat(path, { bigint: true })` and compared as
@@ -213,22 +212,18 @@ interface Identity {
  * inode measures `34621422138024444`, for which `Number.isSafeInteger()` is
  * `false`. A *false equality* there would silently retain a foreign generation's
  * bytes under this generation's recovery name — the exact hazard the rule exists
- * to close. A zero or unavailable identity fails closed.
+ * to close. Birth additionally distinguishes a later occupant of a recycled
+ * inode. Zero inode fails closed; zero birth follows CP-ctx-072 DD-4. This is
+ * not a nonce: finite timestamp resolution/restores can still collide, and an
+ * overlay metadata transition can conservatively refuse an unchanged object.
  */
 async function readIdentity(path: string): Promise<Identity | null> {
     try {
         const stats = await lstat(path, { bigint: true })
-        if (stats.isSymbolicLink() || !stats.isFile()) return null
-        if (stats.ino === 0n) return null
-        return { dev: stats.dev, ino: stats.ino }
+        return identityFromStats(stats)
     } catch {
         return null
     }
-}
-
-export function sameObject(left: Identity | null, right: Identity | null): boolean {
-    if (left === null || right === null) return false
-    return left.dev === right.dev && left.ino === right.ino
 }
 
 /**
@@ -272,18 +267,20 @@ function authorizationSatisfied(
  * authorization built from those alone licenses unlinking whatever currently
  * occupies the slot. That is the ABA — a sweeper suspended mid-operation
  * resumes after its object was removed and a *different* incarnation was
- * published under the same name — and it is what makes D-12's claim
- * unconditional rather than probable: "if exclusion failed completely, neither
- * could delete an unverified generation" is only true if authority names the
- * object, not the name.
+ * published under the same name. The incarnation record carries that decision
+ * forward rather than treating a name as sufficient authority. It is not an
+ * unconditional uniqueness proof: birth has finite resolution, and a restore
+ * can preserve it (CP-ctx-072).
  *
  * **This narrows the window; it does not close it, and it must not pretend
- * to.** §5.3.4 established that no portable handle-relative deletion exists —
+ * to.** Creation time distinguishes measured recycled-inode successors, but
+ * has finite resolution and may be preserved by a restore. §5.3.4 established
+ * that no portable handle-relative deletion exists —
  * `unlinkat` is undefined here and no remover accepts a dirfd — so the gap
  * between this `lstat` and this `unlink` is unclosable without a lease or a
  * nonce, both deliberately removed (F5/D-10). What remains is a
- * microsecond-scale gap in place of an unbounded one, which is the whole of
- * what is claimed.
+ * syscall-adjacent check in place of trusting an old observation. A process can
+ * still pause after that check; no duration or atomic-delete guarantee is made.
  */
 async function unlinkConfined(
     logRoot: string,
@@ -312,7 +309,7 @@ async function unlinkConfined(
                     "identity is unavailable at the destructive call — fail closed rather than unlink a name",
                 )
             }
-            if (!sameObject(current, expected)) {
+            if (!sameIncarnation(expected, current)) {
                 return refuse(
                     "the object at this pathname is not the object this removal was authorized against — reclassify and report",
                 )
@@ -405,6 +402,7 @@ export async function performGuardedRemoval(request: RemovalRequest): Promise<Re
                 const promoted: Identity = {
                     dev: request.provenance.dev,
                     ino: request.provenance.ino,
+                    birthNs: request.provenance.birthNs,
                 }
                 const current = await readIdentity(path)
                 if (current === null) {
@@ -412,7 +410,7 @@ export async function performGuardedRemoval(request: RemovalRequest): Promise<Re
                         "recovery name is absent or its identity is unavailable — reclassify and report",
                     )
                 }
-                if (!sameObject(current, promoted)) {
+                if (!sameIncarnation(promoted, current)) {
                     return refuse(
                         "recovery name identity no longer matches the object promoted at (e) — reclassify and report",
                     )
@@ -457,7 +455,7 @@ export async function performGuardedRemoval(request: RemovalRequest): Promise<Re
                 // no longer describes this pathname — most importantly when the
                 // replacement is the correct paired copy a peer just published,
                 // which this repair would otherwise unlink.
-                if (!sameObject(occupant, request.occupantIdentity)) {
+                if (!sameIncarnation(request.occupantIdentity, occupant)) {
                     return refuse(
                         "the occupant changed since the repair was decided — reclassify and report",
                     )
@@ -465,7 +463,7 @@ export async function performGuardedRemoval(request: RemovalRequest): Promise<Re
                 // A correctly paired copy is by definition not a different
                 // object, so this rule cannot reach a published-generation
                 // recovery name. Expiry remains its only unlink.
-                if (sameObject(occupant, finalIdentity)) {
+                if (mayBeSameObject(occupant, finalIdentity)) {
                     return refuse(
                         "occupant is the same object as its final — a published-generation recovery name is unlinked only by expiry",
                     )

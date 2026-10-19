@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto"
 import { lstat, readdir, rename } from "node:fs/promises"
 import { join } from "node:path"
 import { parseSnapshotName, snapshotKeyToInstantMs } from "../log-paths"
+import { identityFromStats, sameIncarnation } from "./object-identity"
+import type { ObjectIdentity } from "./object-identity"
 import {
     assertExistingPathConfined,
     assertLexicallyInside,
@@ -17,10 +19,8 @@ const RECENT_CALENDAR_DAY_FLOOR = 2
 
 export const SESSION_CAP_TARGET_FRACTION = 0.75
 
-export interface FrozenSnapshotIdentity {
+export interface FrozenSnapshotIdentity extends ObjectIdentity {
     readonly name: string
-    readonly dev: bigint
-    readonly ino: bigint
 }
 
 interface ScannedSnapshot extends FrozenSnapshotIdentity {
@@ -101,7 +101,12 @@ function capGiBToBytes(value: number): bigint {
 }
 
 function freezeIdentity(entry: ScannedSnapshot): FrozenSnapshotIdentity {
-    return Object.freeze({ name: entry.name, dev: entry.dev, ino: entry.ino })
+    return Object.freeze({
+        name: entry.name,
+        dev: entry.dev,
+        ino: entry.ino,
+        birthNs: entry.birthNs,
+    })
 }
 
 /**
@@ -114,16 +119,15 @@ function freezeIdentity(entry: ScannedSnapshot): FrozenSnapshotIdentity {
  * `!==` comparison finds them equal, and detach renames an object the frozen
  * list never selected — which is then archived and reaped as if it had been.
  *
- * Single-homed as a predicate rather than repeated inline, because the rule is
- * shared with `readIdentity` and an inline `!==` is exactly the form that reads
- * correct while failing open.
+ * Creation time also follows the frozen incarnation across inode reuse. Its
+ * finite resolution and creation-preserving restores remain limits; overlay
+ * copy-up can refuse conservatively. The pre-rename check/action gap remains.
  */
 export function frozenIdentityMatches(
-    candidate: { dev: bigint; ino: bigint },
-    current: { dev: bigint; ino: bigint },
+    candidate: ObjectIdentity,
+    current: ObjectIdentity | null,
 ): boolean {
-    if (candidate.ino === 0n || current.ino === 0n) return false
-    return candidate.dev === current.dev && candidate.ino === current.ino
+    return sameIncarnation(candidate, current)
 }
 
 /**
@@ -159,7 +163,8 @@ export async function scanSnapshotSession(options: ScanSessionOptions): Promise<
         // Freezing `ino = 0n` into a candidate list would make the pre-rename
         // re-check compare equal against any other zero-identity object.
         // The sweeper catches this per session, reports it, and moves on.
-        if (stats.ino === 0n) {
+        const identity = identityFromStats(stats)
+        if (identity === null) {
             throw new Error(`Refusing snapshot entry with unavailable identity: ${path}`)
         }
         await assertExistingPathConfined(options.logRoot, path)
@@ -170,8 +175,7 @@ export async function scanSnapshotSession(options: ScanSessionOptions): Promise<
                 day: key.slice(0, 10),
                 timestampMs: snapshotKeyToTime(key),
                 bytes: stats.size,
-                dev: stats.dev,
-                ino: stats.ino,
+                ...identity,
             }),
         )
     }
@@ -265,7 +269,7 @@ export async function createGenerationStagingDirectory(
 }
 
 /**
- * Detach only the passed frozen triples. This function has no enumeration
+ * Detach only the passed frozen identities. This function has no enumeration
  * primitive and cannot expand or refresh the list while renaming.
  */
 export async function detachFrozenSelection(
@@ -320,7 +324,7 @@ export async function detachFrozenSelection(
         if (
             current.isSymbolicLink() ||
             !current.isFile() ||
-            !frozenIdentityMatches(candidate, current)
+            !frozenIdentityMatches(candidate, identityFromStats(current))
         ) {
             return {
                 status: "recompute-required",

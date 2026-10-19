@@ -8,6 +8,7 @@ import type { BigIntStats } from "node:fs"
 import { parseSnapshotName } from "../log-paths"
 import { assertExistingPathConfined, assertLexicallyInside } from "./path-confinement"
 import type { Identity } from "./removal"
+import { identityFromStats } from "./object-identity"
 import {
     ARCHIVE_MAGIC,
     ARCHIVE_VERSION,
@@ -54,9 +55,7 @@ export interface ArchiveHeaderReadResult {
  * holding rather than whatever now occupies the name it opened.
  */
 function handleIdentity(stats: BigIntStats): Identity | null {
-    if (!stats.isFile()) return null
-    if (stats.ino === 0n) return null
-    return { dev: stats.dev, ino: stats.ino }
+    return identityFromStats(stats)
 }
 
 async function readExact(

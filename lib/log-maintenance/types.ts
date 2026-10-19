@@ -1,4 +1,5 @@
 import type { Transform } from "node:stream"
+import type { ObjectIdentity } from "./object-identity"
 
 export const ARCHIVE_MAGIC = "ICMS"
 export const ARCHIVE_VERSION = 1
@@ -38,6 +39,6 @@ export interface MaintenanceLogger {
 }
 
 export type PromotionProvenance =
-    | { kind: "createdByThisAttempt"; dev: bigint; ino: bigint }
+    | ({ kind: "createdByThisAttempt" } & ObjectIdentity)
     | { kind: "preexisting" }
     | { kind: "failed" }

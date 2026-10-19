@@ -7,6 +7,7 @@ import {
     snapshotKeyToInstantMs,
 } from "../log-paths"
 import { resolveIcmLogRoot } from "../log-paths"
+import { trackIdentityComparisons, zeroBirthComparisonCount } from "./object-identity"
 import { archiveDetachedGeneration } from "./archive-writer"
 import {
     activityDateOf,
@@ -358,6 +359,10 @@ async function measureLogicalCorpusBytes(
 }
 
 export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepSummary> {
+    return trackIdentityComparisons(() => runTrackedMaintenanceSweep(options))
+}
+
+async function runTrackedMaintenanceSweep(options: SweepOptions): Promise<SweepSummary> {
     const clock = options.clock ?? (() => new Date())
     const emit = options.channel ?? ((line: string) => console.error(line))
     const logRoot = options.logRoot ?? resolveIcmLogRoot()
@@ -1048,6 +1053,7 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
             )
         }
         options.logger.info("ICM log maintenance sweep complete", {
+            zeroBirthComparisons: zeroBirthComparisonCount(),
             scanned: summary.scanned,
             archived: summary.archived,
             reaped: summary.reaped,

@@ -19,9 +19,9 @@ import {
     parseStagingTempName,
     performGuardedRemoval,
     readIdentity,
-    sameObject,
 } from "./removal"
 import type { Identity } from "./removal"
+import { sameIncarnation } from "./object-identity"
 import type { UnresolvedStagingRecord } from "./sweep-state"
 import type { ArchiveManifest, ArchiveVerifierOptions, MaintenanceLogger } from "./types"
 
@@ -495,7 +495,7 @@ async function ensurePairInvariant(
         })
         return "failed"
     }
-    if (expectedFinal !== undefined && !sameObject(finalIdentity, expectedFinal)) {
+    if (expectedFinal !== undefined && !sameIncarnation(expectedFinal, finalIdentity)) {
         // Refuse and reclassify: the next sweep re-reads the header, re-verifies
         // whatever is published, and re-proves the originals against *that*.
         context.reportFailure(
@@ -506,7 +506,9 @@ async function ensurePairInvariant(
     }
 
     const occupant = await readIdentity(recoveryPath)
-    if (occupant !== null && sameObject(occupant, finalIdentity)) return "paired"
+    // These are sequential, unpinned reads. Pairing success authorizes REAP,
+    // so it needs the incarnation check too, not the conservative inode veto.
+    if (occupant !== null && sameIncarnation(finalIdentity, occupant)) return "paired"
 
     if (occupant === null) {
         let present = true
@@ -542,7 +544,7 @@ async function ensurePairInvariant(
                 // sweep observes it as a wrong-object occupant and takes the
                 // guarded repair rather than this one unlinking on a race.
                 const raced = await readIdentity(recoveryPath)
-                if (raced !== null && sameObject(raced, finalIdentity)) return "paired"
+                if (raced !== null && sameIncarnation(finalIdentity, raced)) return "paired"
                 context.reportFailure(
                     "pair invariant lost a race for the recovery name and the occupant is not this final — leaving it and reporting",
                     { generation: artifacts.generation },
@@ -1021,7 +1023,8 @@ async function applyPublishedRow(
     //
     // It is also where the archive verified above is re-established as the
     // archive still published here — closing the whole span from the header
-    // read to the reap, not merely narrowing it.
+    // read to the pairing check. Creation-time resolution/restores and the
+    // accepted check-to-action gap remain; this is not an atomic handle binding.
     const pairing = await ensurePairInvariant(artifacts, context, verifiedFinal)
     if (pairing === "failed") {
         context.reportFailure(

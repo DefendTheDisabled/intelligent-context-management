@@ -104,8 +104,13 @@ export {
     parseStagingTempName,
     performGuardedRemoval,
     readIdentity,
-    sameObject,
 } from "./log-maintenance/removal"
+export {
+    identityFromStats,
+    sameIncarnation,
+    mayBeSameObject,
+} from "./log-maintenance/object-identity"
+export type { ObjectIdentity } from "./log-maintenance/object-identity"
 export type { ExpiryAuthorization, RemovalOutcome, RemovalRequest } from "./log-maintenance/removal"
 export {
     activityAgeOf,

@@ -1440,20 +1440,20 @@ describe("CP-044 step 7 — select, detach, verify, and publish without deletion
         const maintenance = await import("../lib/log-maintenance.js")
         // The 64-bit inode D-15 probed on the target volume, outside the safe
         // Number range — the reason these are BigInts at all.
-        const real = { dev: 42n, ino: 34621422138024444n }
+        const real = { dev: 42n, ino: 34621422138024444n, birthNs: 1n }
         assert.equal(maintenance.frozenIdentityMatches(real, { ...real }), true)
         assert.equal(
-            maintenance.frozenIdentityMatches(real, { dev: 42n, ino: 34621422138024445n }),
+            maintenance.frozenIdentityMatches(real, { ...real, ino: 34621422138024445n }),
             false,
         )
-        assert.equal(maintenance.frozenIdentityMatches(real, { dev: 43n, ino: real.ino }), false)
+        assert.equal(maintenance.frozenIdentityMatches(real, { ...real, dev: 43n }), false)
         // The defect. Where a filesystem or runtime reports unavailable inode
         // identity as zero, two UNRELATED objects both carry ino 0n, and the
         // bare `!==` this replaces found them equal — so detach would rename an
         // object the frozen list never selected, and the sweep would archive
         // and reap it as if it had. `readIdentity` already fails closed here.
         assert.equal(
-            maintenance.frozenIdentityMatches({ dev: 42n, ino: 0n }, { dev: 42n, ino: 0n }),
+            maintenance.frozenIdentityMatches({ dev: 42n, ino: 0n, birthNs: 1n }, { dev: 42n, ino: 0n, birthNs: 1n }),
             false,
             "zero identity is unavailable identity, never established sameness",
         )
@@ -2183,7 +2183,7 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         const successor = await corpus.maintenance.readIdentity(archivePath)
         assert.ok(successor !== null)
         assert.equal(
-            corpus.maintenance.sameObject(original, successor),
+            corpus.maintenance.sameIncarnation(original, successor),
             false,
             "the fixture really did reoccupy the name with a different object",
         )
@@ -2192,12 +2192,12 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         const entry = index.finals.get(generation)
         assert.ok(entry !== undefined && entry.manifest !== null, "the manifest was read")
         assert.equal(
-            corpus.maintenance.sameObject(entry.identity, original),
+            corpus.maintenance.sameIncarnation(entry.identity, original),
             true,
             "the recorded identity names the object the manifest came out of",
         )
         assert.equal(
-            corpus.maintenance.sameObject(entry.identity, successor),
+            corpus.maintenance.sameIncarnation(entry.identity, successor),
             false,
             "and never the object that took the pathname afterwards",
         )
@@ -2271,7 +2271,7 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
 
         const published = await corpus.maintenance.readIdentity(finalPath)
         assert.equal(
-            corpus.maintenance.sameObject(verified, published),
+            corpus.maintenance.sameIncarnation(verified, published),
             false,
             "the fixture really did replace the verified archive",
         )
@@ -2293,7 +2293,7 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         // unlink the verified archive's recovery name and re-link the
         // successor's — destroying D-15's redundancy in D-15's own window.
         assert.equal(
-            corpus.maintenance.sameObject(
+            corpus.maintenance.sameIncarnation(
                 await corpus.maintenance.readIdentity(recoveryPath),
                 verified,
             ),
@@ -2845,7 +2845,7 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
             activityAge: retainDays + 1,
             wallAge: retainDays + 1,
             retainDays,
-            archiveIdentity: identity ?? { dev: 1n, ino: 1n },
+            archiveIdentity: identity ?? { dev: 1n, ino: 1n, birthNs: 1n },
         }
     }
 
@@ -3077,7 +3077,7 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
             logRoot: root,
             contextDirectory,
             generation: fixture.generation,
-            provenance: { kind: "createdByThisAttempt", dev: identity!.dev, ino: identity!.ino },
+            provenance: { kind: "createdByThisAttempt", ...identity! },
             detachedOriginalsSurvive: false,
         })
         assert.equal(originalsGone.status, "refused")
@@ -3096,7 +3096,7 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
             logRoot: root,
             contextDirectory,
             generation: fixture.generation,
-            provenance: { kind: "createdByThisAttempt", dev: identity!.dev, ino: identity!.ino },
+            provenance: { kind: "createdByThisAttempt", ...identity! },
             detachedOriginalsSurvive: true,
         })
         assert.equal(peerRecreated.status, "refused")
@@ -3114,7 +3114,7 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
             logRoot: root,
             contextDirectory,
             generation: fixture.generation,
-            provenance: { kind: "createdByThisAttempt", dev: identity!.dev, ino: identity!.ino },
+            provenance: { kind: "createdByThisAttempt", ...identity! },
             detachedOriginalsSurvive: true,
         })
         assert.equal(alreadyGone.status, "refused")
@@ -3134,8 +3134,8 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
         assert.equal(postCrash.status, "refused")
         assert.ok(existsSync(fixture.recoveryPath))
 
-        // No provenance is inferred from name, mtime, age, or manifest
-        // similarity: the only accepted carrier is the captured {dev, ino}.
+        // No promotion provenance or age eligibility is inferred from a time.
+        // Birth is only an incarnation discriminator in the shared constructor.
         const moduleDir = fileURLToPath(new URL("../lib/log-maintenance/", import.meta.url))
         const removalSource = (await readFile(join(moduleDir, "removal.ts"), "utf8"))
             .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -3148,6 +3148,15 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
             )
         }
         assert.ok(/bigint:\s*true/.test(removalSource), "identity is read as BigInt")
+        const identitySource = (await readFile(join(moduleDir, "object-identity.ts"), "utf8"))
+            .replace(/\/\*[\s\S]*?\*\//g, "")
+            .replace(/^\s*\/\/.*$/gm, "")
+        assert.match(identitySource, /birthtimeNs/, "the constructor captures creation time")
+        assert.doesNotMatch(
+            identitySource.replace(/export function identityFromStats[\s\S]*?^}/m, ""),
+            /\bbirthtimeNs\b/,
+            "creation-time access is confined to identityFromStats",
+        )
 
         // Originals are untouched throughout every refusal above.
         for (const name of fixture.snapshots) {
@@ -3155,12 +3164,17 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
         }
     })
 
-    it("T-9 ABA: an expiry grant authorizes its archive, never the name it occupied", async () => {
+    it("T-9 ABA: an expiry grant authorizes its archive, never the name it occupied", async (t) => {
         const fixture = await publishFixture("aba")
         const { maintenance, root, contextDirectory } = fixture
 
         // A grant derived from THIS incarnation of the generation.
         const grant = await expiryGrant(fixture.generation, fixture.finalPath)
+        // Keep the old inode allocated: this integration fixture must not rely
+        // on the allocator choosing a different inode (T-A2).
+        const held = join(root, "aba-held")
+        await link(fixture.finalPath, held)
+        t.after(() => unlink(held))
 
         // The ABA. The sweeper holding that grant is suspended; the generation
         // is expired; a later incarnation is published under the identical
@@ -3175,7 +3189,7 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
         const successor = await maintenance.readIdentity(fixture.finalPath)
         assert.ok(successor !== null)
         assert.equal(
-            maintenance.sameObject(grant.archiveIdentity, successor),
+            maintenance.sameIncarnation(grant.archiveIdentity, successor),
             false,
             "the fixture really did reoccupy the name with a different object",
         )
@@ -3262,7 +3276,7 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
         assert.equal(archive.status, "removed", "and expiry completes")
     })
 
-    it("T-9 barrier: an object swapped in after authorization is not the authorized object", async () => {
+    it("T-9 barrier: an object swapped in after authorization is not the authorized object", async (t) => {
         const fixture = await publishFixture("barrier")
         const { maintenance, root, contextDirectory } = fixture
 
@@ -3272,6 +3286,9 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
         await writeFile(fixture.recoveryPath, Buffer.from("the occupant that was inspected"))
         const authorized = await maintenance.readIdentity(fixture.recoveryPath)
         assert.ok(authorized !== null)
+        const held = join(root, "barrier-held")
+        await link(fixture.recoveryPath, held)
+        t.after(() => unlink(held))
 
         // THE SWAP — between the authorization and the unlink, the pathname
         // comes to hold a different object. Nothing about the *name* changed,
@@ -3281,7 +3298,7 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
         const arrived = await maintenance.readIdentity(fixture.recoveryPath)
         assert.ok(arrived !== null)
         assert.equal(
-            maintenance.sameObject(authorized, arrived),
+            maintenance.sameIncarnation(authorized, arrived),
             false,
             "the fixture really did swap the object",
         )

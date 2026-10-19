@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { identityFromStats, sameIncarnation } from "./object-identity"
 import { createReadStream, createWriteStream } from "node:fs"
 import { link, lstat, open, readdir, unlink } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
@@ -563,12 +564,14 @@ export async function archiveDetachedGeneration(
     try {
         assertLexicallyInside(options.logRoot, recoveryPath)
         await assertExistingPathConfined(options.logRoot, options.contextDirectory)
-        const sourceIdentity = await lstat(tempPath, { bigint: true })
+        const sourceIdentity = identityFromStats(await lstat(tempPath, { bigint: true }))
+        if (sourceIdentity === null) {
+            throw new Error("Verified temp has no readable incarnation identity")
+        }
         await link(tempPath, recoveryPath)
         promotion = {
             kind: "createdByThisAttempt",
-            dev: sourceIdentity.dev,
-            ino: sourceIdentity.ino,
+            ...sourceIdentity,
         }
     } catch (error) {
         if (isErrno(error, "EEXIST")) {
@@ -597,8 +600,8 @@ export async function archiveDetachedGeneration(
     if (promotion.kind === "createdByThisAttempt") {
         try {
             await assertExistingPathConfined(options.logRoot, tempPath)
-            const currentTemp = await lstat(tempPath, { bigint: true })
-            if (currentTemp.dev !== promotion.dev || currentTemp.ino !== promotion.ino) {
+            const currentTemp = identityFromStats(await lstat(tempPath, { bigint: true }))
+            if (!sameIncarnation(promotion, currentTemp)) {
                 throw new Error("Promoted temp identity changed before pathname cleanup")
             }
             await unlink(tempPath)

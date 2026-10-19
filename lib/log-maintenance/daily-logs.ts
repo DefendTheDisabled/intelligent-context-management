@@ -6,6 +6,8 @@ import { pipeline } from "node:stream/promises"
 import { createGunzip, createGzip } from "node:zlib"
 import { join } from "node:path"
 import { utcDateOf } from "./activity-clock"
+import { identityFromStats, sameIncarnation } from "./object-identity"
+import type { ObjectIdentity } from "./object-identity"
 import {
     EMPTY_FOLDER_MIN_AGE_HOURS,
     MILLISECONDS_PER_DAY,
@@ -111,15 +113,16 @@ type Kind = "plain" | "compressed" | "temp"
 
 /**
  * What a decision about a file rests on. Read with `bigint: true` so the 64-bit
- * file identity is exact (CP-044's reason, `removal.ts` `readIdentity`).
+ * file identity is exact (CP-044's reason, `removal.ts` `readIdentity`). Birth
+ * distinguishes recycled inode occupants without treating our own utimes as a
+ * replacement. Timestamp resolution/restores and the check/action gap remain;
+ * overlay copy-up can conservatively retain a file for the next sweep.
  */
-export interface FileState {
+export interface FileState extends ObjectIdentity {
     size: number
     mtimeNs: bigint
     mtime: Date
     atime: Date
-    dev: bigint
-    ino: bigint
 }
 
 async function readFileState(path: string): Promise<FileState | null> {
@@ -130,24 +133,22 @@ async function readFileState(path: string): Promise<FileState | null> {
         if (isErrno(error, "ENOENT")) return null
         throw error
     }
-    if (!stats.isFile()) return null
+    const identity = identityFromStats(stats)
+    if (identity === null) return null
     return {
         size: Number(stats.size),
         mtimeNs: stats.mtimeNs,
         mtime: stats.mtime,
         atime: stats.atime,
-        dev: stats.dev,
-        ino: stats.ino,
+        ...identity,
     }
 }
 
-/** Same object (non-zero identity), same size, same last-write time. */
+/** Same incarnation, same size and last-write time; content guards stay distinct. */
 function sameFileState(left: FileState | null, right: FileState | null): boolean {
     if (left === null || right === null) return false
-    if (left.ino === 0n || right.ino === 0n) return false
     return (
-        left.dev === right.dev &&
-        left.ino === right.ino &&
+        sameIncarnation(left, right) &&
         left.size === right.size &&
         left.mtimeNs === right.mtimeNs
     )
@@ -173,9 +174,7 @@ function retentionTimeOf(state: FileState): Date {
 const SEGMENT_TIME_SLACK_MS = 1
 
 /** The verified object a plain log's removal relies on (re-audit RA1). */
-interface SegmentWitness {
-    dev: bigint
-    ino: bigint
+interface SegmentWitness extends ObjectIdentity {
     size: number
 }
 
@@ -183,9 +182,7 @@ interface SegmentWitness {
 function isWitnessed(current: FileState | null, witness: SegmentWitness, timeMs: number): boolean {
     return (
         current !== null &&
-        current.ino !== 0n &&
-        current.dev === witness.dev &&
-        current.ino === witness.ino &&
+        sameIncarnation(witness, current) &&
         current.size === witness.size &&
         Number(current.mtimeNs / 1_000_000n) === timeMs
     )
@@ -330,7 +327,12 @@ async function findReusableSegment(
         if (content !== null && content.digest === sourceDigest && content.bytes === sourceBytes) {
             return {
                 name: segment.name,
-                witness: { dev: occupant.dev, ino: occupant.ino, size: occupant.size },
+                witness: {
+                    dev: occupant.dev,
+                    ino: occupant.ino,
+                    birthNs: occupant.birthNs,
+                    size: occupant.size,
+                },
             }
         }
     }
@@ -348,7 +350,12 @@ async function publishSegment(target: CompressTarget, temp: string): Promise<Pla
     if (verified === null || verified.ino === 0n) {
         throw new Error(`the verified copy of ${target.name} has no readable identity`)
     }
-    const witness = { dev: verified.dev, ino: verified.ino, size: verified.size }
+    const witness = {
+        dev: verified.dev,
+        ino: verified.ino,
+        birthNs: verified.birthNs,
+        size: verified.size,
+    }
     const highest = target.segments.reduce((max, segment) => Math.max(max, segment.generation), 0)
     for (let generation = highest + 1; generation <= MAX_NAME_SUFFIX; generation += 1) {
         const candidate = compressedNameFor(target.stem, generation)
