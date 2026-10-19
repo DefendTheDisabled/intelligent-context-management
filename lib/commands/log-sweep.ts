@@ -267,13 +267,14 @@ async function statusReport(
             `The sweep state file could not be read (${loadStatus}${loadDetail === undefined ? "" : `: ${loadDetail}`}); the last result is unknown.`,
         )
     } else if (state.lastCompletedAt === undefined) {
-        lines.push("No sweep has completed on this log root.")
+        // A missing record is not proof that no sweep ran (re-audit RA4).
+        lines.push("No completed sweep is recorded in .sweep-state.json.")
     } else {
         const completed = Date.parse(state.lastCompletedAt)
         const ago = Number.isFinite(completed)
             ? ` (${formatAge(now.getTime() - completed)} ago)`
             : ""
-        lines.push(`Last completed: ${state.lastCompletedAt}${ago}.`)
+        lines.push(`Last recorded completion: ${state.lastCompletedAt}${ago}.`)
         const result: SweepResultCounts | undefined = state.lastResult
         if (result !== undefined) {
             lines.push(snapshotLine(result), dailyLine(result.daily))
@@ -291,6 +292,11 @@ async function statusReport(
         if (state.staging.unresolved.length > 5) {
             lines.push(`  ...and ${state.staging.unresolved.length - 5} more.`)
         }
+    }
+    if (lastFinished !== null && lastFinished.error === null && !lastFinished.saveFailed) {
+        lines.push(
+            `This process's last on-demand sweep finished at ${lastFinished.finishedAt.toISOString()}.`,
+        )
     }
     if (lastFinished !== null && lastFinished.error !== null) {
         lines.push(
@@ -376,8 +382,18 @@ export async function handleLogSweep(options: LogSweepOptions): Promise<CommandR
             if (inFlight === record) inFlight = null
             const message = error instanceof Error ? error.message : String(error)
             lastFinished = { startedAt, finishedAt: clock(), error: message, saveFailed: false }
-            emit(`[ICM log-maintenance] on-demand log sweep failed: ${message}`)
-            options.logger.error("ICM on-demand log sweep failed", { error: message })
+            // The reporters must not turn a recorded failure into an unhandled
+            // rejection of this observer (re-audit RA3).
+            try {
+                emit(`[ICM log-maintenance] on-demand log sweep failed: ${message}`)
+            } catch {
+                // The outcome is already recorded for --status.
+            }
+            try {
+                options.logger.error("ICM on-demand log sweep failed", { error: message })
+            } catch {
+                // As above.
+            }
         },
     )
 

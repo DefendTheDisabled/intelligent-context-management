@@ -561,7 +561,7 @@ describe("CP-ctx-071 B - icm-cmd log-sweep", () => {
         })
         assert.equal(result.success, true)
         assert.match(result.message, /Not running\./)
-        assert.match(result.message, /Last completed: /)
+        assert.match(result.message, /Last recorded completion: /)
         assert.match(result.message, /Debug logs: 0 compressed/)
         assert.equal(sha(await readFile(statePath)), before)
         assert.deepEqual((await readdir(root)).sort(), entriesBefore)
@@ -1195,7 +1195,7 @@ describe("CP-ctx-071 implementation-audit fold-ins (Associate-GPT audit F1-F9)",
         assert.ok((await stat(target)).isFile(), "the replacement survives")
     })
 
-    it("F8: a fractional source time is carried rounded up, never earlier", async () => {
+    it("F8/RA2: a fractional source time is truncated to the millisecond, keeping its date", async () => {
         const { root, daily } = await freshRoot("fractional-time")
         const log = join(daily, "2026-10-01", "2026-10-01_ses_a.log")
         await writeLog(log, "a\n", 10)
@@ -1204,8 +1204,61 @@ describe("CP-ctx-071 implementation-audit fold-ins (Associate-GPT audit F1-F9)",
         const source = await stat(log, { bigint: true })
         await maintain(root)
         const segment = await stat(`${log}.gz`, { bigint: true })
-        assert.ok(segment.mtimeNs >= source.mtimeNs, `${segment.mtimeNs} >= ${source.mtimeNs}`)
-        assert.ok(segment.mtimeNs - source.mtimeNs < 1_000_000n, "by less than a millisecond")
+        assert.ok(segment.mtimeNs <= source.mtimeNs, `${segment.mtimeNs} <= ${source.mtimeNs}`)
+        assert.ok(source.mtimeNs - segment.mtimeNs < 1_000_000n, "by less than a millisecond")
+    })
+
+    it("RA2: wall age allows for the truncated millisecond, so expiry is never early", async () => {
+        for (const [extraMs, expectExpired] of [
+            [0, 0],
+            [2, 1],
+        ] as const) {
+            const { root, daily } = await freshRoot(`slack-${extraMs}`)
+            const target = join(daily, "2026-09-04", "2026-09-04_ses_edge.log.gz")
+            await writeLog(target, gzipSync("edge\n"), 45 + extraMs / DAY)
+            await seedActivity(daily, 44)
+            await writeLog(join(daily, "2026-10-19", "2026-10-19_ses_today.log"), "today\n", 0.1)
+            const { summary } = await maintain(root)
+            assert.equal(summary.expired, expectExpired, `exactly 45 days + ${extraMs} ms`)
+        }
+    })
+
+    it("RA2: truncation never manufactures an activity date across UTC midnight", async () => {
+        const { root, daily } = await freshRoot("midnight")
+        // Target 60 days old; 44 true later dates: seeds on ages 1-19 and 22-45 (43 dates),
+        // plus day X (age 21) held by a seed AND by a plain log written in X's last millisecond.
+        const target = join(daily, "2026-08-20", "2026-08-20_ses_old.log.gz")
+        await writeLog(target, gzipSync("old\n"), 60)
+        for (const age of [
+            ...Array.from({ length: 19 }, (_, i) => i + 1),
+            ...Array.from({ length: 24 }, (_, i) => i + 22),
+        ]) {
+            const date = daysAgo(age).toISOString().slice(0, 10)
+            await writeLog(join(daily, date, `${date}_ses_act${age}.log.gz`), gzipSync("x"), age)
+        }
+        const dayX = daysAgo(21).toISOString().slice(0, 10)
+        await writeLog(join(daily, dayX, `${dayX}_ses_seedx.log.gz`), gzipSync("x"), 21)
+        const lastMs = Date.parse(`${dayX}T00:00:00.000Z`) + 86_400_000
+        const plain = join(daily, dayX, `${dayX}_ses_late.log`)
+        await writeLog(plain, "late\n", 21)
+        const seconds = lastMs / 1000 - 0.0005424
+        await utimes(plain, seconds, seconds)
+        assert.equal(
+            new Date(Number((await stat(plain, { bigint: true })).mtimeNs / 1_000_000n))
+                .toISOString()
+                .slice(0, 10),
+            dayX,
+        )
+        const first = await maintain(root)
+        assert.equal(first.summary.compressed, 1)
+        assert.equal(first.summary.expired, 0)
+        const second = await maintain(root)
+        assert.equal(
+            second.summary.expired,
+            0,
+            "44 true later dates must not expire a 45-day retention",
+        )
+        assert.ok((await stat(target)).isFile())
     })
 
     it("F1: the plain log is removed only while the segment it relies on is still there, unchanged", async () => {
@@ -1230,5 +1283,118 @@ describe("CP-ctx-071 implementation-audit fold-ins (Associate-GPT audit F1-F9)",
             "2026-10-01_ses_a.2.log.gz",
             "2026-10-01_ses_a.3.log.gz",
         ])
+    })
+})
+
+describe("CP-ctx-071 re-audit fold-ins (RA1, RA3, RA4)", () => {
+    beforeEach(() => logSweep.__resetLogSweepForTests())
+
+    async function replaceKeepingTime(path: string, content: Buffer): Promise<void> {
+        const judged = await stat(path)
+        const replacement = `${path}.replacement`
+        await writeFile(replacement, content)
+        await utimes(replacement, judged.atime, judged.mtime)
+        const { rename } = await import("node:fs/promises")
+        await rename(replacement, path)
+    }
+
+    it("RA1: a different object at the published name before the final check never authorizes removing the log", async () => {
+        for (const reuse of [false, true]) {
+            const { root, daily } = await freshRoot(`witness-${reuse}`)
+            const folder = join(daily, "2026-10-01")
+            const log = join(folder, "2026-10-01_ses_a.log")
+            await writeLog(log, "only original\n", 10)
+            if (reuse) await writeLog(`${log}.gz`, gzipSync("only original\n"), 10)
+            const { summary } = await maintain(root, {
+                hooks: {
+                    syncFile: async (path) => {
+                        await replaceKeepingTime(path, gzipSync("wrong payload\n"))
+                        const handle = await (await import("node:fs/promises")).open(path, "r+")
+                        await handle.sync()
+                        await handle.close()
+                    },
+                },
+            })
+            assert.equal(summary.compressed, 0, `reuse=${reuse}`)
+            assert.equal(summary.changedDuringCompression, 1, `reuse=${reuse}`)
+            assert.equal(
+                await readFile(log, "utf8"),
+                "only original\n",
+                `reuse=${reuse}: the log is kept`,
+            )
+        }
+    })
+
+    it("RA3: a throwing reporter does not turn a recorded failure into an unhandled rejection", async () => {
+        const { root } = await freshRoot("throwing-reporter")
+        await mkdir(join(root, "context"), { recursive: true })
+        const unhandled: unknown[] = []
+        const listener = (reason: unknown) => unhandled.push(reason)
+        process.on("unhandledRejection", listener)
+        try {
+            const result = await logSweep.handleLogSweep({
+                config: configApi.deepCloneConfig(configApi.defaultConfig),
+                logger: {
+                    info() {},
+                    error() {
+                        throw new Error("reporter threw")
+                    },
+                },
+                args: [],
+                logRoot: root,
+                channel: () => {
+                    throw new Error("channel threw")
+                },
+                hooks: {
+                    lock: {
+                        afterAcquire: async () => {
+                            throw new Error("injected failure")
+                        },
+                    },
+                },
+            })
+            assert.equal(result.success, false)
+            await new Promise((resolve) => setTimeout(resolve, 50))
+            assert.deepEqual(unhandled, [])
+            const status = await logSweep.handleLogSweep({
+                config: configApi.deepCloneConfig(configApi.defaultConfig),
+                logger: quietLogger,
+                args: ["--status"],
+                logRoot: root,
+            })
+            assert.match(status.message, /failed at .*injected failure/)
+        } finally {
+            process.off("unhandledRejection", listener)
+        }
+    })
+
+    it("RA4: a missing state record is reported as missing, not as no sweep having run", async () => {
+        const { root } = await freshRoot("missing-record")
+        await mkdir(join(root, "context"), { recursive: true })
+        const fresh = await logSweep.handleLogSweep({
+            config: configApi.deepCloneConfig(configApi.defaultConfig),
+            logger: quietLogger,
+            args: ["--status"],
+            logRoot: root,
+        })
+        assert.match(fresh.message, /No completed sweep is recorded in \.sweep-state\.json\./)
+        const done = await logSweep.handleLogSweep({
+            config: configApi.deepCloneConfig(configApi.defaultConfig),
+            logger: quietLogger,
+            args: [],
+            logRoot: root,
+            channel: () => {},
+        })
+        assert.match(done.message, /Done in/)
+        rmSync(maintenance.sweepStatePath(root), { force: true })
+        const after = await logSweep.handleLogSweep({
+            config: configApi.deepCloneConfig(configApi.defaultConfig),
+            logger: quietLogger,
+            args: ["--status"],
+            logRoot: root,
+        })
+        assert.match(after.message, /No completed sweep is recorded/)
+        assert.match(after.message, /This process's last on-demand sweep finished at/)
+        assert.doesNotMatch(after.message, /No sweep has completed/)
     })
 })

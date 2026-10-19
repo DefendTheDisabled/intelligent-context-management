@@ -149,12 +149,37 @@ function mtimeMsOf(state: FileState): number {
 }
 
 /**
- * The time a segment carries for its log: the log's last write, rounded UP to the
- * millisecond, because `utimes` through a `Date` cannot carry finer precision and
- * rounding down would make the segment look older than its log (audit F8).
+ * The time a segment carries for its log: the log's last write truncated to the
+ * millisecond, because `utimes` through a `Date` carries no finer precision.
+ * Truncation keeps the write's UTC date, so the activity count never gains a date
+ * no log was written on (re-audit RA2: rounding up could cross midnight). The
+ * segment may therefore read up to 1 ms older than its log; the wall-age test adds
+ * that 1 ms back (`SEGMENT_TIME_SLACK_MS`), so expiry is never earlier (audit F8).
  */
 function retentionTimeOf(state: FileState): Date {
-    return new Date(Number((state.mtimeNs + 999_999n) / 1_000_000n))
+    return new Date(Number(state.mtimeNs / 1_000_000n))
+}
+
+/** The most a segment's carried time can understate its log's true last write. */
+const SEGMENT_TIME_SLACK_MS = 1
+
+/** The verified object a plain log's removal relies on (re-audit RA1). */
+interface SegmentWitness {
+    dev: bigint
+    ino: bigint
+    size: number
+}
+
+/** Still the verified object, carrying exactly the expected time. */
+function isWitnessed(current: FileState | null, witness: SegmentWitness, timeMs: number): boolean {
+    return (
+        current !== null &&
+        current.ino !== 0n &&
+        current.dev === witness.dev &&
+        current.ino === witness.ino &&
+        current.size === witness.size &&
+        Number(current.mtimeNs / 1_000_000n) === timeMs
+    )
 }
 
 interface DailyEntry {
@@ -268,6 +293,63 @@ async function syncDirectory(directory: string): Promise<void> {
     }
 }
 
+interface PlacedSegment {
+    name: string
+    witness: SegmentWitness
+}
+
+/**
+ * A segment of this stem holding exactly this log's content AT this log's
+ * retention time. Equal content alone is not enough: an older segment would lend
+ * the log an earlier expiry (audit F1).
+ */
+async function findReusableSegment(
+    target: CompressTarget,
+    retentionTimeMs: number,
+    sourceDigest: string,
+    sourceBytes: number,
+): Promise<PlacedSegment | null> {
+    for (const segment of target.segments) {
+        const occupantPath = join(target.directory, segment.name)
+        const occupant = await readFileState(occupantPath)
+        if (occupant === null || occupant.ino === 0n) continue
+        if (Number(occupant.mtimeNs / 1_000_000n) !== retentionTimeMs) continue
+        const content = await decompressedDigest(occupantPath).catch(() => null)
+        if (content !== null && content.digest === sourceDigest && content.bytes === sourceBytes) {
+            return {
+                name: segment.name,
+                witness: { dev: occupant.dev, ino: occupant.ino, size: occupant.size },
+            }
+        }
+    }
+    return null
+}
+
+/**
+ * Publish the verified temporary above every segment of this stem the scan saw, so
+ * suffix order stays write order (audit F9), with `link`, which fails on an
+ * existing name (`rename` would replace it). The temporary's own object is the
+ * witness.
+ */
+async function publishSegment(target: CompressTarget, temp: string): Promise<PlacedSegment> {
+    const verified = await readFileState(temp)
+    if (verified === null || verified.ino === 0n) {
+        throw new Error(`the verified copy of ${target.name} has no readable identity`)
+    }
+    const witness = { dev: verified.dev, ino: verified.ino, size: verified.size }
+    const highest = target.segments.reduce((max, segment) => Math.max(max, segment.generation), 0)
+    for (let generation = highest + 1; generation <= MAX_NAME_SUFFIX; generation += 1) {
+        const candidate = compressedNameFor(target.stem, generation)
+        try {
+            await link(temp, join(target.directory, candidate))
+            return { name: candidate, witness }
+        } catch (error) {
+            if (!isErrno(error, "EEXIST")) throw error
+        }
+    }
+    throw new Error(`no free segment name for ${target.name} below suffix ${MAX_NAME_SUFFIX}`)
+}
+
 export type CompressOutcome =
     | { status: "compressed"; finalName: string }
     | { status: "already-compressed"; finalName: string }
@@ -368,56 +450,22 @@ export async function compressDailyLog(
 
         // 4. A segment already holding exactly this log at exactly this log's
         //    retention time is what an interrupted or overlapping sweep leaves: use
-        //    it rather than publish a duplicate. Equal content alone is not enough —
-        //    an older segment would lend this log an earlier expiry (audit F1).
-        let finalName: string | null = null
-        let alreadyCompressed = false
-        for (const segment of target.segments) {
-            const occupant = await readFileState(join(target.directory, segment.name))
-            if (occupant === null) continue
-            if (Number(occupant.mtimeNs / 1_000_000n) !== retentionTime.getTime()) continue
-            let content: { digest: string; bytes: number } | null = null
-            try {
-                content = await decompressedDigest(join(target.directory, segment.name))
-            } catch {
-                content = null
-            }
-            if (
-                content !== null &&
-                content.digest === sourceDigest &&
-                content.bytes === sourceBytes
-            ) {
-                finalName = segment.name
-                alreadyCompressed = true
-                break
-            }
-        }
-
-        // 5. Otherwise publish above every segment of this stem the scan saw, so
-        //    suffix order stays write order (audit F9), with `link`, which fails on
-        //    an existing name (`rename` would replace it).
-        if (finalName === null) {
-            const highest = target.segments.reduce(
-                (max, segment) => Math.max(max, segment.generation),
-                0,
-            )
-            for (let generation = highest + 1; generation <= MAX_NAME_SUFFIX; generation += 1) {
-                const candidate = compressedNameFor(target.stem, generation)
-                try {
-                    await link(temp, join(target.directory, candidate))
-                    finalName = candidate
-                    break
-                } catch (error) {
-                    if (!isErrno(error, "EEXIST")) throw error
-                }
-            }
-        }
+        //    it rather than publish a duplicate (findReusableSegment).
+        // 5. Otherwise publish the verified temporary above every segment of this
+        //    stem the scan saw (publishSegment).
+        //    Either way the object judged or published becomes the witness the plain
+        //    log's removal relies on; step 7 requires the name to still hold exactly
+        //    it, which also binds the digest read before to it.
+        const reusable = await findReusableSegment(
+            target,
+            retentionTime.getTime(),
+            sourceDigest,
+            sourceBytes,
+        )
+        const placed = reusable ?? (await publishSegment(target, temp))
         await discardTemp()
-        if (finalName === null) {
-            throw new Error(
-                `no free segment name for ${target.name} below suffix ${MAX_NAME_SUFFIX}`,
-            )
-        }
+        const { name: finalName, witness } = placed
+        const alreadyCompressed = reusable !== null
 
         // 6. Carry the time, then flush: the flush follows the last metadata change
         //    and precedes relying on the segment. A reused segment is flushed too,
@@ -426,16 +474,18 @@ export async function compressDailyLog(
         if (!alreadyCompressed) await utimes(finalPath, retentionTime, retentionTime)
         await (hooks.syncFile ?? syncFile)(finalPath)
         await syncDirectory(target.directory)
-        const segmentState = await readFileState(finalPath)
 
-        // 7. Remove the plain file only if it and the segment are both still
-        //    exactly what was checked. The gap between this check and the unlink
-        //    is residual R1: an append landing in it, from a session idle for
-        //    `plainDays` that resumes at that moment, is lost.
+        // 7. Remove the plain file only if it is still exactly what was read and the
+        //    segment at the published name is still the verified witness, with this
+        //    log's time — whatever happened to the name between verification and now
+        //    (re-audit RA1). The gap between this check and the unlink is residual
+        //    R1: an append landing in it, from a session idle for `plainDays` that
+        //    resumes at that moment, is lost.
         await hooks.beforeUnlink?.(target.path)
         if (!sameFileState(before, await readFileState(target.path))) return { status: "changed" }
-        if (!sameFileState(segmentState, await readFileState(finalPath)))
+        if (!isWitnessed(await readFileState(finalPath), witness, retentionTime.getTime())) {
             return { status: "changed" }
+        }
         await assertExistingPathConfined(logRoot, target.path)
         await unlink(target.path)
 
@@ -567,7 +617,9 @@ async function expireEligible(
 ): Promise<void> {
     for (const entry of logs) {
         if (entry.kind !== "compressed") continue
-        const wallAge = (step.nowMs - mtimeMsOf(entry.state)) / MILLISECONDS_PER_DAY
+        // A segment's time may understate its log's by up to SEGMENT_TIME_SLACK_MS.
+        const wallAge =
+            (step.nowMs - mtimeMsOf(entry.state) - SEGMENT_TIME_SLACK_MS) / MILLISECONDS_PER_DAY
         if (wallAge < step.policy.retainDays) continue
         if (activityAgeOf(dates, utcDateOf(entry.state.mtime)) < step.policy.retainDays) continue
         try {
