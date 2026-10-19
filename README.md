@@ -1,6 +1,6 @@
 # Intelligent Context Management (ICM)
 
-Edited by: Partner-GPT 2026-10-19T17:06-05:00 — CP-ctx-072 D4: optional default-config creation warns and continues; existing parsing, validation and later config layers remain in force.
+Edited by: Partner-GPT 2026-10-19T17:41-05:00 — CP-ctx-072 audit C-2: logging recreates deleted folders with owner-only modes, including any missing ancestors.
 
 Edited by: Principal-Opus 2026-10-13T22:51-05:00 — CP-ctx-070: optimize also prepares the whole working model when it manages.
 Edited by: Partner-GPT 2026-10-12T20:20-05:00 — CP-ctx-065 canonical documentation: serving-mode selection, compact/stored notices, reset-result carrier, notice accounting and Claude class counting. Unrelated pre-v2 sections remain historical pending their scoped refresh.
@@ -375,8 +375,10 @@ snapshots, the archive reader and log maintenance for that process, not context 
 stderr warning names the folder and reason; fix the cause and restart OpenCode to restore logging.
 
 Snapshots can contain the full conversation. On POSIX, newly created ICM log and state folders are
-owner-only (`0700`, further restricted by the umask); parent folders keep their normal modes, and
-existing folders and files are not tightened. This does not protect the archive reader's extracted
+owner-only (`0700`, further restricted by the umask). Initial root setup creates parents with
+normal modes. If logging recreates deleted folders, its recursive creation uses `0700` for every
+missing folder, including an ancestor above `logs/icm`; existing folders and files are not
+tightened. This does not protect the archive reader's extracted
 files in a user-chosen output folder, or OpenCode's own conversation database. Check those locations'
 permissions separately. Windows folder permissions are unchanged.
 

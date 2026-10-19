@@ -624,4 +624,61 @@ describe("CP-ctx-072 T-F1 - ICM's own folders are created owner-only (POSIX)", (
             process.umask(prior)
         }
     })
+
+    it("C-2: logging recreates a deleted root privately, including any missing ancestor (POSIX)", async (t) => {
+        if (!posixOnly(t)) return
+        const prior = process.umask(0o022)
+        try {
+            for (const writer of ["daily", "snapshot"]) {
+                for (const removeAncestor of [false, true]) {
+                    const home = fresh(`c2-${writer}-${removeAncestor}`)
+                    const opencode = join(home, "opencode")
+                    mkdirSync(opencode)
+                    chmodSync(opencode, 0o750)
+                    useConfigHome(home)
+                    const logger = new loggerApi.Logger(true, "all")
+                    const root = logRoot.currentLogRoot()
+                    assert.equal(root.available, true, root.available ? "" : root.reason)
+                    assert.ok(root.available)
+                    const logs = join(opencode, "logs")
+                    const outputDirectory =
+                        writer === "daily"
+                            ? join(root.path, "daily")
+                            : join(root.path, "context", "ses_c2")
+                    const write = async (text: string) => {
+                        if (writer === "daily") {
+                            logger.info(text)
+                            await loggerApi.flushLogs()
+                            assert.match(
+                                readFileSync(join(outputDirectory, `${today()}.log`), "utf8"),
+                                new RegExp(text),
+                            )
+                        } else {
+                            await logger.saveContext("ses_c2", [
+                                { info: { role: "user" }, parts: [{ type: "text", text }] },
+                            ])
+                            const names = readdirSync(outputDirectory)
+                            assert.equal(names.length, 1)
+                            assert.match(
+                                readFileSync(join(outputDirectory, names[0]), "utf8"),
+                                new RegExp(text),
+                            )
+                        }
+                    }
+                    await write("before-deletion")
+                    assert.equal(mode(outputDirectory), 0o700, "initial logger-created folder")
+                    assert.equal(mode(logs), 0o755, "initial root setup uses normal parent modes")
+                    // The daily path is cached now: its next append exercises ENOENT recreation.
+                    rmSync(removeAncestor ? logs : root.path, { recursive: true })
+                    await write("after-deletion")
+                    assert.equal(mode(root.path), 0o700, `${writer}: recreated root`)
+                    assert.equal(mode(outputDirectory), 0o700, `${writer}: recreated leaf`)
+                    assert.equal(mode(logs), removeAncestor ? 0o700 : 0o755)
+                    assert.equal(mode(opencode), 0o750, "an existing ancestor keeps its mode")
+                }
+            }
+        } finally {
+            process.umask(prior)
+        }
+    })
 })

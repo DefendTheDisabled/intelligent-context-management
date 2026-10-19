@@ -24,10 +24,13 @@ let writeFailureReported = false
 let snapshotCollisionReported = false
 let exitDrainRegistered = false
 
+// CP-ctx-072 audit C-2: keep creation private even if the resolved log root is deleted
+// while this process runs. Recursive mkdir applies 0700 to every missing directory it
+// creates, including a missing ancestor above icm; existing directory modes stay untouched.
 async function ensureLogFileDir(dir: string): Promise<void> {
     if (ensuredLogDirs.has(dir)) return
     if (!existsSync(dir)) {
-        await mkdir(dir, { recursive: true })
+        await mkdir(dir, { recursive: true, mode: 0o700 })
     }
     ensuredLogDirs.add(dir)
 }
@@ -73,7 +76,7 @@ export async function appendRecreatingFolder(logFile: string, line: string): Pro
         if (!isErrorCode(error, "ENOENT")) throw error
         const dir = dirname(logFile)
         ensuredLogDirs.delete(dir)
-        await mkdir(dir, { recursive: true })
+        await mkdir(dir, { recursive: true, mode: 0o700 })
         ensuredLogDirs.add(dir)
         await appendFile(logFile, line)
     }
@@ -94,7 +97,7 @@ export async function openPartRecreatingFolder(
         return await open(partPath, "wx")
     } catch (error) {
         if (!isErrorCode(error, "ENOENT")) throw error
-        await mkdir(contextDir, { recursive: true })
+        await mkdir(contextDir, { recursive: true, mode: 0o700 })
         return await open(partPath, "wx")
     }
 }
@@ -379,7 +382,7 @@ export class Logger {
         try {
             const contextDir = join(this.logDir, "context", sessionId)
             if (!existsSync(contextDir)) {
-                await mkdir(contextDir, { recursive: true })
+                await mkdir(contextDir, { recursive: true, mode: 0o700 })
             }
 
             const minimized = this.minimizeForDebug(messages)
