@@ -4,11 +4,13 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path"
 import { homedir, tmpdir } from "node:os"
 import { spawnSync } from "node:child_process"
 import {
+    chmodSync,
     existsSync,
     mkdirSync,
     mkdtempSync,
     readFileSync,
     readdirSync,
+    statSync,
     symlinkSync,
     utimesSync,
     writeFileSync,
@@ -22,6 +24,7 @@ const TMP_AT_IMPORT = tmpdir()
 const PRELOAD_URL = pathToFileURL(
     join(dirname(fileURLToPath(import.meta.url)), "xdg-isolate.mjs"),
 ).href
+const TEMP_ROOT_NAME = process.platform === "win32" ? "icm-test" : `icm-test-${process.getuid!()}`
 
 /**
  * THE GUARD FOR THE RUNNER PRELOAD (`tests/xdg-isolate.mjs`).
@@ -98,12 +101,13 @@ interface PreloadedReport {
     captured?: string
     fixture?: string
     made?: boolean
+    ownMode?: number
 }
 
 /**
  * Run a script in a fresh process under the real preload. With a `sandbox`, that is its inherited
  * temp root and `ICM_TEST_TMP_ORIGINAL` is removed, so the process is top-level exactly as a
- * test-file process is in the real root — it sweeps `sandbox/icm-test` and never the real one.
+ * test-file process is in the real root — it sweeps sandbox's per-user root, never the real one.
  * Without one it inherits this process's variables and nests, as a process a test spawns does.
  */
 function runPreloaded(
@@ -157,7 +161,7 @@ describe("test-process temp isolation (runner preload)", () => {
         const original = process.env.ICM_TEST_TMP_ORIGINAL
         assert.ok(original && isAbsolute(original), `ICM_TEST_TMP_ORIGINAL is ${original}`)
         const own = tmpdir()
-        const runRoot = join(original, "icm-test")
+        const runRoot = join(original, TEMP_ROOT_NAME)
         assert.ok(
             own.startsWith(runRoot + sep),
             `tmpdir() is ${own}, expected a folder in ${runRoot}`,
@@ -197,7 +201,7 @@ describe("test-process temp isolation (runner preload)", () => {
             console.log(JSON.stringify({ own: tmpdir(), captured, fixture, made: existsSync(fixture) }))`,
         )
 
-        assert.ok(report.own.startsWith(join(sandbox, "icm-test") + sep), report.own)
+        assert.ok(report.own.startsWith(join(sandbox, TEMP_ROOT_NAME) + sep), report.own)
         assert.equal(
             report.captured,
             report.own,
@@ -206,7 +210,7 @@ describe("test-process temp isolation (runner preload)", () => {
         assert.equal(report.fixture && dirname(report.fixture), report.own)
         assert.equal(report.made, true, "premise: the fixture existed while the process ran")
         assert.equal(existsSync(report.own), false, "the process's folder is gone after it exits")
-        assert.deepEqual(readdirSync(join(sandbox, "icm-test")), [])
+        assert.deepEqual(readdirSync(join(sandbox, TEMP_ROOT_NAME)), [])
         assert.equal(
             existsSync(join(control, "keep.txt")),
             true,
@@ -216,7 +220,7 @@ describe("test-process temp isolation (runner preload)", () => {
 
     it("the startup sweep removes only folders whose processes are gone and that sat unmodified", () => {
         const sandbox = mkdtempSync(join(tmpdir(), "sandbox-"))
-        const root = join(sandbox, "icm-test")
+        const root = join(sandbox, TEMP_ROOT_NAME)
         const folder = (name: string): string => {
             const path = join(root, name)
             mkdirSync(path, { recursive: true })
@@ -272,17 +276,44 @@ describe("test-process temp isolation (runner preload)", () => {
         }
         // Control: the same aged, dead-owned folder under a real root is removed.
         const plain = mkdtempSync(join(tmpdir(), "sandbox-"))
-        const plainVictim = stageVictim(join(plain, "icm-test"))
+        const plainVictim = stageVictim(join(plain, TEMP_ROOT_NAME))
         runPreloaded(plain, REPORT_OWN)
         assert.equal(existsSync(plainVictim), false, "control: a real root is swept")
 
         const linked = mkdtempSync(join(tmpdir(), "sandbox-"))
-        const target = join(linked, "somewhere-else")
+        // On POSIX, the new per-user root must not redirect its stale sweep
+        // into the old shared tree, even if that tree is reachable by a link.
+        const target = join(linked, process.platform === "win32" ? "somewhere-else" : "icm-test")
         const linkedVictim = stageVictim(target)
-        symlinkSync(target, join(linked, "icm-test"), "junction")
+        symlinkSync(target, join(linked, TEMP_ROOT_NAME), "junction")
         runPreloaded(linked, REPORT_OWN)
         assert.equal(existsSync(linkedVictim), true, "a linked root is not swept")
     })
+
+    it(
+        "T-G1: POSIX roots are private and ignore an inaccessible legacy shared root",
+        { skip: process.platform === "win32" },
+        () => {
+            const sandbox = mkdtempSync(join(tmpdir(), "sandbox-"))
+            const legacy = join(sandbox, "icm-test")
+            mkdirSync(legacy, { mode: 0o000 })
+            try {
+                const report = runPreloaded(
+                    sandbox,
+                    `import { statSync } from "node:fs"
+                    import { tmpdir } from "node:os"
+                    console.log(JSON.stringify({ own: tmpdir(), ownMode: statSync(tmpdir()).mode & 0o777 }))`,
+                )
+                const runRoot = join(sandbox, `icm-test-${process.getuid!()}`)
+                assert.equal(dirname(report.own), runRoot)
+                assert.equal(statSync(runRoot).mode & 0o777, 0o700)
+                assert.equal(report.ownMode, 0o700)
+                assert.equal(statSync(legacy).mode & 0o777, 0o000, "the legacy root is untouched")
+            } finally {
+                chmodSync(legacy, 0o700)
+            }
+        },
+    )
 
     it("a process whose PID already names a leftover folder takes <pid>-<n> and leaves it be", () => {
         // The process makes `<own pid>` first — a dead process's leftover under a reused PID — and

@@ -20,12 +20,13 @@
  * context-management:1706). So this preload also gives each process its own temp folder and
  * removes it at exit:
  *
- *     <inherited temp>/icm-test/<pid>/    one per test-file process
+ *     <inherited temp>/icm-test-<uid>/<pid>/    one per test-file process (POSIX)
  *         <pid>/                          a preloaded process a test spawns nests here
  *         xdg/                            XDG_DATA_HOME, so one removal covers both
  *
- * Names are kept to what they must carry — paths under them are long and Windows limits a path to
- * 260 characters. `icm-test` marks what owns the folder and bounds the sweep; `<pid>` is how the
+ * Windows keeps `<inherited temp>/icm-test/<pid>/`: paths under it approach the 260-character limit.
+ * POSIX roots include the uid so one user's test run cannot block another's. The root name marks
+ * what owns the folder and bounds the sweep; `<pid>` is how the
  * sweep tells a live owner from a dead one. `<pid>-<n>` is used only when `<pid>` is already taken
  * by a dead process's leftover whose PID the OS has reused, and for the sweep's claims.
  *
@@ -61,7 +62,8 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs"
 
-const TEMP_ROOT_NAME = "icm-test"
+const TEMP_ROOT_NAME = process.platform === "win32" ? "icm-test" : `icm-test-${process.getuid()}`
+const DIRECTORY_OPTIONS = process.platform === "win32" ? {} : { mode: 0o700 }
 // A folder is swept only when no process that owns it, or any folder nested in it, is alive, AND
 // it has sat unmodified this long. Liveness is the proof; the age is a margin, not a second proof:
 // a folder's mtime moves only when an entry directly inside it is created, removed or renamed.
@@ -79,7 +81,7 @@ const MAX_NESTING = 8
 const nested = process.env.ICM_TEST_TMP_ORIGINAL !== undefined
 if (!nested) process.env.ICM_TEST_TMP_ORIGINAL = tmpdir()
 const runRoot = nested ? tmpdir() : join(process.env.ICM_TEST_TMP_ORIGINAL, TEMP_ROOT_NAME)
-mkdirSync(runRoot, { recursive: true })
+mkdirSync(runRoot, { recursive: true, ...DIRECTORY_OPTIONS })
 // A linked root would send the sweep into whatever it points at, so a link is never swept.
 if (!nested && !lstatSync(runRoot).isSymbolicLink()) sweepStaleFolders(runRoot)
 
@@ -117,7 +119,7 @@ process.on("exit", () => {
 function makeOwnFolder(root) {
     for (let name = String(process.pid); ; name = nextName()) {
         try {
-            mkdirSync(join(root, name))
+            mkdirSync(join(root, name), DIRECTORY_OPTIONS)
             return join(root, name)
         } catch (error) {
             if (error?.code !== "EEXIST") throw error
