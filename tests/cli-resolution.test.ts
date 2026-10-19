@@ -160,6 +160,21 @@ const allToolFlags = {
 }
 
 describe("CP-043 icm-cmd command address", () => {
+    it("T-C1: declares the canonical command and its installer floor", () => {
+        const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"))
+        const lock = JSON.parse(readFileSync(path.join(root, "package-lock.json"), "utf8"))
+        assert.deepEqual(manifest.bin, { "icm-cmd": "bin/icm-cmd" })
+        assert.equal(manifest.engines.opencode, ">=1.3.14")
+        assert.deepEqual(lock.packages[""].bin, manifest.bin)
+        assert.deepEqual(lock.packages[""].engines, manifest.engines)
+        assert.equal(
+            bytes(manifest.bin["icm-cmd"]).toString("utf8").startsWith("#!/usr/bin/env sh\n"),
+            true,
+        )
+        assert.equal(bytes(manifest.bin["icm-cmd"]).includes(0x0d), false)
+        assert.equal(gitIndexMode(manifest.bin["icm-cmd"]), "100755")
+    })
+
     it("enforces LF for the canonical POSIX wrapper and preserves wrapper semantics", () => {
         for (const wrapper of ["bin/icm-cmd", "bin/icm"]) {
             const attributes = spawnSync(
