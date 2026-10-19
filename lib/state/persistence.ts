@@ -375,10 +375,21 @@ const storageDir = (): string => join(storageBase(), "icm")
 // Migration fallback: legacy DCP storage directory for existing sessions
 const legacyStorageDir = (): string => join(storageBase(), "dcp")
 
+/**
+ * CP-ctx-072 F1: ICM's own state folder is created owner-only. OpenCode's parent folders are
+ * created with default modes (a recursive mkdir with a mode would apply it to them too); only
+ * the `icm` leaf gets 0o700, which the umask can only narrow. An existing folder is left as it
+ * is, mode included (F2: no chmod). Windows ignores the mode.
+ */
 async function ensureStorageDir(): Promise<void> {
     const dir = storageDir()
     if (!existsSync(dir)) {
-        await fs.mkdir(dir, { recursive: true })
+        await fs.mkdir(dirname(dir), { recursive: true })
+        try {
+            await fs.mkdir(dir, { mode: 0o700 })
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+        }
     }
 }
 

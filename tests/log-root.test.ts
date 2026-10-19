@@ -9,6 +9,7 @@ import {
     readFileSync,
     realpathSync,
     rmSync,
+    statSync,
     writeFileSync,
 } from "node:fs"
 import { symlink, unlink } from "node:fs/promises"
@@ -16,7 +17,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 /**
- * CP-ctx-072 Part D - one log root per process (T-D1 to T-D4).
+ * CP-ctx-072 Part D - one log root per process (T-D1 to T-D4) - and Part F - ICM's own
+ * folders created owner-only (T-F1, POSIX).
  *
  * ISOLATION: every case points XDG_CONFIG_HOME at a folder under this process's own temp
  * folder (`tests/xdg-isolate.mjs` isolates TEMP and XDG_DATA_HOME, not XDG_CONFIG_HOME). It
@@ -439,5 +441,84 @@ describe("CP-ctx-072 T-D4 - an unavailable root does not stop the plugin", () =>
         const loggerAt = source.indexOf("const logger = new Logger(")
         assert.ok(resolveAt > 0 && loggerAt > resolveAt, "the root is resolved before the Logger")
         assert.match(source, /if \(logRoot\.available\) \{\s*void installArchiveReader\(logger\)/)
+    })
+})
+
+describe("CP-ctx-072 T-F1 - ICM's own folders are created owner-only (POSIX)", () => {
+    const quietLog: any = { debug() {}, info() {}, warn() {}, error() {} }
+    const mode = (path: string): number => statSync(path).mode & 0o777
+
+    function posixOnly(t: TestContext): boolean {
+        if (process.platform !== "win32") return true
+        t.skip("Windows ignores POSIX folder modes")
+        return false
+    }
+
+    /**
+     * The state folder follows XDG_DATA_HOME at call time. Deliberately not restored
+     * afterwards: see the warning on `storageBase()` in lib/state/persistence.ts.
+     */
+    async function saveStateUnder(data: string, sessionId: string): Promise<void> {
+        process.env.XDG_DATA_HOME = data
+        const { createSessionState } = await import("../lib/state/state.js")
+        const { saveSessionState } = await import("../lib/state/persistence.js")
+        const state = createSessionState()
+        state.sessionId = sessionId
+        assert.equal(await saveSessionState(state, quietLog, []), true)
+    }
+
+    it("fresh log and state folders are 0700 under umask 022; their parents are not", async (t) => {
+        if (!posixOnly(t)) return
+        const prior = process.umask(0o022)
+        try {
+            const home = fresh("f1-home")
+            mkdirSync(join(home, "opencode"))
+            chmodSync(join(home, "opencode"), 0o750)
+            useConfigHome(home)
+            const root = logRoot.currentLogRoot()
+            assert.equal(root.available, true, root.available ? "" : root.reason)
+            assert.equal(mode(root.available ? root.path : ""), 0o700, "fresh log root")
+            assert.equal(mode(join(home, "opencode", "logs")), 0o755, "a parent ICM creates")
+            assert.equal(mode(join(home, "opencode")), 0o750, "a pre-existing parent")
+
+            const data = fresh("f1-data")
+            mkdirSync(join(data, "opencode"))
+            chmodSync(join(data, "opencode"), 0o750)
+            await saveStateUnder(data, "ses_f1_fresh")
+            const plugin = join(data, "opencode", "storage", "plugin")
+            assert.equal(mode(join(plugin, "icm")), 0o700, "fresh state folder")
+            assert.equal(mode(plugin), 0o755, "OpenCode's folders keep the default mode")
+            assert.equal(mode(join(data, "opencode", "storage")), 0o755)
+            assert.equal(mode(join(data, "opencode")), 0o750, "a pre-existing parent")
+        } finally {
+            process.umask(prior)
+        }
+    })
+
+    it("existing 0755 folders and their files are left as they are", async (t) => {
+        if (!posixOnly(t)) return
+        const prior = process.umask(0o022)
+        try {
+            const home = fresh("f1-existing-home")
+            const icm = join(home, "opencode", "logs", "icm")
+            mkdirSync(icm, { recursive: true })
+            chmodSync(icm, 0o755)
+            useConfigHome(home)
+            const root = logRoot.currentLogRoot()
+            assert.equal(root.available, true, root.available ? "" : root.reason)
+            assert.equal(mode(icm), 0o755, "an existing log root is not tightened")
+
+            const data = fresh("f1-existing-data")
+            const leaf = join(data, "opencode", "storage", "plugin", "icm")
+            mkdirSync(leaf, { recursive: true })
+            chmodSync(leaf, 0o755)
+            writeFileSync(join(leaf, "ses_f1_prior.json"), "{}")
+            chmodSync(join(leaf, "ses_f1_prior.json"), 0o644)
+            await saveStateUnder(data, "ses_f1_existing")
+            assert.equal(mode(leaf), 0o755, "an existing state folder is not tightened")
+            assert.equal(mode(join(leaf, "ses_f1_prior.json")), 0o644, "its files are untouched")
+        } finally {
+            process.umask(prior)
+        }
     })
 })

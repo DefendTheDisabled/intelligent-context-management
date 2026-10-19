@@ -50,8 +50,11 @@ export function resolveIcmLogRoot(): string {
     mkdirSync(logsDirectory, { recursive: true })
     const candidate = join(realpathSync.native(logsDirectory), "icm")
 
+    // CP-ctx-072 F1: ICM writes whole conversations here, so its folder is created
+    // owner-only (the umask can only narrow it). The parent keeps its default mode, and
+    // an existing folder is left as it is (F2: no chmod). Windows ignores the mode.
     try {
-        mkdirSync(candidate)
+        mkdirSync(candidate, { mode: 0o700 })
     } catch (error) {
         if (!isErrorCode(error, "EEXIST")) throw error
     }
