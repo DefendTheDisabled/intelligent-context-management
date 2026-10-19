@@ -767,8 +767,10 @@ describe("CP-ctx-071 review fold-ins (Associate-GPT F1, F3, F5, F8)", () => {
     })
 
     it("F8: a snapshot-phase failure does not undo or skip the debug-log step", async () => {
-        // No context/ directory: the snapshot reconcile throws, as it does today on such a root.
         const { root, daily } = await freshRoot("snapshot-throws")
+        // CP-ctx-072 E1 makes an absent folder ordinary. A file where the
+        // snapshot directory belongs is still a real snapshot-side failure.
+        await writeFile(join(root, "context"), "not a directory\n")
         await writeLog(join(daily, "2026-10-01", "2026-10-01_ses_a.log"), "a\n", 10)
         await assert.rejects(
             maintenance.runMaintenanceSweep(sweepOptions(root, { dailyRetention: POLICY }) as any),

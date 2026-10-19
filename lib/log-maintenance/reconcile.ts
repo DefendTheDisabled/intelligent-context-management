@@ -1,5 +1,5 @@
 import { link, lstat, readdir, stat } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import {
     ARCHIVE_SUFFIX,
     RECOVERY_SUFFIX,
@@ -198,9 +198,24 @@ export async function indexContextArtifacts(
     contextDirectory: string,
     hooks?: ContextIndexHooks,
 ): Promise<ContextArtifactIndex> {
-    await assertExistingPathConfined(logRoot, contextDirectory)
     const finals: ContextArtifactIndex["finals"] = new Map()
     const recoveries: ContextArtifactIndex["recoveries"] = new Map()
+    try {
+        await assertExistingPathConfined(logRoot, contextDirectory)
+    } catch (error) {
+        if (!isErrno(error, "ENOENT")) throw error
+        // CP-ctx-072 E1: only the context folder itself may be absent. A
+        // missing root/ancestor or a linked parent is still an error, and an
+        // empty context index must not skip the separate staging scan.
+        await assertExistingPathConfined(logRoot, dirname(contextDirectory))
+        try {
+            await lstat(contextDirectory)
+        } catch (missing) {
+            if (isErrno(missing, "ENOENT")) return { finals, recoveries }
+            throw missing
+        }
+        throw error
+    }
 
     for (const entry of await readdir(contextDirectory, { withFileTypes: true })) {
         if (!entry.isFile()) continue
