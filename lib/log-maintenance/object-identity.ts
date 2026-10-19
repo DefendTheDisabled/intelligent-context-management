@@ -40,8 +40,10 @@ export function identityFromStats(stats: BigIntStats): ObjectIdentity | null {
  * A temporal authorization binds an incarnation, not a reusable inode slot.
  * Birth survives our rename/link/unlink/utimes/fsync operations; ctime does not.
  * Finite timestamp resolution or a restore preserving creation time can still
- * collide. Overlay copy-up can instead cause a conservative refusal. Neither
- * this predicate nor its caller closes the accepted check-to-action window.
+ * collide. NTFS name tunneling can also give a new file the creation time of a
+ * recently removed name; a changed file ID still refuses it, so birth alone is
+ * never identity. Overlay copy-up can cause a conservative refusal. Neither this
+ * predicate nor its caller closes the accepted check-to-action window.
  */
 export function sameIncarnation(
     expected: ObjectIdentity | null,

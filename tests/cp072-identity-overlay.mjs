@@ -76,7 +76,8 @@ registerHooks({
             const declarations = source.match(
                 /^export const BOTH_ZERO_BIRTH_POLICY: "accept" \| "refuse" = "(?:accept|refuse)"$/gm,
             )
-            if (declarations?.length !== 1) throw Error("CP072 overlay selector drift: DD-4 constant")
+            if (declarations?.length !== 1)
+                throw Error("CP072 overlay selector drift: DD-4 constant")
             replaceOnce(
                 declarations[0],
                 `export const BOTH_ZERO_BIRTH_POLICY: "accept" | "refuse" = "${policy}"`,

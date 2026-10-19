@@ -270,12 +270,13 @@ function authorizationSatisfied(
  * published under the same name. The incarnation record carries that decision
  * forward rather than treating a name as sufficient authority. It is not an
  * unconditional uniqueness proof: birth has finite resolution, and a restore
- * can preserve it (CP-ctx-072).
+ * or NTFS name tunneling can preserve it. A successor with a changed file ID is
+ * still refused even when it inherits the removed name's creation time (CP-ctx-072).
  *
  * **This narrows the window; it does not close it, and it must not pretend
  * to.** Creation time distinguishes measured recycled-inode successors, but
- * has finite resolution and may be preserved by a restore. §5.3.4 established
- * that no portable handle-relative deletion exists —
+ * has finite resolution and may be preserved by a restore or name tunneling.
+ * §5.3.4 established that no portable handle-relative deletion exists —
  * `unlinkat` is undefined here and no remover accepts a dirfd — so the gap
  * between this `lstat` and this `unlink` is unclosable without a lease or a
  * nonce, both deliberately removed (F5/D-10). What remains is a
