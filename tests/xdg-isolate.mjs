@@ -8,6 +8,9 @@
  * `ses_test`, `ses_persist_ok`, `ses_ri` and `ses_parent…` there, and after the v6 bump those files
  * are stamped at a version the deployed v3 build hard-refuses — pollution that has already misled
  * agents into misreading the corpus during CP-040.
+ * Config, state and cache need the same floor: even a silent Logger resolves its log root, and
+ * `getConfig` reads or creates a global config. Inheriting those homes reaches the operator's
+ * live files before any individual test gets a chance to isolate itself (CP-ctx-072 S-1).
  *
  * Fixing it file-by-file is whack-a-mole: B5 fixed five files and a full run still left four
  * sidecars from ~14 others, and the class regrows with every test written. `--import` runs before
@@ -22,7 +25,8 @@
  *
  *     <inherited temp>/icm-test-<uid>/<pid>/    one per test-file process (POSIX)
  *         <pid>/                          a preloaded process a test spawns nests here
- *         xdg/                            XDG_DATA_HOME, so one removal covers both
+ *         xdg/                            XDG_DATA_HOME
+ *         config/, state/, cache/         the other three XDG homes; one removal covers all
  *
  * Windows keeps `<inherited temp>/icm-test/<pid>/`: paths under it approach the 260-character limit.
  * POSIX roots include the uid so one user's test run cannot block another's. The root name marks
@@ -44,7 +48,7 @@
  * only uncached.
  *
  * LAYERING. This is a FLOOR, not a ceiling. It runs before the test module, so a file that sets its
- * own `XDG_DATA_HOME` at top level (five do) still wins — and keeps isolating itself even when
+ * own XDG homes at top level still wins — and keeps isolating itself even when
  * invoked without this preload.
  *
  * ⚠ DELIBERATELY NOT RESTORED. "Restore what you changed" is the reflex and here it re-opens the
@@ -97,6 +101,9 @@ process.env.ICM_TEST_XDG_ORIGINAL = process.env.XDG_DATA_HOME || join(homedir(),
 // Inside the process's own temp folder, so the one removal below covers it. Kept short: persistence
 // paths under it are long, and the Windows 260-character limit is close.
 process.env.XDG_DATA_HOME = join(ownTemp, "xdg")
+process.env.XDG_CONFIG_HOME = join(ownTemp, "config")
+process.env.XDG_STATE_HOME = join(ownTemp, "state")
+process.env.XDG_CACHE_HOME = join(ownTemp, "cache")
 // Presence marker: lets the guard test distinguish "preload ran" from "this file happened to set
 // its own XDG", which are indistinguishable from the value alone.
 process.env.ICM_TEST_XDG_ISOLATED = "1"

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { homedir, tmpdir } from "node:os"
 import { spawnSync } from "node:child_process"
 import {
@@ -29,7 +29,7 @@ const TEMP_ROOT_NAME = process.platform === "win32" ? "icm-test" : `icm-test-${p
 /**
  * THE GUARD FOR THE RUNNER PRELOAD (`tests/xdg-isolate.mjs`).
  *
- * This file deliberately does NOT set `XDG_DATA_HOME` itself — that is what makes it discriminate.
+ * This file deliberately does NOT set its own XDG homes — that is what makes it discriminate.
  * Every other suite either sets its own (five do) or silently inherits the operator's real one, so
  * neither class can tell you whether the preload is wired. This one can: run without
  * `--import ./tests/xdg-isolate.mjs` and it fails, naming the command to use.
@@ -66,6 +66,27 @@ describe("test-process storage isolation (runner preload)", () => {
                 "`node --import tsx --test …` invocation is stale: it writes ICM sidecars into the " +
                 "operator's live deployed corpus.",
         )
+    })
+
+    it("S-1: all four XDG homes and TEMP resolve inside the preload's owned run folder", () => {
+        const own = resolve(TMP_AT_IMPORT)
+        assert.equal(process.env.ICM_TEST_XDG_ISOLATED, "1", "the preload must have run")
+        assert.match(basename(own), new RegExp(`^${process.pid}(-\\d+)?$`))
+        for (const name of [
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+            "TEMP",
+        ]) {
+            const value = process.env[name]
+            assert.ok(value && isAbsolute(value), `${name} must be an absolute path`)
+            const offset = relative(own, resolve(value))
+            assert.ok(
+                !isAbsolute(offset) && offset !== ".." && !offset.startsWith(`..${sep}`),
+                `${name} resolves outside the preload's owned run folder: ${value}`,
+            )
+        }
     })
 
     it("the production resolver would not write into the deployed corpus", () => {
