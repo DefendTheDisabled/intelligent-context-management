@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { appendFile, mkdir, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
 import { join, relative, resolve, sep } from "node:path"
@@ -205,7 +205,11 @@ describe("CP-ctx-071 A2 - compression", () => {
 
         const compressed = `${sessionLog}.gz`
         assert.equal(gunzipSync(await readFile(compressed)).toString("utf8"), sessionText)
-        assert.ok(Math.abs((await stat(compressed)).mtimeMs - sessionMtime) < 1000, "mtime carried")
+        assert.equal(
+            (await stat(compressed)).mtimeMs,
+            sessionMtime,
+            "an integral-millisecond time is carried exactly",
+        )
         await assert.rejects(stat(sessionLog), /ENOENT/)
         assert.equal(
             gunzipSync(await readFile(`${flatLog}.gz`)).toString("utf8"),
@@ -220,7 +224,7 @@ describe("CP-ctx-071 A2 - compression", () => {
         ]) {
             assert.ok((await stat(kept)).isFile(), `left alone: ${kept}`)
         }
-        assert.ok(summary.bytesAfter < summary.bytesBefore)
+        assert.ok(summary.bytesAfter !== null && summary.bytesAfter < summary.bytesBefore)
         // No temporaries survive a successful run.
         const names = await readdir(join(daily, "2026-10-01"))
         assert.equal(
@@ -730,7 +734,7 @@ describe("CP-ctx-071 review fold-ins (Associate-GPT F1, F3, F5, F8)", () => {
         assert.equal(gunzipSync(await readFile(target)).toString(), "newer bytes\n")
     })
 
-    it("F5: a failed flush keeps the plain log and leaves no compressed or temporary file", async () => {
+    it("F5: a failed flush keeps the plain log; the next sweep flushes and uses the published segment", async () => {
         const { root, daily } = await freshRoot("flush-fails")
         const folder = join(daily, "2026-10-01")
         const log = join(folder, "2026-10-01_ses_a.log")
@@ -745,8 +749,21 @@ describe("CP-ctx-071 review fold-ins (Associate-GPT F1, F3, F5, F8)", () => {
         assert.equal(summary.compressed, 0)
         assert.equal(summary.failures, 1)
         assert.match(failures[0], /compression failed/)
-        assert.deepEqual(await readdir(folder), ["2026-10-01_ses_a.log"])
-        assert.equal(await readFile(log, "utf8"), "keep me\n")
+        assert.equal(await readFile(log, "utf8"), "keep me\n", "the plain log is kept")
+        assert.equal(
+            (await readdir(folder)).some((name) => name.endsWith(".tmp")),
+            false,
+        )
+
+        let flushed = 0
+        const retry = await maintain(root, { hooks: { syncFile: async () => void (flushed += 1) } })
+        assert.equal(retry.summary.compressed, 1)
+        assert.equal(flushed, 1, "the reused segment is flushed before the plain log is removed")
+        assert.deepEqual(await readdir(folder), ["2026-10-01_ses_a.log.gz"], "no duplicate segment")
+        assert.equal(
+            gunzipSync(await readFile(join(folder, "2026-10-01_ses_a.log.gz"))).toString(),
+            "keep me\n",
+        )
     })
 
     it("F8: a snapshot-phase failure does not undo or skip the debug-log step", async () => {
@@ -874,5 +891,344 @@ describe("CP-ctx-071 review fold-ins (Associate-GPT F1, F3, F5, F8)", () => {
         } finally {
             ;(globalThis as any).Bun = priorBun
         }
+    })
+})
+
+describe("CP-ctx-071 implementation-audit fold-ins (Associate-GPT audit F1-F9)", () => {
+    beforeEach(() => logSweep.__resetLogSweepForTests())
+
+    function config() {
+        return configApi.deepCloneConfig(configApi.defaultConfig)
+    }
+
+    async function diskBytes(daily: string): Promise<number> {
+        let total = 0
+        const walk = async (directory: string): Promise<void> => {
+            for (const entry of await readdir(directory, { withFileTypes: true })) {
+                const path = join(directory, entry.name)
+                if (entry.isDirectory()) await walk(path)
+                else if (/\.log(\.gz)?$/.test(entry.name)) total += (await stat(path)).size
+            }
+        }
+        await walk(daily)
+        return total
+    }
+
+    it("F1: an identical but older segment does not lend its age; the younger log keeps its own", async () => {
+        for (const sameTime of [false, true]) {
+            const { root, daily } = await freshRoot(`age-borrow-${sameTime}`)
+            const folder = join(daily, "2026-08-20")
+            const occupant = join(folder, "2026-08-20_ses_a.log.gz")
+            const source = join(folder, "2026-08-20_ses_a.log")
+            await writeLog(occupant, gzipSync("identical bytes\n"), sameTime ? 8 : 60)
+            await writeLog(source, "identical bytes\n", 8)
+            await seedActivity(daily, 45)
+            const { summary } = await maintain(root)
+            assert.equal(summary.compressed, 1)
+            const names = (await readdir(folder)).filter((name) =>
+                name.startsWith("2026-08-20_ses_a"),
+            )
+            if (sameTime) {
+                // What an interrupted sweep leaves: reused, no duplicate, nothing expired.
+                assert.deepEqual(names, ["2026-08-20_ses_a.log.gz"])
+                assert.equal(summary.expired, 0)
+            } else {
+                // The old segment expires on its own age; the 8-day-old content survives in a new one.
+                assert.deepEqual(names, ["2026-08-20_ses_a.2.log.gz"])
+                assert.equal(
+                    gunzipSync(
+                        await readFile(join(folder, "2026-08-20_ses_a.2.log.gz")),
+                    ).toString(),
+                    "identical bytes\n",
+                )
+            }
+        }
+    })
+
+    it("F2: a log written after the scan is not compressed on the scan's old age", async () => {
+        const { root, daily } = await freshRoot("post-scan-append")
+        const log = join(daily, "2026-10-01", "2026-10-01_ses_a.log")
+        await writeLog(log, "old\n", 10)
+        const { summary } = await maintain(root, {
+            beat: async (phase) => {
+                if (phase === "archiving") await appendFile(log, "new line\n")
+            },
+        })
+        assert.equal(summary.compressed, 0)
+        assert.equal(summary.changedDuringCompression, 1)
+        assert.deepEqual(await readdir(join(daily, "2026-10-01")), ["2026-10-01_ses_a.log"])
+        // Positive control: the same log, untouched after the scan, is compressed.
+        const when = daysAgo(10)
+        await utimes(log, when, when)
+        assert.equal((await maintain(root)).summary.compressed, 1)
+    })
+
+    it("F3: bytesAfter is what is on disk, including a segment left beside a changed log", async () => {
+        const { root, daily } = await freshRoot("accounting")
+        await writeLog(join(daily, "2026-10-01", "2026-10-01_ses_a.log"), "x".repeat(700), 10)
+        await writeLog(join(daily, "2026-10-02", "2026-10-02_ses_b.log"), "y".repeat(700), 10)
+        const { summary } = await maintain(root, {
+            hooks: {
+                beforeUnlink: async (path) => {
+                    if (path.endsWith("ses_b.log")) await appendFile(path, "late\n")
+                },
+            },
+        })
+        assert.equal(summary.compressed, 1)
+        assert.equal(summary.changedDuringCompression, 1)
+        assert.equal(summary.bytesAfter, await diskBytes(daily))
+    })
+
+    it("F4: the completion log line carries the debug-log counts as fields a real Logger keeps", async () => {
+        const loggerApi = await import("../lib/logger.js")
+        const logger = new loggerApi.Logger(true, "off")
+        const { root, daily } = await freshRoot("logger-line")
+        await mkdir(join(root, "context"), { recursive: true })
+        await writeLog(join(daily, "2026-10-01", "2026-10-01_ses_a.log"), "a\n", 10)
+        await maintenance.runMaintenanceSweep({
+            ...(sweepOptions(root, { dailyRetention: POLICY }) as any),
+            logger,
+        })
+        await loggerApi.flushLogs()
+        const ownRoot = logPaths.resolveIcmLogRoot()
+        assertIsolated(ownRoot)
+        const flat = join(ownRoot, "daily", `${new Date().toISOString().slice(0, 10)}.log`)
+        const line = (await readFile(flat, "utf8"))
+            .split("\n")
+            .filter((entry) => entry.includes("ICM log maintenance sweep complete"))
+            .pop()
+        assert.ok(line, "the completion line was written")
+        assert.match(line, /dailyCompressed=1/)
+        assert.match(line, /dailyBytesAfter=\d+/)
+        assert.match(line, /archived=0/, "the snapshot fields are unchanged")
+    })
+
+    it("F5: --status reports an unreadable lock, an unreadable state file and backpressure as such", async () => {
+        const { root } = await freshRoot("status-fidelity")
+        await writeFile(join(root, ".sweep.lock"), "not json")
+        await writeFile(join(root, ".sweep-state.json"), "{ not json")
+        const unreadable = await logSweep.handleLogSweep({
+            config: config(),
+            logger: quietLogger,
+            args: ["--status"],
+            logRoot: root,
+            clock: () => NOW,
+        })
+        assert.match(unreadable.message, /A sweep lock exists but cannot be read/)
+        assert.match(unreadable.message, /sweep state file could not be read \(unparseable/)
+        assert.doesNotMatch(unreadable.message, /Not running|No sweep has completed/)
+        assert.match(unreadable.message, /Retention, as this OpenCode process loaded it/)
+
+        // Real time here: the lock's grace period is measured against the file's own fresh mtime.
+        const run = await logSweep.handleLogSweep({
+            config: config(),
+            logger: quietLogger,
+            args: [],
+            logRoot: root,
+            channel: () => {},
+        })
+        assert.match(run.message, /cannot be read yet; another process may be starting a sweep/)
+        assert.doesNotMatch(run.message, /another sweep holds/)
+
+        const { root: second } = await freshRoot("status-backpressure")
+        await writeFile(
+            join(second, ".sweep-state.json"),
+            JSON.stringify({
+                lastCompletedAt: NOW.toISOString(),
+                staging: {
+                    unresolved: [
+                        {
+                            path: "staging/ses_x.1234",
+                            bytes: 2048,
+                            oldestAgeDays: 3,
+                            reason: "verification failed",
+                        },
+                    ],
+                    consecutiveUnresolvedSweeps: 2,
+                    backpressureActive: true,
+                },
+            }),
+        )
+        const pressured = await logSweep.handleLogSweep({
+            config: config(),
+            logger: quietLogger,
+            args: ["--status"],
+            logRoot: second,
+            clock: () => NOW,
+        })
+        assert.match(
+            pressured.message,
+            /suspended by backpressure after 2 unresolved sweep\(s\); unresolved staging: 1/,
+        )
+        assert.match(pressured.message, /staging\/ses_x\.1234 .*verification failed/)
+    })
+
+    it("F5: a request during an in-flight sweep shows that sweep's policy and says new arguments were not applied", async () => {
+        const { root } = await freshRoot("inflight-policy")
+        await mkdir(join(root, "context"), { recursive: true })
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        await logSweep.handleLogSweep({
+            config: config(),
+            logger: quietLogger,
+            args: ["--snapshot-plain-days", "2"],
+            logRoot: root,
+            waitMs: 20,
+            channel: () => {},
+            hooks: { lock: { afterAcquire: () => gate } },
+        })
+        const again = await logSweep.handleLogSweep({
+            config: config(),
+            logger: quietLogger,
+            args: ["--snapshot-plain-days", "5"],
+            logRoot: root,
+        })
+        assert.match(again.message, /already running/)
+        assert.match(again.message, /snapshots plain 2 for this sweep only/)
+        assert.match(again.message, /were not applied/)
+        release()
+    })
+
+    it("F6: a result that could not be saved is reported, not presented as recorded", async () => {
+        const { root, daily } = await freshRoot("state-save-fails")
+        await mkdir(join(root, "context"), { recursive: true })
+        await writeLog(join(daily, "2026-10-01", "2026-10-01_ses_a.log"), "a\n", 10)
+        const statePath = maintenance.sweepStatePath(root)
+        const lines: string[] = []
+        let blocked = false
+        const result = await logSweep.handleLogSweep({
+            config: config(),
+            logger: quietLogger,
+            args: [],
+            logRoot: root,
+            channel: (line) => lines.push(line),
+            hooks: {
+                // A directory where the state file goes makes the final write fail.
+                afterPhase: (phase) => {
+                    if (phase !== "expiring" || blocked) return
+                    blocked = true
+                    rmSync(statePath, { force: true })
+                    mkdirSync(statePath)
+                },
+            },
+        })
+        assert.match(result.message, /could not be saved to \.sweep-state\.json/)
+        assert.ok(lines.some((line) => /sweep state could not be persisted/.test(line)))
+        const status = await logSweep.handleLogSweep({
+            config: config(),
+            logger: quietLogger,
+            args: ["--status"],
+            logRoot: root,
+        })
+        assert.match(status.message, /could not save its result/)
+    })
+
+    it("F6: a failure after the reply was sent is reported on the channel and in --status", async () => {
+        const { root } = await freshRoot("late-failure")
+        await mkdir(join(root, "context"), { recursive: true })
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        const lines: string[] = []
+        const started = await logSweep.handleLogSweep({
+            config: config(),
+            logger: quietLogger,
+            args: [],
+            logRoot: root,
+            waitMs: 20,
+            channel: (line) => lines.push(line),
+            hooks: {
+                lock: {
+                    afterAcquire: async () => {
+                        await gate
+                        throw new Error("injected late failure")
+                    },
+                },
+            },
+        })
+        assert.match(started.message, /still running in the background/)
+        release()
+        let status = ""
+        for (let attempt = 0; attempt < 100; attempt += 1) {
+            status = (
+                await logSweep.handleLogSweep({
+                    config: config(),
+                    logger: quietLogger,
+                    args: ["--status"],
+                    logRoot: root,
+                })
+            ).message
+            if (/failed at/.test(status)) break
+            await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        assert.match(
+            status,
+            /The last on-demand sweep this process started failed at .*injected late failure/,
+        )
+        assert.ok(
+            lines.some((line) => /on-demand log sweep failed: injected late failure/.test(line)),
+        )
+    })
+
+    it("F7: expiry refuses a replacement with the same size and time but a different file identity", async () => {
+        const { root, daily } = await freshRoot("same-size-same-time")
+        const target = join(daily, "2026-08-20", "2026-08-20_ses_old.log.gz")
+        const content = gzipSync("old\n")
+        await writeLog(target, content, 60)
+        const judged = await stat(target)
+        await seedActivity(daily, 45)
+        const { summary } = await maintain(root, {
+            hooks: {
+                beforeExpire: async (path) => {
+                    if (path !== target) return
+                    const replacement = `${target}.replacement`
+                    await writeFile(replacement, Buffer.alloc(content.length, 1))
+                    await utimes(replacement, judged.atime, judged.mtime)
+                    const { rename } = await import("node:fs/promises")
+                    await rename(replacement, target)
+                },
+            },
+        })
+        const after = await stat(target, { bigint: true })
+        const before = { size: BigInt(judged.size) }
+        assert.equal(after.size, before.size, "same size")
+        assert.equal(summary.expired, 0)
+        assert.ok((await stat(target)).isFile(), "the replacement survives")
+    })
+
+    it("F8: a fractional source time is carried rounded up, never earlier", async () => {
+        const { root, daily } = await freshRoot("fractional-time")
+        const log = join(daily, "2026-10-01", "2026-10-01_ses_a.log")
+        await writeLog(log, "a\n", 10)
+        const seconds = daysAgo(10).getTime() / 1000 + 0.0004567
+        await utimes(log, seconds, seconds)
+        const source = await stat(log, { bigint: true })
+        await maintain(root)
+        const segment = await stat(`${log}.gz`, { bigint: true })
+        assert.ok(segment.mtimeNs >= source.mtimeNs, `${segment.mtimeNs} >= ${source.mtimeNs}`)
+        assert.ok(segment.mtimeNs - source.mtimeNs < 1_000_000n, "by less than a millisecond")
+    })
+
+    it("F1: the plain log is removed only while the segment it relies on is still there, unchanged", async () => {
+        const { root, daily } = await freshRoot("segment-vanishes")
+        const folder = join(daily, "2026-10-01")
+        const log = join(folder, "2026-10-01_ses_a.log")
+        await writeLog(log, "only copy\n", 10)
+        const { summary } = await maintain(root, {
+            hooks: { beforeUnlink: () => rm(`${log}.gz`, { force: true }) },
+        })
+        assert.equal(summary.compressed, 0)
+        assert.equal(summary.changedDuringCompression, 1)
+        assert.equal(await readFile(log, "utf8"), "only copy\n")
+    })
+    it("F9: a new segment goes above the highest surviving one, even with a hole below it", async () => {
+        const { root, daily } = await freshRoot("suffix-hole")
+        const folder = join(daily, "2026-10-01")
+        await writeLog(join(folder, "2026-10-01_ses_a.2.log.gz"), gzipSync("second\n"), 20)
+        await writeLog(join(folder, "2026-10-01_ses_a.log"), "third\n", 10)
+        await maintain(root)
+        assert.deepEqual((await readdir(folder)).sort(), [
+            "2026-10-01_ses_a.2.log.gz",
+            "2026-10-01_ses_a.3.log.gz",
+        ])
     })
 })

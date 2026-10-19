@@ -31,6 +31,10 @@ import type { CommandResult } from "./types"
  * `--snapshot-plain-days N` changes the snapshot plain period for this sweep only
  * (archiving is lossless). Nothing here can shorten a `retainDays`: expiry deletes
  * the only copy.
+ *
+ * Every reply says only what this process observed: a result it saw, a lock or
+ * state file it could or could not read, and a failure it caught. The durable
+ * record is `.sweep-state.json`; when writing it failed, the reply says so.
  */
 
 export const LOG_SWEEP_USAGE =
@@ -42,15 +46,27 @@ export const DEFAULT_LOG_SWEEP_WAIT_MS = 2_000
 
 interface InFlightSweep {
     startedAt: Date
+    snapshotPlainDays: number | null
     promise: Promise<SweepSummary>
+}
+
+interface FinishedSweep {
+    startedAt: Date
+    finishedAt: Date
+    error: string | null
+    /** A sweep ran but its `.sweep-state.json` write failed. */
+    saveFailed: boolean
 }
 
 /** One on-demand sweep per process at a time; the lock covers every other case. */
 let inFlight: InFlightSweep | null = null
+/** The last on-demand sweep this process finished, so a late failure is not lost (audit F6). */
+let lastFinished: FinishedSweep | null = null
 
 /** Test-only. */
 export function __resetLogSweepForTests(): void {
     inFlight = null
+    lastFinished = null
 }
 
 export type LogSweepArgs =
@@ -124,11 +140,12 @@ function dailyLine(daily: DailyLogSummary | null | undefined): string {
     if (daily === null || daily === undefined) return "Debug logs: not processed in that sweep."
     const changed =
         daily.changedDuringCompression > 0
-            ? `, ${daily.changedDuringCompression} left plain because they were being written`
+            ? `, ${daily.changedDuringCompression} left plain because they were written to meanwhile`
             : ""
+    const after = daily.bytesAfter === null ? "not re-measured" : formatBytes(daily.bytesAfter)
     return (
         `Debug logs: ${daily.compressed} compressed, ${daily.expired} expired${changed}, ` +
-        `${daily.scanned} scanned; ${formatBytes(daily.bytesBefore)} -> ${formatBytes(daily.bytesAfter)}.`
+        `${daily.scanned} scanned; ${formatBytes(daily.bytesBefore)} -> ${after}.`
     )
 }
 
@@ -159,15 +176,36 @@ function resultLines(summary: SweepSummary, elapsedMs: number): string[] {
     }
     if (summary.failures > 0) {
         lines.push(
-            `${summary.failures} failure(s); the first is recorded as lastError in .sweep-state.json (icm-cmd log-sweep --status shows it).`,
+            summary.stateSaved
+                ? `${summary.failures} failure(s); the first is recorded as lastError in .sweep-state.json (icm-cmd log-sweep --status shows it).`
+                : `${summary.failures} failure(s), reported on OpenCode's stderr.`,
+        )
+    }
+    if (!summary.stateSaved) {
+        lines.push(
+            "Warning: this result could not be saved to .sweep-state.json (the reason went to OpenCode's stderr); --status will not show it, and the next automatic sweep is not deferred by it.",
         )
     }
     if (summary.backpressureActive) {
         lines.push(
-            "Snapshot archiving is suspended by backpressure (unresolved staging); see --status.",
+            "Snapshot archiving is suspended by backpressure (staging generations unresolved); --status lists them.",
         )
     }
     return lines
+}
+
+/** Why a sweep did not run, from what acquisition actually reported. */
+function skipLine(reason: SweepSummary["reason"], holder: string): string {
+    switch (reason) {
+        case "held-by-live-owner":
+            return `Not run: another sweep holds this log root's sweep lock${holder}.`
+        case "malformed-within-grace":
+            return "Not run: a sweep lock exists but cannot be read yet; another process may be starting a sweep. Try again in a minute."
+        case "lost-takeover-race":
+            return "Not run: another process took over a stale sweep lock at the same moment."
+        default:
+            return `Not run (${reason ?? "unknown reason"}).`
+    }
 }
 
 export interface LogSweepOptions {
@@ -178,34 +216,57 @@ export interface LogSweepOptions {
     logRoot?: string
     waitMs?: number
     clock?: () => Date
+    /** Debug-independent failure channel; defaults to `console.error`, as the sweeper's. */
     channel?: (line: string) => void
     /** Test seam: the sweeper's own hooks. */
     hooks?: SweepHooks
 }
 
-async function statusReport(logRoot: string, clock: () => Date): Promise<CommandResult> {
+async function statusReport(
+    logRoot: string,
+    config: PluginConfig,
+    clock: () => Date,
+): Promise<CommandResult> {
     const now = clock()
-    const owner = await readSweepLockOwner(logRoot, now)
-    const state = await loadSweepState(logRoot)
+    const lock = await readSweepLockOwner(logRoot, now)
+    let loadStatus = "present"
+    let loadDetail: string | undefined
+    const state = await loadSweepState(logRoot, (status, detail) => {
+        loadStatus = status
+        loadDetail = detail
+    })
     const lines = [`ICM log sweep status (log root ${logRoot})`]
 
-    if (owner !== null && owner.live) {
-        const who = owner.pid === process.pid ? "this OpenCode process" : `process ${owner.pid}`
+    if (lock.kind === "owner" && lock.live) {
+        const who = lock.pid === process.pid ? "this OpenCode process" : `process ${lock.pid}`
         lines.push(
-            `Running: ${who}, phase ${owner.phase}, started ${owner.startedAt}, last heartbeat ${formatAge(now.getTime() - Date.parse(owner.heartbeatAt))} ago.`,
+            `Running: ${who}, phase ${lock.phase}, started ${lock.startedAt}, last heartbeat ${formatAge(now.getTime() - Date.parse(lock.heartbeatAt))} ago.`,
         )
     } else if (inFlight !== null) {
         lines.push(`Running in this OpenCode process, started ${inFlight.startedAt.toISOString()}.`)
+    } else if (lock.kind === "unreadable") {
+        lines.push(
+            `A sweep lock exists but cannot be read (${lock.reason}); a sweep may be starting. Check again in a minute.`,
+        )
     } else {
         lines.push("Not running.")
-        if (owner !== null) {
+        if (lock.kind === "owner") {
             lines.push(
-                `A stale sweep lock from process ${owner.pid} (last heartbeat ${owner.heartbeatAt}) remains; the next sweep takes it over.`,
+                `A stale sweep lock from process ${lock.pid} (last heartbeat ${lock.heartbeatAt}) remains; the next sweep takes it over.`,
             )
         }
     }
+    if (inFlight !== null && inFlight.snapshotPlainDays !== null) {
+        lines.push(
+            `This process's running sweep uses --snapshot-plain-days ${inFlight.snapshotPlainDays}.`,
+        )
+    }
 
-    if (state.lastCompletedAt === undefined) {
+    if (loadStatus !== "present" && loadStatus !== "absent") {
+        lines.push(
+            `The sweep state file could not be read (${loadStatus}${loadDetail === undefined ? "" : `: ${loadDetail}`}); the last result is unknown.`,
+        )
+    } else if (state.lastCompletedAt === undefined) {
         lines.push("No sweep has completed on this log root.")
     } else {
         const completed = Date.parse(state.lastCompletedAt)
@@ -220,24 +281,51 @@ async function statusReport(logRoot: string, clock: () => Date): Promise<Command
         }
     }
     if (state.lastError !== undefined) lines.push(`Last error: ${state.lastError}`)
+    if (state.staging?.backpressureActive === true) {
+        lines.push(
+            `Snapshot archiving is suspended by backpressure after ${state.staging.consecutiveUnresolvedSweeps} unresolved sweep(s); unresolved staging: ${state.staging.unresolved.length}.`,
+        )
+        for (const record of state.staging.unresolved.slice(0, 5)) {
+            lines.push(`  ${record.path} (${formatBytes(record.bytes)}): ${record.reason}`)
+        }
+        if (state.staging.unresolved.length > 5) {
+            lines.push(`  ...and ${state.staging.unresolved.length - 5} more.`)
+        }
+    }
+    if (lastFinished !== null && lastFinished.error !== null) {
+        lines.push(
+            `The last on-demand sweep this process started failed at ${lastFinished.finishedAt.toISOString()}: ${lastFinished.error}`,
+        )
+    } else if (lastFinished !== null && lastFinished.saveFailed) {
+        lines.push(
+            `The last on-demand sweep this process started (finished ${lastFinished.finishedAt.toISOString()}) could not save its result to .sweep-state.json.`,
+        )
+    }
+    lines.push(policyLine(config, null))
     return { success: true, message: lines.join("\n") }
 }
 
 export async function handleLogSweep(options: LogSweepOptions): Promise<CommandResult> {
     const clock = options.clock ?? (() => new Date())
+    const emit = options.channel ?? ((line: string) => console.error(line))
     const parsed = parseLogSweepArgs(options.args, options.config.snapshotRetention.retainDays)
     if (parsed.mode === "invalid") return { success: false, message: parsed.message }
 
     const logRoot = options.logRoot ?? resolveIcmLogRoot()
-    if (parsed.mode === "status") return statusReport(logRoot, clock)
+    if (parsed.mode === "status") return statusReport(logRoot, options.config, clock)
 
     if (inFlight !== null) {
-        return {
-            success: true,
-            message:
-                `ICM log sweep: already running in this OpenCode process (started ${inFlight.startedAt.toISOString()}). ` +
+        const lines = [
+            `ICM log sweep: already running in this OpenCode process (started ${inFlight.startedAt.toISOString()}). ` +
                 "`icm-cmd log-sweep --status` reports its result when it ends.",
+            policyLine(options.config, inFlight.snapshotPlainDays),
+        ]
+        if (parsed.snapshotPlainDays !== inFlight.snapshotPlainDays) {
+            lines.push(
+                "The arguments of this request were not applied; run it again once the current sweep ends.",
+            )
         }
+        return { success: true, message: lines.join("\n") }
     }
 
     const startedAt = clock()
@@ -265,16 +353,33 @@ export async function handleLogSweep(options: LogSweepOptions): Promise<CommandR
             hooks: options.hooks,
         })
     })()
-    const record: InFlightSweep = { startedAt, promise }
+    const record: InFlightSweep = {
+        startedAt,
+        snapshotPlainDays: parsed.snapshotPlainDays,
+        promise,
+    }
     inFlight = record
-    void promise
-        .then(
-            () => undefined,
-            () => undefined,
-        )
-        .finally(() => {
+    // The completion observer: it records every outcome, and reports a failure on
+    // the debug-independent channel even when the reply below has already been sent
+    // (audit F6). It is attached before anything awaits, so no rejection goes unhandled.
+    void promise.then(
+        (summary) => {
             if (inFlight === record) inFlight = null
-        })
+            lastFinished = {
+                startedAt,
+                finishedAt: clock(),
+                error: null,
+                saveFailed: summary.status === "swept" && !summary.stateSaved,
+            }
+        },
+        (error: unknown) => {
+            if (inFlight === record) inFlight = null
+            const message = error instanceof Error ? error.message : String(error)
+            lastFinished = { startedAt, finishedAt: clock(), error: message, saveFailed: false }
+            emit(`[ICM log-maintenance] on-demand log sweep failed: ${message}`)
+            options.logger.error("ICM on-demand log sweep failed", { error: message })
+        },
+    )
 
     let timer: NodeJS.Timeout | undefined
     const waited = await Promise.race([
@@ -308,24 +413,25 @@ export async function handleLogSweep(options: LogSweepOptions): Promise<CommandR
             success: false,
             message: [
                 ...header,
-                `The sweep stopped with an error: ${message}. Its state and lastError are in .sweep-state.json; \`icm-cmd log-sweep --status\` shows them.`,
+                `The sweep stopped with an error: ${message}. \`icm-cmd log-sweep --status\` shows what, if anything, was recorded.`,
             ].join("\n"),
         }
     }
 
     const summary = waited.summary
     if (summary.status === "skipped") {
-        const owner = await readSweepLockOwner(logRoot, clock()).catch(() => null)
-        const holder =
-            owner !== null
-                ? ` (process ${owner.pid}${owner.pid === process.pid ? ", this one" : ""}, phase ${owner.phase}, last heartbeat ${owner.heartbeatAt})`
-                : ""
+        let holder = ""
+        if (summary.reason === "held-by-live-owner") {
+            const lock = await readSweepLockOwner(logRoot, clock()).catch(() => null)
+            if (lock !== null && lock.kind === "owner") {
+                holder = ` (process ${lock.pid}${lock.pid === process.pid ? ", this one" : ""}, phase ${lock.phase}, last heartbeat ${lock.heartbeatAt})`
+            }
+        }
         return {
             success: true,
             message: [
                 ...header,
-                `Not run: another sweep holds this log root's sweep lock${holder} [${summary.reason}]. ` +
-                    "`icm-cmd log-sweep --status` reports it; run log-sweep again after it ends if needed.",
+                `${skipLine(summary.reason, holder)} \`icm-cmd log-sweep --status\` reports the current state.`,
             ].join("\n"),
         }
     }

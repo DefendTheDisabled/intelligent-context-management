@@ -142,6 +142,11 @@ export interface SweepSummary {
     takeoverFrom: { pid: number; host: string } | null
     /** CP-ctx-071: the debug-log step's result; `null` when it did not run. */
     daily: DailyLogSummary | null
+    /**
+     * CP-ctx-071: whether this sweep's `.sweep-state.json` write succeeded, so a
+     * caller that reports the sweep can say when its recorded result is missing.
+     */
+    stateSaved: boolean
 }
 
 interface SessionScanSummary {
@@ -182,6 +187,7 @@ function emptySummary(status: "skipped", reason: NotAcquiredReason): SweepSummar
         quarantineWarning: null,
         takeoverFrom: null,
         daily: null,
+        stateSaved: false,
     }
 }
 
@@ -382,7 +388,7 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
                     hooks: options.hooks?.daily,
                 })
             } catch (error) {
-                summary.daily = { ...emptyDailyLogSummary(), failures: 1 }
+                summary.daily = { ...emptyDailyLogSummary(), bytesAfter: null, failures: 1 }
                 reportFailure(
                     `debug logs: step aborted: ${error instanceof Error ? error.message : String(error)}`,
                 )
@@ -946,6 +952,7 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
 
         try {
             await saveSweepState(logRoot, nextState)
+            summary.stateSaved = true
         } catch (error) {
             emit(
                 `[ICM log-maintenance] sweep state could not be persisted: ${error instanceof Error ? error.message : String(error)}`,
@@ -987,7 +994,19 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
             backpressureActive: summary.backpressureActive,
             anomalies: summary.anomalies,
             capUnmet: summary.capUnmet,
-            daily: summary.daily,
+            // Scalars, not the object: `Logger.formatData` drops object values of 50 or
+            // more characters, which every daily summary is (audit F4).
+            ...(summary.daily !== null
+                ? {
+                      dailyScanned: summary.daily.scanned,
+                      dailyCompressed: summary.daily.compressed,
+                      dailyExpired: summary.daily.expired,
+                      dailyChanged: summary.daily.changedDuringCompression,
+                      dailyFailures: summary.daily.failures,
+                      dailyBytesBefore: summary.daily.bytesBefore,
+                      dailyBytesAfter: summary.daily.bytesAfter ?? "unmeasured",
+                  }
+                : {}),
         })
     }
 

@@ -85,7 +85,7 @@ function parseDailySummary(value: unknown): DailyLogSummary | undefined {
         scanned: asFiniteInteger(record.scanned) ?? 0,
         compressed: asFiniteInteger(record.compressed) ?? 0,
         bytesBefore: asFiniteInteger(record.bytesBefore) ?? 0,
-        bytesAfter: asFiniteInteger(record.bytesAfter) ?? 0,
+        bytesAfter: asFiniteInteger(record.bytesAfter),
         expired: asFiniteInteger(record.expired) ?? 0,
         changedDuringCompression: asFiniteInteger(record.changedDuringCompression) ?? 0,
         failures: asFiniteInteger(record.failures) ?? 0,

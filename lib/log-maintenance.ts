@@ -77,7 +77,13 @@ export {
 export { detectKeyAnomalies, findDuplicateInteriorKeys } from "./log-maintenance/detectors"
 export type { CorpusAnomaly, DuplicateInteriorKey } from "./log-maintenance/detectors"
 export { acquireSweepLock, readSweepLockOwner, sweepLockPath } from "./log-maintenance/lock"
-export type { AcquireResult, HeldLock, LockOwnerRecord, SweepPhase } from "./log-maintenance/lock"
+export type {
+    AcquireResult,
+    HeldLock,
+    LockOwnerRecord,
+    SweepLockObservation,
+    SweepPhase,
+} from "./log-maintenance/lock"
 export { QuarantineRegistry } from "./log-maintenance/quarantine"
 export type { QuarantineEntry, QuarantineReasonCode } from "./log-maintenance/quarantine"
 export {
@@ -112,6 +118,7 @@ export {
 } from "./log-maintenance/daily-logs"
 export type {
     CompressOutcome,
+    CompressTarget,
     DailyHooks,
     DailyLogRetentionPolicy,
     DailyLogSummary,

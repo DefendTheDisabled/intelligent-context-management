@@ -20,30 +20,34 @@ import { assertExistingPathConfined, isErrno } from "./path-confinement"
  *
  * This step does two things, inside the CP-044 sweep and under its lock:
  *
- *  1. **Compress.** A log whose last write is more than `plainDays` ago is gzipped
- *     in place to `<stem>.log.gz` (or `<stem>.<n>.log.gz` when that name holds a
- *     different log of the same name), carrying the original's modification time.
- *     The plain file is removed only after the compressed copy has been read back
- *     and matched byte for byte, flushed to storage and published under a name that
- *     never overwrites, and only if the plain file is still the same object with the
- *     same size and time as when it was read. Compression is lossless, so its clock
- *     is the wall clock alone (CP-044's rule for archiving).
+ *  1. **Compress.** A log whose last write is more than `plainDays` ago, and which
+ *     is still exactly the file the scan judged, is gzipped to a new segment beside
+ *     it: `<stem>.log.gz`, or `<stem>.<n>.log.gz` above the highest segment of that
+ *     stem already present, so suffix order is write order. The segment carries the
+ *     log's last-write time, rounded UP to the millisecond (retention may err late,
+ *     never early). The plain file is removed only after the segment's content has
+ *     been read back and matched byte for byte, it has been published under a name
+ *     that never overwrites, its time has been set and it has been flushed to
+ *     storage, and only if both the plain file and the segment are still exactly
+ *     what was checked. A segment already holding this log, with this log's time —
+ *     what an interrupted or overlapping sweep leaves — is used instead of a
+ *     duplicate. Compression is lossless, so its clock is the wall clock alone
+ *     (CP-044's rule for archiving).
  *
- *  2. **Expire.** A compressed log is deleted once it is `retainDays` old on BOTH
- *     the wall clock and an activity count: the number of distinct UTC dates, later
- *     than the log's own last-write date and not after today, that some surviving
+ *  2. **Expire.** A compressed segment is deleted once it is `retainDays` old on
+ *     BOTH the wall clock and an activity count: the number of distinct UTC dates,
+ *     later than its own last-write date and not after today, that some surviving
  *     debug log carries as its last-write date. The count is recomputed from the
- *     tree each sweep and needs no stored state, because compression keeps each
- *     log's modification time and the evidence a candidate needs — newer logs —
- *     outlives it. It is a LOWER BOUND on active days, not a clock: a long-lived
- *     session file records only its latest write, so days whose only log was later
- *     appended to are not counted. Every way evidence is lost (a tree copied without
+ *     tree each sweep and needs no stored state, because segments keep their log's
+ *     time and the evidence a candidate needs — newer logs — outlives it. It is a
+ *     LOWER BOUND on active days, not a clock: a long-lived session file records
+ *     only its latest write. Every way evidence is lost (a tree copied without
  *     times, logs deleted by hand, debug logging turned off) lowers the count, so
- *     every failure delays expiry; none hastens it. A plain log is never deleted, and
- *     deletion is bound to the object that was judged, not to its name.
+ *     every failure delays expiry; none hastens it. A plain log is never deleted,
+ *     and a deletion is bound to the object that was judged, not to its name.
  *
  * Selection is by name and age only. Anything in `daily/` that is not one of the
- * names the logger writes — or this step's own compressed and temporary names — is
+ * names the logger writes — or this step's own segment and temporary names — is
  * left alone. Date folders are never removed, even when empty: the logger caches
  * "this directory exists" per process (`logger.ts` `ensuredLogDirs`), so removing a
  * folder a long-lived process still writes into would make its appends fail.
@@ -57,14 +61,15 @@ export interface DailyLogRetentionPolicy {
 }
 
 export interface DailyLogSummary {
-    /** Admitted plain and compressed logs seen by the scan. */
+    /** Admitted plain logs and compressed segments seen by the scan. */
     scanned: number
     compressed: number
-    /** Bytes of the admitted logs (plain + compressed) before and after this step. */
+    /** Bytes of admitted logs and segments when the step began. */
     bytesBefore: number
-    bytesAfter: number
+    /** Bytes of admitted logs and segments re-measured when it ended; `null` if that failed. */
+    bytesAfter: number | null
     expired: number
-    /** Logs left plain because they changed while being compressed. */
+    /** Logs left plain because they changed after the scan or while being compressed. */
     changedDuringCompression: number
     failures: number
 }
@@ -85,9 +90,9 @@ const DATE = String.raw`\d{4}-\d{2}-\d{2}`
 const SESSION = String.raw`[A-Za-z0-9_-]+`
 const DATE_FOLDER = new RegExp(`^${DATE}$`)
 const TOP_PLAIN = new RegExp(`^(${DATE})\\.log$`)
-const TOP_COMPRESSED = new RegExp(`^(${DATE})(?:\\.(\\d+))?\\.log\\.gz$`)
+const TOP_COMPRESSED = new RegExp(`^(${DATE})(?:\\.([1-9]\\d*))?\\.log\\.gz$`)
 const FOLDER_PLAIN = new RegExp(`^(${DATE}_${SESSION})\\.log$`)
-const FOLDER_COMPRESSED = new RegExp(`^(${DATE}_${SESSION})(?:\\.(\\d+))?\\.log\\.gz$`)
+const FOLDER_COMPRESSED = new RegExp(`^(${DATE}_${SESSION})(?:\\.([1-9]\\d*))?\\.log\\.gz$`)
 const TEMP = /^(.+\.log\.gz)\.(\d+)\.([0-9a-fA-F-]{36})\.tmp$/
 
 /** Generations past this suffix mean something is wrong; stop rather than loop. */
@@ -143,13 +148,24 @@ function mtimeMsOf(state: FileState): number {
     return Number(state.mtimeNs) / 1e6
 }
 
+/**
+ * The time a segment carries for its log: the log's last write, rounded UP to the
+ * millisecond, because `utimes` through a `Date` cannot carry finer precision and
+ * rounding down would make the segment look older than its log (audit F8).
+ */
+function retentionTimeOf(state: FileState): Date {
+    return new Date(Number((state.mtimeNs + 999_999n) / 1_000_000n))
+}
+
 interface DailyEntry {
     directory: string
     name: string
     path: string
     kind: Kind
-    /** For plain and compressed logs: the stem the compressed names are built from. */
+    /** For plain logs and segments: the stem segment names are built from. */
     stem: string
+    /** For segments: 1 for the unsuffixed name, else its suffix. */
+    generation: number
     state: FileState
 }
 
@@ -157,19 +173,25 @@ interface DailyEntry {
 export function classifyDailyName(
     name: string,
     inDateFolder: boolean,
-): { kind: Kind; stem: string } | null {
+): { kind: Kind; stem: string; generation: number } | null {
     const plain = (inDateFolder ? FOLDER_PLAIN : TOP_PLAIN).exec(name)
-    if (plain) return { kind: "plain", stem: plain[1] }
+    if (plain) return { kind: "plain", stem: plain[1], generation: 0 }
     const compressed = (inDateFolder ? FOLDER_COMPRESSED : TOP_COMPRESSED).exec(name)
-    if (compressed) return { kind: "compressed", stem: compressed[1] }
+    if (compressed) {
+        return {
+            kind: "compressed",
+            stem: compressed[1],
+            generation: compressed[2] === undefined ? 1 : Number(compressed[2]),
+        }
+    }
     const temp = TEMP.exec(name)
     if (temp && classifyDailyName(temp[1], inDateFolder)?.kind === "compressed") {
-        return { kind: "temp", stem: "" }
+        return { kind: "temp", stem: "", generation: 0 }
     }
     return null
 }
 
-/** The compressed name for generation `n` of a plain log's stem (1 is unsuffixed). */
+/** The segment name for generation `n` of a plain log's stem (1 is unsuffixed). */
 export function compressedNameFor(stem: string, generation: number): string {
     return generation === 1 ? `${stem}.log.gz` : `${stem}.${generation}.log.gz`
 }
@@ -247,7 +269,7 @@ async function syncDirectory(directory: string): Promise<void> {
 }
 
 export type CompressOutcome =
-    | { status: "compressed"; finalName: string; bytesAfter: number }
+    | { status: "compressed"; finalName: string }
     | { status: "already-compressed"; finalName: string }
     | { status: "changed" }
     | { status: "absent" }
@@ -264,23 +286,39 @@ export interface DailyHooks {
     beforeExpire?: (path: string) => Promise<void> | void
 }
 
+export interface CompressTarget {
+    directory: string
+    name: string
+    path: string
+    stem: string
+    /** The state the scan judged old enough; compression proceeds only from exactly this. */
+    state: FileState
+    /** Segment names of this stem the scan saw, used to place the new one above them. */
+    segments: Array<{ name: string; generation: number }>
+}
+
 /**
- * Compress one plain log in place. Throws on an I/O, flush or verification
- * failure; the caller reports it. On every path but `compressed` and
- * `already-compressed` the plain file remains.
+ * Compress one plain log. Throws on an I/O, flush or verification failure; the
+ * caller reports it. On every path but `compressed` and `already-compressed` the
+ * plain file remains. A failure after publication can leave a published segment
+ * beside the plain log; the next sweep finds it and uses it (step 4).
  */
 export async function compressDailyLog(
     logRoot: string,
-    entry: Pick<DailyEntry, "directory" | "name" | "path" | "stem">,
+    target: CompressTarget,
     hooks: DailyHooks = {},
 ): Promise<CompressOutcome> {
-    await assertExistingPathConfined(logRoot, entry.path)
-    const before = await readFileState(entry.path)
+    await assertExistingPathConfined(logRoot, target.path)
+    const before = await readFileState(target.path)
     if (before === null) return { status: "absent" }
+    // 1. Only the file the scan judged: a write since then makes it young again,
+    //    and a replacement is a different file (audit F2).
+    if (!sameFileState(target.state, before)) return { status: "changed" }
+    const retentionTime = retentionTimeOf(before)
 
     const temp = join(
-        entry.directory,
-        `${compressedNameFor(entry.stem, 1)}.${process.pid}.${randomUUID()}.tmp`,
+        target.directory,
+        `${compressedNameFor(target.stem, 1)}.${process.pid}.${randomUUID()}.tmp`,
     )
     const discardTemp = async (): Promise<void> => {
         try {
@@ -291,11 +329,13 @@ export async function compressDailyLog(
     }
 
     try {
-        // 1. Read the source once: hash what is read, and gzip the same bytes.
+        // 2. Read the source once: hash what is read, and gzip the same bytes. The
+        //    temporary keeps its own current time while it exists, so the 15-minute
+        //    stale-temporary rule measures real inactivity (audit F10).
         const sourceHash = createHash("sha256")
         let sourceBytes = 0
         await pipeline(
-            createReadStream(entry.path),
+            createReadStream(target.path),
             new Transform({
                 transform(chunk: Buffer, _encoding, callback) {
                     sourceHash.update(chunk)
@@ -308,82 +348,100 @@ export async function compressDailyLog(
         )
         const sourceDigest = sourceHash.digest("hex")
 
-        // 2. What was read must be the whole file as it stands now.
-        await hooks.beforePublish?.(entry.path)
+        // 3. What was read must be the whole file as it stands now, and the
+        //    compressed copy must reproduce it exactly.
+        await hooks.beforePublish?.(target.path)
         if (
             sourceBytes !== before.size ||
-            !sameFileState(before, await readFileState(entry.path))
+            !sameFileState(before, await readFileState(target.path))
         ) {
             await discardTemp()
             return { status: "changed" }
         }
-
-        // 3. Carry the last-write time (expiry reads it from the compressed file),
-        //    flush the complete copy, then read it back: it must reproduce exactly
-        //    what was read. Read-back proves content; the flush is what makes the
-        //    content outlive a crash once the source is gone.
-        await utimes(temp, before.atime, before.mtime)
-        await (hooks.syncFile ?? syncFile)(temp)
         const verified = await decompressedDigest(temp)
         if (verified.digest !== sourceDigest || verified.bytes !== sourceBytes) {
             await discardTemp()
             throw new Error(
-                `compressed copy of ${entry.name} did not reproduce its source (${verified.bytes} of ${sourceBytes} bytes)`,
+                `compressed copy of ${target.name} did not reproduce its source (${verified.bytes} of ${sourceBytes} bytes)`,
             )
         }
 
-        // 4. Publish under a free name, never overwriting (`link` fails on an
-        //    existing name; `rename` would replace it on POSIX and on Windows
-        //    through libuv). An occupied name whose content is this log already —
-        //    an interrupted or concurrent sweep — is taken as done; any other
-        //    occupant moves this log to the next suffix.
+        // 4. A segment already holding exactly this log at exactly this log's
+        //    retention time is what an interrupted or overlapping sweep leaves: use
+        //    it rather than publish a duplicate. Equal content alone is not enough —
+        //    an older segment would lend this log an earlier expiry (audit F1).
         let finalName: string | null = null
         let alreadyCompressed = false
-        for (let generation = 1; generation <= MAX_NAME_SUFFIX; generation += 1) {
-            const candidate = compressedNameFor(entry.stem, generation)
+        for (const segment of target.segments) {
+            const occupant = await readFileState(join(target.directory, segment.name))
+            if (occupant === null) continue
+            if (Number(occupant.mtimeNs / 1_000_000n) !== retentionTime.getTime()) continue
+            let content: { digest: string; bytes: number } | null = null
             try {
-                await link(temp, join(entry.directory, candidate))
-                finalName = candidate
-                break
-            } catch (error) {
-                if (!isErrno(error, "EEXIST")) throw error
-            }
-            let occupant: { digest: string; bytes: number } | null = null
-            try {
-                occupant = await decompressedDigest(join(entry.directory, candidate))
+                content = await decompressedDigest(join(target.directory, segment.name))
             } catch {
-                occupant = null
+                content = null
             }
             if (
-                occupant !== null &&
-                occupant.digest === sourceDigest &&
-                occupant.bytes === sourceBytes
+                content !== null &&
+                content.digest === sourceDigest &&
+                content.bytes === sourceBytes
             ) {
-                finalName = candidate
+                finalName = segment.name
                 alreadyCompressed = true
                 break
+            }
+        }
+
+        // 5. Otherwise publish above every segment of this stem the scan saw, so
+        //    suffix order stays write order (audit F9), with `link`, which fails on
+        //    an existing name (`rename` would replace it).
+        if (finalName === null) {
+            const highest = target.segments.reduce(
+                (max, segment) => Math.max(max, segment.generation),
+                0,
+            )
+            for (let generation = highest + 1; generation <= MAX_NAME_SUFFIX; generation += 1) {
+                const candidate = compressedNameFor(target.stem, generation)
+                try {
+                    await link(temp, join(target.directory, candidate))
+                    finalName = candidate
+                    break
+                } catch (error) {
+                    if (!isErrno(error, "EEXIST")) throw error
+                }
             }
         }
         await discardTemp()
         if (finalName === null) {
             throw new Error(
-                `no free compressed name for ${entry.name} below suffix ${MAX_NAME_SUFFIX}`,
+                `no free segment name for ${target.name} below suffix ${MAX_NAME_SUFFIX}`,
             )
         }
-        await syncDirectory(entry.directory)
 
-        // 5. Remove the plain file only if it is still exactly what was compressed.
-        //    The gap between this check and the unlink is the accepted residual: an
-        //    append that lands in it, from a session idle for `plainDays` that
-        //    resumes at that moment, is lost (CP-ctx-071 §7 R1).
-        await hooks.beforeUnlink?.(entry.path)
-        if (!sameFileState(before, await readFileState(entry.path))) return { status: "changed" }
-        await assertExistingPathConfined(logRoot, entry.path)
-        await unlink(entry.path)
+        // 6. Carry the time, then flush: the flush follows the last metadata change
+        //    and precedes relying on the segment. A reused segment is flushed too,
+        //    since an interrupted sweep may have published it without flushing.
+        const finalPath = join(target.directory, finalName)
+        if (!alreadyCompressed) await utimes(finalPath, retentionTime, retentionTime)
+        await (hooks.syncFile ?? syncFile)(finalPath)
+        await syncDirectory(target.directory)
+        const segmentState = await readFileState(finalPath)
 
-        if (alreadyCompressed) return { status: "already-compressed", finalName }
-        const published = await readFileState(join(entry.directory, finalName))
-        return { status: "compressed", finalName, bytesAfter: published?.size ?? 0 }
+        // 7. Remove the plain file only if it and the segment are both still
+        //    exactly what was checked. The gap between this check and the unlink
+        //    is residual R1: an append landing in it, from a session idle for
+        //    `plainDays` that resumes at that moment, is lost.
+        await hooks.beforeUnlink?.(target.path)
+        if (!sameFileState(before, await readFileState(target.path))) return { status: "changed" }
+        if (!sameFileState(segmentState, await readFileState(finalPath)))
+            return { status: "changed" }
+        await assertExistingPathConfined(logRoot, target.path)
+        await unlink(target.path)
+
+        return alreadyCompressed
+            ? { status: "already-compressed", finalName }
+            : { status: "compressed", finalName }
     } catch (error) {
         await discardTemp().catch(() => {})
         throw error
@@ -391,8 +449,8 @@ export async function compressDailyLog(
 }
 
 /**
- * Distinct UTC last-write dates of every admitted log, oldest first, excluding
- * dates after today: a log stamped in the future must not age older ones.
+ * Distinct UTC last-write dates of every admitted log and segment, oldest first,
+ * excluding dates after today: a file stamped in the future must not age older ones.
  */
 function activityDates(entries: DailyEntry[], now: Date): string[] {
     const today = utcDateOf(now)
@@ -426,98 +484,153 @@ export interface DailyMaintenanceOptions {
     hooks?: DailyHooks
 }
 
+function segmentKey(entry: Pick<DailyEntry, "directory" | "stem">): string {
+    return `${entry.directory}\u0000${entry.stem}`
+}
+
+interface StepContext {
+    logRoot: string
+    policy: DailyLogRetentionPolicy
+    nowMs: number
+    summary: DailyLogSummary
+    fail: (message: string, data?: unknown) => void
+    hooks?: DailyHooks
+}
+
+function errorText(error: unknown): string {
+    return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Abandoned temporaries: the plain log beside each is intact, so removing one
+ * costs a recompression, never data. Age is a sound criterion only for that reason
+ * (the same reasoning as CP-044's STALE_STAGING_TEMP_MINUTES).
+ */
+async function removeStaleTemporaries(step: StepContext, entries: DailyEntry[]): Promise<void> {
+    for (const entry of entries) {
+        if (entry.kind !== "temp") continue
+        if (step.nowMs - mtimeMsOf(entry.state) < STALE_STAGING_TEMP_MINUTES * 60 * 1000) continue
+        try {
+            await assertExistingPathConfined(step.logRoot, entry.path)
+            if (!sameFileState(entry.state, await readFileState(entry.path))) continue
+            await unlink(entry.path)
+        } catch (error) {
+            if (isErrno(error, "ENOENT")) continue
+            step.fail("stale temporary could not be removed", {
+                path: entry.path,
+                error: errorText(error),
+            })
+        }
+    }
+}
+
+async function compressEligible(step: StepContext, logs: DailyEntry[]): Promise<void> {
+    const segmentsByStem = new Map<string, Array<{ name: string; generation: number }>>()
+    for (const entry of logs) {
+        if (entry.kind !== "compressed") continue
+        const list = segmentsByStem.get(segmentKey(entry)) ?? []
+        list.push({ name: entry.name, generation: entry.generation })
+        segmentsByStem.set(segmentKey(entry), list)
+    }
+    for (const entry of logs) {
+        if (entry.kind !== "plain") continue
+        if (step.nowMs - mtimeMsOf(entry.state) <= step.policy.plainDays * MILLISECONDS_PER_DAY)
+            continue
+        try {
+            const segments = segmentsByStem.get(segmentKey(entry)) ?? []
+            const outcome = await compressDailyLog(step.logRoot, { ...entry, segments }, step.hooks)
+            if (outcome.status === "compressed" || outcome.status === "already-compressed") {
+                step.summary.compressed += 1
+            } else if (outcome.status === "changed") {
+                step.summary.changedDuringCompression += 1
+            }
+        } catch (error) {
+            step.fail("compression failed; the plain log is kept", {
+                path: entry.path,
+                error: errorText(error),
+            })
+        }
+    }
+}
+
+/**
+ * Candidates are the segments this sweep's scan saw, so a segment created in this
+ * sweep is never deleted by it. Each deletion is bound to the object the scan
+ * judged: identity, size and time must all still match, so a different file that
+ * has since taken the name is never deleted on an old decision (CP-044's object
+ * binding, `removal.ts` `unlinkConfined`).
+ */
+async function expireEligible(
+    step: StepContext,
+    logs: DailyEntry[],
+    dates: string[],
+): Promise<void> {
+    for (const entry of logs) {
+        if (entry.kind !== "compressed") continue
+        const wallAge = (step.nowMs - mtimeMsOf(entry.state)) / MILLISECONDS_PER_DAY
+        if (wallAge < step.policy.retainDays) continue
+        if (activityAgeOf(dates, utcDateOf(entry.state.mtime)) < step.policy.retainDays) continue
+        try {
+            await step.hooks?.beforeExpire?.(entry.path)
+            await assertExistingPathConfined(step.logRoot, entry.path)
+            if (!sameFileState(entry.state, await readFileState(entry.path))) continue
+            await unlink(entry.path)
+            step.summary.expired += 1
+        } catch (error) {
+            if (isErrno(error, "ENOENT")) continue
+            step.fail("expiry failed; the compressed log is kept", {
+                path: entry.path,
+                error: errorText(error),
+            })
+        }
+    }
+}
+
+/**
+ * Measured, not derived: whatever each attempt left behind — a segment beside a log
+ * that changed after publication included — is what is on disk (audit F3).
+ */
+async function remeasure(step: StepContext, dailyRoot: string): Promise<void> {
+    try {
+        let bytesAfter = 0
+        for (const entry of await scanDailyTree(dailyRoot)) {
+            if (entry.kind !== "temp") bytesAfter += entry.state.size
+        }
+        step.summary.bytesAfter = bytesAfter
+    } catch (error) {
+        step.summary.bytesAfter = null
+        step.fail("could not re-measure the debug logs after the step", { error: errorText(error) })
+    }
+}
+
 export async function maintainDailyLogs(
     options: DailyMaintenanceOptions,
 ): Promise<DailyLogSummary> {
-    const { logRoot, policy, now } = options
     const summary = emptyDailyLogSummary()
-    const dailyRoot = join(logRoot, DAILY_DIRNAME)
-    const fail = (message: string, data?: unknown): void => {
-        summary.failures += 1
-        options.reportFailure(`debug logs: ${message}`, data)
+    const step: StepContext = {
+        logRoot: options.logRoot,
+        policy: options.policy,
+        nowMs: options.now.getTime(),
+        summary,
+        hooks: options.hooks,
+        fail: (message, data) => {
+            summary.failures += 1
+            options.reportFailure(`debug logs: ${message}`, data)
+        },
     }
+    const dailyRoot = join(options.logRoot, DAILY_DIRNAME)
 
     const entries = await scanDailyTree(dailyRoot)
     const logs = entries.filter((entry) => entry.kind !== "temp")
     summary.scanned = logs.length
     for (const entry of logs) summary.bytesBefore += entry.state.size
-    const dates = activityDates(entries, now)
-    const nowMs = now.getTime()
-    let bytesAfter = summary.bytesBefore
+    const dates = activityDates(entries, options.now)
 
-    // Abandoned temporaries: the plain log beside each is intact, so removing one
-    // costs a recompression, never data. Age is a sound criterion only for that
-    // reason (the same reasoning as CP-044's STALE_STAGING_TEMP_MINUTES).
-    for (const entry of entries) {
-        if (entry.kind !== "temp") continue
-        if (nowMs - mtimeMsOf(entry.state) < STALE_STAGING_TEMP_MINUTES * 60 * 1000) continue
-        try {
-            await assertExistingPathConfined(logRoot, entry.path)
-            if (!sameFileState(entry.state, await readFileState(entry.path))) continue
-            await unlink(entry.path)
-        } catch (error) {
-            if (!isErrno(error, "ENOENT")) {
-                fail("stale temporary could not be removed", {
-                    path: entry.path,
-                    error: error instanceof Error ? error.message : String(error),
-                })
-            }
-        }
-    }
-
-    // --- Compress ------------------------------------------------------------
+    await removeStaleTemporaries(step, entries)
     await options.beat?.("archiving")
-    for (const entry of logs) {
-        if (entry.kind !== "plain") continue
-        if (nowMs - mtimeMsOf(entry.state) <= policy.plainDays * MILLISECONDS_PER_DAY) continue
-        try {
-            const outcome = await compressDailyLog(logRoot, entry, options.hooks)
-            if (outcome.status === "compressed") {
-                summary.compressed += 1
-                bytesAfter += outcome.bytesAfter - entry.state.size
-            } else if (outcome.status === "already-compressed") {
-                summary.compressed += 1
-                bytesAfter -= entry.state.size
-            } else if (outcome.status === "changed") {
-                summary.changedDuringCompression += 1
-            }
-        } catch (error) {
-            fail("compression failed; the plain log is kept", {
-                path: entry.path,
-                error: error instanceof Error ? error.message : String(error),
-            })
-        }
-    }
-
-    // --- Expire --------------------------------------------------------------
-    // Candidates are the compressed logs this sweep's scan saw, so a log
-    // compressed in this sweep is never deleted by it. Each deletion is bound to
-    // the object the scan judged: identity, size and time must all still match,
-    // so a different log that has since taken the name is never deleted on an
-    // old decision (CP-044's object binding, `removal.ts` `unlinkConfined`).
+    await compressEligible(step, logs)
     await options.beat?.("expiring")
-    for (const entry of logs) {
-        if (entry.kind !== "compressed") continue
-        const wallAge = (nowMs - mtimeMsOf(entry.state)) / MILLISECONDS_PER_DAY
-        if (wallAge < policy.retainDays) continue
-        const activityAge = activityAgeOf(dates, utcDateOf(entry.state.mtime))
-        if (activityAge < policy.retainDays) continue
-        try {
-            await options.hooks?.beforeExpire?.(entry.path)
-            await assertExistingPathConfined(logRoot, entry.path)
-            if (!sameFileState(entry.state, await readFileState(entry.path))) continue
-            await unlink(entry.path)
-            summary.expired += 1
-            bytesAfter -= entry.state.size
-        } catch (error) {
-            if (isErrno(error, "ENOENT")) continue
-            fail("expiry failed; the compressed log is kept", {
-                path: entry.path,
-                error: error instanceof Error ? error.message : String(error),
-            })
-        }
-    }
-
-    summary.bytesAfter = bytesAfter
+    await expireEligible(step, logs, dates)
+    await remeasure(step, dailyRoot)
     return summary
 }

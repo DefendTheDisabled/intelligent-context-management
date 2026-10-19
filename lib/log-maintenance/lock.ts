@@ -91,15 +91,19 @@ export function sweepLockPath(logRoot: string): string {
     return join(logRoot, SWEEP_LOCK_FILENAME)
 }
 
+export type SweepLockObservation =
+    | { kind: "absent" }
+    /** Present but unparseable or unreadable: a sweep may be starting (`malformed-within-grace`). */
+    | { kind: "unreadable"; reason: string }
+    | ({ kind: "owner"; live: boolean } & LockOwnerRecord)
+
 /**
- * CP-ctx-071: read the current lock owner for a status report. Reading only; it
- * decides nothing. `live` uses the same heartbeat rule as acquisition, so a
- * report of "running" means another start would be refused for the same reason.
+ * CP-ctx-071: observe the sweep lock for a status report. Reading only; it decides
+ * nothing. `live` uses the same heartbeat rule as acquisition, so "running" means
+ * another start would be refused for the same reason. A lock that exists but cannot
+ * be read is reported as such, never as absent (audit F5).
  */
-export async function readSweepLockOwner(
-    logRoot: string,
-    now: Date,
-): Promise<(LockOwnerRecord & { live: boolean }) | null> {
+export async function readSweepLockOwner(logRoot: string, now: Date): Promise<SweepLockObservation> {
     let raw: string
     try {
         const handle = await open(sweepLockPath(logRoot), "r")
@@ -109,13 +113,13 @@ export async function readSweepLockOwner(
             await handle.close()
         }
     } catch (error) {
-        if (isErrno(error, "ENOENT")) return null
-        throw error
+        if (isErrno(error, "ENOENT")) return { kind: "absent" }
+        return { kind: "unreadable", reason: error instanceof Error ? error.message : String(error) }
     }
     const owner = parseOwnerRecord(raw)
-    if (owner === null) return null
+    if (owner === null) return { kind: "unreadable", reason: "the lock record does not parse" }
     const heartbeatAgeMinutes = (now.getTime() - Date.parse(owner.heartbeatAt)) / (60 * 1000)
-    return { ...owner, live: heartbeatAgeMinutes < STALE_LOCK_MINUTES }
+    return { kind: "owner", ...owner, live: heartbeatAgeMinutes < STALE_LOCK_MINUTES }
 }
 
 /**
