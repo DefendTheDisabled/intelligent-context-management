@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "os"
 import { join } from "path"
 import { Logger, flushLogs, __resetSessionLogState } from "../lib/logger.js"
+import { resetLogRootForTests } from "../lib/log-root.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { createSessionState } from "../lib/state/state.js"
 
@@ -18,11 +19,13 @@ import { createSessionState } from "../lib/state/state.js"
 const createdHomes: string[] = []
 const ORIGINAL_XDG = process.env.XDG_CONFIG_HOME
 
-// Point the Logger at a fresh temp config home (read in the constructor).
+// Point the Logger at a fresh temp config home. The process resolves its log root
+// once (CP-ctx-072 D2), so the test-only reset makes the next Logger resolve here.
 function freshHome(): string {
     const dir = mkdtempSync(join(tmpdir(), "icm-logtest-"))
     createdHomes.push(dir)
     process.env.XDG_CONFIG_HOME = dir
+    resetLogRootForTests()
     return dir
 }
 
@@ -49,6 +52,7 @@ beforeEach(() => {
 after(() => {
     if (ORIGINAL_XDG === undefined) delete process.env.XDG_CONFIG_HOME
     else process.env.XDG_CONFIG_HOME = ORIGINAL_XDG
+    resetLogRootForTests()
     for (const dir of createdHomes) {
         try {
             rmSync(dir, { recursive: true, force: true })

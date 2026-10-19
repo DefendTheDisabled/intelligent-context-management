@@ -1,5 +1,5 @@
 import type { PluginConfig } from "../config"
-import { resolveIcmLogRoot } from "../log-paths"
+import { currentLogRoot, logMaintenanceUnavailableMessage } from "../log-root"
 import {
     installArchiveReader,
     loadSweepState,
@@ -223,7 +223,7 @@ export interface LogSweepOptions {
     config: PluginConfig
     logger: MaintenanceLogger
     args: string[]
-    /** Test seam. Production resolves this process's own root and accepts no other. */
+    /** Test seam. Production uses this process's one root (`currentLogRoot`) and accepts no other. */
     logRoot?: string
     waitMs?: number
     clock?: () => Date
@@ -333,7 +333,19 @@ export async function handleLogSweep(options: LogSweepOptions): Promise<CommandR
     const parsed = parseLogSweepArgs(options.args, options.config.snapshotRetention.retainDays)
     if (parsed.mode === "invalid") return { success: false, message: parsed.message }
 
-    const logRoot = options.logRoot ?? resolveIcmLogRoot()
+    // CP-ctx-072 D2/D3: this process's one root, never a second resolution. When it is
+    // unavailable, neither a sweep nor a status report has a root to act on.
+    let logRoot = options.logRoot
+    if (logRoot === undefined) {
+        const root = currentLogRoot()
+        if (!root.available) {
+            return {
+                success: parsed.mode === "status",
+                message: logMaintenanceUnavailableMessage(root.reason),
+            }
+        }
+        logRoot = root.path
+    }
     if (parsed.mode === "status") return statusReport(logRoot, options.config, clock)
 
     if (inFlight !== null) {

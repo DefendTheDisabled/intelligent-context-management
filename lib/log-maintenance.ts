@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { ARCHIVE_READER_FILES } from "./log-maintenance/_codegen/reader.generated"
-import { resolveIcmLogRoot } from "./log-paths"
+import { currentLogRoot, logMaintenanceUnavailableMessage } from "./log-root"
 import type { Logger } from "./logger"
 
 export {
@@ -259,7 +259,11 @@ async function runArchiveReaderInstall(
 ): Promise<ArchiveReaderInstallResult> {
     let directory = ""
     try {
-        directory = join(resolveIcmLogRoot(), ARCHIVE_READER_DIRNAME)
+        // CP-ctx-072 D2: the process's one root. Initialization does not install
+        // the reader when that root is unavailable (D3); any other caller is told why.
+        const root = currentLogRoot()
+        if (!root.available) throw new Error(logMaintenanceUnavailableMessage(root.reason))
+        directory = join(root.path, ARCHIVE_READER_DIRNAME)
         const actions = await syncArchiveReaderFiles(directory)
         if (Object.values(actions).some((action) => action !== "skipped")) {
             logger.info("ICM archive reader installed", { directory, ...actions })

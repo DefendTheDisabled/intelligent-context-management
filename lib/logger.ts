@@ -1,7 +1,8 @@
 import { appendFile, link, mkdir, open, unlink, type FileHandle } from "fs/promises"
 import { join, dirname } from "path"
 import { existsSync } from "fs"
-import { createSnapshotPublicationNames, resolveIcmLogRoot } from "./log-paths.js"
+import { createSnapshotPublicationNames } from "./log-paths.js"
+import { currentLogRoot } from "./log-root.js"
 
 // === Per-file write serialization (DD-2 / R4) ===
 // Appends are chained per log-file PATH at module scope, so that ALL Logger
@@ -132,7 +133,8 @@ function registerExitDrain(): void {
 }
 
 export class Logger {
-    private logDir: string
+    /** Null when this process's log root is unavailable (CP-ctx-072 D3): nothing is written. */
+    private logDir: string | null
     private sessionId?: string
     private startDate?: string
     public enabled: boolean
@@ -142,9 +144,12 @@ export class Logger {
         enabled: boolean,
         snapshotMode: "off" | "management" | "all" = enabled ? "all" : "off",
     ) {
-        this.enabled = enabled
-        this.snapshotMode = snapshotMode
-        this.logDir = resolveIcmLogRoot()
+        // CP-ctx-072 D2: the process's one root, resolved once and never thrown, so a
+        // silent `new Logger(false)` cannot fail and every logger shares one folder.
+        const root = currentLogRoot()
+        this.logDir = root.available ? root.path : null
+        this.enabled = enabled && this.logDir !== null
+        this.snapshotMode = this.logDir === null ? "off" : snapshotMode
     }
 
     /**
@@ -162,8 +167,8 @@ export class Logger {
             startDate = new Date().toISOString().split("T")[0]
             sessionStartDates.set(sessionId, startDate)
         }
-        // Do not run the constructor again: the base logger resolved and validated
-        // the root once, and every scoped logger remains confined to that root.
+        // Do not run the constructor again: every scoped logger keeps the base
+        // logger's root, including an unavailable one (CP-ctx-072 D3).
         const scoped = Object.create(Logger.prototype) as Logger
         scoped.enabled = this.enabled
         scoped.snapshotMode = this.snapshotMode
@@ -181,8 +186,8 @@ export class Logger {
      * legacy flat `daily/<date>.log` — forward-only migration (DD-4): existing flat
      * logs remain as historical artifacts.
      */
-    private getLogFilePath(): string {
-        const dailyDir = join(this.logDir, "daily")
+    private getLogFilePath(logDir: string): string {
+        const dailyDir = join(logDir, "daily")
         if (this.sessionId && this.startDate) {
             return join(dailyDir, this.startDate, `${this.startDate}_${this.sessionId}.log`)
         }
@@ -238,7 +243,7 @@ export class Logger {
     }
 
     private write(level: string, component: string, message: string, data?: any): void {
-        if (!this.enabled) return
+        if (!this.enabled || this.logDir === null) return
 
         // Compose the line synchronously so its timestamp reflects when the log
         // was issued (not when the queued append eventually flushes).
@@ -246,7 +251,7 @@ export class Logger {
         const dataStr = this.formatData(data)
         const logLine = `${timestamp} ${level.padEnd(5)} ${component}: ${message}${dataStr ? " | " + dataStr : ""}\n`
 
-        const logFile = this.getLogFilePath()
+        const logFile = this.getLogFilePath(this.logDir)
         const logFileDir = dirname(logFile)
 
         registerExitDrain()
@@ -369,7 +374,7 @@ export class Logger {
     }
 
     async saveContext(sessionId: string, messages: any[]) {
-        if (this.snapshotMode === "off") return
+        if (this.snapshotMode === "off" || this.logDir === null) return
 
         try {
             const contextDir = join(this.logDir, "context", sessionId)

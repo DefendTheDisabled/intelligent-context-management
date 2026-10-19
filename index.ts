@@ -3,6 +3,7 @@ import { dirname, join, delimiter } from "path"
 import { fileURLToPath } from "url"
 import { getConfig } from "./lib/config"
 import { Logger } from "./lib/logger"
+import { currentLogRoot } from "./lib/log-root"
 import type { SessionState } from "./lib/state"
 import {
     createChatMessageEnrollmentHandler,
@@ -50,6 +51,10 @@ const plugin: Plugin = (async (ctx) => {
         return {}
     }
 
+    // CP-ctx-072 D2/D3: resolve the process's one log root before the base Logger. An
+    // unavailable root disables file logging, snapshots, the reader install and log
+    // maintenance for this process (one stderr warning names why); ICM still loads.
+    const logRoot = currentLogRoot()
     const logger = new Logger(config.debug, config.snapshots)
     const ordinaryCounters = await createOrdinaryCounterRegistry({
         legacyCounter: LEGACY_BODY_COUNTER,
@@ -126,20 +131,24 @@ const plugin: Plugin = (async (ctx) => {
     // Deliberately NOT gated on `snapshots`: an existing corpus still needs
     // archiving and expiry after a user stops writing new snapshots. Debounce
     // returns in one file read on all but one start per `sweepIntervalHours`.
-    void installArchiveReader(logger)
-        .then(() =>
-            runMaintenanceSweep({
-                logger,
-                retention: config.snapshotRetention,
-                // CP-ctx-071: the debug-log step rides the same sweep, lock and spacing.
-                dailyRetention: config.dailyLogRetention,
-            }),
-        )
-        .catch((error: unknown) => {
-            logger.error("ICM log maintenance sweep failed", {
-                error: error instanceof Error ? error.message : String(error),
+    //
+    // CP-ctx-072 D3: neither runs when this process has no log root.
+    if (logRoot.available) {
+        void installArchiveReader(logger)
+            .then(() =>
+                runMaintenanceSweep({
+                    logger,
+                    retention: config.snapshotRetention,
+                    // CP-ctx-071: the debug-log step rides the same sweep, lock and spacing.
+                    dailyRetention: config.dailyLogRetention,
+                }),
+            )
+            .catch((error: unknown) => {
+                logger.error("ICM log maintenance sweep failed", {
+                    error: error instanceof Error ? error.message : String(error),
+                })
             })
-        })
+    }
 
     return {
         "experimental.chat.system.transform": createSystemPromptHandler(

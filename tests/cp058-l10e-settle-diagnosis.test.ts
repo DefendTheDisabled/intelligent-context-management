@@ -38,6 +38,7 @@ import { mkdtempSync, readFileSync, rmSync } from "fs"
 import { tmpdir } from "os"
 import { join } from "path"
 import { Logger, flushLogs, __resetSessionLogState } from "../lib/logger.js"
+import { resetLogRootForTests } from "../lib/log-root.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { settleFailedManagementAttempt } from "../lib/state/staged-queue.js"
 import { createSessionState } from "../lib/state/state.js"
@@ -57,6 +58,8 @@ function freshHome(): string {
     const dir = mkdtempSync(join(tmpdir(), "icm-l10e-"))
     createdHomes.push(dir)
     process.env.XDG_CONFIG_HOME = dir
+    // The process resolves its log root once (CP-ctx-072 D2); re-resolve here.
+    resetLogRootForTests()
     return dir
 }
 

@@ -6,7 +6,7 @@ import {
     parseSnapshotName,
     snapshotKeyToInstantMs,
 } from "../log-paths"
-import { resolveIcmLogRoot } from "../log-paths"
+import { currentLogRoot, logMaintenanceUnavailableMessage } from "../log-root"
 import { trackIdentityComparisons, zeroBirthComparisonCount } from "./object-identity"
 import { archiveDetachedGeneration } from "./archive-writer"
 import {
@@ -362,10 +362,21 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
     return trackIdentityComparisons(() => runTrackedMaintenanceSweep(options))
 }
 
+/**
+ * CP-ctx-072 D2: without an explicit root, the sweep maintains the process's one
+ * root. Initialization does not start the sweep when that root is unavailable (D3);
+ * any other caller gets the reason as an error rather than a second resolution.
+ */
+function processLogRoot(): string {
+    const root = currentLogRoot()
+    if (!root.available) throw new Error(logMaintenanceUnavailableMessage(root.reason))
+    return root.path
+}
+
 async function runTrackedMaintenanceSweep(options: SweepOptions): Promise<SweepSummary> {
     const clock = options.clock ?? (() => new Date())
     const emit = options.channel ?? ((line: string) => console.error(line))
-    const logRoot = options.logRoot ?? resolveIcmLogRoot()
+    const logRoot = options.logRoot ?? processLogRoot()
     const contextDirectory = join(logRoot, CONTEXT_DIRNAME)
     const stagingRoot = join(logRoot, STAGING_DIRNAME)
     const { plainDays, retainDays, sweepIntervalHours, sessionCapGiB } = options.retention

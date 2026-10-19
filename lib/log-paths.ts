@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { lstatSync, mkdirSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
-import { join, parse, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 
 export const SNAPSHOT_KEY_LENGTH = 24
 export const ARCHIVE_SUFFIX = ".icmsnap"
@@ -24,53 +24,52 @@ function comparablePath(path: string): string {
     return process.platform === "win32" ? normalized.toLowerCase() : normalized
 }
 
-/** Refuse every existing link/reparse component on the route to target. */
-function assertNoLinkedComponents(target: string): void {
-    const absolute = resolve(target)
-    const root = parse(absolute).root
-    const remainder = absolute
-        .slice(root.length)
-        .split(/[\\/]+/)
-        .filter(Boolean)
-    let current = root
-
-    for (const component of remainder) {
-        current = join(current, component)
-        let stats
-        try {
-            stats = lstatSync(current)
-        } catch (error) {
-            if (isErrorCode(error, "ENOENT")) continue
-            throw error
-        }
-
-        if (stats.isSymbolicLink()) {
-            throw new Error(`ICM log root refuses linked path component: ${current}`)
-        }
-
-        // Junctions and other directory reparse points can resolve elsewhere even
-        // when a runtime does not classify them as symbolic links.
-        const canonical = realpathSync.native(current)
-        if (comparablePath(canonical) !== comparablePath(current)) {
-            throw new Error(`ICM log root refuses reparse-point path component: ${current}`)
-        }
-    }
+/** Where ICM's log folder is configured to be, before any link is resolved. */
+export function configuredIcmLogFolder(): string {
+    const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
+    return resolve(configHome, "opencode", "logs", "icm")
 }
 
 /**
- * Single authority for the ICM log root. The synchronous shape is intentional:
- * Logger is constructed synchronously during plugin initialization.
+ * Resolve the ICM log root (CP-ctx-072 D1). The synchronous shape is
+ * intentional: the root is resolved during plugin initialization, before the
+ * base Logger is constructed.
+ *
+ * Links above ICM's own folder are followed: `<configHome>/opencode/logs` is
+ * created if absent and canonicalized, so a linked home, config folder or logs
+ * folder relocates the whole root (the stow, home-manager and ostree `/home`
+ * layouts). ICM's own folder, `icm`, must be a real directory: created here
+ * non-recursively when absent, and refused when it is a link or reparse point.
+ * Links below it are refused by log maintenance when it meets them (CP-044).
+ *
+ * Production reads the root through `currentLogRoot()` (`log-root.ts`), which
+ * resolves once per process and never throws; this function throws on refusal.
  */
 export function resolveIcmLogRoot(): string {
-    const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
-    const candidate = resolve(configHome, "opencode", "logs", "icm")
+    const logsDirectory = dirname(configuredIcmLogFolder())
+    mkdirSync(logsDirectory, { recursive: true })
+    const candidate = join(realpathSync.native(logsDirectory), "icm")
 
-    // Check existing ancestors before recursive creation so mkdir cannot traverse
-    // a pre-existing link, then check the complete path again before canonicalizing.
-    assertNoLinkedComponents(candidate)
-    mkdirSync(candidate, { recursive: true })
-    assertNoLinkedComponents(candidate)
-    return realpathSync.native(candidate)
+    try {
+        mkdirSync(candidate)
+    } catch (error) {
+        if (!isErrorCode(error, "EEXIST")) throw error
+    }
+
+    const stats = lstatSync(candidate)
+    if (stats.isSymbolicLink()) {
+        throw new Error(`ICM log root refuses a linked folder: ${candidate}`)
+    }
+    if (!stats.isDirectory()) {
+        throw new Error(`ICM log root is not a directory: ${candidate}`)
+    }
+    // Junctions and other directory reparse points can resolve elsewhere even
+    // when a runtime does not classify them as symbolic links.
+    const canonical = realpathSync.native(candidate)
+    if (comparablePath(canonical) !== comparablePath(candidate)) {
+        throw new Error(`ICM log root refuses a reparse-point folder: ${candidate}`)
+    }
+    return canonical
 }
 
 export interface SnapshotPublicationNames {

@@ -34,6 +34,7 @@ import { readFileSync, existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Logger, flushLogs, __resetSessionLogState } from "../lib/logger.js"
+import { resetLogRootForTests } from "../lib/log-root.js"
 import {
     renderSystemPrompt,
     renderResetPrompt,
@@ -1036,6 +1037,9 @@ function freshLogHome(): string {
     const dir = mkdtempSync(join(tmpdir(), "icm-cp063-log-"))
     createdLogHomes.push(dir)
     process.env.XDG_CONFIG_HOME = dir
+    // The process resolves its log root once (CP-ctx-072 D2); re-resolve here, since an
+    // earlier test's silent Logger may already have resolved it under another home.
+    resetLogRootForTests()
     return dir
 }
 

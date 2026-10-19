@@ -501,15 +501,20 @@ describe("CP-044 step 3 — atomic publication and shared name grammar", () => {
 })
 
 describe("CP-044 step 4 — canonical log-root resolution", () => {
-    it("T-56 Logger half: create then realpath, reject linked components, and retain one root", async () => {
+    // CP-ctx-072 split T-56: links ABOVE ICM's folder are followed (T-D1), a link AT it is
+    // refused (T-D2), and the Logger takes the process's one root without ever throwing.
+    it("T-56 Logger half: create then realpath, follow ancestor links, refuse the icm link, retain one root", async () => {
+        const logRootApi = await import("../lib/log-root.js")
         const priorConfigHome = process.env.XDG_CONFIG_HOME
         const freshHome = join(TEST_ROOT, "t56-fresh-home")
         const alternateHome = join(TEST_ROOT, "t56-alternate-home")
         const expectedRoot = join(freshHome, "opencode", "logs", "icm")
+        const linkType = process.platform === "win32" ? "junction" : "dir"
 
         try {
             await mkdir(freshHome, { recursive: true })
             process.env.XDG_CONFIG_HOME = freshHome
+            logRootApi.resetLogRootForTests()
             assert.equal(existsSync(expectedRoot), false, "fixture starts without the log root")
 
             const resolved = logPathsApi.resolveIcmLogRoot()
@@ -535,24 +540,42 @@ describe("CP-044 step 4 — canonical log-root resolution", () => {
                 "forSession does not resolve or create a second root",
             )
 
+            // An ancestor link relocates the whole root and is followed.
             const realHome = join(TEST_ROOT, "t56-real-home")
             const linkedHome = join(TEST_ROOT, "t56-linked-home")
             await mkdir(realHome, { recursive: true })
-            await symlink(realHome, linkedHome, process.platform === "win32" ? "junction" : "dir")
+            await symlink(realHome, linkedHome, linkType)
             process.env.XDG_CONFIG_HOME = linkedHome
+            assert.equal(
+                logPathsApi.resolveIcmLogRoot(),
+                realpathSync.native(join(realHome, "opencode", "logs", "icm")),
+                "an ancestor link is followed to the canonical root",
+            )
 
+            // A link at ICM's own folder is refused, and the Logger does not throw on it.
+            const outside = join(TEST_ROOT, "t56-outside")
+            const leafHome = join(TEST_ROOT, "t56-leaf-home")
+            await mkdir(outside, { recursive: true })
+            await mkdir(join(leafHome, "opencode", "logs"), { recursive: true })
+            await symlink(outside, join(leafHome, "opencode", "logs", "icm"), linkType)
+            process.env.XDG_CONFIG_HOME = leafHome
             assert.throws(
                 () => logPathsApi.resolveIcmLogRoot(),
-                /refuses (?:linked|reparse-point) path component/,
+                /refuses a (?:linked|reparse-point) folder/,
             )
-            assert.throws(
-                () => new loggerApi.Logger(false, "all"),
-                /refuses (?:linked|reparse-point) path component/,
-                "Logger consumes the same rejecting resolver",
-            )
+            logRootApi.resetLogRootForTests()
+            const consoleError = mock.method(console, "error", () => {})
+            try {
+                const disabled = new loggerApi.Logger(true, "all")
+                assert.equal(disabled.enabled, false, "an unavailable root disables the Logger")
+                assert.equal(disabled.snapshotMode, "off")
+            } finally {
+                consoleError.mock.restore()
+            }
         } finally {
             if (priorConfigHome === undefined) delete process.env.XDG_CONFIG_HOME
             else process.env.XDG_CONFIG_HOME = priorConfigHome
+            logRootApi.resetLogRootForTests()
         }
     })
 })

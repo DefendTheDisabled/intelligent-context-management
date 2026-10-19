@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "fs"
 import { tmpdir } from "os"
 import { join } from "path"
 import { Logger, flushLogs, __resetSessionLogState } from "../lib/logger.js"
+import { resetLogRootForTests } from "../lib/log-root.js"
 import { CompressionGraphError } from "../lib/state/compress-journal.js"
 import { settleFailedManagementAttempt, stageOperation } from "../lib/state/staged-queue.js"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
@@ -35,6 +36,8 @@ function freshHome(): string {
     const dir = mkdtempSync(join(tmpdir(), "icm-cp057-"))
     createdHomes.push(dir)
     process.env.XDG_CONFIG_HOME = dir
+    // The process resolves its log root once (CP-ctx-072 D2); re-resolve here.
+    resetLogRootForTests()
     return dir
 }
 
