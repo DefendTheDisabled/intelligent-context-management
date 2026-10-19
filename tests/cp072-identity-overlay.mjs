@@ -72,8 +72,13 @@ registerHooks({
             source = source.replace(needle, replacement)
         }
         if (zero) {
+            // A one-line DD-4 default change must not invalidate either policy test.
+            const declarations = source.match(
+                /^export const BOTH_ZERO_BIRTH_POLICY: "accept" \| "refuse" = "(?:accept|refuse)"$/gm,
+            )
+            if (declarations?.length !== 1) throw Error("CP072 overlay selector drift: DD-4 constant")
             replaceOnce(
-                'export const BOTH_ZERO_BIRTH_POLICY: "accept" | "refuse" = "accept"',
+                declarations[0],
                 `export const BOTH_ZERO_BIRTH_POLICY: "accept" | "refuse" = "${policy}"`,
             )
             policyHits++

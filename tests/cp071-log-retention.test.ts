@@ -628,20 +628,22 @@ describe("CP-ctx-071 B - icm-cmd log-sweep", () => {
         })
         assert.match(status.message, /Running: this OpenCode process/)
         release()
-        // The in-flight record clears once the sweep ends.
+        // The saved completion is not controller quiescence: quarantine persistence,
+        // lock release and the completion observer still follow it. Wait on the public
+        // status this test promises, not on a filesystem write plus a timing guess.
+        let after: Awaited<ReturnType<typeof logSweep.handleLogSweep>> | undefined
         for (let attempt = 0; attempt < 100; attempt += 1) {
-            const state = await maintenance.loadSweepState(root)
-            if (state.lastCompletedAt !== undefined) break
+            after = await logSweep.handleLogSweep({
+                config: config(),
+                logger: quietLogger,
+                args: ["--status"],
+                logRoot: root,
+            })
+            if (/^Not running\.$/m.test(after.message)) break
             await new Promise((resolve) => setTimeout(resolve, 20))
         }
-        await new Promise((resolve) => setTimeout(resolve, 20))
-        const after = await logSweep.handleLogSweep({
-            config: config(),
-            logger: quietLogger,
-            args: ["--status"],
-            logRoot: root,
-        })
-        assert.match(after.message, /Not running\./)
+        assert.match(after?.message ?? "no status obtained", /^Not running\.$/m)
+        assert.notEqual((await maintenance.loadSweepState(root)).lastCompletedAt, undefined)
     })
 
     it("is registered as an agent CLI command, outside the authority fence", async () => {
