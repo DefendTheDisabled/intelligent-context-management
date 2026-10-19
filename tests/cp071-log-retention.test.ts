@@ -1398,3 +1398,40 @@ describe("CP-ctx-071 re-audit fold-ins (RA1, RA3, RA4)", () => {
         assert.doesNotMatch(after.message, /No sweep has completed/)
     })
 })
+
+describe("CP-ctx-071 second re-audit fold-in (S1)", () => {
+    beforeEach(() => logSweep.__resetLogSweepForTests())
+
+    it("S1: a request the lock refused is reported as not run, not as a finished sweep", async () => {
+        const { root } = await freshRoot("skipped-not-finished")
+        await writeFile(
+            join(root, ".sweep.lock"),
+            JSON.stringify({
+                pid: 424242,
+                host: "elsewhere",
+                startedAt: new Date().toISOString(),
+                heartbeatAt: new Date().toISOString(),
+                phase: "archiving",
+            }),
+        )
+        const config = configApi.deepCloneConfig(configApi.defaultConfig)
+        const run = await logSweep.handleLogSweep({
+            config,
+            logger: quietLogger,
+            args: [],
+            logRoot: root,
+        })
+        assert.match(run.message, /Not run/)
+        const status = await logSweep.handleLogSweep({
+            config,
+            logger: quietLogger,
+            args: ["--status"],
+            logRoot: root,
+        })
+        assert.match(
+            status.message,
+            /last on-demand request, at .*, did not run \(held-by-live-owner\)/,
+        )
+        assert.doesNotMatch(status.message, /last on-demand sweep finished/)
+    })
+})

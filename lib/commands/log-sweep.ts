@@ -54,6 +54,8 @@ interface FinishedSweep {
     startedAt: Date
     finishedAt: Date
     error: string | null
+    /** Acquisition refused the request (another holder, an unreadable lock, a lost race). */
+    skippedReason: string | null
     /** A sweep ran but its `.sweep-state.json` write failed. */
     saveFailed: boolean
 }
@@ -293,7 +295,12 @@ async function statusReport(
             lines.push(`  ...and ${state.staging.unresolved.length - 5} more.`)
         }
     }
-    if (lastFinished !== null && lastFinished.error === null && !lastFinished.saveFailed) {
+    if (lastFinished !== null && lastFinished.skippedReason !== null) {
+        // A refused request is not a sweep (second re-audit S1).
+        lines.push(
+            `This process's last on-demand request, at ${lastFinished.finishedAt.toISOString()}, did not run (${lastFinished.skippedReason}).`,
+        )
+    } else if (lastFinished !== null && lastFinished.error === null && !lastFinished.saveFailed) {
         lines.push(
             `This process's last on-demand sweep finished at ${lastFinished.finishedAt.toISOString()}.`,
         )
@@ -375,13 +382,20 @@ export async function handleLogSweep(options: LogSweepOptions): Promise<CommandR
                 startedAt,
                 finishedAt: clock(),
                 error: null,
+                skippedReason: summary.status === "skipped" ? (summary.reason ?? "unknown") : null,
                 saveFailed: summary.status === "swept" && !summary.stateSaved,
             }
         },
         (error: unknown) => {
             if (inFlight === record) inFlight = null
             const message = error instanceof Error ? error.message : String(error)
-            lastFinished = { startedAt, finishedAt: clock(), error: message, saveFailed: false }
+            lastFinished = {
+                startedAt,
+                finishedAt: clock(),
+                error: message,
+                skippedReason: null,
+                saveFailed: false,
+            }
             // The reporters must not turn a recorded failure into an unhandled
             // rejection of this observer (re-audit RA3).
             try {

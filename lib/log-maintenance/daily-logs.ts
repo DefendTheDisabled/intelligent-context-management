@@ -24,8 +24,8 @@ import { assertExistingPathConfined, isErrno } from "./path-confinement"
  *     is still exactly the file the scan judged, is gzipped to a new segment beside
  *     it: `<stem>.log.gz`, or `<stem>.<n>.log.gz` above the highest segment of that
  *     stem already present, so suffix order is write order. The segment carries the
- *     log's last-write time, rounded UP to the millisecond (retention may err late,
- *     never early). The plain file is removed only after the segment's content has
+ *     log's last-write time truncated to the millisecond, which keeps its UTC date;
+ *     expiry allows 1 ms for the truncation, so it may err late, never early. The plain file is removed only after the segment's content has
  *     been read back and matched byte for byte, it has been published under a name
  *     that never overwrites, its time has been set and it has been flushed to
  *     storage, and only if both the plain file and the segment are still exactly
