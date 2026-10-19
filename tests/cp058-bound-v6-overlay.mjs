@@ -62,12 +62,18 @@ const historicalPaths = new Set(
  *
  * The generator is pinned through `generator-pin.mjs`, which admits exactly one re-warranted delta
  * (CP-ctx-062 G01 - standalone source-provenance comment lines stripped at the Markdown read) and
- * refuses every other generator edit. lib/log-maintenance stays a plain Git-diff pin.
+ * refuses every other generator edit.
+ *
+ * CP-ctx-071 re-pinned the second input from `lib/log-maintenance` to the reader templates, for the
+ * reason recorded in `cp054-source-overlay.mjs`: the generated reader is untracked and built from
+ * `scripts/templates/archive-reader/`, while the tracked lib/log-maintenance modules are served from
+ * Git at the pin by the hook below, so a change to them cannot reach this producer.
  */
-const PINNED_CODEGEN_INPUTS = [GENERATOR, "lib/log-maintenance"]
+const READER_TEMPLATES = "scripts/templates/archive-reader"
+const PINNED_CODEGEN_INPUTS = [GENERATOR, READER_TEMPLATES]
 let codegenDrift = generatorDrift(root, version)
 try {
-    execFileSync("git", ["diff", "--quiet", version, "--", "lib/log-maintenance"], { cwd: root })
+    execFileSync("git", ["diff", "--quiet", version, "--", READER_TEMPLATES], { cwd: root })
 } catch {
     codegenDrift = true
 }

@@ -32,8 +32,8 @@ if (!mode || (mode !== "v6" && !Object.hasOwn(targets, mode))) throw Error("An e
 // from Git at `version`. What must hold is that HEAD's _codegen cannot change what this producer
 // measures. Two different things establish that, and they are pinned differently.
 //
-// PINNED below: the generator, and lib/log-maintenance's own generated tree. A generator change can
-// alter _codegen's module SHAPE rather than only its strings, and nothing here tests that.
+// PINNED below: the generator, and the inputs of lib/log-maintenance's own generated tree. A generator
+// change can alter _codegen's module SHAPE rather than only its strings, and nothing here tests that.
 //
 // NOT PINNED: lib/prompts. Prompt text reaches a v6 run only as _codegen string content, and is
 // demonstrably inert for this producer. Evidence (CP-ctx-047 Block 11, 2026-09-10): with those
@@ -46,12 +46,22 @@ if (!mode || (mode !== "v6" && !Object.hasOwn(targets, mode))) throw Error("An e
 //
 // The generator is pinned through `generator-pin.mjs`, which admits exactly one re-warranted delta
 // (CP-ctx-062 G01 - standalone source-provenance comment lines stripped at the Markdown read) and
-// refuses every other generator edit. lib/log-maintenance stays a plain Git-diff pin.
-const PINNED_CODEGEN_INPUTS = [GENERATOR, "lib/log-maintenance"]
+// refuses every other generator edit.
+//
+// CP-ctx-071 re-pinned the second input. It was `lib/log-maintenance`, but that pin could not see what
+// it was for: the generated reader (`lib/log-maintenance/_codegen/reader.generated.ts`) is untracked, so
+// `git diff` never compares it, and it is built from `scripts/templates/archive-reader/` (generate-
+// prompts.ts READER_TEMPLATE_DIR), which the old pin did not cover. What it did compare - the tracked
+// lib/log-maintenance modules - this overlay already serves from Git at `version`, so a change there
+// cannot reach the producer; it only blocked every legitimate sweeper change. The templates directory is
+// the generated tree's real input and is a plain Git-diff pin. Verified at this pin and at CP-058's
+// aa4b993: both hold the same two templates, and HEAD's are identical to them.
+const READER_TEMPLATES = "scripts/templates/archive-reader"
+const PINNED_CODEGEN_INPUTS = [GENERATOR, READER_TEMPLATES]
 if (mode === "v6") {
     let drift = generatorDrift(root, version)
     try {
-        execFileSync("git", ["diff", "--quiet", version, "--", "lib/log-maintenance"], { cwd: root })
+        execFileSync("git", ["diff", "--quiet", version, "--", READER_TEMPLATES], { cwd: root })
     } catch {
         drift = true
     }
