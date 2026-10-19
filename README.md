@@ -1,5 +1,7 @@
 # Intelligent Context Management (ICM)
 
+Edited by: Partner-GPT 2026-10-19T16:16-05:00 — CP-ctx-072 candidate: Linux launcher/install requirements, canonical log-root behavior, private POSIX folders and the remaining read-only-config bootstrap limit.
+
 Edited by: Principal-Opus 2026-10-13T22:51-05:00 — CP-ctx-070: optimize also prepares the whole working model when it manages.
 Edited by: Partner-GPT 2026-10-12T20:20-05:00 — CP-ctx-065 canonical documentation: serving-mode selection, compact/stored notices, reset-result carrier, notice accounting and Claude class counting. Unrelated pre-v2 sections remain historical pending their scoped refresh.
 
@@ -108,6 +110,25 @@ Add to your OpenCode config:
 ```
 
 Restart OpenCode. ICM activates automatically based on your configured mode and thresholds.
+
+### Linux
+
+Linux is supported; macOS is untested. The package declares `icm-cmd` as its command and sets
+`engines.opencode` to `>=1.3.14`, the command-installer floor; the final published host-compatibility
+range still needs release qualification. The launcher selects Bun mode for its own CLI run, whether
+OpenCode runs from Bun source or as a compiled executable. No global `BUN_BE_BUN` setting or manual
+launcher setup is needed. For a local `file:` installation on POSIX, keep `:` out of the install
+pathname so the CLI's directory remains one `PATH` entry.
+
+Linux logs stay under `$XDG_CONFIG_HOME/opencode/logs/icm` (default
+`~/.config/opencode/logs/icm`); they have not moved to `XDG_STATE_HOME`. ICM state stays under
+`$XDG_DATA_HOME/opencode/storage/plugin/icm` (default `~/.local/share/opencode/storage/plugin/icm`).
+The log-root and permission rules are described under **Log retention and `icm-cmd log-sweep`**.
+
+**Known first-start limit:** a readable but read-only global config directory must already contain
+an ICM config file (`icm.jsonc` containing `{}` is sufficient). Otherwise the existing default-config
+creation step still fails with a permission error before initialization reaches logging. This is a
+separate bootstrap issue, not fixed by the log-root fallback below.
 
 It is recommended to disable OpenCode's built-in `compaction.prune` when using ICM, as prune() is cache-destructive and redundant when ICM handles context management:
 
@@ -343,6 +364,20 @@ snapshots in `context/` (`snapshots`, lifecycle `snapshotRetention`) and, while 
 debug log per session in `daily/`. A maintenance sweep runs when an OpenCode instance starts, at
 most once per `snapshotRetention.sweepIntervalHours`, and keeps both bounded. Both retention blocks
 are **global config only**: every project shares the log directory.
+
+The log root is resolved once per OpenCode process. Links above ICM's `icm` folder are followed
+and canonicalized, so a linked config home or `logs` folder can relocate the whole root; the `icm`
+folder itself must be a real directory. Maintenance also refuses links it encounters inside that
+root. Retargeting an ancestor link does not move an already-running process's logs or maintenance.
+After configuration has loaded, a log root that cannot be created or validated disables file logs,
+snapshots, the archive reader and log maintenance for that process, not context management. A
+stderr warning names the folder and reason; fix the cause and restart OpenCode to restore logging.
+
+Snapshots can contain the full conversation. On POSIX, newly created ICM log and state folders are
+owner-only (`0700`, further restricted by the umask); parent folders keep their normal modes, and
+existing folders and files are not tightened. This does not protect the archive reader's extracted
+files in a user-chosen output folder, or OpenCode's own conversation database. Check those locations'
+permissions separately. Windows folder permissions are unchanged.
 
 ```jsonc
 "dailyLogRetention": {
