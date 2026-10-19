@@ -181,6 +181,17 @@ export interface PluginConfig {
         sweepIntervalHours: number
         sessionCapGiB: number
     }
+    /**
+     * CP-ctx-071: lifecycle of the debug logs under `logs/icm/daily/`. Global config only,
+     * like `snapshotRetention`, because every project shares that directory. Applied by the
+     * same maintenance sweep, at its `snapshotRetention.sweepIntervalHours` spacing.
+     */
+    dailyLogRetention: {
+        /** Days since a debug log's last write before it is gzip-compressed in place. */
+        plainDays: number
+        /** Days a compressed debug log is kept: wall-clock AND active days. */
+        retainDays: number
+    }
     manageNotification: "off" | "minimal" | "detailed"
     manageNotificationType: "chat" | "toast"
     commands: Commands
@@ -264,6 +275,9 @@ export const VALID_CONFIG_KEYS = new Set([
     "snapshotRetention.retainDays",
     "snapshotRetention.sweepIntervalHours",
     "snapshotRetention.sessionCapGiB",
+    "dailyLogRetention",
+    "dailyLogRetention.plainDays",
+    "dailyLogRetention.retainDays",
     "showUpdateToasts", // Deprecated but kept for backwards compatibility
     "manageNotification",
     "manageNotificationType",
@@ -648,6 +662,44 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             ) {
                 errors.push({
                     key: "snapshotRetention",
+                    expected: `plainDays (${plainDays}) <= retainDays (${retainDays})`,
+                    actual: `plainDays (${plainDays}) > retainDays (${retainDays})`,
+                })
+            }
+        }
+    }
+    // CP-ctx-071: the same contract as `snapshotRetention`'s two day counts.
+    if (config.dailyLogRetention !== undefined) {
+        const retention = config.dailyLogRetention
+        if (!isObjectRecord(retention)) {
+            errors.push({
+                key: "dailyLogRetention",
+                expected: "object",
+                actual: Array.isArray(retention) ? "array" : typeof retention,
+            })
+        } else {
+            for (const key of ["plainDays", "retainDays"] as const) {
+                if (!Object.hasOwn(retention, key)) continue
+                const value = retention[key]
+                if (!Number.isInteger(value) || value <= 0) {
+                    errors.push({
+                        key: `dailyLogRetention.${key}`,
+                        expected: "positive integer",
+                        actual: String(value),
+                    })
+                }
+            }
+            const plainDays = retention.plainDays ?? defaultConfig.dailyLogRetention.plainDays
+            const retainDays = retention.retainDays ?? defaultConfig.dailyLogRetention.retainDays
+            if (
+                Number.isInteger(plainDays) &&
+                plainDays > 0 &&
+                Number.isInteger(retainDays) &&
+                retainDays > 0 &&
+                plainDays > retainDays
+            ) {
+                errors.push({
+                    key: "dailyLogRetention",
                     expected: `plainDays (${plainDays}) <= retainDays (${retainDays})`,
                     actual: `plainDays (${plainDays}) > retainDays (${retainDays})`,
                 })
@@ -1292,6 +1344,10 @@ export const defaultConfig: PluginConfig = {
         retainDays: 45,
         sweepIntervalHours: 24,
         sessionCapGiB: 4,
+    },
+    dailyLogRetention: {
+        plainDays: 7,
+        retainDays: 45,
     },
     manageNotification: "detailed",
     manageNotificationType: "chat",
@@ -2310,6 +2366,7 @@ export function deepCloneConfig(config: PluginConfig): PluginConfig {
     return {
         ...config,
         snapshotRetention: { ...config.snapshotRetention },
+        dailyLogRetention: { ...config.dailyLogRetention },
         commands: {
             enabled: config.commands.enabled,
             protectedTools: [...config.commands.protectedTools],
@@ -2389,12 +2446,35 @@ function mergeSnapshotRetention(
     }
 }
 
+/** CP-ctx-071: field-wise, and all-or-nothing on a validation error, like `snapshotRetention`. */
+function mergeDailyLogRetention(
+    current: PluginConfig["dailyLogRetention"],
+    candidate: unknown,
+): PluginConfig["dailyLogRetention"] {
+    if (!isObjectRecord(candidate)) return { ...current }
+    const errors = validateConfigTypes({ dailyLogRetention: candidate })
+    if (errors.some((error) => error.key.startsWith("dailyLogRetention"))) {
+        return { ...current }
+    }
+    return {
+        plainDays: candidate.plainDays ?? current.plainDays,
+        retainDays: candidate.retainDays ?? current.retainDays,
+    }
+}
+
 function globalOnlyRetentionWarning(configData: Record<string, any>): string[] {
-    return Object.hasOwn(configData, "snapshotRetention")
-        ? [
-              "snapshotRetention is global config only; this configDir/project occurrence was ignored because the snapshot corpus is shared",
-          ]
-        : []
+    const warnings: string[] = []
+    if (Object.hasOwn(configData, "snapshotRetention")) {
+        warnings.push(
+            "snapshotRetention is global config only; this configDir/project occurrence was ignored because the snapshot corpus is shared",
+        )
+    }
+    if (Object.hasOwn(configData, "dailyLogRetention")) {
+        warnings.push(
+            "dailyLogRetention is global config only; this configDir/project occurrence was ignored because the debug-log directory is shared",
+        )
+    }
+    return warnings
 }
 
 export function getConfig(ctx: PluginInput): PluginConfig {
@@ -2434,6 +2514,10 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 snapshotRetention: mergeSnapshotRetention(
                     config.snapshotRetention,
                     result.data.snapshotRetention,
+                ),
+                dailyLogRetention: mergeDailyLogRetention(
+                    config.dailyLogRetention,
+                    result.data.dailyLogRetention,
                 ),
                 manageNotification: result.data.manageNotification ?? config.manageNotification,
                 manageNotificationType:
@@ -2493,6 +2577,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 debug: result.data.debug ?? config.debug,
                 snapshots: mergeSnapshotMode(config.snapshots, result.data.snapshots),
                 snapshotRetention: config.snapshotRetention,
+                dailyLogRetention: config.dailyLogRetention,
                 manageNotification: result.data.manageNotification ?? config.manageNotification,
                 manageNotificationType:
                     result.data.manageNotificationType ?? config.manageNotificationType,
@@ -2548,6 +2633,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 debug: result.data.debug ?? config.debug,
                 snapshots: mergeSnapshotMode(config.snapshots, result.data.snapshots),
                 snapshotRetention: config.snapshotRetention,
+                dailyLogRetention: config.dailyLogRetention,
                 manageNotification: result.data.manageNotification ?? config.manageNotification,
                 manageNotificationType:
                     result.data.manageNotificationType ?? config.manageNotificationType,

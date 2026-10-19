@@ -3473,7 +3473,11 @@ export function createCommandExecuteHandler(
             const isCliOnlyCommand = CLI_COMMAND_SET.has(subcommand)
 
             if (isCliOnlyCommand) {
-                const message = `${subcommand} is a CLI command for agents. Instruct the agent if you want management initiated.`
+                // CP-ctx-071: `log-sweep` is maintenance, so the management wording would mislead.
+                const message =
+                    subcommand === "log-sweep"
+                        ? "log-sweep is a CLI command for agents. Ask the agent to run `icm-cmd log-sweep`."
+                        : `${subcommand} is a CLI command for agents. Instruct the agent if you want management initiated.`
                 await sendIgnoredMessage(
                     client,
                     input.sessionID,

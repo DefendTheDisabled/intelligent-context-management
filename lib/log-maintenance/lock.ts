@@ -56,6 +56,11 @@ export interface LockHooks {
 export interface AcquireOptions {
     logRoot: string
     sweepIntervalHours: number
+    /**
+     * CP-ctx-071: skip both spacing checks, (a) and (d), for an operator-requested
+     * sweep. Exclusion is untouched: the lock still decides who sweeps.
+     */
+    ignoreDebounce?: boolean
     clock: () => Date
     hooks?: LockHooks
     scheduleHeartbeat?: boolean
@@ -84,6 +89,33 @@ export type AcquireResult =
 
 export function sweepLockPath(logRoot: string): string {
     return join(logRoot, SWEEP_LOCK_FILENAME)
+}
+
+/**
+ * CP-ctx-071: read the current lock owner for a status report. Reading only; it
+ * decides nothing. `live` uses the same heartbeat rule as acquisition, so a
+ * report of "running" means another start would be refused for the same reason.
+ */
+export async function readSweepLockOwner(
+    logRoot: string,
+    now: Date,
+): Promise<(LockOwnerRecord & { live: boolean }) | null> {
+    let raw: string
+    try {
+        const handle = await open(sweepLockPath(logRoot), "r")
+        try {
+            raw = (await handle.readFile()).toString("utf8")
+        } finally {
+            await handle.close()
+        }
+    } catch (error) {
+        if (isErrno(error, "ENOENT")) return null
+        throw error
+    }
+    const owner = parseOwnerRecord(raw)
+    if (owner === null) return null
+    const heartbeatAgeMinutes = (now.getTime() - Date.parse(owner.heartbeatAt)) / (60 * 1000)
+    return { ...owner, live: heartbeatAgeMinutes < STALE_LOCK_MINUTES }
 }
 
 /**
@@ -244,9 +276,11 @@ export async function acquireSweepLock(options: AcquireOptions): Promise<Acquire
 
     // (a) Cheap pre-check — an optimization that avoids lock churn on every
     // start. Explicitly NOT the decision.
-    const preState = await loadSweepState(options.logRoot)
-    if (withinInterval(preState.lastCompletedAt, options.clock(), options.sweepIntervalHours)) {
-        return { status: "not-acquired", reason: "debounced-precheck" }
+    if (options.ignoreDebounce !== true) {
+        const preState = await loadSweepState(options.logRoot)
+        if (withinInterval(preState.lastCompletedAt, options.clock(), options.sweepIntervalHours)) {
+            return { status: "not-acquired", reason: "debounced-precheck" }
+        }
     }
 
     // (b) Acquire.
@@ -324,10 +358,12 @@ export async function acquireSweepLock(options: AcquireOptions): Promise<Acquire
 
     // (d) Authoritative debounce: another process may have completed a sweep
     // between (a) and (b). The post-acquisition check is the decision.
-    const postState = await loadSweepState(options.logRoot)
-    if (withinInterval(postState.lastCompletedAt, options.clock(), options.sweepIntervalHours)) {
-        await lock.release()
-        return { status: "not-acquired", reason: "debounced-postacquire" }
+    if (options.ignoreDebounce !== true) {
+        const postState = await loadSweepState(options.logRoot)
+        if (withinInterval(postState.lastCompletedAt, options.clock(), options.sweepIntervalHours)) {
+            await lock.release()
+            return { status: "not-acquired", reason: "debounced-postacquire" }
+        }
     }
 
     return { status: "acquired", lock }

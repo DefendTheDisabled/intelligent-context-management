@@ -8,7 +8,8 @@ Commands:
   enumerate [class|msg]  Sizes, position and protection (management phase)
   queue-clear [tool]     Clear queued management operations
   context-status         Read current context figure and checkpoint distance
-  reset                  Initiate in-session reset`
+  reset                  Initiate in-session reset
+  log-sweep [--status]   Compress and expire ICM's logs now, or report the last sweep`
 
 interface IpcResponse {
     success: boolean

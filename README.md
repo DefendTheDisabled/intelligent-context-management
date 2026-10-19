@@ -334,6 +334,38 @@ process; CP065 refreshes only mode from the serving request when the host suppli
 reloads config and derives fresh policy at enrollment/cold recovery; that process-local policy is not
 persisted across restart.
 
+### Log retention and `icm-cmd log-sweep`
+
+<!-- Author: Principal-Opus 2026-10-19 — CP-ctx-071 -->
+
+ICM writes two diagnostic streams under `<XDG_CONFIG_HOME>/opencode/logs/icm/`: per-step context
+snapshots in `context/` (`snapshots`, lifecycle `snapshotRetention`) and, while `debug` is on, one
+debug log per session in `daily/`. A maintenance sweep runs when an OpenCode instance starts, at
+most once per `snapshotRetention.sweepIntervalHours`, and keeps both bounded. Both retention blocks
+are **global config only**: every project shares the log directory.
+
+```jsonc
+"dailyLogRetention": {
+    "plainDays": 7,   // days since a debug log's last write before it is gzip-compressed in place
+    "retainDays": 45  // days a compressed debug log is kept: wall-clock AND active days
+}
+```
+
+A debug log idle for `plainDays` becomes `x.log.gz` (or `x.2.log.gz` when a session resumed in the
+same process re-created `x.log`), keeping its modification time; read it with any gzip reader, e.g.
+PowerShell `[IO.Compression.GZipStream]` or `zcat`. A session resumed in the same process can leave several
+segments: read them in suffix order, then any plain `x.log`. A compressed log is deleted once it is
+`retainDays` old on the wall clock **and** that many later dates carry some debug log's last write,
+so an idle machine does not age its logs toward deletion. Plain logs are never deleted.
+
+`icm-cmd log-sweep` runs the same sweep now, in the OpenCode process serving the agent, against that
+process's own log root, ignoring the sweep spacing (the sweep lock still prevents two at once). It
+uses the retention this process loaded at start; `--snapshot-plain-days N` archives snapshots idle
+`N` days for this sweep only (1 to `snapshotRetention.retainDays`), and nothing shortens a
+`retainDays`. It replies within about two seconds with the result, or that the sweep continues in
+the background; `icm-cmd log-sweep --status` reports a running sweep and the last result and changes
+nothing. It is maintenance, not context management, and is not described in the system prompt.
+
 ### Per-agent context-awareness overrides
 
 `contextAwareness.agentOverrides` can sparsely override an exact agent name's mode, thresholds,

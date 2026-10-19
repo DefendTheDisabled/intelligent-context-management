@@ -131,6 +131,8 @@ const plugin: Plugin = (async (ctx) => {
             runMaintenanceSweep({
                 logger,
                 retention: config.snapshotRetention,
+                // CP-ctx-071: the debug-log step rides the same sweep, lock and spacing.
+                dailyRetention: config.dailyLogRetention,
             }),
         )
         .catch((error: unknown) => {

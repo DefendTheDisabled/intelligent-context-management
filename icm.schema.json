@@ -76,6 +76,25 @@
                 }
             }
         },
+        "dailyLogRetention": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Lifecycle for the debug logs written while `debug` is on (logs/icm/daily). Applied by the same maintenance sweep as `snapshotRetention`, at its `sweepIntervalHours` spacing, and by `icm-cmd log-sweep`. GLOBAL CONFIG ONLY: every project shares that directory, so a project-level or configDir-level occurrence of this key is ignored with a warning. Plain logs are never deleted; only compressed ones expire.",
+            "properties": {
+                "plainDays": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 7,
+                    "description": "Days since a debug log's last write before it is gzip-compressed in place (x.log becomes x.log.gz, keeping its modification time). Read compressed logs with any gzip reader"
+                },
+                "retainDays": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 45,
+                    "description": "Days a compressed debug log is kept before removal. Must be >= plainDays. Counted as both ordinary wall-clock days and ACTIVE days (later dates on which some debug log was written), so an idle machine does not age its logs toward deletion. Set it equal to plainDays to keep debug logs for about that long in total: a log is compressed by one sweep and deleted by the next"
+                }
+            }
+        },
         "manageNotification": {
             "type": "string",
             "enum": ["off", "minimal", "detailed"],

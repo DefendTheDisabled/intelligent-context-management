@@ -76,7 +76,7 @@ export {
 } from "./log-maintenance/constants"
 export { detectKeyAnomalies, findDuplicateInteriorKeys } from "./log-maintenance/detectors"
 export type { CorpusAnomaly, DuplicateInteriorKey } from "./log-maintenance/detectors"
-export { acquireSweepLock, sweepLockPath } from "./log-maintenance/lock"
+export { acquireSweepLock, readSweepLockOwner, sweepLockPath } from "./log-maintenance/lock"
 export type { AcquireResult, HeldLock, LockOwnerRecord, SweepPhase } from "./log-maintenance/lock"
 export { QuarantineRegistry } from "./log-maintenance/quarantine"
 export type { QuarantineEntry, QuarantineReasonCode } from "./log-maintenance/quarantine"
@@ -101,6 +101,22 @@ export {
     sameObject,
 } from "./log-maintenance/removal"
 export type { ExpiryAuthorization, RemovalOutcome, RemovalRequest } from "./log-maintenance/removal"
+export {
+    activityAgeOf,
+    classifyDailyName,
+    compressDailyLog,
+    compressedNameFor,
+    DAILY_DIRNAME,
+    emptyDailyLogSummary,
+    maintainDailyLogs,
+} from "./log-maintenance/daily-logs"
+export type {
+    CompressOutcome,
+    DailyHooks,
+    DailyLogRetentionPolicy,
+    DailyLogSummary,
+    DailyMaintenanceOptions,
+} from "./log-maintenance/daily-logs"
 export { runMaintenanceSweep } from "./log-maintenance/sweeper"
 export type {
     SnapshotRetentionPolicy,

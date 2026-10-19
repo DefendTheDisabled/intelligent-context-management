@@ -326,14 +326,15 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         state.resolvedMode = configuredMode
     }
 
-    it("registers context-status as the sixth agent CLI control", () => {
-        // WAS FIVE UNTIL CP-ctx-047 REGISTERED `enumerate`, and the count is deliberately kept
-        // rather than deleted. Two properties live here: that `context-status` is in the list at
-        // all (CP-045's own membership contract, unchanged below), and that the list is CLOSED —
-        // a sixth entry must be an intentional act by whoever adds it, not something that drifts
-        // in. Adding `enumerate` is exactly that act, so the number moves with it; dropping the
-        // assertion instead would retire the guard rather than satisfy it.
-        assert.equal(ICM_CLI_COMMANDS.length, 6)
+    it("registers context-status among the seven agent CLI commands", () => {
+        // WAS FIVE UNTIL CP-ctx-047 REGISTERED `enumerate`, and SIX UNTIL CP-ctx-071 REGISTERED
+        // `log-sweep`; the count is deliberately kept rather than deleted. Two properties live
+        // here: that `context-status` is in the list at all (CP-045's own membership contract,
+        // unchanged below), and that the list is CLOSED — a new entry must be an intentional act
+        // by whoever adds it, not something that drifts in. Each addition is exactly that act, so
+        // the number moves with it; dropping the assertion instead would retire the guard rather
+        // than satisfy it.
+        assert.equal(ICM_CLI_COMMANDS.length, 7)
         assert.ok(ICM_CLI_COMMANDS.includes("context-status"))
     })
 

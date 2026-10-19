@@ -8,6 +8,7 @@ import { handleQueueClear } from "./commands/queue-clear"
 import { handleReset } from "./commands/reset"
 import { handleContextStatus } from "./commands/context-status"
 import { handleEnumerate } from "./commands/enumerate"
+import { handleLogSweep } from "./commands/log-sweep"
 import { ICM_CLI_COMMANDS, type CommandResult } from "./commands/types"
 import { resolveInvokerBoundary } from "./state/invoker-boundary"
 import { runLocalMutation } from "./state/mutation-lane"
@@ -152,6 +153,19 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
 
                 if (!validCommands.includes(payload.command)) {
                     return reject("Unknown ICM CLI command.")
+                }
+
+                // CP-ctx-071 - `log-sweep` is process-level log maintenance. It needs neither this
+                // session's runtime state nor its transcript, so it is dispatched here, after
+                // authentication and payload validation and BEFORE the session lookup and the
+                // `client.session.messages` fetch below: that fetch grows with the conversation and
+                // would otherwise spend the CLI's 5-second budget before a sweep could start. It is
+                // outside `AUTHORITY_COMMANDS`, the fence and the lane (it changes no ICM authority
+                // or session state), acts only on this process's own resolved log root, and takes no
+                // path. Every other command keeps its path below unchanged.
+                if (payload.command === "log-sweep") {
+                    const result = await handleLogSweep({ config, logger, args: payload.args })
+                    return jsonResponse(result, result.success ? 200 : 400)
                 }
 
                 const state = sessions.get(payload.sessionId)

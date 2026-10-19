@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { readFile, rename, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { QUARANTINE_FILENAME, SWEEP_STATE_FILENAME } from "./constants"
+import type { DailyLogSummary } from "./daily-logs"
 import { assertFixedStateFilePath, isErrno } from "./path-confinement"
 
 /**
@@ -30,6 +31,8 @@ export interface SweepResultCounts {
     expired: number
     quarantined: number
     failures: number
+    /** CP-ctx-071: the debug-log step, when it ran. Diagnostic only; nothing decides on it. */
+    daily?: DailyLogSummary
 }
 
 export interface ResidualBlock {
@@ -73,6 +76,20 @@ export function quarantinePath(logRoot: string): string {
 
 function asFiniteInteger(value: unknown): number | null {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+function parseDailySummary(value: unknown): DailyLogSummary | undefined {
+    if (typeof value !== "object" || value === null) return undefined
+    const record = value as Record<string, unknown>
+    return {
+        scanned: asFiniteInteger(record.scanned) ?? 0,
+        compressed: asFiniteInteger(record.compressed) ?? 0,
+        bytesBefore: asFiniteInteger(record.bytesBefore) ?? 0,
+        bytesAfter: asFiniteInteger(record.bytesAfter) ?? 0,
+        expired: asFiniteInteger(record.expired) ?? 0,
+        changedDuringCompression: asFiniteInteger(record.changedDuringCompression) ?? 0,
+        failures: asFiniteInteger(record.failures) ?? 0,
+    }
 }
 
 function parseResidual(value: unknown): ResidualBlock | undefined {
@@ -178,6 +195,8 @@ export async function loadSweepState(
             quarantined: asFiniteInteger(counts.quarantined) ?? 0,
             failures: asFiniteInteger(counts.failures) ?? 0,
         }
+        const daily = parseDailySummary(counts.daily)
+        if (daily !== undefined) state.lastResult.daily = daily
     }
     state.residual = parseResidual(record.residual)
     state.staging = parseStaging(record.staging)

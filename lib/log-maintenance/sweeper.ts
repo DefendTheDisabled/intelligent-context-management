@@ -27,6 +27,13 @@ import {
     findDuplicateInteriorKeys,
     type CorpusAnomaly,
 } from "./detectors"
+import {
+    emptyDailyLogSummary,
+    maintainDailyLogs,
+    type DailyHooks,
+    type DailyLogRetentionPolicy,
+    type DailyLogSummary,
+} from "./daily-logs"
 import { acquireSweepLock, type LockHooks, type NotAcquiredReason, type SweepPhase } from "./lock"
 import { assertExistingPathConfined, isErrno } from "./path-confinement"
 import { QuarantineRegistry } from "./quarantine"
@@ -74,11 +81,23 @@ export interface SweepHooks {
     afterPhase?: (phase: string) => Promise<void> | void
     /** T-51: a producer writes between the scan and the detach. */
     beforeDetach?: () => Promise<void> | void
+    /** CP-ctx-071: seams inside the debug-log step. */
+    daily?: DailyHooks
 }
 
 export interface SweepOptions {
     logger: MaintenanceLogger
     retention: SnapshotRetentionPolicy
+    /**
+     * CP-ctx-071 Part A. Absent means the debug-log step does not run, which keeps
+     * every caller that predates it - and every test written against it - unchanged.
+     */
+    dailyRetention?: DailyLogRetentionPolicy
+    /**
+     * CP-ctx-071 Part B: an operator-requested sweep (`icm-cmd log-sweep`) skips the
+     * `sweepIntervalHours` spacing. The lock still decides who sweeps.
+     */
+    ignoreDebounce?: boolean
     logRoot?: string
     clock?: () => Date
     /** Debug-independent failure channel; defaults to `console.error`. */
@@ -121,6 +140,8 @@ export interface SweepSummary {
     capUnmet: string[]
     quarantineWarning: string | null
     takeoverFrom: { pid: number; host: string } | null
+    /** CP-ctx-071: the debug-log step's result; `null` when it did not run. */
+    daily: DailyLogSummary | null
 }
 
 interface SessionScanSummary {
@@ -160,6 +181,7 @@ function emptySummary(status: "skipped", reason: NotAcquiredReason): SweepSummar
         capUnmet: [],
         quarantineWarning: null,
         takeoverFrom: null,
+        daily: null,
     }
 }
 
@@ -293,6 +315,7 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
     const acquisition = await acquireSweepLock({
         logRoot,
         sweepIntervalHours,
+        ignoreDebounce: options.ignoreDebounce,
         clock,
         hooks: options.hooks?.lock,
         scheduleHeartbeat: options.scheduleHeartbeat,
@@ -341,6 +364,31 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
 
     try {
         await beat("checking")
+
+        // --- CP-ctx-071: debug logs --------------------------------------------
+        // First, and in its own `try`, so that neither part of the sweep can stop
+        // the other: a failure here is reported and the snapshot steps still run,
+        // and a snapshot failure, which aborts the rest of this `try`, comes after
+        // this step has finished. It shares nothing with the snapshot steps but the
+        // lock and the failure channel.
+        if (options.dailyRetention !== undefined) {
+            try {
+                summary.daily = await maintainDailyLogs({
+                    logRoot,
+                    policy: options.dailyRetention,
+                    now: clock(),
+                    reportFailure,
+                    beat,
+                    hooks: options.hooks?.daily,
+                })
+            } catch (error) {
+                summary.daily = { ...emptyDailyLogSummary(), failures: 1 }
+                reportFailure(
+                    `debug logs: step aborted: ${error instanceof Error ? error.message : String(error)}`,
+                )
+            }
+        }
+
         summary.bytesBefore = await measurePhysicalBytes(logRoot, contextDirectory)
 
         // --- Step 2: classify by generation, and determine dormancy here. ------
@@ -887,6 +935,7 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
                 expired: summary.expired,
                 quarantined: summary.quarantined,
                 failures: failures.length,
+                ...(summary.daily !== null ? { daily: summary.daily } : {}),
             },
             residual: residualBlock,
             staging: stagingBlock,
@@ -938,6 +987,7 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
             backpressureActive: summary.backpressureActive,
             anomalies: summary.anomalies,
             capUnmet: summary.capUnmet,
+            daily: summary.daily,
         })
     }
 
