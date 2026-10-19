@@ -65,6 +65,28 @@ export const ACTIVITY_LOG_MARGIN_DAYS = 5
 
 export const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000
 
+/**
+ * CP-ctx-071 C2/C3 (D-11): an empty session or debug-log date folder is removed
+ * only once its own modification time is at least this old. It keeps a folder a
+ * writer has just created, before its first file, out of reach, which is what
+ * lets the writers retry only once; a day equals the default sweep spacing.
+ */
+export const EMPTY_FOLDER_MIN_AGE_HOURS = 24
+
+/**
+ * Error codes with which removing an empty folder means "not now" rather than a
+ * fault: something was written into it, another program holds it, or it is
+ * already gone. Such a folder is left for a later sweep without reporting.
+ */
+export const TRANSIENT_FOLDER_REFUSAL_CODES: readonly string[] = [
+    "ENOENT",
+    "ENOTEMPTY",
+    "EEXIST",
+    "EBUSY",
+    "EPERM",
+    "EACCES",
+]
+
 export const SWEEP_LOCK_FILENAME = ".sweep.lock"
 export const SWEEP_STATE_FILENAME = ".sweep-state.json"
 export const QUARANTINE_FILENAME = ".quarantine.json"

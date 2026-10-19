@@ -1,4 +1,4 @@
-import { appendFile, link, mkdir, open, unlink } from "fs/promises"
+import { appendFile, link, mkdir, open, unlink, type FileHandle } from "fs/promises"
 import { join, dirname } from "path"
 import { existsSync } from "fs"
 import { createSnapshotPublicationNames, resolveIcmLogRoot } from "./log-paths.js"
@@ -55,6 +55,47 @@ function isErrorCode(error: unknown, code: string): boolean {
         "code" in error &&
         (error as NodeJS.ErrnoException).code === code
     )
+}
+
+/**
+ * CP-ctx-071 C1: the maintenance sweep removes a debug-log date folder once it has
+ * been empty for a day, while a long-lived process may still hold that folder in
+ * `ensuredLogDirs`. `appendFile` creates a missing file but not a missing folder,
+ * so an append that finds its folder gone recreates it and tries once more. One
+ * retry is enough: the folder it creates is younger than the sweep's 24-hour
+ * guard. A second failure takes the caller's ordinary failure path.
+ */
+export async function appendRecreatingFolder(logFile: string, line: string): Promise<void> {
+    try {
+        await appendFile(logFile, line)
+    } catch (error) {
+        if (!isErrorCode(error, "ENOENT")) throw error
+        const dir = dirname(logFile)
+        ensuredLogDirs.delete(dir)
+        await mkdir(dir, { recursive: true })
+        ensuredLogDirs.add(dir)
+        await appendFile(logFile, line)
+    }
+}
+
+/**
+ * CP-ctx-071 C1: the sweep removes a session's snapshot folder once it has been
+ * empty for a day. `saveContext` checks that the folder exists before it opens the
+ * `.part`, so a folder removed between that check and the open makes the open fail
+ * with ENOENT; the open then recreates the folder and tries once more. One retry is
+ * enough for the same reason as `appendRecreatingFolder`.
+ */
+export async function openPartRecreatingFolder(
+    contextDir: string,
+    partPath: string,
+): Promise<FileHandle> {
+    try {
+        return await open(partPath, "wx")
+    } catch (error) {
+        if (!isErrorCode(error, "ENOENT")) throw error
+        await mkdir(contextDir, { recursive: true })
+        return await open(partPath, "wx")
+    }
 }
 
 /**
@@ -217,7 +258,7 @@ export class Logger {
         const prev = writeChains.get(logFile) ?? Promise.resolve()
         const next = prev
             .then(() => ensureLogFileDir(logFileDir))
-            .then(() => appendFile(logFile, logLine))
+            .then(() => appendRecreatingFolder(logFile, logLine))
             .catch(reportLogWriteFailure)
         writeChains.set(logFile, next)
     }
@@ -340,7 +381,7 @@ export class Logger {
             const names = createSnapshotPublicationNames()
             const partPath = join(contextDir, names.partName)
             const finalPath = join(contextDir, names.finalName)
-            const handle = await open(partPath, "wx")
+            const handle = await openPartRecreatingFolder(contextDir, partPath)
 
             try {
                 await handle.writeFile(JSON.stringify(minimized, null, 2))

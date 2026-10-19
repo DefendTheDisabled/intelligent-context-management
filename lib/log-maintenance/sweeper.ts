@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises"
+import { lstat, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import {
     ARCHIVE_SUFFIX,
@@ -18,6 +18,7 @@ import {
 import {
     BACKPRESSURE_UNRESOLVED_SWEEPS,
     CONTEXT_DIRNAME,
+    EMPTY_FOLDER_MIN_AGE_HOURS,
     MILLISECONDS_PER_DAY,
     RESIDUAL_REVERSAL_SHARE,
     STAGING_DIRNAME,
@@ -140,6 +141,8 @@ export interface SweepSummary {
     capUnmet: string[]
     quarantineWarning: string | null
     takeoverFrom: { pid: number; host: string } | null
+    /** CP-ctx-071 C2: session folders removed because they were empty and unchanged for a day. */
+    emptyFoldersRemoved: number
     /** CP-ctx-071: the debug-log step's result; `null` when it did not run. */
     daily: DailyLogSummary | null
     /**
@@ -186,9 +189,59 @@ function emptySummary(status: "skipped", reason: NotAcquiredReason): SweepSummar
         capUnmet: [],
         quarantineWarning: null,
         takeoverFrom: null,
+        emptyFoldersRemoved: 0,
         daily: null,
         stateSaved: false,
     }
+}
+
+/**
+ * CP-ctx-071 C2: a session folder that listed empty is removed once its own
+ * modification time is at least EMPTY_FOLDER_MIN_AGE_HOURS old (D-11), through
+ * `removal.ts`'s confined, non-recursive `empty-session-directory` class. A
+ * transient refusal — a writer resumed into it, another program holds it — leaves
+ * it for the next sweep silently; any other refusal (a confinement check) is
+ * reported and the folder kept. "gone" covers a folder already absent.
+ */
+async function removeEmptySessionFolder(
+    logRoot: string,
+    contextDirectory: string,
+    sessionId: string,
+    now: Date,
+    reportFailure: (message: string, data?: unknown) => void,
+): Promise<"removed" | "gone" | "kept"> {
+    // The age is read here, immediately before the removal call, never carried
+    // from an earlier look: a folder a writer has recreated since is young again
+    // and is kept, even by an overlapping sweeper (r4 design review, finding 2).
+    // The removal gate itself consults no timestamps (CP-044 T-9).
+    let stats
+    try {
+        stats = await lstat(join(contextDirectory, sessionId))
+    } catch (error) {
+        if (isErrno(error, "ENOENT")) return "gone"
+        reportFailure("empty session folder could not be examined", {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+        })
+        return "kept"
+    }
+    if (!stats.isDirectory()) return "kept"
+    if (now.getTime() - stats.mtimeMs < EMPTY_FOLDER_MIN_AGE_HOURS * 60 * 60 * 1000) return "kept"
+    const outcome = await performGuardedRemoval({
+        class: "empty-session-directory",
+        logRoot,
+        contextDirectory,
+        sessionId,
+    })
+    if (outcome.status === "removed") return "removed"
+    if (outcome.status === "absent") return "gone"
+    if (outcome.transient !== true) {
+        reportFailure("empty session folder could not be removed", {
+            sessionId,
+            reason: outcome.reason,
+        })
+    }
+    return "kept"
 }
 
 async function safeReaddir(path: string) {
@@ -434,7 +487,21 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
             let oldestMs = now.getTime()
             let newestMs: number | null = null
 
-            for (const child of await safeReaddir(directory)) {
+            const children = await safeReaddir(directory)
+            if (children.length === 0) {
+                const outcome = await removeEmptySessionFolder(
+                    logRoot,
+                    contextDirectory,
+                    sessionId,
+                    now,
+                    reportFailure,
+                )
+                if (outcome === "removed") summary.emptyFoldersRemoved += 1
+                // A removed or vanished folder holds nothing to scan.
+                if (outcome !== "kept") continue
+            }
+
+            for (const child of children) {
                 if (!child.isFile()) continue
                 const path = join(directory, child.name)
 
@@ -941,6 +1008,7 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
                 expired: summary.expired,
                 quarantined: summary.quarantined,
                 failures: failures.length,
+                emptyFoldersRemoved: summary.emptyFoldersRemoved,
                 ...(summary.daily !== null ? { daily: summary.daily } : {}),
             },
             residual: residualBlock,
@@ -994,6 +1062,7 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
             backpressureActive: summary.backpressureActive,
             anomalies: summary.anomalies,
             capUnmet: summary.capUnmet,
+            emptyFoldersRemoved: summary.emptyFoldersRemoved,
             // Scalars, not the object: `Logger.formatData` drops object values of 50 or
             // more characters, which every daily summary is (audit F4).
             ...(summary.daily !== null
@@ -1003,6 +1072,7 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
                       dailyExpired: summary.daily.expired,
                       dailyChanged: summary.daily.changedDuringCompression,
                       dailyFailures: summary.daily.failures,
+                      dailyEmptyFoldersRemoved: summary.daily.emptyFoldersRemoved,
                       dailyBytesBefore: summary.daily.bytesBefore,
                       dailyBytesAfter: summary.daily.bytesAfter ?? "unmeasured",
                   }

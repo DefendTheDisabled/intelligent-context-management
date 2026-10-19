@@ -1,8 +1,18 @@
 import { lstat, readdir, rmdir, unlink } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 import { ARCHIVE_SUFFIX, RECOVERY_SUFFIX, parseArchiveName, parseSnapshotName } from "../log-paths"
-import { CONTEXT_DIRNAME, STAGING_DIRNAME, SWEEP_LOCK_FILENAME } from "./constants"
-import { assertExistingPathConfined, assertLexicallyInside, isErrno } from "./path-confinement"
+import {
+    CONTEXT_DIRNAME,
+    STAGING_DIRNAME,
+    SWEEP_LOCK_FILENAME,
+    TRANSIENT_FOLDER_REFUSAL_CODES,
+} from "./constants"
+import {
+    assertExistingPathConfined,
+    assertLexicallyInside,
+    assertSafePathSegment,
+    isErrno,
+} from "./path-confinement"
 import type { PromotionProvenance } from "./types"
 
 /**
@@ -28,7 +38,8 @@ import type { PromotionProvenance } from "./types"
 export type RemovalOutcome =
     | { status: "removed" }
     | { status: "absent" }
-    | { status: "refused"; reason: string }
+    /** `transient`: only the `empty-session-directory` class sets it (CP-ctx-071 C2). */
+    | { status: "refused"; reason: string; transient?: boolean }
 
 export interface ExpiryAuthorization {
     readonly kind: "expiry"
@@ -115,6 +126,20 @@ export type RemovalRequest =
           logRoot: string
           stagingRoot: string
           name: string
+      }
+    | {
+          /**
+           * CP-ctx-071 C2: a session folder in `context/` whose scan listing was
+           * empty. This class decides only whether removal is safe — confinement,
+           * and emptiness, which `rmdir` itself enforces. Whether it is time (the
+           * age guard) is the sweeper's policy, read just before this call; this
+           * gate consults no timestamps (CP-044 T-9). A `transient` refusal means
+           * "try again next sweep"; any other refusal is reported by the caller.
+           */
+          class: "empty-session-directory"
+          logRoot: string
+          contextDirectory: string
+          sessionId: string
       }
     | {
           class: "lock"
@@ -486,6 +511,31 @@ export async function performGuardedRemoval(request: RemovalRequest): Promise<Re
                 } catch (error) {
                     if (isErrno(error, "ENOENT")) return { status: "absent" }
                     return refuse(error instanceof Error ? error.message : String(error))
+                }
+            }
+
+            case "empty-session-directory": {
+                assertContextDirectory(request.logRoot, request.contextDirectory)
+                assertSafePathSegment(request.sessionId, "session folder name")
+                const path = join(request.contextDirectory, request.sessionId)
+                assertLexicallyInside(request.logRoot, path)
+                try {
+                    await assertExistingPathConfined(request.logRoot, path)
+                    // One non-recursive rmdir. The operating system refuses it
+                    // unless the folder is empty at this instant, so a snapshot
+                    // or `.part` written since the caller's scan makes it refuse:
+                    // nothing is deleted on the scan's word. A writer that loses
+                    // the race recreates the folder (`logger.ts`
+                    // `openPartRecreatingFolder`).
+                    await rmdir(path)
+                    return { status: "removed" }
+                } catch (error) {
+                    if (isErrno(error, "ENOENT")) return { status: "absent" }
+                    const reason = error instanceof Error ? error.message : String(error)
+                    if (TRANSIENT_FOLDER_REFUSAL_CODES.some((code) => isErrno(error, code))) {
+                        return { status: "refused", reason, transient: true }
+                    }
+                    return refuse(reason)
                 }
             }
 

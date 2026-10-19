@@ -1,13 +1,18 @@
 import { createReadStream, createWriteStream } from "node:fs"
-import { link, lstat, open, readdir, unlink, utimes } from "node:fs/promises"
+import { link, lstat, open, readdir, rmdir, unlink, utimes } from "node:fs/promises"
 import { createHash, randomUUID } from "node:crypto"
 import { Transform, Writable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import { createGunzip, createGzip } from "node:zlib"
 import { join } from "node:path"
 import { utcDateOf } from "./activity-clock"
-import { MILLISECONDS_PER_DAY, STALE_STAGING_TEMP_MINUTES } from "./constants"
-import { assertExistingPathConfined, isErrno } from "./path-confinement"
+import {
+    EMPTY_FOLDER_MIN_AGE_HOURS,
+    MILLISECONDS_PER_DAY,
+    STALE_STAGING_TEMP_MINUTES,
+    TRANSIENT_FOLDER_REFUSAL_CODES,
+} from "./constants"
+import { assertExistingPathConfined, assertLexicallyInside, isErrno } from "./path-confinement"
 
 /**
  * Debug-log retention (CP-ctx-071 Part A).
@@ -48,9 +53,10 @@ import { assertExistingPathConfined, isErrno } from "./path-confinement"
  *
  * Selection is by name and age only. Anything in `daily/` that is not one of the
  * names the logger writes — or this step's own segment and temporary names — is
- * left alone. Date folders are never removed, even when empty: the logger caches
- * "this directory exists" per process (`logger.ts` `ensuredLogDirs`), so removing a
- * folder a long-lived process still writes into would make its appends fail.
+ * left alone. A date folder is removed only once it is empty and has not changed
+ * for EMPTY_FOLDER_MIN_AGE_HOURS (r4, C3). The logger caches "this directory
+ * exists" per process (`logger.ts` `ensuredLogDirs`), so an append that finds its
+ * folder gone recreates it and tries once more (`appendRecreatingFolder`, C1).
  */
 
 export const DAILY_DIRNAME = "daily"
@@ -72,6 +78,8 @@ export interface DailyLogSummary {
     /** Logs left plain because they changed after the scan or while being compressed. */
     changedDuringCompression: number
     failures: number
+    /** r4 C3: date folders removed because they were empty and unchanged for a day. */
+    emptyFoldersRemoved: number
 }
 
 export function emptyDailyLogSummary(): DailyLogSummary {
@@ -83,6 +91,7 @@ export function emptyDailyLogSummary(): DailyLogSummary {
         expired: 0,
         changedDuringCompression: 0,
         failures: 0,
+        emptyFoldersRemoved: 0,
     }
 }
 
@@ -230,10 +239,13 @@ async function listDirectory(path: string) {
     }
 }
 
-async function scanDailyTree(dailyRoot: string): Promise<DailyEntry[]> {
+/** `emptyDateFolders`, when given, collects each date folder whose listing was empty. */
+async function scanDailyTree(dailyRoot: string, emptyDateFolders?: string[]): Promise<DailyEntry[]> {
     const entries: DailyEntry[] = []
     const visit = async (directory: string, inDateFolder: boolean): Promise<void> => {
-        for (const dirent of await listDirectory(directory)) {
+        const dirents = await listDirectory(directory)
+        if (inDateFolder && dirents.length === 0) emptyDateFolders?.push(directory)
+        for (const dirent of dirents) {
             if (!inDateFolder && dirent.isDirectory() && DATE_FOLDER.test(dirent.name)) {
                 await visit(join(directory, dirent.name), true)
                 continue
@@ -366,6 +378,8 @@ export interface DailyHooks {
     syncFile?: (path: string) => Promise<void>
     /** Runs after an expiry decision, before the deletion it authorizes. */
     beforeExpire?: (path: string) => Promise<void> | void
+    /** r4 C3: a writer creates a log after the scan, before an empty date folder's removal. */
+    beforeFolderRemoval?: (path: string) => Promise<void> | void
 }
 
 export interface CompressTarget {
@@ -639,6 +653,38 @@ async function expireEligible(
 }
 
 /**
+ * r4 C3 (D-7, D-11): a date folder the scan listed as empty is removed once its own
+ * modification time is at least EMPTY_FOLDER_MIN_AGE_HOURS old. One non-recursive
+ * `rmdir`: the operating system refuses it unless the folder is still empty, so a
+ * log written since the scan keeps it. A transient refusal is left for a later
+ * sweep and is not a failure; the logger recreates a folder it finds gone
+ * (`logger.ts` `appendRecreatingFolder`). A folder emptied by this sweep's own
+ * expiry has a fresh modification time, so it goes at a later sweep.
+ */
+async function removeEmptyDateFolders(step: StepContext, folders: string[]): Promise<void> {
+    for (const folder of folders) {
+        try {
+            assertLexicallyInside(step.logRoot, folder)
+            await assertExistingPathConfined(step.logRoot, folder)
+            // Read immediately before the removal, never carried from the scan
+            // (r4 design review, finding 2).
+            const stats = await lstat(folder)
+            if (!stats.isDirectory()) continue
+            if (step.nowMs - stats.mtimeMs < EMPTY_FOLDER_MIN_AGE_HOURS * 60 * 60 * 1000) continue
+            await step.hooks?.beforeFolderRemoval?.(folder)
+            await rmdir(folder)
+            step.summary.emptyFoldersRemoved += 1
+        } catch (error) {
+            if (TRANSIENT_FOLDER_REFUSAL_CODES.some((code) => isErrno(error, code))) continue
+            step.fail("empty date folder could not be removed", {
+                path: folder,
+                error: errorText(error),
+            })
+        }
+    }
+}
+
+/**
  * Measured, not derived: whatever each attempt left behind — a segment beside a log
  * that changed after publication included — is what is on disk (audit F3).
  */
@@ -672,7 +718,8 @@ export async function maintainDailyLogs(
     }
     const dailyRoot = join(options.logRoot, DAILY_DIRNAME)
 
-    const entries = await scanDailyTree(dailyRoot)
+    const emptyDateFolders: string[] = []
+    const entries = await scanDailyTree(dailyRoot, emptyDateFolders)
     const logs = entries.filter((entry) => entry.kind !== "temp")
     summary.scanned = logs.length
     for (const entry of logs) summary.bytesBefore += entry.state.size
@@ -683,6 +730,7 @@ export async function maintainDailyLogs(
     await compressEligible(step, logs)
     await options.beat?.("expiring")
     await expireEligible(step, logs, dates)
+    await removeEmptyDateFolders(step, emptyDateFolders)
     await remeasure(step, dailyRoot)
     return summary
 }

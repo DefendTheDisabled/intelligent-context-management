@@ -31,6 +31,8 @@ export interface SweepResultCounts {
     expired: number
     quarantined: number
     failures: number
+    /** CP-ctx-071 C2: empty session folders removed. Absent in older records. */
+    emptyFoldersRemoved?: number
     /** CP-ctx-071: the debug-log step, when it ran. Diagnostic only; nothing decides on it. */
     daily?: DailyLogSummary
 }
@@ -89,6 +91,7 @@ function parseDailySummary(value: unknown): DailyLogSummary | undefined {
         expired: asFiniteInteger(record.expired) ?? 0,
         changedDuringCompression: asFiniteInteger(record.changedDuringCompression) ?? 0,
         failures: asFiniteInteger(record.failures) ?? 0,
+        emptyFoldersRemoved: asFiniteInteger(record.emptyFoldersRemoved) ?? 0,
     }
 }
 
@@ -194,6 +197,7 @@ export async function loadSweepState(
             expired: asFiniteInteger(counts.expired) ?? 0,
             quarantined: asFiniteInteger(counts.quarantined) ?? 0,
             failures: asFiniteInteger(counts.failures) ?? 0,
+            emptyFoldersRemoved: asFiniteInteger(counts.emptyFoldersRemoved) ?? 0,
         }
         const daily = parseDailySummary(counts.daily)
         if (daily !== undefined) state.lastResult.daily = daily

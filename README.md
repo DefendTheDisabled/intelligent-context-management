@@ -358,6 +358,12 @@ segments: read them in suffix order, then any plain `x.log`. A compressed log is
 `retainDays` old on the wall clock **and** that many later dates carry some debug log's last write,
 so an idle machine does not age its logs toward deletion. Plain logs are never deleted.
 
+Empty folders do not accumulate: a session folder in `context/` (left empty when its snapshots are
+archived) and a date folder in `daily/` (left empty when its last log expires) are removed once they
+have been empty and unchanged for 24 hours. Removal is a plain, non-recursive folder removal, which
+the operating system refuses for a folder holding anything. A session that resumes recreates its
+folder. When extracting an archive with the reader, extract into a folder outside `context/`.
+
 `icm-cmd log-sweep` runs the same sweep now, in the OpenCode process serving the agent, against that
 process's own log root, ignoring the sweep spacing (the sweep lock still prevents two at once). It
 uses the retention this process loaded at start; `--snapshot-plain-days N` archives snapshots idle

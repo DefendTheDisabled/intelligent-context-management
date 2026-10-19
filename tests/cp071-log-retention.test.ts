@@ -1435,3 +1435,223 @@ describe("CP-ctx-071 second re-audit fold-in (S1)", () => {
         assert.doesNotMatch(status.message, /last on-demand sweep finished/)
     })
 })
+
+/** Set a folder's own modification time; call after its contents are in place. */
+async function ageFolder(path: string, ageDays: number): Promise<void> {
+    const when = daysAgo(ageDays)
+    await utimes(path, when, when)
+}
+
+async function gone(path: string): Promise<boolean> {
+    try {
+        await stat(path)
+        return false
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ENOENT"
+    }
+}
+
+describe("CP-ctx-071 r4 Part C - empty folders", () => {
+    beforeEach(() => logSweep.__resetLogSweepForTests())
+
+    it("C2: removes a session folder empty and unchanged for a day; keeps young, .part-holding and non-empty ones", async () => {
+        const { root } = await freshRoot("empty-session")
+        const context = join(root, "context")
+        await mkdir(context, { recursive: true })
+        const oldEmpty = join(context, "ses_oldempty")
+        await mkdir(oldEmpty)
+        await ageFolder(oldEmpty, 2)
+        const youngEmpty = join(context, "ses_youngempty")
+        await mkdir(youngEmpty)
+        await ageFolder(youngEmpty, 0.5)
+        const partOnly = join(context, "ses_partonly")
+        await mkdir(partOnly)
+        await writeFile(join(partOnly, "2026-10-18T12-00-00-000Z.json.part"), "{}")
+        await ageFolder(partOnly, 2)
+        const live = join(context, "ses_live")
+        await mkdir(live)
+        await writeFile(join(live, "2026-10-18T12-00-00-000Z.json"), "{}")
+        await ageFolder(live, 2)
+
+        const loggerApi = await import("../lib/logger.js")
+        const logger = new loggerApi.Logger(true, "off")
+        const summary = await maintenance.runMaintenanceSweep({
+            ...(sweepOptions(root) as any),
+            logger,
+        })
+        assert.equal(summary.failures, 0)
+        assert.equal(summary.emptyFoldersRemoved, 1)
+        assert.ok(await gone(oldEmpty), "the empty folder unchanged for a day is removed")
+        assert.ok(!(await gone(youngEmpty)), "an empty folder younger than the guard is kept")
+        assert.ok(!(await gone(partOnly)), "a folder holding only a .part is kept")
+        assert.ok(!(await gone(live)), "a folder holding a snapshot is kept")
+        assert.equal((await maintenance.loadSweepState(root)).lastResult?.emptyFoldersRemoved, 1)
+
+        await loggerApi.flushLogs()
+        const ownRoot = logPaths.resolveIcmLogRoot()
+        assertIsolated(ownRoot)
+        const flat = join(ownRoot, "daily", `${new Date().toISOString().slice(0, 10)}.log`)
+        const line = (await readFile(flat, "utf8"))
+            .split("\n")
+            .filter((entry) => entry.includes("ICM log maintenance sweep complete"))
+            .pop()
+        assert.match(line ?? "", /emptyFoldersRemoved=1/)
+    })
+
+    it("C2: the removal class refuses unsafe names and other folders, and marks a non-empty folder transient", async () => {
+        const { root } = await freshRoot("empty-session-guards")
+        const context = join(root, "context")
+        await mkdir(join(context, "ses_full"), { recursive: true })
+        await writeFile(join(context, "ses_full", "2026-10-18T12-00-00-000Z.json"), "{}")
+        const request = (sessionId: string, contextDirectory = context) =>
+            maintenance.performGuardedRemoval({
+                class: "empty-session-directory",
+                logRoot: root,
+                contextDirectory,
+                sessionId,
+            })
+        for (const unsafe of ["..", ".", "a/b", "a\\b", ""]) {
+            const outcome = await request(unsafe)
+            assert.equal(outcome.status, "refused", `refuses ${JSON.stringify(unsafe)}`)
+            assert.notEqual((outcome as { transient?: boolean }).transient, true)
+        }
+        await mkdir(join(root, "daily", "2026-09-01"), { recursive: true })
+        const elsewhere = await request("2026-09-01", join(root, "daily"))
+        assert.equal(elsewhere.status, "refused", "only the context folder's children")
+        assert.ok(!(await gone(join(root, "daily", "2026-09-01"))))
+        const full = await request("ses_full")
+        assert.equal(full.status, "refused")
+        assert.equal((full as { transient?: boolean }).transient, true, "a non-empty folder is 'not now'")
+        assert.ok(!(await gone(join(context, "ses_full", "2026-10-18T12-00-00-000Z.json"))))
+        assert.equal((await request("ses_absent")).status, "absent")
+    })
+
+    it("C2: the removal gate consults no timestamps (CP-044 T-9); the sweeper owns the age guard", async () => {
+        const { root } = await freshRoot("empty-session-gate-only")
+        const context = join(root, "context")
+        const fresh = join(context, "ses_fresh")
+        await mkdir(fresh, { recursive: true })
+        const outcome = await maintenance.performGuardedRemoval({
+            class: "empty-session-directory",
+            logRoot: root,
+            contextDirectory: context,
+            sessionId: "ses_fresh",
+        })
+        assert.equal(outcome.status, "removed", "the gate removes any empty, confined session folder")
+    })
+
+    it("C3: a date folder that vanishes before its removal is skipped without a failure", async () => {
+        const { root, daily } = await freshRoot("empty-date-vanished")
+        const folder = join(daily, "2026-09-04")
+        await mkdir(folder)
+        await ageFolder(folder, 2)
+        const { summary, failures } = await maintain(root, {
+            hooks: { beforeFolderRemoval: async (path) => rm(path, { recursive: true }) },
+        })
+        assert.deepEqual(failures, [])
+        assert.equal(summary.emptyFoldersRemoved, 0)
+    })
+
+    it("C3: removes an empty date folder unchanged for a day; keeps young, non-empty and non-date folders", async () => {
+        const { root, daily } = await freshRoot("empty-date")
+        const oldEmpty = join(daily, "2026-09-01")
+        await mkdir(oldEmpty)
+        await ageFolder(oldEmpty, 2)
+        const youngEmpty = join(daily, "2026-10-18")
+        await mkdir(youngEmpty)
+        await ageFolder(youngEmpty, 0.5)
+        const withSegment = join(daily, "2026-10-10")
+        await writeLog(join(withSegment, "2026-10-10_ses_a.log.gz"), gzipSync("a"), 9)
+        await ageFolder(withSegment, 2)
+        const notDate = join(daily, "notes")
+        await mkdir(notDate)
+        await ageFolder(notDate, 2)
+        const { summary, failures } = await maintain(root)
+        assert.deepEqual(failures, [])
+        assert.equal(summary.emptyFoldersRemoved, 1)
+        assert.ok(await gone(oldEmpty))
+        assert.ok(!(await gone(youngEmpty)))
+        assert.ok(!(await gone(withSegment)))
+        assert.ok(!(await gone(notDate)), "a folder not named by the logger is left alone")
+    })
+
+    it("C3: a date folder emptied by this sweep's own expiry stays until a later sweep", async () => {
+        const { root, daily } = await freshRoot("empty-date-own-expiry")
+        // 45 later dates (ages 1-45): enough for the 50-day-old log, while the
+        // oldest seed (45 days, less the 1 ms slack) stays just short of expiry.
+        await seedActivity(daily, 45)
+        const folder = join(daily, "2026-08-30")
+        await writeLog(join(folder, "2026-08-30_ses_old.log.gz"), gzipSync("old"), 50)
+        await ageFolder(folder, 50)
+        const { summary } = await maintain(root)
+        assert.equal(summary.expired, 1)
+        assert.deepEqual(await readdir(folder), [], "its only log expired")
+        assert.equal(summary.emptyFoldersRemoved, 0, "but the folder changed just now")
+        assert.ok(!(await gone(folder)))
+    })
+
+    it("C3: a log written into an empty date folder after the scan keeps the folder and the log", async () => {
+        const { root, daily } = await freshRoot("empty-date-race")
+        const folder = join(daily, "2026-09-03")
+        await mkdir(folder)
+        await ageFolder(folder, 2)
+        const arrived = join(folder, "2026-09-03_ses_resumed.log")
+        const { summary, failures } = await maintain(root, {
+            hooks: { beforeFolderRemoval: async () => writeFile(arrived, "resumed\n") },
+        })
+        assert.deepEqual(failures, [], "a folder that is no longer empty is 'not now', not a failure")
+        assert.equal(summary.emptyFoldersRemoved, 0)
+        assert.equal(await readFile(arrived, "utf8"), "resumed\n")
+    })
+
+    it("C1: a debug-log append into a removed folder that the logger still caches recreates it", async () => {
+        const loggerApi = await import("../lib/logger.js")
+        loggerApi.__resetSessionLogState()
+        const scoped = new loggerApi.Logger(true, "off").forSession("ses_c1recreate")
+        scoped.info("first line")
+        await loggerApi.flushLogs()
+        const ownRoot = logPaths.resolveIcmLogRoot()
+        assertIsolated(ownRoot)
+        const date = new Date().toISOString().split("T")[0]
+        const folder = join(ownRoot, "daily", date)
+        const file = join(folder, `${date}_ses_c1recreate.log`)
+        assert.match(await readFile(file, "utf8"), /first line/)
+        await rm(folder, { recursive: true, force: true })
+        scoped.info("second line")
+        await loggerApi.flushLogs()
+        assert.match(await readFile(file, "utf8"), /second line/, "the append recreated its folder")
+    })
+
+    it("C1: a snapshot .part open into a missing folder recreates it, and an existing .part still refuses", async () => {
+        const loggerApi = await import("../lib/logger.js")
+        const folder = join(TEST_ROOT, "c1-part", "context", "ses_c1part")
+        assertIsolated(folder)
+        const part = join(folder, "2026-10-19T12-00-00-000Z.json.part")
+        const handle = await loggerApi.openPartRecreatingFolder(folder, part)
+        await handle.close()
+        assert.ok((await stat(part)).isFile())
+        await assert.rejects(loggerApi.openPartRecreatingFolder(folder, part), { code: "EEXIST" })
+    })
+
+    it("C4: log-sweep reports the folders it removed", async () => {
+        const { root, daily } = await freshRoot("empty-report")
+        const sessionFolder = join(root, "context", "ses_report")
+        await mkdir(sessionFolder, { recursive: true })
+        await ageFolder(sessionFolder, 2)
+        const dateFolder = join(daily, "2026-09-02")
+        await mkdir(dateFolder)
+        await ageFolder(dateFolder, 2)
+        const config = configApi.deepCloneConfig(configApi.defaultConfig)
+        const run = await logSweep.handleLogSweep({ config, logger: quietLogger, args: [], logRoot: root })
+        assert.match(run.message, /1 empty session folder\(s\) removed/)
+        assert.match(run.message, /1 empty date folder\(s\) removed/)
+        const status = await logSweep.handleLogSweep({
+            config,
+            logger: quietLogger,
+            args: ["--status"],
+            logRoot: root,
+        })
+        assert.match(status.message, /1 empty session folder\(s\) removed/)
+        assert.match(status.message, /1 empty date folder\(s\) removed/)
+    })
+})

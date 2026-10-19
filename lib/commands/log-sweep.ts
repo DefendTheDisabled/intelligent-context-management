@@ -130,10 +130,15 @@ function snapshotLine(counts: {
     quarantined: number
     bytesBefore: number
     bytesAfter: number
+    emptyFoldersRemoved?: number
 }): string {
+    const folders =
+        (counts.emptyFoldersRemoved ?? 0) > 0
+            ? `, ${counts.emptyFoldersRemoved} empty session folder(s) removed`
+            : ""
     return (
         `Snapshots: ${counts.archived} session generation(s) archived, ${counts.expired} archive(s) expired, ` +
-        `${counts.quarantined} quarantined, ${counts.scanned} session(s) scanned; ` +
+        `${counts.quarantined} quarantined, ${counts.scanned} session(s) scanned${folders}; ` +
         `${formatBytes(counts.bytesBefore)} -> ${formatBytes(counts.bytesAfter)}.`
     )
 }
@@ -145,8 +150,12 @@ function dailyLine(daily: DailyLogSummary | null | undefined): string {
             ? `, ${daily.changedDuringCompression} left plain because they were written to meanwhile`
             : ""
     const after = daily.bytesAfter === null ? "not re-measured" : formatBytes(daily.bytesAfter)
+    const folders =
+        daily.emptyFoldersRemoved > 0
+            ? `, ${daily.emptyFoldersRemoved} empty date folder(s) removed`
+            : ""
     return (
-        `Debug logs: ${daily.compressed} compressed, ${daily.expired} expired${changed}, ` +
+        `Debug logs: ${daily.compressed} compressed, ${daily.expired} expired${changed}${folders}, ` +
         `${daily.scanned} scanned; ${formatBytes(daily.bytesBefore)} -> ${after}.`
     )
 }
