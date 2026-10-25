@@ -1,6 +1,6 @@
 # Intelligent Context Management (ICM)
 
-Edited by: Partner-GPT 2026-10-25T01:08-05:00 — CP-ctx-073 candidate: remove only compact's obsolete no-hard-floor distinction; no production adoption or unrelated README refresh.
+Edited by: Partner-GPT 2026-10-25T12:23-05:00 — CP-ctx-075 candidate: document registration-only tool permissions and the legacy ask alias; no production adoption or unrelated README refresh.
 
 Edited by: Partner-GPT 2026-10-19T17:41-05:00 — CP-ctx-072 audit C-2: logging recreates deleted folders with owner-only modes, including any missing ancestors.
 
@@ -267,7 +267,7 @@ Collapse a conversation range into the model's synthesis. Replaces the raw messa
 
 **Asynchronous Task returns are reached at two scales.** When a background Task completes, the host delivers its result as a callback message rather than as a tool output. Its **returned content** is addressed by a compound ref (`msg0042-task_result`) for `prune` and `extract-distill`. A raw region needs no promotion when Task is absent from `tools.settings.protectedTools`; when that list protects Task, `icm-cmd promote msgNNNN` grants the region for the current phase. A journal body (a region already extract-distilled) requires a phase grant before further body management only while `protectedDistilledOutputs` is on. Its **message ref** (`msg0042`) is what `compress` ranges and `preserve` take. Body operations replace only the named region and leave the `<task id=… state=…>` envelope intact, so the outcome and the child session handle survive and the full transcript remains retrievable.
 
-**Permissions**: Each tool can be set to `"allow"` (auto-approve), `"ask"` (prompt user), or `"deny"` (tool not registered). Defaults: prune=allow, distill=allow, compress=ask.
+**Permissions**: Each tool can be set to `"allow"` (registered; the default for all three) or `"deny"` (not registered). ICM's tools never request permission before running. `"ask"` is still accepted from older configs and behaves as `"allow"`. To exclude a tool from one agent only, deny it in that agent's OpenCode permission rules.
 
 ## No Automatic Strategies
 
@@ -559,21 +559,21 @@ If `chat.message` provides no authoritative agent identity, ICM emits a bounded 
 >         },
 >         // Distills key findings into preserved knowledge before removing raw content
 >         "distill": {
->             // Permission mode: "allow" (no prompt), "ask" (prompt), "deny" (tool not registered)
+>             // "allow" (default) registers the tool; "deny" does not. "ask" behaves as "allow".
 >             "permission": "allow",
 >             // Show distillation content as a notification
 >             "showDistillation": false
 >         },
 >         // Collapses a range of conversation content into a single summary
 >         "compress": {
->             // Permission mode: "ask" (prompt), "allow" (no prompt), "deny" (tool not registered)
->             "permission": "ask",
+>             // "allow" (default) registers the tool; "deny" does not. "ask" behaves as "allow".
+>             "permission": "allow",
 >             // Show summary content as a notification
 >             "showCompression": false
 >         },
 >         // Removes tool content from context without preservation
 >         "prune": {
->             // Permission mode: "allow" (no prompt), "ask" (prompt), "deny" (tool not registered)
+>             // "allow" (default) registers the tool; "deny" does not. "ask" behaves as "allow".
 >             "permission": "allow"
 >         }
 >     }

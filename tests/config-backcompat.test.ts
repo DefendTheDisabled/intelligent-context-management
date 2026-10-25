@@ -58,6 +58,12 @@ describe("config back-compat: legacy `strategies` block (CP-ICM-remove-automatic
     })
 })
 
+describe("management tool defaults (CP-ctx-075)", () => {
+    it("defaults compress permission to allow", () => {
+        assert.equal(defaultConfig.tools.compress.permission, "allow")
+    })
+})
+
 describe("overflowProtection config", () => {
     it("exposes safe defaults in the default config", () => {
         const cfg = deepCloneConfig(defaultConfig)

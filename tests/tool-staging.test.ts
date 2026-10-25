@@ -1355,32 +1355,51 @@ describe("CP-042 observable retry state", () => {
         assert.equal(inactive.managementActivityGeneration, 0)
     })
 
-    it("compress permission denial preserves original error and marks retry", async () => {
+    it("compress never requests permission, even when the host would refuse", async () => {
         const state = makeState()
+        const config = makeConfig()
         const messages = compressMessages()
+        const before = rendered(state, messages, config)
         const capture = { prompts: [] as string[] }
         const compress = createCompressTool(
-            context(state, makeClient(messages, capture), makeConfig()),
+            context(state, makeClient(messages, capture), config),
         ) as any
         const sentinel = new Error("permission denied")
+        let permissionRequests = 0
 
-        let caught: unknown
-        try {
-            await compress.execute(
-                {
-                    topic: "Range Summary",
-                    content: { startId: "msg0001", endId: "msg0002", summary: "short" },
+        const result = await compress.execute(
+            {
+                topic: "Range Summary",
+                content: { startId: "msg0001", endId: "msg0002", summary: "short summary" },
+            },
+            {
+                sessionID: null as any,
+                ask: async () => {
+                    permissionRequests++
+                    throw sentinel
                 },
-                { sessionID: null as any, ask: async () => Promise.reject(sentinel) },
-            )
-        } catch (error) {
-            caught = error
-        }
+            },
+        )
 
-        assert.equal(caught, sentinel)
-        assert.equal(state.turnHasUnresolvedManagementRetry, true)
-        assert.equal(state.lastManagementSucceeded, false)
-        assert.equal(state.managementActivityGeneration, 0)
+        assert.match(result, /^Queued compress for message range msg0001 to msg0002:/)
+        assert.equal(permissionRequests, 0)
+        assert.equal(state.stagedOps.length, 1)
+        assert.equal(state.stagedOps[0].tool, "compress")
+        const op = state.stagedOps[0] as any
+        assert.equal(op.anchorMessageId, "a1")
+        assert.equal(op.expandedSummary, "short summary")
+        assert.deepEqual(op.consumedBlockIds, [])
+        assert.deepEqual(op.manageableToolIds, ["call_read01aaaa"])
+        assert.deepEqual(op.manageableMessageIds, ["a1", "a2"])
+        assert.equal(state.compressSummaries.length, 0)
+        assert.equal(state.outputAuthority.outputs.revisions["call_read01aaaa"], undefined)
+        assert.equal(Object.hasOwn(state.manage, "messageIds"), false)
+        assert.equal(rendered(state, messages, config), before)
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.lastManagementSucceeded, true)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.managementActivityGeneration, 1)
     })
 
     it("extract-distill all-target and mixed failures set retry while mixed staging still advances", async () => {
@@ -1906,7 +1925,7 @@ describe("CP-ctx-048 — compress argument-shape validation at the real tool ent
 
         await expectCompressShapeError(harness, MISPLACED_REPLACE_ERROR)
 
-        assert.equal(harness.observed.permissionRequests, 1)
+        assert.equal(harness.observed.permissionRequests, 0)
         assert.equal(harness.observed.messageFetches, 0)
         assert.equal(state.stagedOps.length, 0, "no operation staged")
         assert.equal(
@@ -1936,7 +1955,7 @@ describe("CP-ctx-048 — compress argument-shape validation at the real tool ent
 
         await expectCompressShapeError(harness, MISPLACED_PRESERVE_ERROR)
 
-        assert.equal(harness.observed.permissionRequests, 1)
+        assert.equal(harness.observed.permissionRequests, 0)
         assert.equal(harness.observed.messageFetches, 0)
         assert.deepEqual(state.stagedOps, queueBefore, "sentinel queue survives byte-for-structure")
     })
@@ -1957,7 +1976,7 @@ describe("CP-ctx-048 — compress argument-shape validation at the real tool ent
 
             await expectCompressShapeError(harness, expected)
 
-            assert.equal(harness.observed.permissionRequests, 1)
+            assert.equal(harness.observed.permissionRequests, 0)
             assert.equal(harness.observed.messageFetches, 0)
             assert.equal(state.stagedOps.length, 0)
         })
@@ -1976,7 +1995,7 @@ describe("CP-ctx-048 — compress argument-shape validation at the real tool ent
             "content.summary is required and must be a non-empty string",
         )
 
-        assert.equal(harness.observed.permissionRequests, 1)
+        assert.equal(harness.observed.permissionRequests, 0)
         assert.equal(harness.observed.messageFetches, 0)
         assert.equal(state.stagedOps.length, 0)
     })
@@ -1999,7 +2018,7 @@ describe("CP-ctx-048 — compress argument-shape validation at the real tool ent
 
         await expectCompressShapeError(harness, MISPLACED_BOTH_ERROR)
 
-        assert.equal(harness.observed.permissionRequests, 1)
+        assert.equal(harness.observed.permissionRequests, 0)
         assert.equal(harness.observed.messageFetches, 0)
         assert.equal(state.stagedOps.length, 0)
     })
@@ -2025,7 +2044,7 @@ describe("CP-ctx-048 — compress argument-shape validation at the real tool ent
 
             await expectCompressShapeError(harness, expected)
 
-            assert.equal(harness.observed.permissionRequests, 1)
+            assert.equal(harness.observed.permissionRequests, 0)
             assert.equal(harness.observed.messageFetches, 0)
             assert.deepEqual(
                 state.stagedOps,
@@ -2067,13 +2086,13 @@ describe("CP-ctx-048 — compress argument-shape validation at the real tool ent
 
             await expectCompressShapeError(harness, expected)
 
-            assert.equal(harness.observed.permissionRequests, 1)
+            assert.equal(harness.observed.permissionRequests, 0)
             assert.equal(harness.observed.messageFetches, 0)
             assert.equal(state.stagedOps.length, 0)
         })
     }
 
-    it("keeps the phase gate ahead of permission and shape validation", async () => {
+    it("keeps the phase gate ahead of shape validation", async () => {
         const state = makeState()
         state.contextAwareness.managementPhaseActive = false
         const harness = compressShapeHarness(state, {
@@ -2093,7 +2112,7 @@ describe("CP-ctx-048 — compress argument-shape validation at the real tool ent
         assert.equal(state.stagedOps.length, 0)
     })
 
-    it("keeps permission refusal ahead of shape validation and fetch", async () => {
+    it("a refusing host never reaches compress: shape validation still runs", async () => {
         const state = makeState()
         const permissionError = new Error("compress permission denied")
         const harness = compressShapeHarness(
@@ -2110,9 +2129,9 @@ describe("CP-ctx-048 — compress argument-shape validation at the real tool ent
             { permissionError },
         )
 
-        await expectCompressShapeError(harness, permissionError.message)
+        await expectCompressShapeError(harness, MISPLACED_PRESERVE_ERROR)
 
-        assert.equal(harness.observed.permissionRequests, 1)
+        assert.equal(harness.observed.permissionRequests, 0)
         assert.equal(harness.observed.messageFetches, 0)
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.lastManagementSucceeded, false)

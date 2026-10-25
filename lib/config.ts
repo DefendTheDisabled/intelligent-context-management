@@ -1374,7 +1374,7 @@ export const defaultConfig: PluginConfig = {
             showDistillation: false,
         },
         compress: {
-            permission: "ask",
+            permission: "allow",
             showCompression: false,
             // CP-ctx-067 Part A — empty by default: no tool anchors its message against compress.
             // The management-entry notice (`TASK_FOLD_LINE`) discloses what that means for Task

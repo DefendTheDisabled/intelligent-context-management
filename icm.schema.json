@@ -200,7 +200,7 @@
                             "type": "string",
                             "enum": ["ask", "allow", "deny"],
                             "default": "allow",
-                            "description": "Permission mode (deny disables the tool)"
+                            "description": "Whether ICM provides this tool. \"allow\" (default) registers it; \"deny\" does not. \"ask\" is accepted from older configs and behaves as \"allow\": ICM's tools never request permission before running."
                         },
                         "showDistillation": {
                             "type": "boolean",
@@ -217,8 +217,8 @@
                         "permission": {
                             "type": "string",
                             "enum": ["ask", "allow", "deny"],
-                            "default": "ask",
-                            "description": "Permission mode (deny disables the tool)"
+                            "default": "allow",
+                            "description": "Whether ICM provides this tool. \"allow\" (default) registers it; \"deny\" does not. \"ask\" is accepted from older configs and behaves as \"allow\": ICM's tools never request permission before running."
                         },
                         "showCompression": {
                             "type": "boolean",
@@ -244,7 +244,7 @@
                             "type": "string",
                             "enum": ["ask", "allow", "deny"],
                             "default": "allow",
-                            "description": "Permission mode (deny disables the tool)"
+                            "description": "Whether ICM provides this tool. \"allow\" (default) registers it; \"deny\" does not. \"ask\" is accepted from older configs and behaves as \"allow\": ICM's tools never request permission before running."
                         }
                     }
                 }

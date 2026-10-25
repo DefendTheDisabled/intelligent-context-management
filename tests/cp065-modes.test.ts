@@ -1313,10 +1313,10 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
                 state.contextAwareness.managementPhaseActive = true
                 let release!: () => void
                 let entered!: () => void
-                const permission = new Promise<void>((resolve) => {
+                const fetchReleased = new Promise<void>((resolve) => {
                     release = resolve
                 })
-                const awaitingPermission = new Promise<void>((resolve) => {
+                const awaitingFetch = new Promise<void>((resolve) => {
                     entered = resolve
                 })
                 const model = {
@@ -1353,7 +1353,11 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
                 )
                 const client = {
                     session: {
-                        messages: async () => ({ data: history }),
+                        messages: async () => {
+                            entered()
+                            await fetchReleased
+                            return { data: history }
+                        },
                         prompt: async () => ({}),
                     },
                     tui: { showToast: async () => {} },
@@ -1377,13 +1381,9 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
                     {
                         sessionID: state.sessionId,
                         messageID: "a1",
-                        ask: async () => {
-                            entered()
-                            await permission
-                        },
                     } as any,
                 )
-                await awaitingPermission
+                await awaitingFetch
                 assert.equal(
                     state.stagedOps.length,
                     0,

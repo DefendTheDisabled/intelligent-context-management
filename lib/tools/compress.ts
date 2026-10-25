@@ -186,21 +186,14 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             state.lastManagementSucceeded = false
 
             try {
-                await toolCtx.ask({
-                permission: "compress",
-                patterns: ["*"],
-                always: ["*"],
-                metadata: {},
-                })
+                // 1. Parse + validate args
+                const compressArgs = args as CompressToolArgs
+                validateCompressArgs(compressArgs)
 
-            // 1. Parse + validate args
-            const compressArgs = args as CompressToolArgs
-            validateCompressArgs(compressArgs)
+                // 2. Fetch raw messages
+                const rawMessages = await fetchSessionMessages(client, sessionId)
 
-            // 2. Fetch raw messages
-            const rawMessages = await fetchSessionMessages(client, sessionId)
-
-            await ensureSessionInitialized(state, sessionId, logger, rawMessages)
+                await ensureSessionInitialized(state, sessionId, logger, rawMessages)
 
             // 3. Assign message refs (ensures refs are current).
             // CP-ctx-065 P19 — this fetch IS the full stored history, so a numbered message it no
