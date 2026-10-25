@@ -245,7 +245,7 @@ describe("CP-ctx-068 R2 - re-zeroing cancels the rebuild (T9d, T9f)", () => {
         assert.equal(fresh.phaseReason, "overflow", "premise: overflow entered its phase")
         assert.equal(fresh.accumulationNeedsDerive, false)
         assert.equal(fresh.accumulationCounter, 0)
-        assert.equal(fresh.accumulationAnchor, fresh.managementEntryTokenCount)
+        assert.equal(fresh.accumulationAnchor, result.projectedAfter)
         assert.equal(savedAnchor(fresh), fresh.contextAwareness.lastTokenCount,
             "the save follows the zeroed counter, not the restored 30,011")
     })
@@ -398,7 +398,6 @@ describe("CP-ctx-068 R2 - late capacity entry over a pending rebuild (T9f)", () 
         c.contextAwareness.disabledAgents = []
         c.contextAwareness.mode = "optimize"
         c.contextAwareness.accumulationInterval.optimize = 500_000
-        c.contextAwareness.hardFloor.enabled = false
         c.contextAwareness.thresholds = { advisory: 0, managementPhase: 90, critical: 99 }
         c.contextAwareness.overflowProtection = { enabled: true, safetyMargin: 2_000, operationalRoom: 4_000,
             deprioritizeBelowTokens: 100, maxWithheldOutputs: 16, reRunSafeTools: ["read"], excludedTools: ["read"] }

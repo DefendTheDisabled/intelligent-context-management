@@ -73,7 +73,6 @@ function makeConfig(over: any = {}): any {
             thresholds: { advisory: 0, managementPhase: 90, critical: 96 },
             accumulationInterval: { cyclic: 0, optimize: 150_000 },
             assessmentStepLimit: 6,
-            hardFloor: { enabled: true, retentionPct: 0.5 },
             promotion: { enabled: true },
             reset: { enabled: true, cyclicTriggerCount: 4 },
             overflowProtection: {
@@ -1944,7 +1943,8 @@ describe("overflow injection wiring", () => {
         state.cooldownPending = true
         state.phaseReason = "overflow"
         state.phaseHadManagementTool = false
-        state.lastExitTier = 1
+        state.lastExitTier = 3
+        state.stepsSinceManagement = 6
         const msgs = messages([])
 
         insertManagementContext(state, makeConfig(), noopLogger, msgs)

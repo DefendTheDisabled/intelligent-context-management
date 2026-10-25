@@ -381,7 +381,6 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // repair — and a retained record would test an invoker boundary against a conversation
     // the compaction replaced.
     clearInitControlRecord(state, "compaction-retire-init-control")
-    state.managementEntryTokenCount = 0
     state.assessmentStepCounter = 0
     state.assessmentCompletePending = false
     state.accumulationCounter = 0

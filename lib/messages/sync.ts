@@ -109,7 +109,6 @@ export interface ReconciliationDiagnostics {
     accumulationInterval: number
     managementPhaseThreshold: number
     criticalThreshold: number
-    overManagementFloor: number
     baseline: { held: boolean; released: boolean; reconciled: boolean; growth: number } | null
     stickyBaselineAvertedPathAPin: boolean
     activationReason: "assessment-checkpoint" | "capacity-threshold" | null
@@ -560,19 +559,8 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         nextCriticalActive = thresholdPct >= criticalThreshold
     }
 
-    // --- entry-relative hard floor (§11) -----------------------------------
-    // Uses the PRE-entry managementEntryTokenCount, as the source does.
-    const hardFloorTokens =
-        config.contextAwareness.hardFloor.enabled &&
-        !state.resetActive &&
-        effectiveMode !== "compact"
-            ? state.managementEntryTokenCount * config.contextAwareness.hardFloor.retentionPct
-            : 0
-    const overManagementFloor = hardFloorTokens > 0 ? (hardFloorTokens / usable) * 100 : 0
-
     // --- capacity-threshold entry ------------------------------------------
     let nextManagementPhaseActive = state.contextAwareness.managementPhaseActive
-    let nextManagementEntryTokenCount = state.managementEntryTokenCount
     let nextPhaseReason = state.phaseReason
     let capacityEntered = false
 
@@ -592,7 +580,6 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
                 activationReason = "capacity-threshold"
             }
             nextManagementPhaseActive = true
-            nextManagementEntryTokenCount = count
             nextPhaseReason = "capacity-threshold"
             // H6: cycle count increments at EXIT (inject.ts), not entry (§3.6).
             nextCounter = 0
@@ -639,7 +626,6 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             capacityHeld,
             thresholdPct,
             managementPhaseThreshold,
-            overManagementFloor,
             turnBoundaryExit: state.turnBoundaryExit,
             turnBoundaryGeneration: state.turnBoundaryGeneration,
             turnBoundaryVoluntary: state.turnBoundaryVoluntary,
@@ -666,7 +652,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             // Phase preservation: managementPhaseActive stays true while cooldownPending
             // is set, so inject.ts's threshold gate can fire the cooldown and clear it.
             nextCooldownPending = true
-            nextLastExitTier = exitResult.exitTier // H2: drives the E.7 notice
+            nextLastExitTier = exitResult.exitTier
         }
         exitTier = exitResult.exitTier
         exited = exitResult.shouldExit
@@ -914,7 +900,6 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             assessmentCheckpointActive: nextCheckpointActive,
             checkpointEpoch: nextCheckpointEpoch,
             initManagementUsedThisEpoch: nextInitManagementUsedThisEpoch,
-            managementEntryTokenCount: nextManagementEntryTokenCount,
             assessmentStepCounter: nextAssessmentStepCounter,
             assessmentCompletePending: nextAssessmentCompletePending,
             phaseReason: nextPhaseReason,
@@ -946,7 +931,6 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             accumulationInterval,
             managementPhaseThreshold,
             criticalThreshold,
-            overManagementFloor,
             baseline: diagBaseline,
             stickyBaselineAvertedPathAPin,
             activationReason,

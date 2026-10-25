@@ -209,20 +209,18 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     state.initManagementUsedThisEpoch = true
     state.initControlRecord = record
     const entryTokenCount = state.contextAwareness.lastTokenCount
-    state.managementEntryTokenCount = entryTokenCount ?? 0
     // H6: cycle count increments at exit, not entry (§3.6)
 
     logger.info("Management phase initiated via init-management", {
         phaseReason: state.phaseReason,
         entryTokens: entryTokenCount,
-        entryFloorAvailable: entryTokenCount !== null,
         cycleCount: state.contextAwareness.managementCycleCount,
         initControlRecorded: record !== null,
     })
 
     const message =
         entryTokenCount === null
-            ? `Management phase initiated. Entry-relative hard floor unavailable: ${NO_USAGE_READING_MESSAGE.charAt(0).toLowerCase()}${NO_USAGE_READING_MESSAGE.slice(1)}`
+            ? `Management phase initiated. ${NO_USAGE_READING_MESSAGE}`
             : "Management phase initiated."
     return { success: true, message }
 }

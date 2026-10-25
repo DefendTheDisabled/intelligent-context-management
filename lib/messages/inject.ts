@@ -1233,7 +1233,7 @@ export const insertManagementContext = (
         config.contextAwareness.statusInjection === "every-step" ||
         state.isNewTurnThisStep || // turn start (cache-free position)
         state.managementPhaseEntryThisStep || // management phase entry (list + entry directive accompany)
-        state.cooldownPending || // phase exit / cooldown (E.4 / E.4b / E.7)
+        state.cooldownPending || // phase exit / cooldown (E.4 / E.4b / E.4c)
         (state.assessmentCheckpointActive && state.assessmentStepCounter === 1) || // E.1
         state.assessmentCompletePending || // E.3
         state.lastStepHadManagementTool || // management-tool event (may be staging-only)
@@ -1378,7 +1378,7 @@ export const insertManagementContext = (
         // persistence spends the within-turn sunset budget (§6.5, DD-20).
         contentParts.push(
             wrapDirective(
-                `IN-SESSION RESET AVAILABLE. Capacity-conditioned management has applied in this session, which makes \`icm-cmd reset\` (Bash CLI) available: one management phase for deep re-curation of your whole context — tool-name and step protection are lifted, and the per-cycle retention floor is suspended; how you manage is otherwise exactly as configured. Availability is mechanical; it does not establish that reset is warranted. Weigh it against continuing ordinary management and against carrying the work to a fresh session. Entered under capacity pressure, reset persists until your management recovers capacity below the capacity-threshold. If you proceed, persist state-worthy understanding first — then enter with \`icm-cmd reset\`; entry requires an empty management queue.`,
+                `IN-SESSION RESET AVAILABLE. Capacity-conditioned management has applied in this session, which makes \`icm-cmd reset\` (Bash CLI) available: one management phase for deep re-curation of your whole context — tool-name and step protection are lifted; how you manage is otherwise exactly as configured. Availability is mechanical; it does not establish that reset is warranted. Weigh it against continuing ordinary management and against carrying the work to a fresh session. Entered under capacity pressure, reset persists until your management recovers capacity below the capacity-threshold. If you proceed, persist state-worthy understanding first — then enter with \`icm-cmd reset\`; entry requires an empty management queue.`,
             ),
         )
         const recordResetNoticeShown = () => {
@@ -1446,7 +1446,7 @@ export const insertManagementContext = (
             //
             // Belt-and-braces by design rather than by redundancy.
             // `resolvePostOverflowDisposition` already holds Tier-2 and Tier-3 exits in this
-            // state, and Tier 0 and Tier 1 both require an EMPTY queue — so nothing should
+            // state, and Tier 0 requires an EMPTY queue — so nothing should
             // reach here. But §14.1 makes "UD-R4(B)'s newer tail is discarded, stranded, or
             // allowed to close the phase" a merge blocker, and today that guarantee lives
             // entirely in a different function. This states the precondition at the site
@@ -1526,10 +1526,6 @@ export const insertManagementContext = (
             // `hooks.ts`'s overflow queue-first path. A pinned phase becomes eligible on the
             // next transform after its queue applies, which is R-4's repair.
 
-            // H2: Hard-floor exit notice (E.7) vs normal cooldown (E.4).
-            // Capture exitTier BEFORE the shared cleanup nulls lastExitTier.
-            const exitTier = state.lastExitTier
-
             // H6 cycle accounting and shared exit cleanup also govern compact's empty close.
             const cycleCount = closeOrdinaryManagementPhase(state)
 
@@ -1547,20 +1543,6 @@ export const insertManagementContext = (
                     exitPct,
                     hadManagementTool,
                 })
-            } else if (exitTier === 1) {
-                // E.7: Hard-floor exit — distinct notice per SPEC E.7
-                // No cycle count (implies agent chose to finish — inaccurate for forced exit)
-                // No "Respect phase boundaries" (system terminated, not agent — reads as rebuke)
-                contentParts.push(
-                    // A7/B3 (E.7): hard-floor exit — distinct, no "respect phase boundaries"
-                    // (system-forced, not the agent's choice — reads as a rebuke otherwise).
-                    appendDiscardNotice(
-                        wrapDirective(
-                            "WORK PHASE. Management phase reached its per-cycle retention floor.",
-                        ),
-                        discardedQueue,
-                    ),
-                )
             } else if (!hadManagementTool) {
                 // C2 / E.4b: No-tool exit — agent entered management (init-management or
                 // capacity) but no management tool succeeded. Neutral close; no cycle count

@@ -4,7 +4,7 @@ import { beforeCp070 } from "./cp070-prompt-fences"
 /** Invert CP065's approved layer for historical CP062/066 fidelity gates.
  * Raw-source/rendered-byte gates in cp065-modes.test.ts independently pin this layer.
  * CP-ctx-070 is later than CP065, so its layer is inverted FIRST: every pre-CP065 view is also a
- * pre-CP070 view. cp070-prompt-contract.test.ts independently pins that layer.
+ * pre-CP070 view. That helper first inverts CP073; each later layer has independent current-text gates.
  */
 export function beforeCp065(input: string, file: string): string {
     const text = beforeCp070(input)

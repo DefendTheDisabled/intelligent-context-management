@@ -162,7 +162,7 @@ describe("exitManagementPhase (D2 shared cleanup)", () => {
         state.contextAwareness.managementCycleCount = 4
         state.capacityManagementOccurred = true
         state.initManagementUsedThisEpoch = true
-        state.managementEntryTokenCount = 123_456
+        state.contextAwareness.lastTokenCount = 123_456
 
         cancelUnappliedReset(state)
 
@@ -173,6 +173,6 @@ describe("exitManagementPhase (D2 shared cleanup)", () => {
         assert.equal(state.contextAwareness.managementCycleCount, 4)
         assert.equal(state.capacityManagementOccurred, true)
         assert.equal(state.initManagementUsedThisEpoch, true)
-        assert.equal(state.managementEntryTokenCount, 123_456)
+        assert.equal(state.contextAwareness.lastTokenCount, 123_456)
     })
 })

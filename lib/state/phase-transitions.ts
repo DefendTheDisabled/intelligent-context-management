@@ -1,11 +1,10 @@
 /**
  * Pure functions for management phase transition evaluation.
  * Extracted from hooks.ts for testability (deterministic scenario tests
- * for the four-tier exit hierarchy).
+ * for the exit hierarchy).
  *
- * Four-tier exit hierarchy:
+ * Exit hierarchy (numeric tier identifiers retained):
  *   Tier 0: execute-management completion signal (after PATH A authority)
- *   Tier 1: Hard floor (thresholdPct < overManagementFloor)
  *   Tier 2: Turn-end closure (turnBoundaryExit signal)
  *   Tier 3: Within-turn sunset (steps since last management >= sunsetTurns)
  */
@@ -18,7 +17,7 @@ import type { ExitTier } from "./types"
 export type TerminalGrade = "V" | "I"
 
 export interface ExitEvaluationInput {
-    /** Compact has neither the hard-floor closer nor the six-step sunset. */
+    /** Compact has no six-step sunset. */
     compact?: boolean
     /** Only a response generated after the phase notice's first sight can close its lifetime. */
     noticeEvidence?: boolean
@@ -26,7 +25,6 @@ export interface ExitEvaluationInput {
     capacityHeld?: boolean | null
     thresholdPct: number
     managementPhaseThreshold: number
-    overManagementFloor: number
     turnBoundaryExit: boolean
     turnBoundaryGeneration: number | null
     turnBoundaryVoluntary: boolean
@@ -68,7 +66,6 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
     const {
         thresholdPct,
         managementPhaseThreshold,
-        overManagementFloor,
         turnBoundaryExit,
         turnBoundaryGeneration,
         turnBoundaryVoluntary,
@@ -81,13 +78,6 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
         executeCompleted,
         stagedOpsEmpty,
     } = input
-
-    // In-session reset: hard floor (Tier 1) is SUSPENDED by the caller passing
-    // overManagementFloor = 0 (`messages/sync.ts` computes 0 when resetActive; CP-038's 1e-ii
-    // extracted `computeReconciliation` out of `updateContextUsage`, so this is no longer in
-    // `hooks.ts`). Tier 2 (turn-end)
-    // and Tier 3 (sunset) still evaluate normally — SPEC §13.5.5: "Exit via exit hierarchy
-    // or explicit completion." The exit hierarchy works during reset, just without hard floor.
 
     // PATH A: Above threshold — phase active by threshold authority, counter stays 0.
     // C3 (defect 13) guard: a disabled/zero managementPhaseThreshold has no "stay above
@@ -109,7 +99,7 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
         }
     }
 
-    // PATH B: Below threshold — four-tier exit evaluation
+    // PATH B: Below threshold — exit evaluation
 
     // TIER 0: execute-management completion. PATH A above outranks this signal; the queue-empty
     // guard prevents an execute-then-requeue same step from closing and discarding new intent.
@@ -120,18 +110,6 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
             turnBoundaryConsumed: true,
             newStepsSinceManagement: stepsSinceManagement,
             executeCompletedConsumed: true,
-            admittedTurnBoundaryGrade: null,
-        }
-    }
-
-    // TIER 1: Hard floor (highest priority)
-    if (!input.compact && thresholdPct < overManagementFloor && stagedOpsEmpty) {
-        return {
-            exitTier: 1,
-            shouldExit: true,
-            turnBoundaryConsumed: true, // consume stale signal if present
-            newStepsSinceManagement: stepsSinceManagement,
-            executeCompletedConsumed: false,
             admittedTurnBoundaryGrade: null,
         }
     }

@@ -326,13 +326,11 @@ describe("CP-ctx-066 P5 — T4b: delivery through the real transform", () => {
     it("an open capacity phase whose queue overflow applies to below 90% gets §3.10(b)'s lines by the event path", async () => {
         // Reading 920,000 of 1,000,000 (92%) holds the capacity phase open by PATH A; 100,000 of
         // reasoning carries the projection past the 998,000 trigger; the staged 150,000 brings it
-        // to about 870,000: under the trigger, below 90%, and far above the hard floor (half of
-        // the 920,000 entry level).
+        // to about 870,000: under the trigger and below 90%.
         const state = sessionState()
         state.contextAwareness.managementPhaseActive = true
         state.managementPhaseActiveLastStep = true
         state.phaseReason = "capacity-threshold"
-        state.managementEntryTokenCount = 920_000
         stageOperation(state, {
             tool: "prune",
             callIDs: ["call-relief"],
@@ -382,10 +380,6 @@ describe("CP-ctx-066 P5 — T4b: delivery through the real transform", () => {
         assert.ok(
             Math.round((projection.projectedTokens / usable) * 100) < 90,
             "below the capacity-threshold, computed as the critical check computes it",
-        )
-        assert.ok(
-            state.contextAwareness.lastTokenCount > 0.5 * state.managementEntryTokenCount,
-            "above the phase's hard floor",
         )
         assert.equal(state.contextAwareness.managementPhaseActive, true, "the phase stays open")
         assert.equal(state.phaseReason, "capacity-threshold", "for its capacity reason")

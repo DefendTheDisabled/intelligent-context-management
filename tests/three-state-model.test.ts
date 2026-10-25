@@ -34,10 +34,6 @@ const defaultConfig: any = {
             optimize: 150_000,
         },
         assessmentStepLimit: 3,
-        hardFloor: {
-            enabled: false,
-            retentionPct: 0.5,
-        },
         sunsetSteps: 6,
     },
 }

@@ -111,7 +111,6 @@ function makeConfig(): any {
 
     config.contextAwareness.enabled = true
     config.contextAwareness.overflowProtection.enabled = true
-    config.contextAwareness.hardFloor = { enabled: true, retentionPct: 0.5 }
     config.contextAwareness.stepProtection = 0
 
     config.tools.settings.protectedTools = ["task"]

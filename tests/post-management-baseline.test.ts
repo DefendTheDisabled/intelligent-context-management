@@ -461,7 +461,6 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             thresholds: { advisory: 0, managementPhase, critical: 0 },
             accumulationInterval: { cyclic: 0, optimize: 150_000 },
             assessmentStepLimit: 6,
-            hardFloor: { enabled: false, retentionPct: 0.5 },
             sunsetSteps: 6,
             modeAutoThreshold: 300_000,
         },

@@ -36,7 +36,6 @@ function makeConfig(opts?: { positionHints?: boolean }): any {
             thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
             accumulationInterval: { cyclic: 0, optimize: 150_000 },
             assessmentStepLimit: 6,
-            hardFloor: { enabled: true, retentionPct: 0.5 },
             promotion: { enabled: true },
             reset: { enabled: true, cyclicTriggerCount: 4 },
             sunsetSteps: 6,

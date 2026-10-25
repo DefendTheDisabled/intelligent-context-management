@@ -1519,7 +1519,6 @@ function enterOverflowPhase(state: SessionState, projectedAfter: number, logger:
     state.contextAwareness.activated = true
     state.contextAwareness.managementPhaseActive = true
     state.managementPhaseEntryThisStep = true
-    state.managementEntryTokenCount = projectedAfter
     state.phaseReason = "overflow"
     state.accumulationCounter = 0
     state.accumulationAnchor = projectedAfter

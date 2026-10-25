@@ -29,6 +29,7 @@ import { MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated.j
 import { MODE_CYCLIC } from "../lib/prompts/_codegen/mode-cyclic.generated.js"
 import { MODE_COMPACT } from "../lib/prompts/_codegen/mode-compact.generated.js"
 import { ASSESSMENT_CHECKPOINT_PROTOCOL } from "../lib/prompts/_codegen/assessment-checkpoint-protocol.generated.js"
+import { beforeCp073, CP073_PROVENANCE } from "./cp073-prompt-fences.js"
 import {
     CP070_C1_DELETED_SENTENCE,
     CP070_C2_ADDED_SENTENCE,
@@ -147,10 +148,11 @@ describe("CP-ctx-070 — the approved C1-C3 texts ship, and compact is untouched
         )
     })
 
-    it("each edited source carries one CP-ctx-070 provenance line, and its payload is the generated constant", () => {
+    it("each edited source carries its latest provenance line, and its actual payload is the generated constant", () => {
         for (const rel of EDITED) {
             const source = read(rel)
-            assert.match(source.slice(0, source.indexOf("\n")), PROVENANCE_070, `${rel}: line 1`)
+            assert.match(source.slice(0, source.indexOf("\n")),
+                rel.endsWith("system.md") ? CP073_PROVENANCE : PROVENANCE_070, `${rel}: line 1`)
             assert.equal(count(source, "<!--"), 1, `${rel}: one comment only - latest-only provenance`)
         }
         for (const rel of [...EDITED, ...UNCHANGED]) {
@@ -194,7 +196,8 @@ describe("CP-ctx-070 — the approved C1-C3 texts ship, and compact is untouched
                 assert.equal(count(expected, fence.current), 1, `${rel} §${fence.section}: CURRENT in the base once`)
                 expected = expected.replace(fence.current, () => fence.proposed)
             }
-            assert.equal(payload(read(rel)), expected, `${rel}: only the approved texts differ from the base`)
+            assert.equal(beforeCp073(payload(read(rel))), expected,
+                `${rel}: only the approved texts differ from the base before the pinned CP073 layer`)
         }
         for (const rel of UNCHANGED) {
             assert.equal(read(rel), atBase(rel), `${rel}: byte-identical to the base`)

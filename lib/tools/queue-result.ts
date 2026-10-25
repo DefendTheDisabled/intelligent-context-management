@@ -496,14 +496,6 @@ export function buildQueuedProjectionLines(
         `Projected after execution: ~${projectedPct}% (~${formatTopologyTokens(remaining)} before model input limit) — currently ~${currentPct}%.`,
     )
 
-    const floorTokens = getOverManagementFloorTokens(state, config)
-    if (floorTokens !== null && projectedTokens < floorTokens) {
-        const floorPct = Math.round((floorTokens / displayCeiling) * 100)
-        lines.push(
-            `Note: executing this queue would take context to ~${projectedPct}%, below this cycle's over-management floor (~${floorPct}%) — the phase would close as over-managed. Trim or proceed by your judgment.`,
-        )
-    }
-
     return lines
 }
 
@@ -587,17 +579,4 @@ function refForCallID(
         }
     }
     return callID
-}
-
-function getOverManagementFloorTokens(
-    state: SessionState,
-    config: PluginConfig,
-): number | null {
-    if (!config.contextAwareness?.hardFloor?.enabled || state.resetActive) {
-        return null
-    }
-    if (state.managementEntryTokenCount <= 0) {
-        return null
-    }
-    return state.managementEntryTokenCount * config.contextAwareness.hardFloor.retentionPct
 }

@@ -77,7 +77,6 @@ for (const priorDistill of [false, true]) for (const exact of [true, false]) for
     state.contextAwareness.usableCapacity = 1000
     state.modelContextLimit = 1000
     state.modelInputLimit = 1000
-    state.managementEntryTokenCount = 800
     if (priorDistill) {
         state.outputAuthority.outputs.revisions["call-read"] = { renderFrom: 0, revisions: [{ source: "extract-distill", representation: { kind: "extract-distill", text: "PRIOR DISTILLATION" }, commit: { kind: "legacy-unanchored" } }] }
         state.promotedCallIds.add("call-read")

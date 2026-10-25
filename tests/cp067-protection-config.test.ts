@@ -399,7 +399,6 @@ function distilledState(mapBuilt: boolean): { state: any; messages: any[] } {
     state.contextAwareness.usableCapacity = 1_000_000
     state.contextAwareness.lastTokenCount = 500_000
     state.contextAwareness.lastUsagePct = 50
-    state.managementEntryTokenCount = 500_000
     state.toolParameters.set(DISTILLED_CALL, {
         tool: "read",
         parameters: { filePath: "/x" },

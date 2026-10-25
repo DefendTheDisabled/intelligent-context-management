@@ -525,17 +525,16 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         assert.equal(state.accumulationNeedsDerive, true)
     })
 
-    it("discloses an unavailable entry-relative floor on degraded successful entry", async () => {
+    it("retains the no-reading diagnostic on degraded successful entry", async () => {
         const state = createSessionState()
         state.contextAwareness.activated = true
 
         const result = await handleInitManagement(cmdCtx(state, makeConfig()))
 
         assert.equal(result.success, true)
-        assert.equal(state.managementEntryTokenCount, 0)
         assert.equal(
             result.message,
-            "Management phase initiated. Entry-relative hard floor unavailable: no usable token reading is available since OpenCode last started. The conversation itself is unchanged; this implies nothing about how full the context is.",
+            "Management phase initiated. No usable token reading is available since OpenCode last started. The conversation itself is unchanged; this implies nothing about how full the context is.",
         )
         assert.doesNotMatch(result.message, /0 tokens|zero/)
     })
@@ -1344,14 +1343,14 @@ describe("no-tool management exit notice (C2)", () => {
         assert.equal(state.contextAwareness.managementCycleCount, 1, "cycle count incremented")
     })
 
-    it("hard-floor exit (Tier 1) keeps the E.7 notice regardless of tool use", () => {
-        const state = cooldownState(false, 1) // hard floor, no tool
+    it("sunset close has ordinary feedback without the retired E.7 notice", () => {
+        const state = cooldownState(false, 3)
         const messages = [makeUserMessage("raw_u3")]
         insertManagementContext(state, makeConfig(), noopLogger, messages)
 
         const injected = collectInjectedText(messages)
-        assert.match(injected, /per-cycle retention floor/, "E.7 hard-floor notice retained")
-        assert.doesNotMatch(injected, /Management phase closed\. WORK PHASE\./, "not E.4b")
+        assert.doesNotMatch(injected, /per-cycle retention floor/)
+        assert.match(injected, /Management phase closed — no management this cycle/)
     })
 })
 

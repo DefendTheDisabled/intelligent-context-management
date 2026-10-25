@@ -210,7 +210,6 @@ function stateFor(): any {
     state.contextAwareness.usableCapacity = 218_000
     state.modelContextLimit = 250_000
     state.modelInputLimit = 0
-    state.managementEntryTokenCount = 200_000
     state.resolvedMode = "optimize"
     state.phaseReason = "agent-initiated"
     // FALSE so the production builder actually runs; fixtures that set these true SKIP the build.

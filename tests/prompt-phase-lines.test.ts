@@ -335,12 +335,15 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         assert.doesNotMatch(optimize, /prefer recent targets only among/)
         assert.doesNotMatch(optimize, /Under binding capacity, a cheaper operation/)
         assert.doesNotMatch(optimize, /Let signal value lead — position never decides/)
-        // CP-ctx-062 S10 deletes only the exclusivity suffix; the still-staged discard remains.
+        // CP-ctx-073 deletes the half-of-entry closer; the independent closers and discard remain.
         assert.match(
             optimize,
-            /Below the capacity-threshold, it closes at the first of these: you execute your management queue; a turn ends in which you used a management tool; six consecutive steps pass with neither management-tool use nor promotion; or your context falls below half of what it held when the phase began\. A queue still staged when the phase closes is discarded\. On close, the indicator returns to `WORK PHASE`\./,
+            /Below the capacity-threshold, it closes after you successfully execute your management queue with no operations left staged\. It can also close when your turn ends or after six consecutive steps with neither management-tool use nor promotion\. A queue still staged when the phase closes is discarded\. On close, the indicator returns to `WORK PHASE`\./,
         )
         assert.doesNotMatch(optimize, /queued work applies only when you execute it/)
+        for (const prompt of [optimize, cyclic, reset]) {
+            assert.doesNotMatch(prompt, /half of what it held|retention floor|hard.floor/)
+        }
         assert.match(
             cyclic,
             /Plan and queue your management within a single turn\. After each queued operation, note the planned-savings feedback and decide whether more is warranted: does the plan preserve what current and future work need and recover enough capacity to keep working effectively\? When the plan is complete, review the queue and execute\./,

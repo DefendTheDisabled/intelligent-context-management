@@ -283,7 +283,6 @@ function testConfig(enabled = true): any {
             thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
             accumulationInterval: { cyclic: 0, optimize: 150_000 },
             assessmentStepLimit: 3,
-            hardFloor: { enabled: false, retentionPct: 0.5 },
             sunsetSteps: 6,
             modeAutoThreshold: 300_000,
             agentModes: {},
@@ -1073,8 +1072,8 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         const selected = selectProviderReading([anchor])!
         const outcome = computeReconciliation({
             state,
-            config: { contextAwareness: { thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: { cyclic: 0, optimize: 150_000 }, hardFloor: { enabled: false, retentionPct: 0.5 }, assessmentStepLimit: 3, sunsetSteps: 6 } } as any,
-            policy: { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, hardFloor: { enabled: false, retentionPct: 0.5 }, sunsetSteps: 6 } as any,
+            config: { contextAwareness: { thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: { cyclic: 0, optimize: 150_000 }, assessmentStepLimit: 3, sunsetSteps: 6 } } as any,
+            policy: { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, sunsetSteps: 6 } as any,
             messages: [anchor],
             compressionOmittedMessageIds: new Set(),
             isNewTurn: true,
@@ -1116,7 +1115,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             const outcome = computeReconciliation({
                 state,
                 config: testConfig(),
-                policy: { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, hardFloor: { enabled: false, retentionPct: 0.5 }, sunsetSteps: 6 } as any,
+                policy: { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, sunsetSteps: 6 } as any,
                 messages: [anchor, next],
                 compressionOmittedMessageIds: new Set(),
                 isNewTurn: false,
@@ -1311,7 +1310,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         assert.equal(restored.stats.totalManageTokens, 47)
         assert.equal(restored.stats.manageTokenCounter, 23)
 
-        const policy = { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, hardFloor: { enabled: false, retentionPct: 0.5 }, sunsetSteps: 6 } as any
+        const policy = { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, sunsetSteps: 6 } as any
         // The stale pre-management reading (the hold's own anchor) is HELD, not adopted raw: this is
         // the restart between execute-management and the next model call the hold exists for.
         restored.modelContextLimit = 1_000_000
@@ -1321,7 +1320,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         assert.equal(observed.relation, "same")
         const outcome = computeReconciliation({
             state: restored,
-            config: { contextAwareness: { thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: { cyclic: 0, optimize: 150_000 }, hardFloor: { enabled: false, retentionPct: 0.5 }, assessmentStepLimit: 3, sunsetSteps: 6 } } as any,
+            config: { contextAwareness: { thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: { cyclic: 0, optimize: 150_000 }, assessmentStepLimit: 3, sunsetSteps: 6 } } as any,
             policy,
             messages: [stale],
             compressionOmittedMessageIds: new Set(),

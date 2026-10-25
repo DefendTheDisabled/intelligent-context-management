@@ -114,7 +114,6 @@ const invocation: any[] = [
 const exitDefaults: ExitEvaluationInput = {
     thresholdPct: 60,
     managementPhaseThreshold: 90,
-    overManagementFloor: 80,
     turnBoundaryExit: false,
     turnBoundaryGeneration: 1,
     turnBoundaryVoluntary: true,
@@ -967,9 +966,9 @@ describe("CP065 §5.3 — exact compact thresholds and inheritance", () => {
             )
             assert.equal(state.contextAwareness.managementPhaseActive, enters)
             assert.equal(
-                state.managementEntryTokenCount,
-                enters ? 500_000 : 0,
-                "entry accounting captures stored count",
+                state.accumulationAnchor,
+                enters ? 500_000 : undefined,
+                "entry accumulation anchors the stored ordinary count",
             )
             if (enters)
                 assert.deepEqual(entry.capacityThreshold, {
@@ -1038,7 +1037,7 @@ describe("CP065 §5.3 — exact compact thresholds and inheritance", () => {
         updateContextUsage(state, cfg, log, reading("a4", 868_000), new Set(), false)
         assert.equal(state.contextAwareness.managementPhaseActive, true)
         assert.equal(state.assessmentCheckpointActive, false, "capacity preempts the checkpoint")
-        assert.equal(state.managementEntryTokenCount, 868_000)
+        assert.equal(state.accumulationAnchor, 868_000)
         assert.equal(state.accumulationCounter, 0)
         const disabled = compactState(0)
         disabled.accumulationAnchor = 0
@@ -1124,14 +1123,13 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
         state.contextAwareness.managementPhaseActive = true
         assert.match((await handleInitManagement(ctx)).message, /already in management phase/)
     })
-    it("compact skips floor and sunset but keeps execute and graded terminal; ordinary modes retain their closers", () => {
+    it("compact skips sunset but keeps execute and graded terminal; ordinary modes retain sunset", () => {
         assert.equal(
             evaluateExitCondition({ ...exitDefaults, compact: true, capacityHeld: false })
                 .shouldExit,
             false,
         )
-        assert.equal(evaluateExitCondition(exitDefaults).exitTier, 1)
-        assert.equal(evaluateExitCondition({ ...exitDefaults, overManagementFloor: 0 }).exitTier, 3)
+        assert.equal(evaluateExitCondition(exitDefaults).exitTier, 3)
         assert.equal(
             evaluateExitCondition({
                 ...exitDefaults,

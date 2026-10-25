@@ -26,7 +26,7 @@ import { markPersistPending } from "./persistence"
  *   - capacityManagementOccurred - NO LONGER a branch concern. CP-036 removed the
  *     exit-time writer entirely; evidence is now recorded at the APPLY boundary, so no exit
  *     branch here assigns it
- *   - notice emission (E.4 vs E.7/E.4b/E.4) and logging
+ *   - notice emission (reset completion vs E.4/E.4b/E.4c) and logging
  *
  * `lastObservedTerminalAssistantId` is intentionally NOT reset here. It is
  * session-local duplicate-observation protection, not phase authority.

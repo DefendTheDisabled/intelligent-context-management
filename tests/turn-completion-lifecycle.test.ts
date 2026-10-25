@@ -274,7 +274,6 @@ describe("CP-042 terminal assistant observation", () => {
         const exit = evaluateExitCondition({
             thresholdPct: 70,
             managementPhaseThreshold: 90,
-            overManagementFloor: 40,
             turnBoundaryExit: state.turnBoundaryExit,
             turnBoundaryGeneration: state.turnBoundaryGeneration,
             turnBoundaryVoluntary: state.turnBoundaryVoluntary,
@@ -367,7 +366,6 @@ describe("CP-042 terminal assistant observation", () => {
 
         const baseInput = {
             managementPhaseThreshold: 90,
-            overManagementFloor: 40,
             turnBoundaryExit: state.turnBoundaryExit,
             turnBoundaryGeneration: state.turnBoundaryGeneration,
             turnBoundaryVoluntary: state.turnBoundaryVoluntary,

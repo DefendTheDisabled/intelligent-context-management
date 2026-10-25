@@ -27,9 +27,7 @@
  * THE MINIMAL PAIR. Both arms are identical except for one field, `executeCompletedPendingExit`.
  * Tier 0 (`phase-transitions.ts:106`) fires on `executeCompleted && stagedOpsEmpty`, which is the
  * ordinary close: the agent ran execute-management and the phase ends. Every other tier is out of
- * play by construction, not by contrivance - Tier 1's floor is entry-relative
- * (`hardFloorTokens = managementEntryTokenCount * retentionPct`, sync.ts:511) and this phase has no
- * entry baseline, so `overManagementFloor` is 0 and `thresholdPct < 0` is unreachable; Tier 2 needs
+ * play by construction, not by contrivance - Tier 2 needs
  * a turn-boundary signal; Tier 3 needs 6 steps of sunset and this is step 1.
  */
 import { describe, it, after } from "node:test"
@@ -104,7 +102,6 @@ function config(): any {
             thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
             accumulationInterval: { cyclic: 0, optimize: 175_000 },
             assessmentStepLimit: 6,
-            hardFloor: { enabled: true, retentionPct: 0.5 },
             promotion: { enabled: true },
             reset: { enabled: true, cyclicTriggerCount: 4 },
             sunsetSteps: 6,

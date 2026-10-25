@@ -76,7 +76,6 @@ function makeConfig(): any {
         commands: { enabled: true, protectedTools: [] },
         contextAwareness: {
             enabled: true,
-            hardFloor: { enabled: false, retentionPct: 0.5 },
             stepProtection: 0,
             promotion: { enabled: true },
             overflowProtection: { enabled: true },
@@ -134,7 +133,6 @@ function scenario(startCallId: string) {
     state.contextAwareness.usableCapacity = 1_000
     state.modelContextLimit = 1_000
     state.modelInputLimit = 1_000
-    state.managementEntryTokenCount = 800
     state.messageRefs.byRef.set("msg0002", callback.info.id)
     state.manageableIdMapFrozen = true
     state.promotedCallIds.add(regionGrantKey(callback.info.id, callback.parts[0].id, "task_result"))

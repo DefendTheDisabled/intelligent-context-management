@@ -1,3 +1,4 @@
+<!-- Edited by: Partner-GPT 2026-10-25T00:28-05:00 — CP-ctx-073 C4b: delete the retired retention-floor suspension; all independent reset bounds unchanged -->
 ## In-Session Reset
 
 This method governs an active in-session reset: one management phase for deep
@@ -5,7 +6,7 @@ re-curation of your whole context. `icm-cmd context-status` reports whether it i
 still active. An OpenCode restart ends the phase:
 continuing reset work requires a fresh eligible `icm-cmd reset` call, without repeating applied management.
 For this phase, tool-name and step protection are lifted — outputs those rules
-protected are eligible — and any per-cycle retention floor is suspended. Everything else
+protected are eligible. Everything else
 about how you manage is ordinary and exactly as configured — the same tools, the same
 staged queue, the same conservation hierarchy, the same file-path protections and
 exclusions — and already-removed bodies do not return.

@@ -73,7 +73,6 @@ function makeConfig(): any {
         compactionAuto: false,
         contextAwareness: {
             enabled: true,
-            hardFloor: { enabled: false, retentionPct: 0.5 },
             stepProtection: 0,
             promotion: { enabled: true },
         },

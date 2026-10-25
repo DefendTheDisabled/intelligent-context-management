@@ -15,6 +15,7 @@ import { isIgnoredUserMessage } from "../lib/messages/utils.js"
 import { getLastUserMessage } from "../lib/shared-utils.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
+import type { ExitTier } from "../lib/state/types.js"
 
 // ================================================================
 // CP-ICM-cache-injection-gating: event-gated context-status injection
@@ -406,7 +407,7 @@ describe("event-gated: status accompanies separate notices (c)", () => {
 })
 
 describe("discard-on-close notices for queued-but-unexecuted management", () => {
-    function queuedCooldownState(exitTier: 1 | 2 | 3, op: "prune" | "extract-distill" = "prune"): any {
+    function queuedCooldownState(exitTier: 2 | 3, op: "prune" | "extract-distill" = "prune"): any {
         const state = makeActivatedState(200_000)
         state.contextAwareness.managementPhaseActive = true
         state.cooldownPending = true
@@ -488,15 +489,16 @@ describe("discard-on-close notices for queued-but-unexecuted management", () => 
         )
     })
 
-    it("defensively renders a Tier 1 hard-floor close if a queue appears after candidate admission", () => {
-        const state = queuedCooldownState(1, "prune")
+    it("a genuine sunset close renders ordinary feedback, never the retired floor notice", () => {
+        const state = queuedCooldownState(3, "prune")
         const logger = captureLogger()
         const messages = inLoopMessages()
 
         insertManagementContext(state, makeConfig("event-gated"), logger, messages)
         const injected = collectInjectedText(messages)
 
-        assert.match(injected, /Management phase reached its per-cycle retention floor/)
+        assert.match(injected, /Management phase closed — no management this cycle/)
+        assert.doesNotMatch(injected, /per-cycle retention floor/)
         assertDiscarded(state, injected, logger)
     })
 
@@ -546,7 +548,7 @@ describe("CP-042 post-overflow A/Q/R disposition matrix", () => {
         queued: boolean
         retry: boolean
         reset: boolean
-        exitTier?: 0 | 1 | 2 | 3
+        exitTier?: Exclude<ExitTier, null>
         tokens?: number
     }): any {
         const state = makeActivatedState(input.tokens ?? 700_000)
@@ -578,7 +580,6 @@ describe("CP-042 post-overflow A/Q/R disposition matrix", () => {
             const result = evaluateExitCondition({
                 thresholdPct: 70,
                 managementPhaseThreshold: 90,
-                overManagementFloor: 40,
                 turnBoundaryExit: state.turnBoundaryExit,
                 turnBoundaryGeneration: state.turnBoundaryGeneration,
                 turnBoundaryVoluntary: state.turnBoundaryVoluntary,
@@ -736,7 +737,7 @@ describe("CP-042 post-overflow A/Q/R disposition matrix", () => {
         })
     }
 
-    for (const exitTier of [0, 1, 3] as const) {
+    for (const exitTier of [0, 3] as const) {
         it(`post-overflow PATH A unwinds provisional Tier ${exitTier} and preserves nonterminal retry`, () => {
             const state = dispositionState({
                 grade: "V",
@@ -880,7 +881,6 @@ describe("CP-042 post-overflow A/Q/R disposition matrix", () => {
         const state = makeActivatedState(700_000)
         state.contextAwareness.managementPhaseActive = true
         state.phaseReason = "optimization-checkpoint"
-        state.managementEntryTokenCount = 800_000
         stageOperation(state, {
             tool: "prune",
             callIDs: ["call-provider"],
@@ -1037,29 +1037,27 @@ describe("CP-042 post-overflow A/Q/R disposition matrix", () => {
         assert.match(collectInjectedText(messages), /Management complete/)
     })
 
-    for (const exitTier of [1, 3] as const) {
-        it(`retry evidence does not veto independently binding Tier ${exitTier}`, () => {
-            const state = dispositionState({
-                grade: "V",
-                applied: false,
-                queued: false,
-                retry: true,
-                reset: false,
-                exitTier,
-            })
-            state.initManagementUsedThisEpoch = true
-            const messages = inLoopMessages()
-            insertManagementContext(state, makeConfig("event-gated"), captureLogger(), messages)
-
-            assert.equal(state.contextAwareness.managementPhaseActive, false)
-            assert.equal(state.turnHasUnresolvedManagementRetry, false)
-            assert.equal(
-                state.initManagementUsedThisEpoch,
-                true,
-                "length/retry does not refund the same-epoch grant",
-            )
+    it("retry evidence does not veto independently binding Tier 3", () => {
+        const state = dispositionState({
+            grade: "V",
+            applied: false,
+            queued: false,
+            retry: true,
+            reset: false,
+            exitTier: 3,
         })
-    }
+        state.initManagementUsedThisEpoch = true
+        const messages = inLoopMessages()
+        insertManagementContext(state, makeConfig("event-gated"), captureLogger(), messages)
+
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(
+            state.initManagementUsedThisEpoch,
+            true,
+            "length/retry does not refund the same-epoch grant",
+        )
+    })
 })
 
 // ================================================================
@@ -1576,6 +1574,7 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
             withholdableCandidate?: boolean
             phaseReason?: "optimization-checkpoint" | "capacity-threshold"
             terminalTokens?: number
+            finish?: "stop" | "tool-calls"
         } = {},
     ) {
         const terminalTokens = options.terminalTokens ?? 890_000
@@ -1592,7 +1591,6 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         state.modelContextLimit = 1_000_000
         state.modelInputLimit = 1_000_000
         state.contextAwareness.usableCapacity = 1_000_000
-        state.managementEntryTokenCount = terminalTokens
         state.lastUserMessageId = "u-current"
         stageOperation(state, {
             tool: "prune",
@@ -1611,7 +1609,7 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         const terminal = makeAssistantWithTokens("a-002", terminalTokens)
         terminal.info.providerID = identity.providerId
         terminal.info.modelID = identity.modelId
-        terminal.info.finish = "stop"
+        terminal.info.finish = options.finish ?? "stop"
         terminal.info.tokens.reasoning = 120_000
         const current = makeUserMessage("u-current")
         // The factor above only reaches a CLAUDE route; the default `test/test-model` resolves
@@ -1751,6 +1749,33 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         assert.doesNotMatch(collectInjectedText(messages), /queued operation\(s\) were discarded/)
     })
 
+    it("CP-ctx-073: autonomous relief does not arm explicit completion on the following step", async () => {
+        const { state, messages, handler } = await runSameTransformOverflowApply(120_000, {
+            phaseReason: "capacity-threshold",
+            finish: "tool-calls",
+        })
+        assert.equal(state.outputAuthority.outputs.revisions["call-relief"].revisions.at(-1).representation.kind, "prune")
+        assert.equal(state.stats.totalManageTokens, 120_000)
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.executeCompletedPendingExit, false, "autonomous apply is not explicit execute")
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.cooldownPending, false)
+
+        const later = makeAssistantWithTokens("a-003", 10_000)
+        later.info.providerID = "anthropic"
+        later.info.modelID = "claude-test"
+        later.info.finish = "tool-calls"
+        messages.push(later)
+        await handler({}, { messages })
+
+        assert.equal(state.contextAwareness.lastTokenCount, 10_000, "the next provider reading reconciled")
+        assert.equal(state.executeCompletedPendingExit, false)
+        assert.equal(state.contextAwareness.managementPhaseActive, true, "no capacity, execute, terminal or sunset close")
+        assert.equal(state.lastExitTier, null)
+        assert.equal(state.cooldownPending, false)
+        assert.equal(state.contextAwareness.managementCycleCount, 0, "credit awaits a qualified close")
+    })
+
     it("CP-042 watchpoint: capacity D-close flaps into re-entry while O-hold does not", async () => {
         const closed = await runSameTransformOverflowApply(120_000, {
             phaseReason: "capacity-threshold",
@@ -1760,7 +1785,6 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         assert.equal(closed.state.contextAwareness.managementCycleCount, 1)
         assert.equal(closed.state.capacityManagementOccurred, true)
         assert.equal(closed.state.resetNoticeShown, false, "E.12 becomes eligible after close")
-        assert.equal(closed.state.managementEntryTokenCount, 890_000)
 
         const reentryReading = makeAssistantWithTokens("a-003", 920_000)
         reentryReading.info.providerID = "anthropic"
@@ -1772,7 +1796,7 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         assert.equal(closed.state.contextAwareness.managementCycleCount, 1)
         assert.equal(closed.state.capacityManagementOccurred, true)
         assert.equal(closed.state.resetNoticeShown, true, "re-entry surfaces E.12 eligibility")
-        assert.equal(closed.state.managementEntryTokenCount, 920_000, "entry floor rebases to next D")
+        assert.equal(closed.state.accumulationAnchor, 920_000, "entry re-anchors to ordinary D")
 
         const held = await runSameTransformOverflowApply(10_000, {
             phaseReason: "capacity-threshold",
@@ -1795,7 +1819,6 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         // above are untouched.
         assert.equal(held.state.capacityManagementOccurred, true)
         assert.equal(held.state.resetNoticeShown, true)
-        assert.equal(held.state.managementEntryTokenCount, 920_000)
         assert.equal(held.state.cooldownPending, false)
     })
 
@@ -1913,7 +1936,6 @@ describe("hooks: overflow warning emission and input-boundary display retarget",
         const c = makeConfig("event-gated")
         c.compactionAuto = false
         c.contextAwareness.thresholds = { advisory: 0, managementPhase: 0, critical: 0 }
-        c.contextAwareness.hardFloor.enabled = false
         return c
     }
     function promptTexts(prompts: any[]): string[] {
@@ -2180,7 +2202,6 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
     }
     function cfg(): any {
         const c = makeConfig("event-gated")
-        c.contextAwareness.hardFloor.enabled = false // avoid Tier-1 floor exit at sub-threshold
         return c
     }
     /**

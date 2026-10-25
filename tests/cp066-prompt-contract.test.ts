@@ -69,7 +69,13 @@ const LATEST_070 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.
 function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
-    if (LATEST_070.has(rel)) {
+    if (rel === "lib/prompts/system.md") {
+        assert.match(
+            source.slice(0, eol),
+            /^<!-- Edited by: (?:Partner-GPT|Principal-GPT) \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} — CP-ctx-073 C4a: [^\n]* -->$/,
+            `${rel}: line 1 is its latest CP-ctx-073 provenance`,
+        )
+    } else if (LATEST_070.has(rel)) {
         assert.match(
             source.slice(0, eol),
             /^<!-- Edited by: Principal-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-070 [^\n]* -->$/,

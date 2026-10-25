@@ -179,7 +179,6 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         checkpointEpoch: 0,
         initManagementUsedThisEpoch: false,
         initControlRecord: null,
-        managementEntryTokenCount: 0,
         assessmentStepCounter: 0,
         assessmentCompletePending: false,
         accumulationCounter: 0,
@@ -356,7 +355,6 @@ export function resetSessionState(state: SessionState): void {
     state.checkpointEpoch = 0
     state.initManagementUsedThisEpoch = false
     state.initControlRecord = null
-    state.managementEntryTokenCount = 0
     state.assessmentStepCounter = 0
     state.assessmentCompletePending = false
     state.accumulationCounter = 0
@@ -765,7 +763,7 @@ export async function restoreFromPersistence(
     // MIXED, non-authorizing one — see its declaration in types.ts; never infer reset history or
     // authority from a restored value.
     // accumulationCounter, capacityManagementOccurred: management state continuity
-    // Other v2 fields (assessmentCheckpointActive, phaseReason, managementEntryTokenCount,
+    // Other v2 fields (assessmentCheckpointActive, phaseReason,
     // promotedCallIds, etc.) are NOT persisted — per-phase scope or management-phase-dependent
     // (same rationale as managementPhaseActive above).
     if (persisted.checkpointEpoch != null) {

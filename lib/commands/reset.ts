@@ -5,11 +5,10 @@
  * invocation. Anti-eagerness by design.
  *
  * Reset opens ONE management phase for a deep re-curation of the whole context. Its residual
- * scope is exactly four things (CP-036 §5.2, DD-6; CP-037 §3.5), and every broader claim this
+ * scope is exactly three things (CP-036 §5.2, DD-6; CP-037 §3.5; CP-ctx-073), and every broader claim this
  * file used to make was false (R-7):
  *   - protected-TOOL-NAME checks lift for existing outputs;
  *   - step protection is bypassed, so recently produced outputs become eligible;
- *   - the per-cycle retention floor is suspended;
  *   - user-authored messages lift, so compress reaches them with no per-message promotion act
  *     (CP-037) — except, WHILE `protectedUserMessages` IS IN FORCE, the instruction currently
  *     being executed, which compress refuses at validation (CP-037 C-4). That refusal is the
@@ -23,7 +22,7 @@
  * output bodies, system/SAMS/synthetic exclusions still apply, and already-removed bodies do
  * not return. Reset resurrects nothing and deletes no raw session record.
  *
- * The fourth lift is not reset-specific machinery: `allPromoted` means every PROMOTABLE
+ * The third lift is not reset-specific machinery: `allPromoted` means every PROMOTABLE
  * occurrence is promoted, so a class enters reset's reach the moment its own CP makes that
  * class promotable (see `allPromoted` in state/types.ts).
  *
@@ -178,7 +177,7 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // `protectedUserMessages: false` it is scoped out with the class and the current turn is
     // ordinary content — preserving pre-CP-037 behavior (CP-037 §3.4, A-7).
     state.allPromoted = true
-    // resetActive gates reset-specific behaviour (hard-floor suspension, step bypass).
+    // resetActive gates reset-specific behaviour (step bypass).
     state.resetActive = true
 
     // §5.1 item 3 — clear phase-local exit/management staleness so stale values from a prior
@@ -219,17 +218,16 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     }
 
     // CP-ctx-065 §6 — the phase this reset retargets, as it stands before reset, so an elevation
-    // that ends without completing returns it to its own reason and entry count. Null when reset
+    // that ends without completing returns it to its own reason. Null when reset
     // opens the phase itself.
     const retargetedPhase = state.contextAwareness.managementPhaseActive
-        ? { reason: state.phaseReason, entryTokenCount: state.managementEntryTokenCount }
+        ? { reason: state.phaseReason }
         : null
 
     // §5.1 item 6 — enter/retarget management. No self-activation: `activated` is a
     // prerequisite the predicate enforces, and nothing here sets it.
     state.contextAwareness.managementPhaseActive = true
     state.phaseReason = "in-session-reset"
-    state.managementEntryTokenCount = state.contextAwareness.lastTokenCount ?? 0
 
     // Reset typically starts INSIDE an already-active management phase, so
     // managementPhaseEntryThisStep is false next transform and the status line would not
@@ -252,7 +250,7 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
 
     logger.info("In-session reset initiated", {
         phaseReason: state.phaseReason,
-        entryTokens: state.managementEntryTokenCount,
+        entryTokens: state.contextAwareness.lastTokenCount,
         resetCount: state.resetCount,
         carrierCallId: invoker?.callId ?? null,
     })
@@ -260,6 +258,6 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // §7.3 — states the exact residual scope. No "all content eligible", no "bypasses all // icm-sweep-allow: all content eligible
     // protection checks", and no after-the-fact cleared-queue count (nothing is cleared).
     const message =
-        "In-session reset initiated. Outputs under tool-name or step protection are now eligible; the retention floor is suspended; all other rules unchanged. Review your context and plan before staging; `execute-management` applies the queue."
+        "In-session reset initiated. Outputs under tool-name or step protection are now eligible; all other rules unchanged. Review your context and plan before staging; `execute-management` applies the queue."
     return { success: true, message }
 }

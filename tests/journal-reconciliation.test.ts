@@ -31,7 +31,6 @@ const cfg = (): any => ({
         thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
         accumulationInterval: { cyclic: 0, optimize: 150_000 },
         assessmentStepLimit: 3,
-        hardFloor: { enabled: false, retentionPct: 0.5 },
         sunsetSteps: 6,
     },
 })

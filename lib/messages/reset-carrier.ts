@@ -254,7 +254,7 @@ function retireEndedEpisode(state: SessionState, logger: Logger): boolean {
 /**
  * End the reset ELEVATION only (CP-ctx-065 §6, P12; CP-038 QF-4's `reset` row).
  *
- * Clears reset's grants (the tool-name lift, the step-protection and floor lifts, promotions) and
+ * Clears reset's grants (the tool-name lift, step-protection lift, promotions) and
  * its staged operations, and retires the episode's record. Applied edits and earned completion
  * stay: no journal, count, evidence or settlement field is touched, so this is neither a
  * completion nor a cancellation of evidence.
@@ -264,7 +264,7 @@ function retireEndedEpisode(state: SessionState, logger: Logger): boolean {
  * erasing a fresh overflow directive.
  *
  * The phase is decided as it would be without reset. When reset retargeted a phase that was
- * already open, that phase gets back its reason and entry count and continues as ordinary
+ * already open, that phase gets back its reason and continues as ordinary
  * management: the end does not close it - closing it would strand an agent whose entry (an
  * optimize checkpoint's once-per-interval `init-management`, say) is already spent - and it does
  * not override an ordinary exit either (a turn end, say), which closes it as it would have
@@ -293,7 +293,6 @@ export function endResetElevation(
     const end: ResetEnd = { cause, retargetedPhase, discardedOps }
     if (retargetedPhase && state.contextAwareness.managementPhaseActive) {
         state.phaseReason = retargetedPhase.reason
-        state.managementEntryTokenCount = retargetedPhase.entryTokenCount
         end.phase = "restored"
     }
     state.resetEndThisPreparation = end

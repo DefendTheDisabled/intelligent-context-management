@@ -297,7 +297,6 @@ async function transformCase(
         critical: 99,
     }
     f.config.contextAwareness.accumulationInterval.optimize = 500_000
-    f.config.contextAwareness.hardFloor.enabled = false
     f.config.snapshots = "off"
     f.config.compactionReserved = 0
     ;(f.raw.at(-1)!.info as any).tokens.input = 79_999
@@ -382,7 +381,7 @@ describe("CP-ctx-067 T15/T16 — entry and hold on N", () => {
         assert.equal(f.state.assessmentCompletePending, false)
         assert.equal(f.state.accumulationCounter, 0)
         assert.equal(f.state.accumulationAnchor, 80_000)
-        assert.equal(f.state.managementEntryTokenCount, 80_000)
+        assert.equal(f.state.accumulationAnchor, 80_000, "late entry anchors ordinary, not projection, count")
         assert.equal(f.state.initManagementUsedThisEpoch, false)
         assert.ok(
             f.events.some(
@@ -469,8 +468,6 @@ describe("CP-ctx-067 T15/T16 — entry and hold on N", () => {
         f.state.contextAwareness.activated = true
         f.state.phaseHadManagementTool = true
         f.state.executeCompletedPendingExit = true
-        f.state.managementEntryTokenCount = 80_000
-        f.config.contextAwareness.hardFloor.enabled = false
         ;(f.raw.at(-1)!.info as any).tokens.input = 79_999
         for (let i = 0; i < 6; i++) {
             updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)

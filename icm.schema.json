@@ -329,25 +329,6 @@
                     "minimum": 1,
                     "description": "Maximum steps during assessment checkpoint before auto-closure"
                 },
-                "hardFloor": {
-                    "type": "object",
-                    "description": "Entry-relative hard floor prevents over-management",
-                    "additionalProperties": false,
-                    "properties": {
-                        "enabled": {
-                            "type": "boolean",
-                            "default": true,
-                            "description": "Enable entry-relative hard floor"
-                        },
-                        "retentionPct": {
-                            "type": "number",
-                            "default": 0.5,
-                            "minimum": 0,
-                            "maximum": 1,
-                            "description": "Minimum retention as fraction of tokens at management entry (0.0-1.0)"
-                        }
-                    }
-                },
                 "promotion": {
                     "type": "object",
                     "description": "Protection promotion configuration",

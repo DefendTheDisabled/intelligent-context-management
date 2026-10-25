@@ -3,6 +3,8 @@ import assert from "node:assert/strict"
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { RESET } from "../lib/prompts/_codegen/reset.generated.js"
+import { CP073_PROVENANCE } from "./cp073-prompt-fences.js"
 import { establishTestOrdinaryEpoch, establishTestAcceptedReading, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
 
 // ================================================================
@@ -74,7 +76,6 @@ function makeConfig(): any {
             thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
             accumulationInterval: { cyclic: 0, optimize: 150_000 },
             assessmentStepLimit: 6,
-            hardFloor: { enabled: true, retentionPct: 0.5 },
             promotion: { enabled: true },
             reset: { enabled: true, cyclicTriggerCount: 4 },
             sunsetSteps: 6,
@@ -1526,6 +1527,9 @@ describe("CP-036 Appendix H — the SPEC reproduces the shipped reset prompt", (
         const lines = readFileSync(path.join(REPO, "lib", "prompts", "reset.md"), "utf8").split(
             /\r?\n/,
         )
+        assert.match(lines[0], CP073_PROVENANCE, "only the latest source provenance is non-payload")
+        lines.shift()
+        assert.equal(lines.join("\n"), RESET, "whole source payload equals the generated method")
         while (lines.length && lines[lines.length - 1] === "") lines.pop()
         return lines
     }
@@ -1541,7 +1545,7 @@ describe("CP-036 Appendix H — the SPEC reproduces the shipped reset prompt", (
         return { spec, body, open }
     }
 
-    it("is content-identical to `lib/prompts/reset.md` after newline normalization", () => {
+    it("is content-identical to the reset.md payload after newline normalization", () => {
         const { spec, body, open } = located()
         assert.deepEqual(spec.slice(open + 1, open + 1 + body.length), body)
     })

@@ -13,12 +13,10 @@ const createSessionState = (): any => {
     return state
 }
 
-// Default input: below threshold (70 < 90), above floor (70 > 40),
-// no signals, no management tools.
+// Default input: below threshold (70 < 90), no signals, no management tools.
 const defaults: ExitEvaluationInput = {
     thresholdPct: 70,
     managementPhaseThreshold: 90,
-    overManagementFloor: 40,
     turnBoundaryExit: false,
     turnBoundaryGeneration: 0,
     turnBoundaryVoluntary: true,
@@ -41,14 +39,11 @@ describe("evaluateExitCondition", () => {
     // Phase 3 guard
     // ================================================================
     // SPEC §13.5.5: "Exit via exit hierarchy or explicit completion"
-    // Hard floor (Tier 1) is suspended by caller passing overManagementFloor=0.
     // Tier 2 (turn-end) and Tier 3 (sunset) still evaluate normally during reset.
     describe("Reset guard", () => {
-        it("hard floor suspended during reset (Tier 1 bypass via caller floor=0)", () => {
-            // During reset, caller passes overManagementFloor=0 — Tier 1 cannot fire.
-            // No other exit signals → no exit.
+        it("a small context without another exit signal stays open", () => {
             const result = evaluateExitCondition(
-                input({ overManagementFloor: 0, thresholdPct: 30 }),
+                input({ thresholdPct: 30 }),
             )
             assert.equal(result.shouldExit, false)
             assert.equal(result.exitTier, null)
@@ -57,7 +52,6 @@ describe("evaluateExitCondition", () => {
         it("Tier 3 sunset still fires during reset", () => {
             const result = evaluateExitCondition(
                 input({
-                    overManagementFloor: 0,
                     stepsSinceManagement: 10,
                     thresholdPct: 30,
                 }),
@@ -69,7 +63,6 @@ describe("evaluateExitCondition", () => {
         it("Tier 2 turn-end closure still fires during reset", () => {
             const result = evaluateExitCondition(
                 input({
-                    overManagementFloor: 0,
                     turnBoundaryExit: true,
                     thresholdPct: 30,
                 }),
@@ -106,12 +99,12 @@ describe("evaluateExitCondition", () => {
             assert.equal(result.exitTier, 3)
         })
 
-        it("Tier 1 hard floor still fires when below floor", () => {
+        it("a small context alone does not close when capacity management is disabled", () => {
             const result = evaluateExitCondition(
-                input({ managementPhaseThreshold: 0, thresholdPct: 30, overManagementFloor: 40 }),
+                input({ managementPhaseThreshold: 0, thresholdPct: 30 }),
             )
-            assert.equal(result.shouldExit, true)
-            assert.equal(result.exitTier, 1)
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.exitTier, null)
         })
 
         it("contrast: threshold > 0 PATH A pins above threshold; threshold 0 releases it", () => {
@@ -199,9 +192,9 @@ describe("evaluateExitCondition", () => {
             assert.equal(result.executeCompletedConsumed, true)
         })
 
-        it("runs before Tier 1 hard floor once PATH A is not active", () => {
+        it("closes even at a small count once PATH A is not active", () => {
             const result = evaluateExitCondition(
-                input({ thresholdPct: 20, overManagementFloor: 40, executeCompleted: true }),
+                input({ thresholdPct: 20, executeCompleted: true }),
             )
             assert.equal(result.exitTier, 0)
             assert.equal(result.shouldExit, true)
@@ -231,52 +224,41 @@ describe("evaluateExitCondition", () => {
     })
 
     // ================================================================
-    // Path B: Below threshold — Tier 1 (Hard Floor)
+    // CP-ctx-073: no count-only closer (below/equal/above the former 40% boundary)
     // ================================================================
-    describe("Tier 1: Hard floor", () => {
-        it("exits when below overManagementFloor", () => {
-            const result = evaluateExitCondition(input({ thresholdPct: 35 }))
-            assert.equal(result.exitTier, 1)
-            assert.equal(result.shouldExit, true)
-        })
+    describe("CP-ctx-073: numerical reduction alone is not completion", () => {
+        for (const thresholdPct of [0, 35, 39, 40, 41, 70]) {
+            it(`stays open at ${thresholdPct}% without a close signal`, () => {
+                const result = evaluateExitCondition(input({ thresholdPct }))
+                assert.equal(result.shouldExit, false)
+                assert.equal(result.exitTier, null)
+                assert.equal(result.newStepsSinceManagement, 1)
+            })
+        }
 
-        it("consumes turnBoundaryExit on hard floor exit", () => {
+        it("a low count does not preempt a matching terminal boundary", () => {
             const result = evaluateExitCondition(
                 input({ thresholdPct: 35, turnBoundaryExit: true }),
             )
-            assert.equal(result.exitTier, 1, "hard floor takes priority")
+            assert.equal(result.exitTier, 2)
             assert.equal(result.turnBoundaryConsumed, true)
         })
 
-        it("does NOT exit at exact floor boundary (40 is not < 40)", () => {
-            const result = evaluateExitCondition(input({ thresholdPct: 40 }))
-            assert.notEqual(result.exitTier, 1)
-        })
-
-        it("exits just below floor", () => {
-            const result = evaluateExitCondition(input({ thresholdPct: 39 }))
-            assert.equal(result.exitTier, 1)
-        })
-
-        it("exits at 0%", () => {
-            const result = evaluateExitCondition(input({ thresholdPct: 0 }))
-            assert.equal(result.exitTier, 1)
-        })
-
-        it("does not fire at retention 0.5 while a staged queue remains", () => {
+        it("a low count leaves a pending queue open without independent close authority", () => {
             const result = evaluateExitCondition(
-                input({ thresholdPct: 35, overManagementFloor: 40, stagedOpsEmpty: false }),
+                input({ thresholdPct: 35, stagedOpsEmpty: false }),
             )
-            assert.notEqual(result.exitTier, 1)
+            assert.equal(result.exitTier, null)
             assert.equal(result.shouldExit, false)
         })
 
-        it("does not fire at retention 1.0 while a staged queue remains", () => {
+        it("a low count cannot turn a stale boundary into exit evidence", () => {
             const result = evaluateExitCondition(
-                input({ thresholdPct: 70, overManagementFloor: 80, stagedOpsEmpty: false }),
+                input({ thresholdPct: 1, turnBoundaryExit: true, turnBoundaryGeneration: -1 }),
             )
-            assert.notEqual(result.exitTier, 1)
+            assert.equal(result.exitTier, null)
             assert.equal(result.shouldExit, false)
+            assert.equal(result.turnBoundaryConsumed, true)
         })
     })
 
@@ -514,16 +496,17 @@ describe("evaluateExitCondition", () => {
             assert.equal(without.exitTier, 3)
         })
 
-        it("does NOT override the hard floor (Tier 1 still wins)", () => {
+        it("resets sunset at a small context count too", () => {
             const result = evaluateExitCondition(
                 input({
-                    thresholdPct: 30, // below floor 40
+                    thresholdPct: 30,
                     stepsSinceManagement: 5,
                     cliManagementOccurred: true,
                 }),
             )
-            assert.equal(result.exitTier, 1, "hard floor takes priority over promote")
-            assert.equal(result.shouldExit, true)
+            assert.equal(result.exitTier, null)
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.newStepsSinceManagement, 0)
         })
 
         it("does NOT override turn-end closure (Tier 2 still fires)", () => {
@@ -543,7 +526,7 @@ describe("evaluateExitCondition", () => {
     // Tier Priority (interaction tests)
     // ================================================================
     describe("Tier priority", () => {
-        it("hard floor (T1) overrides turn boundary (T2) + sunset (T3)", () => {
+        it("turn boundary (T2) wins over sunset (T3) even at a small count", () => {
             const result = evaluateExitCondition(
                 input({
                     thresholdPct: 30,
@@ -551,7 +534,7 @@ describe("evaluateExitCondition", () => {
                     stepsSinceManagement: 10,
                 }),
             )
-            assert.equal(result.exitTier, 1, "hard floor wins")
+            assert.equal(result.exitTier, 2, "turn boundary wins")
         })
 
         it("turn boundary (T2) overrides sunset (T3)", () => {
@@ -565,7 +548,7 @@ describe("evaluateExitCondition", () => {
             assert.equal(result.exitTier, 2, "turn boundary wins")
         })
 
-        it("sunset (T3) only fires when T1 and T2 don't apply", () => {
+        it("sunset (T3) fires when T2 does not apply", () => {
             const result = evaluateExitCondition(
                 input({
                     thresholdPct: 70,
@@ -593,30 +576,26 @@ describe("evaluateExitCondition", () => {
             assert.equal(result.newStepsSinceManagement, 1)
         })
 
-        it("zero floor: everything below threshold exits via T1", () => {
+        it("a below-threshold count alone does not close", () => {
             const result = evaluateExitCondition(
                 input({
                     thresholdPct: 70,
-                    overManagementFloor: 89,
                 }),
             )
-            // 70 < 89 → hard floor fires
-            assert.equal(result.exitTier, 1)
+            assert.equal(result.exitTier, null)
         })
 
-        it("floor equals threshold: only Path A prevents exit", () => {
+        it("being just below capacity alone does not close", () => {
             const result = evaluateExitCondition(
                 input({
                     thresholdPct: 85,
                     managementPhaseThreshold: 90,
-                    overManagementFloor: 90,
                 }),
             )
-            // 85 < 90 (below threshold), 85 < 90 (below floor) → T1
-            assert.equal(result.exitTier, 1)
+            assert.equal(result.exitTier, null)
         })
 
-        it("all signals active below floor: T1 wins", () => {
+        it("terminal and sunset signals at a small count: T2 wins", () => {
             const result = evaluateExitCondition(
                 input({
                     thresholdPct: 20,
@@ -624,7 +603,7 @@ describe("evaluateExitCondition", () => {
                     stepsSinceManagement: 100,
                 }),
             )
-            assert.equal(result.exitTier, 1)
+            assert.equal(result.exitTier, 2)
         })
 
         it("stepsSinceManagement at exactly sunsetTurns with no increment", () => {
@@ -672,7 +651,6 @@ describe("C3 hooks-level: exit runs for an active phase when managementPhaseThre
             thresholds: { advisory: 0, managementPhase, critical: 0 },
             accumulationInterval: { cyclic: 0, optimize: 150_000 },
             assessmentStepLimit: 6,
-            hardFloor: { enabled: false, retentionPct: 0.5 }, // overManagementFloor = 0 → no Tier 1
             sunsetSteps: 6,
             modeAutoThreshold: 300_000,
         },
@@ -800,28 +778,25 @@ describe("CP-042 integrated incident sequences", () => {
         assert.equal(stale.exitTier, null)
     })
 
-    it("execute then restage blocks Tier 1 at retention 0.5 and 1.0", () => {
-        for (const retentionPct of [0.5, 1] as const) {
+    it("execute then restage preserves the queue at low and high below-capacity counts", () => {
+        for (const thresholdPct of [1, 35, 75]) {
             const state = createSessionState()
             state.contextAwareness.managementPhaseActive = true
-            state.managementEntryTokenCount = 800_000
             stageOperation(state, pruneDraft("call-first", 200_000))
             applyStagedQueue(state, [], queueLogger)
             stageOperation(state, pruneDraft("call-new-tail", 50_000))
 
-            const overManagementFloor = (state.managementEntryTokenCount * retentionPct) / 10_000
             const result = evaluateExitCondition(
                 input({
-                    thresholdPct: overManagementFloor - 5,
-                    overManagementFloor,
+                    thresholdPct,
                     executeCompleted: true,
                     stagedOpsEmpty: state.stagedOps.length === 0,
                 }),
             )
             assert.equal(state.stagedOps.length, 1)
-            assert.equal(result.shouldExit, false, `retention ${retentionPct}`)
-            assert.equal(result.exitTier, null, `retention ${retentionPct}`)
-            assert.equal(result.executeCompletedConsumed, false, `retention ${retentionPct}`)
+            assert.equal(result.shouldExit, false, `context ${thresholdPct}%`)
+            assert.equal(result.exitTier, null, `context ${thresholdPct}%`)
+            assert.equal(result.executeCompletedConsumed, false, `context ${thresholdPct}%`)
         }
     })
 })

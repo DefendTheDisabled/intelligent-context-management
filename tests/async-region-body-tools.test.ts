@@ -88,7 +88,6 @@ function makeConfig(overrides: any = {}): any {
         ...rest,
         contextAwareness: {
             enabled: true,
-            hardFloor: { enabled: false, retentionPct: 0.5 },
             stepProtection: 0,
             promotion: { enabled: true },
             ...ctxOverrides,
@@ -214,7 +213,6 @@ function scenario(
     state.contextAwareness.usableCapacity = 1_000
     state.modelContextLimit = 1_000
     state.modelInputLimit = 1_000
-    state.managementEntryTokenCount = 800
     state.messageRefs.byRef.set("msg0002", callback.info.id)
     state.messageRefs.byRef.set("msg0003", messages[3]?.info.id ?? "absent")
     if (opts.withToolOutput) state.manageableIdMap.set(TOOL_REF, TOOL_CALL)

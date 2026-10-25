@@ -123,7 +123,7 @@ after(() => __setPhysicalWriteForTests(null))
  *
  * Only GENUINE divergences from the shipped default are assigned. The predecessor literal
  * additionally restated `manageNotification`, `manageNotificationType`, `protectedFilePatterns`,
- * `protectedUserMessages`, every `thresholds`/`accumulationInterval`/`hardFloor`/`promotion`/
+ * `protectedUserMessages`, every `thresholds`/`accumulationInterval`/`promotion`/
  * `reset` value, `sunsetSteps`, `modeAutoThreshold`, the three tool permission blocks, top-level
  * `stepProtection` and `hostPermissions` — all byte-identical to the default — while OMITTING
  * `overflowProtection`, `statusInjection`, `positionHints`, `capacityListRefresh`,
@@ -224,7 +224,6 @@ function stateFor(messages: any[], config: any = makeConfig()): any {
     state.contextAwareness.usableCapacity = 10_000
     state.modelContextLimit = 10_000
     state.modelInputLimit = 10_000
-    state.managementEntryTokenCount = 8_000
     messages.forEach((m, i) => {
         const ref = `msg${String(i).padStart(4, "0")}`
         state.messageRefs.byRef.set(ref, m.info.id)

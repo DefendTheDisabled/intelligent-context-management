@@ -1485,7 +1485,6 @@ export function enterCapacityPhaseOnFigure(
     state.assessmentStepCounter = 0
     state.assessmentCompletePending = false
     state.accumulationCounter = 0
-    state.managementEntryTokenCount = storedCount
     state.accumulationAnchor = storedCount
     state.accumulationNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
     state.initManagementUsedThisEpoch = false
@@ -1578,7 +1577,6 @@ export function applyContextUsageTransition(
     state.assessmentCheckpointActive = phase.assessmentCheckpointActive
     state.checkpointEpoch = phase.checkpointEpoch
     state.initManagementUsedThisEpoch = phase.initManagementUsedThisEpoch
-    state.managementEntryTokenCount = phase.managementEntryTokenCount
     state.assessmentStepCounter = phase.assessmentStepCounter
     state.assessmentCompletePending = phase.assessmentCompletePending
     state.phaseReason = phase.phaseReason
@@ -1665,15 +1663,12 @@ function logContextUsage(
         const tierName =
             diag.exitTier === 0
                 ? "execute-management completion"
-                : diag.exitTier === 1
-                  ? "over-management floor"
-                  : diag.exitTier === 2
-                    ? "turn-end closure"
-                    : "within-turn sunset"
+                : diag.exitTier === 2
+                  ? "turn-end closure"
+                  : "within-turn sunset"
         logger.info(`Management cycle ended — ${tierName}`, {
             thresholdPct: diag.thresholdPct,
             exitTier: diag.exitTier,
-            ...(diag.exitTier === 1 ? { overManagementFloor: diag.overManagementFloor } : {}),
             ...(diag.exitTier === 3 ? { stepsSinceManagement: phase.stepsSinceManagement } : {}),
         })
     }

@@ -192,7 +192,6 @@ function scene() {
     state.contextAwareness.usableCapacity = 1_000_000
     state.contextAwareness.lastTokenCount = 950_000
     state.contextAwareness.lastUsagePct = 95
-    state.managementEntryTokenCount = 950_000
     state.resolvedMode = "optimize"
     messages.forEach((m, i) => {
         const ref = `msg${String(i).padStart(4, "0")}`
@@ -256,7 +255,6 @@ function syncCollisionScene(
     state.contextAwareness.usableCapacity = 1_000_000
     state.contextAwareness.lastTokenCount = 950_000
     state.contextAwareness.lastUsagePct = 95
-    state.managementEntryTokenCount = 950_000
     state.resolvedMode = "optimize"
     for (const callID of [...parentCallIDs, "toolu_removable01"]) {
         state.toolParameters.set(callID, {

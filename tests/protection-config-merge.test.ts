@@ -47,6 +47,7 @@ function loadThreeLayers(
     globalConfig: ConfigLayer,
     configDirConfig: ConfigLayer,
     projectConfig: ConfigLayer,
+    toasts: any[] = [],
 ): ReturnType<typeof configApi.getConfig> {
     writeLayer(GLOBAL_CONFIG_PATH, globalConfig)
     writeLayer(join(TEST_CONFIG_DIR, "icm.jsonc"), configDirConfig)
@@ -56,7 +57,7 @@ function loadThreeLayers(
 
     return configApi.getConfig({
         directory: project,
-        client: { tui: { showToast: () => Promise.resolve() } },
+        client: { tui: { showToast: (toast: any) => { toasts.push(toast); return Promise.resolve() } } },
     } as any)
 }
 
@@ -80,6 +81,48 @@ function assertProtectionLists(
 }
 
 describe("CP-ctx-054 tool-name protection list layering", () => {
+    it("CP-ctx-073: retired floor blocks warn and are ignored in all three real loader layers", (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] })
+        const blocks = [
+            { enabled: true, retentionPct: 0.5 },
+            { enabled: false, retentionPct: 1 },
+            { enabled: "malformed", retentionPct: "obsolete" },
+        ]
+        // Rotate each obsolete form through global, configDir and project, preserving independent
+        // neighboring leaves and precedence. This is the real loader, not a default-only check.
+        for (let rotation = 0; rotation < blocks.length; rotation++) {
+            const toasts: any[] = []
+            const config = loadThreeLayers(
+                { contextAwareness: { hardFloor: blocks[rotation],
+                    thresholds: { advisory: 11, managementPhase: 81, critical: 97 } } },
+                { contextAwareness: { hardFloor: blocks[(rotation + 1) % 3],
+                    thresholds: { managementPhase: 87 }, sunsetSteps: 9 } },
+                { contextAwareness: { hardFloor: blocks[(rotation + 2) % 3],
+                    thresholds: { critical: 96 }, assessmentStepLimit: 8 } },
+                toasts,
+            )
+            assert.equal(Object.hasOwn(config.contextAwareness, "hardFloor"), false)
+            assert.deepEqual(config.contextAwareness.thresholds,
+                { advisory: 11, managementPhase: 87, critical: 96 })
+            assert.equal(config.contextAwareness.sunsetSteps, 9)
+            assert.equal(config.contextAwareness.assessmentStepLimit, 8)
+            t.mock.timers.tick(7000)
+            assert.equal(toasts.length, 3, "each config layer used its ordinary warning path")
+            for (const toast of toasts) {
+                assert.equal(toast.body.variant, "warning")
+                assert.match(toast.body.message, /Unknown keys: contextAwareness\.hardFloor/)
+                assert.doesNotMatch(toast.body.message, /expected boolean|expected number/)
+            }
+        }
+        const keys = configApi.getInvalidConfigKeys({ contextAwareness: {
+            sunsetSteps: 9, sunsetStep: 9, hardFloor: blocks[0],
+        } })
+        assert.ok(keys.includes("contextAwareness.sunsetStep"), "confusable unknown is rejected")
+        assert.ok(!keys.includes("contextAwareness.sunsetSteps"), "recognized neighbor is accepted")
+        assert.ok(keys.includes("contextAwareness.hardFloor.enabled"))
+        assert.ok(keys.includes("contextAwareness.hardFloor.retentionPct"))
+    })
+
     it("inherits shipped defaults when every layer omits the keys", () => {
         const config = loadThreeLayers({}, {}, {})
 

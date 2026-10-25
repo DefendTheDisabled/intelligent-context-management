@@ -31,6 +31,8 @@ import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.j
 import { addCompressedBlockHeader } from "../lib/tools/compress-utils.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
 import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
+import { countedQueueTotal } from "../lib/tools/queue-result.js"
+import { formatSignedTopologyTokens, formatTopologyTokens } from "../lib/messages/topology-surface.js"
 
 /**
  * CP-ctx-058 §5.3 step 4 — `stagedExecuteFixture`'s compress, pinned so its expectations stay
@@ -60,11 +62,8 @@ const noopLogger: any = {
 /**
  * CP-ctx-057 C2.4 — COMPOSITION notes only, and the scoping is load-bearing.
  *
- * `buildQueuedProjectionLines` emits its own line beginning "Note:" — the over-management floor
- * advisory — so filtering on that prefix alone sweeps in an unrelated message. That made a first
- * draft of these assertions wrong in both directions: the equality checks picked up the advisory,
- * and the silence checks failed against it. Every composition note names the ref it is about;
- * the advisory names a percentage and no ref. That is the discriminator.
+ * Every composition note names the ref it concerns. Keep that scope independent of any other
+ * result text: these assertions pin queue composition, not the complete staging-result contract.
  */
 function compositionNotes(result: string): string[] {
     return result.split("\n").filter((line: string) => /^Note: .*msg\d{4}/.test(line))
@@ -81,7 +80,6 @@ function makeConfig(overrides: any = {}): any {
         compactionAuto: false,
         contextAwareness: {
             enabled: true,
-            hardFloor: { enabled: true, retentionPct: 0.5 },
             stepProtection: 0,
             promotion: { enabled: true },
             ...overrides.contextAwareness,
@@ -155,7 +153,6 @@ function makeState(callID = "call_read01aaaa", ref = "msg0001-read01", tool = "r
     state.contextAwareness.usableCapacity = 1_000
     state.modelContextLimit = 1_000
     state.modelInputLimit = 1_000
-    state.managementEntryTokenCount = 800
     state.manageableIdMap.set(ref, callID)
     state.manageableIdMapFrozen = true
     state.toolParameters.set(callID, {
@@ -318,6 +315,34 @@ function compressMessages(
         assistantMessage([text("second range message")], "a2", 300),
     ]
 }
+
+describe("CP-ctx-073: all staging families retain quantities without floor advice", () => {
+    for (const mode of ["optimize", "cyclic", "compact"] as const) {
+        for (const family of ["prune", "extract-distill", "compress"] as const) {
+            it(`${mode}: ${family} operation relief and exact shared queue projection`, async () => {
+                const state = makeState()
+                state.resolvedMode = mode
+                const config = makeConfig()
+                const messages = compressMessages()
+                const { result } = family === "prune"
+                    ? await runPrune(state, messages, config)
+                    : family === "extract-distill"
+                      ? await runDistill(state, messages, config)
+                      : await runCompress(state, messages, config)
+                assert.equal(state.stagedOps.length, 1, "the real tool staged")
+                const planned = countedQueueTotal(state, messages)
+                const after = Math.max(0, 800 - planned)
+                assert.deepEqual(result.split("\n").filter((line: string) =>
+                    /^(Queue:|Projected after execution:|Currently:)/.test(line)), [
+                    `Queue: 1 operation, ~${formatSignedTopologyTokens(planned)} planned.`,
+                    `Projected after execution: ~${Math.round(after / 10)}% (~${formatTopologyTokens(1000 - after)} before model input limit) — currently ~80%.`,
+                ])
+                assert.match(result, /Planned reduction: ~/)
+                assert.doesNotMatch(result, /over-management floor|over-managed|Trim or proceed/)
+            })
+        }
+    }
+})
 
 describe("prune tool staging", () => {
     it("queues validated prune decisions without changing rendered context or arming baselines", async () => {
@@ -513,13 +538,10 @@ describe("extract-distill tool staging", () => {
         assert.equal(state.stagedOps.some((op: any) => op.tool === "extract-distill"), true)
     })
 
-    it("reports floor advisory from the entry-relative over-management floor", async () => {
+    it("reports the existing projection without an over-management advisory", async () => {
         const state = makeState()
         state.contextAwareness.lastTokenCount = 800
-        state.managementEntryTokenCount = 1_000
-        const config = makeConfig({
-            contextAwareness: { hardFloor: { enabled: true, retentionPct: 0.9 } },
-        })
+        const config = makeConfig()
         const messages = [
             userMessage(),
             assistantMessage([toolPart("call_read01aaaa", "read", "ORIGINAL CONTENT ".repeat(200))]),
@@ -527,7 +549,8 @@ describe("extract-distill tool staging", () => {
 
         const { result } = await runDistill(state, messages, config)
 
-        assert.match(result, /below this cycle's over-management floor \(~90%\)/)
+        assert.match(result, /Projected after execution:/)
+        assert.doesNotMatch(result, /over-management floor|over-managed|Trim or proceed/)
     })
 
     it("surfaces extract-distill validation failures at queue time", async () => {

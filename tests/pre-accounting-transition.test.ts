@@ -43,7 +43,7 @@ const noopLogger: any = {
     error() {},
 }
 
-const cfg = (managementPhase = 90, hardFloor = false): any => ({
+const cfg = (managementPhase = 90): any => ({
     contextAwareness: {
         enabled: true,
         mode: "optimize",
@@ -51,7 +51,6 @@ const cfg = (managementPhase = 90, hardFloor = false): any => ({
         thresholds: { advisory: 0, managementPhase, critical: 94 },
         accumulationInterval: { cyclic: 0, optimize: 150_000 },
         assessmentStepLimit: 3,
-        hardFloor: { enabled: hardFloor, retentionPct: 0.5 },
         sunsetSteps: 6,
     },
 })
@@ -280,7 +279,6 @@ const APPLIER_OWNED = new Set([
     "assessmentCheckpointActive",
     "checkpointEpoch",
     "initManagementUsedThisEpoch",
-    "managementEntryTokenCount",
     "assessmentStepCounter",
     "assessmentCompletePending",
     "phaseReason",
@@ -425,7 +423,6 @@ describe("CP-038 §14 — full resulting-state equality", () => {
             assessmentCheckpointActive: false,
             checkpointEpoch: 0,
             initManagementUsedThisEpoch: false,
-            managementEntryTokenCount: 0,
             assessmentStepCounter: 0,
             assessmentCompletePending: false,
             phaseReason: null,
@@ -468,7 +465,7 @@ describe("CP-038 §14 — full resulting-state equality", () => {
         assert.equal(t.resultingContextAwareness.managementPhaseActive, true)
         assert.equal(t.resultingContextAwareness.criticalActive, true) // 95 >= 94
         assert.equal(t.resultingPhaseState.phaseReason, "capacity-threshold")
-        assert.equal(t.resultingPhaseState.managementEntryTokenCount, 950_000)
+        assert.equal(t.resultingAccumulation.anchor, 950_000)
         assert.equal(t.resultingPhaseState.initManagementUsedThisEpoch, false)
         assert.equal(t.resultingAccumulation.counter, 0)
         assert.equal(t.resultingAccumulation.anchor, 950_000)
@@ -836,14 +833,13 @@ describe("CP-038 §14 — exact lastExitTier per exit tier", () => {
         assert.equal(t.resultingPhaseState.executeCompletedPendingExit, false)
     })
 
-    it("Tier 1 — over-management floor", () => {
-        const config = cfg(0, true)
+    it("CP-ctx-073 — a large-to-small reading alone does not close", () => {
+        const config = cfg(0)
         const state = activePhase(config)
-        // floor = 900_000 * 0.5 = 450_000 → 45% ; reading 100_000 → 10% < 45%
-        state.managementEntryTokenCount = 900_000
         const t = (reconcile(state, config, msgs(100_000)) as any).transition as ContextUsageTransition
-        assert.equal(t.resultingPhaseState.lastExitTier, 1)
-        assert.equal(t.resultingPhaseState.cooldownPending, true)
+        assert.equal(t.resultingContextAwareness.count.count, 100_000)
+        assert.equal(t.resultingPhaseState.lastExitTier, null)
+        assert.equal(t.resultingPhaseState.cooldownPending, false)
     })
 
     it("Tier 2 — turn-end closure, with the admitted grade retained", () => {
@@ -928,7 +924,6 @@ describe("CP-038 PA-2 — applyContextUsageTransition writes verbatim", () => {
                 assessmentCheckpointActive: true,
                 checkpointEpoch: 4,
                 initManagementUsedThisEpoch: true,
-                managementEntryTokenCount: 55,
                 assessmentStepCounter: 2,
                 assessmentCompletePending: true,
                 phaseReason: "capacity-threshold",
@@ -957,7 +952,6 @@ describe("CP-038 PA-2 — applyContextUsageTransition writes verbatim", () => {
         assert.equal(state.accumulationNeedsDerive, true)
         assert.equal(state.accumulationAnchorNeedsReset, true)
         assert.equal(state.checkpointEpoch, 4)
-        assert.equal(state.managementEntryTokenCount, 55)
         assert.equal(state.phaseReason, "capacity-threshold")
         assert.equal(state.turnBoundaryGeneration, 8)
         assert.equal(state.lastExitTier, 2)

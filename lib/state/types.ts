@@ -995,8 +995,6 @@ export interface SessionState {
      * no init-management is outstanding. Lifecycle: `lib/state/init-control.ts` (DD-40).
      */
     initControlRecord: InitControlRecord | null
-    /** Tokens at management phase entry — feeds entry-relative hard floor */
-    managementEntryTokenCount: number
     /** Steps since assessment checkpoint started; closes at assessmentStepLimit */
     assessmentStepCounter: number
     /** Triggers assessment-complete closure notice on next hook call */
@@ -1016,7 +1014,7 @@ export interface SessionState {
      * True during in-session reset — lifts protected-TOOL-NAME checks for existing outputs,
      * so items those rules protected become eligible. It means every PROMOTABLE occurrence is
      * promoted, so each class enters its reach when its own CP makes that class promotable.
-     * Reset's other two lifts are `resetActive`'s (§5.2).
+     * Reset's step-protection lift is `resetActive`'s (§5.2).
      *
      * This said "bypasses all protection checks" until CP-036. That was false (R-7) and is // icm-sweep-allow: bypasses all protection
      * the exact overclaim §7.6 forbids: output-level file-path guards, system/SAMS/synthetic
@@ -1025,9 +1023,8 @@ export interface SessionState {
      */
     allPromoted: boolean
     /**
-     * True during in-session reset — gates reset's other two lifts (§5.2): the per-cycle
-     * retention floor computes 0, and step protection is bypassed so recently produced
-     * outputs are eligible. Distinct from `allPromoted`, which carries the tool-name lift;
+     * True during in-session reset — bypasses step protection so recently produced outputs
+     * are eligible (§5.2). Distinct from `allPromoted`, which carries the tool-name lift;
      * reset sets both, but they are not interchangeable.
      */
     resetActive: boolean
@@ -1057,7 +1054,7 @@ export interface SessionState {
      *  May be resolved by the messages-transform limit prerequisite before the system hook; otherwise
      *  undefined until an accepted system prompt handler runs. Used by updateContextUsage. */
     resolvedMode: ManagementMode | undefined
-    /** Exit tier that triggered management phase exit (1=hard floor, 2=turn-end, 3=sunset).
+    /** Exit tier that triggered management phase exit (0=execute, 2=turn-end, 3=sunset).
      *  null when not exiting. Typed `ExitTier` rather than `number` so an out-of-domain
      *  value cannot reach the applier or the exit logic (CP-038 §2.8, F-45). */
     lastExitTier: ExitTier
@@ -1357,7 +1354,7 @@ export interface ResetCarrierRecord {
     presentationPending: boolean
     /**
      * The management phase this reset retargeted, or null when reset opened the phase itself.
-     * An elevation that ends without completing returns that phase to its reason and entry count
+     * An elevation that ends without completing returns that phase to its reason
      * and does not close it; the ordinary exit rules govern it from there (§6: the phase is
      * decided as it would be without reset).
      */
@@ -1367,7 +1364,6 @@ export interface ResetCarrierRecord {
 /** CP-ctx-065 §6 - the phase a reset entered inside, as it stood before reset retargeted it. */
 export interface RetargetedPhase {
     reason: PhaseReason
-    entryTokenCount: number
 }
 
 /** CP-ctx-065 §6 / CP-038 QF-4 - why a reset elevation ended without completing. */
@@ -2185,7 +2181,7 @@ export type OperationClassification =
  * CP-038 §2.8 says to "import the named type if defined"; two identical declarations
  * would be a drift seam between same-named exports, so there is exactly one.
  */
-export type ExitTier = 0 | 1 | 2 | 3 | null
+export type ExitTier = 0 | 2 | 3 | null
 
 export interface ProviderReadingIdentity {
     messageId: string
@@ -2677,7 +2673,6 @@ export interface ContextUsageTransition {
         assessmentCheckpointActive: boolean
         checkpointEpoch: number
         initManagementUsedThisEpoch: boolean
-        managementEntryTokenCount: number
         assessmentStepCounter: number
         assessmentCompletePending: boolean
         phaseReason: PhaseReason

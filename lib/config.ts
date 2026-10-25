@@ -54,11 +54,6 @@ export interface AccumulationInterval {
     compact: number // default 250000; zero disables checkpoints, not manual entry
 }
 
-export interface HardFloor {
-    enabled: boolean
-    retentionPct: number // entry-relative (default 0.50)
-}
-
 export interface PromotionConfig {
     enabled: boolean
 }
@@ -130,7 +125,6 @@ export interface ContextAwarenessConfig {
     accumulationInterval: AccumulationInterval
     compactThreshold?: CompactThreshold
     assessmentStepLimit: number
-    hardFloor: HardFloor
     promotion: PromotionConfig
     reset: ResetConfig
     overflowProtection: OverflowProtectionConfig
@@ -326,9 +320,6 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.compactThreshold.percent",
     "contextAwareness.compactThreshold.reserveTokens",
     "contextAwareness.assessmentStepLimit",
-    "contextAwareness.hardFloor",
-    "contextAwareness.hardFloor.enabled",
-    "contextAwareness.hardFloor.retentionPct",
     "contextAwareness.promotion",
     "contextAwareness.promotion.enabled",
     "contextAwareness.reset",
@@ -1167,27 +1158,6 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 })
             }
         }
-        // hardFloor
-        if (contextAwareness.hardFloor) {
-            const hf = contextAwareness.hardFloor
-            if (hf.enabled !== undefined && typeof hf.enabled !== "boolean") {
-                errors.push({
-                    key: "contextAwareness.hardFloor.enabled",
-                    expected: "boolean",
-                    actual: typeof hf.enabled,
-                })
-            }
-            if (
-                hf.retentionPct !== undefined &&
-                (typeof hf.retentionPct !== "number" || hf.retentionPct < 0 || hf.retentionPct > 1)
-            ) {
-                errors.push({
-                    key: "contextAwareness.hardFloor.retentionPct",
-                    expected: "number between 0.0 and 1.0",
-                    actual: String(hf.retentionPct),
-                })
-            }
-        }
         // promotion
         if (contextAwareness.promotion) {
             if (
@@ -1373,7 +1343,6 @@ export const defaultConfig: PluginConfig = {
         },
         accumulationInterval: { cyclic: 0, optimize: 150000, compact: 250000 },
         assessmentStepLimit: 6,
-        hardFloor: { enabled: true, retentionPct: 0.5 },
         promotion: { enabled: true },
         reset: { enabled: true, cyclicTriggerCount: 4 },
         overflowProtection: {
@@ -2239,10 +2208,6 @@ function mergeContextAwareness(
             ? (parseCompactThreshold(override.compactThreshold) ?? base.compactThreshold)
             : base.compactThreshold,
         assessmentStepLimit: override.assessmentStepLimit ?? base.assessmentStepLimit,
-        hardFloor: {
-            enabled: override.hardFloor?.enabled ?? base.hardFloor.enabled,
-            retentionPct: override.hardFloor?.retentionPct ?? base.hardFloor.retentionPct,
-        },
         promotion: {
             enabled: override.promotion?.enabled ?? base.promotion.enabled,
         },
@@ -2383,7 +2348,6 @@ export function deepCloneConfig(config: PluginConfig): PluginConfig {
             accumulationInterval: { ...config.contextAwareness.accumulationInterval },
             compactThreshold: parseCompactThreshold(config.contextAwareness.compactThreshold),
             assessmentStepLimit: config.contextAwareness.assessmentStepLimit,
-            hardFloor: { ...config.contextAwareness.hardFloor },
             promotion: { ...config.contextAwareness.promotion },
             reset: { ...config.contextAwareness.reset },
             overflowProtection: {

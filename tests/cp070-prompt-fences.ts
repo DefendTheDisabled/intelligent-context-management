@@ -8,6 +8,8 @@
  * `proposed` is its approved replacement.
  */
 
+import { beforeCp073 } from "./cp073-prompt-fences"
+
 export interface Cp070Fence {
     /** The CP section, e.g. "3.1". */
     section: string
@@ -82,7 +84,7 @@ export const CP070_C1_DELETED_SENTENCE = "Start from recent material unless deep
  * `cp070-prompt-contract.test.ts` independently pins that it is present where it must be.
  */
 export function beforeCp070(text: string): string {
-    let out = text
+    let out = beforeCp073(text)
     for (const fence of [...CP070_FENCES].reverse()) {
         out = out.replace(fence.proposed, () => fence.current)
     }

@@ -176,7 +176,6 @@ function stateFor(messages: any[]): any {
     state.contextAwareness.usableCapacity = 218_000
     state.modelContextLimit = 250_000
     state.modelInputLimit = 0
-    state.managementEntryTokenCount = 200_000
     state.resolvedMode = "optimize"
     acceptReading(state, messages, 200_000)
     messages.forEach((m, i) => {
@@ -495,7 +494,6 @@ function stateWithRealMap(messages: any[], config: any): any {
     state.contextAwareness.usableCapacity = 218_000
     state.modelContextLimit = 250_000
     state.modelInputLimit = 0
-    state.managementEntryTokenCount = 200_000
     state.resolvedMode = "optimize"
     state.phaseReason = "agent-initiated"
     acceptReading(state, messages, 200_000)

@@ -129,7 +129,6 @@ function makeConfig(opts: { prune: boolean; distill: boolean }): any {
             thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
             accumulationInterval: { cyclic: 0, optimize: 150_000 },
             assessmentStepLimit: 6,
-            hardFloor: { enabled: true, retentionPct: 0.5 },
             promotion: { enabled: true },
             reset: { enabled: true, cyclicTriggerCount: 4 },
             sunsetSteps: 6,
@@ -481,7 +480,6 @@ function regionScene() {
     state.contextAwareness.usableCapacity = 1_000_000
     state.contextAwareness.lastTokenCount = 950_000
     state.contextAwareness.lastUsagePct = 95
-    state.managementEntryTokenCount = 950_000
     state.resolvedMode = "optimize"
     messages.forEach((m, i) => {
         const ref = `msg${String(i).padStart(4, "0")}`

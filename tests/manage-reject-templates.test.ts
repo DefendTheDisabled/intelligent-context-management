@@ -65,7 +65,6 @@ function makeConfig(overrides: any = {}): any {
         ...rest,
         contextAwareness: {
             enabled: true,
-            hardFloor: { enabled: false, retentionPct: 0.5 },
             stepProtection: 0,
             // `handlePromote` gates on this before anything else; omitting it makes every
             // promote fixture throw at entry rather than exercise a branch.
@@ -176,7 +175,6 @@ function makeState(opts: { tool?: string; mapped?: boolean; mapTo?: string } = {
     state.contextAwareness.usableCapacity = 1_000
     state.modelContextLimit = 1_000
     state.modelInputLimit = 1_000
-    state.managementEntryTokenCount = 800
     if (opts.mapped !== false) state.manageableIdMap.set(REF, opts.mapTo ?? CALL)
     state.manageableIdMapFrozen = true
     // Seeding `toolParameters` here would be theatre: `syncToolCache` runs inside the tool

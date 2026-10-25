@@ -1,5 +1,7 @@
 # Intelligent Context Management (ICM)
 
+Edited by: Partner-GPT 2026-10-25T01:08-05:00 — CP-ctx-073 candidate: remove only compact's obsolete no-hard-floor distinction; no production adoption or unrelated README refresh.
+
 Edited by: Partner-GPT 2026-10-19T17:41-05:00 — CP-ctx-072 audit C-2: logging recreates deleted folders with owner-only modes, including any missing ancestors.
 
 Edited by: Principal-Opus 2026-10-13T22:51-05:00 — CP-ctx-070: optimize also prepares the whole working model when it manages.
@@ -434,8 +436,8 @@ window and auto cutoff; a mode-only change does not apply/discard the queue or l
 Compact prepares the whole working context with the ordinary selective tools, reviews one staged
 queue and applies it once. It defaults to `accumulationInterval.compact: 250000`; zero disables
 checkpoints, not manual work-phase entry. Optional `compactThreshold` is exactly `{ percent: N }`
-or `{ reserveTokens: N }`; absent it inherits the management percentage. Compact has no hard floor
-or six-step sunset; below capacity it closes on execute (empty included) or a qualified turn end.
+or `{ reserveTokens: N }`; absent it inherits the management percentage. Compact has no six-step
+sunset; below capacity it closes on execute (empty included) or a qualified turn end.
 
 Compact requires effective host `notices.requestOnly: "refuse"` and a full notice-aware host.
 On allow/missing policy it runs optimize with one warning instead. Refusal stores one composed

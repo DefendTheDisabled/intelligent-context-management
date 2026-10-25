@@ -67,7 +67,6 @@ function setup() {
     const config = deepCloneConfig(defaultConfig)
     config.snapshots = "off"
     config.contextAwareness.mode = "optimize"
-    config.contextAwareness.hardFloor.enabled = false
     const state = createTestSessionState()
     state.sessionId = "ses_removal"
     state.agentName = "test"

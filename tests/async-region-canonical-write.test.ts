@@ -582,7 +582,6 @@ describe("CP-040 B5 — END TO END: agent ref → real tool → real compile →
         commands: { enabled: true, protectedTools: [] },
         contextAwareness: {
             enabled: true,
-            hardFloor: { enabled: false, retentionPct: 0.5 },
             stepProtection: 0,
             promotion: { enabled: true },
         },
@@ -624,7 +623,6 @@ describe("CP-040 B5 — END TO END: agent ref → real tool → real compile →
         state.contextAwareness.usableCapacity = 1_000
         state.modelContextLimit = 1_000
         state.modelInputLimit = 1_000
-        state.managementEntryTokenCount = 800
         state.messageRefs.byRef.set("msg0002", callbackId)
         state.manageableIdMapFrozen = true
         // `allPromoted` means every PROMOTABLE occurrence; a region enters reach by being
@@ -929,7 +927,6 @@ describe("CP-ctx-057 C3 — a produced region record, then changed callback byte
         commands: { enabled: true, protectedTools: [] },
         contextAwareness: {
             enabled: true,
-            hardFloor: { enabled: false, retentionPct: 0.5 },
             stepProtection: 0,
             promotion: { enabled: true },
         },
@@ -992,7 +989,6 @@ describe("CP-ctx-057 C3 — a produced region record, then changed callback byte
         state.contextAwareness.usableCapacity = 1_000
         state.modelContextLimit = 1_000
         state.modelInputLimit = 1_000
-        state.managementEntryTokenCount = 800
         state.messageRefs.byRef.set("msg0002", callbackId)
         state.manageableIdMapFrozen = true
         state.promotedCallIds.add(regionGrantKey(callbackId, callbackPartId, "task_result"))

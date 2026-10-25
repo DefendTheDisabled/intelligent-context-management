@@ -33,7 +33,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8").replace(/\r\n/g, "\n")
 const count = (haystack: string, needle: string): number => haystack.split(needle).length - 1
 
-/** Compaction off, so the boundary is the display ceiling; no hard floor, so no floor note. */
+/** Compaction off, so the boundary is the display ceiling. */
 function displayConfig(): any {
     return {
         compactionAuto: false,
@@ -79,7 +79,6 @@ function queueState(): any {
     state.modelContextLimit = 1_000_000
     state.modelInputLimit = 1_000_000
     state.contextAwareness.lastTokenCount = 240_000
-    state.managementEntryTokenCount = 0
     state.contextAwareness.lastTokenCountProvenance = "measured"
     return state
 }

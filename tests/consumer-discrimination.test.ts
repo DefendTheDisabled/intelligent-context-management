@@ -704,7 +704,6 @@ describe("BOUNDARY-ORDER CONTROL — boundary 1 vs boundary 4 across an overflow
         // replace drops excludedTools/reachBackstopPct/etc. that classifyRecoveryTier reads
         // once overflow genuinely triggers and candidate collection runs.
         cfg.contextAwareness.overflowProtection.enabled = true
-        cfg.contextAwareness.hardFloor = { enabled: true, retentionPct: 0.5 }
         cfg.contextAwareness.stepProtection = 0
         cfg.tools.settings.protectedTools = ["task"]
         cfg.tools.compress.permission = "ask"

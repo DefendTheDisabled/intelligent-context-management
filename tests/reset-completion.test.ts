@@ -103,7 +103,6 @@ function makeConfig(): any {
             thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
             accumulationInterval: { cyclic: 0, optimize: 150_000 },
             assessmentStepLimit: 6,
-            hardFloor: { enabled: true, retentionPct: 0.5 },
             promotion: { enabled: true },
             reset: { enabled: true, cyclicTriggerCount: 4 },
             sunsetSteps: 6,
@@ -709,8 +708,8 @@ describe("CP-036 UD-R4(B) — a newer staged tail defers completion and every pa
     })
 
     it("the GUARD: even reached directly, the close branch holds instead of completing", () => {
-        // Defence in depth for a state the upstream resolver currently prevents: Tier 0 and
-        // Tier 1 both require an empty queue, and Tier 2/3 are held above. §14.1 makes a
+        // Defence in depth for a state the upstream resolver currently prevents: Tier 0
+        // requires an empty queue, and Tier 2/3 are held above. §14.1 makes a
         // discarded, stranded, or phase-closing tail a merge blocker, and today that guarantee
         // lives entirely in `resolvePostOverflowDisposition` — the arrangement that breaks
         // silently when one of the two functions is refactored. Constructed deliberately: this

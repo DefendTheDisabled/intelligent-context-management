@@ -86,7 +86,6 @@ function setup() {
     const config = deepCloneConfig(defaultConfig)
     config.snapshots = "off"
     config.contextAwareness.mode = "optimize"
-    config.contextAwareness.hardFloor.enabled = false
     const state = createTestSessionState()
     state.sessionId = "ses_delivery"
     state.agentName = "test"
@@ -495,11 +494,10 @@ describe("CP065 stored delivery — cadence and first sight", () => {
         assert.equal(result.resultingContextAwareness.managementPhaseActive, true)
         assert.equal(result.resultingPhaseState.assessmentCheckpointActive, false)
     })
-    it("unseen management notice blocks terminal and sunset closure but not floor, capacity or explicit completion", () => {
+    it("unseen management notice blocks terminal and sunset closure but not capacity or explicit completion", () => {
         const base: any = {
             thresholdPct: 20,
             managementPhaseThreshold: 90,
-            overManagementFloor: 0,
             turnBoundaryExit: true,
             turnBoundaryGeneration: 0,
             turnBoundaryVoluntary: true,
@@ -522,7 +520,6 @@ describe("CP065 stored delivery — cadence and first sight", () => {
                 .exitTier,
             3,
         )
-        assert.equal(evaluateExitCondition({ ...base, overManagementFloor: 30 }).exitTier, 1)
         assert.equal(evaluateExitCondition({ ...base, executeCompleted: true }).exitTier, 0)
         const high = evaluateExitCondition({ ...base, thresholdPct: 95 })
         assert.equal(high.shouldExit, false)

@@ -819,7 +819,6 @@ function compressHarness(
     state.contextAwareness.usableCapacity = 1_000
     state.modelContextLimit = 1_000
     state.modelInputLimit = 1_000
-    state.managementEntryTokenCount = 800
     state.manageableIdMapFrozen = true
     // A SECOND block anchored OUTSIDE the compressed range is what makes a multi-arm refusal
     // reachable through the real producer: carrying b2 twice from a b1..b1 range fires arm g
@@ -889,7 +888,6 @@ function compressHarness(
         compactionAuto: false,
         contextAwareness: {
             enabled: true,
-            hardFloor: { enabled: true, retentionPct: 0.5 },
             stepProtection: 0,
             promotion: { enabled: true },
         },

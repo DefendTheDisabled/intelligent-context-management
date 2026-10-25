@@ -67,7 +67,10 @@ const RESET_COMPLETED_CLOSE = "The reset completed and this management phase clo
 
 /** The block the carrier must append: canonical `reset.md` under §8.6's heading, wrapped. */
 function expectedMethodBlock(): string {
-    return `<system-reminder>\n${HEADING}\n\n${read("lib/prompts/reset.md").trim()}\n</system-reminder>`
+    // The generator strips the latest-only source provenance; compare its whole payload, not
+    // a comment that never reaches a provider. CP073 independently pins raw/generated parity.
+    const method = read("lib/prompts/reset.md").replace(/^<!--[^\n]*-->\n/, "").trim()
+    return `<system-reminder>\n${HEADING}\n\n${method}\n</system-reminder>`
 }
 
 // --- fixtures ----------------------------------------------------------------
@@ -1025,7 +1028,6 @@ describe("CP-ctx-065 §6 — an elevation that ends inside a phase reset did not
         await startReset(state, config, logger)
         assert.deepEqual(state.resetCarrier.retargetedPhase, {
             reason: "optimization-checkpoint",
-            entryTokenCount: 0,
         })
         stageOperation(state, {
             tool: "prune",

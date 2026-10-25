@@ -340,7 +340,6 @@ describe("CP-ctx-061 T-9 — the operator text matches what each population actu
         state.contextAwareness.lastTokenCount = 200_000
         state.contextAwareness.usableCapacity = 218_000
         state.modelContextLimit = 250_000
-        state.managementEntryTokenCount = 200_000
         state.resolvedMode = "optimize"
         messages.forEach((m, i) => {
             const ref = `msg${String(i).padStart(4, "0")}`

@@ -156,7 +156,6 @@ function harness(label: string, interval = 0, delivery: RequestOnlyPolicy = "ref
     config.contextAwareness.accumulationInterval.compact = interval
     config.contextAwareness.accumulationInterval.optimize = interval
     config.contextAwareness.thresholds = { advisory: 60, managementPhase: 90, critical: 95 }
-    config.contextAwareness.hardFloor.enabled = false
     config.contextAwareness.overflowProtection.enabled = false
     config.contextAwareness.stepProtection = 0
     config.stepProtection.enabled = false
@@ -449,7 +448,7 @@ describe("CP065 §12.1 ICM cadence gaps", () => {
             assert.equal(h.state.contextAwareness.lastTokenCount, count, "qualified count premise")
             assert.equal(h.state.contextAwareness.managementPhaseActive, expected)
             assert.equal(h.state.phaseReason, expected ? "capacity-threshold" : null)
-            assert.equal(h.state.managementEntryTokenCount, expected ? count : 0)
+            assert.equal(h.state.accumulationAnchor, expected ? count : 0)
         }
     })
 

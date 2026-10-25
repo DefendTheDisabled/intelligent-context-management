@@ -162,7 +162,6 @@ function managementState(messages: any[]): any {
     state.contextAwareness.usableCapacity = 10_000
     state.modelContextLimit = 10_000
     state.modelInputLimit = 10_000
-    state.managementEntryTokenCount = 8_000
     assignMessageRefs(state, messages)
     return state
 }
@@ -295,7 +294,6 @@ function transformConfig(): any {
             thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
             accumulationInterval: { cyclic: 0, optimize: 175_000 },
             assessmentStepLimit: 6,
-            hardFloor: { enabled: true, retentionPct: 0.5 },
             promotion: { enabled: true },
             reset: { enabled: true, cyclicTriggerCount: 4 },
             sunsetSteps: 6,

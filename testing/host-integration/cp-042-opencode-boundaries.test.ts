@@ -480,7 +480,6 @@ function prepareReplayState(input: {
     state.contextAwareness.activated = true
     state.contextAwareness.managementPhaseActive = true
     state.managementPhaseActiveLastStep = true
-    state.managementEntryTokenCount = 48_000
     state.accumulationAnchor = 48_000
     state.phaseReason = "capacity-threshold"
     state.phaseHadManagementTool = true
@@ -1254,7 +1253,6 @@ it.instance(
             const stateBySession = new Map<string, any>()
             const observedAssistantIds: string[][] = []
             const config = icmConfig()
-            config.contextAwareness.hardFloor.enabled = false
             const factory = (ctx: any) => {
                 const transform = createChatMessageTransformHandler(
                     ctx.client,
@@ -1301,7 +1299,6 @@ it.instance(
                 state.contextAwareness.activated = true
                 state.contextAwareness.managementPhaseActive = true
                 state.managementPhaseActiveLastStep = true
-                state.managementEntryTokenCount = 800_000
                 state.phaseReason = "optimization-checkpoint"
                 state.lastUserMessageId = currentUser.info.id
                 stageOperation(state, {

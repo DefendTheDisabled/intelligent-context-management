@@ -677,7 +677,6 @@ describe("applyStagedQueue", () => {
                 const later = evaluateExitCondition({
                     thresholdPct: 70,
                     managementPhaseThreshold: 90,
-                    overManagementFloor: 40,
                     turnBoundaryExit: state.turnBoundaryExit,
                     turnBoundaryGeneration: state.turnBoundaryGeneration,
                     turnBoundaryVoluntary: state.turnBoundaryVoluntary,

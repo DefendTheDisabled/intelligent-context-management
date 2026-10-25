@@ -65,7 +65,6 @@ export function productionFixture(options: {
     state.contextAwareness.lastTokenCount = 10_000
     state.contextAwareness.usableCapacity = 20_000
     state.modelContextLimit = state.modelInputLimit = 20_000
-    state.managementEntryTokenCount = 10_000
     const config = deepCloneConfig(defaultConfig)
     config.manageNotification = "off"
     config.contextAwareness.stepProtection = 0

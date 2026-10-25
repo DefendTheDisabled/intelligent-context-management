@@ -43,7 +43,6 @@ function fixture(protectedDistilled: boolean): F {
     config.contextAwareness.mode = "optimize"
     config.contextAwareness.thresholds.managementPhase = 90
     config.contextAwareness.thresholds.critical = 99
-    config.contextAwareness.hardFloor.enabled = false
     // A retained reading of ~95% of the fixture's 20K usable capacity: at or above the
     // capacity-threshold an application does not close the phase.
     ;(f.raw.at(-1)!.info as any).tokens.input = 19_000

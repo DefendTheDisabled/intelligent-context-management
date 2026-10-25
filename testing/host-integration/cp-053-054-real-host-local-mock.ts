@@ -416,7 +416,6 @@ async function runParent(): Promise<void> {
             thresholds: { advisory: 0, managementPhase: 5, critical: 95 },
             accumulationInterval: { cyclic: 0, optimize: 150_000 },
             assessmentStepLimit: 20,
-            hardFloor: { enabled: false, retentionPct: 0 },
             promotion: { enabled: true },
             reset: { enabled: false, cyclicTriggerCount: 4 },
             overflowProtection: {

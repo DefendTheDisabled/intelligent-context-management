@@ -220,7 +220,6 @@ function enterCapacityPhase(state: any): void {
     state.phaseReason = "capacity-threshold"
     state.managementListInitialized = true
     state.manageableIdMapFrozen = true
-    state.managementEntryTokenCount = 950_000
 }
 
 function injectedText(messages: any[]): string {

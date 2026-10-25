@@ -54,7 +54,7 @@ export const config: any = {
         enabled: true, mode: "optimize", modeAutoThreshold: 400_000, disabledAgents: [], agentOverrides: {},
         thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
         accumulationInterval: { cyclic: 0, optimize: 150_000 }, assessmentStepLimit: 3,
-        hardFloor: { enabled: false, retentionPct: 0.5 }, sunsetSteps: 6,
+        sunsetSteps: 6,
         overflowProtection: { enabled: false }, reset: { enabled: false }, promotion: { enabled: true },
     },
 }
