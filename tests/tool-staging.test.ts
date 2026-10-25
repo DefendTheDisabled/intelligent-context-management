@@ -2112,7 +2112,7 @@ describe("CP-ctx-048 — compress argument-shape validation at the real tool ent
         assert.equal(state.stagedOps.length, 0)
     })
 
-    it("a refusing host never reaches compress: shape validation still runs", async () => {
+    it("compress never asks a refusing host: shape validation still runs", async () => {
         const state = makeState()
         const permissionError = new Error("compress permission denied")
         const harness = compressShapeHarness(

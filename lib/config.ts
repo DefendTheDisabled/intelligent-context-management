@@ -32,6 +32,29 @@ export interface Tools {
     prune: PruneTool
 }
 
+/**
+ * CP-ctx-075 C7 — the action ICM writes into OpenCode's permission config for its own tools.
+ * ICM's tools never request permission, so an accepted legacy "ask" is written as "allow":
+ * a host consumer that acts on `ask` rules (v1 GitLab Duo Workflow) must not prompt for them.
+ */
+export function hostToolPermissions(
+    tools: Pick<Tools, "distill" | "compress" | "prune">,
+): Record<"extract-distill" | "compress" | "prune", "allow" | "deny"> &
+    Partial<Record<"execute-management", "allow">> {
+    const action = (value: CompressTool["permission"]): "allow" | "deny" =>
+        value === "deny" ? "deny" : "allow"
+    const executeEnabled =
+        tools.distill.permission !== "deny" ||
+        tools.compress.permission !== "deny" ||
+        tools.prune.permission !== "deny"
+    return {
+        "extract-distill": action(tools.distill.permission),
+        compress: action(tools.compress.permission),
+        prune: action(tools.prune.permission),
+        ...(executeEnabled ? { "execute-management": "allow" as const } : {}),
+    }
+}
+
 export interface Commands {
     enabled: boolean
     protectedTools: string[]

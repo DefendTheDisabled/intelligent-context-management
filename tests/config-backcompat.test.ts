@@ -8,6 +8,7 @@ import {
     deepCloneConfig,
     getDefaultReachBackstopPct,
     migrateConfigData,
+    hostToolPermissions,
 } from "../lib/config.js"
 
 // ================================================================
@@ -61,6 +62,52 @@ describe("config back-compat: legacy `strategies` block (CP-ICM-remove-automatic
 describe("management tool defaults (CP-ctx-075)", () => {
     it("defaults compress permission to allow", () => {
         assert.equal(defaultConfig.tools.compress.permission, "allow")
+    })
+
+    it("hostToolPermissions writes only allow or deny", () => {
+        const tools = deepCloneConfig(defaultConfig).tools
+        tools.distill.permission = "ask"
+        tools.compress.permission = "ask"
+        tools.prune.permission = "ask"
+        const allAsk = hostToolPermissions(tools)
+
+        tools.distill.permission = "deny"
+        tools.prune.permission = "allow"
+        const mixed = hostToolPermissions(tools)
+
+        tools.compress.permission = "deny"
+        tools.prune.permission = "deny"
+        const allDenied = hostToolPermissions(tools)
+        assert.equal(Object.hasOwn(allDenied, "execute-management"), false)
+
+        assert.deepEqual(
+            { allAsk, mixed, allDenied, defaults: hostToolPermissions(defaultConfig.tools) },
+            {
+                allAsk: {
+                    "extract-distill": "allow",
+                    compress: "allow",
+                    prune: "allow",
+                    "execute-management": "allow",
+                },
+                mixed: {
+                    "extract-distill": "deny",
+                    compress: "allow",
+                    prune: "allow",
+                    "execute-management": "allow",
+                },
+                allDenied: {
+                    "extract-distill": "deny",
+                    compress: "deny",
+                    prune: "deny",
+                },
+                defaults: {
+                    "extract-distill": "allow",
+                    compress: "allow",
+                    prune: "allow",
+                    "execute-management": "allow",
+                },
+            },
+        )
     })
 })
 
