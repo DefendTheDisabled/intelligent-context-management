@@ -5,6 +5,7 @@ import { parse, parseTree, type Node as JsonNode } from "jsonc-parser"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { EnrolledContextAwarenessPolicy, ManagementMode, SessionState } from "./state/types"
 import { parseCompactThreshold, type CompactThreshold } from "./compact-threshold"
+import type { Logger } from "./logger"
 
 export interface PruneTool {
     permission: "ask" | "allow" | "deny"
@@ -184,7 +185,10 @@ export interface ContextAwarenessConfig {
 }
 
 export interface HostAgentPermissions {
-    /** Per-agent tool allow/deny from opencode.json */
+    /**
+     * ICM tools that OpenCode's configuration removes for each agent (global plus agent rules,
+     * evaluated as `Permission.disabled` does). Session and request overrides are not included.
+     */
     agentToolPermissions: Map<string, { allow?: string[]; deny?: string[] }>
 }
 
@@ -2314,40 +2318,108 @@ function mergeManagedProtection(
     }
 }
 
-/**
- * Load per-agent tool permissions from the project's opencode.json.
- * Looks for agents.<name>.tools = { allow?: string[], deny?: string[] }.
- * Returns empty permissions if the file doesn't exist, has no agents key,
- * or can't be parsed — host permissions are always optional.
- */
-export function loadHostPermissions(directory?: string): HostAgentPermissions {
-    const result: HostAgentPermissions = { agentToolPermissions: new Map() }
-    if (!directory) return result
+export interface HostPermissionRule {
+    permission: string
+    pattern: string
+    action: string
+}
 
-    const configPath = join(directory, "opencode.json")
-    if (!existsSync(configPath)) return result
-
-    try {
-        const content = readFileSync(configPath, "utf-8")
-        const parsed = parse(content) // JSONC parser handles comments
-
-        // OpenCode agent config structure: agents.<name>.tools = { allow?: [], deny?: [] }
-        if (parsed?.agents && typeof parsed.agents === "object") {
-            for (const [agentName, agentConfig] of Object.entries(parsed.agents)) {
-                const cfg = agentConfig as any
-                if (cfg?.tools) {
-                    result.agentToolPermissions.set(agentName, {
-                        allow: Array.isArray(cfg.tools.allow) ? cfg.tools.allow : undefined,
-                        deny: Array.isArray(cfg.tools.deny) ? cfg.tools.deny : undefined,
-                    })
+/** CP-ctx-078: mirror Permission.fromConfig for decoded rules, ignoring malformed values. */
+export function rulesFromConfig(permission: unknown): HostPermissionRule[] {
+    if (!isObjectRecord(permission) || !hasSafeObjectPrototype(permission)) return []
+    const rules: HostPermissionRule[] = []
+    for (const [key, value] of Object.entries(permission)) {
+        if (typeof value === "string") {
+            rules.push({ permission: key, pattern: "*", action: value })
+        } else if (isObjectRecord(value) && hasSafeObjectPrototype(value)) {
+            for (const [pattern, action] of Object.entries(value)) {
+                if (typeof action === "string") {
+                    rules.push({ permission: key, pattern, action })
                 }
             }
         }
-    } catch {
-        // Silently fall through — host permissions are optional
     }
+    return rules
+}
 
+/** Core util/wildcard.ts at acf-main 59a3033282, with query = false. */
+export function matchesPermissionName(name: string, pattern: string): boolean {
+    const normalized = name.replaceAll("\\", "/")
+    let escaped = pattern
+        .replaceAll("\\", "/")
+        .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+        .replace(/\*/g, ".*")
+        .replace(/\?/g, ".")
+
+    if (escaped.endsWith(" .*")) escaped = escaped.slice(0, -3) + "( .*)?"
+
+    return new RegExp("^" + escaped + "$", process.platform === "win32" ? "si" : "s").test(
+        normalized,
+    )
+}
+
+const HOST_BUILT_IN_AGENTS = [
+    "build",
+    "plan",
+    "general",
+    "explore",
+    "compaction",
+    "title",
+    "summary",
+]
+const MANAGEMENT_TOOL_NAMES = ["prune", "extract-distill", "compress", "execute-management"]
+
+/** Configured removal only: the same last-name-match test as host Permission.disabled. */
+export function hostAgentPermissions(opencodeConfig: unknown): HostAgentPermissions {
+    const result: HostAgentPermissions = { agentToolPermissions: new Map() }
+    if (!isObjectRecord(opencodeConfig) || !hasSafeObjectPrototype(opencodeConfig)) return result
+    const agentConfig = opencodeConfig.agent
+    const agents =
+        isObjectRecord(agentConfig) && hasSafeObjectPrototype(agentConfig) ? agentConfig : {}
+    const globalRules = rulesFromConfig(opencodeConfig.permission)
+    const names = new Set([...HOST_BUILT_IN_AGENTS, ...Object.keys(agents)])
+
+    for (const name of names) {
+        const agent = agents[name]
+        const rules = [
+            ...globalRules,
+            ...rulesFromConfig(
+                isObjectRecord(agent) && hasSafeObjectPrototype(agent)
+                    ? agent.permission
+                    : undefined,
+            ),
+        ]
+        const deny = MANAGEMENT_TOOL_NAMES.filter((tool) => {
+            let rule: HostPermissionRule | undefined
+            for (const candidate of rules) {
+                if (matchesPermissionName(tool, candidate.permission)) rule = candidate
+            }
+            return rule?.pattern === "*" && rule.action === "deny"
+        })
+        if (deny.length > 0) result.agentToolPermissions.set(name, { deny })
+    }
     return result
+}
+
+/** CP-ctx-078: write ICM's rules first, then capture the host's configured-agent view. */
+export function applyHostToolPermissions(
+    opencodeConfig: any,
+    config: PluginConfig,
+    logger: Logger,
+): void {
+    opencodeConfig.permission = {
+        ...(opencodeConfig.permission ?? {}),
+        ...hostToolPermissions(config.tools),
+    }
+    try {
+        const permissions = hostAgentPermissions(opencodeConfig)
+        config.hostPermissions = permissions
+    } catch (error) {
+        logger.warn(
+            "Could not read per-agent tool rules from OpenCode's config; ICM keeps its previous view",
+            { error: error instanceof Error ? error.message : String(error) },
+        )
+    }
 }
 
 export function deepCloneConfig(config: PluginConfig): PluginConfig {
@@ -2666,9 +2738,6 @@ export function getConfig(ctx: PluginInput): PluginConfig {
             finalOverrideWarnings,
         )
     }
-
-    // Load host permissions from opencode.json (per-agent tool allow/deny)
-    config.hostPermissions = loadHostPermissions(ctx.directory)
 
     // Clamp numeric config values to safe minimums (prevents division-by-zero / infinite loops)
     config.stepProtection.steps = Math.max(1, config.stepProtection.steps)

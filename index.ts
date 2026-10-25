@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode-ai/plugin"
 import { dirname, join, delimiter } from "path"
 import { fileURLToPath } from "url"
-import { getConfig, hostToolPermissions } from "./lib/config"
+import { getConfig, applyHostToolPermissions } from "./lib/config"
 import { Logger } from "./lib/logger"
 import { currentLogRoot } from "./lib/log-root"
 import type { SessionState } from "./lib/state"
@@ -296,12 +296,7 @@ const plugin: Plugin = (async (ctx) => {
             // summarizer) are filtered by H2 signature check and don't have Map entries.
             // Phase gating provides defense-in-depth for any unexpected tool calls.
 
-            // Set tool permissions from ICM config. CP-ctx-075 C7: only "allow"/"deny" are written.
-            const permission = opencodeConfig.permission ?? {}
-            opencodeConfig.permission = {
-                ...permission,
-                ...hostToolPermissions(config.tools),
-            } as typeof permission
+            applyHostToolPermissions(opencodeConfig, config, logger)
         },
     } satisfies PluginHooksWithShellEnv
 }) satisfies Plugin
