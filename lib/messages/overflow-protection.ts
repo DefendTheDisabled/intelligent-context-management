@@ -5,7 +5,6 @@ import { effectiveDelivery } from "../request-context"
 import { replayedReasoningComponent, replayedReasoningComponentId, selectReplayedRequestModel } from "./replayed-reasoning"
 import { candidateCommitSurvival, candidateOverflowRecoverable } from "../state/output-authority-candidate-render"
 import { appliedCallInputRestorations, buildRawMessageIndex, deriveAppliedCallIndex } from "./active-representation"
-import { composeCompressionJournal, legacyOmitFloor, replayCompressionJournal } from "../state/compress-journal"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import type { ActiveOutput, ActiveRepresentationTable, CanonicalToolPart } from "../state/types"
 import { REMOVAL_GUARD_QUALIFIER } from "../accounting/removal-guard"
@@ -1486,13 +1485,11 @@ export function computeAppliedCallFeatureOffCharge(
     const index = deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions,
         candidateCommitSurvival(raw, computeOrderedPartIdsFingerprint))
     if (index.size === 0) return 0
-    // A source that returns through undo or suppression is already charged whole. The
-    // all-survive, unsuppressed replay includes both restoration classes; absent authors
-    // contribute nothing because the generator walks only the presented array.
-    const excluded = new Set(compressionOmittedMessageIds)
-    const all = replayCompressionJournal({ journal: composeCompressionJournal(state),
-        legacyCompressedMessageIds: legacyOmitFloor(state), commitSurvives: () => true })
-    for (const id of all.omittedMessageIds) excluded.add(id)
+    // Historical omission does not prove a whole-message charge in THIS projection:
+    // a measured reading after the old undo already includes that returned message.
+    // Exclude only messages absent now. If derived undo also charges an author whole,
+    // the overlapping input charge is deliberately conservative (CP-ctx-077 R6b U-1).
+    const excluded = compressionOmittedMessageIds
     let charge = 0
     for (const pair of appliedCallInputRestorations(messages, new Map(), index, excluded, appliedCallCountingFor(state, counter))) {
         const msg = pair.message

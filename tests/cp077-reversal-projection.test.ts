@@ -98,6 +98,85 @@ describe("CP077 E1 — reverse-direction projection", () => {
             assert.equal(computeAppliedCallFeatureOffCharge(f.state, f.config, view, new Set(),
                 resolveStepOverflowCounter(f.state, f.config, f.raw), deriveCurrentCompressionSnapshot(f.state, f.raw).raw), 0)
         })
+
+        for (const shape of ["compress", "extract-distill"] as const) {
+            it(`T-20 U-1 measured-after-undo cold off restart charges the returned author (${shape}, ordinary=${enabled})`, async (t) => {
+                const f = fixture(); highCapacity(f)
+                const isDistill = shape === "extract-distill"
+                const authorMessage = isDistill ? "body-author" : "compress-author"
+                const authorCall = isDistill ? "distill-call" : "compress-call"
+                if (isDistill) {
+                    // Opus U-1 shape: an ED author and its execution are later compressed.
+                    ;(f.raw.find((m) => m.info.id === "opening")!.parts[0] as any).text = "earlier working context with ordinary detail ".repeat(3000)
+                    findTool(f.raw, "bodyBB").state.output = "raw output body ".repeat(400)
+                    await distill(f, [{ id: f.outputRef("bodyBB"), distillation:
+                        "Distilled evidence the agent kept from the output, with its qualifications. ".repeat(40) }])
+                    await execute(f, true)
+                } else {
+                    // GPT N2 shape: B covers the author of a surviving long compress A.
+                    ;(f.raw.find((m) => m.info.id === "R1")!.parts[0] as any).text = SUMMARY.repeat(45)
+                    await compress(f, SUMMARY.repeat(40)); await execute(f)
+                }
+                const bAuthor = isDistill ? "compress-author" : "B-author"
+                const bCall = isDistill ? "compress-call" : "B-call"
+                const bExecute = isDistill ? "execute-author" : "B-execute"
+                const args = { topic: isDistill ? "K" : "B", content: {
+                    startId: f.ref(authorMessage), endId: f.ref(isDistill ? "prior-execute" : authorMessage),
+                    summary: isDistill ? SUMMARY : "Temporary summary of the earlier authoring message.",
+                } }
+                if (isDistill) findTool(f.raw, bCall).state.input = args
+                else {
+                    f.raw.push(message(bAuthor, 100, [toolPart(bCall, "compress", "", args)]))
+                    Object.assign(f.raw.at(-1)!.info, { sessionID: f.state.sessionId,
+                        providerID: IDENTITY.providerId, modelID: IDENTITY.modelId })
+                }
+                f.ready(); await f.own(bAuthor)
+                const staged: any = await createCompressTool(f.context).execute(args, f.callContext(bAuthor, bCall))
+                assert.ok(!staged?.isError, JSON.stringify(staged))
+                const applied: any = isDistill ? await execute(f) : await appendExecute(f, bExecute)
+                assert.ok(!applied?.isError, JSON.stringify(applied))
+                assert.equal(render(f, f.raw).some((m) => m.info.id === authorMessage), false, "B really omitted A's author")
+                const historicalCompressions = f.state.outputAuthority.records.length
+                f.raw = f.raw.slice(0, f.raw.findIndex((m) => m.info.id === bExecute))
+                const onView = render(f, f.raw)
+                assert.ok(onView.some((m) => m.info.id === authorMessage), "undo returned A's author")
+                const onInput = findTool(onView, authorCall).state.input
+                assert.notDeepEqual(onInput, findTool(f.raw, authorCall).state.input, "A still has a placeholder")
+
+                // Measure AFTER the old undo: no current whole-message restoration is owed.
+                await f.freshReading(size(f, onView))
+                assert.equal(f.state.contextAwareness.lastTokenCountProvenance, "measured")
+                assert.ok(await saveSessionState(f.state, f.logger, f.raw))
+                const loaded = await cold(f)
+                // No render/preview of this new state may precede setting its startup policy.
+                loaded.config = { ...loaded.config, tools: { ...loaded.config.tools, settings: {
+                    ...loaded.config.tools.settings, appliedCallPlaceholders: false,
+                } }, contextAwareness: { ...loaded.config.contextAwareness, enabled } }
+                loaded.state.modelInputLimit = loaded.state.modelContextLimit = loaded.state.contextAwareness.usableCapacity = 1_000_000
+                loaded.state.modelLimitsFor = { ...IDENTITY }
+                loaded.state.requestContext = f.state.requestContext
+                assert.equal(loaded.state.outputAuthority.records.length, historicalCompressions, "the undone historical B record survived persistence")
+                const snapshot = deriveCurrentCompressionSnapshot(loaded.state, f.raw)
+                assert.equal(snapshot.view.omittedMessageIds.has(authorMessage), false, "current view presents A's author")
+                updateContextUsage(loaded.state, loaded.config, loaded.logger, f.raw, snapshot.view.omittedMessageIds, false)
+                preflightOverflowAccounting(loaded.state, loaded.config, loaded.logger, f.raw)
+                const view = render(loaded, f.raw)
+                const counter = resolveStepOverflowCounter(loaded.state, loaded.config, f.raw)
+                assert.equal(loaded.state.contextAwareness.lastTokenCountProvenance, "measured")
+                assert.equal(loaded.state.overflowBoundEffects.growthCharge, 0)
+                assert.equal(loaded.state.overflowBoundEffects.suppressionCharge, 0)
+                const projection = projectOverflow(loaded.state, loaded.config, view, snapshot.view.omittedMessageIds, counter,
+                    { survivalSource: snapshot.raw })!
+                const real = size(f, view)
+                assert.ok(projection.projected >= real, `first off projection ${projection.projected} must cover ${real}`)
+                assert.ok(projection.projected <= real * 1.10, `first off projection ${projection.projected} exceeds 1.10 times real ${real}`)
+                const charge = computeAppliedCallFeatureOffCharge(loaded.state, loaded.config, view, snapshot.view.omittedMessageIds, counter, snapshot.raw)
+                const delta = counter.count(JSON.stringify(findTool(f.raw, authorCall).state.input)) - counter.count(JSON.stringify(onInput))
+                assert.equal(charge, delta, "the presented author is charged despite historical omission")
+                assert.ok(charge > 70, "the missing charge exceeds the projection's framing cushion")
+                t.diagnostic(`U-1 ${shape} ordinary=${enabled} projected=${projection.projected} body=${real} offCharge=${charge} provenance=measured growth=0 suppression=0`)
+            })
+        }
     }
 
     it("T-20 a hidden pre-process reading cannot become earned merely by returning to the view", async () => {

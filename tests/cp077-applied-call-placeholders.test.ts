@@ -415,6 +415,34 @@ describe("CP077 E1 — application and presentation", () => {
         assert.equal(counts, 6)
     })
 
+    it("T-13 failed count is not memoized; a later successful count decides (C-B)", () => {
+        const part: any = toolPart("retry-call", "compress", "", { content: { summary: "a".repeat(64) } })
+        const entry = { compressBlockId: 1, distillRevisionCount: 0, distillProducts: [] }
+        const hypothetical = { content: { summary: cp } }
+        assert.ok(cp.length < part.state.input.content.summary.length)
+        assert.ok(counting.counter.count(JSON.stringify(hypothetical)) >= counting.counter.count(JSON.stringify(part.state.input)),
+            "successful counting must reject this character-shorter confusable")
+        let unavailable = true, counts = 0, degradations = 0
+        const counter = { ...counting.counter, count(value: string) {
+            counts++
+            if (unavailable) throw new Error("temporarily unavailable")
+            return counting.counter.count(value)
+        } }
+        const policy = { counter, scope: fixture().state.sessionId!, onDegradation: () => { degradations++ } }
+        const key = appliedCallKey("retry-author", part.id, part.callID)
+        assert.equal((withAppliedCallPlaceholders(part, entry, policy, undefined, key)!.state.input as any).content.summary, cp,
+            "first failure uses the specified character fallback")
+        assert.equal(counts, 1)
+        assert.equal(degradations, 1)
+        unavailable = false
+        assert.equal(withAppliedCallPlaceholders(part, entry, policy, undefined, key), null,
+            "same call and counter must retry, not reuse failed-count eligibility")
+        assert.equal(counts, 3, "the later successful decision counted both complete inputs")
+        assert.equal(withAppliedCallPlaceholders(part, entry, policy, undefined, key), null)
+        assert.equal(counts, 3, "the successful rejection, unlike the failure, is memoized")
+        assert.equal(degradations, 1)
+    })
+
     it("T-13 whitespace-only extraction targets neither block corroboration nor gain a marker", async () => {
         const f = fixture()
         findTool(f.raw, "keepAA").state.output = "BEGIN preserved bytes END"

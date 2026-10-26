@@ -20,6 +20,10 @@ export function fixture() {
 }
 export type Fixture = ReturnType<typeof fixture>
 
+// This is an AUTHORITATIVE transform, not a pure preview: the first binder/render
+// records a startup cutoff or permanent no-arm decision. Set init-only policy before
+// that first observation. To test an off-policy restart, use a fresh cold-restored
+// state; toggling the flag after an earlier render cannot simulate process startup.
 export function render(f: Pick<Fixture, "state" | "config" | "logger">, raw: WithParts[], declare?: (ids: string[]) => void) {
     const model = structuredClone(raw)
     const now = Date.now
