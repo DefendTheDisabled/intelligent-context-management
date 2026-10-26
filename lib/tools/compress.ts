@@ -16,7 +16,9 @@ import { loadPrompt } from "../prompts"
 import { getCurrentParams } from "../token-utils"
 import { formatSignedTopologyTokens } from "../messages/topology-surface"
 import { isMessageOutsideModelView } from "../shared-utils"
-import { buildRawMessageIndex } from "../messages/active-representation"
+import { buildRawMessageIndex, deriveAppliedCallIndex } from "../messages/active-representation"
+import { candidateCommitSurvival } from "../state/output-authority-candidate-render"
+import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import {
     getInstructionBeingExecuted,
     isMessageRef,
@@ -1513,6 +1515,10 @@ export function resolveRemovedMassRepresentation(
                 speculative: true,
                 speculativeOmissionOverlay: stagedEstimate.speculativeOmissionOverlay,
                 speculativeSurvivalSource: authoritativeRaw,
+                appliedCallIndex: config.tools?.settings?.appliedCallPlaceholders !== false
+                    ? deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions,
+                        candidateCommitSurvival(authoritativeRaw, computeOrderedPartIdsFingerprint))
+                    : undefined,
                 preManagementClassifications:
                     Object.keys(estimateState.manage.regionRevisions).length > 0
                         ? classifyAsyncCallbacks(rawMessages)

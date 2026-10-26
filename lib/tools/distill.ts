@@ -13,6 +13,7 @@ import { getFilePathsFromParameters, isProtected } from "../protected-file-patte
 import { sendDistillNotification } from "../ui/notification"
 import { loadPrompt } from "../prompts"
 import { invocationCallId, resolveAuthoredKey, stageOperation } from "../state/staged-queue"
+import { isAppliedCallPlaceholder } from "./compress-utils"
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import {
@@ -470,6 +471,10 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
 
                 for (const target of args.targets) {
                     const ref = target.id
+                    if (typeof target.distillation === "string" && isAppliedCallPlaceholder(target.distillation)) {
+                        failures.push({ ref, message: "Write the distillation itself; `[Applied to this target; distillation text omitted]` is ICM's placeholder for an already-applied distillation. No changes applied." })
+                        continue
+                    }
 
                     // Validate: at least one of extractions or distillation
                     const hasExtractions =

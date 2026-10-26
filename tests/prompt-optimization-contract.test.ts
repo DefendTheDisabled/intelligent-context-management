@@ -51,6 +51,7 @@ import { createPruneTool } from "../lib/tools/prune.js"
 import { admitsGenerator, G01_CURRENT, G01_PROPOSED } from "./generator-pin.mjs"
 import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
 import { CP067_FENCES, CP067_B2_LEGEND, cp067Fence } from "./cp067-prompt-fences.js"
+import { CP077_PROVENANCE } from "./cp077-prompt-fences.js"
 import { createSessionState } from "../lib/state/state.js"
 import { formatContextFigure, formatTokenCount } from "../lib/messages/inject.js"
 import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
@@ -289,8 +290,6 @@ const PROVENANCE_067 =
 const LATEST_067 = new Set(["lib/prompts/system.md"])
 /** CP-ctx-070 edited system.md and mode-optimize.md last, so their line 1 is its (latest-only). */
 const LATEST_070 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
-const PROVENANCE_073 =
-    /^<!-- Edited by: (?:Partner-GPT|Principal-GPT) \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} — CP-ctx-073 C4a: [^\n]* -->$/
 const PROVENANCE_070 =
     /^<!-- Edited by: Principal-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-070 [^\n]* -->$/
 const LATEST_065 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
@@ -307,7 +306,7 @@ function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
     const pattern = rel === "lib/prompts/system.md"
-        ? PROVENANCE_073
+        ? CP077_PROVENANCE
         : LATEST_070.has(rel)
         ? PROVENANCE_070
         : LATEST_065.has(rel)
@@ -318,7 +317,7 @@ function payloadOf(rel: string): string {
             ? PROVENANCE_066
             : PROVENANCE
     const latest = rel === "lib/prompts/system.md"
-        ? "CP-ctx-073"
+        ? "CP-ctx-077"
         : LATEST_070.has(rel)
         ? "CP-ctx-070"
         : LATEST_065.has(rel)

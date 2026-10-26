@@ -1,4 +1,5 @@
 /** CP-ctx-073 Revision 3 C4a/C4b: exact later edits, not rewritten historical baselines. */
+import { beforeCp077 } from "./cp077-prompt-fences"
 export const CP073_STANDARD_CLOSE = {
     current:
         "**Management-phase close.** While utilization is at or above the capacity-threshold, the phase stays in effect. Below the capacity-threshold, it closes at the first of these: you execute your management queue; a turn ends in which you used a management tool; six consecutive steps pass with neither management-tool use nor promotion; or your context falls below half of what it held when the phase began. A queue still staged when the phase closes is discarded. On close, the indicator returns to `WORK PHASE`.",
@@ -16,9 +17,9 @@ export const CP073_RESET_ELIGIBILITY = {
 export const CP073_PROVENANCE =
     /^<!-- Edited by: (?:Partner-GPT|Principal-GPT) \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} — CP-ctx-073 C4[ab]: [^\n]* -->$/
 
-/** Invert only exact approved spans. Current-source/render tests independently require removal. */
+/** Invert newer CP077 first, then only exact CP073 spans. Each has current-source gates. */
 export function beforeCp073(text: string): string {
-    return text
+    return beforeCp077(text)
         .replace(CP073_STANDARD_CLOSE.proposed, () => CP073_STANDARD_CLOSE.current)
         .replace(CP073_RESET_ELIGIBILITY.proposed, () => CP073_RESET_ELIGIBILITY.current)
 }

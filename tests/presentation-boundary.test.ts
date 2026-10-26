@@ -43,19 +43,18 @@ import ts from "typescript"
  *      never assignment to `.parts` itself. This is canonical message-STRUCTURE mutation and
  *      falls outside §4.16's three presentation classes.
  *
- *   2. TOOL-INPUT MUTATION — the `input.questions` scrub and the errored-tool string-input
- *      scrub. Under §2.11 these are canonical BODY mutation exactly as an output write is,
- *      and R1 matches only `<chain>.state.output = ...`. All four sites today are inside
- *      CANONICAL — `apply-management.ts#removeManagedToolInputs` / `#removeManagedToolErrors`
- *      and `active-representation.ts#withScrubbedQuestions` / `#withScrubbedErrorInputs` — so
- *      AM-6's first sentence does hold. It holds by their location, and an input scrub added
+ *   2. TOOL-INPUT MUTATION — the question/error scrubs and CP-ctx-077's authoring-input
+ *      placeholders. R1 matches only `<chain>.state.output = ...`. These writes live in
+ *      CANONICAL: `active-representation.ts#withScrubbedQuestions`, `#withScrubbedErrorInputs`
+ *      and `#withAppliedCallPlaceholders` (copy-on-write), rendered by `applyManagement` — so
+ *      AM-6's first sentence holds by their location, and an input scrub added
  *      anywhere else under `lib/` would change nothing this file observes.
  *
  * A rule for (2) was considered and deliberately NOT added, on this file's own standard.
- * THREE of those four sites mutate through an ALIAS (`const input = part.state.input; ...;
+ * The existing scrubs mutate through an ALIAS (`const input = part.state.input; ...;
  * input[key] = ...`), which a syntactic scan with no type checker cannot follow back to
  * `.state.input`. A rule matching the direct chain would pin the single site it can see and
- * pass silently over the three it cannot — certifying precisely the coverage it lacks. That
+ * pass silently over the aliases and copy-on-write construction — certifying coverage it lacks. That
  * is the false-guarantee failure WHY THIS FILE LANDS LAST refuses, so the scope is disclosed
  * instead of half-gated. Closing (2) properly needs a type-aware pass, not another regex.
  */
@@ -255,9 +254,8 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
             // --- canonical: the materializer builds the immutable canonical part ---
             "lib/messages/active-representation.ts#withOutput×1",
             // --- canonical: apply-management renders the managed representation ---
-            //   applyExtractDistillReplacements  the extract-distill body
-            //   removeManagedToolOutputs         the prune stub
-            //   removeManagedFullTools           array REBUILD (messages.length = 0 first)
+            //   projectCandidateModelView         canonical tool forms, including part removal
+            //   applyAppliedCallPlaceholders      CP-ctx-077 authoring inputs (copy-on-write)
             //   filterCompressedRanges           array REBUILD, compressed-block view
             //   writeCanonicalAsyncRegions       CP-040 §4.5 — the async-region canonical part
             //
@@ -268,7 +266,7 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
             // `active-representation.ts`, the async-region class in `async-task-return.ts`, and
             // BOTH render through `apply-management.ts`. This entry is what makes a third
             // derivation site fail rather than pass unnoticed.
-            // Lane 6 deletes the three flat body mutators; withOutput above remains
+            // Lane 6 deleted the three flat body mutators; withOutput above remains
             // the canonical body writer. Reintroducing a retired site now fails this census.
             "lib/messages/apply-management.ts#filterCompressedRanges×1",
             "lib/messages/apply-management.ts#writeCanonicalAsyncRegions×1",

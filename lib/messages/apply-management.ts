@@ -13,12 +13,13 @@ import {
 } from "../state/compress-journal"
 import type { CompressionSnapshot, CompressionSuppressionEvent } from "../state/compress-journal"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
-import { buildRawMessageIndex, commitSurvives } from "./active-representation"
+import { appliedCallInputRestorations, applyAppliedCallPlaceholders, buildRawMessageIndex, commitSurvives, deriveAppliedCallIndex } from "./active-representation"
+import type { AppliedCallIndex } from "./active-representation"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import { isNativelyCompacted, getCompressedBlockMetadataDonor } from "../shared-utils"
 // CP-ctx-058 L5a fixes B2 — §5.4's guarded surface for the suppression charge's positive terms.
-import { degradedBatchTokens, degradedTokens, tryCount, tryCountBatch } from "./overflow-currency"
+import { degradedBatchTokens, degradedTokens, recordDegradation, tryCount, tryCountBatch } from "./overflow-currency"
 import { collectMessageContents } from "../token-utils"
 import { replayedReasoningTokens, selectReplayedRequestModel } from "./replayed-reasoning"
 import { resolveStepOverflowCounter, settleObsoleteWithholding } from "./overflow-protection"
@@ -30,6 +31,8 @@ import type { AsyncCallbackClassificationMap, AsyncRegionKey } from "./async-tas
 import { materializeCandidateActiveTable, projectCandidateModelView } from "../state/output-authority-candidate-render"
 import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
 export { deriveCurrentCompressionSnapshot } from "../state/current-compression"
+
+const lastAppliedCallIndexes = new WeakMap<SessionState, AppliedCallIndex>()
 
 // M4 fix: updated placeholder per SPEC §6.5
 // Exported (CP-ICM-compress-accuracy-and-planning §1.3.6) so calculateTokensSaved values the
@@ -162,7 +165,7 @@ export const applyManagement = (
         state.overflowBoundEffects.suppressionCharge =
             suppressed.size === 0
                 ? 0
-                : computeSuppressionCharge(state, config, messages, raw, compressionView)
+                : computeSuppressionCharge(state, config, messages, raw, compressionView, suppressed)
     }
 
     const compactedCallIds = new Set<string>()
@@ -258,10 +261,30 @@ export const applyManagement = (
             declare,
         )
     }
+    if (config.tools?.settings?.appliedCallPlaceholders !== false) {
+        const index = options.appliedCallIndex ?? deriveAppliedCallIndex(
+            authority, state.manage.regionRevisions, replaySnapshot.commitSurvives,
+        )
+        const totals = applyAppliedCallPlaceholders(messages, index, suppressed, declare)
+        if (!speculative) {
+            const previous = lastAppliedCallIndexes.get(state)
+            const changed = previous ? previous.size !== index.size || [...index].some(([key, entry]) => {
+                const old = previous.get(key)
+                return !old || old.compressBlockId !== entry.compressBlockId ||
+                    old.distillRevisionCount !== entry.distillRevisionCount ||
+                    old.distillProducts.some((text, i) => text !== entry.distillProducts[i])
+            }) : index.size > 0
+            if (changed) logger.debug("Applied-call placeholders", totals)
+            lastAppliedCallIndexes.set(state, index)
+        }
+    }
     return { ...compressionSnapshot, activeTable: active, resolveUnwithheldActive, resolveCurrentActive }
 }
 
-type ApplyManagementOptions =
+type ApplyManagementOptions = {
+    /** Always derived over authoritative raw, including on a subset valuation. */
+    appliedCallIndex?: AppliedCallIndex
+} & (
     | {
           speculative: true
           speculativeOmissionOverlay: ReadonlySet<string>
@@ -273,13 +296,13 @@ type ApplyManagementOptions =
            */
           speculativeSurvivalSource: WithParts[] | RawMessageIndex
           preManagementClassifications?: AsyncCallbackClassificationMap
-      }
+       }
     | {
           speculative?: false
           speculativeOmissionOverlay?: never
           speculativeSurvivalSource?: never
           preManagementClassifications?: AsyncCallbackClassificationMap
-      }
+       })
 
 /**
  * The pre-filter natively-compacted message IDs, resolved at the same point as the correlation
@@ -550,6 +573,7 @@ function computeSuppressionCharge(
     messages: WithParts[],
     raw: ReturnType<typeof buildRawMessageIndex>,
     rendered: DerivedCompressionView,
+    suppressed: ReadonlySet<number>,
 ): number {
     const counter = resolveStepOverflowCounter(state, config, messages)
     const counterfactual = deriveCompressionView({
@@ -587,12 +611,14 @@ function computeSuppressionCharge(
     // Source messages restored by certification contribute growth as well as predecessor
     // blocks. A separate durable legacy floor can still keep a message omitted; only the
     // difference between this counterfactual and the certified current view is charged.
+    const chargedWhole = new Set(rendered.omittedMessageIds)
     for (const messageId of counterfactual.omittedMessageIds) {
         if (rendered.omittedMessageIds.has(messageId)) continue
         const msg = raw.messagesById.get(messageId) as WithParts | undefined
         if (!msg) continue // absent from raw contributes nothing to the next request
         if (isNativelyCompacted(state, msg)) continue
         if (msg.info.role === "user" && isIgnoredUserMessage(msg)) continue
+        chargedWhole.add(messageId)
         charge += replayedReasoningTokens(msg, requestModel, "addition")
         const restoredCharge = tryCountBatch(counter, collectMessageContents(msg))
         charge += restoredCharge.ok
@@ -604,6 +630,20 @@ function computeSuppressionCharge(
               )
     }
 
+    if (config.tools?.settings?.appliedCallPlaceholders !== false) {
+        const index = deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions,
+            (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint))
+        for (const pair of appliedCallInputRestorations(messages, index, index, chargedWhole, suppressed)) {
+            const msg = pair.message
+            if (isNativelyCompacted(state, msg) || (msg.info.role === "user" && isIgnoredUserMessage(msg))) continue
+            const full = tryCount(counter, pair.full)
+            const placeholder = tryCount(counter, pair.placeholdered)
+            if (!placeholder.ok) recordDegradation(state.overflowBoundEffects?.transaction, "suppression-call-input-credit")
+            charge += Math.max(0, (full.ok ? full.value : degradedTokens(
+                state.overflowBoundEffects?.transaction, "suppression-call-input", pair.full,
+            )) - (placeholder.ok ? placeholder.value : 0))
+        }
+    }
     return charge
 }
 

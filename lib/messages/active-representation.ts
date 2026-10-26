@@ -1,4 +1,6 @@
 import type { ToolPart } from "@opencode-ai/sdk/v2"
+import type { OutputAuthorityCandidateGraph } from "../state/output-authority-candidate-graph"
+import type { AsyncRegionJournal, AsyncRegionRevision } from "./async-task-return"
 
 import type {
     ActiveOutput,
@@ -49,6 +51,147 @@ import type {
 export const REMOVED_TOOL_OUTPUT_REPLACEMENT = "[Output removed — information served its purpose]"
 export const REMOVED_TOOL_ERROR_INPUT_REPLACEMENT = "[input removed due to failed tool call]"
 export const REMOVED_QUESTION_INPUT_REPLACEMENT = "[questions removed - see output for user's answers]"
+
+export interface AppliedCallEntry {
+    compressBlockId?: number
+    distillRevisionCount: number
+    distillProducts: string[]
+}
+export type AppliedCallIndex = ReadonlyMap<string, AppliedCallEntry>
+export const appliedCallKey = (messageId: string, partId: string, callId: string): string =>
+    `${messageId}\0${partId}\0${callId}`
+export const APPLIED_DISTILLATION_PLACEHOLDER = "[Applied to this target; distillation text omitted]"
+export const appliedSummaryPlaceholder = (blockId: number): string =>
+    `[Applied as block b${blockId}; summary text omitted]`
+
+/** CP-ctx-077: historical application evidence, not current product visibility or refs. */
+export function deriveAppliedCallIndex(
+    graph: OutputAuthorityCandidateGraph,
+    regions: AsyncRegionJournal,
+    survives: (commit: CommitBoundary) => boolean,
+): AppliedCallIndex {
+    const index = new Map<string, AppliedCallEntry>()
+    const entryFor = (key: { messageId: string; partId: string; callId: string } | undefined) => {
+        if (!key || ![key.messageId, key.partId, key.callId].every((id) => typeof id === "string" && id.length > 0)) return
+        const id = appliedCallKey(key.messageId, key.partId, key.callId)
+        if (!index.has(id)) index.set(id, { distillRevisionCount: 0, distillProducts: [] })
+        return index.get(id)!
+    }
+    for (const wrapper of graph.records) {
+        const record = wrapper.kind === "recorded-v6-exact-compress" ? wrapper.record : wrapper
+        if (record.kind !== "exact-compress" || !record.authoredKey || !survives(record.commit)) continue
+        const entry = entryFor(record.authoredKey)
+        if (entry) entry.compressBlockId = record.createdBlockId
+    }
+    const addRevision = (revision: ToolRevision | AsyncRegionRevision | { source: "migration-barrier" }) => {
+        if (revision.source !== "extract-distill" || revision.representation.kind !== "extract-distill" ||
+            !revision.authoredKey || !survives(revision.commit)) return
+        const entry = entryFor(revision.authoredKey)
+        if (entry) {
+            entry.distillRevisionCount++
+            entry.distillProducts.push(revision.representation.text)
+        }
+    }
+    for (const stream of Object.values(graph.outputs.revisions)) {
+        for (const revision of stream.revisions) addRevision(revision)
+    }
+    for (const revisions of Object.values(regions)) {
+        for (const revision of revisions) addRevision(revision)
+    }
+    return index
+}
+
+const inputObject = (value: unknown): value is Record<string, any> =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+
+/** A copy only when the whole call qualifies; malformed/unfinished inputs remain stored bytes. */
+export function withAppliedCallPlaceholders(
+    part: DeepReadonly<ToolPart>,
+    entry: AppliedCallEntry | undefined,
+    suppressedBlockIds: ReadonlySet<number> = new Set(),
+): ToolPart | null {
+    try {
+        if (!entry || part.type !== "tool" || part.state?.status !== "completed" || !inputObject(part.state.input)) return null
+        const input = part.state.input
+        if (part.tool === "compress") {
+            if (!inputObject(input.content) || typeof input.content.summary !== "string" ||
+                !Number.isSafeInteger(entry.compressBlockId) || entry.compressBlockId! < 1 ||
+                suppressedBlockIds.has(entry.compressBlockId!)) return null
+            const placeholder = appliedSummaryPlaceholder(entry.compressBlockId!)
+            if (placeholder.length >= input.content.summary.length) return null
+            return { ...part, state: { ...part.state, input: {
+                ...input, content: { ...input.content, summary: placeholder },
+            } } } as ToolPart
+        }
+        if (part.tool !== "extract-distill" || !Array.isArray(input.targets) ||
+            input.targets.length === 0 || entry.distillRevisionCount !== input.targets.length) return null
+        for (const target of input.targets) {
+            if (!inputObject(target) || typeof target.id !== "string" ||
+                (target.distillation !== undefined && typeof target.distillation !== "string") ||
+                (target.extractions !== undefined && (!Array.isArray(target.extractions) ||
+                    target.extractions.some((span: unknown) => !inputObject(span) ||
+                        typeof span.startString !== "string" || typeof span.endString !== "string")))) return null
+            if (target.distillation && !entry.distillProducts.some((text) => text.includes(target.distillation))) return null
+        }
+        let changed = false
+        const targets = input.targets.map((target: Record<string, any>) => {
+            if (typeof target.distillation !== "string" || target.distillation.length <= APPLIED_DISTILLATION_PLACEHOLDER.length) return target
+            changed = true
+            return { ...target, distillation: APPLIED_DISTILLATION_PLACEHOLDER }
+        })
+        return changed ? { ...part, state: { ...part.state, input: { ...input, targets } } } as ToolPart : null
+    } catch {
+        return null
+    }
+}
+
+/** Shared by the transform and /icm context; no host writes or journal mutation. */
+export function applyAppliedCallPlaceholders(
+    messages: WithParts[], index: AppliedCallIndex, suppressed: ReadonlySet<number>,
+    declare?: (ids: string[]) => void,
+): { calls: number; fields: number; charsReplaced: number } {
+    const totals = { calls: 0, fields: 0, charsReplaced: 0 }
+    if (index.size === 0) return totals
+    for (const message of messages) {
+        message.parts = message.parts.map((part) => {
+            if (part.type !== "tool" || (part.tool !== "compress" && part.tool !== "extract-distill")) return part
+            const next = withAppliedCallPlaceholders(part, index.get(appliedCallKey(message.info.id, part.id, part.callID)), suppressed)
+            if (!next) return part
+            totals.calls++
+            const before = part.state.input as any
+            const after = next.state.input as any
+            const values: string[] = part.tool === "compress" ? [before.content.summary] :
+                before.targets.filter((target: any, i: number) => target.distillation !== after.targets[i].distillation)
+                    .map((target: any) => target.distillation)
+            totals.fields += values.length
+            totals.charsReplaced += values.reduce((sum, text) => sum + text.length, 0)
+            declare?.([part.id])
+            return next
+        })
+    }
+    return totals
+}
+
+/** Positive restoration candidates only; callers exclude messages already charged whole. */
+export function* appliedCallInputRestorations(
+    messages: readonly WithParts[], actual: AppliedCallIndex, counterfactual: AppliedCallIndex,
+    excludedMessageIds: ReadonlySet<string>, suppressed: ReadonlySet<number> = new Set(),
+): Generator<{ message: WithParts; full: string; placeholdered: string }> {
+    if (counterfactual.size === 0) return
+    const seen = new Set<string>()
+    for (const message of messages) {
+        if (excludedMessageIds.has(message.info.id)) continue
+        for (const part of message.parts) {
+            if (part.type !== "tool") continue
+            const key = appliedCallKey(message.info.id, part.id, part.callID)
+            if (seen.has(key)) continue
+            seen.add(key)
+            const before = withAppliedCallPlaceholders(part, counterfactual.get(key))
+            if (!before || withAppliedCallPlaceholders(part, actual.get(key), suppressed)) continue
+            yield { message, full: JSON.stringify(part.state.input), placeholdered: JSON.stringify(before.state.input) }
+        }
+    }
+}
 
 /**
  * A journal state the §2.11 matrix makes unconstructible — e.g. an `extract-distill`

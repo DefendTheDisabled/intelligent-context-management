@@ -1,4 +1,5 @@
-import { buildRawMessageIndex, classifyOperation } from "./messages/active-representation"
+import { buildRawMessageIndex, classifyOperation, deriveAppliedCallIndex } from "./messages/active-representation"
+import type { PluginConfig } from "./config"
 import { materializeCandidateActiveTable } from "./state/output-authority-candidate-render"
 import { certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } from "./state/current-compression"
 import { computeOrderedPartIdsFingerprint } from "./state/fingerprints"
@@ -114,10 +115,26 @@ export function findFirstProviderReading(messages: readonly WithParts[]): WithPa
  * `overflow-protection.ts` and `hooks.ts` all already depend on it, while `shared-utils.ts`
  * cannot host it — `token-utils` imports THAT, so the arrow would close a cycle.
  */
-export function requiresFullCurrentViewProjection(state: SessionState, messages: WithParts[]): boolean {
+// CP-ctx-077: process-local provenance only. Never persist or clear on a later reading;
+// undo can remove that reading and must resume full projection without a re-arm hook.
+const appliedCallFeatureOffCutoffs = new WeakMap<SessionState, number>()
+
+export function requiresFullCurrentViewProjection(
+    state: SessionState, messages: WithParts[], config?: PluginConfig,
+): boolean {
+    if (config?.tools?.settings?.appliedCallPlaceholders === false && !appliedCallFeatureOffCutoffs.has(state) &&
+        deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions, () => true).size > 0) {
+        // Form (a): this process's first off-policy transform, not a reading selected from
+        // this array (which can already be managed on the overflow-only path). The existing
+        // inherited-cutoff comparison uses assistant creation time. Requiring a STRICTLY
+        // later creation is conservative: a response begun before this instant cannot release
+        // the correction, even if it completed after it. Both accounting paths use this seam.
+        appliedCallFeatureOffCutoffs.set(state, Date.now())
+    }
     const cutoff = state.contextAwareness.inheritedReadingCutoff
-    if (cutoff === undefined) return false
-    return !hasEarnedReadingAfter(messages, cutoff)
+    const offCutoff = appliedCallFeatureOffCutoffs.get(state)
+    return (cutoff !== undefined && !hasEarnedReadingAfter(messages, cutoff)) ||
+        (offCutoff !== undefined && !hasEarnedReadingAfter(messages, offCutoff))
 }
 
 /*

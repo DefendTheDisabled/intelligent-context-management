@@ -22,6 +22,7 @@ import {
     CP073_RESET_ELIGIBILITY,
     CP073_STANDARD_CLOSE,
 } from "./cp073-prompt-fences.js"
+import { beforeCp077, CP077_PROVENANCE } from "./cp077-prompt-fences.js"
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url))
 const read = (rel: string): string =>
@@ -275,7 +276,7 @@ describe("CP-ctx-073: current prompt contract independently of historical invers
     ] as const) {
         it(`${file}: exact base edit, latest provenance and actual generated parity`, () => {
             const source = read(file)
-            assert.match(source.split("\n")[0], CP073_PROVENANCE)
+            assert.match(source.split("\n")[0], file.endsWith("system.md") ? CP077_PROVENANCE : CP073_PROVENANCE)
             const current = payload(source)
             const base = spawnSync("git", ["show", `2f53cbf:${file}`], {
                 cwd: ROOT,
@@ -285,7 +286,7 @@ describe("CP-ctx-073: current prompt contract independently of historical invers
             const previous = payload(base.stdout.replaceAll("\r\n", "\n"))
             assert.equal(previous.split(fence.current).length - 1, 1)
             assert.equal(
-                current,
+                beforeCp077(current),
                 previous.replace(fence.current, () => fence.proposed),
             )
             assert.equal(generated, current, "direct parity: no historical normalization")

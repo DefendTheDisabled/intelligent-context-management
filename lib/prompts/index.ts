@@ -15,6 +15,7 @@ export interface ToolFlags {
     compress: boolean
     prune: boolean
     executeManagement?: boolean
+    appliedCallPlaceholders?: boolean
     contextAwareness?: boolean
     modeOptimize?: boolean
     modeCyclic?: boolean
@@ -81,6 +82,7 @@ export function processConditionals(template: string, flags: ToolFlags): string 
         "notice-history",
         "notice-request-only",
         "stored-notices",
+        "applied-call-placeholders",
     ] as const
     const flagMap: Record<string, boolean> = {
         "extract-distill": flags.distill,
@@ -150,6 +152,7 @@ export function processConditionals(template: string, flags: ToolFlags): string 
         "notice-history": flags.noticeHistory ?? false,
         "notice-request-only": !flags.noticeHistory,
         "stored-notices": flags.storedNotices ?? false,
+        "applied-call-placeholders": flags.appliedCallPlaceholders === true && (flags.compress || flags.distill),
     }
     let result = template
     // Strip comments: // ... //

@@ -1461,6 +1461,8 @@ export function projectOverflow(
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter?: OverflowTokenCounter,
 ): OverflowProjection | null {
+    // Same seam as enrolled accounting, including overflow-only and standalone projections.
+    requiresFullCurrentViewProjection(state, messages, config)
     const cfg = getOverflowConfig(config)
     const effectiveBoundary = getEffectiveInputBoundary(state, config)
     // §9.4: reconciled count + the bound conservative growth charge. That charge was inert at

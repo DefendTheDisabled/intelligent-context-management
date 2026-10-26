@@ -1313,7 +1313,8 @@ export function updateContextUsage(
             binding: state.acceptedReadingBinding,
         },
         journalReconciliation: (cutoff) =>
-            computeJournalReconciliation({ state, messages, counter: overflowCounter, cutoff }),
+            computeJournalReconciliation({ state, messages, counter: overflowCounter, cutoff,
+                appliedCallPlaceholders: config.tools?.settings?.appliedCallPlaceholders }),
     })
 
     // §9.3/§9.4 bound effects are carried on BOTH branches — the conservative-unknown
@@ -2463,6 +2464,8 @@ export function createSystemPromptHandler(
             prune: promptCapabilities.prune,
             distill: promptCapabilities.distill,
             compress: promptCapabilities.compress,
+            appliedCallPlaceholders: config.tools?.settings?.appliedCallPlaceholders !== false &&
+                (promptCapabilities.compress || promptCapabilities.distill),
             contextAwareness: config.contextAwareness.enabled,
             modeOptimize: resolvedMode === "optimize",
             modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",

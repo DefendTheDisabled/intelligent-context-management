@@ -13,6 +13,7 @@ import {
 } from "./output-authority-fixtures"
 import { projectCandidateModelView } from "../lib/state/output-authority-candidate-render"
 import { applyOverflowProtection } from "../lib/messages/overflow-protection"
+import { fixture as cp077Fixture, compress as cp077Compress, execute as cp077Execute, render as cp077Render, findTool as cp077Tool } from "./cp077-fixture"
 
 const logger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const message = (id: string, parts: any[] = [{ id: `p_${id}`, type: "text", text: id }]): any => ({
@@ -136,6 +137,18 @@ describe("CP065 H8 — apply-declarations replica discriminates authority, owner
 })
 
 describe("CP065 H8 — REAL ICM producers declare their derived presentation, never carriers", () => {
+    it("CP077 applied authoring-input edits declare each edited part under refusal", async () => {
+        const f = cp077Fixture()
+        await cp077Compress(f)
+        await cp077Execute(f)
+        const { ids, declare } = declarationSet()
+        const presented = cp077Render(f, f.raw, declare)
+        assert.ok(ids.has("p-compress-call"))
+        assert.deepEqual(applyDeclarations(f.raw, presented, ids), presented)
+        ids.delete("p-compress-call")
+        assert.deepEqual(cp077Tool(applyDeclarations(f.raw, presented, ids) as any[], "compress-call").state.input,
+            cp077Tool(f.raw, "compress-call").state.input)
+    })
     it("ID text additions and tool-output tags survive; stale declarations do not authorize a later plugin", () => {
         const state = createTestSessionState()
         const config = deepCloneConfig(defaultConfig)

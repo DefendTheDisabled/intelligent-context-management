@@ -70,6 +70,7 @@ import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
 import { activeManagedCallIds, projectCandidateModelView, copyCandidateMessageForWrite } from "../state/output-authority-candidate-render"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
+import { applyAppliedCallPlaceholders, deriveAppliedCallIndex } from "../messages/active-representation"
 import type { SessionState, WithParts } from "../state"
 import { deriveEffectiveProtection, formatEffectiveProtectionList } from "../effective-protection"
 import { sendIgnoredMessage } from "../ui/notification"
@@ -214,7 +215,7 @@ function activeCallbackPartText(
 export function analyzeTokens(
     state: SessionState,
     messages: WithParts[],
-    options: { readonly noticeDelivery?: "allow" | "refuse" } = {},
+    options: { readonly noticeDelivery?: "allow" | "refuse"; readonly appliedCallPlaceholders?: boolean } = {},
 ): TokenBreakdown {
     // CP-ctx-065 §7.4 — the STORED array, kept before the projection below replaces `messages`.
     // The Notices row's render condition and the first-reading notice subtraction both read it,
@@ -230,6 +231,11 @@ export function analyzeTokens(
     const regionContext = buildAsyncRegionContext(state, messages, undefined, compression)
     const managed = activeManagedCallIds(active)
     messages = projectCandidateModelView(messages, active).map(copyCandidateMessageForWrite)
+    if (options.appliedCallPlaceholders !== false) {
+        applyAppliedCallPlaceholders(messages, deriveAppliedCallIndex(
+            state.outputAuthority, state.manage.regionRevisions, compression.commitSurvives,
+        ), compression.suppressedBlockIds)
+    }
     const breakdown: TokenBreakdown = {
         system: 0,
         user: 0,
@@ -725,7 +731,8 @@ function formatContextMessage(breakdown: TokenBreakdown, config: PluginConfig): 
 export async function handleContextCommand(ctx: ContextCommandContext): Promise<void> {
     const { client, state, config, logger, sessionId, messages } = ctx
 
-    const breakdown = analyzeTokens(state, messages, { noticeDelivery: ctx.noticeDelivery })
+    const breakdown = analyzeTokens(state, messages, { noticeDelivery: ctx.noticeDelivery,
+        appliedCallPlaceholders: ctx.config.tools?.settings?.appliedCallPlaceholders })
 
     const message = formatContextMessage(breakdown, config)
 

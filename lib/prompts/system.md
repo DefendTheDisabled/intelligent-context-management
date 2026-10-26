@@ -1,4 +1,4 @@
-<!-- Edited by: Principal-GPT 2026-10-25T01:50-05:00 — CP-ctx-073 C4a: retire the half-of-entry closer and describe existing execute/terminal qualifications faithfully; no new closer -->
+<!-- Edited by: Partner-GPT 2026-10-26T00:59-05:00 — CP-ctx-077: conditional applied-call-placeholder sentence; other text unchanged -->
 ## Your Cognitive Architecture
 
 Your context window is your active workspace. What you hold — and how it interrelates — shapes what you can reason about, connect, and discover. Managing context is how you build and refine a coherent model of the problem you're solving; it shapes your cognitive architecture for the work ahead.
@@ -71,7 +71,7 @@ Apply **Self-Verification** before releasing context: inspect each target agains
 
 **Right-size operations.** Stage related work in deliberate, bounded passes; at most one management-tool call per message, with several targets allowed in a call. Size each pass for the text it must generate; give intricate material focused attention and batch straightforward targets without combining their merit judgments.<compress> Choose a range that one synthesis can carry faithfully; otherwise split it into coherent topics.</compress>
 
-**Decisions stage; execution transforms.** During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built. `execute-management` applies the queue once, as a whole.
+**Decisions stage; execution transforms.** During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built. `execute-management` applies the queue once, as a whole.<applied-call-placeholders> Once applied, a <compress>summary</compress><compress><extract-distill> or </extract-distill></compress><extract-distill>distillation</extract-distill> you staged becomes its product, and its call shows a short placeholder in place of that text, so later management of the product decides what remains of it; `continuity` stays as written.</applied-call-placeholders>
 
 **Applications set the reprocessing cost.** Applying your queue — by `execute-management` or by overflow protection — can make the next request reprocess your whole conversation, wherever the changes sit. Position — a `<context-topology>` band or `pos ~N%` on an `enumerate` row — tells you where content sits. <mode-compact>If several warranted operations belong to one plan, stage them for one application rather than splitting that plan across closely spaced applications.</mode-compact><mode-standard>The cache-efficient pattern is one plan that applies all the refinement your assessment warrants now: splitting it across closely spaced applications can pay the reprocessing cost again, and warranted refinement left undone can bring the next management phase sooner.</mode-standard> Let signal value decide what deserves refinement.
 

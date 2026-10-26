@@ -14,6 +14,8 @@ import {
     projectCandidateModelView,
     ProjectionIdentityMismatchError,
     selectCandidateActiveRevision,
+    copyCandidateMessageForWrite,
+    candidateCommitSurvival,
 } from "../lib/state/output-authority-candidate-render.js"
 import type { CandidateMaterializationSnapshot } from "../lib/state/output-authority-candidate-render.js"
 import { buildOutputAuthorityMigrationCandidate } from "../lib/state/output-authority-migration-candidate.js"
@@ -30,10 +32,14 @@ import {
     materializeActiveOutput,
     renderActiveOutputForTarget,
     resolveTargetIdentity,
+    applyAppliedCallPlaceholders,
+    deriveAppliedCallIndex,
 } from "../lib/messages/active-representation.js"
 import { createSessionState } from "../lib/state/state.js"
 import { computeOrderedPartIdsFingerprint } from "../lib/state/fingerprints.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
+import { fixture as appliedFixture, compress as appliedCompress, execute as appliedExecute,
+    render as appliedRender, findTool as appliedTool } from "./cp077-fixture.js"
 import type {
     ActiveOutput,
     ActiveRepresentationTable,
@@ -253,7 +259,12 @@ function runDifferentialScenario(input: {
         ...emptyViews(),
     }
     const table = materializeCandidateActiveTable(snapshot, fp)
-    const candidateRendered = projectCandidateModelView(messages, table)
+    const candidateRendered = projectCandidateModelView(messages, table).map(copyCandidateMessageForWrite)
+    // CP-ctx-077 is deliberately outside the sealed candidate projection, on BOTH sides
+    // of this oracle. Keyless historical seeds still produce an empty applied-call index.
+    applyAppliedCallPlaceholders(candidateRendered, deriveAppliedCallIndex(
+        state.outputAuthority, state.manage.regionRevisions, candidateCommitSurvival(raw, fp),
+    ), new Set())
     const candidateActive = table.get(input.callId)!
 
     if (input.expectFullPartRemoval) {
@@ -270,6 +281,23 @@ function runDifferentialScenario(input: {
 
     return { liveRendered, candidateRendered, candidateActive }
 }
+
+it("CP077 candidate oracle applies the same authoring-input presentation after canonical projection", async () => {
+    const f = appliedFixture()
+    await appliedCompress(f)
+    await appliedExecute(f)
+    const raw = buildRawMessageIndex(f.raw)
+    const author = f.raw.filter((m) => m.info.id === "compress-author")
+    const table = materializeCandidateActiveTable({ raw, targetCallIds: raw.orderedToolCallIds,
+        state: f.state.outputAuthority.outputs, ...emptyViews() }, fp)
+    const oracle = projectCandidateModelView(author, table).map(copyCandidateMessageForWrite)
+    applyAppliedCallPlaceholders(oracle, deriveAppliedCallIndex(f.state.outputAuthority,
+        f.state.manage.regionRevisions, candidateCommitSurvival(raw, fp)), new Set())
+    assert.deepEqual(appliedTool(oracle, "compress-call").state.input,
+        appliedTool(appliedRender(f, f.raw), "compress-call").state.input)
+    assert.notDeepEqual(appliedTool(oracle, "compress-call").state.input,
+        appliedTool(f.raw, "compress-call").state.input, "the fixture actually changes its input")
+})
 
 // ================================================================
 // 1. selectCandidateActiveRevision — numeric-floor selection (Addendum §3.11.1 render-time half)

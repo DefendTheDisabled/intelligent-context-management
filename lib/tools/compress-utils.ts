@@ -186,6 +186,15 @@ export function validateCompressArgs(args: CompressToolArgs): void {
     if (typeof args.content?.summary !== "string" || args.content.summary.trim().length === 0) {
         throw new Error("content.summary is required and must be a non-empty string")
     }
+    if (isAppliedCallPlaceholder(args.content.summary)) {
+        throw new Error("Write the summary itself; `[Applied as block bN; summary text omitted]` is ICM's placeholder for an already-applied summary. No changes applied.")
+    }
+}
+
+/** Whole-value only: quoting a placeholder inside substantive text is legitimate. */
+export function isAppliedCallPlaceholder(text: string): boolean {
+    return /^\[Applied as block b\d+; summary text omitted\]$/.test(text.trim()) ||
+        /^\[Applied to this target; distillation text omitted\]$/.test(text.trim())
 }
 
 export async function fetchSessionMessages(client: any, sessionId: string): Promise<WithParts[]> {

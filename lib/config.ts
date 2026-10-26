@@ -24,6 +24,7 @@ export interface CompressTool {
 
 export interface ToolSettings {
     protectedTools: string[]
+    appliedCallPlaceholders: boolean
 }
 
 export interface Tools {
@@ -321,6 +322,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "tools",
     "tools.settings",
     "tools.settings.protectedTools",
+    "tools.settings.appliedCallPlaceholders",
     "tools.distill",
     "tools.distill.permission",
     "tools.distill.showDistillation",
@@ -832,6 +834,11 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
     const tools = config.tools
     if (tools) {
         if (tools.settings) {
+            if (tools.settings.appliedCallPlaceholders !== undefined &&
+                typeof tools.settings.appliedCallPlaceholders !== "boolean") {
+                errors.push({ key: "tools.settings.appliedCallPlaceholders", expected: "boolean",
+                    actual: typeof tools.settings.appliedCallPlaceholders })
+            }
             if (
                 tools.settings.protectedTools !== undefined &&
                 !Array.isArray(tools.settings.protectedTools)
@@ -1395,6 +1402,7 @@ export const defaultConfig: PluginConfig = {
     tools: {
         settings: {
             protectedTools: [...DEFAULT_PROTECTED_TOOLS],
+            appliedCallPlaceholders: true,
         },
         distill: {
             permission: "allow",
@@ -1590,6 +1598,8 @@ function createDefaultConfig(): void {
     }
 
     const configContent = `{
+  // Applied management-call text defaults to short placeholders. To show full text,
+  // set tools.settings.appliedCallPlaceholders to false and restart OpenCode.
   "$schema": "https://raw.githubusercontent.com/DefendTheDisabled/intelligent-context-management/main/icm.schema.json"
 }
 `
@@ -1870,6 +1880,7 @@ function mergeTools(
 
     return {
         settings: {
+            appliedCallPlaceholders: override.settings?.appliedCallPlaceholders ?? base.settings.appliedCallPlaceholders,
             protectedTools: mergeToolNameList(
                 base.settings.protectedTools,
                 override.settings?.protectedTools,

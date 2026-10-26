@@ -13,6 +13,8 @@ import type {
 import type { OverflowTokenCounter } from "../token-utils"
 import {
     buildRawMessageIndex,
+    appliedCallInputRestorations,
+    deriveAppliedCallIndex,
     commitSurvives,
     getCanonicalBody,
     MalformedJournalError,
@@ -369,6 +371,7 @@ export function computeJournalReconciliation(input: {
     counter: OverflowTokenCounter
     /** PA-2's `providerReading.semanticRequestCutoff`. */
     cutoff: { messageId: string; partId: string }
+    appliedCallPlaceholders?: boolean
 }): JournalReconciliationResult {
     const { state, messages, counter, cutoff } = input
 
@@ -488,6 +491,24 @@ export function computeJournalReconciliation(input: {
         // Stated here because the division is load-bearing and easy to misread as a gap: the
         // two charges are produced by different passes that see different things, which is
         // exactly why neither can be folded into the other.
+    }
+
+    if (input.appliedCallPlaceholders !== false) {
+        const actualCalls = deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions, survives)
+        const allCalls = deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions, () => true)
+        const excluded = new Set([...actual.omittedMessageIds, ...restoredOmittedMessageIds])
+        for (const pair of appliedCallInputRestorations(messages, actualCalls, allCalls, excluded)) {
+            // Test model membership only for an actual restoration, never an unrelated legacy
+            // message. A session with no attributable author inputs takes no new message path.
+            const msg = pair.message
+            if (isNativelyCompacted(state, msg) || (msg.info.role === "user" && isIgnoredUserMessage(msg))) continue
+            const full = tryCount(counter, pair.full)
+            const placeholder = tryCount(counter, pair.placeholdered)
+            if (!placeholder.ok) recordDegradation(state.overflowBoundEffects?.transaction, "undo-call-input-credit")
+            compressionUndoGrowth += Math.max(0, (full.ok ? full.value : degradedTokens(
+                state.overflowBoundEffects?.transaction, "undo-call-input", pair.full,
+            )) - (placeholder.ok ? placeholder.value : 0))
+        }
     }
 
     // THE SECOND HALF OF F-1. This returned on the tool journal alone, so a region-only session
