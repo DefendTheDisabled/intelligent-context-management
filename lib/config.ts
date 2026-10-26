@@ -2369,7 +2369,17 @@ const HOST_BUILT_IN_AGENTS = [
 ]
 const MANAGEMENT_TOOL_NAMES = ["prune", "extract-distill", "compress", "execute-management"]
 
-/** Configured removal only: the same last-name-match test as host Permission.disabled. */
+/**
+ * Configured removal only: the same last-name-match test as host Permission.disabled.
+ *
+ * The view omits OpenCode's default and built-in agent rules. It matches the host's decision
+ * for every *registered* ICM tool only because ICM's hook first writes a whole-tool key for
+ * each registered tool into the global rules (CP-ctx-075 C7). With all three staging tools
+ * denied in ICM's config, `execute-management` is not written and is not registered, and the
+ * built-ins' `"*": "deny"` then removes it on the host for `explore`, `compaction`, `title`
+ * and `summary` without appearing here; no consumer can observe that. Do not read `deny` as
+ * literal host parity for an unregistered tool.
+ */
 export function hostAgentPermissions(opencodeConfig: unknown): HostAgentPermissions {
     const result: HostAgentPermissions = { agentToolPermissions: new Map() }
     if (!isObjectRecord(opencodeConfig) || !hasSafeObjectPrototype(opencodeConfig)) return result
@@ -2401,7 +2411,9 @@ export function hostAgentPermissions(opencodeConfig: unknown): HostAgentPermissi
     return result
 }
 
-/** CP-ctx-078: write ICM's rules first, then capture the host's configured-agent view. */
+const pendingHostPermissions = new WeakMap<PluginConfig, { source: unknown; logger: Logger }>()
+
+/** CP-ctx-078: write ICM's rules now; arm first-use capture to include later hooks. */
 export function applyHostToolPermissions(
     opencodeConfig: any,
     config: PluginConfig,
@@ -2411,15 +2423,24 @@ export function applyHostToolPermissions(
         ...(opencodeConfig.permission ?? {}),
         ...hostToolPermissions(config.tools),
     }
+    pendingHostPermissions.set(config, { source: opencodeConfig, logger })
+}
+
+/** Evaluate once per arming, at first use after the host's config-hook loop. */
+export function currentHostPermissions(config: PluginConfig): HostAgentPermissions {
+    const pending = pendingHostPermissions.get(config)
+    if (!pending) return config.hostPermissions
+    pendingHostPermissions.delete(config)
     try {
-        const permissions = hostAgentPermissions(opencodeConfig)
+        const permissions = hostAgentPermissions(pending.source)
         config.hostPermissions = permissions
     } catch (error) {
-        logger.warn(
+        pending.logger.warn(
             "Could not read per-agent tool rules from OpenCode's config; ICM keeps its previous view",
             { error: error instanceof Error ? error.message : String(error) },
         )
     }
+    return config.hostPermissions
 }
 
 export function deepCloneConfig(config: PluginConfig): PluginConfig {

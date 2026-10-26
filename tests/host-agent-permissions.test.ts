@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
     applyHostToolPermissions,
+    currentHostPermissions,
     deepCloneConfig,
     defaultConfig,
     getConfig,
@@ -75,7 +76,7 @@ describe("CP-ctx-078 configured per-agent tool rules", () => {
         applyHostToolPermissions(host, config, warningLogger().logger)
         assert.equal(host.permission.prune, "allow")
         assert.deepEqual(
-            [...config.hostPermissions.agentToolPermissions],
+            [...currentHostPermissions(config).agentToolPermissions],
             [["b", { deny: ["prune"] }]],
         )
     })
@@ -109,11 +110,12 @@ describe("CP-ctx-078 configured per-agent tool rules", () => {
         const host: any = { agent: { a: { permission: { compress: "deny" } } } }
         applyHostToolPermissions(host, config, logger)
         assert.deepEqual(host.permission, hostToolPermissions(config.tools))
+        assert.deepEqual(warnings, [])
         assert.deepEqual(
-            [...config.hostPermissions.agentToolPermissions],
+            [...currentHostPermissions(config).agentToolPermissions],
             [["a", { deny: ["compress"] }]],
         )
-        const previous = config.hostPermissions
+        const previous = currentHostPermissions(config)
         const broken: any = {
             permission: { prune: "deny" },
             get agent() {
@@ -122,7 +124,8 @@ describe("CP-ctx-078 configured per-agent tool rules", () => {
         }
         assert.doesNotThrow(() => applyHostToolPermissions(broken, config, logger))
         assert.deepEqual(broken.permission, hostToolPermissions(config.tools))
-        assert.strictEqual(config.hostPermissions, previous)
+        assert.deepEqual(warnings, [])
+        assert.strictEqual(currentHostPermissions(config), previous)
         assert.deepEqual(warnings, [
             {
                 message:
@@ -130,6 +133,8 @@ describe("CP-ctx-078 configured per-agent tool rules", () => {
                 data: { error: "agent getter failed" },
             },
         ])
+        assert.strictEqual(currentHostPermissions(config), previous)
+        assert.equal(warnings.length, 1)
     })
 
     it("T9 consumer link: compress is false while the other capabilities stay true", () => {
@@ -139,14 +144,22 @@ describe("CP-ctx-078 configured per-agent tool rules", () => {
         })
         const state = createSessionState()
         state.agentName = "a"
-        assert.deepEqual(resolveManagementCapabilities(state, config), {
-            compress: false,
-            prune: true,
-            distill: true,
-            anyStageTool: true,
-            execute: true,
-            hasUsableManagementAndExecutePath: true,
-        })
+        const armedConfig = deepCloneConfig(defaultConfig)
+        applyHostToolPermissions(
+            { agent: { a: { permission: { compress: "deny" } } } },
+            armedConfig,
+            warningLogger().logger,
+        )
+        for (const candidate of [config, armedConfig]) {
+            assert.deepEqual(resolveManagementCapabilities(state, candidate), {
+                compress: false,
+                prune: true,
+                distill: true,
+                anyStageTool: true,
+                execute: true,
+                hasUsableManagementAndExecutePath: true,
+            })
+        }
     })
 
     it("T10 old project shape is ignored by getConfig", () => {
@@ -181,7 +194,7 @@ describe("CP-ctx-078 configured per-agent tool rules", () => {
             const host = { permission: { ...permission }, agent: {} }
             applyHostToolPermissions(host, config, warningLogger().logger)
             assert.deepEqual(
-                [...config.hostPermissions.agentToolPermissions],
+                [...currentHostPermissions(config).agentToolPermissions],
                 expected.length > 0 ? BUILT_INS.map((name) => [name, { deny: expected }]) : [],
             )
         }
@@ -212,7 +225,7 @@ describe("CP-ctx-078 configured per-agent tool rules", () => {
         applyHostToolPermissions({ agent: { a: {} } }, config, warningLogger().logger)
         const state = createSessionState()
         state.agentName = "a"
-        assert.equal(config.hostPermissions.agentToolPermissions.size, 0)
+        assert.equal(currentHostPermissions(config).agentToolPermissions.size, 0)
         assert.deepEqual(resolveManagementCapabilities(state, config), {
             compress: true,
             prune: true,
@@ -221,5 +234,85 @@ describe("CP-ctx-078 configured per-agent tool rules", () => {
             execute: true,
             hasUsableManagementAndExecutePath: true,
         })
+    })
+
+    it("T15(a) object-form whole-tool rule: a last star deny removes compress", () => {
+        assert.deepEqual(agentView({ compress: { x: "allow", "*": "deny" } }).get("a"), {
+            deny: ["compress"],
+        })
+    })
+
+    it("T15(b) object-form whole-tool rule: a later pattern allow wins", () => {
+        assert.equal(agentView({ compress: { "*": "deny", x: "allow" } }).has("a"), false)
+    })
+
+    it("T15(c) a pattern deny supersedes a whole-tool deny without removing compress", () => {
+        assert.deepEqual(agentView({ "*": "deny", compress: { x: "deny" } }).get("a"), {
+            deny: WITHOUT_COMPRESS,
+        })
+    })
+
+    it("T16 deny direction: sees a later plugin's new agent and global wildcard", () => {
+        const config = deepCloneConfig(defaultConfig)
+        const host: {
+            permission: Record<string, string>
+            agent: Record<string, unknown>
+        } = { permission: {}, agent: { a: {}, b: {} } }
+        applyHostToolPermissions(host, config, warningLogger().logger)
+        host.agent.late = { permission: { compress: "deny" } }
+        host.permission["extract-*"] = "deny"
+        assert.deepEqual(
+            [...currentHostPermissions(config).agentToolPermissions],
+            [...BUILT_INS, "a", "b", "late"].map((name) => [
+                name,
+                { deny: name === "late" ? ["extract-distill", "compress"] : ["extract-distill"] },
+            ]),
+        )
+    })
+
+    it("T16 re-allow direction: sees a later plugin delete and re-add compress", () => {
+        const config = deepCloneConfig(defaultConfig)
+        const permission: Record<string, string> = { compress: "deny" }
+        const host = { agent: { a: { permission } } }
+        applyHostToolPermissions(host, config, warningLogger().logger)
+        delete permission.compress
+        permission.compress = "allow"
+        const view = currentHostPermissions(config).agentToolPermissions
+        assert.equal(view.has("a"), false)
+        assert.equal(view.size, 0)
+    })
+
+    it("T17 evaluation is deferred, runs once per arming and preserves direct fixtures", () => {
+        const config = deepCloneConfig(defaultConfig)
+        const { logger, warnings } = warningLogger()
+        let reads = 0
+        const source = {
+            get agent() {
+                reads += 1
+                return { a: { permission: { compress: "deny" } } }
+            },
+        }
+        applyHostToolPermissions(source, config, logger)
+        assert.equal(reads, 0)
+        const first = currentHostPermissions(config)
+        assert.deepEqual([...first.agentToolPermissions], [["a", { deny: ["compress"] }]])
+        const afterFirst = reads
+        assert.ok(afterFirst > 0)
+        const second = currentHostPermissions(config)
+        assert.equal(reads, afterFirst)
+        assert.strictEqual(second, first)
+        applyHostToolPermissions(source, config, logger)
+        assert.equal(reads, afterFirst)
+        assert.deepEqual(
+            [...currentHostPermissions(config).agentToolPermissions],
+            [["a", { deny: ["compress"] }]],
+        )
+        assert.ok(reads > afterFirst)
+        assert.deepEqual(warnings, [])
+
+        const direct = deepCloneConfig(defaultConfig)
+        const directView = hostAgentPermissions({ agent: { a: { permission: { prune: "deny" } } } })
+        direct.hostPermissions = directView
+        assert.strictEqual(currentHostPermissions(direct), directView)
     })
 })

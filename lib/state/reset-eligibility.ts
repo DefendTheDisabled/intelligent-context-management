@@ -1,4 +1,4 @@
-import type { PluginConfig } from "../config"
+import { currentHostPermissions, type PluginConfig } from "../config"
 import type { PhaseReason, SessionState } from "./types"
 import { stagedTotals } from "./staged-queue"
 import { capacityThresholdHolds, type CapacityThreshold } from "../compact-threshold"
@@ -77,7 +77,7 @@ export function resolveManagementCapabilities(
     config: PluginConfig,
 ): ManagementCapabilities {
     const agentPerms = state.agentName
-        ? config.hostPermissions.agentToolPermissions.get(state.agentName)
+        ? currentHostPermissions(config).agentToolPermissions.get(state.agentName)
         : undefined
     const hostDenies = (toolName: string): boolean => agentPerms?.deny?.includes(toolName) ?? false
 
