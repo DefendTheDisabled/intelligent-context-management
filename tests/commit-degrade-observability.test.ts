@@ -93,8 +93,9 @@ function capturingLogger() {
  * `deepCloneConfig(defaultConfig)`, reassigns only through `mergeContextAwareness` — which
  * rebuilds all three threshold keys and both intervals field-by-field with `?? base`
  * (`config.ts:2055-2072`) — and its parse-error and missing-file paths never reassign at all.
- * `hostPermissions` is carried through every merge block and assigned by the config hook
- * (CP-ctx-078). The neighbouring `agentOverrides`/`agentModes`/`modelModes` ARE guarded in
+ * `hostPermissions` is carried through every merge block; the config hook arms it and
+ * `currentHostPermissions` assigns it at first use (CP-ctx-078). The neighbouring
+ * `agentOverrides`/`agentModes`/`modelModes` ARE guarded in
  * that resolver precisely because they are untrusted dynamic JSONC maps (`config.ts:2039`); a
  * fixed struct the loader totalizes is a different case, so the asymmetry is principled.
  *
