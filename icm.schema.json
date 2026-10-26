@@ -184,7 +184,7 @@
                         "appliedCallPlaceholders": {
                             "type": "boolean",
                             "default": true,
-                            "description": "Present applied compress summaries and extract-distill distillations as short placeholders in their staging calls. Stored inputs and products are unchanged. Later management of a product keeps the old call placeholdered. Set false and restart to present full authored text again; the restart conservatively projects that restored text."
+                            "description": "Present qualifying applied compress summaries and extract-distill distillations as short placeholders when the whole serialized input shrinks under the step's overflow token counter (character-only fallback if counting fails). Stored inputs and products are unchanged. Later management of a product keeps the old call placeholdered. Set false and restart to present full authored text again; only the restored input difference is charged until an earned post-startup reading, not the whole view. A first transform without applied-call records never arms this charge."
                         },
                         "protectedTools": {
                             "type": "array",

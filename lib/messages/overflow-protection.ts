@@ -3,7 +3,10 @@ import { capacityThresholdHolds, resolveCapacityThreshold } from "../compact-thr
 import type { ServingModel } from "../request-context"
 import { effectiveDelivery } from "../request-context"
 import { replayedReasoningComponent, replayedReasoningComponentId, selectReplayedRequestModel } from "./replayed-reasoning"
-import { candidateOverflowRecoverable } from "../state/output-authority-candidate-render"
+import { candidateCommitSurvival, candidateOverflowRecoverable } from "../state/output-authority-candidate-render"
+import { appliedCallInputRestorations, buildRawMessageIndex, deriveAppliedCallIndex } from "./active-representation"
+import { composeCompressionJournal, legacyOmitFloor, replayCompressionJournal } from "../state/compress-journal"
+import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import type { ActiveOutput, ActiveRepresentationTable, CanonicalToolPart } from "../state/types"
 import { REMOVAL_GUARD_QUALIFIER } from "../accounting/removal-guard"
 import {
@@ -22,6 +25,7 @@ import type {
     OverflowWithheldEntry,
     OverflowWithheldRegionEntry,
     QueueCurrencyIdentity,
+    RawMessageIndex,
     RequestPresentationOperation,
     SessionState,
     WithParts,
@@ -39,7 +43,7 @@ import {
     isClassifiedAsyncCallback,
     type AsyncCallbackClassificationMap,
 } from "./async-task-return"
-import { isVisibleHostUserMessage } from "./utils"
+import { isIgnoredUserMessage, isVisibleHostUserMessage } from "./utils"
 import { anchorPartSide } from "../state/utils"
 // ii-b-2 — the SAME form identity the informational basis uses to decide whether a cached amount
 // may be reused. Reused rather than re-coined deliberately: "has this presented form changed?" is
@@ -48,8 +52,11 @@ import { anchorPartSide } from "../state/utils"
 // reach this module.
 import { presentedFormIdentity } from "./informational-basis"
 import {
+    appliedCallCountingFor,
     degradationLogFields,
     degradedBatchTokens,
+    degradedTokens,
+    recordDegradation,
     recordDroppedCandidate,
     projectionWritebackBasis,
     recordProjectionWriteback,
@@ -68,6 +75,8 @@ import {
     extractToolContent,
     hasTokenizedAssistantUsage,
     requiresFullCurrentViewProjection,
+    observeAppliedCallFirstTransform,
+    requiresAppliedCallFeatureOffCharge,
     resolveOverflowTokenCounter,
     type OverflowTokenCounter,
 } from "../token-utils"
@@ -429,7 +438,7 @@ function boundWrittenProjectionOrigin(basis: ContextCountBasis | null): boolean 
     return (basis.projectionIdentity ?? null) !== null
 }
 
-function getProjectionBase(state: SessionState): number | null {
+function getProjectionBase(state: SessionState, appliedCallOffCharge = 0): number | null {
     // CP-ctx-058 §5.2 — THE LEGACY TWIN IS GONE FROM THIS CALCULATION, and that retirement is the
     // whole point of the landing. This read used to be:
     //
@@ -565,7 +574,7 @@ function getProjectionBase(state: SessionState): number | null {
     if (!transaction && boundWrittenProjectionOrigin(state.contextCountBasis)) return null
     const base = transaction ? transaction.base : state.contextAwareness.lastTokenCount
     if (base === null) return null
-    // TWO charges, clamped independently, because they are produced by different passes that
+    // Independent charges, clamped separately, because they are produced by passes that
     // see different things. `growthCharge` is the survival pass's compression-undo term;
     // `suppressionCharge` is F-17's render-time term, which that pass structurally cannot see
     // (a `legacy-unanchored` record always survives replay and is filtered only at render).
@@ -574,7 +583,8 @@ function getProjectionBase(state: SessionState): number | null {
     return (
         base +
         Math.max(0, state.overflowBoundEffects?.growthCharge ?? 0) +
-        Math.max(0, state.overflowBoundEffects?.suppressionCharge ?? 0)
+        Math.max(0, state.overflowBoundEffects?.suppressionCharge ?? 0) +
+        Math.max(0, appliedCallOffCharge)
     )
 }
 
@@ -1069,6 +1079,7 @@ export function applyOverflowProtection(
     preManagementClassifications?: AsyncCallbackClassificationMap,
     resolveUnwithheldActive?: () => ActiveRepresentationTable,
     declare?: import("../request-context").PresentationDeclare,
+    presentation: { counter?: OverflowTokenCounter; appliedCallSurvivalSource?: RawMessageIndex } = {},
 ): OverflowProtectionResult {
     state.overflowEventThisStep = false
     state.nextRequestEstimate = null
@@ -1099,14 +1110,17 @@ export function applyOverflowProtection(
     // after `applyManagement` has rebuilt `messages` in place, so a local scan reads a
     // different array than the one the growth charge in `getProjectionBase` was denominated
     // against — the defect that made "resolved once per step" false.
-    const counter = resolveStepOverflowCounter(state, config, messages)
-    const baseTokens = getProjectionBase(state)
+    const counter = presentation.counter ?? resolveStepOverflowCounter(state, config, messages)
+    const appliedCallOffCharge = computeAppliedCallFeatureOffCharge(state, config, messages,
+        compressionOmittedMessageIds, counter, presentation.appliedCallSurvivalSource)
+    const baseTokens = getProjectionBase(state, appliedCallOffCharge)
     const projection = projectOverflow(
         state,
         config,
         messages,
         compressionOmittedMessageIds,
         counter,
+        { survivalSource: presentation.appliedCallSurvivalSource, offCharge: appliedCallOffCharge },
     )
     if (projection === null) {
         return emptyResult(baseTokens ?? 0, getEffectiveInputBoundary(state, config) ?? 0)
@@ -1161,6 +1175,7 @@ export function applyOverflowProtection(
         // over a re-scan here (PA-1) because `applyManagement` rebuilds the message array
         // between the two (apply-management.ts:107-111, :320-321).
         boundGrowthCharge: state.overflowBoundEffects?.growthCharge ?? 0,
+        appliedCallOffCharge,
         boundFullProjectionRequired: state.overflowBoundEffects?.fullProjectionRequired ?? false,
         // CP-ctx-058 §5.3 step 2 / §5.4 "Identity and limits" — the bound transaction, and any
         // degradation it accumulated. The label reports a mixed/degraded CALCULATION; it never
@@ -1454,22 +1469,60 @@ export function applyOverflowProtection(
     }
 }
 
+/** R6: price only restored author input, never the whole already-measured view. */
+export function computeAppliedCallFeatureOffCharge(
+    state: SessionState,
+    config: PluginConfig,
+    messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
+    counter: OverflowTokenCounter,
+    survivalSource?: RawMessageIndex,
+): number {
+    observeAppliedCallFirstTransform(state, config)
+    if (config.tools?.settings?.appliedCallPlaceholders !== false) return 0
+    const authoritative = survivalSource ? survivalSource.messagesById.values() as Iterable<WithParts> : messages
+    if (!requiresAppliedCallFeatureOffCharge(state, authoritative)) return 0
+    const raw = survivalSource ?? buildRawMessageIndex(messages)
+    const index = deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions,
+        candidateCommitSurvival(raw, computeOrderedPartIdsFingerprint))
+    if (index.size === 0) return 0
+    // A source that returns through undo or suppression is already charged whole. The
+    // all-survive, unsuppressed replay includes both restoration classes; absent authors
+    // contribute nothing because the generator walks only the presented array.
+    const excluded = new Set(compressionOmittedMessageIds)
+    const all = replayCompressionJournal({ journal: composeCompressionJournal(state),
+        legacyCompressedMessageIds: legacyOmitFloor(state), commitSurvives: () => true })
+    for (const id of all.omittedMessageIds) excluded.add(id)
+    let charge = 0
+    for (const pair of appliedCallInputRestorations(messages, new Map(), index, excluded, appliedCallCountingFor(state, counter))) {
+        const msg = pair.message
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds) ||
+            (msg.info.role === "user" && isIgnoredUserMessage(msg))) continue
+        const full = tryCount(counter, pair.full)
+        const placeholder = tryCount(counter, pair.placeholdered)
+        if (!placeholder.ok) recordDegradation(state.overflowBoundEffects?.transaction, "off-call-input-credit")
+        charge += Math.max(0, (full.ok ? full.value : degradedTokens(
+            state.overflowBoundEffects?.transaction, "off-call-input", pair.full,
+        )) - (placeholder.ok ? placeholder.value : 0))
+    }
+    return charge
+}
+
 export function projectOverflow(
     state: SessionState,
     config: PluginConfig,
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter?: OverflowTokenCounter,
+    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number } = {},
 ): OverflowProjection | null {
-    // Same seam as enrolled accounting, including overflow-only and standalone projections.
-    requiresFullCurrentViewProjection(state, messages, config)
+    observeAppliedCallFirstTransform(state, config)
     const cfg = getOverflowConfig(config)
     const effectiveBoundary = getEffectiveInputBoundary(state, config)
     // §9.4: reconciled count + the bound conservative growth charge. That charge was inert at
     // 0 until `computeJournalReconciliation` began producing it; the sentence outlived the
     // condition it described by one commit.
-    const baseTokens = getProjectionBase(state)
-    if (!cfg.enabled || effectiveBoundary === null || baseTokens === null) {
+    if (!cfg.enabled || effectiveBoundary === null || getProjectionBase(state) === null) {
         return null
     }
     // §8: the standalone caller (hooks.ts applyQueueOnOverflowPreflight — display/preflight) passes
@@ -1478,6 +1531,9 @@ export function projectOverflow(
     // authoritative one are denominated identically rather than merely "deterministically" --
     // determinism was never the weak link, the scanned array was.
     const overflowCounter = counter ?? resolveStepOverflowCounter(state, config, messages)
+    const offCharge = appliedCalls.offCharge ?? computeAppliedCallFeatureOffCharge(state, config, messages,
+        compressionOmittedMessageIds, overflowCounter, appliedCalls.survivalSource)
+    const baseTokens = getProjectionBase(state, offCharge)!
     const triggerThreshold = Math.max(0, effectiveBoundary - cfg.safetyMargin)
     const recoveryTarget = Math.max(0, triggerThreshold - cfg.operationalRoom)
     const components = estimateCurrentProjection(

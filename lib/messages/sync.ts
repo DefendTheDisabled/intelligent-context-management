@@ -851,7 +851,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             // Evaluated through the SHARED predicate, not a local field read: the same
             // question is asked at the overflow projection seam, so overflow-only mode — where
             // this producer never runs at all — reaches the identical answer.
-            fullProjectionRequired: requiresFullCurrentViewProjection(state, messages, config),
+            fullProjectionRequired: requiresFullCurrentViewProjection(state, messages),
             // §9.4 conservative growth charge, computed above. A base adjustment only —
             // never an eighth summed projection component (see `getProjectionBase`).
             growthCharge,

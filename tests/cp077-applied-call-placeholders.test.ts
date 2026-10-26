@@ -20,6 +20,11 @@ import { computeJournalReconciliation } from "../lib/messages/journal-reconcilia
 import { resolveRemovedMassRepresentation, computeLiveRemoved } from "../lib/tools/compress"
 import { applyQueueOnOverflowPreflight, createSystemPromptHandler, createChatMessageTransformHandler } from "../lib/hooks"
 import { resolveOverflowTokenCounter } from "../lib/token-utils"
+import { appliedCallCountingFor } from "../lib/messages/overflow-currency"
+import { resolveStepOverflowCounter } from "../lib/messages/overflow-protection"
+import { projectionBindInputsFor, renderProjectionValuationViews } from "../lib/tools/projection-queue-valuation"
+import { callbackEnvelopePrefix, callbackEnvelopeSuffix, classifyAsyncCallbacks } from "../lib/messages/async-task-return"
+import { message, text } from "./cp054-production-fixture"
 import { renderSystemPrompt, processConditionals } from "../lib/prompts"
 import { MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated"
 import { ASSESSMENT_CHECKPOINT_PROTOCOL } from "../lib/prompts/_codegen/assessment-checkpoint-protocol.generated"
@@ -35,6 +40,7 @@ import { beforeCp077, CP077_INSERTION } from "./cp077-prompt-fences"
 
 const cp = appliedSummaryPlaceholder(1)
 const dp = APPLIED_DISTILLATION_PLACEHOLDER
+const counting = { counter: resolveOverflowTokenCounter({ modelId: "gpt-5.5" }) }
 const index = (f: ReturnType<typeof fixture>, raw = f.raw) => deriveAppliedCallIndex(
     f.state.outputAuthority, f.state.manage.regionRevisions,
     candidateCommitSurvival(buildRawMessageIndex(raw), computeOrderedPartIdsFingerprint),
@@ -50,7 +56,11 @@ describe("CP077 E1 — application and presentation", () => {
         await execute(f)
         const stored = structuredClone(f.raw)
         const declared = new Set<string>()
-        const presented = render(f, f.raw, (ids) => ids.forEach((id) => declared.add(id)))
+        // No deep fixture clone: ownership must detach the actual borrowed host objects.
+        const presented = [...f.raw]
+        assert.equal(findTool(presented, "compress-call"), findTool(f.raw, "compress-call"))
+        applyManagement(f.state, f.logger, f.config, presented, { authoritative: true },
+            (ids) => ids.forEach((id) => declared.add(id)))
         assert.equal(input(presented).content.summary, cp)
         assert.deepEqual(input(presented), { ...input(stored), content: { ...input(stored).content, summary: cp } })
         assert.deepEqual(input(presented, "execute-call"), input(stored, "execute-call"))
@@ -315,7 +325,7 @@ describe("CP077 E1 — application and presentation", () => {
             { id: "msg0001-bodyBB", distillation: DISTILLATION },
             { id: "msg9000-task_result", distillation: DISTILLATION },
         ] })
-        assert.deepEqual((withAppliedCallPlaceholders(call, entry)!.state.input as any).targets.map((t: any) => t.distillation), [dp, dp])
+        assert.deepEqual((withAppliedCallPlaceholders(call, entry, counting)!.state.input as any).targets.map((t: any) => t.distillation), [dp, dp])
         for (const wrong of [{ ...key, messageId: "other" }, { ...key, partId: "other" }, { ...key, callId: "other" }]) {
             assert.equal(index(f).get(appliedCallKey(wrong.messageId, wrong.partId, wrong.callId)), undefined)
         }
@@ -332,18 +342,91 @@ describe("CP077 E1 — application and presentation", () => {
                 .map((value) => ({ ...good, state: { ...good.state, input: value } })),
             { ...good, tool: "extract-distill", state: { ...good.state, input: { targets: "bad" } } },
             { ...good, tool: "extract-distill", state: { ...good.state, input: { targets: [{ id: "ref", distillation: 4 }] } } }]) {
-            assert.equal(withAppliedCallPlaceholders(part, entry), null)
+            assert.equal(withAppliedCallPlaceholders(part, entry, counting), null)
         }
-        assert.equal(withAppliedCallPlaceholders(good, undefined), null)
+        assert.equal(withAppliedCallPlaceholders(good, undefined, counting), null)
         good.state.input.content.summary = "x".repeat(cp.length)
-        assert.equal(withAppliedCallPlaceholders(good, entry), null, "equal length is not shorter")
+        assert.equal(withAppliedCallPlaceholders(good, entry, counting), null, "equal length is not shorter")
         const mixed: any = toolPart("distill-author", "extract-distill", "", { targets: [
             { id: "short", distillation: "short" }, { id: "long", distillation: DISTILLATION },
         ] })
         const mixedEntry = { distillRevisionCount: 2, distillProducts: ["short", DISTILLATION] }
-        const mixedResult: any = withAppliedCallPlaceholders(mixed, mixedEntry)
+        const mixedResult: any = withAppliedCallPlaceholders(mixed, mixedEntry, counting)
         assert.deepEqual(mixedResult.state.input.targets, [{ id: "short", distillation: "short" }, { id: "long", distillation: dp }])
         assert.equal(mixed.state.input.targets[1].distillation, DISTILLATION, "copy-on-write leaves stored input full")
+    })
+
+    for (const tool of ["compress", "extract-distill"] as const) {
+        for (const [label, authored] of [["repeated-letter", "a".repeat(64)], ["spaces", "x" + " ".repeat(90) + "x"]]) {
+            it(`T-13 token gate keeps the character-shorter but token-larger input (${tool}, ${label})`, async () => {
+                const f = fixture()
+                if (tool === "compress") { await compress(f, authored); await execute(f) }
+                else { await distill(f, [{ id: f.outputRef("bodyBB"), distillation: authored }]); await execute(f, true) }
+                const call = tool === "compress" ? "compress-call" : "distill-call"
+                const stored = input(f.raw, call)
+                const hypothetical = structuredClone(stored)
+                if (tool === "compress") hypothetical.content.summary = cp
+                else hypothetical.targets[0].distillation = dp
+                const counter = resolveStepOverflowCounter(f.state, f.config, f.raw)
+                assert.ok(JSON.stringify(hypothetical).length < JSON.stringify(stored).length, "character pre-filter passes")
+                assert.ok(counter.count(JSON.stringify(hypothetical)) >= counter.count(JSON.stringify(stored)), "confusable really is not token-shorter")
+                assert.deepEqual(input(render(f, f.raw), call), stored, "whole-input token gate keeps stored text")
+            })
+        }
+    }
+
+    it("T-13 ordinary prose reduces whole-input tokens for both tools; failed counts retain the character fallback", async () => {
+        const f = fixture(); await compress(f); await distill(f); await execute(f)
+        // The containing compress subsumes the staged distillation; use a pure independently
+        // corroborated ED part here so the size discriminator is not a subsumption test.
+        const parts: any[] = [findTool(f.raw, "compress-call"), toolPart("prose-distill", "extract-distill", "", {
+            targets: [{ id: "some-target", distillation: DISTILLATION }],
+        })]
+        const entry = { compressBlockId: 1, distillRevisionCount: 1, distillProducts: [DISTILLATION] }
+        for (const part of parts) {
+            const small = withAppliedCallPlaceholders(part, entry, counting)!
+            assert.ok(small)
+            assert.ok(counting.counter.count(JSON.stringify(small.state.input)) < counting.counter.count(JSON.stringify(part.state.input)))
+            for (const fail of [() => { throw new Error("counter unavailable") }, () => NaN, () => -1]) {
+                let degradations = 0
+                const fallback = withAppliedCallPlaceholders(part, entry, {
+                    counter: { ...counting.counter, count: fail }, onDegradation: () => { degradations++ },
+                })!
+                assert.deepEqual(fallback.state.input, small.state.input, "counter failure cannot revert an accepted marker")
+                assert.equal(degradations, 1, "character fallback is explicitly degraded")
+            }
+        }
+    })
+
+    it("T-13 memoizes successful whole-input decisions per exact call, session and counter identity", () => {
+        const part: any = toolPart("memo-call", "compress", "", { content: { summary: SUMMARY } })
+        const entry = { compressBlockId: 1, distillRevisionCount: 0, distillProducts: [] }
+        let counts = 0
+        const counter = { ...counting.counter, count(value: string) { counts++; return counting.counter.count(value) } }
+        const policy = { counter, scope: fixture().state.sessionId! }
+        const key = appliedCallKey("memo-author", part.id, part.callID)
+        assert.ok(withAppliedCallPlaceholders(part, entry, policy, undefined, key))
+        assert.equal(counts, 2)
+        assert.ok(withAppliedCallPlaceholders(structuredClone(part), entry, policy, undefined, key))
+        assert.equal(counts, 2, "no repeated tokenization or serialized-text cache")
+        withAppliedCallPlaceholders(part, entry, { ...policy, scope: policy.scope + "-other" }, undefined, key)
+        assert.equal(counts, 4)
+        withAppliedCallPlaceholders(part, entry, { ...policy, counter: { ...counter, kind: counter.kind + "-other" } }, undefined, key)
+        assert.equal(counts, 6)
+    })
+
+    it("T-13 whitespace-only extraction targets neither block corroboration nor gain a marker", async () => {
+        const f = fixture()
+        findTool(f.raw, "keepAA").state.output = "BEGIN preserved bytes END"
+        const blank = " ".repeat(100)
+        const targets = [{ id: f.outputRef("keepAA"), distillation: blank,
+            extractions: [{ startString: "BEGIN", endString: "END" }] },
+            { id: f.outputRef("bodyBB"), distillation: DISTILLATION }]
+        await distill(f, targets); await execute(f, true)
+        const shown = input(render(f, f.raw), "distill-call").targets
+        assert.equal(shown[0].distillation, blank)
+        assert.equal(shown[1].distillation, dp)
+        assert.deepEqual(shown[0].extractions, targets[0].extractions)
     })
 
     it("T-14 agent product re-management keeps historical placeholder bytes (carry, replace, prune, re-distill)", async () => {
@@ -474,7 +557,8 @@ describe("CP077 E1 — application and presentation", () => {
         const before = createCertifiedSiblingPresenter(f.state, f.raw)(effects)
         const expected = createCertifiedSiblingValuer(f.state, f.raw)(effects)
         const displayed = structuredClone(f.raw)
-        applyAppliedCallPlaceholders(displayed, index(f), new Set())
+        applyAppliedCallPlaceholders(displayed, index(f), new Set(), appliedCallCountingFor(f.state,
+            resolveStepOverflowCounter(f.state, f.config, f.raw)))
         const after = createCertifiedSiblingPresenter(f.state, displayed)(effects)
         const actual = createCertifiedSiblingValuer(f.state, displayed)(effects)
         assert.ok(before.length > 0, "nonvacuous closure")
@@ -490,7 +574,7 @@ describe("CP077 E1 — application and presentation", () => {
             assert.throws(() => validateCompressArgs(args(value)), /Write the summary itself/)
             const f = fixture()
             const result = await distill(f, [{ id: f.outputRef("bodyBB"), distillation: value }])
-            assert.match(String(result), /Write the distillation itself/)
+            assert.match(String(result), /not staged: write the distillation itself/)
             assert.equal(f.state.stagedOps.length, 0)
         }
         for (const value of [`${cp} is a historical marker; actual evidence follows.`, `The agent applied as block b7 and retained the evidence. ${dp}`]) {
@@ -499,6 +583,20 @@ describe("CP077 E1 — application and presentation", () => {
             const f = fixture(); await distill(f, [{ id: f.outputRef("bodyBB"), distillation: value }])
             assert.equal(f.state.stagedOps.length, 1)
         }
+    })
+
+    it("T-18 partial extract-distill refusal visibly names only the failed target", async () => {
+        const f = fixture()
+        const rejected = f.outputRef("keepAA")
+        const targets = [{ id: rejected, distillation: dp },
+            { id: f.outputRef("bodyBB"), distillation: DISTILLATION }]
+        const result = String(await distill(f, targets))
+        assert.ok(result.includes(`Target ${rejected} not staged: write the distillation itself; \`${dp}\` is ICM's placeholder for an already-applied distillation.`), result)
+        assert.match(result, /Queued extract-distill for 1 target/)
+        assert.doesNotMatch(result, /No changes applied\./)
+        assert.equal(f.state.stagedOps.length, 1, "the valid sibling really staged")
+        await execute(f, true)
+        assert.deepEqual(input(render(f, f.raw), "distill-call"), { targets }, "a partial call remains wholly verbatim")
     })
 
     it("T-19 provider input is still an object of the identical shape and value types", async () => {
@@ -517,10 +615,11 @@ describe("CP077 E1 — application and presentation", () => {
         const actual = index(f)
         const all = deriveAppliedCallIndex(f.state.outputAuthority, f.state.manage.regionRevisions, () => true)
         const author = f.raw.find((m) => m.info.id === "body-author")!
-        const pairs = [...appliedCallInputRestorations([...f.raw, author], actual, all, new Set())]
+        const policy = appliedCallCountingFor(f.state, resolveStepOverflowCounter(f.state, f.config, f.raw))
+        const pairs = [...appliedCallInputRestorations([...f.raw, author], actual, all, new Set(), policy)]
         assert.equal(pairs.length, 1, "same call presented twice is charged only once")
-        assert.equal([...appliedCallInputRestorations(f.raw, actual, all, new Set([author.info.id]))].length, 0)
-        assert.equal([...appliedCallInputRestorations(f.raw.filter((m) => m !== author), actual, all, new Set())].length, 0)
+        assert.equal([...appliedCallInputRestorations(f.raw, actual, all, new Set([author.info.id]), policy)].length, 0)
+        assert.equal([...appliedCallInputRestorations(f.raw.filter((m) => m !== author), actual, all, new Set(), policy)].length, 0)
         const counter = resolveOverflowTokenCounter({ modelId: "gpt-5.5" })
         const delta = counter.count(pairs[0].full) - counter.count(pairs[0].placeholdered)
         const cutoff = { messageId: "execute-author", partId: "p-execute-call" }
@@ -546,6 +645,52 @@ describe("CP077 E1 — application and presentation", () => {
         const lines = f.events.filter((e) => e.message === "Applied-call placeholders")
         assert.equal(lines.length, 1)
         assert.deepEqual(lines[0].fields, { calls: 1, fields: 1, charsReplaced: SUMMARY.length })
+    })
+
+    it("T-16 debug line: real non-speculative valuation clones remain silent", async () => {
+        const f = fixture(); await compress(f); await execute(f); render(f, f.raw)
+        f.raw.splice(5, 0, message("later-source", 5, [toolPart("laterRR")]))
+        await f.body("prune", "laterRR")
+        const { updateContextUsage } = await import("../lib/hooks")
+        updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
+        const before = f.events.filter((event) => event.message === "Applied-call placeholders").length
+        const views = renderProjectionValuationViews({ state: f.state, config: f.config, logger: f.logger,
+            messages: f.raw, compressionOmittedMessageIds: new Set(),
+            bind: projectionBindInputsFor(f.state, f.config, f.raw) })
+        assert.equal(input(views.beforeMessages).content.summary, cp)
+        assert.equal(input(views.afterMessages).content.summary, cp)
+        assert.notEqual(views.beforeState, f.state)
+        assert.equal(f.events.filter((event) => event.message === "Applied-call placeholders").length, before,
+            "valuation objects are not authoritative transforms")
+    })
+
+    it("T-23 real async-region staging and execute produce an attributed placeholder", async () => {
+        const f = fixture()
+        const child = "ses_child00000000000000000000000000"
+        const start: any = toolPart("region-start", "task",
+            `<task id="${child}" state="running">\n<summary>Async task started</summary>\n` +
+            `<task_status>\nThe task is running asynchronously. Follow the Async Task Protocol.\n</task_status>\n</task>`)
+        start.state.metadata = { background: true, sessionId: child, jobId: child, parentSessionId: f.state.sessionId }
+        f.raw.find((m) => m.info.id === "R1")!.parts.push(start)
+        const callback = message("region-callback", 3, [{ ...text("prt_region_callback",
+            callbackEnvelopePrefix(child, "completed") + "RAW REGION EVIDENCE ".repeat(100) + callbackEnvelopeSuffix("completed")), synthetic: true }], "user")
+        Object.assign(callback.info, { sessionID: f.state.sessionId })
+        f.raw.splice(3, 0, callback)
+        f.state.messageRefs.byRef.set("msg9000", callback.info.id)
+        f.state.messageRefs.byRawId.set(callback.info.id, "msg9000")
+        assert.equal(classifyAsyncCallbacks(f.raw).get(callback.info.id)?.kind, "classified")
+        const ref = "msg9000-task_result"
+        const result = String(await distill(f, [{ id: ref, distillation: DISTILLATION }]))
+        assert.match(result, /Queued extract-distill for 1 target/)
+        assert.equal(input(render(f, f.raw), "distill-call").targets[0].distillation, DISTILLATION, "staging is not application")
+        await execute(f, true)
+        const revisions = Object.values(f.state.manage.regionRevisions).flat()
+        assert.equal(revisions.length, 1)
+        assert.equal(revisions[0].source, "extract-distill")
+        assert.equal(revisions[0].authoredKey?.partId, "p-distill-call")
+        const shown = render(f, f.raw)
+        assert.deepEqual(input(shown, "distill-call"), { targets: [{ id: ref, distillation: dp }] })
+        assert.ok((shown.find((m) => m.info.id === callback.info.id)!.parts[0] as any).text.includes(DISTILLATION))
     })
 })
 

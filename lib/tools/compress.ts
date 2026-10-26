@@ -61,6 +61,7 @@ import { recomposeStagedPlan } from "../state/bind"
 import {
     extractOverflowPresentedToolContent,
     resolveQueueCurrencyIdentity,
+    resolveStepOverflowCounter,
 } from "../messages/overflow-protection"
 import {
     assertNoStaleQueuedCompressPreserve,
@@ -1404,10 +1405,9 @@ export function measureMessageTokensFor(
  * CP-ctx-058 §5.3 step 4 — THE SPECULATIVE REPRESENTATION, resolved once and priced N times.
  *
  * This is `computeLiveRemoved`'s entire failure surface, lifted verbatim so that more than one
- * currency can be denominated against ONE representation decision. Nothing here is currency-aware:
- * which blocks are creditable, which messages survive, and what presented form each removed output
- * takes are all questions about the RANGE, and they are answered identically whatever counter
- * eventually prices the answer.
+ * currency can be denominated against ONE representation decision. Creditable blocks,
+ * membership and output bodies are questions about the RANGE. The applied-call input rule
+ * additionally takes the step's bound P; both pricing paths consume that same chosen form.
  *
  * ⚠ WHY THIS SPLIT IS THE LOAD-BEARING ONE FOR STEP 4. E's per-intent `before` is not an apply-time
  * measurement — it is the staged `liveRemoved` this function's caller produced at STAGING time by
@@ -1415,7 +1415,9 @@ export function measureMessageTokensFor(
  * the clone with a disabled logger, then `resolveUnwithheldActive()`). A P figure that priced the
  * same mass by any OTHER method would not be comparable to E; it would be a second opinion, and
  * this CP has corrected the two-methods-that-agree-until-they-don't hazard repeatedly. Exposing the
- * representation lets P re-run the SAME method and differ from E only in arithmetic.
+ * representation lets P re-run the SAME method and differ from E only in pricing arithmetic.
+ * CP-ctx-077 R6 adds one P-dependent form decision: applied-call input eligibility is
+ * always evaluated in the step's overflow currency, even when E prices the resulting view.
  *
  * `null` on any failure, exactly as before: a representation that cannot be resolved is not a zero.
  */
@@ -1474,6 +1476,15 @@ export function resolveRemovedMassRepresentation(
             // Fallback: JSON round-trip (drops functions/undefined — fine for token counting).
             removedCopy = JSON.parse(JSON.stringify(onlyRemoved))
         }
+        const appliedCallIndex = config.tools?.settings?.appliedCallPlaceholders !== false
+            ? deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions,
+                candidateCommitSurvival(authoritativeRaw, computeOrderedPartIdsFingerprint))
+            : undefined
+        // No attributable author means no input-form decision and no new counter dependency
+        // for keyless/legacy valuation callers. Any decision resolves over FULL raw, never the
+        // clone below, before either view can be rewritten.
+        const overflowCounter = appliedCallIndex && appliedCallIndex.size > 0
+            ? resolveStepOverflowCounter(state, config, rawMessages) : undefined
         const stagedEstimate =
             buildStagedEstimateState(state, removedIds, authoritativeRaw)
         estimateState = stagedEstimate.state
@@ -1513,12 +1524,10 @@ export function resolveRemovedMassRepresentation(
             removedCopy,
             {
                 speculative: true,
+                overflowCounter,
                 speculativeOmissionOverlay: stagedEstimate.speculativeOmissionOverlay,
                 speculativeSurvivalSource: authoritativeRaw,
-                appliedCallIndex: config.tools?.settings?.appliedCallPlaceholders !== false
-                    ? deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions,
-                        candidateCommitSurvival(authoritativeRaw, computeOrderedPartIdsFingerprint))
-                    : undefined,
+                appliedCallIndex,
                 preManagementClassifications:
                     Object.keys(estimateState.manage.regionRevisions).length > 0
                         ? classifyAsyncCallbacks(rawMessages)

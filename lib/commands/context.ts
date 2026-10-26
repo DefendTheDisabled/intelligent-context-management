@@ -69,8 +69,10 @@ import { buildManagementActiveView } from "../messages/target-classification"
 import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
 import { activeManagedCallIds, projectCandidateModelView, copyCandidateMessageForWrite } from "../state/output-authority-candidate-render"
 import type { Logger } from "../logger"
-import type { PluginConfig } from "../config"
+import { defaultConfig, type PluginConfig } from "../config"
 import { applyAppliedCallPlaceholders, deriveAppliedCallIndex } from "../messages/active-representation"
+import { resolveStepOverflowCounter } from "../messages/overflow-protection"
+import { appliedCallCountingFor } from "../messages/overflow-currency"
 import type { SessionState, WithParts } from "../state"
 import { deriveEffectiveProtection, formatEffectiveProtectionList } from "../effective-protection"
 import { sendIgnoredMessage } from "../ui/notification"
@@ -91,6 +93,7 @@ import {
     hasTokenizedAssistantUsage,
     findFirstProviderReading,
     inputSideTotal,
+    type OverflowTokenCounter,
 } from "../token-utils"
 import {
     COUNTER_CAUSES,
@@ -215,7 +218,8 @@ function activeCallbackPartText(
 export function analyzeTokens(
     state: SessionState,
     messages: WithParts[],
-    options: { readonly noticeDelivery?: "allow" | "refuse"; readonly appliedCallPlaceholders?: boolean } = {},
+    options: { readonly noticeDelivery?: "allow" | "refuse"; readonly appliedCallPlaceholders?: boolean;
+        readonly overflowCounter?: OverflowTokenCounter } = {},
 ): TokenBreakdown {
     // CP-ctx-065 §7.4 — the STORED array, kept before the projection below replaces `messages`.
     // The Notices row's render condition and the first-reading notice subtraction both read it,
@@ -232,9 +236,12 @@ export function analyzeTokens(
     const managed = activeManagedCallIds(active)
     messages = projectCandidateModelView(messages, active).map(copyCandidateMessageForWrite)
     if (options.appliedCallPlaceholders !== false) {
-        applyAppliedCallPlaceholders(messages, deriveAppliedCallIndex(
+        const appliedCalls = deriveAppliedCallIndex(
             state.outputAuthority, state.manage.regionRevisions, compression.commitSurvives,
-        ), compression.suppressedBlockIds)
+        )
+        if (appliedCalls.size > 0) applyAppliedCallPlaceholders(messages, appliedCalls,
+            compression.suppressedBlockIds, appliedCallCountingFor(state,
+                options.overflowCounter ?? resolveStepOverflowCounter(state, defaultConfig, stored)))
     }
     const breakdown: TokenBreakdown = {
         system: 0,
@@ -732,7 +739,8 @@ export async function handleContextCommand(ctx: ContextCommandContext): Promise<
     const { client, state, config, logger, sessionId, messages } = ctx
 
     const breakdown = analyzeTokens(state, messages, { noticeDelivery: ctx.noticeDelivery,
-        appliedCallPlaceholders: ctx.config.tools?.settings?.appliedCallPlaceholders })
+        appliedCallPlaceholders: ctx.config.tools?.settings?.appliedCallPlaceholders,
+        overflowCounter: resolveStepOverflowCounter(state, config, messages) })
 
     const message = formatContextMessage(breakdown, config)
 

@@ -19,8 +19,8 @@ import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import { isNativelyCompacted, getCompressedBlockMetadataDonor } from "../shared-utils"
 // CP-ctx-058 L5a fixes B2 — §5.4's guarded surface for the suppression charge's positive terms.
-import { degradedBatchTokens, degradedTokens, recordDegradation, tryCount, tryCountBatch } from "./overflow-currency"
-import { collectMessageContents } from "../token-utils"
+import { appliedCallCountingFor, degradedBatchTokens, degradedTokens, recordDegradation, tryCount, tryCountBatch } from "./overflow-currency"
+import { collectMessageContents, observeAppliedCallFirstTransform, type OverflowTokenCounter } from "../token-utils"
 import { replayedReasoningTokens, selectReplayedRequestModel } from "./replayed-reasoning"
 import { resolveStepOverflowCounter, settleObsoleteWithholding } from "./overflow-protection"
 // Fix 3: COMPRESS_SUMMARY_PREFIX no longer needed here — prefix stored at creation time in compress.ts
@@ -85,6 +85,8 @@ export const applyManagement = (
     // Rendering and public block reach share current graph replay plus per-block certification.
     // Historical summary bridging belongs exclusively to version-scoped migration, never here.
     const speculative = options.speculative === true
+    const authoritative = !speculative && options.authoritative === true
+    if (authoritative) observeAppliedCallFirstTransform(state, config)
 
     // CP-040 §4.5 (lane B5) — resolved BEFORE `filterCompressedRanges` rebuilds `messages` and
     // before the five mutators below rewrite part bodies in place.
@@ -143,6 +145,14 @@ export const applyManagement = (
     const raw = compressionSnapshot.raw
     const compressionView = compressionSnapshot.view
     const suppressed = compressionSnapshot.suppressedBlockIds
+    const authority = state.outputAuthority
+    const appliedCalls = config.tools?.settings?.appliedCallPlaceholders !== false
+        ? options.appliedCallIndex ?? deriveAppliedCallIndex(authority, state.manage.regionRevisions, replaySnapshot.commitSurvives)
+        : null
+    // Resolve before filtering can remove a model-bearing user. Production and valuation
+    // callers pass their already-bound counter; standalone raw callers use the same resolver.
+    const overflowCounter = options.overflowCounter ??
+        (suppressed.size > 0 || (appliedCalls?.size ?? 0) > 0 ? resolveStepOverflowCounter(state, config, messages) : undefined)
     if (!speculative && compressionSnapshot.suppressionEvents.length > 0) {
         reportCompressionSuppressions(
             state,
@@ -165,7 +175,7 @@ export const applyManagement = (
         state.overflowBoundEffects.suppressionCharge =
             suppressed.size === 0
                 ? 0
-                : computeSuppressionCharge(state, config, messages, raw, compressionView, suppressed)
+                : computeSuppressionCharge(state, config, messages, raw, compressionView, suppressed, overflowCounter!)
     }
 
     const compactedCallIds = new Set<string>()
@@ -173,7 +183,6 @@ export const applyManagement = (
         const parent = raw.messagesById.get(location.parentMessageId)
         if (parent && isNativelyCompacted(state, parent as WithParts)) compactedCallIds.add(callId)
     }
-    const authority = state.outputAuthority
     const materialization = {
         raw,
         targetCallIds: raw.orderedToolCallIds,
@@ -261,12 +270,12 @@ export const applyManagement = (
             declare,
         )
     }
-    if (config.tools?.settings?.appliedCallPlaceholders !== false) {
-        const index = options.appliedCallIndex ?? deriveAppliedCallIndex(
-            authority, state.manage.regionRevisions, replaySnapshot.commitSurvives,
-        )
-        const totals = applyAppliedCallPlaceholders(messages, index, suppressed, declare)
-        if (!speculative) {
+    if (appliedCalls) {
+        const index = appliedCalls
+        const totals = index.size > 0
+            ? applyAppliedCallPlaceholders(messages, index, suppressed, appliedCallCountingFor(state, overflowCounter!), declare)
+            : { calls: 0, fields: 0, charsReplaced: 0 }
+        if (authoritative) {
             const previous = lastAppliedCallIndexes.get(state)
             const changed = previous ? previous.size !== index.size || [...index].some(([key, entry]) => {
                 const old = previous.get(key)
@@ -284,6 +293,10 @@ export const applyManagement = (
 type ApplyManagementOptions = {
     /** Always derived over authoritative raw, including on a subset valuation. */
     appliedCallIndex?: AppliedCallIndex
+    /** Bound before any message mutation, shared with this step's projection. */
+    overflowCounter?: OverflowTokenCounter
+    /** Only the real request transform may announce an index change or observe startup. */
+    authoritative?: boolean
 } & (
     | {
           speculative: true
@@ -574,8 +587,8 @@ function computeSuppressionCharge(
     raw: ReturnType<typeof buildRawMessageIndex>,
     rendered: DerivedCompressionView,
     suppressed: ReadonlySet<number>,
+    counter: OverflowTokenCounter,
 ): number {
-    const counter = resolveStepOverflowCounter(state, config, messages)
     const counterfactual = deriveCompressionView({
         journal: composeCompressionJournal(state),
         legacyCompressedMessageIds: legacyOmitFloor(state),
@@ -596,7 +609,7 @@ function computeSuppressionCharge(
         // CP-ctx-058 L5a fixes B2 — render suppression is a POSITIVE restoration charge, guarded
         // under §5.4's growth row. ⚠ This corrects plan §7.21's "apply-management.ts needs no
         // edit": that finding was about the counter RESOLUTION (`computeSuppressionCharge` already
-        // called `resolveStepOverflowCounter`, and it still does) and it held. It said nothing
+        // used the step's overflow counter, and still does) and it held. It said nothing
         // about the FAILURE POLICY, and an unguarded throw here escapes the request hook.
         const blockCharge = tryCount(counter, summary.summary)
         charge += blockCharge.ok
@@ -633,7 +646,7 @@ function computeSuppressionCharge(
     if (config.tools?.settings?.appliedCallPlaceholders !== false) {
         const index = deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions,
             (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint))
-        for (const pair of appliedCallInputRestorations(messages, index, index, chargedWhole, suppressed)) {
+        for (const pair of appliedCallInputRestorations(messages, index, index, chargedWhole, appliedCallCountingFor(state, counter), suppressed)) {
             const msg = pair.message
             if (isNativelyCompacted(state, msg) || (msg.info.role === "user" && isIgnoredUserMessage(msg))) continue
             const full = tryCount(counter, pair.full)

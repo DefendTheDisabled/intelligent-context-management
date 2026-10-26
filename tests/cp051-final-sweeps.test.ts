@@ -145,11 +145,14 @@ describe("CP-ctx-051 lane G — final-tip static sweeps", () => {
         const expected = new Map([
             ["lib/messages/apply-management.ts", 1],
             ["lib/messages/journal-reconciliation.ts", 2],
+            ["lib/messages/overflow-protection.ts", 1],
             ["lib/state/bind.ts", 1],
         ])
         assert.deepEqual(sortedEntries(pathCounts(callers)), sortedEntries(expected))
         // Current body/region visibility moved to the certifying supplier. The remaining
         // direct floor callers are the retained counterfactual/accounting/bind consumers.
+        // CP-ctx-077 R6 adds the startup off-charge counterfactual over current graph state;
+        // it reads the same durable floor, never persisted compatibility bytes.
 
         const persistence = readFileSync(join(root, "lib/state/persistence.ts"), "utf8")
         const fork = readFileSync(join(root, "lib/fork.ts"), "utf8")

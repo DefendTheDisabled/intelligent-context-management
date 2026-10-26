@@ -23,7 +23,7 @@ export type Fixture = ReturnType<typeof fixture>
 export function render(f: Pick<Fixture, "state" | "config" | "logger">, raw: WithParts[], declare?: (ids: string[]) => void) {
     const model = structuredClone(raw)
     const now = Date.now
-    try { Date.now = () => RENDER_NOW; applyManagement(f.state, f.logger, f.config, model, {}, declare) }
+    try { Date.now = () => RENDER_NOW; applyManagement(f.state, f.logger, f.config, model, { authoritative: true }, declare) }
     finally { Date.now = now }
     return model
 }

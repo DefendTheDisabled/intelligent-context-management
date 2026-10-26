@@ -23,13 +23,12 @@ const controls = [
                 "`[Applied as block b${blockId}; summary text omitted; step ${++unstablePlaceholderStep}]`"]] },
     { id: "T20-no-cutoff", file: "lib/token-utils.ts", test: reversal, pattern: "T-20 feature-off", failures: 2,
         projectionFailures: 2,
-        changes: [["appliedCallFeatureOffCutoffs.set(state, Date.now())", "void state // DELIBERATE MUTANT: no cutoff"]] },
-    { id: "T20-array-cutoff", file: "lib/token-utils.ts", test: reversal, pattern: "T-20 a hidden", failures: 1,
-        changes: [["appliedCallFeatureOffCutoffs.set(state, Date.now())",
-            "appliedCallFeatureOffCutoffs.set(state, inheritedReadingCutoffFor(messages) ?? 0)"]] },
+        changes: [["appliedCallFeatureOffCutoffs.set(state, cutoff)", "appliedCallFeatureOffCutoffs.set(state, null) // DELIBERATE MUTANT"]] },
+    { id: "T20-reading-cutoff", file: "lib/token-utils.ts", test: reversal, pattern: "T-20 a hidden", failures: 1,
+        changes: [["? Date.now() : null", "? state.acceptedReadingBinding?.reading.timeCreated ?? 0 : null"]] },
     { id: "T21-no-undo-term", file: "lib/messages/journal-reconciliation.ts", test: reversal, pattern: "T-21 sticky", failures: 4,
         projectionFailures: 4,
-        changes: [["if (input.appliedCallPlaceholders !== false)", "if (false)"]] },
+        changes: [["if (input.appliedCallPlaceholders !== false && hasDeadAuthoredCall(state.outputAuthority, state.manage.regionRevisions, survives))", "if (false)"]] },
     { id: "T14-no-suppression-term", file: "lib/messages/apply-management.ts", test: application, pattern: "T-14 suppression", failures: 1,
         changes: [["if (config.tools?.settings?.appliedCallPlaceholders !== false) {\n        const index = deriveAppliedCallIndex(state.outputAuthority",
             "if (false) {\n        const index = deriveAppliedCallIndex(state.outputAuthority"]] },
@@ -38,6 +37,23 @@ const controls = [
             "appliedCallPlaceholders: false,"]] },
     { id: "T18-no-guard", file: "lib/tools/compress-utils.ts", test: application, pattern: "T-18 guards", failures: 1,
         changes: [["if (isAppliedCallPlaceholder(args.content.summary))", "if (false)"]] },
+    { id: "T13-character-only", file: active, test: application, pattern: "T-13 token gate", failures: 4,
+        changes: [["falls = after < before", "falls = true // DELIBERATE MUTANT: characters only"]] },
+    { id: "T20-no-off-charge", file: "lib/messages/overflow-protection.ts", test: reversal, pattern: "T-20 feature-off", failures: 2,
+        projectionFailures: 2,
+        changes: [["    return charge\n}\n\nexport function projectOverflow", "    return 0 // DELIBERATE MUTANT: restored input not priced\n}\n\nexport function projectOverflow"]] },
+    { id: "T20-full-view", file: "lib/messages/overflow-protection.ts", test: reversal, pattern: "T-20 feature-off", failures: 2,
+        upperProjectionFailures: 2,
+        changes: [["    if (!requiresAppliedCallFeatureOffCharge(state, authoritative)) return 0",
+            "    if (!requiresAppliedCallFeatureOffCharge(state, authoritative)) return 0\n    state.overflowBoundEffects.fullProjectionRequired = true\n    return 0 // DELIBERATE MUTANT: full-view growth instead of input charge"]] },
+    { id: "T20-late-arm", file: "lib/token-utils.ts", test: reversal, pattern: "T-20 always-off", failures: 2,
+        changes: [["if (appliedCallFeatureOffCutoffs.has(state)) return", "if (appliedCallFeatureOffCutoffs.get(state) != null) return"]] },
+    { id: "T16-clone-logging", file: "lib/messages/apply-management.ts", test: application, pattern: "T-16 debug line", failures: 1,
+        changes: [["if (authoritative) {\n            const previous", "if (!speculative) {\n            const previous"]] },
+    { id: "T18-targetless-error", file: "lib/tools/distill.ts", test: application, pattern: "T-18 partial", failures: 1,
+        changes: [["Target ${ref} not staged: write the distillation itself;", "Write the distillation itself;"]] },
+    { id: "T13-blank-corroboration", file: active, test: application, pattern: "T-13 whitespace-only", failures: 1,
+        changes: [["if (target.distillation?.trim() &&", "if (target.distillation &&"]] },
     ...["messageId", "partId", "callId"].map((field) => ({
         id: `T12-missing-${field}`, file: active, test: application, pattern: "T-12 historical", failures: 1,
         changes: [["`${messageId}\\0${partId}\\0${callId}`", "`${messageId}\\0${partId}\\0${callId}`".replace(`\${${field}}`, "")]],
@@ -67,11 +83,13 @@ for (const control of controls) {
     const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`
     const failCount = Number(output.match(/# fail (\d+)/)?.[1])
     const failureNames = [...output.matchAll(/not ok \d+ - (T-[^\r\n]+)/g)].map((match) => match[1])
-    const projectionEvidence = [...new Set(output.match(/first off projection \d+ must cover \d+|projected=\d+ real=\d+ growth=\d+/g) ?? [])]
+    const projectionEvidence = [...new Set(output.match(/first off projection \d+ must cover \d+|first off projection \d+ exceeds 1\.10 times real \d+|projected=\d+ real=\d+ growth=\d+/g) ?? [])]
     const projectionFailures = [...output.matchAll(/error: ['"]?(?:first off projection \d+ must cover \d+|projected=\d+ real=\d+ growth=\d+)/g)].length
+    const upperProjectionFailures = [...output.matchAll(/error: ['"]?first off projection \d+ exceeds 1\.10 times real \d+/g)].length
     const validKill = result.status === 1 && !result.error && output.includes("ERR_ASSERTION") &&
         failCount === control.failures && failureNames.length === control.failures &&
-        (!control.projectionFailures || projectionFailures === control.projectionFailures)
+        (!control.projectionFailures || projectionFailures === control.projectionFailures) &&
+        (!control.upperProjectionFailures || upperProjectionFailures === control.upperProjectionFailures)
     console.log(JSON.stringify({ control: control.id, exit: result.status, assertionFailures: failCount,
         byteRestored: true, validKill, failureNames, projectionEvidence }))
     if (!validKill) {

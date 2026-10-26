@@ -115,26 +115,27 @@ export function findFirstProviderReading(messages: readonly WithParts[]): WithPa
  * `overflow-protection.ts` and `hooks.ts` all already depend on it, while `shared-utils.ts`
  * cannot host it — `token-utils` imports THAT, so the arrow would close a cycle.
  */
-// CP-ctx-077: process-local provenance only. Never persist or clear on a later reading;
-// undo can remove that reading and must resume full projection without a re-arm hook.
-const appliedCallFeatureOffCutoffs = new WeakMap<SessionState, number>()
+// CP-ctx-077 R6: null records a first transform that did NOT arm. The decision is made
+// once, before auto-apply; records created later in an always-off process were never markers.
+const appliedCallFeatureOffCutoffs = new WeakMap<SessionState, number | null>()
 
-export function requiresFullCurrentViewProjection(
-    state: SessionState, messages: WithParts[], config?: PluginConfig,
-): boolean {
-    if (config?.tools?.settings?.appliedCallPlaceholders === false && !appliedCallFeatureOffCutoffs.has(state) &&
-        deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions, () => true).size > 0) {
-        // Form (a): this process's first off-policy transform, not a reading selected from
-        // this array (which can already be managed on the overflow-only path). The existing
-        // inherited-cutoff comparison uses assistant creation time. Requiring a STRICTLY
-        // later creation is conservative: a response begun before this instant cannot release
-        // the correction, even if it completed after it. Both accounting paths use this seam.
-        appliedCallFeatureOffCutoffs.set(state, Date.now())
-    }
+export function observeAppliedCallFirstTransform(state: SessionState, config: PluginConfig): void {
+    if (appliedCallFeatureOffCutoffs.has(state)) return
+    const cutoff = config.tools?.settings?.appliedCallPlaceholders === false &&
+        deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions, () => true).size > 0
+        ? Date.now() : null
+    appliedCallFeatureOffCutoffs.set(state, cutoff)
+}
+
+/** Never cleared: undo removing an earned reading resumes the restored-input charge. */
+export function requiresAppliedCallFeatureOffCharge(state: SessionState, messages: Iterable<WithParts>): boolean {
+    const cutoff = appliedCallFeatureOffCutoffs.get(state)
+    return cutoff != null && !hasEarnedReadingAfter(messages, cutoff)
+}
+
+export function requiresFullCurrentViewProjection(state: SessionState, messages: WithParts[]): boolean {
     const cutoff = state.contextAwareness.inheritedReadingCutoff
-    const offCutoff = appliedCallFeatureOffCutoffs.get(state)
-    return (cutoff !== undefined && !hasEarnedReadingAfter(messages, cutoff)) ||
-        (offCutoff !== undefined && !hasEarnedReadingAfter(messages, offCutoff))
+    return cutoff !== undefined && !hasEarnedReadingAfter(messages, cutoff)
 }
 
 /*
@@ -174,7 +175,7 @@ export function requiresFullCurrentViewProjection(
  * harmless: removing one earned reading while another survives must not reactivate the
  * correction.
  */
-function hasEarnedReadingAfter(messages: WithParts[], cutoff: number): boolean {
+function hasEarnedReadingAfter(messages: Iterable<WithParts>, cutoff: number): boolean {
     for (const msg of messages) {
         if (msg?.info?.role !== "assistant") continue
         if (!hasTokenizedAssistantUsage((msg.info as any).tokens)) continue

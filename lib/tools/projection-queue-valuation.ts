@@ -490,8 +490,9 @@ function renderValuationView(
     viewMessages: WithParts[],
     config: PluginConfig,
     logger: Logger,
+    counter: OverflowTokenCounter,
 ): void {
-    applyManagement(viewState, logger, config, viewMessages, {})
+    applyManagement(viewState, logger, config, viewMessages, { overflowCounter: counter })
 }
 
 /**
@@ -779,7 +780,7 @@ export function renderProjectionValuationViews(
         const counter = resolveProjectionCounter(valuationState, transaction)
 
         const beforeMessages = cloneMessagesForValuation(input.messages)
-        renderValuationView(valuationState, beforeMessages, input.config, input.logger)
+        renderValuationView(valuationState, beforeMessages, input.config, input.logger, counter)
 
         // R-C6 — CB-4 FIRST. An unprovable request tail cannot bind, and an unbound projection is
         // the partial-credit defect itself, so this refuses rather than degrading into it. The
@@ -855,7 +856,7 @@ export function renderProjectionValuationViews(
             effects,
         )
         const afterMessages = cloneMessagesForValuation(input.messages)
-        renderValuationView(projected, afterMessages, input.config, input.logger)
+        renderValuationView(projected, afterMessages, input.config, input.logger, counter)
 
         return {
             counter,

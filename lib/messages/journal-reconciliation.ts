@@ -15,6 +15,7 @@ import {
     buildRawMessageIndex,
     appliedCallInputRestorations,
     deriveAppliedCallIndex,
+    hasDeadAuthoredCall,
     commitSurvives,
     getCanonicalBody,
     MalformedJournalError,
@@ -49,6 +50,7 @@ import { isIgnoredUserMessage } from "./utils"
 // CP-ctx-058 L5a fixes B2 — §5.4's guarded surface. Journal restoration counts text on the way to
 // a projection, so an unguarded throw here aborts the request before the transport floor runs.
 import {
+    appliedCallCountingFor,
     degradedBatchTokens,
     degradedTokens,
     recordDegradation,
@@ -493,11 +495,11 @@ export function computeJournalReconciliation(input: {
         // exactly why neither can be folded into the other.
     }
 
-    if (input.appliedCallPlaceholders !== false) {
+    if (input.appliedCallPlaceholders !== false && hasDeadAuthoredCall(state.outputAuthority, state.manage.regionRevisions, survives)) {
         const actualCalls = deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions, survives)
         const allCalls = deriveAppliedCallIndex(state.outputAuthority, state.manage.regionRevisions, () => true)
         const excluded = new Set([...actual.omittedMessageIds, ...restoredOmittedMessageIds])
-        for (const pair of appliedCallInputRestorations(messages, actualCalls, allCalls, excluded)) {
+        for (const pair of appliedCallInputRestorations(messages, actualCalls, allCalls, excluded, appliedCallCountingFor(state, counter))) {
             // Test model membership only for an actual restoration, never an unrelated legacy
             // message. A session with no attributable author inputs takes no new message path.
             const msg = pair.message

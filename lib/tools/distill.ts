@@ -472,7 +472,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 for (const target of args.targets) {
                     const ref = target.id
                     if (typeof target.distillation === "string" && isAppliedCallPlaceholder(target.distillation)) {
-                        failures.push({ ref, message: "Write the distillation itself; `[Applied to this target; distillation text omitted]` is ICM's placeholder for an already-applied distillation. No changes applied." })
+                        failures.push({ ref, message: `Target ${ref} not staged: write the distillation itself; \`[Applied to this target; distillation text omitted]\` is ICM's placeholder for an already-applied distillation.` })
                         continue
                     }
 

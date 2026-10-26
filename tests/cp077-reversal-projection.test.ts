@@ -3,14 +3,18 @@ import { describe, it } from "node:test"
 import { fixture, render, compress, distill, execute, appendExecute, findTool, SUMMARY, DISTILLATION, IDENTITY } from "./cp077-fixture"
 import { cold, message, text, toolPart } from "./cp054-production-fixture"
 import { saveSessionState } from "../lib/state/persistence"
-import { projectOverflow, resolveOverflowCounter } from "../lib/messages/overflow-protection"
+import { projectOverflow, resolveOverflowCounter, resolveStepOverflowCounter, computeAppliedCallFeatureOffCharge } from "../lib/messages/overflow-protection"
 import { updateContextUsage, preflightOverflowAccounting, applyQueueOnOverflowPreflight } from "../lib/hooks"
-import { collectMessageContents, requiresFullCurrentViewProjection } from "../lib/token-utils"
-import { deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management"
+import { collectMessageContents, requiresFullCurrentViewProjection, observeAppliedCallFirstTransform,
+    requiresAppliedCallFeatureOffCharge, resolveOverflowTokenCounter } from "../lib/token-utils"
+import { applyManagement, deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation"
 import { createCompressTool } from "../lib/tools/compress"
 import type { WithParts } from "../lib/state/types"
 import { observeTestReadingRequest } from "./ordinary-epoch-fixture"
+import { selectedBodyCounter } from "../lib/state/ordinary-accounting"
+import { analyzeTokens } from "../lib/commands/context"
+import { resolveRemovedMassRepresentation } from "../lib/tools/compress"
 
 const size = (f: ReturnType<typeof fixture>, messages: WithParts[]): number => {
     const counter = resolveOverflowCounter(f.config, f.raw)
@@ -24,7 +28,7 @@ function highCapacity(f: ReturnType<typeof fixture>) {
 
 describe("CP077 E1 — reverse-direction projection", () => {
     for (const enabled of [true, false]) {
-        it(`T-20 feature-off cold restart full-projects, earns a reading, and re-arms after undo (ordinary=${enabled})`, async () => {
+        it(`T-20 feature-off cold restart prices restored input, earns a reading, and resumes after undo (ordinary=${enabled})`, async (t) => {
             const f = fixture(); highCapacity(f)
             const summary = SUMMARY.repeat(40)
             ;(f.raw.find((m) => m.info.id === "R1")!.parts[0] as any).text = SUMMARY.repeat(45)
@@ -44,12 +48,18 @@ describe("CP077 E1 — reverse-direction projection", () => {
                 deriveCurrentCompressionSnapshot(loaded.state, f.raw).view.omittedMessageIds, false)
             preflightOverflowAccounting(loaded.state, loaded.config, loaded.logger, f.raw)
             const view = render(loaded, f.raw)
-            const projection = projectOverflow(loaded.state, loaded.config, view, new Set())!
+            const counter = resolveStepOverflowCounter(loaded.state, loaded.config, f.raw)
+            const raw = deriveCurrentCompressionSnapshot(loaded.state, f.raw).raw
+            const projection = projectOverflow(loaded.state, loaded.config, view, new Set(), counter, { survivalSource: raw })!
             assert.ok(projection)
             const real = size(f, view)
             assert.ok(projection.projected >= real, `first off projection ${projection.projected} must cover ${real}`)
-            assert.equal(requiresFullCurrentViewProjection(loaded.state, view), true)
-            assert.ok(projection.components.postReadingGrowth > summary.length / 20, "not a zero-growth/full-view assertion")
+            assert.ok(projection.projected <= real * 1.10, `first off projection ${projection.projected} exceeds 1.10 times real ${real}`)
+            assert.equal(requiresFullCurrentViewProjection(loaded.state, view), false, "off is not the inherited-fork full-view seam")
+            const restoration = computeAppliedCallFeatureOffCharge(loaded.state, loaded.config, view, new Set(), counter, raw)
+            t.diagnostic(`ordinary=${enabled} P=${counter.kind} offProjected=${projection.projected} presentedBody=${real} restoredInput=${restoration}`)
+            assert.ok(restoration > 1000, "a substantial real input restoration, not a zero-charge test")
+            assert.equal(requiresAppliedCallFeatureOffCharge(loaded.state, f.raw), true)
             const earned = message("off-earned", Date.now() + 1, [{ id: "off-earned-finish", type: "step-finish" }])
             Object.assign(earned.info, { sessionID: loaded.state.sessionId, providerID: IDENTITY.providerId,
                 modelID: IDENTITY.modelId, tokens: { input: real, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } })
@@ -59,29 +69,111 @@ describe("CP077 E1 — reverse-direction projection", () => {
                 deriveCurrentCompressionSnapshot(loaded.state, withEarned).view.omittedMessageIds, false)
             preflightOverflowAccounting(loaded.state, loaded.config, loaded.logger, withEarned)
             const earnedView = render(loaded, withEarned)
-            assert.equal(requiresFullCurrentViewProjection(loaded.state, earnedView), false)
-            assert.ok(projectOverflow(loaded.state, loaded.config, earnedView, new Set())!.components.postReadingGrowth < projection.components.postReadingGrowth)
+            assert.equal(requiresAppliedCallFeatureOffCharge(loaded.state, withEarned), false)
+            assert.equal(computeAppliedCallFeatureOffCharge(loaded.state, loaded.config, earnedView, new Set(), counter,
+                deriveCurrentCompressionSnapshot(loaded.state, withEarned).raw), 0)
             updateContextUsage(loaded.state, loaded.config, loaded.logger, f.raw,
                 deriveCurrentCompressionSnapshot(loaded.state, f.raw).view.omittedMessageIds, false)
             preflightOverflowAccounting(loaded.state, loaded.config, loaded.logger, f.raw)
-            assert.equal(requiresFullCurrentViewProjection(loaded.state, view), true, "undo removed the earned reading; cutoff was never cleared")
-            assert.ok(projectOverflow(loaded.state, loaded.config, view, new Set())!.projected >= real)
+            assert.equal(requiresAppliedCallFeatureOffCharge(loaded.state, f.raw), true, "undo removed the earned reading; cutoff was never cleared")
+            const again = projectOverflow(loaded.state, loaded.config, view, new Set(),
+                resolveStepOverflowCounter(loaded.state, loaded.config, f.raw), { survivalSource: raw })!
+            assert.ok(again.projected >= real)
+            assert.ok(again.projected <= real * 1.10)
+        })
+
+        it(`T-20 always-off process never arms after its first transform without records (ordinary=${enabled})`, async () => {
+            const f = fixture(); highCapacity(f)
+            f.config.contextAwareness.enabled = enabled
+            f.config.tools.settings.appliedCallPlaceholders = false
+            updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
+            preflightOverflowAccounting(f.state, f.config, f.logger, f.raw)
+            render(f, f.raw)
+            assert.equal(requiresAppliedCallFeatureOffCharge(f.state, f.raw), false)
+            await compress(f); await execute(f)
+            const view = render(f, f.raw)
+            assert.equal(findTool(view, "compress-call").state.input.content.summary, SUMMARY)
+            assert.equal(requiresAppliedCallFeatureOffCharge(f.state, f.raw), false,
+                "no-arm is remembered even after authored records appear")
+            assert.equal(computeAppliedCallFeatureOffCharge(f.state, f.config, view, new Set(),
+                resolveStepOverflowCounter(f.state, f.config, f.raw), deriveCurrentCompressionSnapshot(f.state, f.raw).raw), 0)
         })
     }
 
     it("T-20 a hidden pre-process reading cannot become earned merely by returning to the view", async () => {
         const f = fixture(); await compress(f); await execute(f)
         f.config.tools.settings.appliedCallPlaceholders = false
-        const visible = render(f, f.raw)
         const old = message("hidden-old-reading", 9_000, [{ id: "hidden-old-finish", type: "step-finish" }])
         Object.assign(old.info, { tokens: { input: 1000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } })
         const now = Date.now
         try {
             Date.now = () => 10_000
-            assert.equal(requiresFullCurrentViewProjection(f.state, visible, f.config), true)
-            assert.equal(requiresFullCurrentViewProjection(f.state, [...visible, old]), true,
+            observeAppliedCallFirstTransform(f.state, f.config)
+            const visible = render(f, f.raw)
+            assert.equal(requiresAppliedCallFeatureOffCharge(f.state, visible), true)
+            assert.equal(requiresAppliedCallFeatureOffCharge(f.state, [...visible, old]), true,
                 "pre-process reading is older than the first-transform clock, even when absent at seeding")
         } finally { Date.now = now }
+    })
+
+    it("T-22 bound counter changes choose the smaller input and each resulting projection covers the request", async (t) => {
+        const f = fixture(); highCapacity(f)
+        const authored = "a".repeat(64)
+        await compress(f, authored); await execute(f)
+        const identities = [
+            { providerId: "cp077-unknown", modelId: "cp077-unknown-model", apiModelId: "cp077-unknown-model" },
+            IDENTITY,
+            { providerId: "cp077-unknown", modelId: "cp077-unknown-model", apiModelId: "cp077-unknown-model" },
+        ]
+        for (const [i, identity] of identities.entries()) {
+            f.state.modelLimitsFor = { ...identity }
+            f.state.requestContext = { ...f.state.requestContext, servingModel: {
+                providerID: identity.providerId, modelID: identity.modelId, apiModelID: identity.apiModelId,
+            } } as any
+            const expected = resolveOverflowTokenCounter(identity)
+            const nextView = structuredClone(f.raw)
+            applyManagement(f.state, f.logger, f.config, nextView, { overflowCounter: expected })
+            const requestSize = nextView.reduce((sum, msg) => sum + collectMessageContents(msg)
+                .reduce((n, content) => n + expected.count(content), 0), 0)
+            const id = `counter-reading-${i}`
+            const tokens = { input: requestSize - 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
+            const reading = message(id, 100 + i, [{ id: `${id}-start`, type: "step-start" },
+                { id: `${id}-finish`, type: "step-finish", tokens }])
+            Object.assign(reading.info, { sessionID: f.state.sessionId, providerID: identity.providerId,
+                modelID: identity.modelId, tokens })
+            f.raw.push(reading)
+            await observeTestReadingRequest(f.state, id, identity)
+            updateContextUsage(f.state, f.config, f.logger, f.raw,
+                deriveCurrentCompressionSnapshot(f.state, f.raw).view.omittedMessageIds, false)
+            const counter = resolveStepOverflowCounter(f.state, f.config, f.raw)
+            if (i !== 1) {
+                assert.equal(counter.kind, "bytelen", "P is the declared unknown-route incumbent, not ordinary E")
+                assert.notEqual(counter.kind, selectedBodyCounter(f.state).profileId)
+            }
+            const full = JSON.stringify(findTool(f.raw, "compress-call").state.input)
+            const hypothetical = structuredClone(findTool(f.raw, "compress-call").state.input)
+            hypothetical.content.summary = "[Applied as block b1; summary text omitted]"
+            const falls = counter.count(JSON.stringify(hypothetical)) < counter.count(full)
+            assert.equal(falls, i !== 1, "both counter identities discriminate the borderline call")
+            const view = render(f, f.raw)
+            assert.equal(findTool(view, "compress-call").state.input.content.summary,
+                falls ? hypothetical.content.summary : authored)
+            const speculative = resolveRemovedMassRepresentation(f.state, f.config, f.raw, ["compress-author"], [])!
+            assert.ok(speculative)
+            assert.equal(findTool(speculative.removedCopy, "compress-call").state.input.content.summary,
+                findTool(view, "compress-call").state.input.content.summary, "subset valuation uses the same P-dependent input form")
+            const diagnostic = analyzeTokens(f.state, f.raw, { overflowCounter: counter })
+            const fullDiagnostic = analyzeTokens(f.state, f.raw, { overflowCounter: counter, appliedCallPlaceholders: false })
+            assert.equal(diagnostic.categoriesUnavailable, null)
+            assert.equal(diagnostic.tools !== fullDiagnostic.tools, falls, "context uses P for the form even when its size basis is E")
+            const real = view.reduce((sum, msg) => sum + collectMessageContents(msg)
+                .reduce((n, content) => n + counter.count(content), 0), 0)
+            const projection = projectOverflow(f.state, f.config, view, new Set(), counter,
+                { survivalSource: deriveCurrentCompressionSnapshot(f.state, f.raw).raw })!
+            assert.ok(projection)
+            assert.ok(projection.projected >= real, `counter switch projected=${projection.projected} real=${real}`)
+            t.diagnostic(`switch=${i} P=${counter.kind} E=${selectedBodyCounter(f.state).profileId} marker=${falls} projected=${projection.projected} presentedBody=${real}`)
+        }
     })
 
     for (const kind of ["compress", "extract-distill", "overflow-compress", "overflow-extract-distill"] as const) {
@@ -151,7 +243,7 @@ describe("CP077 E1 — reverse-direction projection", () => {
             const snapshot = deriveCurrentCompressionSnapshot(f.state, f.raw)
             updateContextUsage(f.state, f.config, f.logger, f.raw, snapshot.view.omittedMessageIds, false)
             assert.equal(f.state.contextAwareness.lastTokenCountProvenance, "derived", "the newer B baseline still HOLDs")
-            const counter = resolveOverflowCounter(f.config, f.raw)
+            const counter = resolveStepOverflowCounter(f.state, f.config, f.raw)
             const journal = computeJournalReconciliation({ state: f.state, messages: f.raw, counter,
                 cutoff: { messageId: old.info.id, partId: "old-finish" } })
             const withoutCallInputs = computeJournalReconciliation({ state: f.state, messages: f.raw, counter,
@@ -160,7 +252,8 @@ describe("CP077 E1 — reverse-direction projection", () => {
             assert.ok(pairDelta > 1000, "substantial restored call input")
             const view = render(f, f.raw)
             const real = size(f, view)
-            const projection = projectOverflow(f.state, f.config, view, snapshot.view.omittedMessageIds)!
+            const projection = projectOverflow(f.state, f.config, view, snapshot.view.omittedMessageIds, counter,
+                { survivalSource: snapshot.raw })!
             assert.ok(projection)
             assert.ok(projection.projected >= real, `projected=${projection.projected} real=${real} growth=${journal.compressionUndoGrowth}`)
             assert.equal(journal.compressionUndoGrowth - withoutCallInputs.compressionUndoGrowth, pairDelta,

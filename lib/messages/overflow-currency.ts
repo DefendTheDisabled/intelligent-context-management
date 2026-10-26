@@ -61,6 +61,7 @@ import { epochBodyDescriptor } from "../state/ordinary-accounting"
 // Leaf edge, safe against the cycle rule: `basis-notice`'s only import is type-only.
 import { markCounterUsed } from "../accounting/basis-notice"
 import { LEGACY_BODY_PROFILE_ID } from "../accounting/legacy-body-counter"
+import type { AppliedCallCounting } from "./active-representation"
 import {
     overflowCounterForKind,
     resolveOverflowTokenCounter,
@@ -680,6 +681,15 @@ export function tryCountBatch(counter: OverflowTokenCounter, texts: string[]): C
         return { ok: true, value }
     } catch (cause) {
         return { ok: false, cause }
+    }
+}
+
+/** One step's input-form policy, without a runtime edge out of the representation algebra. */
+export function appliedCallCountingFor(state: SessionState, counter: OverflowTokenCounter): AppliedCallCounting {
+    return {
+        counter,
+        scope: state.sessionId ?? "",
+        onDegradation: () => recordDegradation(state.overflowBoundEffects?.transaction, "applied-call-input-eligibility"),
     }
 }
 

@@ -50,6 +50,7 @@ import {
     projectOverflow,
     resolveOverflowAnchorIndex,
     resolveOverflowCounterIdentity,
+    resolveStepOverflowCounter,
     resolveQueueCurrencyIdentity,
 } from "./messages/overflow-protection"
 import {
@@ -176,7 +177,9 @@ import {
     getCurrentParams,
     getAssistantReasoningTokens,
     hasTokenizedAssistantUsage,
+    observeAppliedCallFirstTransform,
     resolveOverflowTokenCounter,
+    type OverflowTokenCounter,
 } from "./token-utils"
 
 const COMPACTION_AUTO_ON_WARNING =
@@ -349,6 +352,7 @@ export function applyQueueOnOverflowPreflight(
     logger: Logger,
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
+    counter?: OverflowTokenCounter,
 ): ApplyStagedQueueResult | null {
     if (state.persistedStateUnreadable ||
         state.outputAuthority?.outputs.outputRepresentationAuthority !== "journal") {
@@ -422,7 +426,7 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
 
-    const projection = projectOverflow(state, config, messages, compressionOmittedMessageIds)
+    const projection = projectOverflow(state, config, messages, compressionOmittedMessageIds, counter)
     if (projection === null || projection.projected <= projection.triggerThreshold) {
         return null
     }
@@ -1097,6 +1101,7 @@ export function updateContextUsage(
     compressionOmittedMessageIds: ReadonlySet<string>,
     isNewTurn: boolean,
 ): boolean {
+    observeAppliedCallFirstTransform(state, config)
     // C-4 — retire LAST step's counter identity before any guard can return.
     //
     // Cleared at entry rather than on each early-return path, and the difference is not
@@ -1749,6 +1754,7 @@ export function preflightOverflowAccounting(
     logger: Logger,
     messages: WithParts[],
 ): void {
+    observeAppliedCallFirstTransform(state, config)
     if (config.contextAwareness.enabled) return
     if (!config.contextAwareness.overflowProtection.enabled) return
     if (state.modelContextLimit === undefined || state.modelContextLimit === 0) return
@@ -2953,6 +2959,7 @@ export function createChatMessageTransformHandler(
         await prepareOrdinaryDependencies(state, selectProviderReading(output.messages))
         const freezeOrdinaryDecisions = updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
+        const stepOverflowCounter = resolveStepOverflowCounter(state, config, output.messages)
 
         // §9.4 F2-FIRST-PROJECTION has NO retirement step here, and its absence is the fix.
         //
@@ -2979,7 +2986,7 @@ export function createChatMessageTransformHandler(
         buildToolIdList(state, output.messages, slog, preAccountingOmissions)
 
 
-        applyQueueOnOverflowPreflight(state, config, slog, output.messages, preAccountingOmissions)
+        applyQueueOnOverflowPreflight(state, config, slog, output.messages, preAccountingOmissions, stepOverflowCounter)
 
         // CP-040 §4.7 — the pre-management CORRELATION VERDICT, resolved on the last line at
         // which `output.messages` still holds the conversation the host recorded. Below this,
@@ -3041,6 +3048,8 @@ export function createChatMessageTransformHandler(
         const rawPersistenceEvidence = [...output.messages]
         const renderSnapshot = applyManagement(state, slog, config, output.messages, {
             preManagementClassifications,
+            overflowCounter: stepOverflowCounter,
+            authoritative: true,
         }, requestContext.declare)
         refreshToolCacheValuation(state, renderSnapshot.activeTable)
 
@@ -3094,6 +3103,7 @@ export function createChatMessageTransformHandler(
             preManagementClassifications,
             renderSnapshot.resolveUnwithheldActive,
             requestContext.declare,
+            { counter: stepOverflowCounter, appliedCallSurvivalSource: renderSnapshot.raw },
         )
         pendingUserWarnings.push(...overflowResult.warnings)
         enterCapacityPhaseOnFigure(state, config, slog, freezeOrdinaryDecisions)

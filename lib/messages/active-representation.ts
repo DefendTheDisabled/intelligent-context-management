@@ -1,6 +1,7 @@
 import type { ToolPart } from "@opencode-ai/sdk/v2"
 import type { OutputAuthorityCandidateGraph } from "../state/output-authority-candidate-graph"
 import type { AsyncRegionJournal, AsyncRegionRevision } from "./async-task-return"
+import type { OverflowTokenCounter } from "../token-utils"
 
 import type {
     ActiveOutput,
@@ -58,6 +59,15 @@ export interface AppliedCallEntry {
     distillProducts: string[]
 }
 export type AppliedCallIndex = ReadonlyMap<string, AppliedCallEntry>
+export interface AppliedCallCounting {
+    readonly counter: OverflowTokenCounter
+    /** Session scope prevents independently authored transcripts from sharing cache keys. */
+    readonly scope?: string
+    readonly onDegradation?: () => void
+}
+// Stored call inputs and counter arithmetic are immutable. Keep decisions, not another copy
+// of authored text. Failed counts are not memoized, so a later render can retry the counter.
+const appliedCallTokenDecisions = new Map<string, Map<string, boolean>>()
 export const appliedCallKey = (messageId: string, partId: string, callId: string): string =>
     `${messageId}\0${partId}\0${callId}`
 export const APPLIED_DISTILLATION_PLACEHOLDER = "[Applied to this target; distillation text omitted]"
@@ -101,14 +111,68 @@ export function deriveAppliedCallIndex(
     return index
 }
 
+/** The two undo indices cannot differ until an authored commit has died. */
+export function hasDeadAuthoredCall(
+    graph: OutputAuthorityCandidateGraph,
+    regions: AsyncRegionJournal,
+    survives: (commit: CommitBoundary) => boolean,
+): boolean {
+    for (const wrapper of graph.records) {
+        const record = wrapper.kind === "recorded-v6-exact-compress" ? wrapper.record : wrapper
+        if ("authoredKey" in record && record.authoredKey && !survives(record.commit)) return true
+    }
+    for (const stream of Object.values(graph.outputs.revisions)) {
+        for (const revision of stream.revisions) {
+            if ("authoredKey" in revision && revision.authoredKey && !survives(revision.commit)) return true
+        }
+    }
+    for (const revisions of Object.values(regions)) {
+        for (const revision of revisions) {
+            if (revision.authoredKey && !survives(revision.commit)) return true
+        }
+    }
+    return false
+}
+
 const inputObject = (value: unknown): value is Record<string, any> =>
     value !== null && typeof value === "object" && !Array.isArray(value)
+
+function inputTokenCountFalls(
+    input: object, replacement: object, counting: AppliedCallCounting, callKey?: string,
+): boolean {
+    const cacheKey = callKey === undefined ? undefined : `${counting.scope ?? ""}\0${callKey}`
+    const counter = counting.counter
+    const cached = cacheKey === undefined ? undefined : appliedCallTokenDecisions.get(cacheKey)?.get(counter.kind)
+    if (cached !== undefined) return cached
+    // Serialization surprises are shape failures, handled by the outer fail-safe. Only a
+    // counter failure invokes the approved character-only fallback.
+    const full = JSON.stringify(input)
+    const placeholdered = JSON.stringify(replacement)
+    let falls: boolean
+    try {
+        const before = counter.count(full)
+        const after = counter.count(placeholdered)
+        if (![before, after].every((value) => Number.isSafeInteger(value) && value >= 0)) throw new Error("Invalid input count")
+        falls = after < before
+    } catch {
+        try { counting.onDegradation?.() } catch { /* diagnostics cannot change the fallback */ }
+        return true
+    }
+    if (cacheKey !== undefined) {
+        let decisions = appliedCallTokenDecisions.get(cacheKey)
+        if (!decisions) appliedCallTokenDecisions.set(cacheKey, decisions = new Map())
+        decisions.set(counter.kind, falls)
+    }
+    return falls
+}
 
 /** A copy only when the whole call qualifies; malformed/unfinished inputs remain stored bytes. */
 export function withAppliedCallPlaceholders(
     part: DeepReadonly<ToolPart>,
     entry: AppliedCallEntry | undefined,
+    counting: AppliedCallCounting,
     suppressedBlockIds: ReadonlySet<number> = new Set(),
+    callKey?: string,
 ): ToolPart | null {
     try {
         if (!entry || part.type !== "tool" || part.state?.status !== "completed" || !inputObject(part.state.input)) return null
@@ -119,9 +183,11 @@ export function withAppliedCallPlaceholders(
                 suppressedBlockIds.has(entry.compressBlockId!)) return null
             const placeholder = appliedSummaryPlaceholder(entry.compressBlockId!)
             if (placeholder.length >= input.content.summary.length) return null
-            return { ...part, state: { ...part.state, input: {
+            const nextInput = {
                 ...input, content: { ...input.content, summary: placeholder },
-            } } } as ToolPart
+            }
+            return inputTokenCountFalls(input, nextInput, counting, callKey)
+                ? { ...part, state: { ...part.state, input: nextInput } } as ToolPart : null
         }
         if (part.tool !== "extract-distill" || !Array.isArray(input.targets) ||
             input.targets.length === 0 || entry.distillRevisionCount !== input.targets.length) return null
@@ -131,15 +197,19 @@ export function withAppliedCallPlaceholders(
                 (target.extractions !== undefined && (!Array.isArray(target.extractions) ||
                     target.extractions.some((span: unknown) => !inputObject(span) ||
                         typeof span.startString !== "string" || typeof span.endString !== "string")))) return null
-            if (target.distillation && !entry.distillProducts.some((text) => text.includes(target.distillation))) return null
+            if (target.distillation?.trim() && !entry.distillProducts.some((text) => text.includes(target.distillation))) return null
         }
         let changed = false
         const targets = input.targets.map((target: Record<string, any>) => {
-            if (typeof target.distillation !== "string" || target.distillation.length <= APPLIED_DISTILLATION_PLACEHOLDER.length) return target
+            if (typeof target.distillation !== "string" || !target.distillation.trim() ||
+                target.distillation.length <= APPLIED_DISTILLATION_PLACEHOLDER.length) return target
             changed = true
             return { ...target, distillation: APPLIED_DISTILLATION_PLACEHOLDER }
         })
-        return changed ? { ...part, state: { ...part.state, input: { ...input, targets } } } as ToolPart : null
+        if (!changed) return null
+        const nextInput = { ...input, targets }
+        return inputTokenCountFalls(input, nextInput, counting, callKey)
+            ? { ...part, state: { ...part.state, input: nextInput } } as ToolPart : null
     } catch {
         return null
     }
@@ -148,6 +218,7 @@ export function withAppliedCallPlaceholders(
 /** Shared by the transform and /icm context; no host writes or journal mutation. */
 export function applyAppliedCallPlaceholders(
     messages: WithParts[], index: AppliedCallIndex, suppressed: ReadonlySet<number>,
+    counting: AppliedCallCounting,
     declare?: (ids: string[]) => void,
 ): { calls: number; fields: number; charsReplaced: number } {
     const totals = { calls: 0, fields: 0, charsReplaced: 0 }
@@ -155,7 +226,8 @@ export function applyAppliedCallPlaceholders(
     for (const message of messages) {
         message.parts = message.parts.map((part) => {
             if (part.type !== "tool" || (part.tool !== "compress" && part.tool !== "extract-distill")) return part
-            const next = withAppliedCallPlaceholders(part, index.get(appliedCallKey(message.info.id, part.id, part.callID)), suppressed)
+            const key = appliedCallKey(message.info.id, part.id, part.callID)
+            const next = withAppliedCallPlaceholders(part, index.get(key), counting, suppressed, key)
             if (!next) return part
             totals.calls++
             const before = part.state.input as any
@@ -175,7 +247,8 @@ export function applyAppliedCallPlaceholders(
 /** Positive restoration candidates only; callers exclude messages already charged whole. */
 export function* appliedCallInputRestorations(
     messages: readonly WithParts[], actual: AppliedCallIndex, counterfactual: AppliedCallIndex,
-    excludedMessageIds: ReadonlySet<string>, suppressed: ReadonlySet<number> = new Set(),
+    excludedMessageIds: ReadonlySet<string>, counting: AppliedCallCounting,
+    suppressed: ReadonlySet<number> = new Set(),
 ): Generator<{ message: WithParts; full: string; placeholdered: string }> {
     if (counterfactual.size === 0) return
     const seen = new Set<string>()
@@ -186,8 +259,8 @@ export function* appliedCallInputRestorations(
             const key = appliedCallKey(message.info.id, part.id, part.callID)
             if (seen.has(key)) continue
             seen.add(key)
-            const before = withAppliedCallPlaceholders(part, counterfactual.get(key))
-            if (!before || withAppliedCallPlaceholders(part, actual.get(key), suppressed)) continue
+            const before = withAppliedCallPlaceholders(part, counterfactual.get(key), counting, undefined, key)
+            if (!before || withAppliedCallPlaceholders(part, actual.get(key), counting, suppressed, key)) continue
             yield { message, full: JSON.stringify(part.state.input), placeholdered: JSON.stringify(before.state.input) }
         }
     }

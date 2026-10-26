@@ -36,6 +36,9 @@ import {
     deriveAppliedCallIndex,
 } from "../lib/messages/active-representation.js"
 import { createSessionState } from "../lib/state/state.js"
+import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
+import { resolveStepOverflowCounter } from "../lib/messages/overflow-protection.js"
+import { appliedCallCountingFor } from "../lib/messages/overflow-currency.js"
 import { computeOrderedPartIdsFingerprint } from "../lib/state/fingerprints.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import { fixture as appliedFixture, compress as appliedCompress, execute as appliedExecute,
@@ -264,7 +267,7 @@ function runDifferentialScenario(input: {
     // of this oracle. Keyless historical seeds still produce an empty applied-call index.
     applyAppliedCallPlaceholders(candidateRendered, deriveAppliedCallIndex(
         state.outputAuthority, state.manage.regionRevisions, candidateCommitSurvival(raw, fp),
-    ), new Set())
+    ), new Set(), { counter: resolveOverflowTokenCounter({}) })
     const candidateActive = table.get(input.callId)!
 
     if (input.expectFullPartRemoval) {
@@ -292,7 +295,8 @@ it("CP077 candidate oracle applies the same authoring-input presentation after c
         state: f.state.outputAuthority.outputs, ...emptyViews() }, fp)
     const oracle = projectCandidateModelView(author, table).map(copyCandidateMessageForWrite)
     applyAppliedCallPlaceholders(oracle, deriveAppliedCallIndex(f.state.outputAuthority,
-        f.state.manage.regionRevisions, candidateCommitSurvival(raw, fp)), new Set())
+        f.state.manage.regionRevisions, candidateCommitSurvival(raw, fp)), new Set(),
+        appliedCallCountingFor(f.state, resolveStepOverflowCounter(f.state, f.config, f.raw)))
     assert.deepEqual(appliedTool(oracle, "compress-call").state.input,
         appliedTool(appliedRender(f, f.raw), "compress-call").state.input)
     assert.notDeepEqual(appliedTool(oracle, "compress-call").state.input,
