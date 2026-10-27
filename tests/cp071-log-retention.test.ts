@@ -585,6 +585,7 @@ describe("CP-ctx-071 B - icm-cmd log-sweep", () => {
             args: [],
             logRoot: root,
             clock: () => NOW,
+            channel: () => {},
         })
         assert.match(run.message, /Not run: another sweep holds/)
         assert.match(run.message, /process 424242/)
@@ -831,6 +832,7 @@ describe("CP-ctx-071 review fold-ins (Associate-GPT F1, F3, F5, F8)", () => {
             logger: quietLogger,
             args: [],
             logRoot: root,
+            channel: () => {},
         })
         assert.match(result.message, /Not run: another sweep holds/)
         assert.match(result.message, /this one/)
@@ -1424,6 +1426,7 @@ describe("CP-ctx-071 second re-audit fold-in (S1)", () => {
             logger: quietLogger,
             args: [],
             logRoot: root,
+            channel: () => {},
         })
         assert.match(run.message, /Not run/)
         const status = await logSweep.handleLogSweep({
@@ -1646,7 +1649,7 @@ describe("CP-ctx-071 r4 Part C - empty folders", () => {
         await mkdir(dateFolder)
         await ageFolder(dateFolder, 2)
         const config = configApi.deepCloneConfig(configApi.defaultConfig)
-        const run = await logSweep.handleLogSweep({ config, logger: quietLogger, args: [], logRoot: root })
+        const run = await logSweep.handleLogSweep({ config, logger: quietLogger, args: [], logRoot: root, channel: () => {} })
         assert.match(run.message, /1 empty session folder\(s\) removed/)
         assert.match(run.message, /1 empty date folder\(s\) removed/)
         const status = await logSweep.handleLogSweep({

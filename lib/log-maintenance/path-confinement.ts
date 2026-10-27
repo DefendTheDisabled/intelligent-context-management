@@ -57,7 +57,9 @@ export async function assertExistingPathConfined(root: string, target: string): 
         }
         const resolved = await realpath(current)
         if (comparable(resolved) !== comparable(current)) {
-            throw new Error(`Refusing reparse-point ICM maintenance path: ${current}`)
+            throw new Error(
+                `Refusing reparse-point ICM maintenance path: expected ${current}; resolved ${resolved}`,
+            )
         }
     }
 }
@@ -100,6 +102,18 @@ export async function ensureConfinedChildDirectory(
 
 export function isErrno(error: unknown, code: string): boolean {
     return isErrnoCode(error, code)
+}
+
+/** Native I/O errno, including the archive decoder's single error wrapper. */
+export function isIoFailure(error: unknown): boolean {
+    return [error, error instanceof Error ? error.cause : undefined].some(
+        (value) =>
+            typeof value === "object" &&
+            value !== null &&
+            "code" in value &&
+            typeof value.code === "string" &&
+            /^E[A-Z]+$/.test(value.code),
+    )
 }
 
 /**

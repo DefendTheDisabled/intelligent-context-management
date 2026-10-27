@@ -31,6 +31,7 @@ import { createIcmIpcServer } from "./lib/ipc-server"
 import { createResetCarrierHandler } from "./lib/messages/reset-carrier"
 import { recommendCompactDelivery } from "./lib/request-mode"
 import { installArchiveReader, runMaintenanceSweep } from "./lib/log-maintenance"
+import { createMaintenanceReporter } from "./lib/log-maintenance/reporting"
 import { createOrdinaryCounterRegistry } from "./lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "./lib/accounting/legacy-body-counter"
 
@@ -104,11 +105,13 @@ const plugin: Plugin = (async (ctx) => {
         configureClientAuth(ctx.client)
     }
 
+    const maintenanceReporter = createMaintenanceReporter(ctx.client)
     const ipcServer = createIcmIpcServer({
         client: ctx.client,
         sessions,
         config,
         logger,
+        maintenanceReporter,
     })
 
     logger.info("ICM initialized", {
@@ -138,12 +141,16 @@ const plugin: Plugin = (async (ctx) => {
             .then(() =>
                 runMaintenanceSweep({
                     logger,
+                    channel: maintenanceReporter.channel,
                     retention: config.snapshotRetention,
                     // CP-ctx-071: the debug-log step rides the same sweep, lock and spacing.
                     dailyRetention: config.dailyLogRetention,
                 }),
             )
             .catch((error: unknown) => {
+                maintenanceReporter.channel(
+                    `[ICM log-maintenance] automatic maintenance failed: ${error instanceof Error ? error.message : String(error)}`,
+                )
                 logger.error("ICM log maintenance sweep failed", {
                     error: error instanceof Error ? error.message : String(error),
                 })

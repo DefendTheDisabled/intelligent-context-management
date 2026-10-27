@@ -1,27 +1,19 @@
 import { readFile } from "node:fs/promises"
 import { atomicReplaceJson, quarantinePath } from "./sweep-state"
 import { isErrno } from "./path-confinement"
+import { parseSnapshotName } from "../log-paths"
 
 /**
  * The quarantine registry (C-27, §5.3.5) — durable, per-generation, alarming.
  *
- * A generation is quarantined only after an archive attempt was actually **made
- * and failed**; age alone never quarantines. **Nothing in the design ever
- * deletes a quarantined original**: the correct response to a growing registry
- * is retry, alarm, and operator action, never unverified deletion, which would
- * recreate B-1 exactly.
- *
- * Registry failure is an **observability defect, not a safety defect**. No
- * snapshot is at risk when a write fails or an update is lost: eligibility is
- * recomputed from the filesystem rather than from the registry, so a failed
- * generation remains live or in discoverable staging and is retried on the next
- * sweep. What is lost is visibility of the failure, temporarily — which is why
- * this registry is rebuilt from the staging and live state actually present at
- * sweep start, keeping the filesystem the authority and the registry a derived
- * view.
+ * Observations do not establish current raw/archive presence. Verified byte,
+ * pair and survivor gates protect data independently of this whole-file view.
+ * Overlapping saves can lose/resurrect entries: surviving contradictions are
+ * re-derived; retryable observations clear only through verified completion.
  */
 
 export type QuarantineReasonCode =
+    | "io-failure"
     /** An archive attempt was made and failed. */
     | "archive-attempt-failed"
     /**
@@ -67,10 +59,29 @@ function isEntry(value: unknown): value is QuarantineEntry {
     return typeof record.generation === "string" && typeof record.reasonCode === "string"
 }
 
+function retryable(entry: QuarantineEntry | undefined): boolean {
+    if (entry?.reasonCode === "io-failure") return true
+    if (entry?.reasonCode !== "malformed-staging-entry" || typeof entry.reason !== "string")
+        return false
+    const match =
+        /^([1-9]\d*) surviving original\(s\) diverge from the archived frame of the same name — ([\s\S]+)$/.exec(
+            entry.reason,
+        )
+    const names = match?.[2]
+        .split("; ")
+        .map((part) => /^([^:]+): unreadable \([\s\S]*\)$/.exec(part)?.[1])
+    return (
+        names !== undefined &&
+        names.length === Number(match![1]) &&
+        new Set(names).size === names.length &&
+        names.every((name) => name !== undefined && parseSnapshotName(name) !== null)
+    )
+}
+
 export class QuarantineRegistry {
     private readonly entries = new Map<string, QuarantineEntry>()
-    private countAtLoad = 0
     private changed = false
+    private readonly cleared = new Map<string, string>()
 
     static async load(logRoot: string): Promise<QuarantineRegistry> {
         const registry = new QuarantineRegistry()
@@ -88,7 +99,9 @@ export class QuarantineRegistry {
         try {
             const parsed = JSON.parse(raw) as unknown
             const list =
-                typeof parsed === "object" && parsed !== null && Array.isArray((parsed as any).entries)
+                typeof parsed === "object" &&
+                parsed !== null &&
+                Array.isArray((parsed as any).entries)
                     ? ((parsed as any).entries as unknown[])
                     : []
             for (const candidate of list) {
@@ -97,12 +110,12 @@ export class QuarantineRegistry {
         } catch {
             // Same disposition as absent.
         }
-        registry.countAtLoad = registry.entries.size
         return registry
     }
 
     record(input: QuarantineInput): void {
         const existing = this.entries.get(input.generation)
+        if (existing && !retryable(existing) && input.reasonCode === "io-failure") return
         const at = input.at.toISOString()
         this.entries.set(input.generation, {
             generation: input.generation,
@@ -123,7 +136,13 @@ export class QuarantineRegistry {
 
     /** Entries clear automatically on a later successful archive. */
     clear(generation: string): void {
+        const entry = this.entries.get(generation)
+        if (entry) this.cleared.set(generation, `${entry.reasonCode}\0${entry.reason}`)
         if (this.entries.delete(generation)) this.changed = true
+    }
+
+    isRetryable(generation: string): boolean {
+        return retryable(this.entries.get(generation))
     }
 
     has(generation: string): boolean {
@@ -140,23 +159,27 @@ export class QuarantineRegistry {
         return this.entries.size
     }
 
-    /** High-salience while nonempty, escalating when the registry grows. */
+    /** This invocation's observations, not consistent global growth history. */
     warning(): string | null {
         if (this.entries.size === 0) return null
-        const grew = this.entries.size > this.countAtLoad
-        const lead = grew
-            ? `ESCALATING: quarantined generations grew from ${this.countAtLoad} to ${this.entries.size}`
-            : `WARNING: ${this.entries.size} quarantined generation(s)`
         const detail = this.list()
             .slice(0, 5)
             .map((entry) => `${entry.generation} (${entry.reasonCode}, attempts=${entry.attempts})`)
             .join("; ")
-        return `${lead} — originals are retained and never deleted; retry and operator action required. ${detail}`
+        return `WARNING: ${this.entries.size} quarantined generation(s) — unresolved quarantine observations remain. Run icm-cmd log-sweep --status and inspect the archive reader's sessions report; do not delete originals to clear an observation. ${detail}`
     }
 
     async save(logRoot: string, onFailure?: (message: string) => void): Promise<void> {
         if (!this.changed) return
         try {
+            // Best-effort narrowing only: this is not compare-and-swap.
+            for (const entry of (await QuarantineRegistry.load(logRoot)).list()) {
+                if (this.cleared.get(entry.generation) === `${entry.reasonCode}\0${entry.reason}`)
+                    continue
+                const own = this.entries.get(entry.generation)
+                if (!own || (retryable(own) && !retryable(entry)))
+                    this.entries.set(entry.generation, entry)
+            }
             await atomicReplaceJson(logRoot, quarantinePath(logRoot), {
                 version: 1,
                 entries: this.list(),

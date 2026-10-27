@@ -314,6 +314,7 @@ export async function* decodeSnapshotArchive(
         if (error instanceof SnapshotArchiveError) throw error
         throw new SnapshotArchiveError(
             `Archive payload could not be decompressed: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
         )
     } finally {
         decompressor.destroy()

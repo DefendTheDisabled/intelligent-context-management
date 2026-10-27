@@ -9,6 +9,7 @@ import { handleReset } from "./commands/reset"
 import { handleContextStatus } from "./commands/context-status"
 import { handleEnumerate } from "./commands/enumerate"
 import { handleLogSweep } from "./commands/log-sweep"
+import { createMaintenanceReporter, type MaintenanceReporter } from "./log-maintenance/reporting"
 import { ICM_CLI_COMMANDS, type CommandResult } from "./commands/types"
 import { resolveInvokerBoundary } from "./state/invoker-boundary"
 import { runLocalMutation } from "./state/mutation-lane"
@@ -42,6 +43,7 @@ export interface IcmIpcServerOptions {
     sessions: Map<string, SessionState>
     config: PluginConfig
     logger: Logger
+    maintenanceReporter?: MaintenanceReporter
 }
 
 interface IpcPayload {
@@ -119,6 +121,7 @@ function getIpcUrl(server: BunServer): string {
 
 export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
     const { client, sessions, config, logger } = options
+    const reporter = options.maintenanceReporter ?? createMaintenanceReporter(client)
     const token = randomUUID()
     const validCommands = ICM_CLI_COMMANDS as readonly string[]
     const bun = (globalThis as { Bun?: BunRuntime }).Bun
@@ -164,7 +167,13 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                 // or session state), acts only on this process's own resolved log root, and takes no
                 // path. Every other command keeps its path below unchanged.
                 if (payload.command === "log-sweep") {
-                    const result = await handleLogSweep({ config, logger, args: payload.args })
+                    const result = await handleLogSweep({
+                        config,
+                        logger,
+                        args: payload.args,
+                        channel: reporter.channel,
+                        reportingFailure: reporter.failure,
+                    })
                     return jsonResponse(result, result.success ? 200 : 400)
                 }
 

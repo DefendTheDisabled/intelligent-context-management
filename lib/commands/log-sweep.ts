@@ -20,8 +20,7 @@ import type { CommandResult } from "./types"
  * calling agent's session, against that process's own log root — the same
  * `runMaintenanceSweep` that runs at plugin initialization, with the retention this
  * process loaded at start. It skips only the `sweepIntervalHours` spacing; the sweep
- * lock still decides who sweeps, so a sweep already running anywhere on this log
- * root is reported, not doubled.
+ * lock normally avoids overlapping work; stale takeovers can still overlap.
  *
  * Operator maintenance, not context management: it is not an authority command (no
  * invoker fence, no mutation lane), has no phase gate, and is deliberately absent
@@ -60,7 +59,7 @@ interface FinishedSweep {
     saveFailed: boolean
 }
 
-/** One on-demand sweep per process at a time; the lock covers every other case. */
+/** One on-demand sweep per process; the cross-process lock is economy-only. */
 let inFlight: InFlightSweep | null = null
 /** The last on-demand sweep this process finished, so a late failure is not lost (audit F6). */
 let lastFinished: FinishedSweep | null = null
@@ -189,12 +188,12 @@ function resultLines(summary: SweepSummary, elapsedMs: number): string[] {
         lines.push(
             summary.stateSaved
                 ? `${summary.failures} failure(s); the first is recorded as lastError in .sweep-state.json (icm-cmd log-sweep --status shows it).`
-                : `${summary.failures} failure(s), reported on OpenCode's stderr.`,
+                : `${summary.failures} failure(s); host-log delivery was attempted (see --status for delivery failures).`,
         )
     }
     if (!summary.stateSaved) {
         lines.push(
-            "Warning: this result could not be saved to .sweep-state.json (the reason went to OpenCode's stderr); --status will not show it, and the next automatic sweep is not deferred by it.",
+            "Warning: this result could not be saved to .sweep-state.json (host-log delivery was attempted); this process's --status reports the save/delivery failure. The next automatic sweep is not deferred by it.",
         )
     }
     if (summary.backpressureActive) {
@@ -227,8 +226,9 @@ export interface LogSweepOptions {
     logRoot?: string
     waitMs?: number
     clock?: () => Date
-    /** Debug-independent failure channel; defaults to `console.error`, as the sweeper's. */
+    /** Required for a run; never defaults to raw console output. */
     channel?: (line: string) => void
+    reportingFailure?: () => string | undefined
     /** Test seam: the sweeper's own hooks. */
     hooks?: SweepHooks
 }
@@ -237,6 +237,7 @@ async function statusReport(
     logRoot: string,
     config: PluginConfig,
     clock: () => Date,
+    deliveryFailure?: string,
 ): Promise<CommandResult> {
     const now = clock()
     const lock = await readSweepLockOwner(logRoot, now)
@@ -247,6 +248,8 @@ async function statusReport(
         loadDetail = detail
     })
     const lines = [`ICM log sweep status (log root ${logRoot})`]
+    if (deliveryFailure !== undefined)
+        lines.push(`Host-log delivery failed in this process: ${deliveryFailure}`)
 
     if (lock.kind === "owner" && lock.live) {
         const who = lock.pid === process.pid ? "this OpenCode process" : `process ${lock.pid}`
@@ -286,6 +289,9 @@ async function statusReport(
             ? ` (${formatAge(now.getTime() - completed)} ago)`
             : ""
         lines.push(`Last recorded completion: ${state.lastCompletedAt}${ago}.`)
+        lines.push(
+            "The following saved values are sweep observations, not a current raw-file census.",
+        )
         const result: SweepResultCounts | undefined = state.lastResult
         if (result !== undefined) {
             lines.push(snapshotLine(result), dailyLine(result.daily))
@@ -329,7 +335,7 @@ async function statusReport(
 
 export async function handleLogSweep(options: LogSweepOptions): Promise<CommandResult> {
     const clock = options.clock ?? (() => new Date())
-    const emit = options.channel ?? ((line: string) => console.error(line))
+    const emit = options.channel
     const parsed = parseLogSweepArgs(options.args, options.config.snapshotRetention.retainDays)
     if (parsed.mode === "invalid") return { success: false, message: parsed.message }
 
@@ -346,7 +352,8 @@ export async function handleLogSweep(options: LogSweepOptions): Promise<CommandR
         }
         logRoot = root.path
     }
-    if (parsed.mode === "status") return statusReport(logRoot, options.config, clock)
+    if (parsed.mode === "status")
+        return statusReport(logRoot, options.config, clock, options.reportingFailure?.())
 
     if (inFlight !== null) {
         const lines = [
@@ -362,6 +369,11 @@ export async function handleLogSweep(options: LogSweepOptions): Promise<CommandR
         return { success: true, message: lines.join("\n") }
     }
 
+    if (!emit)
+        return {
+            success: false,
+            message: "No host-safe maintenance reporting channel; no sweep was started.",
+        }
     const startedAt = clock()
     const header = [
         `ICM log sweep (log root ${logRoot})`,
@@ -383,7 +395,7 @@ export async function handleLogSweep(options: LogSweepOptions): Promise<CommandR
             ignoreDebounce: true,
             logRoot,
             clock: options.clock,
-            channel: options.channel,
+            channel: emit,
             hooks: options.hooks,
         })
     })()

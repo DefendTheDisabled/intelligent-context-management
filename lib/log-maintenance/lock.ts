@@ -45,6 +45,8 @@ export interface LockOwnerRecord {
 }
 
 export interface LockHooks {
+    /** CP-ctx-079: both contenders have read the same stale owner. */
+    beforeStaleUnlink?: () => Promise<void> | void
     /** T-28: a peer completes a sweep between the pre-check and acquisition. */
     afterAcquire?: () => Promise<void> | void
     /** T-25: a competing takeover wins the post-unlink `wx` race. */
@@ -333,6 +335,7 @@ export async function acquireSweepLock(options: AcquireOptions): Promise<Acquire
 
         // Treat as abandoned: unlink and retry (b) exactly once. Losing the
         // retry is a normal outcome, not an error.
+        await options.hooks?.beforeStaleUnlink?.()
         const removal = await performGuardedRemoval({ class: "lock", logRoot: options.logRoot })
         if (removal.status === "refused") {
             options.onFailure?.(`stale sweep lock could not be reclaimed: ${removal.reason}`)

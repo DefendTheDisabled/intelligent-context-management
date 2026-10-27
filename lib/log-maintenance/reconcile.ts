@@ -12,7 +12,12 @@ import { readArchiveHeaderIndex, verifySnapshotArchive } from "./archive-verifie
 import type { ArchiveHeaderReadResult } from "./archive-verifier"
 import { MILLISECONDS_PER_DAY, STALE_STAGING_TEMP_MINUTES } from "./constants"
 import { findDuplicateInteriorKeys } from "./detectors"
-import { assertExistingPathConfined, assertLexicallyInside, isErrno } from "./path-confinement"
+import {
+    assertExistingPathConfined,
+    assertLexicallyInside,
+    isErrno,
+    isIoFailure,
+} from "./path-confinement"
 import type { QuarantineRegistry } from "./quarantine"
 import {
     parseStagingDirectoryName,
@@ -632,9 +637,11 @@ async function ensurePairInvariant(
 async function findDivergentOriginals(
     artifacts: GenerationArtifacts,
     manifest: ArchiveManifest,
-): Promise<string[]> {
+): Promise<{ divergent: string[]; unreadable: string[]; matched: number }> {
     const expected = new Map(manifest.files.map((file) => [file.name, file]))
     const divergent: string[] = []
+    const unreadable: string[] = []
+    let matched = 0
     for (const name of artifacts.survivingOriginals) {
         const entry = expected.get(name)
         if (entry === undefined) {
@@ -647,7 +654,7 @@ async function findDivergentOriginals(
         } catch (error) {
             // A peer's completed reap is reclassification, not divergence.
             if (isErrno(error, "ENOENT")) continue
-            divergent.push(
+            unreadable.push(
                 `${name}: unreadable (${error instanceof Error ? error.message : String(error)})`,
             )
             continue
@@ -656,9 +663,9 @@ async function findDivergentOriginals(
             divergent.push(
                 `${name}: staging holds ${actual.bytes}B/${actual.sha256.slice(0, 12)} but the archived frame is ${entry.bytes}B/${entry.sha256.slice(0, 12)}`,
             )
-        }
+        } else matched += 1
     }
-    return divergent
+    return { divergent, unreadable, matched }
 }
 
 /**
@@ -775,6 +782,10 @@ async function applyRow(
             return await applyPublishedRow(artifacts, context)
 
         case 2: {
+            if (context.quarantine.isRetryable(artifacts.generation)) {
+                const result = await applyPublishedRow(artifacts, context)
+                return result.status === "done" ? { ...result, resolution: "complete" } : result
+            }
             // ARCHIVED — the generation is complete. Nothing is unlinked here but
             // debris, and no confirmation step exists.
             await ensurePairInvariant(artifacts, context)
@@ -794,7 +805,7 @@ async function applyRow(
                     await quarantineGeneration(
                         artifacts,
                         context,
-                        "archive-attempt-failed",
+                        isIoFailure(error) ? "io-failure" : "archive-attempt-failed",
                         `could not publish from the recovery name: ${error instanceof Error ? error.message : String(error)}`,
                     )
                     return { status: "unresolved", detail: "republish failed" }
@@ -868,18 +879,19 @@ async function applyRow(
                 await quarantineGeneration(
                     artifacts,
                     context,
-                    result.reason === "publication-collision" ||
-                        result.reason === "promotion-collision" ||
-                        result.reason === "duplicate-frame-name" ||
-                        result.reason === "existing-archive-unreadable"
-                        ? "archive-identity-collision"
-                        : "archive-attempt-failed",
+                    result.ioFailure
+                        ? "io-failure"
+                        : result.reason === "publication-collision" ||
+                            result.reason === "promotion-collision" ||
+                            result.reason === "duplicate-frame-name" ||
+                            result.reason === "existing-archive-unreadable"
+                          ? "archive-identity-collision"
+                          : "archive-attempt-failed",
                     `${result.reason}: ${result.error}`,
                 )
                 return { status: "unresolved", detail: result.reason }
             }
             const published = result.archiveName.slice(0, -ARCHIVE_SUFFIX.length)
-            context.quarantine.clear(published)
             // This run built `published`'s manifest by hashing exactly the
             // objects in this staging directory, so the reap that follows the
             // reclassify needs no digest proof.
@@ -921,7 +933,7 @@ async function applyPublishedRow(
         await quarantineGeneration(
             artifacts,
             context,
-            "archive-identity-collision",
+            isIoFailure(error) ? "io-failure" : "archive-identity-collision",
             `published archive header is unreadable: ${error instanceof Error ? error.message : String(error)}`,
         )
         return { status: "unresolved", detail: "unreadable final" }
@@ -951,7 +963,7 @@ async function applyPublishedRow(
         await quarantineGeneration(
             artifacts,
             context,
-            "archive-identity-collision",
+            isIoFailure(error) ? "io-failure" : "archive-identity-collision",
             `published archive failed full verification: ${error instanceof Error ? error.message : String(error)}`,
         )
         return { status: "unresolved", detail: "verification failed" }
@@ -973,9 +985,12 @@ async function applyPublishedRow(
     // built the manifest from these very objects; on a recovery join the bytes
     // must be proven. See `findDivergentOriginals` for the schedule this closes
     // and for why it is not the re-hash D-6 retired.
-    if (!context.sameAttemptArchives.has(attemptKey(artifacts.generation, artifacts.stagingDirectory))) {
+    let provedOriginals = context.sameAttemptArchives.has(
+        attemptKey(artifacts.generation, artifacts.stagingDirectory),
+    )
+    if (!provedOriginals) {
         await context.beat("checking")
-        const divergent = await findDivergentOriginals(artifacts, manifest)
+        const { divergent, unreadable, matched } = await findDivergentOriginals(artifacts, manifest)
         if (divergent.length > 0) {
             await quarantineGeneration(
                 artifacts,
@@ -988,6 +1003,11 @@ async function applyPublishedRow(
             // stands too.
             return { status: "unresolved", detail: "recovery join divergence" }
         }
+        if (unreadable.length > 0) {
+            await quarantineGeneration(artifacts, context, "io-failure", unreadable.join("; "))
+            return { status: "unresolved", detail: "recovery originals unreadable" }
+        }
+        provedOriginals = matched > 0 && matched === artifacts.survivingOriginals.length
     }
 
     // The post-publication duplicate-key scan. Final links linearize, so a fresh
@@ -1054,7 +1074,8 @@ async function applyPublishedRow(
 
     await clearDominatedArtifacts(artifacts, context)
     await removeStagingDirectoryIfEmpty(artifacts, context)
-    context.quarantine.clear(artifacts.generation)
+    if (provedOriginals || context.quarantine.isRetryable(artifacts.generation))
+        context.quarantine.clear(artifacts.generation)
     return { status: "done", resolution: "reaped" }
 }
 

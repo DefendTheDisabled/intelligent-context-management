@@ -32,8 +32,8 @@ if (!mode || (mode !== "v6" && !Object.hasOwn(targets, mode))) throw Error("An e
 // from Git at `version`. What must hold is that HEAD's _codegen cannot change what this producer
 // measures. Two different things establish that, and they are pinned differently.
 //
-// PINNED below: the generator, and the inputs of lib/log-maintenance's own generated tree. A generator
-// change can alter _codegen's module SHAPE rather than only its strings, and nothing here tests that.
+// PINNED below: the generator. A change can alter prompt _codegen's module SHAPE rather than only
+// strings. Reader-template drift is checked at actual dependency load (CP-ctx-079), not up front.
 //
 // NOT PINNED: lib/prompts. Prompt text reaches a v6 run only as _codegen string content, and is
 // demonstrably inert for this producer. Evidence (CP-ctx-047 Block 11, 2026-09-10): with those
@@ -48,24 +48,18 @@ if (!mode || (mode !== "v6" && !Object.hasOwn(targets, mode))) throw Error("An e
 // (CP-ctx-062 G01 - standalone source-provenance comment lines stripped at the Markdown read) and
 // refuses every other generator edit.
 //
-// CP-ctx-071 re-pinned the second input. It was `lib/log-maintenance`, but that pin could not see what
-// it was for: the generated reader (`lib/log-maintenance/_codegen/reader.generated.ts`) is untracked, so
-// `git diff` never compares it, and it is built from `scripts/templates/archive-reader/` (generate-
-// prompts.ts READER_TEMPLATE_DIR), which the old pin did not cover. What it did compare - the tracked
-// lib/log-maintenance modules - this overlay already serves from Git at `version`, so a change there
-// cannot reach the producer; it only blocked every legitimate sweeper change. The templates directory is
-// the generated tree's real input and is a plain Git-diff pin. Verified at this pin and at CP-058's
-// aa4b993: both hold the same two templates, and HEAD's are identical to them.
-const READER_TEMPLATES = "scripts/templates/archive-reader"
-const PINNED_CODEGEN_INPUTS = [GENERATOR, READER_TEMPLATES]
+// CP-ctx-071 correctly identified the reader's real template inputs. These producers do not load
+// that generated reader. Refuse if that dependency is ever introduced while its templates drift,
+// rather than freezing unrelated template content before any producer can run.
+const PINNED_CODEGEN_INPUTS = [GENERATOR]
+let readerDrift = false
 if (mode === "v6") {
-    let drift = generatorDrift(root, version)
     try {
-        execFileSync("git", ["diff", "--quiet", version, "--", READER_TEMPLATES], { cwd: root })
+        execFileSync("git", ["diff", "--quiet", version, "--", "scripts/templates/archive-reader"], { cwd: root })
     } catch {
-        drift = true
+        readerDrift = true
     }
-    if (drift) {
+    if (generatorDrift(root, version)) {
         throw Error(
             `CP054 v6 overlay: ${PINNED_CODEGEN_INPUTS.join(", ")} differ from pinned source commit ` +
             `${version.slice(0, 10)}. Untracked _codegen loads from HEAD, so a changed generator can ` +
@@ -82,6 +76,9 @@ registerHooks({
         const path = fileURLToPath(url)
         const rel = relative(root, path).replaceAll("\\", "/")
         if (!rel.startsWith("lib/") || !rel.endsWith(".ts")) return nextLoad(url, context)
+        if (mode === "v6" && readerDrift && rel === "lib/log-maintenance/_codegen/reader.generated.ts") {
+            throw Error("CP054 v6 overlay refused drifted reader dependency; re-establish the producer's dependency warrant")
+        }
         if (mode === "v6" && rel.includes("/_codegen/")) return nextLoad(url, context)
         if (mode !== "v6" && rel !== targets[mode][0]) return nextLoad(url, context)
         // A path the pin never had cannot be produced from Git, so it is recorded and allowed to
