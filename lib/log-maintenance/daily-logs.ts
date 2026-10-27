@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { Transform, Writable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import { createGunzip, createGzip } from "node:zlib"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { utcDateOf } from "./activity-clock"
 import { identityFromStats, sameIncarnation } from "./object-identity"
 import type { ObjectIdentity } from "./object-identity"
@@ -148,9 +148,7 @@ async function readFileState(path: string): Promise<FileState | null> {
 function sameFileState(left: FileState | null, right: FileState | null): boolean {
     if (left === null || right === null) return false
     return (
-        sameIncarnation(left, right) &&
-        left.size === right.size &&
-        left.mtimeNs === right.mtimeNs
+        sameIncarnation(left, right) && left.size === right.size && left.mtimeNs === right.mtimeNs
     )
 }
 
@@ -237,7 +235,10 @@ async function listDirectory(path: string) {
 }
 
 /** `emptyDateFolders`, when given, collects each date folder whose listing was empty. */
-async function scanDailyTree(dailyRoot: string, emptyDateFolders?: string[]): Promise<DailyEntry[]> {
+async function scanDailyTree(
+    dailyRoot: string,
+    emptyDateFolders?: string[],
+): Promise<DailyEntry[]> {
     const entries: DailyEntry[] = []
     const visit = async (directory: string, inDateFolder: boolean): Promise<void> => {
         const dirents = await listDirectory(directory)
@@ -400,6 +401,24 @@ export interface CompressTarget {
     segments: Array<{ name: string; generation: number }>
 }
 
+/** Only a missing leaf is benign; missing/unsafe parents remain failures. */
+async function confinedDailyLeaf(logRoot: string, path: string): Promise<boolean> {
+    try {
+        await assertExistingPathConfined(logRoot, path)
+        return true
+    } catch (error) {
+        if (!isErrno(error, "ENOENT")) throw error
+        await assertExistingPathConfined(logRoot, dirname(path))
+        try {
+            await lstat(path)
+        } catch (missing) {
+            if (isErrno(missing, "ENOENT")) return false
+            throw missing
+        }
+        throw error // A reappeared leaf is not evidence of absence.
+    }
+}
+
 /**
  * Compress one plain log. Throws on an I/O, flush or verification failure; the
  * caller reports it. On every path but `compressed` and `already-compressed` the
@@ -411,7 +430,7 @@ export async function compressDailyLog(
     target: CompressTarget,
     hooks: DailyHooks = {},
 ): Promise<CompressOutcome> {
-    await assertExistingPathConfined(logRoot, target.path)
+    if (!(await confinedDailyLeaf(logRoot, target.path))) return { status: "absent" }
     const before = await readFileState(target.path)
     if (before === null) return { status: "absent" }
     // 1. Only the file the scan judged: a write since then makes it young again,
@@ -507,8 +526,14 @@ export async function compressDailyLog(
         if (!isWitnessed(await readFileState(finalPath), witness, retentionTime.getTime())) {
             return { status: "changed" }
         }
-        await assertExistingPathConfined(logRoot, target.path)
-        await unlink(target.path)
+        if (!(await confinedDailyLeaf(logRoot, target.path))) return { status: "absent" }
+        try {
+            await unlink(target.path)
+        } catch (error) {
+            if (isErrno(error, "ENOENT") && !(await confinedDailyLeaf(logRoot, target.path)))
+                return { status: "absent" }
+            throw error
+        }
 
         return alreadyCompressed
             ? { status: "already-compressed", finalName }
@@ -616,7 +641,7 @@ async function compressEligible(step: StepContext, logs: DailyEntry[]): Promise<
                 step.summary.changedDuringCompression += 1
             }
         } catch (error) {
-            step.fail("compression failed; the plain log is kept", {
+            step.fail("compression failed; inspect the plain log and compressed segments", {
                 path: entry.path,
                 error: errorText(error),
             })

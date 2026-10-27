@@ -19,6 +19,7 @@ import {
     assertLexicallyInside,
     assertSafePathSegment,
     isErrno,
+    isIoFailure,
 } from "./path-confinement"
 import { performGuardedRemoval } from "./removal"
 import {
@@ -43,7 +44,7 @@ export interface InteriorFrameCollision {
 export type ExistingArchiveCheck =
     | { status: "clear" }
     | { status: "duplicate"; collisions: InteriorFrameCollision[] }
-    | { status: "unreadable"; archiveName: string; error: string }
+    | { status: "unreadable"; archiveName: string; error: string; ioFailure?: boolean }
 
 export type ArchiveDetachedResult =
     | {
@@ -68,6 +69,7 @@ export type ArchiveDetachedResult =
               | "publication-collision"
               | "publication-failed"
           error: string
+          ioFailure?: boolean
           archiveName?: string
           finalPath?: string
           recoveryPath?: string
@@ -301,6 +303,7 @@ export async function checkExistingArchiveFrameNames(
                 status: "unreadable",
                 archiveName: entry.name,
                 error: error instanceof Error ? error.message : String(error),
+                ioFailure: isIoFailure(error),
             }
         }
         if (!archiveNameMatchesHeader(entry.name, existing)) {
@@ -325,15 +328,15 @@ async function verifyExistingCandidate(
     path: string,
     manifest: ArchiveManifest,
     verifier: ArchiveVerifierOptions,
-): Promise<boolean> {
+): Promise<boolean | { ioError: unknown }> {
     try {
         await assertExistingPathConfined(logRoot, path)
         const existing = (await readArchiveHeaderIndex(path)).manifest
         if (!manifestsEqual(existing, manifest)) return false
         await verifySnapshotArchive(path, manifest, verifier)
         return true
-    } catch {
-        return false
+    } catch (error) {
+        return isIoFailure(error) ? { ioError: error } : false
     }
 }
 
@@ -418,6 +421,7 @@ function fail(
 ): ArchiveDetachedResult {
     logger.error("ICM snapshot archive attempt failed", {
         reason: result.reason,
+        ioFailure: result.ioFailure === true,
         archiveName: result.archiveName,
         error: result.error,
     })
@@ -462,6 +466,7 @@ export async function archiveDetachedGeneration(
             status: "failed",
             reason: "stage-failed",
             error: error instanceof Error ? error.message : String(error),
+            ioFailure: isIoFailure(error),
             promotion: { kind: "failed" },
         })
     }
@@ -479,6 +484,7 @@ export async function archiveDetachedGeneration(
             status: "failed",
             reason: message.includes("empty detached") ? "empty-generation" : "stage-failed",
             error: message,
+            ioFailure: isIoFailure(error),
             promotion: { kind: "failed" },
         })
     }
@@ -506,6 +512,7 @@ export async function archiveDetachedGeneration(
             status: "failed",
             reason: "stage-failed",
             error: error instanceof Error ? error.message : String(error),
+            ioFailure: isIoFailure(error),
             ...common,
             promotion: { kind: "failed" },
         })
@@ -519,6 +526,7 @@ export async function archiveDetachedGeneration(
             status: "failed",
             reason: "verification-failed",
             error: error instanceof Error ? error.message : String(error),
+            ioFailure: isIoFailure(error),
             ...common,
             promotion: { kind: "failed" },
         })
@@ -537,6 +545,7 @@ export async function archiveDetachedGeneration(
             status: "failed",
             reason: "existing-archive-unreadable",
             error: error instanceof Error ? error.message : String(error),
+            ioFailure: isIoFailure(error),
             ...common,
             promotion: { kind: "failed" },
         })
@@ -555,6 +564,7 @@ export async function archiveDetachedGeneration(
             status: "failed",
             reason: "existing-archive-unreadable",
             error: `${existingFrames.archiveName}: ${existingFrames.error}`,
+            ioFailure: existingFrames.ioFailure,
             ...common,
             promotion: { kind: "failed" },
         })
@@ -575,13 +585,20 @@ export async function archiveDetachedGeneration(
         }
     } catch (error) {
         if (isErrno(error, "EEXIST")) {
-            if (await verifyExistingCandidate(options.logRoot, recoveryPath, manifest, verifier)) {
+            const existing = await verifyExistingCandidate(
+                options.logRoot,
+                recoveryPath,
+                manifest,
+                verifier,
+            )
+            if (existing === true) {
                 promotion = { kind: "preexisting" }
             } else {
                 return fail(options.logger, {
                     status: "failed",
                     reason: "promotion-collision",
                     error: "Existing recovery copy is unreadable or has a different manifest",
+                    ioFailure: typeof existing === "object",
                     ...common,
                     promotion: { kind: "preexisting" },
                 })
@@ -591,6 +608,7 @@ export async function archiveDetachedGeneration(
                 status: "failed",
                 reason: "promotion-failed",
                 error: error instanceof Error ? error.message : String(error),
+                ioFailure: isIoFailure(error),
                 ...common,
                 promotion: { kind: "failed" },
             })
@@ -610,6 +628,7 @@ export async function archiveDetachedGeneration(
                 status: "failed",
                 reason: "promotion-failed",
                 error: `Recovery copy exists but promoted temp cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+                ioFailure: isIoFailure(error),
                 ...common,
                 promotion,
             })
@@ -622,7 +641,13 @@ export async function archiveDetachedGeneration(
         await link(recoveryPath, finalPath)
     } catch (error) {
         if (isErrno(error, "EEXIST")) {
-            if (await verifyExistingCandidate(options.logRoot, finalPath, manifest, verifier)) {
+            const existing = await verifyExistingCandidate(
+                options.logRoot,
+                finalPath,
+                manifest,
+                verifier,
+            )
+            if (existing === true) {
                 return { status: "already-published", ...common, promotion }
             }
             await cleanupAttemptOwnedRecovery(
@@ -639,6 +664,7 @@ export async function archiveDetachedGeneration(
                 status: "failed",
                 reason: "publication-collision",
                 error: "Existing final archive is unreadable or has a different manifest",
+                ioFailure: typeof existing === "object",
                 ...common,
                 promotion,
             })
@@ -657,6 +683,7 @@ export async function archiveDetachedGeneration(
             status: "failed",
             reason: "publication-failed",
             error: error instanceof Error ? error.message : String(error),
+            ioFailure: isIoFailure(error),
             ...common,
             promotion,
         })
@@ -673,6 +700,7 @@ export async function archiveDetachedGeneration(
             status: "failed",
             reason: "publication-failed",
             error: `Final archive linked but parent fsync failed: ${error instanceof Error ? error.message : String(error)}`,
+            ioFailure: isIoFailure(error),
             ...common,
             promotion,
         })

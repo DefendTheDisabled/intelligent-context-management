@@ -65,15 +65,17 @@ as a window around the match.
 
 ### `sessions` — orientation before searching
 
+<!-- Edited by: Partner-GPT 2026-10-27T02:20-05:00 — CP-ctx-079: quarantine entries are observations, not a raw-file census. -->
+
 ```
 node read-archive.mjs sessions --since 2026-06-01
 ```
 
 Which sessions are archived, how many snapshots each holds, how large they are raw and
 compressed, and over what dates. Header-only, so it is effectively instant across the whole
-corpus. It also reports any **quarantined** generations: raw snapshots whose archiving was
-attempted and failed. Those are retained on disk and are never deleted — if any appear, that is
-worth looking into.
+corpus; headers do not verify payloads. It also reports recorded **quarantine observations**,
+unfiltered by the archive date range. These do not establish current raw-file presence or
+absence of an archive. Inspect the named generation before deciding what remains unresolved.
 
 ### `list` — the step sequence inside one archive
 

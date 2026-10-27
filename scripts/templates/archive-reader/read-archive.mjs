@@ -789,7 +789,7 @@ async function commandSessions(argv) {
     if (quarantined.length > 0) {
         process.stdout.write(`\n# WARNING: ${quarantined.length} quarantined generation(s)\n`)
         process.stdout.write(
-            "# These raw snapshots were NOT archived and are retained on disk. They are never deleted.\n",
+            "# Recorded quarantine observations follow; they do not by themselves establish current raw-file presence or absence of an archive. sessions does not verify archive payloads.\n",
         )
         for (const record of quarantined) process.stdout.write(`${record}\n`)
     }

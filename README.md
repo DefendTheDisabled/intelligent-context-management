@@ -367,12 +367,14 @@ persisted across restart.
 ### Log retention and `icm-cmd log-sweep`
 
 <!-- Author: Principal-Opus 2026-10-19 — CP-ctx-071 -->
+<!-- Edited by: Partner-GPT 2026-10-27T02:20-05:00 — CP-ctx-079: host-safe reporting and qualified registry/lock/retention claims. -->
 
 ICM writes two diagnostic streams under `<XDG_CONFIG_HOME>/opencode/logs/icm/`: per-step context
 snapshots in `context/` (`snapshots`, lifecycle `snapshotRetention`) and, while `debug` is on, one
-debug log per session in `daily/`. A maintenance sweep runs when an OpenCode instance starts, at
-most once per `snapshotRetention.sweepIntervalHours`, and keeps both bounded. Both retention blocks
-are **global config only**: every project shares the log directory.
+debug log per session in `daily/`. An instance start attempts maintenance, normally spaced by
+`snapshotRetention.sweepIntervalHours`. Retention is not a total-disk bound: active sessions and
+unresolved quarantine can overretain. Both retention blocks are **global config only**: every
+project shares the log directory.
 
 The log root is resolved once per OpenCode process. Links above ICM's `icm` folder are followed
 and canonicalized, so a linked config home or `logs` folder can relocate the whole root; the `icm`
@@ -411,12 +413,20 @@ the operating system refuses for a folder holding anything. A session that resum
 folder. When extracting an archive with the reader, extract into a folder outside `context/`.
 
 `icm-cmd log-sweep` runs the same sweep now, in the OpenCode process serving the agent, against that
-process's own log root, ignoring the sweep spacing (the sweep lock still prevents two at once). It
+process's own log root, ignoring the spacing. The economy-only lock can admit overlapping stale
+takeovers; verified archive/source gates, not lock ownership, protect data. The command
 uses the retention this process loaded at start; `--snapshot-plain-days N` archives snapshots idle
 `N` days for this sweep only (1 to `snapshotRetention.retainDays`), and nothing shortens a
 `retainDays`. It replies within about two seconds with the result, or that the sweep continues in
 the background; `icm-cmd log-sweep --status` reports a running sweep and the last result and changes
 nothing. It is maintenance, not context management, and is not described in the system prompt.
+
+Maintenance failures go to OpenCode's host log independently of `debug`, not directly to the
+terminal; explicit `OPENCODE_PRINT_LOGS=1` can still send host logs to stderr. `--status` exposes
+failed host-log delivery in its serving process. Saved status and reader quarantine entries are
+observations, not current raw-file censuses. Retryable read failures clear after verified peer
+completion; genuine contradictions remain held. Overlapping registry saves can still lose or
+resurrect observations; surviving originals keep their byte/expiry protections and are rechecked.
 
 ### Per-agent context-awareness overrides
 

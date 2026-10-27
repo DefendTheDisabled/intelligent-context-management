@@ -102,7 +102,7 @@ export interface SweepOptions {
     ignoreDebounce?: boolean
     logRoot?: string
     clock?: () => Date
-    /** Debug-independent failure channel; defaults to `console.error`. */
+    /** Required for a run: debug-independent, host-safe failure channel. */
     channel?: (line: string) => void
     verifier?: ArchiveVerifierOptions
     hooks?: SweepHooks
@@ -375,7 +375,8 @@ function processLogRoot(): string {
 
 async function runTrackedMaintenanceSweep(options: SweepOptions): Promise<SweepSummary> {
     const clock = options.clock ?? (() => new Date())
-    const emit = options.channel ?? ((line: string) => console.error(line))
+    const emit = options.channel
+    if (!emit) throw new Error("ICM maintenance requires a host-safe failure channel")
     const logRoot = options.logRoot ?? processLogRoot()
     const contextDirectory = join(logRoot, CONTEXT_DIRNAME)
     const stagingRoot = join(logRoot, STAGING_DIRNAME)
@@ -792,7 +793,6 @@ async function runTrackedMaintenanceSweep(options: SweepOptions): Promise<SweepS
                 } else {
                     summary.archived += 1
                     const generation = archived.archiveName.slice(0, -ARCHIVE_SUFFIX.length)
-                    quarantine.clear(generation)
                     archivedThisSweep.add(generation)
                     // This run hashed exactly these staged objects to build the
                     // manifest, so the reap in the reconciliation below needs no

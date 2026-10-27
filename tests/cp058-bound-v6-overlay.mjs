@@ -64,20 +64,18 @@ const historicalPaths = new Set(
  * (CP-ctx-062 G01 - standalone source-provenance comment lines stripped at the Markdown read) and
  * refuses every other generator edit.
  *
- * CP-ctx-071 re-pinned the second input from `lib/log-maintenance` to the reader templates, for the
- * reason recorded in `cp054-source-overlay.mjs`: the generated reader is untracked and built from
- * `scripts/templates/archive-reader/`, while the tracked lib/log-maintenance modules are served from
- * Git at the pin by the hook below, so a change to them cannot reach this producer.
+ * CP-ctx-079 moves the reader-template guard to its actual dependency load: these producers do not
+ * load the generated reader, so unrelated text edits must not block them. A newly introduced reader
+ * dependency still refuses under drift. The generator admission and source/data pins stay unchanged.
  */
-const READER_TEMPLATES = "scripts/templates/archive-reader"
-const PINNED_CODEGEN_INPUTS = [GENERATOR, READER_TEMPLATES]
-let codegenDrift = generatorDrift(root, version)
+const PINNED_CODEGEN_INPUTS = [GENERATOR]
+let readerDrift = false
 try {
-    execFileSync("git", ["diff", "--quiet", version, "--", READER_TEMPLATES], { cwd: root })
+    execFileSync("git", ["diff", "--quiet", version, "--", "scripts/templates/archive-reader"], { cwd: root })
 } catch {
-    codegenDrift = true
+    readerDrift = true
 }
-if (codegenDrift) {
+if (generatorDrift(root, version)) {
     throw Error(
         `CP058 bound-v6 overlay: ${PINNED_CODEGEN_INPUTS.join(", ")} differ from the pinned commit ` +
             `${version.slice(0, 10)}. Untracked _codegen loads from HEAD, so a changed generator can make ` +
@@ -148,6 +146,9 @@ registerHooks({
         const path = fileURLToPath(url)
         const rel = relative(root, path).replaceAll("\\", "/")
         if (!rel.startsWith("lib/") || !rel.endsWith(".ts")) return nextLoad(url, context)
+        if (readerDrift && rel === "lib/log-maintenance/_codegen/reader.generated.ts") {
+            throw Error("CP058 bound-v6 overlay refused drifted reader dependency; re-establish the producer's dependency warrant")
+        }
         if (rel.includes("/_codegen/")) return nextLoad(url, context)
         if (!historicalPaths.has(rel)) {
             newAtPin.add(rel)
