@@ -39,6 +39,10 @@ export interface IcmIpcServer {
 }
 
 export interface IcmIpcServerOptions {
+    activation?: import("./host/v2/activation").Activation
+    /** TODO(C-15): bind Core's tool/session source fences before wiring v2 IPC. */
+    missingInvokerMessage?: string
+    runSession?: <T>(sessionID: string, work: () => Promise<T>) => Promise<T>
     client: any
     sessions: Map<string, SessionState>
     config: PluginConfig
@@ -173,10 +177,12 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                         args: payload.args,
                         channel: reporter.channel,
                         reportingFailure: reporter.failure,
+                        activation: options.activation,
                     })
                     return jsonResponse(result, result.success ? 200 : 400)
                 }
 
+                const sessionCommand = async (): Promise<Response> => {
                 const state = sessions.get(payload.sessionId)
                 if (!state) {
                     return reject("ICM has no runtime state for this session.")
@@ -223,7 +229,8 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                             command: payload.command,
                         })
                         return reject(
-                            "ICM could not authorize this command: no invoking shell tool-call ID was received.",
+                            options.missingInvokerMessage ??
+                                "ICM could not authorize this command: no invoking shell tool-call ID was received.",
                         )
                     }
                     const boundary = resolveInvokerBoundary(messages, payload.invokerCallId)
@@ -344,6 +351,8 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     : await dispatch()
 
                 return jsonResponse(result, result.success ? 200 : 400)
+                }
+                return options.runSession ? await options.runSession(payload.sessionId, sessionCommand) : await sessionCommand()
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
                 slog.error("ICM IPC command failed", { error: message })

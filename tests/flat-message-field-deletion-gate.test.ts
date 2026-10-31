@@ -64,7 +64,7 @@ function violations(path: string, source: string): string[] {
 describe("CP-ctx-051 A2 — live flat omission field is retired", () => {
     it("permits messageIds only in version-scoped persisted decode and conversion input", () => {
         const files = [
-            join(root, "index.ts"),
+            ...["server.ts", "tui.ts", "rpc.ts"].map((name) => join(root, name)),
             ...tsFiles(join(root, "lib")),
             ...tsFiles(join(root, "scripts")),
             ...tsFiles(join(root, "tests")),

@@ -5,7 +5,7 @@ import { posix } from "node:path"
 import ts from "typescript"
 import madge from "madge"
 
-const paths = [...new Set(execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "index.ts", "lib/*.ts", "lib/**/*.ts"], { encoding: "utf8" }).trim().split(/\r?\n/))]
+const paths = [...new Set(execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "server.ts", "tui.ts", "rpc.ts", "lib/*.ts", "lib/**/*.ts"], { encoding: "utf8" }).trim().split(/\r?\n/))]
 const baselinePaths = new Set(execFileSync("git", ["ls-tree", "-r", "--name-only", "a69608d2a80152a20810079a74a2218d81dd64d6"], { encoding: "utf8" }).trim().split(/\r?\n/))
 const known = new Set(paths)
 const resolveEdge = (file, target) => {

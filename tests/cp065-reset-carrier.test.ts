@@ -697,12 +697,9 @@ describe("CP-ctx-065 §6 — the carrier is written by the reset the IPC fence a
         assert.equal(output.output, `${body.message}\n`)
     })
 
-    it("ICM registers the handler as its tool.execute.after hook; the system-prompt path no longer renders reset.md", () => {
-        const index = read("index.ts")
-        assert.ok(
-            index.includes('"tool.execute.after": createResetCarrierHandler(sessions, logger)'),
-            "the after-hook is registered",
-        )
+    it("the system-prompt path no longer renders reset.md; the carrier owns it", () => {
+        // CP-ctx-074 C-2: v1 entry registration assertion removed.
+        // TODO(C-15): native v2 shell result registration/carrier integration.
         assert.ok(
             !read("lib/hooks.ts").includes("renderResetPrompt"),
             "hooks.ts renders no reset text",

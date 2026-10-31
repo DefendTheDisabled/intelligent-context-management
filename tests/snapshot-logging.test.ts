@@ -5497,30 +5497,8 @@ describe("CP-044 step 8 — installer, root, producer, and full-lifecycle gramma
         await rm(readerDirectory, { force: true })
     })
 
-    it("T-43: the installer is not gated on `snapshots` and is ordered before the sweeper", async () => {
-        // C-21 and C-13's composition is a source-level contract: the install
-        // runs at initialization, is not gated on `snapshots`, and the sweeper is
-        // chained onto its promise so an archive is never created without a
-        // reader beside it.
-        const indexSource = await readFile(
-            fileURLToPath(new URL("../index.ts", import.meta.url)),
-            "utf8",
-        )
-        const chain = /void installArchiveReader\(logger\)\s*\.then\(\s*\(\)\s*=>\s*\n?\s*runMaintenanceSweep\(/
-        assert.ok(chain.test(indexSource), "the sweeper is chained after the installer")
-        assert.ok(
-            /\.catch\(\(error: unknown\) =>/.test(indexSource),
-            "and wrapped so a rejection cannot become an unhandled rejection",
-        )
-        const installIndex = indexSource.indexOf("installArchiveReader(logger)")
-        const sweepIndex = indexSource.indexOf("runMaintenanceSweep({")
-        assert.ok(installIndex > 0 && sweepIndex > installIndex, "install precedes the sweep")
-        // Neither is gated on `snapshots`: the trigger is the existence of a
-        // reader-needing corpus, not the decision to keep writing to it.
-        const chainText = indexSource.slice(installIndex - 400, sweepIndex)
-        assert.equal(/config\.snapshots/.test(chainText), false)
-
-        // And the shipped files themselves install as a pair.
+    it("T-43 retained: the reader files install as a pair", async () => {
+        // CP-ctx-074 C-2: v1 index.ts chain assertions removed; TODO(C-18): v2 chain.
         const maintenance = await import("../lib/log-maintenance.js")
         const target = join(TEST_ROOT, `inst-${++iCounter}-reader-pair`)
         const actions = await maintenance.syncArchiveReaderFiles(target)

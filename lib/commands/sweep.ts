@@ -8,6 +8,7 @@
  */
 
 import { buildManagementActiveView } from "../messages/target-classification"
+import { configuredTool } from "../host/tool-binding"
 import { activeManagedCallIds } from "../state/output-authority-candidate-render"
 import { prepareSweepCandidateAtBoundary } from "../state/output-authority-sweep-candidate"
 import { validateOutputAuthorityCandidateGraph } from "../state/output-authority-candidate-graph"
@@ -310,7 +311,7 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
             continue
         }
         const entry = state.toolParameters.get(id)
-        if (entry && protectedTools.includes(entry.tool)) {
+        if (entry && configuredTool(protectedTools, entry.tool)) {
             logger.debug(`Sweep: skipping protected tool ${entry.tool} (${id})`)
             skipped.protectedTool++
             continue

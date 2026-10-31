@@ -3,7 +3,7 @@
 // This replaces `rm -rf dist`. npm runs scripts through `cmd.exe` on Windows, where `rm`
 // does not exist — so the old script exited 1 BEFORE `tsc` ran, and `npm run build` could
 // never emit. The failure was silent in the way that matters: `dist/` stayed on disk holding
-// a previous build, and since ICM's package `main` is `./dist/index.js`, a deploy would ship
+// a previous build, and since ICM's package `main` is `./dist/server.js`, a deploy would ship
 // that stale output. Project AGENTS.md's REBUILD REQUIRED step is exactly what that defeats.
 // (The confusion is worth naming: `rm` IS available in PowerShell as an alias for
 // Remove-Item, so the script looks fine when pasted into a shell by hand. npm does not use

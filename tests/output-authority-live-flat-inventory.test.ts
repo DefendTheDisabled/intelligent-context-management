@@ -43,7 +43,7 @@ function sources(directory: string): string[] {
 }
 
 test("Lane 6 direct/literal flat-access inventory is confined to exact historical sites", () => {
-    const actual = [join(root, "index.ts"), ...sources(join(root, "lib"))].flatMap((path) => inventory(relative(root, path).replaceAll("\\", "/"), readFileSync(path, "utf8"))).sort()
+    const actual = [...["server.ts", "tui.ts", "rpc.ts"].map((name) => join(root, name)), ...sources(join(root, "lib"))].flatMap((path) => inventory(relative(root, path).replaceAll("\\", "/"), readFileSync(path, "utf8"))).sort()
     // Direct/literal syntax only. Types exclude these fields from current SessionState;
     // historical helper reachability requires source tracing, not this syntax count.
     const historicalSites: Record<string, number> = {
@@ -81,7 +81,7 @@ test("flat-access inventory catches reads and writes, not comments or canonical 
 })
 
 test("block scratch direct/literal accesses are limited to historical APIs, initialization and queue-result scratch", () => {
-    const actual = [join(root, "index.ts"), ...sources(join(root, "lib"))].flatMap((path) =>
+    const actual = [...["server.ts", "tui.ts", "rpc.ts"].map((name) => join(root, name)), ...sources(join(root, "lib"))].flatMap((path) =>
         inventory(relative(root, path).replaceAll("\\", "/"), readFileSync(path, "utf8"), true)).sort()
     // This is a syntax bound, not alias/data-flow analysis. Lifecycle and public ghost/cacheless
     // contrasts independently establish the current authority claim. These are exact owners,

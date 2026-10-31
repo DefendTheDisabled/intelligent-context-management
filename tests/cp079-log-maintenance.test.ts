@@ -286,63 +286,8 @@ describe("CP-ctx-079 C1 — host-safe reporting", () => {
         }
     })
 
-    it("wires the real automatic initializer with debug off; the sweep completes without console output", async () => {
-        const own = currentLogRoot()
-        assert.ok(own.available)
-        await fsp.writeFile(join(own.path, ".sweep-state.json"), "not json")
-        const project = await fsp.mkdtemp(join(tmpdir(), "p79-"))
-        await fsp.mkdir(join(project, ".opencode"))
-        const configDirectory = join(process.env.XDG_CONFIG_HOME!, "opencode")
-        await fsp.mkdir(configDirectory, { recursive: true })
-        await fsp.writeFile(
-            join(configDirectory, "icm.jsonc"),
-            JSON.stringify({ debug: false, snapshots: "all" }),
-        )
-        const seen = gate()
-        const messages: string[] = []
-        const terminal = mock.method(console, "error", (line: unknown) => {
-            if (/failure\(s\) this sweep/.test(String(line))) seen.resolve()
-        })
-        const priorBun = (globalThis as any).Bun
-        ;(globalThis as any).Bun = { serve: () => ({ port: 9999, stop() {}, unref() {} }) }
-        let timer: NodeJS.Timeout | undefined
-        try {
-            const plugin = (await import("../index.js")).default
-            await plugin({
-                directory: project,
-                worktree: project,
-                client: {
-                    app: {
-                        log: async (input: any) => {
-                            messages.push(input.body.message)
-                            if (/failure\(s\) this sweep/.test(input.body.message)) seen.resolve()
-                            return { data: true }
-                        },
-                    },
-                    tui: { showToast: async () => {} },
-                    session: {},
-                },
-            } as any)
-            await Promise.race([
-                seen.promise,
-                new Promise((_, reject) => {
-                    timer = setTimeout(
-                        () => reject(new Error("automatic sweep did not report")),
-                        5000,
-                    )
-                }),
-            ])
-            const saved = JSON.parse(
-                await fsp.readFile(join(own.path, ".sweep-state.json"), "utf8"),
-            )
-            assert.ok(saved.lastCompletedAt)
-            assert.equal(terminal.mock.callCount(), 0)
-            assert.ok(messages.some((line) => /sweep state could not be read/.test(line)))
-        } finally {
-            clearTimeout(timer)
-            ;(globalThis as any).Bun = priorBun
-        }
-    })
+    // CP-ctx-074 C-2: v1 index.ts automatic-initializer case removed.
+    // TODO(C-18): equivalent 3.x initialization and host-log rebinding test.
 })
 
 describe("CP-ctx-079 C2/C3 — provenance and verified peer completion", () => {

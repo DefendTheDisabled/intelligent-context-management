@@ -1,4 +1,5 @@
 import { readHostMessages } from "./shared-utils"
+import { semanticToolInList } from "./host/tool-binding"
 import {
     guardQueueApplication,
     prepareApplicationBaseline,
@@ -2485,12 +2486,12 @@ export function createSystemPromptHandler(
             // descriptions are module-level constants evaluated before config exists.
             protectedUserMessages: config.protectedUserMessages,
             promotionEnabled: config.contextAwareness.promotion.enabled,
-            taskCompressAnchored: config.tools.compress.protectedTools.includes("task"),
+            taskCompressAnchored: semanticToolInList(config.tools.compress.protectedTools, "task"),
             // CP-ctx-067 Part A — which kinds of content are configured as protected, each asked
             // of its relation's one home (`body-protected.ts`) rather than of the raw keys.
             taskProtected:
-                config.tools.settings.protectedTools.includes("task") ||
-                config.tools.compress.protectedTools.includes("task") ||
+                semanticToolInList(config.tools.settings.protectedTools, "task") ||
+                semanticToolInList(config.tools.compress.protectedTools, "task") ||
                 distilledOutputsProtected(config),
             managedProtected:
                 compressedBlocksProtected(config) || distilledOutputsProtected(config),

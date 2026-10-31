@@ -57,6 +57,7 @@ import {
     type UnresolvedStagingRecord,
 } from "./sweep-state"
 import type { ArchiveVerifierOptions, MaintenanceLogger } from "./types"
+import type { Activation } from "../host/v2/activation"
 
 /**
  * The sweeper (C-12, C-13, §5.3).
@@ -88,6 +89,7 @@ export interface SweepHooks {
 }
 
 export interface SweepOptions {
+    activation?: Activation
     logger: MaintenanceLogger
     retention: SnapshotRetentionPolicy
     /**
@@ -359,7 +361,8 @@ async function measureLogicalCorpusBytes(
 }
 
 export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepSummary> {
-    return trackIdentityComparisons(() => runTrackedMaintenanceSweep(options))
+    const promise = trackIdentityComparisons(() => runTrackedMaintenanceSweep(options))
+    return options.activation ? options.activation.track(promise) : promise
 }
 
 /**
@@ -389,6 +392,7 @@ async function runTrackedMaintenanceSweep(options: SweepOptions): Promise<SweepS
     }
 
     const acquisition = await acquireSweepLock({
+        activation: options.activation,
         logRoot,
         sweepIntervalHours,
         ignoreDebounce: options.ignoreDebounce,

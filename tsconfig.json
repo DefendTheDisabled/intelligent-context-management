@@ -3,7 +3,7 @@
     "compilerOptions": {
         "target": "ES2022",
         "module": "ESNext",
-        "lib": ["ES2023"],
+        "lib": ["ESNext", "DOM", "DOM.Iterable"],
         "moduleResolution": "bundler",
         "resolveJsonModule": true,
         "allowJs": true,
@@ -17,8 +17,11 @@
         "declaration": true,
         "declarationMap": true,
         "sourceMap": true,
-        "types": ["node"]
+        "types": ["node"],
+        "paths": {
+            "@opencode-v2/plugin": ["./node_modules/@opencode/plugin/dist/promise/plugin.d.ts"]
+        }
     },
-    "include": ["index.ts", "lib/**/*"],
+    "include": ["server.ts", "tui.ts", "rpc.ts", "lib/**/*"],
     "exclude": ["node_modules", "dist", "logs"]
 }

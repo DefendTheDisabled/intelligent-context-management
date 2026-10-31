@@ -52,3 +52,7 @@ docs/
 SCHEMA_NOTES.md
 
 repomix-output.xml
+
+# CP-ctx-074 C-3: reproducible, pinned Core contract export (never runtime authority).
+.c0/
+packet/

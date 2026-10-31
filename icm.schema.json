@@ -24,6 +24,7 @@
         }
     },
     "additionalProperties": false,
+    "$comment": "ICM 3.x tool-name lists accept native v2 names (shell, subagent, patch) and their semantic names (bash, task, apply_patch). Stored tool names are unchanged.",
     "properties": {
         "$schema": {
             "type": "string",

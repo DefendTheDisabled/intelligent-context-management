@@ -1,0 +1,32 @@
+/** Process-stable log coordination only. Core owns enrollment (CP-ctx-074 C-5).
+ * No SessionLease or second presentation/persistence authority on the 3.x path. */
+export interface CoordinationHolder {
+    logs: {
+        writeChains: Map<string, Promise<void>>
+        ensuredLogDirs: Set<string>
+        sessionStartDates: Map<string, string>
+    }
+}
+
+const slot = Symbol.for("icm.coordination")
+export const COORDINATION_PROTOCOL_VERSION = 3
+type Envelope = { protocolVersion: number; holder: CoordinationHolder }
+
+/** Never version the slot: incompatible packets must not silently split queues. */
+export function coordinationHolder(): CoordinationHolder {
+    const shared = globalThis as typeof globalThis & { [slot]?: Envelope }
+    const existing = shared[slot]
+    if (existing) {
+        if (existing.protocolVersion !== COORDINATION_PROTOCOL_VERSION) {
+            throw new Error(
+                "ICM coordination protocol is incompatible; restart without mixed packet versions",
+            )
+        }
+        return existing.holder
+    }
+    const holder: CoordinationHolder = {
+        logs: { writeChains: new Map(), ensuredLogDirs: new Set(), sessionStartDates: new Map() },
+    }
+    shared[slot] = { protocolVersion: COORDINATION_PROTOCOL_VERSION, holder }
+    return holder
+}

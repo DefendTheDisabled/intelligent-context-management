@@ -219,6 +219,7 @@ function skipLine(reason: SweepSummary["reason"], holder: string): string {
 }
 
 export interface LogSweepOptions {
+    activation?: import("../host/v2/activation").Activation
     config: PluginConfig
     logger: MaintenanceLogger
     args: string[]
@@ -389,6 +390,7 @@ export async function handleLogSweep(options: LogSweepOptions): Promise<CommandR
         // process, so after initialization this is a resolved promise.
         await installArchiveReader(options.logger)
         return runMaintenanceSweep({
+            activation: options.activation,
             logger: options.logger,
             retention,
             dailyRetention: options.config.dailyLogRetention,

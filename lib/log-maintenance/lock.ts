@@ -12,6 +12,7 @@ import {
 import { isErrno } from "./path-confinement"
 import { performGuardedRemoval } from "./removal"
 import { loadSweepState } from "./sweep-state"
+import type { Activation } from "../host/v2/activation"
 
 /**
  * The sweep lock — an economy mechanism, and nothing more (§5.3.3, D-10, D-12).
@@ -37,6 +38,7 @@ import { loadSweepState } from "./sweep-state"
 export type SweepPhase = "checking" | "archiving" | "expiring"
 
 export interface LockOwnerRecord {
+    activation?: string
     pid: number
     host: string
     startedAt: string
@@ -56,6 +58,7 @@ export interface LockHooks {
 }
 
 export interface AcquireOptions {
+    activation?: Activation
     logRoot: string
     sweepIntervalHours: number
     /**
@@ -79,6 +82,7 @@ export interface HeldLock {
 }
 
 export type NotAcquiredReason =
+    | "activation-closed"
     | "debounced-precheck"
     | "debounced-postacquire"
     | "held-by-live-owner"
@@ -170,6 +174,7 @@ function parseOwnerRecord(raw: string): LockOwnerRecord | null {
     return {
         pid: record.pid,
         host: record.host,
+        ...(typeof record.activation === "string" ? { activation: record.activation } : {}),
         startedAt: typeof record.startedAt === "string" ? record.startedAt : record.heartbeatAt,
         heartbeatAt: record.heartbeatAt,
         phase: (record.phase as SweepPhase) ?? "checking",
@@ -196,8 +201,10 @@ function withinInterval(lastCompletedAt: string | undefined, now: Date, hours: n
 
 function createHeldLock(options: AcquireOptions, handle: FileHandle, record: LockOwnerRecord, prior: { pid: number; host: string } | null): HeldLock {
     const path = sweepLockPath(options.logRoot)
-    heldLockPaths.add(path)
-    registerExitRelease()
+    if (!options.activation) {
+        heldLockPaths.add(path)
+        registerExitRelease()
+    }
 
     let released = false
     let timer: NodeJS.Timeout | null = null
@@ -224,7 +231,7 @@ function createHeldLock(options: AcquireOptions, handle: FileHandle, record: Loc
         timer.unref?.()
     }
 
-    return {
+    const lock: HeldLock = {
         path,
         record,
         tookOverFrom: prior,
@@ -233,7 +240,8 @@ function createHeldLock(options: AcquireOptions, handle: FileHandle, record: Loc
             if (released) return
             released = true
             if (timer !== null) clearInterval(timer)
-            heldLockPaths.delete(path)
+            if (!options.activation) heldLockPaths.delete(path)
+            options.activation?.forgetLock(lock)
             try {
                 await options.hooks?.beforeReleaseUnlink?.()
                 await handle.close()
@@ -259,6 +267,8 @@ function createHeldLock(options: AcquireOptions, handle: FileHandle, record: Loc
             }
         },
     }
+    options.activation?.ownLock(lock)
+    return lock
 }
 
 async function createExclusive(path: string): Promise<FileHandle | "exists"> {
@@ -278,6 +288,7 @@ async function createExclusive(path: string): Promise<FileHandle | "exists"> {
 }
 
 export async function acquireSweepLock(options: AcquireOptions): Promise<AcquireResult> {
+    if (options.activation?.closed) return { status: "not-acquired", reason: "activation-closed" }
     const path = sweepLockPath(options.logRoot)
 
     // (a) Cheap pre-check — an optimization that avoids lock churn on every
@@ -354,6 +365,7 @@ export async function acquireSweepLock(options: AcquireOptions): Promise<Acquire
     const record: LockOwnerRecord = {
         pid: process.pid,
         host: hostname(),
+        ...(options.activation ? { activation: options.activation.token } : {}),
         startedAt,
         heartbeatAt: startedAt,
         phase: "checking",
@@ -361,6 +373,10 @@ export async function acquireSweepLock(options: AcquireOptions): Promise<Acquire
     await writeRecordThroughHandle(handle, record)
 
     const lock = createHeldLock(options, handle, record, prior)
+    if (options.activation?.closed) {
+        await lock.release()
+        return { status: "not-acquired", reason: "activation-closed" }
+    }
     await options.hooks?.afterAcquire?.()
 
     // (d) Authoritative debounce: another process may have completed a sweep

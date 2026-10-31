@@ -318,16 +318,9 @@ describe("CP-ctx-072 T-D3 - every consumer keeps the first root", () => {
     })
 })
 
-describe("CP-ctx-072 T-D4 - an unavailable root does not stop the plugin", () => {
-    const priorBun = (globalThis as any).Bun
-    before(() => {
-        ;(globalThis as any).Bun = {
-            serve: () => ({ port: 9999, unref() {}, stop() {} }),
-        }
-    })
-    after(() => {
-        ;(globalThis as any).Bun = priorBun
-    })
+describe("CP-ctx-072 T-D4 - an unavailable root does not stop config and log consumers", () => {
+    // CP-ctx-074 C-2: v1 index.ts initialization/shell.env assertions removed.
+    // TODO(C-15/S-19): equivalent v2 shell-source coverage; C-18 owns log rebinding.
 
     function pluginContext(): any {
         const directory = fresh("project")
@@ -338,11 +331,6 @@ describe("CP-ctx-072 T-D4 - an unavailable root does not stop the plugin", () =>
             directory,
             worktree: directory,
         }
-    }
-
-    async function initPlugin(): Promise<Record<string, any>> {
-        const plugin = (await import("../index.js")).default
-        return (await plugin(pluginContext())) as Record<string, any>
     }
 
     async function assertUnavailableEverywhere(reason: RegExp): Promise<void> {
@@ -383,7 +371,7 @@ describe("CP-ctx-072 T-D4 - an unavailable root does not stop the plugin", () =>
         )
     }
 
-    it("a link at icm: hooks and tools load, nothing is written, one warning", async (t) => {
+    it("a link at icm: consumers write nothing, one warning", async (t) => {
         const opencode = join(PLUGIN_HOME, "opencode")
         writeFileSync(
             join(opencode, "icm.jsonc"),
@@ -396,12 +384,6 @@ describe("CP-ctx-072 T-D4 - an unavailable root does not stop the plugin", () =>
 
         const stderr = mock.method(console, "error", () => {})
         try {
-            const hooks = await initPlugin()
-            assert.equal(typeof hooks["experimental.chat.messages.transform"], "function")
-            assert.equal(typeof hooks["shell.env"], "function")
-            assert.ok(hooks.tool && typeof hooks.tool === "object")
-            assert.ok("compress" in hooks.tool && "execute-management" in hooks.tool)
-
             await assertUnavailableEverywhere(/refuses a (?:linked|reparse-point) folder/)
             const warnings = stderr.mock.calls
                 .map((call) => String(call.arguments[0]))
@@ -414,7 +396,7 @@ describe("CP-ctx-072 T-D4 - an unavailable root does not stop the plugin", () =>
         assert.deepEqual(readdirSync(outside), [], "nothing reached the link's target")
     })
 
-    it("an unwritable config folder: hooks still load (POSIX, non-root)", async (t) => {
+    it("an unwritable config folder: consumers refuse cleanly (POSIX, non-root)", async (t) => {
         if (!canTestPermissions(t)) return
         const opencode = join(PLUGIN_HOME, "opencode")
         writeFileSync(join(opencode, "icm.jsonc"), JSON.stringify({ debug: true }))
@@ -423,8 +405,6 @@ describe("CP-ctx-072 T-D4 - an unavailable root does not stop the plugin", () =>
         useConfigHome(PLUGIN_HOME)
         const stderr = mock.method(console, "error", () => {})
         try {
-            const hooks = await initPlugin()
-            assert.equal(typeof hooks["experimental.chat.messages.transform"], "function")
             await assertUnavailableEverywhere(/EACCES/)
         } finally {
             stderr.mock.restore()
@@ -455,16 +435,14 @@ describe("CP-ctx-072 T-D4 - an unavailable root does not stop the plugin", () =>
         }
     }
 
-    it("D4: failed optional template creation warns once and hooks still load", async () => {
+    it("D4: failed optional template creation warns once and config still loads", async () => {
         const blocked = blockGlobalTemplate()
         useConfigHome(PLUGIN_HOME)
         const warning = mock.method(console, "warn", () => {})
         const stderr = mock.method(console, "error", () => {})
         try {
-            const hooks = await initPlugin()
-            assert.equal(typeof hooks["experimental.chat.messages.transform"], "function")
-            assert.equal(typeof hooks["shell.env"], "function")
-            assert.ok("compress" in hooks.tool && "execute-management" in hooks.tool)
+            const config = configApi.getConfig(pluginContext())
+            assert.equal(config.enabled, true)
             const lines = warning.mock.calls.map((call) => String(call.arguments[0]))
             assert.equal(lines.length, 1)
             assert.match(lines[0], /^\[ICM\] Could not create default config at /)
@@ -536,15 +514,6 @@ describe("CP-ctx-072 T-D4 - an unavailable root does not stop the plugin", () =>
         }
     })
 
-    it("initialization gates the reader install and the automatic sweep on the root", () => {
-        // Source-level contract, as T-43 checks the install-then-sweep chain: an unavailable
-        // root starts neither (D3), and the root is resolved before the base Logger (D2).
-        const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8")
-        const resolveAt = source.indexOf("const logRoot = currentLogRoot()")
-        const loggerAt = source.indexOf("const logger = new Logger(")
-        assert.ok(resolveAt > 0 && loggerAt > resolveAt, "the root is resolved before the Logger")
-        assert.match(source, /if \(logRoot\.available\) \{\s*void installArchiveReader\(logger\)/)
-    })
 })
 
 describe("CP-ctx-072 T-F1 - ICM's own folders are created owner-only (POSIX)", () => {

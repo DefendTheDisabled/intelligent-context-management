@@ -2,6 +2,7 @@ import type { OpencodeClient } from "@opencode-ai/sdk"
 import { readHostMessages } from "./shared-utils"
 import { resolveEnrolledContextAwarenessPolicy, type ContextAwarenessConfig } from "./config"
 import type { Logger } from "./logger"
+import { sendToast } from "./host/notifications"
 import { checkSession, createSessionState, restoreFromPersistence } from "./state/state"
 import type { EnrolledContextAwarenessPolicy, SessionState } from "./state/types"
 import { isSubAgentSession } from "./state/utils"
@@ -192,7 +193,7 @@ export function createDisabledAgentCompactionDiagnostic(
             "This diagnostic does not provide protection."
         logger.error(message, { disabledAgents: names, compactionAuto: false })
         try {
-            await client.tui.showToast({
+            await sendToast(client, null, {
                 body: {
                     title: "ICM: Disabled subagents lack continuation protection",
                     message,

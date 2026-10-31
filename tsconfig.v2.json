@@ -1,0 +1,24 @@
+{
+    "extends": "./tsconfig.typecheck.json",
+    "compilerOptions": {
+        "noEmit": true,
+        "target": "ESNext",
+        "lib": ["ESNext", "DOM", "DOM.Iterable"],
+        "types": ["node", "bun"],
+        "jsx": "preserve",
+        "allowImportingTsExtensions": true,
+        "allowJs": true,
+        "paths": {
+            "@opencode-v2/plugin": ["./node_modules/@opencode/plugin/dist/promise/plugin.d.ts"]
+        }
+    },
+    "include": [
+        "server.ts",
+        "tui.ts",
+        "rpc.ts",
+        "lib/**/*.ts",
+        "tests/host-v2*.test.ts",
+        "scripts/v2/**/*.ts"
+    ],
+    "exclude": ["node_modules", "dist", "logs"]
+}

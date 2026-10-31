@@ -3,6 +3,7 @@ import { join, dirname } from "path"
 import { existsSync } from "fs"
 import { createSnapshotPublicationNames } from "./log-paths.js"
 import { currentLogRoot } from "./log-root.js"
+import { coordinationHolder } from "./host/coordination.js"
 
 // === Per-file write serialization (DD-2 / R4) ===
 // Appends are chained per log-file PATH at module scope, so that ALL Logger
@@ -10,8 +11,7 @@ import { currentLogRoot } from "./log-root.js"
 // targeting the same file within a single hook pass — share one promise chain.
 // A per-instance chain would re-introduce the intra-file interleaving (dropped
 // and prefix-corrupted lines) this change exists to fix.
-const writeChains = new Map<string, Promise<void>>()
-const ensuredLogDirs = new Set<string>()
+const { writeChains, ensuredLogDirs, sessionStartDates } = coordinationHolder().logs
 // Per-session start-date cache (DD-1 / MED fix). The daily-file bucket date is
 // captured ONCE per sessionId for the lifetime of the PROCESS. The runtime
 // re-creates a forSession wrapper every step, so caching the date here (not on
@@ -19,7 +19,6 @@ const ensuredLogDirs = new Set<string>()
 // Cross-RESTART stability is intentionally out of scope: a restart is a new
 // process, and re-bucketing by the restart date is acceptable (persisted-state
 // territory — see CP-ICM-state-persistence).
-const sessionStartDates = new Map<string, string>()
 let writeFailureReported = false
 let snapshotCollisionReported = false
 let exitDrainRegistered = false
@@ -140,12 +139,14 @@ export class Logger {
     private logDir: string | null
     private sessionId?: string
     private startDate?: string
+    private exitDrain: boolean
     public enabled: boolean
     public snapshotMode: "off" | "management" | "all"
 
     constructor(
         enabled: boolean,
         snapshotMode: "off" | "management" | "all" = enabled ? "all" : "off",
+        exitDrain = true,
     ) {
         // CP-ctx-072 D2: the process's one root, resolved once and never thrown, so a
         // silent `new Logger(false)` cannot fail and every logger shares one folder.
@@ -153,6 +154,7 @@ export class Logger {
         this.logDir = root.available ? root.path : null
         this.enabled = enabled && this.logDir !== null
         this.snapshotMode = this.logDir === null ? "off" : snapshotMode
+        this.exitDrain = exitDrain
     }
 
     /**
@@ -178,6 +180,7 @@ export class Logger {
         scoped.logDir = this.logDir
         scoped.sessionId = sessionId
         scoped.startDate = startDate
+        scoped.exitDrain = this.exitDrain
         return scoped
     }
 
@@ -257,7 +260,7 @@ export class Logger {
         const logFile = this.getLogFilePath(this.logDir)
         const logFileDir = dirname(logFile)
 
-        registerExitDrain()
+        if (this.exitDrain) registerExitDrain()
 
         // Serialize appends per file (DD-2 / R4): chain on the previous write so
         // lines cannot interleave, drop, or have their prefixes overwritten. The

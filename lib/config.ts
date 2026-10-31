@@ -2,10 +2,19 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from "fs
 import { join, dirname } from "path"
 import { homedir } from "os"
 import { parse, parseTree, type Node as JsonNode } from "jsonc-parser"
-import type { PluginInput } from "@opencode-ai/plugin"
+import { sendToast } from "./host/notifications"
 import type { EnrolledContextAwarenessPolicy, ManagementMode, SessionState } from "./state/types"
 import { parseCompactThreshold, type CompactThreshold } from "./compact-threshold"
 import type { Logger } from "./logger"
+
+/** Host-neutral config-loading input; these are API options, not icm.jsonc keys. */
+export interface ConfigInput {
+    directory: string
+    client: any
+    defer?: (callback: () => void, milliseconds: number) => void
+    /** v2 obtains per-agent tool effects from the host snapshot (C-5), not v1 config. */
+    readHostPermissions?: boolean
+}
 
 export interface PruneTool {
     permission: "ask" | "allow" | "deny"
@@ -1287,7 +1296,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
 
 // Show validation warnings for a config file
 function showConfigValidationWarnings(
-    ctx: PluginInput,
+    ctx: ConfigInput,
     configPath: string,
     configData: Record<string, any>,
     isProject: boolean,
@@ -1325,9 +1334,9 @@ function showConfigValidationWarnings(
         }
     }
 
-    setTimeout(() => {
+    ;(ctx.defer ?? setTimeout)(() => {
         try {
-            void ctx.client.tui.showToast({
+            void sendToast(ctx.client, null, {
                 body: {
                     title: `ICM: Invalid ${configType}`,
                     message: `${configPath}\n${messages.join("\n")}`,
@@ -1446,7 +1455,7 @@ function findOpencodeDir(startDir: string): string | null {
     return null
 }
 
-function getConfigPaths(ctx?: PluginInput): {
+function getConfigPaths(ctx?: ConfigInput): {
     global: string | null
     configDir: string | null
     project: string | null
@@ -2568,7 +2577,7 @@ function globalOnlyRetentionWarning(configData: Record<string, any>): string[] {
     return warnings
 }
 
-export function getConfig(ctx: PluginInput): PluginConfig {
+export function getConfig(ctx: ConfigInput): PluginConfig {
     let config = deepCloneConfig(defaultConfig)
     const configPaths = getConfigPaths(ctx)
 
@@ -2576,9 +2585,9 @@ export function getConfig(ctx: PluginInput): PluginConfig {
     if (configPaths.global) {
         const result = loadConfigFile(configPaths.global)
         if (result.parseError) {
-            setTimeout(() => {
+            ;(ctx.defer ?? setTimeout)(() => {
                 try {
-                    void ctx.client.tui.showToast({
+                    void sendToast(ctx.client, null, {
                         body: {
                             title: "ICM: Invalid config",
                             message: `${configPaths.global}\n${result.parseError}\nUsing default values`,
@@ -2652,9 +2661,9 @@ export function getConfig(ctx: PluginInput): PluginConfig {
     if (configPaths.configDir) {
         const result = loadConfigFile(configPaths.configDir)
         if (result.parseError) {
-            setTimeout(() => {
+            ;(ctx.defer ?? setTimeout)(() => {
                 try {
-                    void ctx.client.tui.showToast({
+                    void sendToast(ctx.client, null, {
                         body: {
                             title: "ICM: Invalid configDir config",
                             message: `${configPaths.configDir}\n${result.parseError}\nUsing global/default values`,
@@ -2708,9 +2717,9 @@ export function getConfig(ctx: PluginInput): PluginConfig {
     if (configPaths.project) {
         const result = loadConfigFile(configPaths.project)
         if (result.parseError) {
-            setTimeout(() => {
+            ;(ctx.defer ?? setTimeout)(() => {
                 try {
-                    void ctx.client.tui.showToast({
+                    void sendToast(ctx.client, null, {
                         body: {
                             title: "ICM: Invalid project config",
                             message: `${configPaths.project}\n${result.parseError}\nUsing global/default values`,

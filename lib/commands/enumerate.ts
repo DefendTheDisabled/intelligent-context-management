@@ -1,3 +1,4 @@
+import { configuredTool, semanticToolInList } from "../host/tool-binding"
 /**
  * CP-ctx-047 §4 — `icm-cmd enumerate`: the resolution control for the topology map.
  *
@@ -1013,7 +1014,7 @@ export function toolAuthority(
     }
 
     // --- SOURCE 1: the tool-NAME half of the grant relation (§5.2's column, per occurrence) -----
-    if (!granted && config.tools.settings.protectedTools.includes(entry.tool)) bodyOps()
+    if (!granted && configuredTool(config.tools.settings.protectedTools, entry.tool)) bodyOps()
 
     // --- SOURCE 3: the compress relation, which `body-protected.ts` never reads -----------------
     // GATED ON THE SAME LIVE GRANT AS SOURCE 1 — defect (b). The real tool applies its C-name
@@ -1026,7 +1027,7 @@ export function toolAuthority(
     //
     // The FILE and STEP holds above are deliberately unaffected: compress checks those first, in
     // `hardHeldToolIds`, BEFORE the grant, so they survive promotion there exactly as they do here.
-    if (enabled.compress && !granted && config.tools.compress.protectedTools.includes(entry.tool)) {
+    if (enabled.compress && !granted && configuredTool(config.tools.compress.protectedTools, entry.tool)) {
         protectedOps.add("compress")
     }
 
@@ -1091,7 +1092,7 @@ export function regionAuthority(
     // so a bodyless or spent region reported a protection no grant could convert into an operation.
     if (
         !granted &&
-        (occ.reRefinementGrantRequired || config.tools.settings.protectedTools.includes("task"))
+        (occ.reRefinementGrantRequired || semanticToolInList(config.tools.settings.protectedTools, "task"))
     ) {
         if (enabled.distill && occ.bodyOperable.distill) protectedOps.add("extract-distill")
         if (enabled.prune && occ.bodyOperable.prune) protectedOps.add("prune")
@@ -1099,7 +1100,7 @@ export function regionAuthority(
     // Defect (b), region side: `compress.ts:538-548` computes `granted` from `regionGrantKey` and
     // skips its C-name protection when it holds, so the row must consult the same grant. `granted`
     // above is already keyed by `occ.grantKey` — the same domain — so this is that one condition.
-    if (enabled.compress && !granted && config.tools.compress.protectedTools.includes("task")) {
+    if (enabled.compress && !granted && semanticToolInList(config.tools.compress.protectedTools, "task")) {
         protectedOps.add("compress")
     }
 

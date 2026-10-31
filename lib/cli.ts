@@ -1,4 +1,5 @@
 import { ICM_CLI_COMMANDS } from "./commands/types.js"
+import { cliIdentity } from "./host/cli-env.js"
 
 const USAGE = `Usage: icm-cmd <command> [args]
 
@@ -57,7 +58,8 @@ async function main(): Promise<void> {
 
     const ipcUrl = requireEnv("ICM_IPC_URL")
     const ipcToken = requireEnv("ICM_IPC_TOKEN")
-    const sessionId = requireEnv("ICM_SESSION_ID")
+    const identity = cliIdentity(process.env)
+    const sessionId = identity.sessionID || fail("ICM CLI unavailable in this session.")
 
     // CP-038 §2.6 QF-2 — forward the invoking Bash tool-call ID so the server can validate
     // the invoker boundary against raw storage before mutating anything.
@@ -69,7 +71,7 @@ async function main(): Promise<void> {
     // rather than a client-side message that names no cause. Single-homing the decision on
     // the server also keeps the client from having to know which commands are authority
     // changing.
-    const invokerCallId = process.env.ICM_CALL_ID
+    const invokerCallId = identity.callID
 
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 5_000)

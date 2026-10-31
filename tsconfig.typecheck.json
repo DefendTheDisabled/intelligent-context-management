@@ -8,5 +8,5 @@
     "compilerOptions": {
         "noEmit": true
     },
-    "include": ["index.ts", "lib/**/*", "tests/**/*"]
+    "include": ["server.ts", "tui.ts", "rpc.ts", "lib/**/*", "tests/**/*"]
 }

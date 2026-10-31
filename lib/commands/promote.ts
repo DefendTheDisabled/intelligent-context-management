@@ -1,3 +1,4 @@
+import { configuredTool, semanticToolInList, hostToolIs } from "../host/tool-binding"
 /**
  * ICM promote CLI command handler.
  * Promotes protected items to eligible for management during the current phase.
@@ -334,7 +335,7 @@ function resolveRefToOccurrence(
  * task → "task return"; others → "<tool>, <key>" or just "<tool>".
  */
 function formatToolDescription(entry: ToolParameterEntry): string {
-    if (entry.tool === "task") return "task return"
+    if (hostToolIs(entry.tool, "task")) return "task return"
     const key = extractParameterKey(entry.tool, entry.parameters)
     return key ? `${entry.tool}, ${key}` : entry.tool
 }
@@ -562,8 +563,8 @@ function promoteCompoundRef(
         return { success: false, error: alreadyPromotedOutput(ref, branch) }
     }
 
-    const bodyProtected = config.tools.settings.protectedTools.includes(entry.tool)
-    const compressProtected = config.tools.compress.protectedTools.includes(entry.tool)
+    const bodyProtected = configuredTool(config.tools.settings.protectedTools, entry.tool)
+    const compressProtected = configuredTool(config.tools.compress.protectedTools, entry.tool)
     // CP-ctx-067 Part A — a journal body needs a grant for re-refinement only while
     // `protectedDistilledOutputs` is on (the one predicate). Otherwise it answers the SAME name
     // relations a raw ordinary output does: the retired invariant "journal-body promotion always
@@ -1011,8 +1012,8 @@ function promoteAsyncCallbackMessage(
         classification.regionTag,
         regionRef,
     )
-    const bodyProtected = config.tools.settings.protectedTools.includes("task")
-    const compressProtected = config.tools.compress.protectedTools.includes("task")
+    const bodyProtected = semanticToolInList(config.tools.settings.protectedTools, "task")
+    const compressProtected = semanticToolInList(config.tools.compress.protectedTools, "task")
     const branch = regionPromoteBranch(
         msgRef,
         regionRef,
@@ -1077,7 +1078,7 @@ function promoteAsyncCallbackMessage(
         state.asyncRegionListMap.set(`${msgRef}-${classification.regionTag}`, {
             regionKey: asyncRegionKey(regionTarget),
             messageRef: msgRef,
-            description: sourceTask ? extractParameterKey("task", sourceTask.parameters) : "",
+            description: sourceTask ? extractParameterKey(sourceTask.tool, sourceTask.parameters) : "",
             tokens,
         })
     }
@@ -1140,10 +1141,10 @@ function promoteMessageRef(
     const failures: string[] = []
     // A2 (§5.5/§6.3): union of both protection systems — a message ref bridges
     // settings-protected (extract-distill/prune) and compress-protected items.
-    const protectedTools = new Set([
+    const protectedTools = [
         ...config.tools.settings.protectedTools,
         ...config.tools.compress.protectedTools,
-    ])
+    ]
 
     // Resolve message ref to raw message ID
     // Both misses are one fact to the agent — no message carries that <icm-id> — so they
@@ -1238,7 +1239,7 @@ function promoteMessageRef(
     // call's step (CP-ctx-066 P6(b)); no per-part transcript work in the inner loop.
     for (const part of parts) {
         if (part.type !== "tool" || !part.callID) continue
-        const isProtectedPart = protectedTools.has(part.tool)
+        const isProtectedPart = configuredTool(protectedTools, part.tool)
         // CP-ctx-067 Part A — a distilled part is promotable only while re-refinement is a
         // configured protection; otherwise it is already eligible and the expansion skips it.
         const isExtractDistilled = reRefinementGrantRequired(activeParts.get(part.callID), config)

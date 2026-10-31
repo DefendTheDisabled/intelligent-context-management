@@ -164,7 +164,7 @@ describe("CP-043 icm-cmd command address", () => {
         const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"))
         const lock = JSON.parse(readFileSync(path.join(root, "package-lock.json"), "utf8"))
         assert.deepEqual(manifest.bin, { "icm-cmd": "bin/icm-cmd" })
-        assert.equal(manifest.engines.opencode, ">=1.3.14")
+        assert.equal(manifest.engines.opencode, ">=2.2.5")
         assert.deepEqual(lock.packages[""].bin, manifest.bin)
         assert.deepEqual(lock.packages[""].engines, manifest.engines)
         assert.equal(
