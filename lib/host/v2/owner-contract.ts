@@ -7,7 +7,7 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import type { TokenUsage } from "@opencode/schema/token-usage"
 
 /** Promise contract restated locally so the build never depends on the ignored
- * .c0 export. Bidirectional type checks against frozen 46eab6 verify every public
+ * .c0 export. Bidirectional type checks against accepted b84b9ac verify every public
  * type used here. There are no runtime host implementations in this module. */
 export const ICM_HOOK_BUDGETS = {
     preRender: 50, project: 100, floor: 100, prepared: 25, lifecycle: 1000,
@@ -39,14 +39,17 @@ interface RowTarget {
     readonly ordinal?: never
 }
 type ContextRecord = { readonly id: string; readonly meta?: unknown } & (
-    | { readonly kind: "omit"; readonly intervals: readonly SeqInterval[]; readonly keep?: readonly SessionMessage.ID[] }
+    | { readonly kind: "omit"; readonly intervals: readonly SeqInterval[]; readonly keep?: readonly SessionMessage.ID[]; readonly unit?: string }
     | { readonly kind: "carrier"; readonly anchor: SessionMessage.ID; readonly text: string }
-    | { readonly kind: "replace"; readonly target: ToolTarget; readonly field: "tool.output"; readonly value: string; readonly recoverable?: boolean }
-    | { readonly kind: "replace"; readonly target: ToolTarget; readonly field: "tool.input"; readonly value: Readonly<Record<string, unknown>>; readonly recoverable?: never }
-    | { readonly kind: "replace"; readonly target: TextTarget | RowTarget; readonly field: "text"; readonly value: string; readonly recoverable?: boolean }
-    | { readonly kind: "dropItem"; readonly target: { readonly messageID: SessionMessage.ID; readonly callID: string } }
+    | ({ readonly kind: "replace"; readonly target: ToolTarget; readonly field: "tool.output"; readonly value: string } & ReplacementLifetime)
+    | { readonly kind: "replace"; readonly target: ToolTarget; readonly field: "tool.input"; readonly value: Readonly<Record<string, unknown>>; readonly recoverable?: never; readonly unit?: string }
+    | ({ readonly kind: "replace"; readonly target: TextTarget | RowTarget; readonly field: "text"; readonly value: string } & ReplacementLifetime)
+    | { readonly kind: "dropItem"; readonly target: { readonly messageID: SessionMessage.ID; readonly callID: string }; readonly unit?: string }
     | { readonly kind: "hideCarrier"; readonly carrier: string }
 )
+type ReplacementLifetime =
+    | { readonly recoverable?: false; readonly unit?: string }
+    | { readonly recoverable: true; readonly unit?: never }
 type Author =
     | { readonly kind: "tool-call"; readonly messageID: SessionMessage.ID; readonly callID: string }
     | { readonly kind: "preparation" }
@@ -92,6 +95,7 @@ export interface View {
     readonly revision: Revision
     readonly owner?: string
     readonly released: boolean
+    readonly fork?: { readonly parent: Session.ID; readonly through: number }
     readonly population?: Population
     readonly rows: readonly {
         readonly seq: number
@@ -109,6 +113,7 @@ export interface View {
         readonly createdSeq: number
         readonly supersedes: readonly string[]
         readonly anchorSeq?: number
+        readonly unit?: string
         readonly masked: boolean
         readonly retired?: { readonly reason: "owner" | "closure" | "released" | "content-changed"; readonly rev: Revision }
         readonly meta?: unknown
