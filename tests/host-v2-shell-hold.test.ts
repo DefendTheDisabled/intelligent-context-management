@@ -47,6 +47,7 @@ import {
     deriveAppliedCallIndex,
     APPLIED_DISTILLATION_PLACEHOLDER,
 } from "../lib/messages/active-representation"
+import { projectOverflow } from "../lib/messages/overflow-protection"
 
 const mid = (name: string) => `msg_${name}` as CoreRow["message"]["id"]
 const logger: any = { info() {}, debug() {}, error() {}, warn() {}, forSession: () => logger }
@@ -162,6 +163,32 @@ test("T-SHELL long command is one counted string; native tool retains input and 
         assert.equal(
             measureMessageTokensFor(entry.policy!, new Set())(native),
             countBody(selected, [JSON.stringify({ command }), body]) + 15 + 65,
+        )
+        const state = entry.policy!
+        state.modelContextLimit = state.modelInputLimit = 500_000
+        state.contextAwareness.usableCapacity = 500_000
+        state.contextAwareness.lastTokenCount = 100
+        const charCounter = {
+            kind: "fixture-characters",
+            count: (text: string) => text.length,
+            countBatch: (texts: string[]) => texts.reduce((sum, text) => sum + text.length, 0),
+        }
+        const countedProjection = projectOverflow(state, c, [shell], new Set(), charCounter, {
+            offCharge: 0,
+        })
+        const nativeProjection = projectOverflow(state, c, [native], new Set(), charCounter, {
+            offCharge: 0,
+        })
+        assert.ok(countedProjection && nativeProjection, "the real overflow growth walker must run")
+        assert.equal(countedProjection.components.providerToolOverhead, 0)
+        assert.equal(nativeProjection.components.providerToolOverhead, 65)
+        assert.equal(
+            countedProjection.components.postReadingGrowth,
+            (head(command) + body + tail).length + 4,
+        )
+        assert.equal(
+            nativeProjection.components.postReadingGrowth,
+            JSON.stringify({ command }).length + body.length + 4,
         )
         const reduction = calculateToolTokenReductions(
             entry.policy!,

@@ -481,6 +481,33 @@ test("valuer absent: a nonempty application refuses before any write; an empty o
     assert.equal(refused.calls.length, 0)
     assert.equal(refused.state.stagedOps.length, 1)
 
+    const retireOnly = await kernelCase({
+        valueApplication: null,
+        placeholders: false,
+        seed: async (core) => {
+            const view = await core.domain.view(SESSION, { presented: false })
+            const seeded = await core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "preparation" },
+                records: [
+                    {
+                        id: "old_input",
+                        kind: "replace",
+                        field: "tool.input",
+                        target: { messageID: "msg_stage" as any, callID: "call_COMPRESS" },
+                        value: { content: { summary: "previous placeholder" } },
+                        meta: appliedMeta,
+                    },
+                ],
+            })
+            assert.ok(seeded.ok)
+        },
+    })
+    assert.ok(retireOnly.refusal instanceof CorePreInstallRefusal)
+    assert.match(retireOnly.refusal.detail, /whole-view accounting kernel/)
+    assert.equal(retireOnly.calls.length, 0, "restoration-only diffs also require the kernel")
+    assert.equal(retireOnly.state.stagedOps.length, 1)
+
     let returned: Awaited<Committed> | undefined
     const empty = await kernelCase({
         valueApplication: null,

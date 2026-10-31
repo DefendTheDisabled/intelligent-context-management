@@ -991,11 +991,7 @@ export function createAppliedCallReconciler(options: {
                     suppressed,
                     state.fallback,
                 )
-                if (
-                    work.get(id) === state &&
-                    state.generation === generation &&
-                    options.active?.() !== false
-                )
+                if (state.generation === generation && options.active?.() !== false)
                     state.ready = { generation, base: view.revision, plan }
             })()
                 .catch((error) => {

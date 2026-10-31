@@ -28,7 +28,10 @@ import {
 import type { OverflowTokenCounter } from "../lib/token-utils"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return"
 import { appliedSummaryPlaceholder } from "../lib/messages/active-representation"
-import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import {
+    recordsToolBridge,
+    type RecordApplicationValuation,
+} from "../lib/host/v2/records/tool-bridge"
 import { encodeIcmV2State } from "../lib/host/v2/state"
 import type { AppliedCallSelectionContext } from "../lib/host/v2/applied-call-policy"
 
@@ -406,6 +409,38 @@ test("T-077 fallback recovery that still shrinks supersedes basis without losing
     )
 })
 
+test("T-077 recovery retires the fallback head and its masked token predecessor", async () => {
+    const f = await fixture()
+    let mode: "token" | "failed" | "equal" = "token"
+    f.setCounter(
+        counter("same-counter", (text) => {
+            if (mode === "failed") throw new Error("count unavailable")
+            return mode === "equal" ? 1 : text.length
+        }),
+    )
+    await f.quiesce()
+    const tokenID = (await f.live())[0].id
+    mode = "failed"
+    f.driver.invalidate(SESSION, "fork")
+    await f.quiesce()
+    const charHead = (await f.live())[0]
+    assert.equal((charHead.meta as any).basis, "character")
+    assert.ok(charHead.supersedes.includes(tokenID))
+    mode = "equal"
+    await f.pre()
+    assert.deepEqual(
+        await f.shownInput(),
+        input,
+        "retiring only the head would resurrect the old token decision",
+    )
+    assert.equal((await f.live()).length, 0)
+    assert.ok(
+        (await f.view()).records
+            .filter((entry) => (entry.meta as any)?.kind === "applied-call")
+            .every((entry) => entry.retired),
+    )
+})
+
 test("T-077 stale ready batch is discarded and recomputed, never rebased", async () => {
     const f = await fixture()
     await f.pre()
@@ -507,6 +542,11 @@ test("T-077 application emits earlier-call placeholders in one batch; same-row i
         const plan = planApplicationAppliedCalls(basis, finished, f.cfg, counter(), author)
         assert.equal(plan.records.length, same ? 0 : 1)
         assert.equal(plan.deferred.length, same ? 1 : 0)
+        assert.equal(
+            plan.waiting,
+            0,
+            "a settled same-author row is deferred, not waiting for settlement",
+        )
         const result = await commitFinishedGraph(
             f.domain,
             SESSION,
@@ -847,6 +887,7 @@ test("T-077 background ready retirements emit the full previous/row/revision fac
     await f.pre()
     assert.deepEqual(await f.shownInput(), input)
     const fact = f.restores.at(-1)!
+    assert.ok(fact, "an accepted background restoration must emit its notification")
     assert.equal(fact.revision, (await f.view()).revision)
     assert.deepEqual(fact.inputs[0], {
         messageID: mid("stage"),
@@ -993,6 +1034,36 @@ test("T-077 a paused job never holds the request, and stale/forgotten/closed job
         await f.drain()
         assert.equal(f.driver.status(SESSION).ready, false, change)
         assert.equal((await f.live()).length, 0)
+    }
+})
+
+test("T-077 failed jobs from stale, forgotten and closed work cannot warn or block new work", async () => {
+    for (const change of ["counter", "forget", "close"]) {
+        const f = await fixture()
+        let fail!: (error: Error) => void, entered!: () => void
+        const waiting = new Promise<void>((resolve) => {
+            entered = resolve
+        })
+        const gate = new Promise<void>((_resolve, reject) => {
+            fail = reject
+        })
+        f.setBodyBarrier(async () => {
+            entered()
+            await gate
+        })
+        await f.pre()
+        await waiting
+        if (change === "counter") {
+            f.setCounter(counter("B", () => 1))
+            await f.pre()
+        } else if (change === "forget") f.driver.forget(SESSION)
+        else f.close()
+        f.setBodyBarrier()
+        fail(new Error("late read failure"))
+        await f.drain()
+        assert.equal(f.warnings.length, 0, change)
+        assert.equal(f.logs.length, 0, change)
+        assert.equal(f.driver.status(SESSION).blocked, false, change)
     }
 })
 
@@ -1193,6 +1264,32 @@ test("T-077 native callback without childID: compiler freezes its proven body sp
         () => readAppliedCallEvidence(malformed, mapped, text),
         (error: any) => /source envelope/.test(error.detail),
     )
+    const wrongEnd = structuredClone(v) as any
+    wrongEnd.records.find((entry: any) => entry.id === frozen.id).meta.bodyEnd--
+    assert.throws(
+        () => readRecordGraph(wrongEnd, mapped),
+        (error: any) => /region span/.test(error.detail),
+    )
+    // Each malformed case passes the other envelope clauses, so a removed
+    // clause cannot hide behind another guard in the physical controls.
+    for (const defect of ["prefix", "suffix", "reversed", "past-end"]) {
+        const bad = structuredClone(v) as any
+        const entry = bad.records.find((entry: any) => entry.id === frozen.id)
+        if (defect === "prefix") entry.record.value = "#" + entry.record.value
+        else if (defect === "suffix") entry.record.value = entry.record.value.slice(0, -1)
+        else if (defect === "past-end") entry.meta.bodyEnd = envelope("raw callback").length + 1
+        else {
+            entry.meta.bodyEnd = entry.meta.bodyStart - 1
+            const rawText = envelope("raw callback")
+            entry.record.value =
+                rawText.slice(0, entry.meta.bodyStart) + product + rawText.slice(entry.meta.bodyEnd)
+        }
+        assert.throws(
+            () => readAppliedCallEvidence(bad, mapped, text),
+            (error: any) => /source envelope/.test(error.detail),
+            defect,
+        )
+    }
 })
 
 test("T-077 the real bridge supplies actual before/after inputs, excludes deferred relief, and notifies only accepted applications", async () => {
@@ -1243,42 +1340,43 @@ test("T-077 the real bridge supplies actual before/after inputs, excludes deferr
         }
         let valued = 0,
             notified = 0
+        let selection: AppliedCallSelectionContext | undefined
+        let valuation: RecordApplicationValuation | undefined
+        let notifiedRevision: number | undefined,
+            slotRevisionAtNotification: number | null | undefined
         const delta = { wholeViewsPricedByKernel: true }
         const bridge = recordsToolBridge(f.domain, () => f.entry, f.cfg, logger, {
             revalue: async () => {
                 throw new Error("not normalized")
             },
             select: (_id, context) => {
-                assert.equal(context.kind, "application")
-                if (context.kind === "application") {
-                    assert.equal(context.projected, projected)
-                    assert.equal(context.basis, basis)
-                }
+                selection = context
                 return { counter: counter("kernel-A"), suppressed: new Set() }
             },
-            valueApplication: async ({
-                beforeInputs,
-                afterInputs,
-                counter: selected,
-                finished,
-                effects,
-            }) => {
+            valueApplication: async (input) => {
                 valued++
-                assert.equal(selected.kind, "kernel-A")
-                assert.equal(beforeInputs.length, 0)
-                assert.equal(afterInputs.length, same ? 0 : 1)
-                assert.ok(finished.graph.outputs.revisions.call_body123)
-                return { delta, state: finished.state, effects }
+                valuation = input
+                return { delta, state: input.finished.state, effects: input.effects }
             },
             applied: (id, plan, revision, restoration) => {
                 notified++
-                assert.equal(f.entry.latestViewRevision, revision)
+                notifiedRevision = revision
+                slotRevisionAtNotification = f.entry.latestViewRevision
                 f.driver.applied(id, plan, revision, restoration)
             },
         })
         await bridge.commitPolicyGraph(commit)
         assert.equal(valued, 1)
         assert.equal(notified, 1)
+        assert.ok(selection?.kind === "application")
+        assert.equal(selection.projected, projected)
+        assert.equal(selection.basis, basis)
+        assert.ok(valuation)
+        assert.equal(valuation.counter.kind, "kernel-A")
+        assert.equal(valuation.beforeInputs.length, 0)
+        assert.equal(valuation.afterInputs.length, same ? 0 : 1)
+        assert.ok(valuation.finished.graph.outputs.revisions.call_body123)
+        assert.equal(slotRevisionAtNotification, notifiedRevision)
         assert.deepEqual(f.batches.at(-1)?.delta, delta)
         assert.equal((await f.live()).length, same ? 0 : 1)
         if (same) {
@@ -1332,25 +1430,42 @@ test("T-077 application historical evidence retains repeated equal products rath
     }
     const f = await fixture(false, false, true, rows)
     const basis = (await readPolicyView(f.domain, SESSION, f.entry, f.cfg, logger)).basis
-    const history = structuredClone(basis.history)
-    const stream = history.graph.outputs.revisions.call_body123
-    stream.revisions.push(structuredClone(stream.revisions[0]))
-    const finished: FinishedGraph = {
-        graph: basis.policyGraph.graph,
-        regions: basis.policyGraph.regions,
-        state: f.entry.ownerState,
+    for (const [historical, applied] of [
+        [2, 1],
+        [1, 2],
+        [2, 2],
+    ]) {
+        const history = structuredClone(basis.history)
+        const graph = structuredClone(basis.policyGraph.graph)
+        const old = history.graph.outputs.revisions.call_body123
+        const next = graph.outputs.revisions.call_body123
+        old.revisions = Array.from({ length: historical }, () => structuredClone(old.revisions[0]))
+        next.revisions = Array.from({ length: applied }, () => structuredClone(next.revisions[0]))
+        const finished: FinishedGraph = {
+            graph,
+            regions: basis.policyGraph.regions,
+            state: f.entry.ownerState,
+        }
+        const plan = planApplicationAppliedCalls(
+            { ...basis, history },
+            finished,
+            f.cfg,
+            counter(),
+            {
+                kind: "tool-call",
+                messageID: mid("execute"),
+                callID: "call_EXECUTE",
+            },
+        )
+        assert.ok(plan.records[0], "two applied products must yield a replacement")
+        const targets = (plan.records[0].value as any).targets
+        assert.equal(
+            targets.filter((item: any) => item.distillation === APPLIED_DISTILLATION_PLACEHOLDER)
+                .length,
+            2,
+            `${historical}/${applied}: exactly the maximum multiplicity, not union sum or set`,
+        )
     }
-    const plan = planApplicationAppliedCalls({ ...basis, history }, finished, f.cfg, counter(), {
-        kind: "tool-call",
-        messageID: mid("execute"),
-        callID: "call_EXECUTE",
-    })
-    assert.equal(
-        (plan.records[0].value as any).targets.filter(
-            (item: any) => item.distillation === APPLIED_DISTILLATION_PLACEHOLDER,
-        ).length,
-        2,
-    )
 })
 
 test("T-077 application-delta provenance lets a consumer fold assumed input without double growth or forward credit", async () => {
@@ -1513,6 +1628,18 @@ test("T-077 accounting unchanged metadata exits before bodies; changed requests 
         ),
         /moved while reading bodies/,
     )
+    f.setCounter(counter("restored", () => 1))
+    await f.pre()
+    const restoredRevision = (await f.view()).revision
+    recordBodies = rawBodies = 0
+    const stillUnchanged = await readAccountingAt(
+        instrument,
+        { sessionID: SESSION, revision: restoredRevision },
+        { afterRevision: restoredRevision },
+    )
+    assert.deepEqual(stillUnchanged.calls, [])
+    assert.equal(recordBodies, 0, "retirement at the reading revision is not new growth")
+    assert.equal(rawBodies, 0)
 })
 
 test("T-077 preparation selection receives the exact current Core facts, not yesterday's request model", async () => {
