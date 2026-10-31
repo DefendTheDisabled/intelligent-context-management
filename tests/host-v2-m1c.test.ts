@@ -64,7 +64,7 @@ const op = (seq: number): StagedOperation => ({
 function harness(core = createFake(nativeRows(), { sessionID: SESSION }), overrides: {
     context?: ContextDomain; ready?: () => boolean; subagent?: boolean; hooks?: Partial<OwnerHooks>;
     now?: () => number; cfg?: ReturnType<typeof config>;
-    operationSurvives?: (op: StagedOperation) => Promise<boolean>;
+    operationSurvives?: (op: StagedOperation, view: View) => Promise<boolean>;
 } = {}) {
     const log: Array<[string, unknown]> = []
     const invalidations: string[] = []
@@ -78,7 +78,7 @@ function harness(core = createFake(nativeRows(), { sessionID: SESSION }), overri
         isSubagent: async () => overrides.subagent ?? false,
         reader: {
             restore: async (sessionID, _entry, _view) => { restored.push(sessionID) },
-            operationSurvives: async (_sessionID, operation, _view) => overrides.operationSurvives ? overrides.operationSurvives(operation) : !dead.has(operation.seq),
+            operationSurvives: async (_sessionID, operation, view) => overrides.operationSurvives ? overrides.operationSurvives(operation, view) : !dead.has(operation.seq),
         },
         hooks: {
             preRender: async () => {}, project: async () => ({ figure: 17, overTrigger: false }),
@@ -790,4 +790,57 @@ test("R-3: queue staging during a lifecycle reader await is preserved by identit
     assert.strictEqual(entry.policy!.stagedOps[0], newer)
     assert.deepEqual([...entry.policy!.stagedPrimaryTargets], ["call_2"])
     assert.deepEqual(h.dropped, [1])
+})
+
+test("C0 v0.20: fork reaction receives whole units or none when an anchor is reopened", async () => {
+    const h = await enrolled(harness(createFake([...nativeRows(), plainRow(20)], { sessionID: SESSION })))
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal((await h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [
+        { kind: "carrier", id: "unit", anchor: id("msg_text"), text: "summary" },
+        { kind: "omit", id: "unit-omit", intervals: [{ lo: 0, hi: 0 }], unit: "unit" },
+        { kind: "carrier", id: "unrelated", anchor: id("msg_user"), text: "other" },
+    ] })).ok, true)
+    for (const reopened of [false, true]) {
+        if (reopened) h.core.drive.reopen(id("msg_text"))
+        const childID = sid(`ses_atomic_${reopened}`)
+        const forked = h.core.drive.fork({ sessionID: childID, eventID: `evt_atomic_${reopened}`, through: 20 })
+        const child = harness(createFake([], { sessionID: childID, snapshot: forked.snapshot }))
+        await child.owner.register()
+        await child.owner.registration.hooks.lifecycle(forked.event)
+        const current = await child.core.domain.view(childID, { presented: false })
+        assert.deepEqual(current.records.map((record) => record.id).sort(), reopened ? ["unrelated"] : ["unit", "unit-omit", "unrelated"])
+        assert.equal(current.rows.some((entry) => entry.seq === row("msg_text").seq), !reopened)
+        assert.deepEqual(child.restored, [childID]) // actual reaction, stub reader as commissioned
+    }
+})
+
+test("C0 v0.20 U-1: reconcile reads permanent unit retirement metadata, never expects owner stamps to revive", async () => {
+    const observations: string[][] = []
+    const h = await enrolled(harness(createFake([...nativeRows(), plainRow(20)], { sessionID: SESSION }), {
+        operationSurvives: async (_op, view) => {
+            observations.push(view.records.filter((record) => record.retired?.reason === "content-changed").map((record) => record.id).sort())
+            return view.records.some((record) => record.id === "unit-omit" && !record.retired)
+        },
+    }))
+    let view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal((await h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "tool-call", messageID: id("msg_tools"), callID: "c1" }, records: [
+        { kind: "carrier", id: "unit", anchor: id("msg_user"), text: "summary" },
+        { kind: "omit", id: "unit-omit", intervals: [{ lo: 0, hi: 0 }], unit: "unit" },
+    ] })).ok, true)
+    view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal((await h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [], retire: ["unit"] })).ok, true)
+    view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal(view.records.find((record) => record.id === "unit")?.retired?.reason, "owner")
+    assert.equal(view.records.find((record) => record.id === "unit-omit")?.retired, undefined)
+    const entry = h.owner.sessions.get(SESSION)!
+    entry.policy!.stagedOps = [op(1)]
+    await h.core.drive.retire(["unit-omit"])
+    assert.deepEqual(entry.policy!.stagedOps, [])
+    await h.core.drive.revert(20) // removes the owner-retiring author, not permanent Core retirement
+    entry.policy!.stagedOps = [op(2)]
+    await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    assert.deepEqual(entry.policy!.stagedOps, [])
+    assert.deepEqual(observations, [["unit", "unit-omit"], ["unit", "unit-omit"]])
+    assert.deepEqual(h.dropped, [1, 1])
+    assert.deepEqual((await h.core.domain.view(SESSION, { presented: false })).records.map((record) => record.retired?.reason), ["content-changed", "content-changed"])
 })

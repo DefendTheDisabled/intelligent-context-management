@@ -328,7 +328,11 @@ test("R-46 residual: unrewritten World A resets spuriously and World B resets, i
 test("R-46: through -1 normalizes to none without a reset; a new child compaction resets", async () => {
     const childID = sid("ses_empty_fork")
     const child = await fork(await root(), childID, -1)
-    const entry = await start(child)
+    let entry: IcmV2OwnerSession | undefined
+    let failure: unknown
+    try { entry = await start(child) } catch (error) { failure = error }
+    assert.equal(failure, undefined, "no completed compaction owes no write, even with no row to bind")
+    assert.ok(entry)
     assert.equal(entry.ownerState.compactionProcessedSeq, null)
     assert.equal(entry.ownerState.initManagementUsedThisEpoch, true)
     assert.equal(child.writes(), 0)
