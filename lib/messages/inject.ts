@@ -577,7 +577,7 @@ export function deriveAsyncRegionListEntries(
         state.asyncRegionListMap.set(regionRef, {
             regionKey: materialized.resolution.key,
             messageRef,
-            description: sourceTask ? extractParameterKey("task", sourceTask.parameters) : "",
+            description: sourceTask ? extractParameterKey(sourceTask.tool, sourceTask.parameters) : "",
             tokens: count(materialized.active.body),
         })
     }

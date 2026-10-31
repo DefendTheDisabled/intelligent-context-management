@@ -6,6 +6,8 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
+import c0Pin from "../c0-pin.json" with { type: "json" }
+import c0Fixtures from "../.c0/packages/core/test/acf/context/fixtures.json" with { type: "json" }
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { fakeAdapter } from "../.c0/packages/core/test/acf/context/fake-adapter"
 import {
@@ -89,14 +91,22 @@ test("C0 smoke: construct exported fake, register trivial owner and read a view"
 
 test("C0 exported contract suite and calibrated controls under Node/tsx", async () => {
     const result = await runContracts(fakeAdapter())
-    assert.ok(result)
+    assert.ok(result.fixtures > 0)
+    assert.equal(result.fixtures, c0Fixtures.cases.length)
+    assert.equal(result.rejectionCodes.length, 16)
     assert.equal((await runControls()).length, 13)
 })
 
 test("C0 export manifest hashes exact LF bytes", () => {
     const root = fileURLToPath(new URL("../.c0/", import.meta.url))
     const manifest = JSON.parse(readFileSync(join(root, "SHA256.json"), "utf8"))
-    assert.equal(manifest.pin, "01cf5b2129a4062d0febdc9e085c9d4eb8ed77d7")
+    assert.equal(manifest.pin, c0Pin.commit)
+    const exported = JSON.parse(
+        readFileSync(join(root, "packages/core/test/acf/context/manifest.json"), "utf8"),
+    )
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
+    assert.equal(exported.effect, pkg.devDependencies.effect)
+    assert.equal(exported.schema.version, pkg.devDependencies["@opencode/schema"])
     assert.equal(manifest.files.length, 15)
     for (const file of manifest.files) {
         const bytes = readFileSync(join(root, file.path))
@@ -113,12 +123,12 @@ test("C0 export manifest hashes exact LF bytes", () => {
 })
 
 test("capability: missing subsystem and incompatible API report once, register no owner", async () => {
+    const incompatible = createFake([], { sessionID: SESSION })
     for (const context of [
         undefined,
         {
-            register: async () => {
-                throw { _tag: "ContextApiIncompatible", core: 2, plugin: 1 }
-            },
+            register: (input: typeof FOUNDATION_OWNER) =>
+                incompatible.domain.register({ ...input, api: CONTEXT_API_VERSION + 1 }),
         },
     ]) {
         const reports: string[] = []
@@ -143,11 +153,81 @@ test("capability: missing subsystem and incompatible API report once, register n
     await registration.dispose()
 })
 
-test("entry: unsupported host leaves no policy registrations, hooks, tools or IPC", async () => {
+test("entry: a rejected RPC registration cannot fail inactive setup", async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "icm3-rpc-fail-"))
+    mkdirSync(join(directory, ".opencode"))
+    t.after(() => rmSync(directory, { recursive: true, force: true }))
+    const errors: unknown[] = [],
+        rejections: unknown[] = []
+    const onRejection = (error: unknown) => {
+        rejections.push(error)
+    }
+    process.on("unhandledRejection", onRejection)
+    t.after(() => process.off("unhandledRejection", onRejection))
+    t.mock.method(console, "error", (...args: unknown[]) => {
+        errors.push(args)
+    })
+    const warning = t.mock.method(console, "warn", () => {})
+    const cleanup = await plugin.setup({
+        location: { directory },
+        rpc: {
+            register: async () => {
+                throw new Error("rpc register rejected")
+            },
+        },
+    } as any)
+    if (typeof cleanup === "function") await cleanup()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(warning.mock.callCount(), 1)
+    assert.equal(errors.length, 1)
+    assert.deepEqual(rejections, [])
+})
+
+test("entry: a rejected deferred config toast leaves no unhandled rejection", async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "icm3-config-rpc-fail-"))
+    mkdirSync(join(directory, ".opencode"))
+    writeFileSync(
+        join(directory, ".opencode", "icm.jsonc"),
+        JSON.stringify({ contextAwareness: { mode: "invalid" } }),
+    )
+    t.after(() => rmSync(directory, { recursive: true, force: true }))
+    const errors: unknown[] = [],
+        rejections: unknown[] = []
+    const onRejection = (error: unknown) => {
+        rejections.push(error)
+    }
+    process.on("unhandledRejection", onRejection)
+    t.after(() => process.off("unhandledRejection", onRejection))
+    t.mock.method(console, "error", (...args: unknown[]) => {
+        errors.push(args)
+    })
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const core = createFake([], { sessionID: SESSION })
+    const cleanup = await plugin.setup({
+        location: { directory },
+        context: core.domain,
+        rpc: {
+            register: async () => {
+                throw new Error("rpc register rejected")
+            },
+        },
+    } as any)
+    t.mock.timers.tick(7001)
+    await new Promise((resolve) => setImmediate(resolve))
+    if (typeof cleanup === "function") await cleanup()
+    assert.equal(errors.length, 1)
+    assert.deepEqual(rejections, [])
+})
+
+test("entry: unsupported host leaves no policy registrations, hooks, tools or IPC", async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "icm3-entry-"))
+    // Stop project-config discovery inside this test's owned root, not DTD ancestry.
+    mkdirSync(join(directory, ".opencode"))
+    t.after(() => rmSync(directory, { recursive: true, force: true }))
     const events: unknown[] = []
     let active = 0
     const ctx: any = {
-        location: { directory: process.cwd() },
+        location: { directory },
         rpc: {
             register: async () => {
                 active++

@@ -9,9 +9,9 @@ export const CLI_HOST: CliHost =
 
 /**
  * v1: ICM's own `shell.env` injection supplies both names.
- * v2 (CP-ctx-074 §2.5, Revision 10): ICM injects no identity. The session comes only from
- * the native shell's `OPENCODE_SESSION_ID`, the call only from S3's `OPENCODE_TOOL_CALL_ID`.
- * `create.before` shadows inherited values with "", so empty means absent.
+ * v2: this utility reads the host's session and S3 tool-call IDs; empty means absent.
+ * TODO(C-15): R-11/R-12 add ICM_MESSAGE_ID and ICM_SHELL_SOURCE from the tool/session
+ * source union, with enrollment gating. No shell hook is registered by M1a.
  */
 export function cliIdentity(
     env: NodeJS.ProcessEnv,

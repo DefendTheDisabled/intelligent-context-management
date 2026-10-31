@@ -12,7 +12,8 @@ export interface ConfigInput {
     directory: string
     client: any
     defer?: (callback: () => void, milliseconds: number) => void
-    /** v2 obtains per-agent tool effects from the host snapshot (C-5), not v1 config. */
+    /** Compatibility option, currently inert: getConfig reads no host permission rules.
+     * TODO(C-5): v2 obtains per-agent tool effects from the host snapshot. */
     readHostPermissions?: boolean
 }
 

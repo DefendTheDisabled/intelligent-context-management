@@ -6,6 +6,7 @@ import { Logger } from "../logger"
 import type { PresentationCoordinate, SessionState, WithParts } from "../state"
 import type { PluginConfig } from "../config"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
+import { hostToolView } from "../host/tool-binding"
 import {
     MESSAGE_REF_PATTERN_SOURCE,
     classifyCompoundRefFragment,
@@ -87,6 +88,8 @@ export const createSyntheticUserMessage = (
  */
 export const extractParameterKey = (tool: string, parameters: any): string => {
     if (!parameters) return ""
+    // P's label hunk completes the paired promote sourceTask.tool change; identity on v1.
+    ;({ tool, parameters } = hostToolView(tool, parameters))
 
     if (tool === "read" && parameters.filePath) {
         const offset = parameters.offset

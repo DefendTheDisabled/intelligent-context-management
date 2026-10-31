@@ -3,6 +3,7 @@ import { getConfig } from "./lib/config"
 import { Activation } from "./lib/host/v2/activation"
 import { createOperatorOutput } from "./lib/host/v2/operator"
 import { activateFoundation, type ContextCapability } from "./lib/host/v2/capability"
+import type { ToastMessage } from "./lib/host/notifications"
 
 // Credential-free packet qualification, with no activation or session creation.
 export { loadO200kBodyCounter } from "./lib/accounting/o200k-body-counter"
@@ -19,20 +20,27 @@ const plugin: Plugin = {
             await registration?.dispose()
             await activation.dispose()
         }
+        const transientToast = async (body: ToastMessage): Promise<void> => {
+            try {
+                const output = await createOperatorOutput(ctx)
+                try {
+                    await output.notices.toast(null, body)
+                } finally {
+                    await output.dispose()
+                }
+            } catch (error) {
+                // Operator delivery cannot turn an inactive host or deferred warning
+                // into setup failure or an unhandled rejection (M1a audit F1).
+                console.error("[ICM] operator output unavailable", error)
+            }
+        }
         try {
             const config = getConfig({
                 directory: ctx.location.directory,
                 // Config warnings use the same operator-only carrier, never session.prompt.
                 client: {
                     notifications: {
-                        toast: async (_id: string | null, body: any) => {
-                            const output = await createOperatorOutput(ctx)
-                            try {
-                                await output.notices.toast(null, body)
-                            } finally {
-                                await output.dispose()
-                            }
-                        },
+                        toast: (_id: string | null, body: ToastMessage) => transientToast(body),
                     },
                 },
                 defer: activation.defer,
@@ -45,19 +53,11 @@ const plugin: Plugin = {
                     console.warn(message)
                     // Reporting alone needs the RPC carrier. Dispose it immediately: a
                     // rejected activation retains no registration, hooks, tools or IPC.
-                    const output = await createOperatorOutput(ctx)
-                    try {
-                        await output.notices.toast(null, {
-                            title: "ICM inactive",
-                            message,
-                            variant: "warning",
-                        })
-                    } finally {
-                        await output.dispose()
-                    }
+                    await transientToast({ title: "ICM inactive", message, variant: "warning" })
                 },
             )
-            // TODO(C-5): real owns/labels/hooks. TODO(C-15): tools, commands, shell and IPC.
+            // TODO(C-5): real owns/labels/hooks and setHostToolBinding(V2_HOST_BINDING).
+            // TODO(C-15): tools, commands, shell and IPC.
             // TODO(C-13): verify the notice/tail/refusal surfaces in the context callback.
             return cleanup
         } catch (error) {

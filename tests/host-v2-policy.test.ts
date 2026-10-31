@@ -13,6 +13,7 @@ import { handlePromote } from "../lib/commands/promote"
 import { assignMessageRefs } from "../lib/message-ids"
 import { getLastUserMessage } from "../lib/shared-utils"
 import { isUserAuthoredMessage } from "../lib/messages/utils"
+import { extractParameterKey } from "../lib/messages/utils"
 import type { WithParts } from "../lib/state/types"
 
 test("binding/config-both-vocabularies", () => {
@@ -59,6 +60,24 @@ test("binding/selectors: retained policy selectors on the v1-shaped view", () =>
     assert.equal(getLastUserMessage([message]), message)
     assert.equal(getLastUserMessage([]), null)
     // TODO(C-6): selectors over mapped Core rows, including stored notices and callbacks.
+})
+
+test("binding/labels: native subagent metadata uses the task label branch", () => {
+    const legacyLabel = extractParameterKey("task", { description: "inspect source" })
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    try {
+        assert.equal(
+            extractParameterKey("subagent", { description: "inspect source" }),
+            legacyLabel,
+        )
+        assert.notEqual(
+            extractParameterKey("task", { description: "inspect source" }),
+            legacyLabel,
+            "a non-native task-named tool does not inherit native semantics",
+        )
+    } finally {
+        restore()
+    }
 })
 
 test("binding/message-ref-promote: both configured vocabularies expand native calls", async () => {
