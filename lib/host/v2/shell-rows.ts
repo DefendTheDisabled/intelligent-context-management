@@ -11,6 +11,7 @@ export interface ShellResultSpan {
 }
 export const shellCallID = (shellID: string): string =>
     `sh${createHash("sha256").update(shellID).digest("hex").slice(0, 22)}`
+export const USER_SHELL_PREFIX = "The following shell command was executed by the user:\n"
 
 /** Also used by the compiler and counted-form adapter; never searches inside a body. */
 export const spliceShellBody = (text: string, start: number, end: number, body: string): string =>
@@ -29,7 +30,7 @@ export function shellResultSpan(
         typeof row.text !== "string"
     )
         return
-    const prefix = `The following shell command was executed by the user:\n<shell id="${meta.shellID}" state="${meta.state}" command="`
+    const prefix = `${USER_SHELL_PREFIX}<shell id="${meta.shellID}" state="${meta.state}" command="`
     const tail = "\n</shell>"
     if (!row.text.startsWith(prefix) || !row.text.endsWith(tail)) return
     const shell = rows.find((item) => item.type === "shell" && item.shellID === meta.shellID)

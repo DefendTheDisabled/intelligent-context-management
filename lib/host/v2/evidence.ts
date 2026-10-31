@@ -1,7 +1,7 @@
 import type { Message, Part, ToolPart, UserMessage } from "@opencode-ai/sdk/v2"
 import type { WithParts } from "../../state/types"
 import type { CoreViewRow } from "./records/types"
-import { shellResultSpan, type ShellResultSpan } from "./shell-rows"
+import { shellResultSpan, USER_SHELL_PREFIX, type ShellResultSpan } from "./shell-rows"
 import { reasoningAsText } from "./replay"
 
 /** Decoded raw-row vocabulary. No selection, replay, storage or stock fallback here. */
@@ -29,6 +29,7 @@ export interface MappedRows {
     readonly shells: Map<string, ShellResultSpan>
     readonly companions: ReadonlyMap<string, string>
     readonly skippedCompanions: ReadonlySet<number>
+    readonly unparsedShells: readonly string[]
 }
 const zero = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
 const base = (sessionID: string, row: StoredRow) => ({ sessionID, messageID: row.id })
@@ -280,16 +281,25 @@ export function mapRows(
     importedCompanions: readonly number[] = [],
 ): MappedRows {
     const rowByID = new Map(metadata.map((row) => [row.id, row]))
+    const metadataBySeq = new Map(metadata.map((row) => [row.seq, row]))
     const bySeq = new Map<number, WithParts>()
     const shells = new Map<string, ShellResultSpan>()
     const companions = new Map<string, string>()
     const skippedCompanions = new Set(importedCompanions)
+    const unparsedShells: string[] = []
     const messages: WithParts[] = []
     for (const row of rows) {
         const rowMeta = rowByID.get(row.id as any)
         if (!rowMeta) throw new Error(`ICM raw read and view disagree on row ${row.id}`)
         const span = shellResultSpan(row, rows)
         if (span) shells.set(row.id, span)
+        else if (
+            row.type === "synthetic" &&
+            row.metadata?.source === "shell" &&
+            typeof row.text === "string" &&
+            row.text.startsWith(USER_SHELL_PREFIX)
+        )
+            unparsedShells.push(row.id)
         const mapped = mapRow(sessionID, row, span)
         if (!mapped) continue
         mapped.host = {
@@ -306,8 +316,8 @@ export function mapRows(
                 ...(typeof row.description === "string" ? { description: row.description } : {}),
             },
         }
-        if (importedCompanions.includes(rowMeta.seq)) {
-            const previous = metadata.find((item) => item.seq === rowMeta.seq - 1)
+        if (skippedCompanions.has(rowMeta.seq)) {
+            const previous = metadataBySeq.get(rowMeta.seq - 1)
             const parent = previous && bySeq.get(previous.seq)
             if (
                 row.type === "synthetic" &&
@@ -326,5 +336,5 @@ export function mapRows(
         bySeq.set(rowMeta.seq, mapped)
         messages.push(mapped)
     }
-    return { messages, bySeq, rowByID, shells, companions, skippedCompanions }
+    return { messages, bySeq, rowByID, shells, companions, skippedCompanions, unparsedShells }
 }

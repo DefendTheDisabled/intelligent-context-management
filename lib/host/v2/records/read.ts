@@ -79,7 +79,13 @@ export function boundaryAt(
             callId: part.callID,
         }
     }
-    const message = entry.authorSeq === undefined ? undefined : mapped.bySeq.get(entry.authorSeq)
+    // Core owns author lifetime. A host-only control row has no v1 part; use the
+    // mapped request tail preceding that bound rather than inventing a control body.
+    const tailRow =
+        entry.authorSeq === undefined
+            ? undefined
+            : view.rows.findLast((row) => row.seq <= entry.authorSeq! && mapped.bySeq.has(row.seq))
+    const message = tailRow && mapped.bySeq.get(tailRow.seq)
     if (!message) return { kind: "legacy-unanchored" }
     const tail = message.parts.at(-1)
     return tail
@@ -151,7 +157,7 @@ export function readRecordGraph(
     const priorOmitted = new Set<string>(
         live
             .filter((entry) => entry.kind === "omit" && !entry.unit)
-            .flatMap((entry) => entry.targets),
+            .flatMap((entry) => entry.targets.map((id) => foldedParents.get(id) ?? id)),
     )
     const rowID = (seq: number): string => {
         const row = mapped.bySeq.get(seq)
@@ -190,7 +196,10 @@ export function readRecordGraph(
                 meta = parsed.get(entry.id)!
             // Recoverable notices have target lifetime, not the ordinary commit's author.
             if (record.kind === "omit") {
-                if (!entry.unit) graph.legacyCompressedMessageIds.push(...entry.targets)
+                if (!entry.unit)
+                    graph.legacyCompressedMessageIds.push(
+                        ...entry.targets.map((id) => foldedParents.get(id) ?? id),
+                    )
                 continue
             }
             if (meta.kind === "applied-call") {
@@ -203,6 +212,7 @@ export function readRecordGraph(
             }
             const commit: CommitBoundary =
                 meta.kind === "legacy-compress" ||
+                (meta.kind === "tool" && !meta.authored && meta.source !== "compress-induced") ||
                 (meta.source === "compress-induced" && !entry.unit)
                     ? { kind: "legacy-unanchored" }
                     : boundaryAt(view, entry, mapped, meta.executor)
@@ -430,6 +440,7 @@ export function readRecordGraph(
             throw new CoreRecordReadRefusal(entry.id, entry.kind, error)
         }
     }
+    graph.legacyCompressedMessageIds = orderedIDs(graph.legacyCompressedMessageIds)
     try {
         validateOutputAuthorityCandidateGraph(graph, raw)
     } catch (error) {
@@ -438,8 +449,8 @@ export function readRecordGraph(
     return { graph, regions, evidence, carriers, appliedInputs, withholding }
 }
 
-/** CP-097 v0.20 lineage. Kept units are checkpoint text, not addressable policy blocks. */
-export function policyRecords(view: CoreView): readonly CoreRecordView[] {
+/** One replacement seam for Core's forthcoming runtime lineage/applies exports. */
+function populationUnits(view: CoreView) {
     if (!view.population) throw new Error("ICM policy view requires Core's population")
     const carriers = new Map(
         view.records
@@ -454,15 +465,27 @@ export function policyRecords(view: CoreView): readonly CoreRecordView[] {
             pending = heads.map((entry) => entry.id)
         for (const id of pending) {
             if (found.has(id)) continue
+            found.add(id)
             const entry = carriers.get(id)
             if (!entry) continue
-            found.add(id)
             pending.push(...entry.supersedes)
         }
         return found
     }
     const covered = ancestors(heads),
         carrierIDs = ancestors(heads.filter(atBoundary))
+    return {
+        carrierIDs,
+        applies: (entry: CoreRecordView) =>
+            entry.unit === undefined ||
+            carrierIDs.has(entry.unit) ||
+            (!covered.has(entry.unit) && atBoundary(entry)),
+    }
+}
+
+/** CP-097 v0.20 lineage. Kept units are checkpoint text, not addressable policy blocks. */
+export function policyRecords(view: CoreView): readonly CoreRecordView[] {
+    const { carrierIDs, applies } = populationUnits(view)
     const candidates = new Map(
         view.records
             .filter(
@@ -472,9 +495,7 @@ export function policyRecords(view: CoreView): readonly CoreRecordView[] {
                         ? carrierIDs.has(entry.id)
                         : entry.record?.kind === "hideCarrier"
                           ? carrierIDs.has(entry.record.carrier)
-                          : entry.unit === undefined ||
-                            carrierIDs.has(entry.unit) ||
-                            (!covered.has(entry.unit) && atBoundary(entry))),
+                          : applies(entry)),
             )
             .map((entry) => [entry.id, entry]),
     )

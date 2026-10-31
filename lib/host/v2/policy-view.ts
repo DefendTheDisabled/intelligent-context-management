@@ -52,7 +52,12 @@ function cleanSources(messages: WithParts[], enabled: boolean): void {
             const row = message.host?.row
             const sourceText =
                 row && row.type !== "location-switched" && !row.nativeWindow && !row.reasoningAsText
-            if (part.type === "text" && sourceText) part.text = stripIcmMessageIdTags(part.text)
+            if (
+                part.type === "text" &&
+                sourceText &&
+                (row.type !== "user" || part.id === row.textPartID)
+            )
+                part.text = stripIcmMessageIdTags(part.text)
             if (
                 part.type === "tool" &&
                 part.metadata?.providerExecuted !== true &&
@@ -133,6 +138,10 @@ export async function readPolicyView(
         logger.warn("ICM imported companion skipped; its current row shape does not prove a pair", {
             seq,
         })
+    for (const rowID of mapped.unparsedShells)
+        logger.warn("ICM user shell result stays message-scale; its body span is not exact", {
+            rowID,
+        })
     const policy = slot.policy
     const model =
         typeof selectedBoundary === "object" ? selectedBoundary : (newestAssistant?.model as any)
@@ -148,6 +157,7 @@ export async function readPolicyView(
                 model: { providerID: model.providerID, modelID: model.id },
             })
     }
+    const projectedRecords = policyRecords(view)
     let history: RecordGraph, policyGraph: RecordGraph
     try {
         history = readRecordGraph(view, mapped, ownerState.blockLabelHighWater)
@@ -155,7 +165,7 @@ export async function readPolicyView(
             view,
             mapped,
             ownerState.blockLabelHighWater,
-            policyRecords(view),
+            projectedRecords,
         )
     } catch (error) {
         if (error instanceof CoreRecordReadRefusal) {
@@ -295,7 +305,7 @@ export async function readPolicyView(
     ]
     applyFrozen(extra, messages)
     const droppedParents = new Set(
-        policyRecords(view)
+        projectedRecords
             .filter((entry) => !entry.masked && entry.kind === "dropItem")
             .flatMap((entry) =>
                 entry.record?.kind === "dropItem" ? [entry.record.target.messageID as string] : [],

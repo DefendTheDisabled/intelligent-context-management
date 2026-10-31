@@ -225,7 +225,7 @@ async function units(fake: Fake, pAnchor: number) {
         uCarrier,
         pOmit,
         pEffect: find("replace", "unit", pCarrier.id),
-        uEffect: find("replace", "unit", uCarrier.id),
+        uEffect: uCarrier ? find("replace", "unit", uCarrier.id) : undefined,
     }
 }
 const masks = (...records: ({ masked: boolean } | undefined)[]) =>
@@ -247,9 +247,7 @@ test("consumed-effect checkpoint: U re-induces the held parent, A and B stay equ
 
 test(
     "T-PV lineage: U leaves the held parent, A restores raw while B keeps P's prune",
-    {
-        skip: "Awaiting verified C0 v0.20 pin: consumed-unit presenting-carrier lineage (CP-ocp-097 e6c946a8)",
-    },
+    {},
     async () => {
         const fake = await scenario("x93")
         const [a, b] = [await observe(fake, A), await observe(fake, B)]
@@ -269,26 +267,20 @@ test(
     },
 )
 
-test(
-    "T-PV U-1: Core content-change retirement closes the whole linked unit",
-    {
-        skip: "Awaiting verified C0 v0.20 pin: unit-atomic content-change retirement (CP-ocp-097 U-1)",
-    },
-    async () => {
-        const fake = await scenario("x93")
-        await fake.drive.revert(120) // P alone, with its held-parent prune still live.
-        const p = await units(fake, 93)
-        await fake.drive.retire([p.pOmit!.id])
-        const { records } = await fake.domain.view(SESSION, { presented: false })
-        const unit = records.filter(
-            (record) => record.id === p.pCarrier.id || record.unit === p.pCarrier.id,
-        )
-        assert.equal(unit.length, 3)
-        assert.ok(unit.every((record) => record.retired?.reason === "content-changed"))
-        for (const boundary of [A, B]) {
-            const view = await observe(fake, boundary)
-            assert.deepEqual(view.core, view.policy)
-            assert.deepEqual(view.core, { ...SHOWN_A, x93: true })
-        }
-    },
-)
+test("T-PV U-1: Core content-change retirement closes the whole linked unit", {}, async () => {
+    const fake = await scenario("x93")
+    await fake.drive.revert(120) // P alone, with its held-parent prune still live.
+    const p = await units(fake, 93)
+    await fake.drive.retire([p.pOmit!.id])
+    const { records } = await fake.domain.view(SESSION, { presented: false })
+    const unit = records.filter(
+        (record) => record.id === p.pCarrier.id || record.unit === p.pCarrier.id,
+    )
+    assert.equal(unit.length, 3)
+    assert.ok(unit.every((record) => record.retired?.reason === "content-changed"))
+    for (const boundary of [A, B]) {
+        const view = await observe(fake, boundary)
+        assert.deepEqual(view.core, view.policy)
+        assert.deepEqual(view.core, { ...SHOWN_A, x93: true })
+    }
+})

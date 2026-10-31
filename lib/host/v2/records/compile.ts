@@ -394,6 +394,15 @@ export function compileRecordChange(
         }
     }
     const classifications = classifyAsyncCallbacks(basis.mapped.messages)
+    const pendingRegions = new Map(
+        Object.entries(finished.regions).flatMap(([key, revisions]) => {
+            const known = new Set(
+                (basis.policyGraph.regions[key as keyof AsyncRegionJournal] ?? []).map(identity),
+            )
+            const added = revisions.filter((revision) => !known.has(identity(revision)))
+            return added.length ? [[key, added] as const] : []
+        }),
+    )
     for (const message of basis.mapped.messages) {
         const classification = classifications.get(message.info.id)
         if (classification?.kind !== "classified") continue
@@ -406,9 +415,7 @@ export function compileRecordChange(
             partId: part.id,
             region,
         })
-        const known = new Set((basis.policyGraph.regions[key] ?? []).map(identity))
-        for (const revision of finished.regions[key] ?? []) {
-            if (known.has(identity(revision))) continue
+        for (const revision of pendingRegions.get(key) ?? []) {
             const product =
                 revision.representation.kind === "prune"
                     ? REMOVED_TOOL_OUTPUT_REPLACEMENT
@@ -432,7 +439,12 @@ export function compileRecordChange(
                 } satisfies IcmRecordMeta,
             })
         }
+        pendingRegions.delete(key)
     }
+    if (pendingRegions.size)
+        throw new Error(
+            `ICM compiler region target does not classify: ${pendingRegions.keys().next().value}`,
+        )
     return { records, supersede, units }
 }
 

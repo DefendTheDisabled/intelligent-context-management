@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
-import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { SESSION, facts, decodeRow, template } from "../.c0/packages/core/test/acf/context/suite"
+import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
 import type { Boundary, StoredRow as CoreRow } from "../.c0/packages/plugin/src/promise/acf-context"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
@@ -99,6 +100,63 @@ async function setup(rows: CoreRow[]) {
 }
 type Fake = Awaited<ReturnType<typeof setup>>
 type Policy = Awaited<ReturnType<typeof readPolicyView>>
+
+test("reader source fidelity F4: only a user row's own text is stripped, never its inline skill", async () => {
+    const tag = "<" + "icm-id>msg0042</" + "icm-id>"
+    const skill = `Skill literal ${tag} stays`,
+        own = `Own text\n${tag}`
+    const initial = await setup([
+        row(1, "inline_skill", "user", {
+            text: own,
+            skills: [{ id: "skill_fixture", name: "fixture", text: skill }],
+        }),
+    ])
+    const snapshot = initial.drive.snapshot()
+    snapshot.template = template
+    const core = createFake([], { sessionID: SESSION, snapshot })
+    let read!: Policy
+    await assert.doesNotReject(async () => {
+        read = await readPolicyView(core.domain, SESSION, slot(), config(), logger)
+    })
+    assert.deepEqual(texts(read.rawMessages[0]), [skill, own])
+    assert.deepEqual(texts(read.messages[0]), [skill, "Own text\n"])
+    const view = await core.domain.view(SESSION, { presented: true, boundary: "latest" })
+    const bodies = await core.domain.bodies(SESSION, undefined, {
+        presented: true,
+        boundary: "latest",
+    })
+    assert.deepEqual(
+        texts(read.messages[0]),
+        texts(mapRows(SESSION, bodies as unknown as StoredRow[], view.rows).messages[0]),
+    )
+})
+
+test("reader F5: carrier-less floor omits fold both imported physical targets to one logical parent", async () => {
+    const core = await importedPair()
+    const view = await core.domain.view(SESSION, { presented: false })
+    const committed = await core.domain.commit(SESSION, {
+        base: view.revision,
+        author: { kind: "operator" },
+        records: [
+            {
+                id: "folded-floor",
+                kind: "omit",
+                intervals: [{ lo: 3, hi: 4 }],
+                meta: { v: 1, kind: "floor" },
+            },
+        ],
+    })
+    assert.equal(committed.ok, true, JSON.stringify(committed))
+    let read!: Policy
+    await assert.doesNotReject(async () => {
+        read = await readPolicyView(core.domain, SESSION, slot(), config(), logger)
+    })
+    assert.deepEqual(read.basis.history.graph.legacyCompressedMessageIds, [id("mixed")])
+    assert.equal(
+        read.messages.some((message) => message.info.id === id("mixed")),
+        false,
+    )
+})
 const rawMessage = (read: Policy, name: string) => {
     const found = read.rawMessages.find((message) => message.info.id === id(name))
     assert.ok(found, name)
