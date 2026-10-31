@@ -185,13 +185,23 @@ test("guards H7/H9: no render-time placeholder and masked withholding never supp
     const core = await setup(),
         state = slot(),
         cfg = config()
+    const decoded: string[][] = []
+    let callSet = state.policy!.overflowWithheldCallIds
+    Object.defineProperty(state.policy!, "overflowWithheldCallIds", {
+        get: () => callSet,
+        set: (next: Set<string>) => {
+            decoded.push([...next])
+            callSet = next
+        },
+        configurable: true,
+    })
     const before = await core.domain.view(SESSION, { presented: false })
     const product = {
         id: "product",
         kind: "replace" as const,
         field: "tool.output" as const,
         target: { messageID: id("body"), callID: "call_body123" },
-        value: "kept",
+        value: "full product ".repeat(400),
         meta: {
             v: 1,
             kind: "tool",
@@ -220,7 +230,17 @@ test("guards H7/H9: no render-time placeholder and masked withholding never supp
     })
     assert.equal(result.ok, true, JSON.stringify(result))
     const view = await read(core, state, cfg)
+    assert.deepEqual(
+        decoded,
+        [[]],
+        "masked history never enters the decoded admission set, even if a later renderer would clear it",
+    )
     assert.equal(state.policy!.overflowWithheldCallIds.size, 0)
+    assert.equal(
+        view.basis.policyGraph.withholding.find((entry) => entry.id === "withheld")?.masked,
+        true,
+        "the masked-history negative actually reaches the decoder",
+    )
     const call = view.messages
         .find((message) => message.info.id === id("stage"))!
         .parts.find((part) => part.type === "tool" && part.callID === "call_DISTILL") as any

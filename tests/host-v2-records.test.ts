@@ -270,7 +270,9 @@ test("T-PV-3/T-LIFE native hidden-start regions rebuild in a cold fork with unch
     const child = createFake([], { sessionID: CHILD, snapshot: fork.snapshot })
     const childSlot = slot()
     childSlot.policy!.sessionId = CHILD
-    const rebuilt = await readPolicyView(child.domain, CHILD, childSlot, config(), logger)
+    const rebuilt = await readPolicyView(child.domain, CHILD, childSlot, config(), logger).catch(
+        (error) => assert.fail(String(error)),
+    )
     const callbackID = fork.event.rows.find(([parent]) => parent === id("callback"))![1]
     const stageID = fork.event.rows.find(([parent]) => parent === id("stage"))![1]
     assert.notEqual(callbackID, id("callback"))
@@ -429,7 +431,9 @@ async function equality(
     cfg = config(),
     boundary: any = "latest",
 ) {
-    const policy = await readPolicyView(core.domain, SESSION, state, cfg, logger, boundary)
+    const policy = await readPolicyView(core.domain, SESSION, state, cfg, logger, boundary).catch(
+        (error) => assert.fail(String(error)),
+    )
     const presented = await core.domain.bodies(SESSION, undefined, { presented: true, boundary })
     const view = await core.domain.view(SESSION, { presented: true, boundary })
     const mapped = mapRows(SESSION, presented as unknown as StoredRow[], view.rows)
@@ -473,6 +477,7 @@ test("T-PV-8 imported ordinals, append stability, skill user hold and raw-only c
         view: async (session, options) => {
             calls.push(options)
             assert.equal(options.presented, false)
+            if (options.boundary !== "latest") assert.equal(options.bodies, true)
             return fork.domain.view(session, options)
         },
         bodies: async (session, ids, options) => {
@@ -739,6 +744,77 @@ test("T-SHELL mapper exposes only ! shell bodies and prices their one real strin
         shellResultSpan({ ...raw, metadata: { ...raw.metadata, source: "subagent" } }, []),
         undefined,
     )
+})
+
+test("T-PV-10 prepared model-switch chronology retains steps excluded by the current model", async () => {
+    const selected = fixtureRows()
+        .filter((entry) => ["msg_summary", "msg_between", "msg_native"].includes(entry.message.id))
+        .map((entry) =>
+            entry.message.id === "msg_between"
+                ? row(60, "between", "assistant", {
+                      content: [{ type: "text", text: "a prior assistant step" }],
+                  })
+                : entry,
+        )
+    const native = selected.find((entry) => entry.message.id === "msg_native")!
+    const core = await setup([
+        ...selected,
+        row(100, "stage", "assistant", { content: [tool("call_STAGE123", "compress")] }),
+        row(110, "execute", "assistant", { content: [tool("call_EXECUTE", "execute-management")] }),
+    ])
+    const view = await core.domain.view(SESSION, { presented: false })
+    const prepared = await core.drive.prepared({
+        sessionID: SESSION,
+        assistantMessageID: id("stage"),
+        revision: view.revision,
+        attempt: 1,
+        boundary: { providerID: "other", id: "other" } as any,
+        request: { system: [], messages: [], tools: [] } as any,
+    })
+    assert.ok(prepared)
+    assert.equal(prepared.population.boundary, 40)
+    const state = slot()
+    observePreparedPopulation(state, prepared)
+    const policy = await readPolicyView(
+        core.domain,
+        SESSION,
+        state,
+        config(),
+        logger,
+        (native.message as any).model,
+    ).catch((error) => assert.fail(String(error)))
+    assert.equal(policy.basis.view.population!.boundary, 90)
+    assert.equal(state.preparedPopulation!.population.boundary, 40)
+    assert.equal(
+        state.policy!.currentStep,
+        1,
+        "the owning assistant's prior B-model request included the between step",
+    )
+    assert.equal(policy.chronology.stepAtMessage.get("msg_between"), 0)
+    assert.equal(
+        policy.chronology.toolOccurrences.find(({ part }) => part.callID === "call_STAGE123")?.step,
+        2,
+    )
+})
+
+test("merge state load: cold normalization uses latest, not the serving model's older population", async () => {
+    const core = await setup(
+        fixtureRows().filter((entry) =>
+            ["msg_summary", "msg_between", "msg_native"].includes(entry.message.id),
+        ),
+    )
+    const state = slot()
+    const policy = await readPolicyView(core.domain, SESSION, state, config(), logger, {
+        providerID: "other",
+        id: "other",
+    } as any).catch((error) => assert.fail(String(error)))
+    assert.equal(policy.basis.view.population!.boundary, 40)
+    assert.equal(
+        state.ownerState.compactionProcessedSeq,
+        90,
+        "K-8 normalization uses Core's latest completed compaction even when this model falls back",
+    )
+    assert.equal(state.ownerState.writerSessionID, SESSION)
 })
 
 test("T-PV-1 straddle equality across native boundaries", {}, async () => {

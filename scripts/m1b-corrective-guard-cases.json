@@ -1,0 +1,38 @@
+[
+    {
+        "id": "B2-cold-fallback-assertion",
+        "file": "lib/host/v2/async.ts",
+        "from": "pending.notificationID === undefined ||",
+        "to": "pending.notificationID === undefined &&",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-PV-3/T-LIFE native hidden-start regions",
+        "expect": "killed"
+    },
+    {
+        "id": "D6-removal-dedupe",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "if (removedBlocks.has(meta.blockId)) continue",
+        "to": "if (false) continue",
+        "tests": ["tests/host-v2-compiler-boundaries.test.ts"],
+        "pattern": "^T-COMP-4 multiple hideCarriers",
+        "expect": "killed"
+    },
+    {
+        "id": "D6-removal-edge-order",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "parsed.get(a.id)!.edgeOrder",
+        "to": "parsed.get(b.id)!.edgeOrder",
+        "tests": ["tests/host-v2-compiler-boundaries.test.ts"],
+        "pattern": "^T-COMP-4 multiple hideCarriers",
+        "expect": "killed"
+    },
+    {
+        "id": "H4-prepared-population",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "prepared?.population ?? view.population",
+        "to": "view.population",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-PV-10 prepared model-switch chronology",
+        "expect": "killed"
+    }
+]

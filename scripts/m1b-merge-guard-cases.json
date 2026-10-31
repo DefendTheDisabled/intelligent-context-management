@@ -1,0 +1,47 @@
+[
+    {
+        "id": "MERGE-cold-normalization-required",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "slot.ownerState.writerSessionID !== sessionID",
+        "to": "false",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^merge state load: cold normalization",
+        "expect": "killed"
+    },
+    {
+        "id": "MERGE-inherited-reference-not-reloaded",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "slot.ownerState.writerSessionID !== sessionID",
+        "to": "true",
+        "tests": ["tests/host-v2-compaction.test.ts"],
+        "pattern": "^R-46: first compiler-shaped batch",
+        "expect": "killed"
+    },
+    {
+        "id": "MERGE-own-value-from-current-CAS-read",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "stored?.writerSessionID === sessionID",
+        "to": "false",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-COMP-6/7 fresh state-only base",
+        "expect": "killed"
+    },
+    {
+        "id": "MERGE-foreign-state-keeps-normalized-memory",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "stored?.writerSessionID === sessionID",
+        "to": "true",
+        "tests": ["tests/host-v2-compaction.test.ts"],
+        "pattern": "^R-46: first compiler-shaped batch",
+        "expect": "killed"
+    },
+    {
+        "id": "MERGE-normalize-latest-not-serving-population",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "selectedBoundary === \"latest\"",
+        "to": "true",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^merge state load: cold normalization",
+        "expect": "killed"
+    }
+]

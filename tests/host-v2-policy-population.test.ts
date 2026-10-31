@@ -186,7 +186,12 @@ function managementRows(input: object): CoreRow[] {
 }
 
 /** Exercise the real staging and execute handlers; the SDK fallback is a throwing control. */
-async function compress(core: Fake, input: ReturnType<typeof args>, cfg = config()) {
+async function compress(
+    core: Fake,
+    input: ReturnType<typeof args>,
+    cfg = config(),
+    afterStage?: (state: RecordsSession) => void,
+) {
     const state = slot()
     state.policy!.contextAwareness.lastTokenCount = 10000
     state.policy!.contextAwareness.usableCapacity = 20000
@@ -220,6 +225,7 @@ async function compress(core: Fake, input: ReturnType<typeof args>, cfg = config
     await createCompressTool(ctx).execute(input, at(id("stage"), C_STAGE))
     assert.equal(state.policy!.stagedOps.length, 1, "a real compress operation was staged")
     assert.equal((await core.domain.view(SESSION, { presented: false })).revision, before)
+    afterStage?.(state)
     await createExecuteTool(ctx).execute({}, at(id("execute"), C_EXEC))
     assert.equal(state.policy!.stagedOps.length, 0, "the real execute applied the staged operation")
     const saved = await core.domain.view(SESSION, { presented: false, bodies: true })
@@ -296,6 +302,71 @@ test("T-PV-12 imported ordinals and a range ending at the folded user omit both 
         true,
     )
     assert.equal((await core.domain.bodies(SESSION, undefined, { presented: false })).length, 9)
+    const cold = createFake([], { sessionID: SESSION, snapshot: core.drive.snapshot() })
+    let read!: Policy
+    await assert.doesNotReject(async () => {
+        read = await readPolicyView(cold.domain, SESSION, slot(), cfg, logger)
+    })
+    const rebuilt = read.basis.history.graph.records.find(
+        (record) => record.kind === "exact-compress",
+    )
+    assert.ok(rebuilt?.kind === "exact-compress")
+    assert.deepEqual(rebuilt.omittedMessageIds, [id("before"), id("mixed")])
+    assert.equal(rebuilt.omittedMessageIds.includes(id("mixed_1")), false)
+})
+
+test("I8 compress does not assign a v1 ref to a mapped but unnumbered unfolded imported row", async () => {
+    const input = args("msg0300", "msg0323")
+    const original = await importedPair(input)
+    const snapshot = original.drive.snapshot()
+    snapshot.rows = snapshot.rows.map((entry) =>
+        entry.seq === 3 ? row(3, "mixed", "assistant") : entry,
+    )
+    const core = createFake([], { sessionID: SESSION, snapshot })
+    const view = await core.domain.view(SESSION, { presented: false })
+    assert.equal(view.rows.find((entry) => entry.id === id("mixed_1"))?.ordinal, undefined)
+    await compress(core, input, config(), (state) => {
+        assert.equal(state.policy!.messageRefs.byRawId.get(id("mixed")), "msg0321")
+        assert.equal(state.policy!.messageRefs.byRawId.has(id("mixed_1")), false)
+    })
+})
+
+test("compiler floor keeps keep-only rows and expands an imported parent to both physical targets", async () => {
+    const original = await importedPair()
+    const snapshot = original.drive.snapshot()
+    snapshot.rows = snapshot.rows.map((entry) =>
+        entry.seq === 1
+            ? row(1, "goal", "user", {
+                  text: "Goal",
+                  metadata: { source: "goal", goalID: "g_floor" },
+              })
+            : entry,
+    )
+    const core = createFake([], { sessionID: SESSION, snapshot })
+    const state = slot()
+    let read!: Policy
+    await assert.doesNotReject(async () => {
+        read = await readPolicyView(core.domain, SESSION, state, config(), logger)
+    })
+    assert.equal(read.basis.view.rows.find((entry) => entry.id === id("goal"))?.keepOnly, true)
+    const graph = structuredClone(read.basis.policyGraph.graph)
+    graph.legacyCompressedMessageIds = [id("goal"), id("before"), id("mixed")]
+    let compiled!: ReturnType<typeof compileRecordChange>
+    assert.doesNotThrow(() => {
+        compiled = compileRecordChange(
+            read.basis,
+            {
+                graph,
+                regions: read.basis.policyGraph.regions,
+                state: state.ownerState,
+            },
+            { kind: "operator" },
+        )
+    })
+    const omit = compiled.records.find((record) => record.kind === "omit")
+    assert.ok(omit?.kind === "omit")
+    assert.deepEqual(omit.intervals, [{ lo: 1, hi: 4 }])
+    assert.deepEqual(omit.keep, [id("goal")])
 })
 
 test("T-PV-12 a user-held folded parent keeps both physical rows inside a wider omission", async () => {
@@ -382,6 +453,14 @@ test("T-PV-12/T-LIFE cold forks keep seq-proven folds; a fork at the user cannot
 
 test("T-PV-12 invalid per-read shapes and a reverted-away companion do not fold and are diagnosed", async () => {
     const original = await importedPair()
+    const goodWarnings: unknown[] = []
+    const good = await readPolicyView(original.domain, SESSION, slot(), config(), {
+        ...logger,
+        warn: (...args: unknown[]) => goodWarnings.push(args),
+    })
+    assert.equal(good.basis.mapped.companions.size, 1)
+    assert.deepEqual([...good.basis.mapped.skippedCompanions], [])
+    assert.deepEqual(goodWarnings, [], "a proven successful fold must not be diagnosed as skipped")
     const outcomes: { name: string; diagnosed: boolean }[] = []
     for (const name of ["numbered", "wrong-type", "wrong-parent", "seq-gap", "reverted"] as const) {
         const snapshot = original.drive.snapshot()

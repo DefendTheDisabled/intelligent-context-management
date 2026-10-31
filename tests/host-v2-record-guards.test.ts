@@ -20,7 +20,10 @@ import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import { CorePreInstallRefusal, CoreRecordReadRefusal } from "../lib/host/v2/records/errors"
 import type { CoreAuthor, CoreRecord, CoreView, RecordCore } from "../lib/host/v2/records/types"
 import { decodeIcmV2State } from "../lib/host/v2/state"
-import { computeCandidateRecordIntegrity } from "../lib/state/fingerprints"
+import {
+    computeCandidateRecordIntegrity,
+    computeStoredSummaryFingerprint,
+} from "../lib/state/fingerprints"
 import { asyncRegionKey } from "../lib/messages/async-task-return"
 
 // Doctored CoreView tests below exercise reader contracts, NOT acceptance of invalid Core commits.
@@ -394,6 +397,73 @@ function finishExact(h: Fixture, selected = [mid("target")]): FinishedGraph {
     return { graph, regions: {}, state: { ...h.slot.ownerState, blockLabelHighWater: 1 } }
 }
 
+test("compiler same-batch consumption resolves the newly emitted carrier and masks its omit", async () => {
+    const source = rows().map((entry) =>
+        entry.seq === 5
+            ? row(5, "stage", "assistant", {
+                  content: [
+                      { type: "reasoning", text: "plan" },
+                      tool("call_STAGE", "extract-distill"),
+                      tool("call_COMPRESS", "compress"),
+                      tool("call_PRUNE", "prune"),
+                      tool("call_COMPRESS2", "compress"),
+                  ],
+              })
+            : entry,
+    )
+    const h = await fixture(source)
+    const finished = finishExact(h)
+    const first = finished.graph.records[0] as any
+    const second = {
+        ...first,
+        createdBlockId: 2,
+        authoredKey: stage(h, "call_COMPRESS2"),
+        selectedSourceMessageIds: [],
+        removableMessageIds: [],
+        marginallyNewlyOmittedMessageIds: [],
+        outputEffects: [],
+        storedSummary: "consumer summary\n",
+        consumedBlocks: [
+            {
+                blockId: 1,
+                producerKind: "exact-compress",
+                anchorMessageId: mid("target"),
+                storedSummaryFingerprint: computeStoredSummaryFingerprint(first.storedSummary),
+            },
+        ],
+    }
+    second.recordIntegrityFingerprint = computeCandidateRecordIntegrity(second)
+    finished.graph.records.push(second)
+    finished.graph.nextCompressBlockId = 3
+    const both = { ...finished, state: { ...finished.state, blockLabelHighWater: 2 } }
+    let compiled!: ReturnType<typeof compileRecordChange>
+    assert.doesNotThrow(() => {
+        compiled = compileRecordChange(h.basis, both, author)
+    })
+    const carriers = compiled.records.filter((record) => record.kind === "carrier")
+    assert.equal(carriers.length, 2)
+    const c1 = carriers.find((record) => (record.meta as any).blockId === 1)!
+    const c2 = carriers.find((record) => (record.meta as any).blockId === 2)!
+    const omits = carriers.map(
+        (carrier) =>
+            compiled.records.find(
+                (record) => record.kind === "omit" && record.unit === carrier.id,
+            )!,
+    )
+    assert.equal(omits.every(Boolean), true)
+    assert.deepEqual(compiled.supersede, [
+        { by: omits[1].id, ids: [omits[0].id] },
+        { by: c2.id, ids: [c1.id] },
+    ])
+    await accepted(h.core, compiled.records, { supersede: compiled.supersede })
+    const cold = await coldParity(h.core)
+    assert.deepEqual([...cold.snapshot.view.activeBlocks.keys()], [2])
+    assert.deepEqual(
+        cold.basis.history.graph.records.map((record: any) => record.createdBlockId),
+        [1, 2],
+    )
+})
+
 test("reader contracts: missing body has typed diagnostic, retired body is absent from HISTORY", async () => {
     const h = await fixture()
     await accepted(h.core, [outputRecord()])
@@ -739,6 +809,59 @@ test("bridge normalization contract: accepted correction rejection/throw only wa
     }
 })
 
+test("remaining compiler guards: carrier-less floor bounds, terminal target and migration-only barriers", async () => {
+    const h = await fixture()
+    const floor = (id: string): FinishedGraph => ({
+        graph: { ...structuredClone(h.basis.policyGraph.graph), legacyCompressedMessageIds: [id] },
+        regions: {},
+        state: h.slot.ownerState,
+    })
+    assert.doesNotThrow(() => compileRecordChange(h.basis, floor(mid("target")), author))
+    assert.throws(
+        () =>
+            compileRecordChange(h.basis, floor(mid("stage")), {
+                kind: "tool-call",
+                messageID: mid("stage"),
+                callID: "call_STAGE",
+            }),
+        /floor omit reaches its author or newest row/,
+    )
+    assert.throws(
+        () => compileRecordChange(h.basis, floor(mid("execute")), { kind: "operator" }),
+        /floor omit reaches its author or newest row/,
+    )
+    const source = rows()
+    source[1] = row(2, "body", "assistant", {
+        content: [
+            {
+                ...tool("call_BODY123"),
+                state: { status: "running", input: {}, metadata: {} },
+                time: { created: 1 },
+            },
+        ],
+    })
+    const nonterminal = await fixture(source)
+    assert.throws(
+        () => compileRecordChange(nonterminal.basis, finishOutput(nonterminal), author),
+        /target is not terminal: call_BODY123/,
+    )
+    const barrier = finishOutput(h)
+    barrier.graph.outputs.revisions.call_BODY123 = {
+        renderFrom: 0,
+        revisions: [
+            {
+                source: "migration-barrier",
+                representation: { kind: "raw-baseline" },
+                commit: { kind: "legacy-unanchored" },
+            },
+        ],
+    }
+    assert.throws(
+        () => compileRecordChange(h.basis, barrier, author),
+        /does not author migration barriers/,
+    )
+})
+
 test("compiler region conservation: valid new region emits; unclassified/missing raw refuses before write", async () => {
     for (const kind of ["valid", "unclassified", "missing"] as const) {
         const source = rows()
@@ -804,6 +927,24 @@ test("compiler region conservation: valid new region emits; unclassified/missing
                 assert.equal(record.value, envelope("new region product"))
             })
             assert.equal(commits, 1, "valid pending key was consumed, not left behind")
+            const { view, mapped } = await evidence(h.core)
+            const recordID = view.records[0].id
+            positiveRead(view, mapped)
+            refusesRead(
+                patchMeta(view, recordID, (meta) => delete meta.authored),
+                mapped,
+                recordID,
+                /region record malformed/,
+            )
+            refusesRead(
+                view,
+                {
+                    ...mapped,
+                    messages: mapped.messages.filter((message) => message.info.id !== mid("body")),
+                },
+                recordID,
+                /region no longer classifies/,
+            )
         } else {
             await assert.rejects(
                 apply,

@@ -1,0 +1,209 @@
+[
+    {
+        "id": "I5-inject-body-admission",
+        "file": "lib/messages/inject.ts",
+        "from": "configuredTool(config.tools.settings.protectedTools, entry.tool)",
+        "to": "config.tools.settings.protectedTools.includes(entry.tool)",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 compress429/465:",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-inject-region-raw",
+        "file": "lib/messages/inject.ts",
+        "from": "semanticToolInList(config.tools.settings.protectedTools, \"task\")",
+        "to": "config.tools.settings.protectedTools.includes(\"task\")",
+        "count": 2,
+        "occurrence": 0,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 inject512/517:",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-inject-region-journal",
+        "file": "lib/messages/inject.ts",
+        "from": "semanticToolInList(config.tools.settings.protectedTools, \"task\")",
+        "to": "config.tools.settings.protectedTools.includes(\"task\")",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 inject512/517:",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-body-protected-tool",
+        "file": "lib/messages/body-protected.ts",
+        "from": "configuredTool(inputs.protectedTools, tool)",
+        "to": "inputs.protectedTools.includes(tool)",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 body-protected363/397:",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-body-protected-region",
+        "file": "lib/messages/body-protected.ts",
+        "from": "semanticToolInList(inputs.protectedTools, \"task\")",
+        "to": "inputs.protectedTools.includes(\"task\")",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 body-protected363/397:",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-compress-callback",
+        "file": "lib/tools/compress.ts",
+        "from": "semanticToolInList(protectedTools, \"task\")",
+        "to": "protectedTools.includes(\"task\")",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 compress369:",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-compress-tool-hold",
+        "file": "lib/tools/compress.ts",
+        "from": "configuredTool(protectedTools, toolName)",
+        "to": "protectedTools.includes(toolName)",
+        "count": 2,
+        "occurrence": 0,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 compress429/465:",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-compress-tool-evidence",
+        "file": "lib/tools/compress.ts",
+        "from": "configuredTool(protectedTools, toolName)",
+        "to": "protectedTools.includes(toolName)",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 compress429/465:",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-distill-region-body",
+        "file": "lib/tools/distill.ts",
+        "from": "semanticToolInList(config.tools.settings.protectedTools, \"task\")",
+        "to": "config.tools.settings.protectedTools.includes(\"task\")",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 extract-distill: native callback protection",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-distill-region-compress-advice",
+        "file": "lib/tools/distill.ts",
+        "from": "semanticToolInList(config.tools.compress.protectedTools, \"task\")",
+        "to": "config.tools.compress.protectedTools.includes(\"task\")",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 extract-distill: native callback protection",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-distill-body-defense",
+        "file": "lib/tools/distill.ts",
+        "from": "configuredTool(allProtectedTools, metadata.tool)",
+        "to": "allProtectedTools.includes(metadata.tool)",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 extract-distill: stale minted body ref",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-distill-body-compress-advice",
+        "file": "lib/tools/distill.ts",
+        "from": "configuredTool(config.tools.compress.protectedTools, metadata.tool)",
+        "to": "config.tools.compress.protectedTools.includes(metadata.tool)",
+        "count": 2,
+        "occurrence": 0,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 extract-distill: stale minted body ref",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-prune-body-defense",
+        "file": "lib/tools/prune-shared.ts",
+        "from": "configuredTool(allProtectedTools, metadata.tool)",
+        "to": "allProtectedTools.includes(metadata.tool)",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 prune: stale minted body ref",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-prune-body-compress-advice",
+        "file": "lib/tools/prune-shared.ts",
+        "from": "configuredTool(config.tools.compress.protectedTools, metadata.tool)",
+        "to": "config.tools.compress.protectedTools.includes(metadata.tool)",
+        "count": 2,
+        "occurrence": 0,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 prune: stale minted body ref",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-prune-region-body",
+        "file": "lib/tools/prune-shared.ts",
+        "from": "semanticToolInList(config.tools.settings.protectedTools, \"task\")",
+        "to": "config.tools.settings.protectedTools.includes(\"task\")",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 prune: native callback protection",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-prune-region-compress-advice",
+        "file": "lib/tools/prune-shared.ts",
+        "from": "semanticToolInList(config.tools.compress.protectedTools, \"task\")",
+        "to": "config.tools.compress.protectedTools.includes(\"task\")",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 prune: native callback protection",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-file-path-view",
+        "file": "lib/protected-file-patterns.ts",
+        "from": ";({ tool, parameters } = hostToolView(tool, parameters))",
+        "to": "void 0",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I5 protected-file-patterns71:",
+        "expect": "killed"
+    },
+    {
+        "id": "I7-distill-prepared-resync",
+        "file": "lib/tools/distill.ts",
+        "from": "if (!policyView) syncToolCache",
+        "to": "syncToolCache",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I7 body staging preserves prepared-clock cache steps",
+        "expect": "killed"
+    },
+    {
+        "id": "I7-prune-prepared-resync",
+        "file": "lib/tools/prune-shared.ts",
+        "from": "if (!policyView) syncToolCache",
+        "to": "syncToolCache",
+        "count": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I7 body staging preserves prepared-clock cache steps",
+        "expect": "killed"
+    },
+    {
+        "id": "G5-first-block-prune-basis",
+        "file": "lib/tools/prune-shared.ts",
+        "from": "policyView?.retainQueueBasis?.()",
+        "to": "void policyView",
+        "count": 2,
+        "occurrence": 0,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^G5 block-prune retains its latest first-stage basis",
+        "expect": "killed"
+    }
+]

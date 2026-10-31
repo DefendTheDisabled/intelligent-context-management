@@ -1,0 +1,140 @@
+[
+    {
+        "id": "I8-compress-rebuild",
+        "file": "lib/tools/compress.ts",
+        "from": "if (!policyView && isFullStoredHistory(rawMessages))",
+        "to": "if (isFullStoredHistory(rawMessages))",
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^I8 compress keeps Core ordinals",
+        "expect": "killed"
+    },
+    {
+        "id": "I8-compress-assign",
+        "file": "lib/tools/compress.ts",
+        "from": "if (!policyView) assignMessageRefs(state, rawMessages)",
+        "to": "assignMessageRefs(state, rawMessages)",
+        "tests": ["tests/host-v2-policy-population.test.ts"],
+        "pattern": "^I8 compress does not assign",
+        "expect": "killed"
+    },
+    {
+        "id": "I8-execute-sidecar",
+        "file": "lib/tools/execute.ts",
+        "from": "                            return\n                        }\n                        // `saveSessionState` never rejects",
+        "to": "                            void 0\n                        }\n                        // `saveSessionState` never rejects",
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^extra-witness I5 extract-distill:",
+        "expect": "killed"
+    },
+    {
+        "id": "D7a-unit-omit-companion-fold",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "ids.add(foldedParents.get(id) ?? id)",
+        "to": "ids.add(id)",
+        "tests": ["tests/host-v2-policy-population.test.ts"],
+        "pattern": "^T-PV-12 imported ordinals",
+        "expect": "killed"
+    },
+    {
+        "id": "F4b-floor-keep-only",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "row.keepOnly || !omitted.has(row.id)",
+        "to": "!omitted.has(row.id)",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-policy-population.test.ts"],
+        "pattern": "^compiler floor keeps",
+        "expect": "killed"
+    },
+    {
+        "id": "F5-unit-companion-expansion",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "...(basis.mapped.companions.has(id) ? [basis.mapped.companions.get(id)!] : [])",
+        "to": "...[]",
+        "count": 2,
+        "occurrence": 0,
+        "tests": ["tests/host-v2-policy-population.test.ts"],
+        "pattern": "^T-PV-12 imported ordinals",
+        "expect": "killed"
+    },
+    {
+        "id": "F5-floor-companion-expansion",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "...(basis.mapped.companions.has(id) ? [basis.mapped.companions.get(id)!] : [])",
+        "to": "...[]",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-policy-population.test.ts"],
+        "pattern": "^compiler floor keeps",
+        "expect": "killed"
+    },
+    {
+        "id": "D1c-build-refusal-type",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "throw new CoreRecordReadRefusal(entry.id, entry.kind, error)",
+        "to": "throw error",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^reader exact-unit contracts:",
+        "expect": "killed"
+    },
+    {
+        "id": "F8c-carrier-supersede",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "if (edgeIDs.length) supersede.push({ by: carrier, ids: edgeIDs })",
+        "to": "if (false) supersede.push({ by: carrier, ids: edgeIDs })",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^compiler same-batch consumption",
+        "expect": "killed"
+    },
+    {
+        "id": "F8c-same-batch-carrier-lookup",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "carrierIDs.set(record.createdBlockId, carrier)",
+        "to": "void carrier",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^compiler same-batch consumption",
+        "expect": "killed"
+    },
+    {
+        "id": "L1-retired-carrier-lineage",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "found.add(id)\n            const entry = carriers.get(id)\n            if (!entry) continue",
+        "to": "const entry = carriers.get(id)\n            if (!entry) continue\n            found.add(id)",
+        "tests": ["tests/host-v2-lineage-differential.test.ts"],
+        "pattern": "^permanent lineage differential:",
+        "expect": "killed"
+    },
+    {
+        "id": "FREEZE-I7-compress-prepared-chronology",
+        "file": "lib/tools/compress.ts",
+        "from": "policyView?.chronology ?? stepChronology(",
+        "to": "stepChronology(",
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^extra-witness I7 compress:",
+        "expect": "killed"
+    },
+    {
+        "id": "FREEZE-I5-distill-journal-compress-advice",
+        "file": "lib/tools/distill.ts",
+        "from": "configuredTool(config.tools.compress.protectedTools, metadata.tool)",
+        "to": "config.tools.compress.protectedTools.includes(metadata.tool)",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^extra-witness I5 extract-distill: journal-refinement",
+        "expect": "killed"
+    },
+    {
+        "id": "FREEZE-I5-prune-journal-compress-advice",
+        "file": "lib/tools/prune-shared.ts",
+        "from": "configuredTool(config.tools.compress.protectedTools, metadata.tool)",
+        "to": "config.tools.compress.protectedTools.includes(metadata.tool)",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^extra-witness I5 prune: journal-refinement",
+        "expect": "killed"
+    }
+]

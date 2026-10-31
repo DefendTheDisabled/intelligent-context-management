@@ -1,5 +1,6 @@
 // Owner: Partner-GPT ses_e6e34f7a8ffeOEXm47JkuIUb3u; purpose: M1b compiler QA.
 import assert from "node:assert/strict"
+import { existsSync } from "node:fs"
 import { test } from "node:test"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
@@ -14,6 +15,7 @@ import {
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import type { CoreCommit, RecordCore } from "../lib/host/v2/records/types"
 import { createSessionState } from "../lib/state/state"
+import { getSessionFilePath } from "../lib/state/persistence"
 import { stepChronology } from "../lib/state/utils"
 import { defaultConfig } from "../lib/config"
 import {
@@ -228,6 +230,147 @@ async function fixture(source = rows()) {
     }
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>
+test("I8 compress keeps Core ordinals when a numbered background shell has no mapped message", async () => {
+    await bound(V2_HOST_BINDING, async () => {
+        const shellID = "sh_numbering_guard"
+        const output = "Finished user shell result. ".repeat(300)
+        const h = await fixture([
+            row(1, "goal", "user", { text: "Investigate the fixture goal." }),
+            row(2, "background", "shell", {
+                shellID,
+                command: "pwd",
+                status: "exited",
+                exit: 0,
+                metadata: { background: true },
+                output: { output, cursor: output.length, size: output.length, truncated: false },
+                time: { created: 2, completed: 3 },
+            }),
+            row(3, "body", "synthetic", {
+                text: `The following shell command was executed by the user:\n<shell id="${shellID}" state="completed" command="pwd">\n${output}\n</shell>`,
+                metadata: { source: "shell", shellID, state: "completed", exit: 0 },
+            }),
+            row(4, "findings", "assistant", {
+                content: [{ type: "text", text: "Concluded findings. ".repeat(200) }],
+            }),
+            row(5, "instruction", "user", { text: "Consolidate the earlier work." }),
+            row(6, "stage", "assistant", { content: [tool("call_COMPRESS", "compress")] }),
+            row(8, "execute", "assistant", {
+                content: [tool("call_EXECUTE", "execute-management")],
+                tokens: { input: 10000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+            }),
+        ])
+        assert.equal(h.state.messageRefs.byRawId.get(mid("background")), "msg0001")
+        assert.equal(
+            h.latest.rawMessages.some((message) => message.info.id === mid("background")),
+            false,
+        )
+        assert.equal(messageRef(h, mid("body")), "msg0002")
+        const operation = await compress(h, mid("body"))
+        assert.equal(
+            messageRef(h, mid("body")),
+            "msg0002",
+            "a missing mapped shell is not a deletion",
+        )
+        assert.deepEqual(operation.manageableMessageIds, [mid("body"), mid("findings")])
+        assert.equal(h.commits.length, 0)
+    })
+})
+
+test("extra-witness I7 compress: prepared chronology releases an aged target that the raw clock would hold", async () => {
+    await bound(V2_HOST_BINDING, async () => {
+        const h = await fixture([
+            row(1, "goal", "user", { text: "Investigate the fixture goal." }),
+            row(2, "older", "assistant", { content: [tool("call_OLDER", "read")] }),
+            row(4, "body", "assistant", { content: [tool(CID, "read", { path: "target.md" })] }),
+            row(5, "findings", "assistant", {
+                content: [{ type: "text", text: "concluded findings ".repeat(200) }],
+            }),
+            row(6, "aging", "assistant", {
+                content: [{ type: "text", text: "later investigation ".repeat(100) }],
+            }),
+            row(7, "instruction", "user", { text: "Consolidate the earlier finished work." }),
+            row(8, "stage", "assistant", { content: [tool("call_COMPRESS", "compress")] }),
+            row(10, "execute", "assistant", {
+                content: [tool("call_EXECUTE", "execute-management")],
+                tokens: { input: 10000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+            }),
+        ])
+        h.config.contextAwareness.stepProtection = 2
+        h.state.manageableIdMap.clear()
+        // Observed prepared fact, not a substitute Core selector or an M2-hook claim.
+        sync(() =>
+            observePreparedPopulation(h.slot, {
+                assistantMessageID: mid("stage"),
+                boundary: "latest",
+                population: { boundary: 4, skipped: [] },
+                intervals: [{ lo: 4, hi: 10 }],
+            }),
+        )
+        await h.read()
+        assert.equal(h.slot.population?.boundary, 0)
+        assert.equal(h.slot.preparedPopulation?.population.boundary, 4)
+        assert.equal(h.state.currentStep, 3)
+        const preparedDelivery = h.latest.chronology.toolOccurrences.find(
+            ({ part }) => part.callID === CID,
+        )?.step
+        const rawClock = sync(() =>
+            stepChronology(h.state, h.latest.rawMessages, new Set(), { includeToolParts: true }),
+        )
+        assert.equal(preparedDelivery, 1)
+        assert.equal(rawClock.toolOccurrences.find(({ part }) => part.callID === CID)?.step, 2)
+        assert.equal(h.state.toolParameters.get(CID)?.step, 1)
+        assert.equal(h.state.manageableIdMap.get(bodyRef(h)), CID)
+        const reads = h.reads.length
+        const operation = await compress(h, mid("body"))
+        assert.equal(h.reads.length, reads + 1)
+        assert.equal(h.state.currentStep, 3)
+        assert.equal(operation.manageableMessageIds.includes(mid("body")), true)
+        assert.equal(operation.manageableToolIds.includes(CID), true)
+        const bases =
+            operation.outputAuthorityEvidence?.externalBases.find(
+                (entry) => entry.parentMessageId === mid("body"),
+            )?.parentBases ?? []
+        assert.equal(bases.includes("step-hold"), false)
+        assert.equal(h.commits.length, 0)
+    })
+})
+
+for (const operation of ["prune", "extract-distill"] as const)
+    test(`extra-witness I5 ${operation}: journal-refinement compress advice binds legacy bash and native shell`, async () => {
+        await bound(V2_HOST_BINDING, async () => {
+            const h = await fixture(rows("shell"))
+            const ref = bodyRef(h)
+            await managed(h, [ref])
+            assert.equal(h.latest.active.get(CID)?.kind, "journal-body")
+            assert.equal(bodyPart(h).tool, "shell")
+            h.config.protectedDistilledOutputs = true
+            h.config.tools.settings.protectedTools = []
+            h.config.contextAwareness.promotion.enabled = false
+            assert.equal(h.state.allPromoted, false)
+            assert.equal(h.state.promotedCallIds.has(CID), false)
+            const commits = h.commits.length
+            for (const spelling of ["bash", "shell"]) {
+                h.config.tools.compress.protectedTools = [spelling]
+                await refused(h, operation, ref, (message) => {
+                    assert.match(message, /protected — promotion is disabled/)
+                    assert.doesNotMatch(message, /does not anchor/)
+                })
+                assert.equal(h.latest.active.get(CID)?.kind, "journal-body")
+                assert.deepEqual(h.config.tools.settings.protectedTools, [])
+            }
+            h.config.tools.compress.protectedTools = []
+            await refused(
+                h,
+                operation,
+                ref,
+                /this output does not anchor its containing message against compress/,
+            )
+            assert.equal(h.state.manageableIdMap.get(ref), CID)
+            assert.equal(h.state.stagedOps.length, 0)
+            assert.equal(h.commits.length, commits)
+        })
+    })
+
 function messageRef(h: Fixture, id: string) {
     const ref = h.state.messageRefs.byRawId.get(id)
     assert.ok(ref, `no message ref for ${id}`)
@@ -258,6 +401,11 @@ async function staged(h: Fixture, operation: BodyOperation, ref: string) {
     assert.match(result, /^Queued /)
     assert.equal(h.state.lastManagementSucceeded, true)
     assert.ok(h.state.stagedOps.length > 0)
+    assert.equal(
+        existsSync(getSessionFilePath(SESSION)),
+        false,
+        "v2 staging must not write a v1 sidecar",
+    )
     return result
 }
 async function refused(
@@ -316,7 +464,17 @@ async function managed(h: Fixture, refs: string[]) {
         ),
     )
     assert.match(result, /^Queued extract-distill/)
+    assert.equal(
+        existsSync(getSessionFilePath(SESSION)),
+        false,
+        "managed staging stays out of the v1 sidecar store",
+    )
     await ok(() => createExecuteTool(h.ctx).execute({}, at(mid("execute"), "call_EXECUTE")))
+    assert.equal(
+        existsSync(getSessionFilePath(SESSION)),
+        false,
+        "an accepted Core execute must not fall through to v1 persistence",
+    )
     assert.equal(h.state.stagedOps.length, 0)
     assert.ok(h.commits.length > 0)
     h.state.contextAwareness.managementPhaseActive = true
@@ -338,6 +496,11 @@ async function compress(h: Fixture, start: string, preserve: string[] = []) {
         ),
     )
     assert.match(result, /^Queued compress/)
+    assert.equal(
+        existsSync(getSessionFilePath(SESSION)),
+        false,
+        "compress staging stays out of the v1 sidecar store",
+    )
     const operation = h.state.stagedOps.find((operation) => operation.tool === "compress")
     assert.ok(operation?.tool === "compress")
     return operation
@@ -743,6 +906,15 @@ test("I7 body staging preserves prepared-clock cache steps rather than resyncing
     })
 })
 
+test("G5 first extract-distill retains its read basis from an empty queue", async () => {
+    const h = await fixture()
+    assert.equal(h.slot.queueBasis, null)
+    await staged(h, "extract-distill", bodyRef(h))
+    assert.equal(h.state.stagedOps.length, 1)
+    assert.strictEqual(h.slot.queueBasis, h.latest.basis)
+    assert.equal(h.commits.length, 0)
+})
+
 test("G5 block-prune retains its latest first-stage basis and does not write Core", async () => {
     await bound(V2_HOST_BINDING, async () => {
         const h = await fixture()
@@ -785,6 +957,11 @@ test("G5 block-prune retains its latest first-stage basis and does not write Cor
         const commits = h.commits.length
         const revision = h.latest.basis.revision
         await ok(prune)
+        assert.equal(
+            existsSync(getSessionFilePath(SESSION)),
+            false,
+            "block pruning stays out of the v1 sidecar store",
+        )
         assert.equal(h.state.stagedOps.length, 1)
         const intent = h.state.stagedOps[0]
         assert.ok(intent.tool === "prune" && "blocks" in intent)

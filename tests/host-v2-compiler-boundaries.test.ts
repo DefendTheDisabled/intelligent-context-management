@@ -19,7 +19,7 @@ import {
     commitFinishedGraph,
     type FinishedGraph,
 } from "../lib/host/v2/records/compile"
-import { authoredAt } from "../lib/host/v2/records/read"
+import { authoredAt, readRecordGraph } from "../lib/host/v2/records/read"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import type {
@@ -230,7 +230,9 @@ function canonical(messages: ReturnType<typeof mapRows>["messages"], basis?: Pol
 }
 async function cold(core: Fake) {
     const restarted = createFake([], { sessionID: SESSION, snapshot: core.drive.snapshot() })
-    const read = await readPolicyView(restarted.domain, SESSION, slot(), config(), logger)
+    const read = await readPolicyView(restarted.domain, SESSION, slot(), config(), logger).catch(
+        (error) => assert.fail(String(error)),
+    )
     const view = await restarted.domain.view(SESSION, { presented: true, boundary: "latest" })
     const bodies = await restarted.domain.bodies(SESSION, undefined, {
         presented: true,
@@ -705,6 +707,25 @@ test("T-COMP-4 multiple hideCarriers rebuild ONE removal in consumed-edge order,
     )
     assert.equal(removals.length, 1)
     assert.deepEqual(removals[0].consumedBlocks, removal.consumedBlocks)
+    // Readback order is not the per-removal edge order. Reverse only the hide
+    // entries so that stable insertion order cannot accidentally prove the sort.
+    const readback = await h.core.domain.view(SESSION, { presented: false, bodies: true })
+    const scrambled = {
+        ...readback,
+        records: [
+            ...readback.records.filter((entry) => entry.kind !== "hideCarrier"),
+            ...readback.records.filter((entry) => entry.kind === "hideCarrier").reverse(),
+        ],
+    }
+    let reordered!: ReturnType<typeof readRecordGraph>
+    assert.doesNotThrow(() => {
+        reordered = readRecordGraph(scrambled, basis.mapped)
+    })
+    assert.deepEqual(
+        (reordered.graph.records.find((record) => record.kind === "block-removal") as any)
+            .consumedBlocks,
+        removal.consumedBlocks,
+    )
     assert.equal(rebuilt.snapshot.view.activeBlocks.size, 0)
     await h.core.drive.revert(18)
     assert.deepEqual([...(await cold(h.core)).snapshot.view.activeBlocks.keys()], [1, 2])
