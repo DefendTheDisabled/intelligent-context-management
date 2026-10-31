@@ -34,7 +34,9 @@ export interface IcmV2ShellResultSpan {
 /**
  * Shared data only. C-5's owner holds one per session; the owning changes below
  * supply all reads, writes and lifecycle reactions. Nothing here persists state,
- * derives a population, caches eligibility or dispatches a hook.
+ * derives a population, caches eligibility or dispatches a hook. C-5's owner map
+ * must bind QueueBasis and ShellSpan to M1b's concrete types by type-only import;
+ * the defaults are not the type of the integrated owner map.
  */
 export interface IcmV2SessionState<
     QueueBasis extends IcmV2QueueBasis = IcmV2QueueBasis,
@@ -43,8 +45,8 @@ export interface IcmV2SessionState<
     /** C-5 (M1c): the retained policy kernel, initialized by owner/restore. */
     policy: SessionState | null
     /** C-9: decoded K-8; compiler (M1b) and lifecycle (M1c) share its write path. */
-    meta: IcmV2State
-    /** C-6 (M1b): revision returned by the latest fresh view. */
+    ownerState: IcmV2State
+    /** C-6 (M1b), M1-0 brief: last observed revision, never a cached view or a fresh commit base. */
     latestViewRevision: number | null
     /** C-6 (M1b): serving-model boundary for policy reads (§2.6). */
     boundary: IcmV2Boundary | null
@@ -56,11 +58,11 @@ export interface IcmV2SessionState<
     queueBasis: QueueBasis | null
     /** C-6/C-12 (M1b/M2): recognized result spans; lifecycle drops them (§2.9). */
     shellResultSpans: Map<SessionMessage.ID, ShellSpan>
-    /** C-10 (M1c): a released session must stay out until Core re-enrolls it. */
+    /** C-10 (M1c): release observation, not a reason to retain a dropped session entry. */
     released: boolean
-    /** C-10 (M1c): Core's parent/child row pairs for the K-8 reference remap. */
+    /** C-10 (M1c): row pairs for the current fork reaction, not a deferred-work queue. */
     forkRemap: ReadonlyArray<readonly [SessionMessage.ID, SessionMessage.ID]> | null
-    /** C-10 (M1c): durable-state repair is owed after a missed lifecycle reaction. */
+    /** C-10 (M1c): ICM-local repair bookkeeping, not Core's missed-callback delivery flag. */
     reconcilePending: boolean
 }
 
@@ -71,7 +73,7 @@ export function createIcmV2SessionState<
 >(): IcmV2SessionState<QueueBasis, ShellSpan> {
     return {
         policy: null,
-        meta: createIcmV2State(),
+        ownerState: createIcmV2State(),
         latestViewRevision: null,
         boundary: null,
         population: null,
