@@ -29,7 +29,9 @@ const ICM_MESSAGE_ID_TAG_REGEX = new RegExp(
     "g",
 )
 
-export const stripIcmMessageIdTags = (text: string): string => text.replace(ICM_MESSAGE_ID_TAG_REGEX, "")
+/** Shared with v2's storage hook; exactly v1's strip grammar, not a new regex. */
+export const stripIcmMessageIdTags = (text: string): string =>
+    text.replace(ICM_MESSAGE_ID_TAG_REGEX, "")
 
 export const generateStableId = (prefix: string, seed: string): string => {
     const hash = createHash("sha256").update(seed).digest("hex").slice(0, STABLE_ID_HASH_LENGTH)
@@ -888,7 +890,7 @@ export const stripHallucinations = (messages: WithParts[], declare?: import("../
     for (const message of messages) {
         for (const part of message.parts) {
             if (part.type === "text" && typeof part.text === "string") {
-                const clean = part.text.replace(ICM_MESSAGE_ID_TAG_REGEX, "")
+                const clean = stripIcmMessageIdTags(part.text)
                 if (clean !== part.text) declare?.([part.id])
                 part.text = clean
             }
@@ -898,7 +900,7 @@ export const stripHallucinations = (messages: WithParts[], declare?: import("../
                 part.state?.status === "completed" &&
                 typeof part.state.output === "string"
             ) {
-                const clean = part.state.output.replace(ICM_MESSAGE_ID_TAG_REGEX, "")
+                const clean = stripIcmMessageIdTags(part.state.output)
                 if (clean !== part.state.output) declare?.([part.id])
                 part.state.output = clean
             }

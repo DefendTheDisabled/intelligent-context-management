@@ -87,13 +87,14 @@ test("K-8 state-only helper writes versioned state for tool-call, operator and p
                 await core.domain.bodies(SESSION, undefined, { presented: false }),
                 bodies,
             )
-            assert.deepEqual(decodeIcmV2State(after.state), state)
+            assert.deepEqual(decodeIcmV2State(after.state), { ...state, writerSessionID: SESSION })
+            assert.equal(state.writerSessionID, null, "writer stamping does not mutate caller state")
             assert.equal((after.state?.blob as { schema: string }).schema, ICM_STATE_SCHEMA)
             assert.equal(invalidations(), 0, "state-only writes do not invalidate presentation")
             const cold = createFake([], { sessionID: SESSION, snapshot: core.drive.snapshot() })
             assert.deepEqual(
                 decodeIcmV2State((await cold.domain.view(SESSION, { presented: false })).state),
-                state,
+                { ...state, writerSessionID: SESSION },
             )
             state.importedCompanions.push(6)
             assert.deepEqual(decodeIcmV2State(after.state).importedCompanions, [2, 4])
@@ -134,7 +135,7 @@ test("K-8 CAS conflict propagates the exact rejection once, without retry or a p
     assert.equal(result, coreResult)
     assert.deepEqual(result, { ok: false, rejected: [{ code: "stale-base" }] })
     assert.deepEqual(core.drive.snapshot(), before)
-    assert.deepEqual(decodeIcmV2State(before.state), first)
+    assert.deepEqual(decodeIcmV2State(before.state), { ...first, writerSessionID: SESSION })
 })
 
 test("K-8 state-only correction stores its opaque whole-view delta on the same commit", async () => {
@@ -153,7 +154,7 @@ test("K-8 state-only correction stores its opaque whole-view delta on the same c
     const after = await core.domain.view(SESSION, { presented: false, bodies: true })
     assert.equal(after.commits.length, before.commits.length + 1)
     assert.deepEqual(after.commits.at(-1)?.delta, delta)
-    assert.deepEqual(decodeIcmV2State(after.state), state)
+    assert.deepEqual(decodeIcmV2State(after.state), { ...state, writerSessionID: SESSION })
     assert.deepEqual(after.records, [])
     assert.equal(invalidations(), 0)
 })

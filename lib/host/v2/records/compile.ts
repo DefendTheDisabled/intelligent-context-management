@@ -14,8 +14,8 @@ import type { OutputAuthorityCandidateGraph } from "../../../state/output-author
 import { validateOutputAuthorityCandidateGraph } from "../../../state/output-authority-candidate-graph"
 import type { AuthoredMutationKey, ToolRevision, WithParts } from "../../../state/types"
 import type { PolicyBasis, RecordsSession } from "../policy-view"
-import { encodeIcmV2State, type IcmV2State } from "../state"
-import { commitIcmV2State } from "../state-commit"
+import { decodeIcmV2State, type IcmV2State } from "../state"
+import { commitIcmV2State, encodeIcmV2StateForSession } from "../state-commit"
 import { spliceShellBody } from "../shell-rows"
 import type { CoreAuthor, CoreCommit, CoreRecord, CoreResult, CoreView, RecordCore } from "./types"
 import type { IcmRecordMeta } from "./meta"
@@ -473,7 +473,7 @@ export async function commitFinishedGraph(
             author,
             records: compiled.records,
             supersede: compiled.supersede,
-            state: encodeIcmV2State(finished.state),
+            state: encodeIcmV2StateForSession(sessionID, finished.state),
             ...(finished.delta === undefined ? {} : { delta: finished.delta }),
         }
     } catch (error) {
@@ -481,7 +481,7 @@ export async function commitFinishedGraph(
     }
     const result = await core.commit(sessionID, batch)
     if (!result.ok) return { result, compiled } // Neither queue nor policy state is touched.
-    slot.ownerState = finished.state
+    slot.ownerState = decodeIcmV2State(batch.state)
     slot.latestViewRevision = result.revision
     slot.queueBasis = null
     if (!result.normalized?.length) return { result, compiled }
@@ -499,7 +499,7 @@ export async function commitFinishedGraph(
             delta: { correctsRevision: result.revision, value: valued.delta },
         })
         if (correction.ok) {
-            slot.ownerState = valued.state
+            slot.ownerState = decodeIcmV2State(encodeIcmV2StateForSession(sessionID, valued.state))
             slot.latestViewRevision = correction.revision
         }
         return { result, correction, compiled }

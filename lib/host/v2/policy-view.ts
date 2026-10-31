@@ -10,13 +10,14 @@ import { applyManagement } from "../../messages/apply-management"
 import { buildManagementActiveView } from "../../messages/target-classification"
 import { growManageableIdMap } from "../../messages/inject"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
+import { loadIcmV2State } from "./loaded-state"
+import { decodeIcmV2State } from "./state"
 import { buildToolIdList, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
 import { isNativelyCompacted } from "../../shared-utils"
 import { mapRows, type StoredRow } from "./evidence"
 import { readRecordGraph, policyRecords, type RecordGraph } from "./records/read"
 import type { CoreView, RecordCore, CoreRecordView } from "./records/types"
-import { decodeIcmV2State, createIcmV2State } from "./state"
 import type { IcmV2SessionState, IcmV2Boundary, IcmV2PreparedPopulation } from "./session-state"
 import type { ShellResultSpan } from "./shell-rows"
 import { CoreRecordReadRefusal } from "./records/errors"
@@ -132,7 +133,23 @@ export async function readPolicyView(
         bodies: true,
     })
     if (!view.population) throw new Error("ICM Core view omitted its named population")
-    const ownerState = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
+    // Keep inherited, memory-only normalization until the child's first write.
+    // Thereafter use the stored value from this CAS read, not stale entry memory.
+    const stored = view.state ? decodeIcmV2State(view.state) : null
+    const ownerState =
+        slot.ownerState.writerSessionID !== sessionID
+            ? (
+                  await loadIcmV2State(
+                      core,
+                      sessionID,
+                      selectedBoundary === "latest"
+                          ? view
+                          : await core.view(sessionID, { presented: false, boundary: "latest" }),
+                  )
+              ).state
+            : stored?.writerSessionID === sessionID
+              ? stored
+              : slot.ownerState
     const mapped = mapRows(sessionID, bodies, view.rows, ownerState.importedCompanions)
     for (const seq of mapped.skippedCompanions)
         logger.warn("ICM imported companion skipped; its current row shape does not prove a pair", {

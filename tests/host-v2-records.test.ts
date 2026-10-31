@@ -51,7 +51,7 @@ import {
 import { recomputeRecordIntegrity } from "../lib/state/migration"
 import { configuredTool, setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import { getFilePathsFromParameters } from "../lib/protected-file-patterns"
-import { encodeIcmV2State } from "../lib/host/v2/state"
+import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { CoreRecordReadRefusal, CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import { commitIcmV2State } from "../lib/host/v2/state-commit"
@@ -491,7 +491,12 @@ test("T-PV-8 imported ordinals, append stability, skill user hold and raw-only c
     assert.ok(
         isUserAuthoredMessage(next.rawMessages.find((message) => message.info.id === id("skill"))!),
     )
-    assert.equal(calls.length, 4)
+    assert.equal(
+        calls.length,
+        5,
+        "only the uninitialized entry additionally loads Core's latest normalization population",
+    )
+    assert.equal(calls.filter((call: any) => call.boundary === "latest").length, 1)
 })
 
 test("T-COMP-11 unknown meta and unresolved staging seq/call refuse visibly", async () => {
@@ -1123,6 +1128,11 @@ test("T-COMP-6/7 fresh state-only base and invocation-local basis; explicit refu
     )
     const fresh = await readPolicyView(core.domain, SESSION, state, config(), logger)
     assert.ok(fresh.basis.revision > before.basis.revision)
+    assert.equal(
+        state.ownerState.checkpointEpoch,
+        2,
+        "fresh CAS must carry the state from that same read",
+    )
     const finished = finishedOutput(fresh.basis, state, { kind: "prune" })
     const retained = [{ tool: "prune", marker: "queue fixture" }]
     state.policy!.stagedOps = retained as any
@@ -1162,6 +1172,12 @@ test("T-COMP-6/7 fresh state-only base and invocation-local basis; explicit refu
         (await core.domain.view(SESSION, { presented: false })).records.some(
             (entry) => entry.kind === "replace",
         ),
+    )
+    const saved = await core.domain.view(SESSION, { presented: false })
+    assert.equal(
+        decodeIcmV2State(saved.state!).checkpointEpoch,
+        2,
+        "a compiler batch must preserve the intervening state-only update",
     )
     await assert.rejects(
         bridge.commitPolicyGraph({

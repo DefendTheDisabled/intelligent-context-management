@@ -3686,7 +3686,7 @@ function removeSupersededTarget(state: SessionState, callID: string): Superseded
     return superseded
 }
 
-function rebuildStagedPrimaryTargets(state: SessionState): void {
+export function rebuildStagedPrimaryTargets(state: SessionState): void {
     state.stagedPrimaryTargets.clear()
     for (const op of state.stagedOps) {
         for (const callID of primaryTargetsFor(op)) {

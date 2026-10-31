@@ -1,6 +1,7 @@
 import type { ModelRef } from "./source"
+import { stripIcmMessageIdTags } from "../../messages/utils"
 
-/** TODO(C-8): wire this storage-strip helper at owner activation. No seam tracker. */
+/** S7 storage stripping. Core separately strips source presentation before records. */
 export interface CompletedText {
     readonly sessionID: string
     readonly agent: string
@@ -17,6 +18,11 @@ export interface TextCompletionHost {
         dispose(): Promise<void>
     }>
 }
-export function registerTextCompletion(_host: TextCompletionHost): never {
-    throw new Error("TODO(C-8): bind storage stripping to the shared tag grammar")
+export function registerTextCompletion(
+    host: TextCompletionHost,
+    ownsSession: (sessionID: string) => boolean,
+): Promise<{ dispose(): Promise<void> }> {
+    return host.hook("text.completed", (event) => {
+        if (ownsSession(event.sessionID)) event.text = stripIcmMessageIdTags(event.text)
+    })
 }

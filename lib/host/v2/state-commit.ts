@@ -27,10 +27,19 @@ export interface IcmV2StateCommitter<Result> {
     commit(sessionID: Session.ID, input: IcmV2StateCommitInput): Promise<Result>
 }
 
+/** Shared by state-only and compiler-batch writes; normalization belongs to load. */
+export function encodeIcmV2StateForSession(
+    sessionID: Session.ID,
+    state: IcmV2State,
+): EncodedIcmV2State {
+    return encodeIcmV2State({ ...state, writerSessionID: sessionID })
+}
+
 /**
  * One whole-batch CAS. Return Core's result unchanged, including every rejection;
  * never refresh base, retry, install local state or add presentation records.
- * A record-bearing compiler batch uses encodeIcmV2State in that same batch instead.
+ * Loaded state is already normalized and writer-stamped. A record-bearing compiler
+ * batch encodes that state in the same batch instead. Neither writer normalizes again.
  */
 export async function commitIcmV2State<Result>(
     context: IcmV2StateCommitter<Result>,
@@ -46,7 +55,7 @@ export async function commitIcmV2State<Result>(
         base: input.base,
         author: input.author,
         records: [],
-        state: encodeIcmV2State(input.state),
+        state: encodeIcmV2StateForSession(sessionID, input.state),
         ...(input.delta === undefined ? {} : { delta: input.delta }),
     })
 }
