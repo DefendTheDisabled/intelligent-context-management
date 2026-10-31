@@ -137,6 +137,27 @@ test("K-8 CAS conflict propagates the exact rejection once, without retry or a p
     assert.deepEqual(decodeIcmV2State(before.state), first)
 })
 
+test("K-8 state-only correction stores its opaque whole-view delta on the same commit", async () => {
+    const { core, invalidations } = await enrolled()
+    const before = await core.domain.view(SESSION, { presented: false })
+    const state = createIcmV2State()
+    state.stats.manageTokenCounter = 7
+    const delta = { counter: "fixture", before: 30, after: 23, net: 7 }
+    const result = await commitIcmV2State(core.domain, SESSION, {
+        base: before.revision,
+        author: { kind: "operator" },
+        state,
+        delta,
+    })
+    assert.equal(result.ok, true)
+    const after = await core.domain.view(SESSION, { presented: false, bodies: true })
+    assert.equal(after.commits.length, before.commits.length + 1)
+    assert.deepEqual(after.commits.at(-1)?.delta, delta)
+    assert.deepEqual(decodeIcmV2State(after.state), state)
+    assert.deepEqual(after.records, [])
+    assert.equal(invalidations(), 0)
+})
+
 test("K-8 invalid tool-call authors are refused by Core, not promoted to operator", async () => {
     const { core } = await enrolled()
     const before = core.drive.snapshot()

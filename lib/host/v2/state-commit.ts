@@ -18,6 +18,8 @@ export interface IcmV2StateCommitInput {
     readonly author: IcmV2StateAuthor
     readonly records: readonly []
     readonly state: EncodedIcmV2State
+    /** C-7 R-6: corrected whole-view valuation after Core normalization. */
+    readonly delta?: unknown
 }
 
 /** Use the context bound to this activation's plugin identity (§2.3). */
@@ -33,12 +35,18 @@ export interface IcmV2StateCommitter<Result> {
 export async function commitIcmV2State<Result>(
     context: IcmV2StateCommitter<Result>,
     sessionID: Session.ID,
-    input: { readonly base: number; readonly author: IcmV2StateAuthor; readonly state: IcmV2State },
+    input: {
+        readonly base: number
+        readonly author: IcmV2StateAuthor
+        readonly state: IcmV2State
+        readonly delta?: unknown
+    },
 ): Promise<Result> {
     return context.commit(sessionID, {
         base: input.base,
         author: input.author,
         records: [],
         state: encodeIcmV2State(input.state),
+        ...(input.delta === undefined ? {} : { delta: input.delta }),
     })
 }
