@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
+import type { LLMRequest, Message } from "@opencode/ai/effect"
 import c0Pin from "../c0-pin.json" with { type: "json" }
 import c0Fixtures from "../.c0/packages/core/test/acf/context/fixtures.json" with { type: "json" }
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
@@ -45,6 +46,8 @@ import {
 } from "../lib/config"
 
 type IsAny<T> = 0 extends 1 & T ? true : false
+type Equal<A, B> =
+    (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 type SourceKey = Sources extends ReadonlyMap<infer Key, unknown> ? Key : never
 const noAny: [IsAny<ProjectInput["request"]>, IsAny<SourceKey>, IsAny<View["revision"]>] = [
     false,
@@ -55,7 +58,9 @@ const anyControl: IsAny<any> = true
 // @ts-expect-error The confusable concrete revision is not any.
 const revisionControl: IsAny<View["revision"]> = true
 const registrationTypecheck: RegisterInput = FOUNDATION_OWNER
-void [noAny, anyControl, revisionControl, registrationTypecheck]
+const exactRequest: Equal<ProjectInput["request"], LLMRequest> = true
+const exactSourceKey: Equal<SourceKey, Message> = true
+void [noAny, anyControl, revisionControl, registrationTypecheck, exactRequest, exactSourceKey]
 
 test("C0 smoke: construct exported fake, register trivial owner and read a view", async () => {
     assert.equal(ICM_CONTEXT_API_VERSION, CONTEXT_API_VERSION)
