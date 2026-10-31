@@ -9,7 +9,7 @@ import { deriveCurrentCompressionSnapshot } from "../../state/current-compressio
 import { applyManagement } from "../../messages/apply-management"
 import { buildManagementActiveView } from "../../messages/target-classification"
 import { growManageableIdMap } from "../../messages/inject"
-import { classifyAsyncCallbacks } from "../../messages/async-task-return"
+import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { buildToolIdList, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
 import { isNativelyCompacted } from "../../shared-utils"
@@ -129,6 +129,10 @@ export async function readPolicyView(
     if (!view.population) throw new Error("ICM Core view omitted its named population")
     const ownerState = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
     const mapped = mapRows(sessionID, bodies, view.rows, ownerState.importedCompanions)
+    for (const seq of mapped.skippedCompanions)
+        logger.warn("ICM imported companion skipped; its current row shape does not prove a pair", {
+            seq,
+        })
     const policy = slot.policy
     const model =
         typeof selectedBoundary === "object" ? selectedBoundary : (newestAssistant?.model as any)
@@ -170,19 +174,34 @@ export async function readPolicyView(
         }
         throw error
     }
+    const classifications = classifyAsyncCallbacks(mapped.messages)
+    const withheldCalls = new Set<string>(),
+        withheldRegions = new Set<string>()
+    for (const entry of policyGraph.withholding) {
+        if (entry.masked || entry.record?.kind !== "replace") continue
+        const record = entry.record
+        if (record.field === "tool.output") withheldCalls.add(record.target.callID)
+        else if (record.field === "text") {
+            const shell = mapped.shells.get(record.target.messageID)
+            if (shell) withheldCalls.add(shell.callID)
+            const callback = classifications.get(record.target.messageID)
+            if (callback?.kind === "classified")
+                withheldRegions.add(
+                    asyncRegionKey({
+                        kind: "async-task-return-region",
+                        parentMessageId: record.target.messageID,
+                        partId: callback.witness.partId,
+                        region: callback.value.regionTag,
+                    }),
+                )
+        }
+    }
     slot.ownerState = ownerState
     policy.outputAuthority = policyGraph.graph
     policy.manage.regionRevisions = policyGraph.regions
     policy.manage.regionEvidence = policyGraph.evidence
-    policy.overflowWithheldCallIds = new Set(
-        policyGraph.withholding.flatMap((entry) =>
-            !entry.masked &&
-            entry.record?.kind === "replace" &&
-            entry.record.field === "tool.output"
-                ? [entry.record.target.callID]
-                : [],
-        ),
-    )
+    policy.overflowWithheldCallIds = withheldCalls
+    policy.overflowWithheldRegionKeys = withheldRegions
     const seqs = new Map(view.rows.map((row) => [row.id as string, row.seq]))
     policy.icmPopulation = {
         boundary: view.population.boundary,
@@ -255,7 +274,6 @@ export async function readPolicyView(
     buildToolIdList(policy, mapped.messages, logger, snapshot.view.omittedMessageIds)
     if (policy.contextAwareness.managementPhaseActive)
         growManageableIdMap(policy, config, logger, mapped.messages, active)
-    const classifications = classifyAsyncCallbacks(mapped.messages)
     const messages = structuredClone(mapped.messages)
     cleanSources(messages, view.template !== null)
     const renderConfig = {

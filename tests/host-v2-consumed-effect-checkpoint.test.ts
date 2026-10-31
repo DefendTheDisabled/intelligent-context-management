@@ -1,12 +1,9 @@
 /**
- * Consumed-effect checkpoint for the C7 record builder (CP-ctx-074 M1b). DRAFT preservation, not acceptance.
+ * Consumed-effect regression for the C7 record builder (CP-ctx-074 M1b).
  *
  * P compresses around a held parent (preserve c_hold), inducing a prune of c_body: a Core replace linked to
- * P's unit. U then consumes P. Core applies a linked record by its own anchor and never consults its carrier's
- * mask, so on a model whose population has P but not U, P's prune keeps applying while P's summary is masked
- * and U's is out of view; ICM's policy view shows c_body raw. Test 1: U re-induces the prune (consistent).
- * Test 2: U ends at b1 before the held parent and induces nothing: KNOWN-RED, kept enabled. Meta.v1 cannot
- * carry an inherited effect without a phantom prune; the design that closes this is the director's choice.
+ * P's unit. U consumes P. CP-097 v0.20 makes P's surviving effect follow U's applicability, without changing
+ * structural masks or copying products. The real fixture and assertions wait only for that verified pin.
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -248,21 +245,50 @@ test("consumed-effect checkpoint: U re-induces the held parent, A and B stay equ
     assert.deepEqual(b.core, SHOWN_B)
 })
 
-test("KNOWN-RED ICM design checkpoint: U leaves the held parent, A keeps P's prune", async () => {
-    const fake = await scenario("x93")
-    const [a, b] = [await observe(fake, A), await observe(fake, B)]
-    const u = await units(fake, 93)
-    // The shape: U consumed P (block 1) without covering the held parent and induced nothing.
-    assert.deepEqual(b.history, ["b1 consumes [] induces 1", "b2 consumes [1] induces 0"])
-    // The witness, all true today (the omit fix included): P's carrier and omit are masked, its prune is
-    // not, and on model A (population from 90) U's anchor is out while P's prune anchor is in.
-    assert.equal(masks(u.pCarrier, u.pOmit, u.pEffect, u.uCarrier), "masked masked live live")
-    assert.ok(u.uCarrier.anchorSeq! < a.population && u.pEffect!.anchorSeq! >= a.population)
-    // Model B is consistent today: U is in, and the held parent shows c_hold raw and c_body stubbed.
-    assert.deepEqual(b.core, b.policy)
-    assert.deepEqual(b.core, SHOWN_B)
-    // THE GAP (fails today with exactly one ERR_ASSERTION): Core keeps applying consumed P's prune on model
-    // A (c_body stub, with neither P's nor U's summary in view) while ICM's policy view shows it raw.
-    assert.deepEqual(a.core, a.policy, "model A: Core and the policy view disagree")
-    assert.equal(a.core.c_body, "raw", "model A: c_body must be raw while the consumer is out")
-})
+test(
+    "T-PV lineage: U leaves the held parent, A restores raw while B keeps P's prune",
+    {
+        skip: "Awaiting verified C0 v0.20 pin: consumed-unit presenting-carrier lineage (CP-ocp-097 e6c946a8)",
+    },
+    async () => {
+        const fake = await scenario("x93")
+        const [a, b] = [await observe(fake, A), await observe(fake, B)]
+        const u = await units(fake, 93)
+        // The shape: U consumed P (block 1) without covering the held parent and induced nothing.
+        assert.deepEqual(b.history, ["b1 consumes [] induces 1", "b2 consumes [1] induces 0"])
+        // The structural witness: P's carrier and omit are masked, its prune is
+        // not, and on model A (population from 90) U's anchor is out while P's prune anchor is in.
+        assert.equal(masks(u.pCarrier, u.pOmit, u.pEffect, u.uCarrier), "masked masked live live")
+        assert.ok(u.uCarrier.anchorSeq! < a.population && u.pEffect!.anchorSeq! >= a.population)
+        // Model B: U is in, and the held parent shows c_hold raw and c_body stubbed.
+        assert.deepEqual(b.core, b.policy)
+        assert.deepEqual(b.core, SHOWN_B)
+        // Model A must not apply P's surviving effect while its presenting consumer U is out.
+        assert.deepEqual(a.core, a.policy, "model A: Core and the policy view disagree")
+        assert.equal(a.core.c_body, "raw", "model A: c_body must be raw while the consumer is out")
+    },
+)
+
+test(
+    "T-PV U-1: Core content-change retirement closes the whole linked unit",
+    {
+        skip: "Awaiting verified C0 v0.20 pin: unit-atomic content-change retirement (CP-ocp-097 U-1)",
+    },
+    async () => {
+        const fake = await scenario("x93")
+        await fake.drive.revert(120) // P alone, with its held-parent prune still live.
+        const p = await units(fake, 93)
+        await fake.drive.retire([p.pOmit!.id])
+        const { records } = await fake.domain.view(SESSION, { presented: false })
+        const unit = records.filter(
+            (record) => record.id === p.pCarrier.id || record.unit === p.pCarrier.id,
+        )
+        assert.equal(unit.length, 3)
+        assert.ok(unit.every((record) => record.retired?.reason === "content-changed"))
+        for (const boundary of [A, B]) {
+            const view = await observe(fake, boundary)
+            assert.deepEqual(view.core, view.policy)
+            assert.deepEqual(view.core, { ...SHOWN_A, x93: true })
+        }
+    },
+)

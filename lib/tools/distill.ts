@@ -870,6 +870,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // count=N` counts), but the agent made a single decision, and `planGeneration`
                 // must date plan revisions rather than count staged records.
                 if (anySuccess) {
+                    policyView?.retainQueueBasis?.()
                     recomposeStagedPlan(
                         state,
                         messages,

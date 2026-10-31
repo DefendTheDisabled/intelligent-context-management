@@ -158,7 +158,9 @@ export async function executePruneOperation(
     // applies (protected tool, protected file path, protected user message, the §2.11 matrix)
     // is a fact about a tool output. Reusing it would mean disabling all of them.
     if (blockRefs.length > 0) {
-        return await stageBlockPrune(ctx, toolCtx, blockRefs, toolName, messages, compression.view.activeBlocks, invokingCallId)
+        const result = await stageBlockPrune(ctx, toolCtx, blockRefs, toolName, messages, compression.view.activeBlocks, invokingCallId)
+        policyView?.retainQueueBasis?.()
+        return result
     }
 
     // CP-040 §3.5.2 — REGION REFS SPLIT OUT HERE, INSIDE the body-tool path rather than beside
@@ -498,6 +500,7 @@ export async function executePruneOperation(
     // §5.3 row 1 — staging (and any supersession it performed) revises the plan. Recomposed ONCE
     // after both records are staged, never per record: the plan is a property of the whole
     // queue, and recomposing between them would price an intermediate state that never renders.
+    policyView?.retainQueueBasis?.()
     recomposeStagedPlan(state, messages, resolveQueueCurrencyIdentity(state, config, messages))
 
     // Skipped for a region-only call, and that is a determination rather than an omission —

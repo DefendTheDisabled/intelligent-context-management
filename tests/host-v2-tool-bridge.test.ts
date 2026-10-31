@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { pathToFileURL } from "node:url"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import type { StoredRow } from "../.c0/packages/plugin/src/promise/acf-context"
@@ -10,6 +11,7 @@ import { defaultConfig } from "../lib/config"
 import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
+import { mapRows } from "../lib/host/v2/evidence"
 import { createCompressTool } from "../lib/tools/compress"
 import { createExecuteTool } from "../lib/tools/execute"
 import {
@@ -159,6 +161,9 @@ async function toolCase(keepOnly: boolean, readFailure = false) {
     assert.equal(calls.length, 0, "staging never writes K-8")
     assert.equal((await domain.view(SESSION, { presented: false })).revision, beforeStage)
     assert.equal(state.stagedOps.length, 1)
+    const stagedBasis = slot.queueBasis
+    assert.ok(stagedBasis, "first successful staging retains its own fresh read")
+    assert.equal(stagedBasis.revision, beforeStage)
     failRead = readFailure
     let refusal: unknown
     try {
@@ -166,7 +171,7 @@ async function toolCase(keepOnly: boolean, readFailure = false) {
     } catch (error) {
         refusal = error
     }
-    return { core, state, calls, refusal, beforeStage }
+    return { core, state, calls, refusal, beforeStage, slot, stagedBasis, initial, cfg, logger }
 }
 
 test("C-7 keep-only kickoff anchors preserve the row and v1's before-anchor carrier order", async () => {
@@ -187,6 +192,39 @@ test("C-7 keep-only kickoff anchors preserve the row and v1's before-anchor carr
     assert.ok(
         carrierIndex >= 0 && carrierIndex < shown.findIndex((message) => message.id === "msg_goal"),
     )
+    const root = "C:/ai-work/DTD/context-management/intelligent-context-management/lib/"
+    const [oracle, factory] = await Promise.all([
+        import(pathToFileURL(`${root}messages/apply-management.ts`).href),
+        import(pathToFileURL(`${root}state/state.ts`).href),
+    ])
+    const state = factory.createSessionState(),
+        messages = structuredClone(goal.initial.rawMessages)
+    state.outputAuthority = structuredClone(goal.state.outputAuthority)
+    goal.cfg.tools.settings.appliedCallPlaceholders = false
+    oracle.applyManagement(state, goal.logger, goal.cfg, messages)
+    const presented = await goal.core.domain.view(SESSION, { presented: true, boundary: "latest" })
+    const actual = mapRows(SESSION, shown as any, presented.rows).messages
+    const canonical = (items: typeof messages) =>
+        items.map((message: any) => ({
+            id: /^(ctx_|msg_icm_summary_)/.test(message.info.id) ? "summary" : message.info.id,
+            parts: message.parts.flatMap((part: any) =>
+                part.type === "text"
+                    ? [{ type: "text", text: part.text }]
+                    : part.type === "tool"
+                      ? [{ type: "tool", tool: part.tool, callID: part.callID, state: part.state }]
+                      : [],
+            ),
+        }))
+    assert.deepEqual(
+        canonical(actual),
+        canonical(messages),
+        "direct canonical A1 before-kept-goal equality",
+    )
+    assert.equal(
+        goal.slot.queueBasis,
+        null,
+        "accepted execution releases the body-bearing queue basis",
+    )
     const control = await toolCase(false)
     assert.equal(control.refusal, undefined)
     assert.equal(control.state.stagedOps.length, 0)
@@ -200,4 +238,5 @@ test("C-7 failed execute read is pre-install refusal, keeps queue and settles re
     assert.equal(failed.calls.length, 0)
     assert.equal(failed.state.stagedOps.length, 1)
     assert.equal(failed.state.turnHasUnresolvedManagementRetry, true)
+    assert.equal(failed.slot.queueBasis, failed.stagedBasis)
 })

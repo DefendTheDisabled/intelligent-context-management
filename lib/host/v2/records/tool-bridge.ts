@@ -34,8 +34,16 @@ export function recordsToolBridge(
     },
 ): Required<Pick<ManageToolContext, "readPolicyView" | "commitPolicyGraph">> {
     return {
-        readPolicyView: (sessionID) =>
-            readPolicyView(core, sessionID as Session.ID, getSlot(sessionID), config, logger),
+        async readPolicyView(sessionID) {
+            const slot = getSlot(sessionID)
+            const view = await readPolicyView(core, sessionID as Session.ID, slot, config, logger)
+            return {
+                ...view,
+                retainQueueBasis() {
+                    slot.queueBasis = slot.policy!.stagedOps.length ? view.basis : null
+                },
+            }
+        },
         async commitPolicyGraph(input) {
             const slot = getSlot(input.sessionID),
                 basis = input.basis

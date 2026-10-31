@@ -60,6 +60,7 @@ import {
     callbackEnvelopePrefix,
     callbackEnvelopeSuffix,
     taskStartStubPrefix,
+    asyncRegionKey,
 } from "../lib/messages/async-task-return"
 import { classifyV2Callbacks } from "../lib/host/v2/async"
 
@@ -1716,3 +1717,132 @@ test(
         assert.equal((await equality(core, state)).snapshot.view.omittedMessageIds.size, 0)
     },
 )
+
+test("C-6 withholding decodes ordinary, synthetic-shell and native-region targets in cold forks", async () => {
+    const shellID = "sh_withholding_fixture"
+    const shellHead = `The following shell command was executed by the user:\n<shell id="${shellID}" state="completed" command="echo hi">\n`
+    const shellTail = "\n</shell>"
+    const rows = [
+        sourceRows()[0],
+        sourceRows()[1],
+        { ...nativeLaunch(), seq: 3 },
+        nativeCallback(),
+        row(6, "hold_shell", "shell", {
+            shellID,
+            command: "echo hi",
+            status: "exited",
+            exit: 0,
+            metadata: { background: true },
+            time: { created: 6, completed: 7 },
+            output: { output: "shell raw", cursor: 9, size: 9, truncated: false },
+        }),
+        row(7, "hold_result", "synthetic", {
+            text: shellHead + "shell raw" + shellTail,
+            metadata: { source: "shell", shellID, state: "completed" },
+        }),
+        { ...sourceRows()[2], seq: 10 },
+        { ...sourceRows()[3], seq: 12 },
+    ]
+    const core = await setup(rows)
+    const before = await readPolicyView(core.domain, SESSION, slot(), config(), logger)
+    const shellCall = before.basis.mapped.shells.get(id("hold_result"))!.callID
+    await commit(core, [
+        {
+            id: "withhold-tool",
+            kind: "replace",
+            field: "tool.output",
+            target: { messageID: id("body"), callID: "call_body_123" },
+            value: "tool notice",
+            recoverable: true,
+            meta: { v: 1, kind: "withholding", tier: "rerun-safe", withheldTokens: 1 },
+        },
+        {
+            id: "withhold-shell",
+            kind: "replace",
+            field: "text",
+            target: { messageID: id("hold_result") },
+            value: shellHead + "shell notice" + shellTail,
+            recoverable: true,
+            meta: {
+                v: 1,
+                kind: "withholding",
+                origin: "shell-result",
+                tier: "caution",
+                withheldTokens: 1,
+            },
+        },
+        {
+            id: "withhold-region",
+            kind: "replace",
+            field: "text",
+            target: { messageID: id("callback") },
+            value: nativeEnvelope("region notice"),
+            recoverable: true,
+            meta: {
+                v: 1,
+                kind: "withholding",
+                region: { seq: 4, tag: "task_result" },
+                withheldTokens: 1,
+            },
+        },
+    ])
+    const withheldSnapshot = core.drive.snapshot()
+    for (const child of [false, true]) {
+        const source = createFake([], { sessionID: SESSION, snapshot: withheldSnapshot })
+        const childID = "ses_withheld_child" as typeof SESSION
+        const fork = child
+            ? source.drive.fork({
+                  sessionID: childID,
+                  eventID: "evt_withheld",
+                  through: 12,
+                  failCallback: true,
+              })
+            : undefined
+        const target = fork
+            ? createFake([], { sessionID: childID, snapshot: fork.snapshot })
+            : source
+        const state = slot(),
+            sessionID = fork ? childID : SESSION
+        state.policy!.sessionId = sessionID
+        const read = await readPolicyView(target.domain, sessionID, state, config(), logger)
+        assert.deepEqual(
+            [...state.policy!.overflowWithheldCallIds].sort(),
+            ["call_body_123", shellCall].sort(),
+        )
+        const callbackID = fork ? new Map(fork.event.rows).get(id("callback"))! : id("callback")
+        const regionKey = asyncRegionKey({
+            kind: "async-task-return-region",
+            parentMessageId: callbackID,
+            partId: `${callbackID}#0`,
+            region: "task_result",
+        })
+        assert.deepEqual([...state.policy!.overflowWithheldRegionKeys], [regionKey])
+        assert.equal([...state.policy!.manageableIdMap.values()].includes(shellCall), false)
+        assert.equal([...state.policy!.manageableIdMap.values()].includes("call_body_123"), false)
+        assert.equal(
+            [...state.policy!.manageableIdMap.keys()].some((key) => key.endsWith("task_result")),
+            false,
+        )
+        assert.equal(
+            read.rawMessages
+                .flatMap((message) => message.parts)
+                .some((part) => part.type === "text" && part.text.includes("native body")),
+            true,
+        )
+        const view = await target.domain.view(sessionID, { presented: false })
+        assert.equal(
+            (
+                await target.domain.commit(sessionID, {
+                    base: view.revision,
+                    author: { kind: "operator" },
+                    records: [],
+                    retire: ["withhold-tool", "withhold-shell", "withhold-region"],
+                })
+            ).ok,
+            true,
+        )
+        await readPolicyView(target.domain, sessionID, state, config(), logger)
+        assert.equal(state.policy!.overflowWithheldCallIds.size, 0)
+        assert.equal(state.policy!.overflowWithheldRegionKeys.size, 0)
+    }
+})

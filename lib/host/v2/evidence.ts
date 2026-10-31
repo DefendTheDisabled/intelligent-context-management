@@ -28,6 +28,7 @@ export interface MappedRows {
     readonly rowByID: ReadonlyMap<string, CoreViewRow>
     readonly shells: Map<string, ShellResultSpan>
     readonly companions: ReadonlyMap<string, string>
+    readonly skippedCompanions: ReadonlySet<number>
 }
 const zero = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
 const base = (sessionID: string, row: StoredRow) => ({ sessionID, messageID: row.id })
@@ -282,6 +283,7 @@ export function mapRows(
     const bySeq = new Map<number, WithParts>()
     const shells = new Map<string, ShellResultSpan>()
     const companions = new Map<string, string>()
+    const skippedCompanions = new Set(importedCompanions)
     const messages: WithParts[] = []
     for (const row of rows) {
         const rowMeta = rowByID.get(row.id as any)
@@ -316,6 +318,7 @@ export function mapRows(
                 parent.parts.push(...mapped.parts)
                 bySeq.set(rowMeta.seq, parent)
                 companions.set(previous.id, row.id)
+                skippedCompanions.delete(rowMeta.seq)
                 continue
             }
             // A revert or a fork ending at the user row may remove the listed partner.
@@ -323,5 +326,5 @@ export function mapRows(
         bySeq.set(rowMeta.seq, mapped)
         messages.push(mapped)
     }
-    return { messages, bySeq, rowByID, shells, companions }
+    return { messages, bySeq, rowByID, shells, companions, skippedCompanions }
 }

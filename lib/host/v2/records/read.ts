@@ -438,30 +438,31 @@ export function readRecordGraph(
     return { graph, regions, evidence, carriers, appliedInputs, withholding }
 }
 
-/** Director's whole-unit rule. Kept units apply inside the checkpoint, not as policy blocks. */
+/** CP-097 v0.20 lineage. Kept units are checkpoint text, not addressable policy blocks. */
 export function policyRecords(view: CoreView): readonly CoreRecordView[] {
     if (!view.population) throw new Error("ICM policy view requires Core's population")
-    const carrierIDs = new Set<string>()
     const carriers = new Map(
         view.records
             .filter((entry) => !entry.retired && entry.kind === "carrier")
             .map((entry) => [entry.id, entry]),
     )
-    const roots = [...carriers.values()]
-        .filter(
-            (entry) =>
-                !entry.masked &&
-                entry.anchorSeq !== undefined &&
-                entry.anchorSeq >= view.population!.boundary,
-        )
-        .map((entry) => entry.id)
-    for (const id of roots) {
-        if (carrierIDs.has(id)) continue
-        const entry = carriers.get(id)
-        if (!entry) continue
-        carrierIDs.add(id)
-        roots.push(...entry.supersedes)
+    const atBoundary = (entry: CoreRecordView) =>
+        entry.anchorSeq !== undefined && entry.anchorSeq >= view.population!.boundary
+    const heads = [...carriers.values()].filter((entry) => !entry.masked)
+    const ancestors = (heads: readonly CoreRecordView[]) => {
+        const found = new Set<string>(),
+            pending = heads.map((entry) => entry.id)
+        for (const id of pending) {
+            if (found.has(id)) continue
+            const entry = carriers.get(id)
+            if (!entry) continue
+            found.add(id)
+            pending.push(...entry.supersedes)
+        }
+        return found
     }
+    const covered = ancestors(heads),
+        carrierIDs = ancestors(heads.filter(atBoundary))
     const candidates = new Map(
         view.records
             .filter(
@@ -471,7 +472,9 @@ export function policyRecords(view: CoreView): readonly CoreRecordView[] {
                         ? carrierIDs.has(entry.id)
                         : entry.record?.kind === "hideCarrier"
                           ? carrierIDs.has(entry.record.carrier)
-                          : entry.unit === undefined || carrierIDs.has(entry.unit)),
+                          : entry.unit === undefined ||
+                            carrierIDs.has(entry.unit) ||
+                            (!covered.has(entry.unit) && atBoundary(entry))),
             )
             .map((entry) => [entry.id, entry]),
     )

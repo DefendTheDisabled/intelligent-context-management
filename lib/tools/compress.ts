@@ -1070,6 +1070,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 throw new Error("Invalid ICM tool use; respect phase boundaries.")
             }
             const staged = stageOperation(state, stagedInput)
+            policyView?.retainQueueBasis?.()
             logger.debug("Operation staged", {
                 tool: "compress",
                 seq: staged.operation.seq,
