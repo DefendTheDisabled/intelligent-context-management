@@ -1,0 +1,44 @@
+import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
+import { encodeIcmV2State, type EncodedIcmV2State, type IcmV2State } from "./state"
+
+/**
+ * C-9 / §2.12–§2.14: tool-shell authority commands name their invoking call;
+ * user !-shell commands and /icm use operator; preRender/repair use preparation.
+ * Core validates and binds the author. Import has a separate, record-bearing path.
+ */
+export type IcmV2StateAuthor =
+    | { readonly kind: "tool-call"; readonly messageID: SessionMessage.ID; readonly callID: string }
+    | { readonly kind: "operator" }
+    | { readonly kind: "preparation" }
+
+/** The narrow, state-only subset of Core's CommitInput, not a second Core API. */
+export interface IcmV2StateCommitInput {
+    readonly base: number
+    readonly author: IcmV2StateAuthor
+    readonly records: readonly []
+    readonly state: EncodedIcmV2State
+}
+
+/** Use the context bound to this activation's plugin identity (§2.3). */
+export interface IcmV2StateCommitter<Result> {
+    commit(sessionID: Session.ID, input: IcmV2StateCommitInput): Promise<Result>
+}
+
+/**
+ * One whole-batch CAS. Return Core's result unchanged, including every rejection;
+ * never refresh base, retry, install local state or add presentation records.
+ * A record-bearing compiler batch uses encodeIcmV2State in that same batch instead.
+ */
+export async function commitIcmV2State<Result>(
+    context: IcmV2StateCommitter<Result>,
+    sessionID: Session.ID,
+    input: { readonly base: number; readonly author: IcmV2StateAuthor; readonly state: IcmV2State },
+): Promise<Result> {
+    return context.commit(sessionID, {
+        base: input.base,
+        author: input.author,
+        records: [],
+        state: encodeIcmV2State(input.state),
+    })
+}
