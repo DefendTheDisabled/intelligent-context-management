@@ -41,6 +41,9 @@ export const IcmV2StateSchema = z
         /** Largest issued block label; allocation and lifecycle writes land in C-8/C-9. */
         blockLabelHighWater: ordinal,
         accumulationEpochStart: ordinal.nullable(),
+        /** Last policy-reset compaction, in the writing session's sequence space. */
+        compactionProcessedSeq: ordinal.nullable().default(null),
+        writerSessionID: z.string().min(1).nullable().default(null),
         importProvenance: z
             .object({
                 icmVersion: z.string().min(1),
@@ -77,6 +80,8 @@ export function createIcmV2State(): IcmV2State {
         initControlRecord: null,
         blockLabelHighWater: 0,
         accumulationEpochStart: null,
+        compactionProcessedSeq: null,
+        writerSessionID: null,
         importedCompanions: [],
     }
 }
