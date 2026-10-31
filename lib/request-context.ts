@@ -17,6 +17,7 @@
  */
 
 import type { NoticeKind } from "./messages/notice"
+import { hostToolBinding } from "./host/tool-binding"
 
 export type RequestOnlyPolicy = "allow" | "refuse"
 
@@ -51,9 +52,21 @@ export interface RequestContext {
     /** H8's declaration function, valid only during this plugin's call. */
     declare?: PresentationDeclare
     purpose?: "prompt" | "compaction"
-    /** C-25: this request's post-discovery tool names, observed on v2's context event.
-     * Not a permission-rule cache. Absent preserves the v1 config-derived path. */
+    /** C-29: this request's observed post-discovery offer, empty included. */
     managementTools?: readonly string[]
+}
+
+export type ManagementToolsView =
+    | { readonly kind: "observed"; readonly names: readonly string[] }
+    | { readonly kind: "unobserved" }
+    | { readonly kind: "config" }
+
+/** No per-session host inference or cross-request cache: activation's host binding
+ * distinguishes v1's config path from v2's unobserved state, including after reset. */
+export function managementToolsView(ctx: RequestContext | undefined): ManagementToolsView {
+    const names = ctx?.managementTools
+    if (names !== undefined) return { kind: "observed", names }
+    return hostToolBinding().host === "v2" ? { kind: "unobserved" } : { kind: "config" }
 }
 
 const nonEmptyString = (value: unknown): value is string =>
