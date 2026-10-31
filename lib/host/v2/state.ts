@@ -93,5 +93,6 @@ export function decodeIcmV2State(value: unknown): IcmV2State {
     return IcmV2StateSchema.parse(envelope.blob)
 }
 
-// TODO(C-9): event-time state-only commits and restart re-derivation.
+// C-9's state-only writer is state-commit.ts; callers own event timing.
+// TODO(C-9): restart re-derivation.
 // No file I/O, per-step writes, phases, queue, grants, population or record bodies here.

@@ -9,6 +9,6 @@ try {
 } catch {
     throw new Error(
         `Missing or stale C0 export in ${fileURLToPath(new URL("..", import.meta.url))}. ` +
-            "Run `npm run c0:export` before the full tests or typecheck; an explicit pin and host repository may be supplied after --.",
+            "Run `npm run c0:export` before the full tests or typecheck; a new pin requires `-- <commit> <host Git repository> <Core results.json>`.",
     )
 }
