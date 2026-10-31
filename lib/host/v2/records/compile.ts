@@ -1,0 +1,482 @@
+import type { Session } from "@opencode/schema/session"
+import { randomUUID } from "node:crypto"
+import type { SessionMessage } from "@opencode/schema/session-message"
+import type { AsyncRegionJournal } from "../../../messages/async-task-return"
+import { asyncRegionKey, classifyAsyncCallbacks } from "../../../messages/async-task-return"
+import {
+    buildRawMessageIndex,
+    materializeActiveOutput,
+    resolveTargetIdentity,
+    REMOVED_TOOL_OUTPUT_REPLACEMENT,
+} from "../../../messages/active-representation"
+import { stableCanonicalJson, computeOrderedPartIdsFingerprint } from "../../../state/fingerprints"
+import type { OutputAuthorityCandidateGraph } from "../../../state/output-authority-candidate-graph"
+import { validateOutputAuthorityCandidateGraph } from "../../../state/output-authority-candidate-graph"
+import type { AuthoredMutationKey, ToolRevision, WithParts } from "../../../state/types"
+import type { PolicyBasis, RecordsSession } from "../policy-view"
+import { encodeIcmV2State, type IcmV2State } from "../state"
+import { commitIcmV2State } from "../state-commit"
+import { spliceShellBody } from "../shell-rows"
+import type { CoreAuthor, CoreCommit, CoreRecord, CoreResult, CoreView, RecordCore } from "./types"
+import type { IcmRecordMeta } from "./meta"
+import { CorePreInstallRefusal } from "./errors"
+
+export interface FinishedGraph {
+    readonly graph: OutputAuthorityCandidateGraph
+    readonly regions: AsyncRegionJournal
+    readonly state: IcmV2State
+    readonly delta?: unknown
+}
+export interface CompiledRecords {
+    readonly records: readonly CoreRecord[]
+    readonly supersede: readonly { readonly by: string; readonly ids: readonly string[] }[]
+    readonly units: readonly { readonly carrier: string; readonly records: readonly string[] }[]
+}
+const identity = (value: unknown): string => stableCanonicalJson(value)
+const authorIdentity = (key: AuthoredMutationKey | undefined): string =>
+    key ? identity([key.messageId, key.partId, key.callId]) : ""
+
+/** CP-097 v0.14: only new exact-unit effects link to their same-batch carrier. */
+function linkUnit(record: CoreRecord, unit: string | undefined): CoreRecord {
+    return unit &&
+        (record.kind === "omit" || record.kind === "replace" || record.kind === "dropItem")
+        ? { ...record, unit }
+        : record
+}
+
+/** R-4: a completed, v1-validated G′−G, never an interpretation of staged operations. */
+export function compileRecordChange(
+    basis: PolicyBasis,
+    finished: FinishedGraph,
+    author: CoreAuthor,
+): CompiledRecords {
+    const raw = buildRawMessageIndex(basis.mapped.messages)
+    validateOutputAuthorityCandidateGraph(finished.graph, raw)
+    const records: CoreRecord[] = [],
+        supersede: { by: string; ids: string[] }[] = [],
+        units: { carrier: string; records: string[] }[] = []
+    let next = 0
+    // A child's CAS revision is relational, not an ID namespace for copied records.
+    const batchID = randomUUID()
+    const newID = () => `icm_${batchID}_${++next}`
+    const bodyKeys = (record: CoreRecord): string[] => {
+        if (record.kind !== "replace" && record.kind !== "dropItem") return []
+        const target = "callID" in record.target ? record.target.callID : record.target.ordinal
+        return (record.kind === "dropItem" ? ["tool.input", "tool.output"] : [record.field]).map(
+            (field) => identity([record.target.messageID, target ?? null, field]),
+        )
+    }
+    const currentBodies = new Map<string, string>()
+    for (const entry of basis.view.records)
+        if (!entry.retired && !entry.masked && entry.record)
+            for (const key of bodyKeys(entry.record)) currentBodies.set(key, entry.id)
+    const seq = (messageID: string): number => {
+        const row = basis.mapped.rowByID.get(messageID)
+        if (!row) throw new Error(`ICM compiler row does not resolve: ${messageID}`)
+        return row.seq
+    }
+    const authored = (key: AuthoredMutationKey | undefined) => {
+        if (!key) return undefined
+        const message = raw.messagesById.get(key.messageId)
+        const part = message?.parts[key.partIndex]
+        if (!part || part.type !== "tool" || part.id !== key.partId || part.callID !== key.callId)
+            throw new Error("ICM compiler staging identity changed")
+        return { seq: seq(key.messageId), callId: key.callId }
+    }
+    const newest = basis.view.rows.at(-1)?.seq ?? -1
+    const bound =
+        author.kind === "tool-call"
+            ? seq(author.messageID)
+            : (basis.view.rows.findLast((entry) => {
+                  const message = raw.messagesById.get(entry.id)
+                  return (
+                      entry.type !== "assistant" ||
+                      (message?.info.role === "assistant" &&
+                          message.info.time.completed !== undefined)
+                  )
+              })?.seq ?? -1)
+    const maxTarget = author.kind === "tool-call" ? bound - 1 : bound
+    const ownerUnits = new Map<string, string>()
+    let hasNewLegacy = false
+    const carrierIDs = new Map(basis.history.carriers)
+    const previousBlocks = new Set(
+        basis.policyGraph.graph.records.map((record) =>
+            record.kind === "recorded-v6-exact-compress"
+                ? record.record.createdBlockId
+                : record.createdBlockId,
+        ),
+    )
+    const append = (record: CoreRecord, unit?: string) => {
+        if (author.kind === "tool-call")
+            record = { ...record, meta: { ...(record.meta as object), executor: author.callID } }
+        records.push(linkUnit(record, unit))
+        const keys = bodyKeys(record),
+            predecessors = [
+                ...new Set(
+                    keys.flatMap((key) =>
+                        currentBodies.has(key) ? [currentBodies.get(key)!] : [],
+                    ),
+                ),
+            ]
+        if (predecessors.length) supersede.push({ by: record.id, ids: predecessors })
+        for (const key of keys) currentBodies.set(key, record.id)
+        if (unit) units.find((entry) => entry.carrier === unit)!.records.push(record.id)
+    }
+    for (const wrapper of finished.graph.records) {
+        if (
+            previousBlocks.has(
+                wrapper.kind === "recorded-v6-exact-compress"
+                    ? wrapper.record.createdBlockId
+                    : wrapper.createdBlockId,
+            )
+        )
+            continue
+        if (wrapper.kind === "recorded-v6-exact-compress")
+            throw new Error("ICM compiler cannot create a recorded-v6 wrapper")
+        const record = wrapper
+        const stage = "authoredKey" in record ? authored(record.authoredKey) : undefined
+        const edgeIDs = (record.consumedBlocks ?? []).map((edge) => {
+            const found = carrierIDs.get(edge.blockId)
+            if (!found) throw new Error(`ICM compiler consumed block missing: b${edge.blockId}`)
+            return found
+        })
+        if (record.kind === "block-removal") {
+            // Core has one target per hideCarrier; one v1 block-removal may hide several.
+            for (const [edgeOrder, carrier] of edgeIDs.entries())
+                append({
+                    id: newID(),
+                    kind: "hideCarrier",
+                    carrier,
+                    meta: {
+                        v: 1,
+                        kind: "block-removal",
+                        blockId: record.createdBlockId,
+                        authored: stage,
+                        edgeOrder,
+                    } satisfies IcmRecordMeta,
+                })
+            continue
+        }
+        const carrier = newID()
+        carrierIDs.set(record.createdBlockId, carrier)
+        units.push({ carrier, records: [carrier] })
+        const meta: IcmRecordMeta = {
+            v: 1,
+            kind: record.kind,
+            blockId: record.createdBlockId,
+            ...(stage ? { authored: stage } : {}),
+        }
+        if (record.kind === "exact-compress") {
+            const selected = [
+                ...record.selectedSourceMessageIds,
+                ...record.outputEffects.map((effect) => effect.parentMessageId),
+                record.anchorMessageId,
+            ].map(seq)
+            meta.range = { startSeq: Math.min(...selected), endSeq: Math.max(...selected) }
+            meta.preserve = record.preserveEvidence.map((item) => ({
+                callId: item.callId,
+                parentSeq: seq(item.parentMessageId),
+                reason: item.reason,
+            }))
+            meta.effects = record.outputEffects.map((effect) => ({
+                callId: effect.callId,
+                parentSeq: seq(effect.parentMessageId),
+                disposition: effect.disposition,
+                ...(effect.disposition === "surviving-revision"
+                    ? { parentBases: effect.parentBases }
+                    : {}),
+            }))
+            ownerUnits.set(authorIdentity(record.authoredKey), carrier)
+            const omitted = new Set(
+                record.omittedMessageIds.flatMap((id) => [
+                    id,
+                    ...(basis.mapped.companions.has(id) ? [basis.mapped.companions.get(id)!] : []),
+                ]),
+            )
+            const all = [...omitted].map(seq)
+            if (all.length) {
+                const lo = Math.min(...all),
+                    hi = Math.max(...all)
+                if (hi > maxTarget) throw new Error("ICM compiler omit reaches its author")
+                if (omitted.has(basis.view.rows.at(-1)!.id))
+                    throw new Error("ICM compiler ordinary omit reaches newest row")
+                const keep = basis.view.rows
+                    .filter(
+                        (row) =>
+                            row.seq >= lo &&
+                            row.seq <= hi &&
+                            (row.keepOnly || !omitted.has(row.id)),
+                    )
+                    .map((row) => row.id as SessionMessage.ID)
+                append(
+                    {
+                        id: newID(),
+                        kind: "omit",
+                        intervals: [{ lo, hi }],
+                        keep,
+                        meta: { v: 1, kind: "exact-compress" } satisfies IcmRecordMeta,
+                    },
+                    carrier,
+                )
+            }
+        } else hasNewLegacy = true
+        append({
+            id: carrier,
+            kind: "carrier",
+            anchor: record.anchorMessageId as SessionMessage.ID,
+            text: record.storedSummary,
+            meta,
+        })
+        if (edgeIDs.length) supersede.push({ by: carrier, ids: edgeIDs })
+    }
+    const previousFloor = new Set(basis.policyGraph.graph.legacyCompressedMessageIds)
+    const floor = finished.graph.legacyCompressedMessageIds.filter((id) => !previousFloor.has(id))
+    if (floor.length) {
+        const omitted = new Set(
+            floor.flatMap((id) => [
+                id,
+                ...(basis.mapped.companions.has(id) ? [basis.mapped.companions.get(id)!] : []),
+            ]),
+        )
+        const seqs = [...omitted].map(seq),
+            lo = Math.min(...seqs),
+            hi = Math.max(...seqs)
+        if (hi > maxTarget || omitted.has(basis.view.rows.at(-1)!.id))
+            throw new Error("ICM compiler floor omit reaches its author or newest row")
+        append({
+            id: newID(),
+            kind: "omit",
+            intervals: [{ lo, hi }],
+            keep: basis.view.rows
+                .filter(
+                    (row) =>
+                        row.seq >= lo && row.seq <= hi && (row.keepOnly || !omitted.has(row.id)),
+                )
+                .map((row) => row.id as SessionMessage.ID),
+            meta: { v: 1, kind: "floor" },
+        })
+    }
+    for (const [callId, stream] of Object.entries(finished.graph.outputs.revisions)) {
+        const before = basis.policyGraph.graph.outputs.revisions[callId]?.revisions ?? []
+        const known = new Set(before.map(identity))
+        for (const revision of stream.revisions) {
+            if (known.has(identity(revision))) continue
+            if (revision.source === "migration-barrier")
+                throw new Error("ICM compiler does not author migration barriers")
+            const resolved = resolveTargetIdentity(raw, callId)
+            if (resolved.kind !== "present" || resolved.target.kind !== "terminal")
+                throw new Error(`ICM compiler target is not terminal: ${callId}`)
+            const target = resolved.target,
+                unit =
+                    revision.source === "compress-induced"
+                        ? ownerUnits.get(authorIdentity(revision.authoredKey))
+                        : undefined
+            if (
+                revision.source === "compress-induced" &&
+                !unit &&
+                !(revision.commit.kind === "legacy-unanchored" && hasNewLegacy)
+            )
+                throw new Error("ICM compiler induced revision has no new owner")
+            const meta: IcmRecordMeta = {
+                v: 1,
+                kind: "tool",
+                source: revision.source ?? "prune",
+                form:
+                    revision.representation.kind === "legacy-opaque"
+                        ? `legacy-${revision.representation.form}`
+                        : revision.representation.kind,
+                ...(authored(revision.authoredKey)
+                    ? { authored: authored(revision.authoredKey) }
+                    : {}),
+            }
+            const snapshot = {
+                raw,
+                compressionView: {
+                    omittedMessageIds: new Set<string>(),
+                    compressedParentCallIds: new Set<string>(),
+                    activeBlocks: new Map(),
+                },
+                withholdingView: {
+                    withheldCallIds: new Set<string>(),
+                    storageOnlyCallIds: new Set<string>(),
+                },
+                nativeCompactionView: { compactedCallIds: new Set<string>() },
+            }
+            const active = materializeActiveOutput({
+                identity: resolved,
+                journal: [revision],
+                snapshot,
+                fingerprintOrderedPartIds: computeOrderedPartIdsFingerprint,
+            })
+            const toolTarget = {
+                messageID: target.parentMessageId as SessionMessage.ID,
+                callID: callId,
+            }
+            if (active.kind === "journal-part-removed") {
+                append({ id: newID(), kind: "dropItem", target: toolTarget, meta }, unit)
+                continue
+            }
+            if (!("canonicalPart" in active))
+                throw new Error("ICM compiler revision has no canonical part")
+            const part = active.canonicalPart
+            const shell = basis.mapped.shells.get(target.parentMessageId)
+            if (shell) {
+                if (part.state.status !== "completed")
+                    throw new Error("ICM shell result is not completed")
+                const source = shell.head + (target.rawPart.state as any).output + shell.tail
+                append(
+                    {
+                        id: newID(),
+                        kind: "replace",
+                        target: { messageID: toolTarget.messageID },
+                        field: "text",
+                        value: spliceShellBody(
+                            source,
+                            shell.bodyStart,
+                            shell.bodyEnd,
+                            part.state.output,
+                        ),
+                        meta: {
+                            ...meta,
+                            origin: "shell-result",
+                            bodyStart: shell.bodyStart,
+                            bodyEnd: shell.bodyEnd,
+                        },
+                    },
+                    unit,
+                )
+            } else if (
+                active.kind === "journal-prune" &&
+                active.representation.kind !== "ordinary-stub"
+            ) {
+                append(
+                    {
+                        id: newID(),
+                        kind: "replace",
+                        target: toolTarget,
+                        field: "tool.input",
+                        value: structuredClone(part.state.input),
+                        meta,
+                    },
+                    unit,
+                )
+            } else {
+                if (part.state.status !== "completed")
+                    throw new Error("ICM output replacement is not completed")
+                append(
+                    {
+                        id: newID(),
+                        kind: "replace",
+                        target: toolTarget,
+                        field: "tool.output",
+                        value: part.state.output,
+                        meta,
+                    },
+                    unit,
+                )
+            }
+        }
+    }
+    const classifications = classifyAsyncCallbacks(basis.mapped.messages)
+    for (const message of basis.mapped.messages) {
+        const classification = classifications.get(message.info.id)
+        if (classification?.kind !== "classified") continue
+        const part = message.parts[0]
+        if (part.type !== "text") continue
+        const region = classification.value.regionTag
+        const key = asyncRegionKey({
+            kind: "async-task-return-region",
+            parentMessageId: message.info.id,
+            partId: part.id,
+            region,
+        })
+        const known = new Set((basis.policyGraph.regions[key] ?? []).map(identity))
+        for (const revision of finished.regions[key] ?? []) {
+            if (known.has(identity(revision))) continue
+            const product =
+                revision.representation.kind === "prune"
+                    ? REMOVED_TOOL_OUTPUT_REPLACEMENT
+                    : revision.representation.text
+            append({
+                id: newID(),
+                kind: "replace",
+                target: { messageID: message.info.id as SessionMessage.ID },
+                field: "text",
+                value:
+                    part.text.slice(0, classification.value.bodyStart) +
+                    product +
+                    part.text.slice(classification.value.bodyEnd),
+                meta: {
+                    v: 1,
+                    kind: "region",
+                    authored: authored(revision.authoredKey),
+                    source: revision.source,
+                    form: revision.representation.kind,
+                    region: { seq: seq(message.info.id), tag: region },
+                } satisfies IcmRecordMeta,
+            })
+        }
+    }
+    return { records, supersede, units }
+}
+
+export async function commitFinishedGraph(
+    core: RecordCore,
+    sessionID: Session.ID,
+    slot: RecordsSession,
+    basis: PolicyBasis,
+    finished: FinishedGraph,
+    author: CoreAuthor,
+    options: {
+        revalue: (view: CoreView) => Promise<{ state: IcmV2State; delta: unknown }>
+    },
+): Promise<{
+    result: CoreResult
+    correction?: CoreResult
+    normalizationError?: unknown
+    compiled: CompiledRecords
+}> {
+    let compiled: CompiledRecords
+    let batch: CoreCommit
+    try {
+        compiled = compileRecordChange(basis, finished, author)
+        batch = {
+            base: basis.revision,
+            author,
+            records: compiled.records,
+            supersede: compiled.supersede,
+            state: encodeIcmV2State(finished.state),
+            ...(finished.delta === undefined ? {} : { delta: finished.delta }),
+        }
+    } catch (error) {
+        throw new CorePreInstallRefusal(`ICM record compilation: ${String(error)}`)
+    }
+    const result = await core.commit(sessionID, batch)
+    if (!result.ok) return { result, compiled } // Neither queue nor policy state is touched.
+    slot.ownerState = finished.state
+    slot.latestViewRevision = result.revision
+    slot.queueBasis = null
+    if (!result.normalized?.length) return { result, compiled }
+    try {
+        const view = await core.view(sessionID, {
+            presented: false,
+            bodies: true,
+            boundary: basis.boundary,
+        })
+        const valued = await options.revalue(view)
+        const correction = await commitIcmV2State(core, sessionID, {
+            base: view.revision,
+            author,
+            state: valued.state,
+            delta: { correctsRevision: result.revision, value: valued.delta },
+        })
+        if (correction.ok) {
+            slot.ownerState = valued.state
+            slot.latestViewRevision = correction.revision
+        }
+        return { result, correction, compiled }
+    } catch (normalizationError) {
+        // The first commit has applied. A later failure cannot become a pre-install refusal.
+        return { result, normalizationError, compiled }
+    }
+}

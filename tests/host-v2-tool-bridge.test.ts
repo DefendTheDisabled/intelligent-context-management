@@ -1,0 +1,199 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import type { StoredRow } from "../.c0/packages/plugin/src/promise/acf-context"
+import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state"
+import { createSessionState } from "../lib/state/state"
+import { defaultConfig } from "../lib/config"
+import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
+import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
+import { createCompressTool } from "../lib/tools/compress"
+import { createExecuteTool } from "../lib/tools/execute"
+import {
+    establishExactAcceptedReading,
+    establishExactOwningCurrency,
+} from "./ordinary-epoch-fixture"
+import type { ManageToolContext } from "../lib/tools/types"
+import type { RecordCore, CoreCommit, CoreResult } from "../lib/host/v2/records/types"
+
+/** Real tool path; no SDK messages, sidecar save, model request or production enrollment. */
+async function toolCase(keepOnly: boolean, readFailure = false) {
+    const model = { providerID: "test", id: "model" }
+    const args = {
+        topic: "consolidate",
+        content: {
+            startId: "msg0000",
+            endId: "msg0002",
+            summary: "Consolidated findings and open questions. ".repeat(12),
+        },
+        preserve: [],
+    }
+    const tool = (id: string, name: string, input: object, running = false) => ({
+        type: "tool",
+        id,
+        name,
+        state: {
+            status: running ? "running" : "completed",
+            input,
+            ...(running
+                ? { metadata: {} }
+                : { content: [{ type: "text", text: "body ".repeat(600) }] }),
+        },
+        time: { created: 2, ...(running ? {} : { completed: 3 }) },
+    })
+    const row = (seq: number, id: string, type: string, extra: object): StoredRow => ({
+        seq,
+        message: decodeRow({
+            id,
+            type,
+            time: { created: seq, ...(type === "assistant" ? { completed: seq + 1 } : {}) },
+            ...(type === "assistant" ? { agent: "build", model } : {}),
+            ...extra,
+        }),
+    })
+    const rows = [
+        row(1, "msg_goal", "user", {
+            text: "Goal g1",
+            ...(keepOnly ? { metadata: { source: "goal", goalID: "g1" } } : {}),
+        }),
+        row(2, "msg_a1", "assistant", {
+            content: [tool("call_read_1", "read", { path: "src/a.ts" })],
+        }),
+        row(3, "msg_a2", "assistant", {
+            content: [{ type: "text", text: "Findings. ".repeat(100) }],
+        }),
+        row(4, "msg_instruction", "user", { text: "Please consolidate what we have." }),
+        row(5, "msg_stage", "assistant", { content: [tool("call_COMPRESS", "compress", args)] }),
+        row(6, "msg_execute", "assistant", {
+            time: { created: 6 },
+            content: [tool("call_EXECUTE", "execute-management", {}, true)],
+            tokens: { input: 10000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+        }),
+    ]
+    const core = createFake(rows, { sessionID: SESSION })
+    await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true, labels: null })
+    await core.drive.enroll(facts())
+    const calls: { input: CoreCommit; result: CoreResult }[] = []
+    const domain: RecordCore = {
+        ...core.domain,
+        commit: async (session, input) => {
+            const result = await core.domain.commit(session, input)
+            calls.push({ input, result })
+            return result
+        },
+    }
+    const logger = {
+        info() {},
+        debug() {},
+        error() {},
+        warn() {},
+        forSession() {
+            return logger
+        },
+    } as any
+    const cfg = structuredClone(defaultConfig)
+    cfg.manageNotification = "off"
+    cfg.contextAwareness.stepProtection = 0
+    cfg.stepProtection.enabled = false
+    cfg.compactionAuto = false
+    const slot = createIcmV2SessionState() as RecordsSession,
+        state = createSessionState()
+    slot.policy = state
+    state.sessionId = SESSION
+    state.agentName = "build"
+    state.contextAwareness.managementPhaseActive = true
+    state.contextAwareness.lastTokenCount = 10000
+    state.contextAwareness.usableCapacity = 20000
+    state.modelContextLimit = state.modelInputLimit = 20000
+    const identity = { providerId: "test", modelId: "model", apiModelId: "test-api" }
+    await establishExactOwningCurrency(state, ["msg_stage", "msg_execute"], identity)
+    const initial = await readPolicyView(domain, SESSION, slot, cfg, logger)
+    establishExactAcceptedReading(
+        state,
+        initial.rawMessages.find((message) => message.info.id === "msg_execute")!,
+        identity,
+    )
+    const bridge = recordsToolBridge(domain, () => slot, cfg, logger, {
+        revalue: async () => {
+            throw new Error("unexpected normalization")
+        },
+    })
+    let failRead = false
+    const ctx: ManageToolContext = {
+        client: {
+            session: {
+                messages: async () => {
+                    throw new Error("SDK messages called")
+                },
+                prompt: async () => {},
+            },
+            tui: { showToast: async () => {} },
+        } as any,
+        getState: () => state,
+        logger,
+        config: cfg,
+        workingDirectory: "",
+        commitPolicyGraph: bridge.commitPolicyGraph,
+        readPolicyView: async (session) => {
+            if (failRead) throw new Error("reader unavailable")
+            return bridge.readPolicyView(session)
+        },
+    }
+    const toolCtx = (messageID: string, callID: string) =>
+        ({
+            sessionID: SESSION,
+            messageID,
+            callID,
+            agent: "build",
+            directory: "",
+            worktree: "",
+            abort: new AbortController().signal,
+            metadata() {},
+            ask: async () => {},
+        }) as any
+    const beforeStage = (await domain.view(SESSION, { presented: false })).revision
+    await createCompressTool(ctx).execute(args, toolCtx("msg_stage", "call_COMPRESS"))
+    assert.equal(calls.length, 0, "staging never writes K-8")
+    assert.equal((await domain.view(SESSION, { presented: false })).revision, beforeStage)
+    assert.equal(state.stagedOps.length, 1)
+    failRead = readFailure
+    let refusal: unknown
+    try {
+        await createExecuteTool(ctx).execute({}, toolCtx("msg_execute", "call_EXECUTE"))
+    } catch (error) {
+        refusal = error
+    }
+    return { core, state, calls, refusal, beforeStage }
+}
+
+test("C-7 known keep-only carrier contract conflict refuses atomically; matched no-goal control executes", async () => {
+    const blocked = await toolCase(true)
+    assert.ok(blocked.refusal instanceof CorePreInstallRefusal)
+    assert.ok((blocked.refusal as CorePreInstallRefusal).detail.includes("keep-only-target"))
+    assert.equal(blocked.state.stagedOps.length, 1)
+    assert.equal(blocked.state.turnHasUnresolvedManagementRetry, true)
+    assert.equal(
+        (await blocked.core.domain.view(SESSION, { presented: false })).revision,
+        blocked.beforeStage,
+    )
+    assert.equal(
+        blocked.calls[0].input.records.find((record) => record.kind === "carrier")!.anchor,
+        "msg_goal",
+    )
+    const control = await toolCase(false)
+    assert.equal(control.refusal, undefined)
+    assert.equal(control.state.stagedOps.length, 0)
+    assert.equal(control.calls.length, 1)
+    assert.equal(control.calls[0].result.ok, true)
+})
+
+test("C-7 failed execute read is pre-install refusal, keeps queue and settles retry protection", async () => {
+    const failed = await toolCase(false, true)
+    assert.ok(failed.refusal instanceof CorePreInstallRefusal)
+    assert.equal(failed.calls.length, 0)
+    assert.equal(failed.state.stagedOps.length, 1)
+    assert.equal(failed.state.turnHasUnresolvedManagementRetry, true)
+})

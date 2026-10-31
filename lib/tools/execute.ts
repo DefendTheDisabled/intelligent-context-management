@@ -1,4 +1,5 @@
 import { tool } from "@opencode-ai/plugin"
+import { CorePreInstallRefusal } from "../host/v2/records/errors"
 import { guardQueueApplication, prepareApplicationBaseline } from "./guarded-queue-accounting"
 import { REMOVAL_GUARD_QUALIFIER, type RemovalAdjustment } from "../accounting/removal-guard"
 import type { ManageToolContext } from "./types"
@@ -54,6 +55,7 @@ import {
 const EXECUTE_MANAGEMENT_DESCRIPTION = loadPrompt("execute-management-tool-spec")
 
 interface ExplicitQueueCandidate {
+    authorCallID?: string
     now: number
     prepared: CommitReadyQueueApplication
     bound: BoundCommit | null
@@ -167,12 +169,10 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 // naming because §6.1 step (4) is "revalidate generation / RAW IDENTITY" and
                 // the raw half is therefore a snapshot taken before exclusion begins rather
                 // than a reading taken under it.
-                const messagesResponse = await client.session.messages({
-                    path: { id: sessionId },
-                })
-                const messages: WithParts[] = messagesResponse.data || messagesResponse
-                const owner =
-                    messages.find((message) => message.info.id === toolCtx.messageID) ?? null
+                let policyView: Awaited<ReturnType<NonNullable<ManageToolContext["readPolicyView"]>>> | undefined
+                const messagesResponse = ctx.readPolicyView ? [] : await client.session.messages({ path: { id: sessionId } })
+                let messages: WithParts[] = messagesResponse.data || messagesResponse
+                let owner = messages.find((message) => message.info.id === toolCtx.messageID) ?? null
                 const requireOwningCurrency = (): void => {
                     if (!owningRequestMatchesReading(state, toolCtx.messageID, owner)) {
                         throw new Error(
@@ -185,7 +185,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         )
                     }
                 }
-                requireOwningCurrency()
+                if (!ctx.readPolicyView) requireOwningCurrency()
 
                 // CP-038 §2.14 / DD-61 `required` half — ML-3 COMPLETE: prepare → persist →
                 // install, all inside the session's exclusive critical section. CP-052 BIR-1
@@ -234,7 +234,16 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 )
 
                 const durableMutation = {
-                    prepare: (): ExplicitQueueCandidate => {
+                    prepare: async (): Promise<ExplicitQueueCandidate> => {
+                        if (ctx.readPolicyView) {
+                            try { policyView = await ctx.readPolicyView(sessionId) }
+                            catch (error) {
+                                if (error instanceof CorePreInstallRefusal) throw error
+                                throw new CorePreInstallRefusal(`ICM policy read failed before execution: ${String(error)}`)
+                            }
+                            messages = policyView.rawMessages
+                            owner = messages.find((message) => message.info.id === toolCtx.messageID) ?? null
+                        }
                         // The lane/fetch awaits may admit auxiliary hooks or a new reading. Recheck
                         // the SAME invocation's evidence before allocating/preparing any candidate.
                         requireOwningCurrency()
@@ -392,6 +401,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                 messages,
                             )
                             return {
+                                authorCallID: authoredKey?.callId ?? invokingCallId,
                                 now,
                                 prepared: commitPrepared,
                                 bound,
@@ -423,7 +433,12 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             throw error
                         }
                     },
-                    persist: async ({ projected }: ExplicitQueueCandidate) => {
+                    persist: async ({ projected, effects, authorCallID }: ExplicitQueueCandidate) => {
+                        if (ctx.commitPolicyGraph) {
+                            await ctx.commitPolicyGraph({ sessionID: sessionId, projected, effects,
+                                authorMessageID: toolCtx.messageID, callID: authorCallID ?? "", basis: policyView?.basis })
+                            return
+                        }
                         // `saveSessionState` never rejects, so its boolean IS the signal — but
                         // that boolean is FALSE for two structurally different situations and
                         // only one of them is a durable-persistence failure:
@@ -592,7 +607,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 // only the error whose type proves pre-install failure takes the full path;
                 // everything else keeps the prior behaviour until its own disposition is
                 // established.
-                if (error instanceof QueuePersistFailedError) {
+                if (error instanceof QueuePersistFailedError || error instanceof CorePreInstallRefusal) {
+                    if (error instanceof CorePreInstallRefusal) logger.warn("Management commit refused", { detail: error.detail, toldTheAgent: error.message })
                     withdrawUnlandedDegrade()
                     settleFailedManagementAttempt(state, logger, { stage: "persist", error })
                 } else {
