@@ -1,4 +1,5 @@
 import { tool } from "@opencode-ai/plugin"
+import { configuredTool, semanticToolInList } from "../host/tool-binding"
 import type { CompressToolArgs, BoundaryReference } from "./compress-utils"
 import type { ManageToolContext } from "./types"
 import type {
@@ -194,16 +195,17 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 validateCompressArgs(compressArgs)
 
                 // 2. Fetch raw messages
-                const rawMessages = await fetchSessionMessages(client, sessionId)
+                const policyView = await ctx.readPolicyView?.(sessionId)
+                const rawMessages = policyView?.rawMessages ?? await fetchSessionMessages(client, sessionId)
 
-                await ensureSessionInitialized(state, sessionId, logger, rawMessages)
+                if (!policyView) await ensureSessionInitialized(state, sessionId, logger, rawMessages)
 
             // 3. Assign message refs (ensures refs are current).
             // CP-ctx-065 P19 — this fetch IS the full stored history, so a numbered message it no
             // longer holds was deleted (`/undo`); rebuild the numbering from it before numbering
             // anything new, exactly as the transform and a restart do. A history holding a
             // completed native compaction is never read as deletion (CP-ctx-068 R3 owns that).
-            if (isFullStoredHistory(rawMessages)) {
+            if (!policyView && isFullStoredHistory(rawMessages)) {
                 const rebuild = rebuildNumberingIfDeleted(state, rawMessages)
                 if (rebuild) {
                     logger.info("Message numbering rebuilt from stored history", {
@@ -214,7 +216,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     })
                 }
             }
-            assignMessageRefs(state, rawMessages)
+            if (!policyView) assignMessageRefs(state, rawMessages)
 
             // CP-ctx-054 §4.6 — delivery chronology is absolute over the full current raw
             // transcript, before either range boundary narrows the operation. The CP-051
@@ -229,7 +231,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 rawMessages,
             )
             const compressionOmittedMessageIds = compressionSnapshotForStage.view.omittedMessageIds
-            const absoluteChronology = stepChronology(
+            const absoluteChronology = policyView?.chronology ?? stepChronology(
                 state,
                 rawMessages,
                 compressionOmittedMessageIds,
@@ -364,7 +366,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 }
             }
 
-            const compressProtectsTask = protectedTools.includes("task")
+            const compressProtectsTask = semanticToolInList(protectedTools, "task")
 
             // File and step holds are representation-independent hard holds, not authority
             // grants. Derive them from raw in-range parts exactly once. File paths come directly
@@ -424,7 +426,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 if (
                     hardHeldToolIds.has(toolCallId) ||
                     (toolName &&
-                        protectedTools.includes(toolName) &&
+                        configuredTool(protectedTools, toolName) &&
                         !state.allPromoted &&
                         !state.promotedCallIds.has(toolCallId))
                 ) {
@@ -460,7 +462,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 const toolName = rawIndexForStageGuards.toolsByCallId.get(toolCallId)?.tool
                 if (
                     toolName &&
-                    protectedTools.includes(toolName) &&
+                    configuredTool(protectedTools, toolName) &&
                     !state.allPromoted &&
                     !state.promotedCallIds.has(toolCallId)
                 ) {
@@ -1138,7 +1140,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // `saveSessionState` never rejects, so the former `.catch()` was dead code. Staging
             // already applied in memory, so a failed write must not fail the tool call — surface
             // it and re-arm the coalesced flush instead of diverging from disk permanently.
-            if (!(await saveSessionState(state, logger, rawMessages))) {
+            if (!policyView && !(await saveSessionState(state, logger, rawMessages))) {
                 logger.error("Failed to persist state", { sessionId: state.sessionId })
                 markPersistPending(state, "compress-stage-save-failed")
             }
@@ -1312,7 +1314,7 @@ export function collectRemovedMass(
                 )
                 contents.push(...presented)
                 ordinaryContents.push(...presented)
-                toolCount++
+                if (!p.state?.metadata?.icmCounted) toolCount++
             }
         }
     }

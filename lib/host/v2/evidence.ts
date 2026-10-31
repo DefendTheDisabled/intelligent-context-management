@@ -1,4 +1,10 @@
-/** Raw-row vocabulary retained from P. No source-selection/stock fallback on 3.x. */
+import type { Message, Part, ToolPart, UserMessage } from "@opencode-ai/sdk/v2"
+import type { WithParts } from "../../state/types"
+import type { CoreViewRow } from "./records/types"
+import { shellResultSpan, type ShellResultSpan } from "./shell-rows"
+import { reasoningAsText } from "./replay"
+
+/** Decoded raw-row vocabulary. No selection, replay, storage or stock fallback here. */
 export interface StoredRow {
     readonly id: string
     readonly type: string
@@ -7,5 +13,315 @@ export interface StoredRow {
     readonly [field: string]: unknown
 }
 
-// TODO(C-6): map Core's raw bodies plus record readback into the policy view.
-// Deliberately no reader or partial mapping here: it must not recreate P's selection.
+export const object = (value: unknown): value is Record<string, any> =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+
+/** Effect DateTime.Utc exposes epochMilliseconds; encoded fixtures use numbers. */
+export const millis = (value: unknown): number => {
+    if (typeof value === "number") return value
+    if (object(value) && typeof value.epochMilliseconds === "number") return value.epochMilliseconds
+    throw new Error("ICM raw row has an unsupported timestamp")
+}
+export interface MappedRows {
+    readonly messages: WithParts[]
+    readonly bySeq: ReadonlyMap<number, WithParts>
+    readonly rowByID: ReadonlyMap<string, CoreViewRow>
+    readonly shells: Map<string, ShellResultSpan>
+    readonly companions: ReadonlyMap<string, string>
+}
+const zero = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+const base = (sessionID: string, row: StoredRow) => ({ sessionID, messageID: row.id })
+const text = (
+    sessionID: string,
+    row: StoredRow,
+    index: string | number,
+    value: string,
+    synthetic = false,
+): Part => ({
+    ...base(sessionID, row),
+    id: `${row.id}#${index}`,
+    type: "text",
+    text: value,
+    ...(synthetic ? { synthetic: true } : {}),
+})
+const info = (sessionID: string, row: StoredRow): UserMessage => ({
+    id: row.id,
+    sessionID,
+    role: "user",
+    time: { created: millis(row.time!.created) },
+    agent: "",
+    model: { providerID: "", modelID: "" },
+})
+
+function tool(sessionID: string, row: StoredRow, item: any, index: number): ToolPart {
+    const state = item.state
+    const content: any[] = state.content ?? []
+    const output = content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n\n")
+    const attachments = content.flatMap((part, n) =>
+        part.type === "file"
+            ? [
+                  {
+                      ...base(sessionID, row),
+                      id: `${row.id}#${index}#${n}`,
+                      type: "file",
+                      mime: part.mime,
+                      url: part.uri,
+                      ...(part.name ? { filename: part.name } : {}),
+                  },
+              ]
+            : [],
+    )
+    const time = {
+        start: millis(item.time?.ran ?? item.time?.created ?? row.time!.created),
+        end: millis(item.time?.completed ?? row.time!.completed ?? row.time!.created),
+    }
+    const common = { input: state.input ?? {}, metadata: state.metadata ?? {}, time }
+    const mapped =
+        state.status === "completed"
+            ? { ...common, status: "completed", output, title: "", attachments }
+            : state.status === "error"
+              ? {
+                    ...common,
+                    status: "error",
+                    error: state.error.message,
+                    metadata: {
+                        ...common.metadata,
+                        ...(state.error.type === "tool.interrupted" ? { interrupted: true } : {}),
+                        icmErrorContent: output,
+                        icmErrorAttachments: attachments,
+                    },
+                }
+              : state.status === "running"
+                ? { ...common, status: "running", time: { start: time.start } }
+                : {
+                      status: "pending",
+                      input: {},
+                      raw: typeof state.input === "string" ? state.input : "",
+                  }
+    return {
+        ...base(sessionID, row),
+        id: `${row.id}#${index}`,
+        type: "tool",
+        callID: item.id,
+        tool: item.name,
+        state: mapped,
+        ...(item.executed === true ? { metadata: { providerExecuted: true } } : {}),
+    } as ToolPart
+}
+
+export function mapRow(
+    sessionID: string,
+    row: StoredRow,
+    shell?: ShellResultSpan,
+): WithParts | undefined {
+    const user = (parts: Part[]): WithParts => ({ info: info(sessionID, row), parts })
+    switch (row.type) {
+        case "user": {
+            const files = Array.isArray(row.files) ? row.files : []
+            const skills = Array.isArray(row.skills) ? row.skills : []
+            return user([
+                ...skills.map((skill: any, n) => text(sessionID, row, n, skill.text, true)),
+                text(sessionID, row, skills.length, String(row.text ?? "")),
+                ...files.map(
+                    (file: any, n): Part => ({
+                        ...base(sessionID, row),
+                        id: `${row.id}#${skills.length + n + 1}`,
+                        type: "file",
+                        mime: file.mime,
+                        ...(file.name ? { filename: file.name } : {}),
+                        url:
+                            file.source?.type === "uri"
+                                ? file.source.uri
+                                : `data:${file.mime};base64,${file.data ?? ""}`,
+                    }),
+                ),
+            ])
+        }
+        case "synthetic": {
+            if (shell)
+                return {
+                    info: {
+                        id: row.id,
+                        sessionID,
+                        role: "assistant",
+                        time: { created: millis(row.time!.created) },
+                        parentID: "",
+                        modelID: "",
+                        providerID: "",
+                        mode: "",
+                        agent: "",
+                        path: { cwd: "", root: "" },
+                        cost: 0,
+                        tokens: zero,
+                    },
+                    parts: [
+                        {
+                            ...base(sessionID, row),
+                            id: `${row.id}#shell`,
+                            type: "tool",
+                            tool: "shell",
+                            callID: shell.callID,
+                            state: {
+                                status: "completed",
+                                input: { command: shell.command },
+                                output: String(row.text).slice(shell.bodyStart, shell.bodyEnd),
+                                title: "",
+                                time: {
+                                    start: millis(row.time!.created),
+                                    end: millis(row.time!.created),
+                                },
+                                metadata: { icmCounted: { head: shell.head, tail: shell.tail } },
+                            },
+                        } as ToolPart,
+                    ],
+                }
+            const message = user([text(sessionID, row, 0, String(row.text ?? ""), true)])
+            const notice = row.metadata?.stored_notice
+            if (
+                object(notice) &&
+                typeof notice.producer === "string" &&
+                typeof notice.key === "string"
+            )
+                Object.assign(message.info, { notice: { ...notice, kind: notice.kind ?? "event" } })
+            return message
+        }
+        case "skill":
+            return user([text(sessionID, row, 0, String(row.text ?? ""))])
+        case "location-switched":
+            return user([
+                text(
+                    sessionID,
+                    row,
+                    0,
+                    `The working directory has been changed to ${String((row.location as any)?.directory ?? "")}.`,
+                ),
+            ])
+        case "assistant": {
+            const model = row.model as any
+            const parts: Part[] = [
+                { ...base(sessionID, row), id: `${row.id}#step-start`, type: "step-start" },
+            ]
+            for (const [n, item] of (row.content as any[]).entries()) {
+                if (item.type === "tool") parts.push(tool(sessionID, row, item, n))
+                else if (item.type === "text" || item.type === "reasoning")
+                    parts.push({
+                        ...base(sessionID, row),
+                        id: `${row.id}#${n}`,
+                        type: item.type,
+                        text: item.text,
+                        ...(item.native !== undefined ? { metadata: { native: item.native } } : {}),
+                    } as Part)
+            }
+            if (row.time!.completed !== undefined)
+                parts.push({
+                    ...base(sessionID, row),
+                    id: `${row.id}#step-finish`,
+                    type: "step-finish",
+                    reason: String(row.finish ?? ""),
+                    cost: Number(row.cost ?? 0),
+                    tokens: (row.tokens ?? zero) as any,
+                })
+            return {
+                info: {
+                    id: row.id,
+                    sessionID,
+                    role: "assistant",
+                    time: {
+                        created: millis(row.time!.created),
+                        ...(row.time!.completed === undefined
+                            ? {}
+                            : { completed: millis(row.time!.completed) }),
+                    },
+                    parentID: "",
+                    modelID: model.id,
+                    providerID: model.providerID,
+                    mode: String(row.agent),
+                    agent: String(row.agent),
+                    path: { cwd: "", root: "" },
+                    tokens: row.tokens ?? zero,
+                    cost: row.cost ?? 0,
+                    ...(row.error
+                        ? {
+                              error: {
+                                  name: "UnknownError",
+                                  data: { message: String((row.error as any).message ?? "") },
+                              },
+                          }
+                        : {}),
+                } as Message,
+                parts,
+            }
+        }
+        case "compaction":
+            return row.status === "completed"
+                ? user([
+                      {
+                          ...base(sessionID, row),
+                          id: `${row.id}#compaction`,
+                          type: "compaction",
+                          auto: row.reason === "auto",
+                      },
+                      text(sessionID, row, 0, String(row.summary ?? "")),
+                  ])
+                : undefined
+        default:
+            return undefined // Core's carried/control rows remain raw, never recreated by ICM.
+    }
+}
+
+export function mapRows(
+    sessionID: string,
+    rows: readonly StoredRow[],
+    metadata: readonly CoreViewRow[],
+    importedCompanions: readonly number[] = [],
+): MappedRows {
+    const rowByID = new Map(metadata.map((row) => [row.id, row]))
+    const bySeq = new Map<number, WithParts>()
+    const shells = new Map<string, ShellResultSpan>()
+    const companions = new Map<string, string>()
+    const messages: WithParts[] = []
+    for (const row of rows) {
+        const rowMeta = rowByID.get(row.id as any)
+        if (!rowMeta) throw new Error(`ICM raw read and view disagree on row ${row.id}`)
+        const span = shellResultSpan(row, rows)
+        if (span) shells.set(row.id, span)
+        const mapped = mapRow(sessionID, row, span)
+        if (!mapped) continue
+        mapped.host = {
+            row: {
+                id: row.id,
+                type: row.type,
+                metadata: row.metadata,
+                nativeWindow:
+                    row.type === "compaction" &&
+                    object(row.native) &&
+                    row.native.messages !== undefined,
+                reasoningAsText: row.type === "assistant" && reasoningAsText(row),
+                textPartID: `${row.id}#${row.type === "user" && Array.isArray(row.skills) ? row.skills.length : 0}`,
+                ...(typeof row.description === "string" ? { description: row.description } : {}),
+            },
+        }
+        if (importedCompanions.includes(rowMeta.seq)) {
+            const previous = metadata.find((item) => item.seq === rowMeta.seq - 1)
+            const parent = previous && bySeq.get(previous.seq)
+            if (
+                row.type === "synthetic" &&
+                rowMeta.ordinal === undefined &&
+                previous?.type === "user" &&
+                parent
+            ) {
+                parent.parts.push(...mapped.parts)
+                bySeq.set(rowMeta.seq, parent)
+                companions.set(previous.id, row.id)
+                continue
+            }
+            // A revert or a fork ending at the user row may remove the listed partner.
+        }
+        bySeq.set(rowMeta.seq, mapped)
+        messages.push(mapped)
+    }
+    return { messages, bySeq, rowByID, shells, companions }
+}

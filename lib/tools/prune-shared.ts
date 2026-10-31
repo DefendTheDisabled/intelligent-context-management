@@ -140,18 +140,17 @@ export async function executePruneOperation(
     }
 
     // Fetch messages to calculate tokens and find current agent
-    const messagesResponse = await client.session.messages({
-        path: { id: sessionId },
-    })
+    const policyView = await ctx.readPolicyView?.(sessionId)
+    const messagesResponse = policyView?.rawMessages ?? await client.session.messages({ path: { id: sessionId } })
     const messages: WithParts[] = messagesResponse.data || messagesResponse
 
-    await ensureSessionInitialized(state, sessionId, logger, messages)
+    if (!policyView) await ensureSessionInitialized(state, sessionId, logger, messages)
     const compression = deriveCurrentCompressionSnapshot(state, messages)
     const compressionOmittedMessageIds = compression.view.omittedMessageIds
     // Cache valuation already covers the raw tool population. Share that same table with
     // body resolution instead of replaying/materializing the requested subset again.
     const activeView = buildManagementActiveView(state, messages, compression.raw.orderedToolCallIds, undefined, compression)
-    syncToolCache(state, config, logger, messages, compressionOmittedMessageIds, activeView)
+    if (!policyView) syncToolCache(state, config, logger, messages, compressionOmittedMessageIds, activeView)
 
     // CP-033 §4.5 — the block domain has its own resolution, its own guards and its own result
     // line. It is NOT folded into the loop below: that loop resolves through `manageableIdMap`
@@ -266,7 +265,7 @@ export async function executePruneOperation(
         // C1 fix: honor allPromoted (reset) and promotedCallIds (promotion)
         const allProtectedTools = config.tools.settings.protectedTools
         if (
-            allProtectedTools.includes(metadata.tool) &&
+            configuredTool(allProtectedTools, metadata.tool) &&
             !state.allPromoted &&
             !state.promotedCallIds.has(callId)
         ) {
@@ -280,7 +279,7 @@ export async function executePruneOperation(
                 message: authorityReject(
                     ref,
                     config.contextAwareness.promotion.enabled,
-                    config.tools.compress.protectedTools.includes(metadata.tool),
+                    configuredTool(config.tools.compress.protectedTools, metadata.tool),
                 ),
             })
             continue
@@ -337,7 +336,7 @@ export async function executePruneOperation(
                 message: authorityReject(
                     ref,
                     config.contextAwareness.promotion.enabled,
-                    config.tools.compress.protectedTools.includes(metadata.tool),
+                    configuredTool(config.tools.compress.protectedTools, metadata.tool),
                 ),
             })
             continue
@@ -371,9 +370,9 @@ export async function executePruneOperation(
                   regionRefs,
                   skipped,
                   logger,
-                  config.tools.settings.protectedTools.includes("task"),
+                  semanticToolInList(config.tools.settings.protectedTools, "task"),
                   config.contextAwareness.promotion.enabled,
-                  config.tools.compress.protectedTools.includes("task"),
+                  semanticToolInList(config.tools.compress.protectedTools, "task"),
                   config,
               )
 
@@ -560,7 +559,7 @@ export async function executePruneOperation(
     // serialized. Awaited + checked (CP-038 §2.14 / DD-61 `required` half): `saveSessionState`
     // never rejects, so the former `.catch()` was dead code. Staging already applied in memory,
     // so a failed write must not fail the tool call — surface it and re-arm the coalesced flush.
-    if (!(await saveSessionState(state, logger, messages))) {
+    if (!policyView && !(await saveSessionState(state, logger, messages))) {
         logger.error("Failed to persist state", { sessionId: state.sessionId })
         markPersistPending(state, "prune-stage-save-failed")
     }
@@ -874,10 +873,11 @@ async function stageBlockPrune(
 
     const result = resultLines.join("\n")
 
-    if (!(await saveSessionState(state, logger, messages))) {
+    if (!ctx.readPolicyView && !(await saveSessionState(state, logger, messages))) {
         logger.error("Failed to persist state", { sessionId: state.sessionId })
         markPersistPending(state, "prune-stage-save-failed")
     }
 
     return result
 }
+import { configuredTool, semanticToolInList } from "../host/tool-binding"

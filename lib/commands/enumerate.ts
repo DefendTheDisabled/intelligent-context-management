@@ -331,7 +331,7 @@ export function captureScopeIdentity(state: SessionState): ScopeIdentity {
     return {
         queueApplicationGeneration: state.queueApplicationGeneration ?? 0,
         resetCount: state.resetCount ?? 0,
-        lastCompaction: state.lastCompaction ?? 0,
+        lastCompaction: state.icmPopulation?.boundary ?? state.lastCompaction ?? 0,
         managementCycleCount: state.contextAwareness?.managementCycleCount ?? 0,
     }
 }

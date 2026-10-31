@@ -1,0 +1,484 @@
+import type {
+    AuthoredMutationKey,
+    CommitBoundary,
+    CompressOutputEffect,
+    ExactCompressCommitRecordCandidate,
+    ToolRevision,
+    WithParts,
+} from "../../../state/types"
+import type {
+    CandidateCompressionRecord,
+    OutputAuthorityCandidateGraph,
+} from "../../../state/output-authority-candidate-graph"
+import { validateOutputAuthorityCandidateGraph } from "../../../state/output-authority-candidate-graph"
+import { buildRawMessageIndex } from "../../../messages/active-representation"
+import {
+    computeCandidateRecordIntegrity,
+    computeOriginMigrationFingerprint,
+    computeStoredSummaryFingerprint,
+    computeOrderedPartIdsFingerprint,
+} from "../../../state/fingerprints"
+import { recomputeRecordIntegrity } from "../../../state/migration"
+import {
+    asyncRegionKey,
+    type AsyncRegionJournal,
+    type AsyncRegionTargetEvidenceStore,
+    classifyAsyncCallbacks,
+} from "../../../messages/async-task-return"
+import type { MappedRows } from "../evidence"
+import type { CoreRecordView, CoreView } from "./types"
+import { RecordMeta, type IcmRecordMeta } from "./meta"
+import { CoreRecordReadRefusal } from "./errors"
+
+export interface RecordGraph {
+    graph: OutputAuthorityCandidateGraph
+    regions: AsyncRegionJournal
+    evidence: AsyncRegionTargetEvidenceStore
+    carriers: Map<number, string>
+    appliedInputs: CoreRecordView[]
+    withholding: CoreRecordView[]
+}
+export function authoredAt(mapped: MappedRows, seq: number, callId: string): AuthoredMutationKey {
+    const message = mapped.bySeq.get(seq)
+    const partIndex =
+        message?.parts.findIndex((part) => part.type === "tool" && part.callID === callId) ?? -1
+    if (!message || partIndex < 0)
+        throw new Error(`ICM record authored seq/call does not resolve: ${seq}/${callId}`)
+    const row = mapped.rowByID.get(message.info.id)!
+    return {
+        messageId: message.info.id,
+        messageOrdinal: row.ordinal ?? seq,
+        messageCreatedAt: message.info.time.created,
+        partIndex,
+        partId: message.parts[partIndex].id,
+        callId,
+    }
+}
+export function boundaryAt(
+    view: CoreView,
+    entry: CoreRecordView,
+    mapped: MappedRows,
+    executor?: string,
+): CommitBoundary {
+    const commit = view.commits.find((item) => item.revision === entry.createdSeq)
+    if (commit?.authorKind === "tool-call") {
+        const author = mapped.bySeq.get(entry.authorSeq!)
+        const candidates =
+            author?.parts.filter(
+                (item) =>
+                    item.type === "tool" &&
+                    (executor ? item.callID === executor : item.tool === "execute-management"),
+            ) ?? []
+        const part = candidates.length === 1 ? candidates[0] : undefined
+        if (!author || !part || part.type !== "tool")
+            throw new Error("ICM Core author does not resolve")
+        return {
+            kind: "tool-call",
+            messageId: author.info.id,
+            partId: part.id,
+            callId: part.callID,
+        }
+    }
+    const message = entry.authorSeq === undefined ? undefined : mapped.bySeq.get(entry.authorSeq)
+    if (!message) return { kind: "legacy-unanchored" }
+    const tail = message.parts.at(-1)
+    return tail
+        ? {
+              kind: "request-tail",
+              messageId: message.info.id,
+              messageCreatedAt: message.info.time.created,
+              tailPartId: tail.id,
+              tailPartIndex: message.parts.length - 1,
+              orderedPartIdsFingerprint: computeOrderedPartIdsFingerprint(
+                  message.parts.map((part) => part.id),
+              ),
+          }
+        : { kind: "legacy-message", messageId: message.info.id }
+}
+
+/** One builder for full history and the population projection; no mutation of Core records. */
+export function readRecordGraph(
+    view: CoreView,
+    mapped: MappedRows,
+    highWater = 0,
+    entries: readonly CoreRecordView[] = view.records,
+): RecordGraph {
+    const live = entries.filter((entry) => !entry.retired)
+    const parsed = new Map(
+        live.map((entry) => {
+            try {
+                if (!entry.record) throw new Error(`ICM record body missing: ${entry.id}`)
+                return [entry.id, RecordMeta.parse(entry.meta)] as const
+            } catch (error) {
+                throw new CoreRecordReadRefusal(entry.id, entry.kind, error)
+            }
+        }),
+    )
+    const graph: OutputAuthorityCandidateGraph = {
+        records: [],
+        outputs: {
+            outputRepresentationAuthority: "journal",
+            revisions: {},
+            unresolvedLegacyOutputBaselines: [],
+        },
+        legacyCompressedMessageIds: [],
+        nextCompressBlockId: highWater + 1,
+    }
+    const regions: AsyncRegionJournal = {},
+        evidence: AsyncRegionTargetEvidenceStore = {}
+    const raw = buildRawMessageIndex(mapped.messages)
+    const classifications = live.some((entry) => parsed.get(entry.id)!.region)
+        ? classifyAsyncCallbacks(mapped.messages)
+        : new Map()
+    const foldedParents = new Map([...mapped.companions].map(([parent, child]) => [child, parent]))
+    const carriers = new Map<number, string>(),
+        appliedInputs: CoreRecordView[] = [],
+        withholding: CoreRecordView[] = []
+    const built = new Map<string, CandidateCompressionRecord>()
+    const removedBlocks = new Set<number>()
+    const byBlock = new Map<number, CandidateCompressionRecord>()
+    const omitsByUnit = new Map<string, Set<string>>()
+    for (const entry of live)
+        if (entry.kind === "omit" && entry.unit) {
+            const ids = omitsByUnit.get(entry.unit) ?? new Set<string>()
+            for (const id of entry.targets) ids.add(foldedParents.get(id) ?? id)
+            omitsByUnit.set(entry.unit, ids)
+        }
+    const orderedIDs = (ids: Iterable<string>) =>
+        [...new Set(ids)].sort(
+            (a, b) => (raw.messageIndexById.get(a) ?? 0) - (raw.messageIndexById.get(b) ?? 0),
+        )
+    const priorOmitted = new Set<string>(
+        live
+            .filter((entry) => entry.kind === "omit" && !entry.unit)
+            .flatMap((entry) => entry.targets),
+    )
+    const rowID = (seq: number): string => {
+        const row = mapped.bySeq.get(seq)
+        if (!row) throw new Error(`ICM record seq does not resolve: ${seq}`)
+        return row.info.id
+    }
+    const edges = (entry: CoreRecordView) =>
+        entry.supersedes.flatMap((id) => {
+            const predecessor = built.get(id)
+            if (
+                !predecessor ||
+                predecessor.kind === "recorded-v6-exact-compress" ||
+                predecessor.kind === "block-removal"
+            )
+                throw new Error(`ICM consumed carrier missing: ${id}`)
+            return [
+                {
+                    blockId: predecessor.createdBlockId,
+                    producerKind: predecessor.kind,
+                    anchorMessageId: predecessor.anchorMessageId,
+                    storedSummaryFingerprint: computeStoredSummaryFingerprint(
+                        predecessor.storedSummary,
+                    ),
+                },
+            ]
+        })
+    const ordered = [...live].sort(
+        (a, b) =>
+            a.createdSeq - b.createdSeq ||
+            (parsed.get(a.id)!.blockId ?? 0) - (parsed.get(b.id)!.blockId ?? 0) ||
+            (a.kind === "carrier" ? -1 : b.kind === "carrier" ? 1 : 0),
+    )
+    for (const entry of ordered) {
+        try {
+            const record = entry.record!,
+                meta = parsed.get(entry.id)!
+            // Recoverable notices have target lifetime, not the ordinary commit's author.
+            if (record.kind === "omit") {
+                if (!entry.unit) graph.legacyCompressedMessageIds.push(...entry.targets)
+                continue
+            }
+            if (meta.kind === "applied-call") {
+                appliedInputs.push(entry)
+                continue
+            }
+            if (meta.kind === "withholding") {
+                withholding.push(entry)
+                continue
+            }
+            const commit: CommitBoundary =
+                meta.kind === "legacy-compress" ||
+                (meta.source === "compress-induced" && !entry.unit)
+                    ? { kind: "legacy-unanchored" }
+                    : boundaryAt(view, entry, mapped, meta.executor)
+            const authoredKey =
+                meta.authored && authoredAt(mapped, meta.authored.seq, meta.authored.callId)
+            if (record.kind === "carrier") {
+                if (!meta.blockId) throw new Error("ICM carrier identity missing")
+                const consumedBlocks = edges(entry)
+                const common = {
+                    createdBlockId: meta.blockId,
+                    anchorMessageId: record.anchor,
+                    storedSummary: record.text,
+                    consumedBlocks,
+                    commit,
+                    forkLineage: [],
+                    originProof: {
+                        kind: "bound-candidate" as const,
+                        originBoundFingerprint: "core-record-readback",
+                    },
+                    recordIntegrityFingerprint: "",
+                }
+                let result: CandidateCompressionRecord
+                if (meta.kind === "legacy-compress") {
+                    result = {
+                        ...common,
+                        kind: "legacy-compress",
+                        commit: { kind: "legacy-unanchored" },
+                        originProof: {
+                            kind: "legacy-migration",
+                            originMigrationFingerprint: computeOriginMigrationFingerprint({
+                                legacyBlockId: meta.blockId,
+                                anchorMessageId: record.anchor,
+                                storedSummary: record.text,
+                                legacyFloorEvidence: [],
+                            }),
+                        },
+                    }
+                    result.recordIntegrityFingerprint = recomputeRecordIntegrity(result)
+                } else {
+                    if (!authoredKey) throw new Error("ICM exact carrier lacks staging call")
+                    if (!meta.range) throw new Error("ICM compress range missing")
+                    const omitted = omitsByUnit.get(entry.id) ?? new Set<string>()
+                    const inherited = new Set(
+                        consumedBlocks.flatMap((edge) => {
+                            const predecessor = byBlock.get(edge.blockId)
+                            return predecessor?.kind === "exact-compress"
+                                ? predecessor.omittedMessageIds
+                                : []
+                        }),
+                    )
+                    const removable = orderedIDs([...omitted].filter((id) => !inherited.has(id)))
+                    const retained = orderedIDs(
+                        (meta.preserve ?? []).map((item) => rowID(item.parentSeq)),
+                    )
+                    const selected = orderedIDs([...removable, ...retained])
+                    const outputEffects: CompressOutputEffect[] = (meta.effects ?? []).map(
+                        (effect) =>
+                            ({
+                                callId: effect.callId,
+                                parentMessageId: rowID(effect.parentSeq),
+                                disposition: effect.disposition,
+                                ...(effect.disposition === "surviving-revision"
+                                    ? { parentBases: effect.parentBases ?? [] }
+                                    : {}),
+                            }) as CompressOutputEffect,
+                    )
+                    const exact: ExactCompressCommitRecordCandidate = {
+                        ...common,
+                        kind: "exact-compress",
+                        authoredKey,
+                        selectedSourceMessageIds: selected,
+                        removableMessageIds: removable,
+                        retainedMessageIds: retained,
+                        omittedMessageIds: orderedIDs(omitted),
+                        marginallyNewlyOmittedMessageIds: orderedIDs(
+                            [...omitted].filter((id) => !priorOmitted.has(id)),
+                        ),
+                        outputEffects,
+                        preserveEvidence: (meta.preserve ?? []).map((item) => ({
+                            callId: item.callId,
+                            parentMessageId: rowID(item.parentSeq),
+                            reason: item.reason,
+                        })),
+                    }
+                    exact.originProof = {
+                        kind: "bound-candidate",
+                        originBoundFingerprint: computeCandidateRecordIntegrity(exact),
+                    }
+                    exact.recordIntegrityFingerprint = computeCandidateRecordIntegrity(exact)
+                    result = exact
+                }
+                graph.records.push(result)
+                built.set(entry.id, result)
+                byBlock.set(meta.blockId, result)
+                carriers.set(meta.blockId, entry.id)
+                if (result.kind === "exact-compress")
+                    for (const id of result.omittedMessageIds) priorOmitted.add(id)
+                graph.nextCompressBlockId = Math.max(graph.nextCompressBlockId, meta.blockId + 1)
+                continue
+            }
+            if (record.kind === "hideCarrier") {
+                if (!meta.blockId || !authoredKey)
+                    throw new Error("ICM block removal identity missing")
+                if (removedBlocks.has(meta.blockId)) continue
+                const consumedBlocks = [...live]
+                    .sort(
+                        (a, b) =>
+                            (parsed.get(a.id)!.edgeOrder ?? 0) - (parsed.get(b.id)!.edgeOrder ?? 0),
+                    )
+                    .flatMap((item) => {
+                        if (
+                            item.record?.kind !== "hideCarrier" ||
+                            parsed.get(item.id)!.blockId !== meta.blockId
+                        )
+                            return []
+                        const target = built.get(item.record.carrier)
+                        if (
+                            !target ||
+                            target.kind === "recorded-v6-exact-compress" ||
+                            target.kind === "block-removal"
+                        )
+                            throw new Error("ICM hidden carrier missing")
+                        return [
+                            {
+                                blockId: target.createdBlockId,
+                                producerKind: target.kind,
+                                anchorMessageId: target.anchorMessageId,
+                                storedSummaryFingerprint: computeStoredSummaryFingerprint(
+                                    target.storedSummary,
+                                ),
+                            },
+                        ]
+                    })
+                const result: CandidateCompressionRecord = {
+                    kind: "block-removal",
+                    authoredKey,
+                    createdBlockId: meta.blockId,
+                    consumedBlocks,
+                    commit,
+                    originProof: {
+                        kind: "bound-candidate",
+                        originBoundFingerprint: "core-record-readback",
+                    },
+                    forkLineage: [],
+                    recordIntegrityFingerprint: "",
+                }
+                result.recordIntegrityFingerprint = recomputeRecordIntegrity(result)
+                graph.records.push(result)
+                removedBlocks.add(meta.blockId)
+                graph.nextCompressBlockId = Math.max(graph.nextCompressBlockId, meta.blockId + 1)
+                continue
+            }
+            if (!meta.source || !meta.form)
+                throw new Error(`ICM revision metadata missing: ${entry.id}`)
+            if (meta.region) {
+                if (!authoredKey || record.kind !== "replace" || record.field !== "text")
+                    throw new Error("ICM region record malformed")
+                const message = mapped.bySeq.get(meta.region.seq)
+                const classification = message && classifications.get(message.info.id)
+                if (!message || classification?.kind !== "classified")
+                    throw new Error("ICM region no longer classifies")
+                const target = {
+                    kind: "async-task-return-region" as const,
+                    parentMessageId: message.info.id,
+                    partId: message.parts[0].id,
+                    region: meta.region.tag,
+                }
+                const key = asyncRegionKey(target),
+                    rawText = (message.parts[0] as any).text as string
+                const body = record.value.slice(
+                    classification.value.bodyStart,
+                    record.value.length - (rawText.length - classification.value.bodyEnd),
+                )
+                ;(regions[key] ??= []).push({
+                    commit,
+                    authoredKey,
+                    source: meta.source as "prune" | "extract-distill" | "compress-induced",
+                    representation:
+                        meta.form === "prune"
+                            ? { kind: "prune" }
+                            : { kind: "extract-distill", text: body },
+                })
+                evidence[key] = { target, witness: classification.witness, sourceDescription: "" }
+                continue
+            }
+            const callId =
+                "callID" in record.target && record.target.callID
+                    ? record.target.callID
+                    : mapped.shells.get(record.target.messageID)?.callID
+            const located = callId && raw.toolsByCallId.get(callId)
+            if (!callId || !located || located.parentMessageId !== record.target.messageID)
+                throw new Error("ICM revision target does not resolve")
+            let value =
+                record.kind === "replace" && typeof record.value === "string" ? record.value : ""
+            if (meta.origin === "shell-result") {
+                const span = mapped.shells.get(record.target.messageID)
+                if (!span || meta.bodyStart !== span.bodyStart || meta.bodyEnd !== span.bodyEnd)
+                    throw new Error("ICM shell span does not resolve")
+                value = value.slice(span.bodyStart, value.length - span.tail.length)
+            }
+            const representation: ToolRevision["representation"] =
+                meta.form === "prune"
+                    ? { kind: "prune" }
+                    : meta.form === "extract-distill"
+                      ? { kind: "extract-distill", text: value }
+                      : meta.form === "legacy-question"
+                        ? {
+                              kind: "legacy-opaque",
+                              form: "question",
+                              questionInput: "raw",
+                              text: value,
+                          }
+                        : {
+                              kind: "legacy-opaque",
+                              form: meta.form === "legacy-edit" ? "edit" : "write",
+                              text: value,
+                          }
+            ;(graph.outputs.revisions[callId] ??= { renderFrom: 0, revisions: [] }).revisions.push({
+                representation,
+                commit,
+                ...(authoredKey ? { authoredKey } : {}),
+                source: meta.source,
+            })
+        } catch (error) {
+            throw new CoreRecordReadRefusal(entry.id, entry.kind, error)
+        }
+    }
+    validateOutputAuthorityCandidateGraph(graph, raw)
+    return { graph, regions, evidence, carriers, appliedInputs, withholding }
+}
+
+/** Director's whole-unit rule. Kept units apply inside the checkpoint, not as policy blocks. */
+export function policyRecords(view: CoreView): readonly CoreRecordView[] {
+    if (!view.population) throw new Error("ICM policy view requires Core's population")
+    const carrierIDs = new Set<string>()
+    const carriers = new Map(
+        view.records
+            .filter((entry) => !entry.retired && entry.kind === "carrier")
+            .map((entry) => [entry.id, entry]),
+    )
+    const roots = [...carriers.values()]
+        .filter(
+            (entry) =>
+                !entry.masked &&
+                entry.anchorSeq !== undefined &&
+                entry.anchorSeq >= view.population!.boundary,
+        )
+        .map((entry) => entry.id)
+    for (const id of roots) {
+        if (carrierIDs.has(id)) continue
+        const entry = carriers.get(id)
+        if (!entry) continue
+        carrierIDs.add(id)
+        roots.push(...entry.supersedes)
+    }
+    const candidates = new Map(
+        view.records
+            .filter(
+                (entry) =>
+                    !entry.retired &&
+                    (entry.kind === "carrier"
+                        ? carrierIDs.has(entry.id)
+                        : entry.record?.kind === "hideCarrier"
+                          ? carrierIDs.has(entry.record.carrier)
+                          : entry.unit === undefined || carrierIDs.has(entry.unit)),
+            )
+            .map((entry) => [entry.id, entry]),
+    )
+    const selected = new Set<string>(),
+        pending = [...candidates.values()].filter((entry) => !entry.masked).map((entry) => entry.id)
+    for (const id of pending) {
+        if (selected.has(id)) continue
+        const entry = candidates.get(id)
+        if (!entry) continue
+        selected.add(id)
+        pending.push(...entry.supersedes)
+    }
+    return view.records.filter((entry) => selected.has(entry.id))
+}

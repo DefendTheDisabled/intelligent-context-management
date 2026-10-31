@@ -74,6 +74,17 @@ const CANONICAL = ["lib/messages/active-representation.ts", "lib/messages/apply-
  */
 const PRE_MATERIALIZATION = ["lib/messages/utils.ts#stripHallucinations"]
 
+/** C-6's detached policy shadow is not the provider request. Row construction/folding,
+ * source-only cleaning and frozen Core-record readback are explicit adapter boundaries,
+ * not additional authorities for deciding a managed representation. Exact functions AND
+ * counts stay pinned; another writer in either file still fails this census. */
+const POLICY_VIEW = [
+    "lib/host/v2/evidence.ts#mapRow",
+    "lib/host/v2/evidence.ts#mapRows",
+    "lib/host/v2/policy-view.ts#cleanSources",
+    "lib/host/v2/policy-view.ts#applyFrozen",
+]
+
 function sourceFiles(directory: string): string[] {
     return readdirSync(directory).flatMap((entry) => {
         const path = join(directory, entry)
@@ -240,6 +251,7 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
         // durable; this is what it MEANS.
         const offenders = [...new Set(scan(findMutationsInSource))]
             .filter((entry) => !PRE_MATERIALIZATION.includes(entry))
+            .filter((entry) => !POLICY_VIEW.includes(entry))
             .filter((entry) => !CANONICAL.includes(entry.split("#")[0]))
 
         assert.deepEqual(
@@ -251,6 +263,10 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
 
     it("pins the exact mutation sites, with counts", () => {
         assert.deepEqual(tally(scan(findMutationsInSource)), [
+            "lib/host/v2/evidence.ts#mapRows×2",
+            "lib/host/v2/evidence.ts#mapRow×3",
+            "lib/host/v2/policy-view.ts#applyFrozen×3",
+            "lib/host/v2/policy-view.ts#cleanSources×2",
             // --- canonical: the materializer builds the immutable canonical part ---
             "lib/messages/active-representation.ts#withOutput×1",
             // --- canonical: apply-management renders the managed representation ---

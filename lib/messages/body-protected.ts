@@ -360,7 +360,7 @@ function toolGrantMissing(
     if (inputs.protectedTools.length === 0) return false
     const tool = inputs.toolNameFor(callId)
     if (tool === undefined) return "unknown"
-    return inputs.protectedTools.includes(tool)
+    return configuredTool(inputs.protectedTools, tool)
 }
 
 /**
@@ -394,7 +394,7 @@ function regionGrantMissing(
     if (inputs.allPromoted) return false
     if (inputs.regionGrants?.has(regionKey)) return false
     if (reRefinementGrantRequired(active, inputs)) return true
-    return inputs.protectedTools.includes("task")
+    return semanticToolInList(inputs.protectedTools, "task")
 }
 
 /**
@@ -562,3 +562,4 @@ export function bodyProtectedColumnApplies(
         (compressedBlocksProtected(inputs) && inputs.enabled.prune)
     )
 }
+import { configuredTool, semanticToolInList } from "../host/tool-binding"

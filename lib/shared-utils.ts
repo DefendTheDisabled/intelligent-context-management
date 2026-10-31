@@ -49,8 +49,13 @@ export const getEffectiveInputBoundary = (
 }
 
 /** CP-ctx-051 §4.2 — native host compaction only; no ICM omission authority is consulted. */
-export const isNativelyCompacted = (state: Pick<SessionState, "lastCompaction">, msg: WithParts): boolean =>
-    msg.info.time.created < state.lastCompaction
+export const isNativelyCompacted = (state: Pick<SessionState, "lastCompaction"> & Partial<Pick<SessionState, "icmPopulation">>, msg: WithParts): boolean => {
+    const population = state.icmPopulation
+    if (!population) return msg.info.time.created < state.lastCompaction
+    const seq = population.seqByMessageId.get(msg.info.id)
+    // Generated summary products have no raw seq; only applicable anchors create them.
+    return seq !== undefined && (seq < population.boundary || population.skipped.has(seq))
+}
 
 /**
  * CP-ctx-051 §4.2 / COA-2 — full current-model membership.

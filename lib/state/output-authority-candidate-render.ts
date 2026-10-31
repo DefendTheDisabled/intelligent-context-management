@@ -271,7 +271,7 @@ function materializeWithSelection(input: CandidateOutputInput, select: () => Can
     // so body operations still reject, and ordinary revisions cannot gain this exception.
     const floor = input.stream?.revisions?.[input.stream.renderFrom]
     if (active.kind === "nonterminal" && floor && isMigrationBarrierRevision(floor) &&
-        (target.rawPart.tool === "edit" || target.rawPart.tool === "write")) {
+        (hostToolIs(target.rawPart.tool, "edit") || hostToolIs(target.rawPart.tool, "write"))) {
         const selection = select()
         if (selection.kind === "representation" && selection.isBarrier && selection.representation.kind === "prune") {
             return { ...active, historicalPartSuppressed: true }
@@ -727,7 +727,7 @@ export function activeManagedCallIds(table: ActiveRepresentationTable): Readonly
 export function candidateOverflowRecoverable(active: ActiveOutput): boolean {
     // This answers representation only. The caller retains excluded-tool, terminal output,
     // native-compaction, minimum-yield, reach and reproducibility-tier checks.
-    return active.kind === "raw-terminal"
+    return active.kind === "raw-terminal" && toolBodyEditable(active.canonicalPart)
 }
 
 /**
@@ -747,3 +747,4 @@ export function candidateValuationText(active: ActiveOutput): string | null {
 // `raw` argument every function above requires — the same re-export convenience
 // `output-authority-fork-candidate.ts` already extends to `buildForkTargetIndex`.
 export { buildRawMessageIndex }
+import { hostToolIs, toolBodyEditable } from "../host/tool-binding"

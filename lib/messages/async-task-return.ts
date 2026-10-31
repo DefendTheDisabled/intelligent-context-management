@@ -37,6 +37,7 @@
  */
 
 import { createHash } from "node:crypto"
+import { classifyV2Callbacks } from "../host/v2/async"
 import type { TextPart } from "@opencode-ai/sdk/v2"
 import type { WithParts } from "../state"
 import { stableCanonicalJson } from "../state/fingerprints"
@@ -690,6 +691,7 @@ export type AsyncCallbackClassificationMap = ReadonlyMap<string, AsyncTaskReturn
  * their reason, because §10.3 requires those outcomes to be distinguishable from a not-found.
  */
 export const classifyAsyncCallbacks = (messages: readonly WithParts[]): AsyncCallbackClassificationMap => {
+    if (messages.some((message) => message.host?.row.metadata?.source === "subagent")) return classifyV2Callbacks(messages)
     const admitted = new Map<string, AdmittedCallback>()
     const outcomes = new Map<string, AsyncTaskReturnClassificationResult>()
     const candidates: Array<{ message: WithParts; part: any }> = []

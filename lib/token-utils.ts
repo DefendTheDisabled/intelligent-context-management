@@ -19,7 +19,7 @@ import { countBody, selectedBodyCounter } from "./state/ordinary-accounting"
 // import means one rule, and the divergence cannot reappear by editing only one site.
 import { countO200kBodyLiteral } from "./accounting/o200k-body-counter"
 import { GPT_GENERATION_CLASS_PATTERN } from "./accounting/model-registrations"
-import { getLastUserMessage, isMessageOutsideModelView } from "./shared-utils"
+import { getLastUserMessage, isMessageOutsideModelView, isNativelyCompacted } from "./shared-utils"
 import {
     REMOVED_TOOL_OUTPUT_REPLACEMENT,
     REMOVED_QUESTION_INPUT_REPLACEMENT,
@@ -502,6 +502,8 @@ export function overflowCounterForKind(kind: string): OverflowTokenCounter | nul
 }
 
 export function extractToolContent(part: any): string[] {
+    const counted = part.state?.metadata?.icmCounted
+    if (counted && part.state?.status === "completed") return [counted.head + part.state.output + counted.tail]
     const contents: string[] = []
 
     // Extract tool input for ALL tools (not just edit/write/question).
@@ -528,6 +530,7 @@ export function extractToolContent(part: any): string[] {
                 ? part.state.error
                 : JSON.stringify(part.state.error)
         contents.push(content)
+        if (part.state.metadata?.icmErrorContent) contents.push(part.state.metadata.icmErrorContent)
     }
 
     return contents
@@ -594,7 +597,7 @@ export const calculateToolTokenReductions = (
         const raw = compression?.raw ?? buildRawMessageIndex(messages)
         const compactedCallIds = new Set(raw.orderedToolCallIds.filter((id) => {
             const location = raw.toolsByCallId.get(id)!
-            return raw.messagesById.get(location.parentMessageId)!.info.time.created < state.lastCompaction
+            return isNativelyCompacted(state, raw.messagesById.get(location.parentMessageId)! as WithParts)
         }))
         const snapshot = {
             raw, targetCallIds: [...new Set(managedToolIds)],
