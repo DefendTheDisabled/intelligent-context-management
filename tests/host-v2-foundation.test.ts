@@ -23,6 +23,11 @@ import type {
     Sources,
     View,
     RegisterInput,
+    Boundary,
+    Population,
+    SeqInterval,
+    PreparedInput,
+    ContextDomain,
 } from "../.c0/packages/plugin/src/promise/acf-context"
 import {
     activateFoundation,
@@ -36,6 +41,11 @@ import {
     encodeIcmV2State,
     ICM_STATE_SCHEMA,
 } from "../lib/host/v2/state"
+import type {
+    IcmV2Boundary,
+    IcmV2Population,
+    IcmV2PreparedPopulation,
+} from "../lib/host/v2/session-state"
 import plugin from "../server"
 import {
     getConfig,
@@ -59,7 +69,36 @@ const revisionControl: IsAny<View["revision"]> = true
 const registrationTypecheck: RegisterInput = FOUNDATION_OWNER
 const exactRequest: Equal<ProjectInput["request"], LLMRequest> = true
 const exactSourceKey: Equal<SourceKey, Message> = true
-void [noAny, anyControl, revisionControl, registrationTypecheck, exactRequest, exactSourceKey]
+const exactSharedShapes: [
+    Equal<IcmV2Boundary, Boundary>,
+    Equal<IcmV2Population, Population>,
+    Equal<IcmV2PreparedPopulation["intervals"][number], SeqInterval>,
+    Equal<
+        IcmV2PreparedPopulation,
+        Pick<PreparedInput, "assistantMessageID" | "boundary" | "population" | "intervals">
+    >,
+] = [true, true, true, true]
+
+// Compile-only R-S2 controls; never call the invalid reads at runtime.
+function presentedReadTypes(domain: ContextDomain) {
+    void domain.view(SESSION, { presented: true, boundary: "latest" })
+    void domain.bodies(SESSION, undefined, { presented: true, boundary: "latest" })
+    // @ts-expect-error Presented view requires its named boundary.
+    void domain.view(SESSION, { presented: true })
+    // @ts-expect-error Presented bodies require their named boundary too.
+    void domain.bodies(SESSION, undefined, { presented: true })
+}
+
+void [
+    noAny,
+    anyControl,
+    revisionControl,
+    registrationTypecheck,
+    exactRequest,
+    exactSourceKey,
+    exactSharedShapes,
+    presentedReadTypes,
+]
 
 test("C0 smoke: construct exported fake, register trivial owner and read a view", async () => {
     assert.equal(ICM_CONTEXT_API_VERSION, CONTEXT_API_VERSION)
