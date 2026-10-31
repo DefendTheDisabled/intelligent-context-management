@@ -172,6 +172,7 @@ function harness(
             invalidatePlaceholders: (sessionID) => invalidations.push(sessionID),
             queueDropped: (_sessionID, count) => dropped.push(count),
             log: (message, detail) => log.push([message, detail]),
+            warn: () => {},
             now: overrides.now,
         },
     )
@@ -1084,6 +1085,7 @@ test("T-LIFE: reconcile missed revert/release, write rejection stays pending wit
         },
     }
     const failing = harness(h.core, { context })
+    await failing.owner.register()
     await assert.rejects(
         failing.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
         IcmV2CommitRejected,
@@ -1362,6 +1364,7 @@ test("S-3 bounded repair: rejected compaction state write does not install its l
             commit: async () => ({ ok: false, rejected: [{ code: "stale-base" }] }),
         },
     })
+    await failing.owner.register()
     const entry = h.owner.sessions.get(SESSION)!
     entry.policy!.contextAwareness.managementPhaseActive = true
     entry.policy!.stagedOps = [op(1)]

@@ -1,0 +1,663 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import type { OwnerHooks, ContextDomain } from "../lib/host/v2/owner-contract"
+import { ICM_HOOK_BUDGETS } from "../lib/host/v2/owner-contract"
+import { createIcmV2Owner, type IcmV2OwnerSession } from "../lib/host/v2/owner"
+import {
+    recommendCompactModelDelivery,
+    registerCompactDeliveryDefault,
+} from "../lib/host/v2/model-defaults"
+import { defaultConfig, deepCloneConfig } from "../lib/config"
+import { recommendCompactDelivery } from "../lib/request-mode"
+import { loadContextRuntime } from "../lib/host/v2/capability"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { facts, fixtureRows, SESSION } from "../.c0/packages/core/test/acf/context/suite"
+
+function deferred() {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => {
+        resolve = done
+    })
+    return { promise, resolve }
+}
+function ownerHarness(
+    overrides: {
+        core?: ReturnType<typeof createFake>
+        context?: ContextDomain
+        restore?: (entry: IcmV2OwnerSession) => Promise<void>
+        hooks?: Partial<OwnerHooks>
+        loadRuntime?: typeof loadContextRuntime
+        now?: () => number
+    } = {},
+) {
+    const core =
+        overrides.core ??
+        createFake(
+            fixtureRows().filter((row) => row.seq <= 7),
+            { sessionID: SESSION },
+        )
+    const logs: Array<[string, unknown]> = [],
+        warnings: Array<[string, unknown]> = []
+    let restores = 0
+    const owner = createIcmV2Owner(
+        { context: overrides.context ?? core.domain },
+        {
+            config: deepCloneConfig(defaultConfig),
+            enrollmentReady: () => true,
+            isSubagent: async () => false,
+            reader: {
+                restore: async (_session, entry) => {
+                    restores++
+                    await overrides.restore?.(entry)
+                },
+                operationSurvives: async () => true,
+            },
+            hooks: {
+                preRender: async () => {},
+                project: async () => ({ figure: 37, overTrigger: false }),
+                floor: async () => ({}),
+                prepared: async () => {},
+                ...overrides.hooks,
+            },
+            invalidatePlaceholders: () => {},
+            queueDropped: () => {},
+            log: (message, detail) => logs.push([message, detail]),
+            warn: (message, detail) => warnings.push([message, detail]),
+            loadRuntime: overrides.loadRuntime,
+            now: overrides.now,
+        },
+    )
+    return { owner, core, logs, warnings, restores: () => restores }
+}
+
+test("M2b cold lane: a late cold lifecycle cannot overwrite preRender's published entry", async () => {
+    const reached = deferred(),
+        release = deferred()
+    let first = true
+    const h = ownerHarness({
+        restore: async () => {
+            if (first) {
+                first = false
+                reached.resolve()
+                await release.promise
+            }
+        },
+    })
+    await h.owner.register()
+    await h.core.drive.enroll(facts())
+    const render = h.owner.registration.hooks.preRender(facts())
+    await reached.promise
+    const reaction = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(h.restores(), 1)
+    release.resolve()
+    await assert.doesNotReject(render)
+    const published = h.owner.sessions.get(SESSION)!
+    published.policy!.promotedCallIds.add("preserved-grant")
+    published.policy!.contextAwareness.managementPhaseActive = true
+    await reaction
+    assert.equal(h.owner.sessions.get(SESSION), published)
+    assert.equal(h.restores(), 1, "warm reconcile must not create another policy")
+    assert.equal(published.policy!.promotedCallIds.has("preserved-grant"), true)
+    assert.equal(published.policy!.contextAwareness.managementPhaseActive, true)
+})
+
+test("M2b cold lane: preRender adopts a cold lifecycle's entry and initializes it once", async () => {
+    const reached = deferred(),
+        release = deferred()
+    const h = ownerHarness({
+        restore: async () => {
+            reached.resolve()
+            await release.promise
+        },
+    })
+    await h.owner.register()
+    await h.core.drive.enroll(facts())
+    const reaction = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    await reached.promise
+    const render = h.owner.registration.hooks.preRender(facts())
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(h.restores(), 1)
+    release.resolve()
+    await reaction
+    const published = h.owner.sessions.get(SESSION)!
+    published.policy!.promotedCallIds.add("lifecycle-grant")
+    await assert.doesNotReject(render)
+    assert.equal(h.owner.sessions.get(SESSION), published)
+    assert.equal(h.restores(), 1)
+    assert.equal(published.policy!.promotedCallIds.has("lifecycle-grant"), true)
+    assert.equal(published.policy!.agentName, facts().agent)
+})
+
+test("M2b cold lane: two cold preparations share one entry; a rejected initializer can retry", async () => {
+    let reads = 0
+    const h = ownerHarness({
+        restore: async () => {
+            if (++reads === 1) throw new Error("reader failed")
+        },
+    })
+    await h.owner.register()
+    await h.core.drive.enroll(facts())
+    await assert.rejects(h.owner.registration.hooks.preRender(facts()), /reader failed/)
+    assert.equal(h.owner.sessions.size, 0)
+    await Promise.all([
+        h.owner.registration.hooks.preRender(facts()),
+        h.owner.registration.hooks.preRender(facts()),
+    ])
+    assert.equal(h.owner.sessions.size, 1)
+    assert.equal(reads, 2)
+})
+
+test("M2b runtime: handshake precedes load, every hook is gated during it, failure disposes and preserves cause", async () => {
+    const pause = deferred(),
+        reached = deferred()
+    const order: string[] = []
+    const cause = new Error("runtime missing")
+    const core = createFake(
+        fixtureRows().filter((row) => row.seq <= 7),
+        { sessionID: SESSION },
+    )
+    const h = ownerHarness({
+        core,
+        context: {
+            ...core.domain,
+            register: async (input) => {
+                order.push("register")
+                const handle = await core.domain.register(input)
+                return {
+                    dispose: async () => {
+                        order.push("dispose")
+                        await handle.dispose()
+                        throw new Error("dispose failed")
+                    },
+                }
+            },
+        },
+        loadRuntime: async () => {
+            order.push("load")
+            reached.resolve()
+            await pause.promise
+            throw cause
+        },
+    })
+    const registering = h.owner.register()
+    // Attach rejection before releasing the loader, avoiding an unhandled rejection.
+    const rejected = assert.rejects(registering, (error) => error === cause)
+    await reached.promise
+    const hooks = h.owner.registration.hooks
+    const candidates = [
+        () => hooks.preRender(facts()),
+        () =>
+            hooks.project({
+                ...facts(),
+                assistantMessageID: "msg_attempt" as any,
+                attempt: 0,
+                request: {} as any,
+                sources: new Map(),
+            }),
+        () =>
+            hooks.floor({
+                sessionID: SESSION,
+                revision: 0,
+                mode: "prepare",
+                projected: 100,
+                tailSeq: 7,
+            }),
+        () =>
+            hooks.prepared({
+                sessionID: SESSION,
+                assistantMessageID: "msg_attempt" as any,
+                attempt: 0,
+                revision: 0,
+                boundary: "latest",
+                population: { boundary: 0, skipped: [] },
+                intervals: [],
+                request: {} as any,
+            }),
+        () => hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
+    ]
+    for (const call of candidates) await assert.rejects(call(), /hooks unavailable/)
+    assert.equal(h.owner.sessions.size, 0)
+    assert.equal(h.restores(), 0)
+    pause.resolve()
+    await rejected
+    assert.deepEqual(order, ["register", "load", "dispose"])
+    assert.equal(h.owner.sessions.size, 0)
+})
+
+test("M2b runtime: rejected API handshake never loads the shared runtime", async () => {
+    let loaded = 0
+    const cause = Object.assign(new Error("incompatible"), { _tag: "ContextApiIncompatible" })
+    const h = ownerHarness({
+        context: {
+            ...createFake([], { sessionID: SESSION }).domain,
+            register: async () => {
+                throw cause
+            },
+        },
+        loadRuntime: async () => {
+            loaded++
+            return loadContextRuntime()
+        },
+    })
+    await assert.rejects(h.owner.register(), (error) => error === cause)
+    assert.equal(loaded, 0)
+})
+
+test("M2b disposal: drains a cold publisher and clears even when registration disposal rejects", async () => {
+    const reached = deferred(),
+        release = deferred()
+    const core = createFake(
+        fixtureRows().filter((row) => row.seq <= 7),
+        { sessionID: SESSION },
+    )
+    const h = ownerHarness({
+        core,
+        context: {
+            ...core.domain,
+            register: async (input) => {
+                const handle = await core.domain.register(input)
+                return {
+                    dispose: async () => {
+                        await handle.dispose()
+                        throw new Error("handle cleanup failed")
+                    },
+                }
+            },
+        },
+        restore: async () => {
+            reached.resolve()
+            await release.promise
+        },
+    })
+    const handle = await h.owner.register()
+    await h.core.drive.enroll(facts())
+    const render = h.owner.registration.hooks.preRender(facts())
+    const renderRejected = assert.rejects(render, /hooks unavailable/)
+    await reached.promise
+    const disposing = handle.dispose()
+    const disposalRejected = assert.rejects(disposing, /handle cleanup failed/)
+    await new Promise((resolve) => setImmediate(resolve))
+    release.resolve()
+    await Promise.all([renderRejected, disposalRejected])
+    assert.equal(h.owner.sessions.size, 0)
+    await assert.rejects(h.owner.registration.hooks.preRender(facts()), /hooks unavailable/)
+})
+
+test("M2b budgets: each dispatch warns only above its own budget, including a failed hook", async () => {
+    let clock = 0,
+        duration = 0
+    const h = ownerHarness({
+        now: () => clock,
+        hooks: {
+            preRender: async () => {
+                clock += duration
+            },
+            project: async () => {
+                clock += duration
+                return { figure: 37, overTrigger: false }
+            },
+            floor: async () => {
+                clock += duration
+                return {}
+            },
+            prepared: async () => {
+                clock += duration
+            },
+        },
+    })
+    await h.owner.register()
+    await h.core.drive.enroll(facts())
+    await h.owner.registration.hooks.preRender(facts())
+    const hooks = h.owner.registration.hooks
+    const calls = {
+        preRender: () => hooks.preRender(facts()),
+        project: () =>
+            hooks.project({
+                ...facts(),
+                assistantMessageID: "msg_attempt" as any,
+                attempt: 0,
+                request: {} as any,
+                sources: new Map(),
+            }),
+        floor: () =>
+            hooks.floor({
+                sessionID: SESSION,
+                revision: 0,
+                mode: "prepare",
+                projected: 100,
+                tailSeq: 7,
+            }),
+        prepared: () =>
+            hooks.prepared({
+                sessionID: SESSION,
+                assistantMessageID: "msg_attempt" as any,
+                attempt: 0,
+                revision: 0,
+                boundary: "latest",
+                population: { boundary: 0, skipped: [] },
+                intervals: [],
+                request: {} as any,
+            }),
+    }
+    for (const [name, call] of Object.entries(calls)) {
+        duration = ICM_HOOK_BUDGETS[name as keyof typeof calls]
+        const before = h.warnings.length
+        await call()
+        assert.equal(h.warnings.length, before, `exactly ${name}'s budget is not overrun`)
+        duration++
+        await call()
+        assert.equal(h.warnings.length, before + 1)
+        assert.deepEqual(h.warnings.at(-1), [
+            "ICM hook budget exceeded",
+            { hook: name, milliseconds: duration, budget: duration - 1 },
+        ])
+    }
+    assert.equal(
+        (await calls.project()).figure,
+        37,
+        "dispatch returns the accounting handler's value",
+    )
+    const failing = ownerHarness({
+        now: () => clock,
+        hooks: {
+            prepared: async () => {
+                clock += 26
+                throw new Error("hook failed")
+            },
+        },
+    })
+    await failing.owner.register()
+    await assert.rejects(
+        failing.owner.registration.hooks.prepared({
+            sessionID: SESSION,
+            assistantMessageID: "msg_attempt" as any,
+            attempt: 0,
+            revision: 0,
+            boundary: "latest",
+            population: { boundary: 0, skipped: [] },
+            intervals: [],
+            request: {} as any,
+        }),
+        /hook failed/,
+    )
+    assert.equal(failing.warnings.length, 1)
+})
+
+function modelEditor(models: Array<any>) {
+    const updates: string[] = []
+    return {
+        models,
+        updates,
+        list: () => models,
+        update: (providerID: string, modelID: string, update: (model: any) => void) => {
+            updates.push(`${providerID}/${modelID}`)
+            update(models.find((model) => model.providerID === providerID && model.id === modelID))
+        },
+    }
+}
+test("M2b defaults: exact provider/model precedence matches v1; explicit policy and existing default are untouched", async () => {
+    const config = deepCloneConfig(defaultConfig)
+    config.contextAwareness.modelModes = {
+        claude: "compact",
+        "p/claude": "optimize",
+        "p/full": "compact",
+        "p/unavailable": "compact",
+        explicit: "compact",
+        refusing: "compact",
+        existing: "compact",
+    }
+    const editor = modelEditor([
+        { providerID: "p", id: "claude" },
+        { providerID: "q", id: "claude" },
+        { providerID: "p", id: "full" },
+        { providerID: "p", id: "full-suffix" },
+        { providerID: "p", id: "explicit", settings: { notices: { requestOnly: "allow" } } },
+        { providerID: "p", id: "refusing", settings: { notices: { requestOnly: "refuse" } } },
+        { providerID: "p", id: "existing", notices: { default: "allow" } },
+    ])
+    recommendCompactModelDelivery(editor, config)
+    assert.deepEqual(editor.updates, ["q/claude", "p/full"])
+    assert.deepEqual(editor.models[0], { providerID: "p", id: "claude" })
+    assert.equal(editor.models[1].notices.default, "refuse")
+    assert.equal(editor.models[2].notices.default, "refuse")
+    assert.equal(editor.models[3].notices, undefined)
+    assert.deepEqual(editor.models[4], {
+        providerID: "p",
+        id: "explicit",
+        settings: { notices: { requestOnly: "allow" } },
+    })
+    assert.deepEqual(editor.models[5], {
+        providerID: "p",
+        id: "refusing",
+        settings: { notices: { requestOnly: "refuse" } },
+    })
+    assert.deepEqual(editor.models[6].notices, { default: "allow" })
+    recommendCompactModelDelivery(editor, config)
+    assert.equal(editor.updates.length, 2, "a replayed transform makes no extra update")
+    const legacy: any = {
+        provider: {
+            p: {
+                models: { claude: {}, full: {}, explicit: { notices: { requestOnly: "allow" } } },
+            },
+            q: { models: { claude: {} } },
+        },
+    }
+    recommendCompactDelivery(legacy, config)
+    assert.equal(
+        legacy.provider.q.models.claude.notices.requestOnly,
+        editor.models[1].notices.default,
+    )
+    assert.equal(
+        legacy.provider.p.models.full.notices.requestOnly,
+        editor.models[2].notices.default,
+    )
+    assert.equal(
+        legacy.provider.p.models.explicit.notices.requestOnly,
+        editor.models[4].settings.notices.requestOnly,
+    )
+    let disposed = false
+    const handle = await registerCompactDeliveryDefault(
+        {
+            transform: async (transform: any) => {
+                transform(editor)
+                return {
+                    dispose: async () => {
+                        disposed = true
+                    },
+                }
+            },
+        } as any,
+        config,
+    )
+    await handle.dispose()
+    assert.equal(disposed, true)
+})
+
+test("M2b defaults: update-time explicit values survive a stale list snapshot", () => {
+    const config = deepCloneConfig(defaultConfig)
+    config.contextAwareness.modelModes = { compact: "compact" }
+    for (const overrides of [
+        { settings: { notices: { requestOnly: "allow" } } },
+        { notices: { default: "allow" } },
+    ]) {
+        const current: any = { providerID: "p", id: "compact", ...structuredClone(overrides) }
+        recommendCompactModelDelivery(
+            {
+                list: () => [{ providerID: "p", id: "compact" }] as any,
+                update: (_provider, _model, change) => change(current),
+            },
+            config,
+        )
+        assert.deepEqual(current, { providerID: "p", id: "compact", ...overrides })
+    }
+})
+
+test("M2b lifecycle budget: cold lifecycle overrun warns; exact budget does not", async () => {
+    for (const duration of [1000, 1001]) {
+        let clock = 0
+        const core = createFake(
+            fixtureRows().filter((row) => row.seq <= 7),
+            { sessionID: SESSION },
+        )
+        const h = ownerHarness({
+            core,
+            now: () => clock,
+            context: {
+                ...core.domain,
+                view: async (...args) => {
+                    clock += duration
+                    return core.domain.view(...args)
+                },
+            },
+        })
+        await h.owner.register()
+        await h.core.drive.enroll(facts())
+        await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+        assert.equal(h.warnings.length, duration === 1000 ? 0 : 1)
+        if (duration > 1000)
+            assert.deepEqual(h.warnings[0], [
+                "ICM hook budget exceeded",
+                { hook: "lifecycle", milliseconds: 1001, budget: 1000 },
+            ])
+    }
+})
+
+test("M2b disposal lane: an earlier settled callback cannot erase a newer pending reaction", async () => {
+    const reached = [deferred(), deferred()]
+    const release = [deferred(), deferred()]
+    let blocking = false,
+        calls = 0
+    const core = createFake(
+        fixtureRows().filter((row) => row.seq <= 7),
+        { sessionID: SESSION },
+    )
+    const h = ownerHarness({
+        core,
+        context: {
+            ...core.domain,
+            view: async (...args) => {
+                if (blocking) {
+                    const n = calls++
+                    if (n < 2) {
+                        reached[n].resolve()
+                        await release[n].promise
+                    }
+                }
+                return core.domain.view(...args)
+            },
+        },
+    })
+    const handle = await h.owner.register()
+    await core.drive.enroll(facts())
+    await h.owner.registration.hooks.preRender(facts())
+    blocking = true
+    const first = h.owner.registration.hooks.lifecycle({
+        type: "retired",
+        sessionID: SESSION,
+        ids: [],
+        reason: "content-changed",
+    })
+    await reached[0].promise
+    const second = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    release[0].resolve()
+    await first
+    await reached[1].promise
+    let thirdDone = false
+    const third = h.owner.registration.hooks
+        .lifecycle({ type: "retired", sessionID: SESSION, ids: [], reason: "content-changed" })
+        .then(() => {
+            thirdDone = true
+        })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(calls, 2, "a third reaction must still queue behind the pending second")
+    assert.equal(thirdDone, false)
+    let disposed = false
+    const disposing = handle.dispose().then(() => {
+        disposed = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(disposed, false, "disposal must await the newer reaction")
+    release[1].resolve()
+    await Promise.all([second, third, disposing])
+    assert.equal(h.owner.sessions.size, 0)
+})
+
+test("M2b disposal owns every outstanding request delegate, not just the cold/lifecycle lane", async () => {
+    for (const hook of ["preRender", "project", "floor", "prepared"] as const) {
+        const entered = deferred(),
+            release = deferred()
+        let blocking = false,
+            disposed = false,
+            completed = false
+        const work = async () => {
+            if (!blocking) return
+            entered.resolve()
+            await release.promise
+            completed = true
+        }
+        const h = ownerHarness({
+            hooks: {
+                preRender: async () => {
+                    if (hook === "preRender") await work()
+                },
+                project: async () => {
+                    if (hook === "project") await work()
+                    return { figure: 37, overTrigger: false }
+                },
+                floor: async () => {
+                    if (hook === "floor") await work()
+                    return {}
+                },
+                prepared: async () => {
+                    if (hook === "prepared") await work()
+                },
+            },
+        })
+        const handle = await h.owner.register()
+        await h.core.drive.enroll(facts())
+        await h.owner.registration.hooks.preRender(facts())
+        blocking = true
+        const callbacks = {
+            preRender: () => h.owner.registration.hooks.preRender(facts()),
+            project: () =>
+                h.owner.registration.hooks.project({
+                    ...facts(),
+                    assistantMessageID: "msg_attempt" as any,
+                    attempt: 0,
+                    request: {} as any,
+                    sources: new Map(),
+                }),
+            floor: () =>
+                h.owner.registration.hooks.floor({
+                    sessionID: SESSION,
+                    revision: 0,
+                    mode: "prepare",
+                    projected: 100,
+                    tailSeq: 7,
+                }),
+            prepared: () =>
+                h.owner.registration.hooks.prepared({
+                    sessionID: SESSION,
+                    assistantMessageID: "msg_attempt" as any,
+                    attempt: 0,
+                    revision: 0,
+                    boundary: "latest",
+                    population: { boundary: 0, skipped: [] },
+                    intervals: [],
+                    request: {} as any,
+                }),
+        }
+        const running = callbacks[hook]()
+        await entered.promise
+        const closing = handle.dispose().then(() => {
+            disposed = true
+        })
+        await new Promise((resolve) => setImmediate(resolve))
+        assert.equal(disposed, false, `${hook} must settle before disposal`)
+        release.resolve()
+        await Promise.all([running, closing])
+        assert.equal(completed, true)
+        assert.equal(h.owner.sessions.size, 0)
+    }
+})

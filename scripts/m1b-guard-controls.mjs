@@ -75,8 +75,12 @@ const root = mkdtempSync(join(parent, "icm3-m1b-guards-"))
 const receipts = join(root, "receipts")
 mkdirSync(receipts)
 const marker = {
-    owner: "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u",
-    purpose: "CP-ctx-074 M1b physical guard controls; retain receipts; no disposal granted",
+    owner:
+        process.env.ICM_CONTROL_OWNER ??
+        "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u",
+    purpose:
+        process.env.ICM_CONTROL_PURPOSE ??
+        "CP-ctx-074 M1b physical guard controls; retain receipts; no disposal granted",
     source,
     specSha256: sha(readFileSync(resolve(specPath))),
     phase: "copying",
