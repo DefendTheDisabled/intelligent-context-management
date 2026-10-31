@@ -20,6 +20,7 @@ import { spliceShellBody } from "../shell-rows"
 import type { CoreAuthor, CoreCommit, CoreRecord, CoreResult, CoreView, RecordCore } from "./types"
 import type { IcmRecordMeta } from "./meta"
 import { CorePreInstallRefusal } from "./errors"
+import type { AppliedCallPlan } from "../applied-calls"
 
 export interface FinishedGraph {
     readonly graph: OutputAuthorityCandidateGraph
@@ -31,6 +32,7 @@ export interface CompiledRecords {
     readonly records: readonly CoreRecord[]
     readonly supersede: readonly { readonly by: string; readonly ids: readonly string[] }[]
     readonly units: readonly { readonly carrier: string; readonly records: readonly string[] }[]
+    readonly retire?: readonly string[]
 }
 const identity = (value: unknown): string => stableCanonicalJson(value)
 const authorIdentity = (key: AuthoredMutationKey | undefined): string =>
@@ -52,6 +54,7 @@ export function compileRecordChange(
     basis: PolicyBasis,
     finished: FinishedGraph,
     author: CoreAuthor,
+    appliedCalls?: AppliedCallPlan,
 ): CompiledRecords {
     const raw = buildRawMessageIndex(basis.mapped.messages)
     validateOutputAuthorityCandidateGraph(finished.graph, raw)
@@ -445,7 +448,11 @@ export function compileRecordChange(
         throw new Error(
             `ICM compiler region target does not classify: ${pendingRegions.keys().next().value}`,
         )
-    return { records, supersede, units }
+    if (appliedCalls) {
+        records.push(...appliedCalls.records)
+        supersede.push(...appliedCalls.supersede.map((edge) => ({ by: edge.by, ids: [...edge.ids] })))
+    }
+    return { records, supersede, units, ...(appliedCalls?.retire.length ? { retire: appliedCalls.retire } : {}) }
 }
 
 export async function commitFinishedGraph(
@@ -457,6 +464,8 @@ export async function commitFinishedGraph(
     author: CoreAuthor,
     options: {
         revalue: (view: CoreView) => Promise<{ state: IcmV2State; delta: unknown }>
+        /** C-17: the plan already included in this application's whole-view price. */
+        appliedCalls?: { plan: AppliedCallPlan; accepted: (revision: number) => void }
     },
 ): Promise<{
     result: CoreResult
@@ -467,12 +476,13 @@ export async function commitFinishedGraph(
     let compiled: CompiledRecords
     let batch: CoreCommit
     try {
-        compiled = compileRecordChange(basis, finished, author)
+        compiled = compileRecordChange(basis, finished, author, options.appliedCalls?.plan)
         batch = {
             base: basis.revision,
             author,
             records: compiled.records,
             supersede: compiled.supersede,
+            ...(compiled.retire?.length ? { retire: compiled.retire } : {}),
             state: encodeIcmV2StateForSession(sessionID, finished.state),
             ...(finished.delta === undefined ? {} : { delta: finished.delta }),
         }
@@ -484,6 +494,7 @@ export async function commitFinishedGraph(
     slot.ownerState = decodeIcmV2State(batch.state)
     slot.latestViewRevision = result.revision
     slot.queueBasis = null
+    options.appliedCalls?.accepted(result.revision)
     if (!result.normalized?.length) return { result, compiled }
     try {
         const view = await core.view(sessionID, {

@@ -51,6 +51,9 @@ export interface RequestContext {
     /** H8's declaration function, valid only during this plugin's call. */
     declare?: PresentationDeclare
     purpose?: "prompt" | "compaction"
+    /** C-25: this request's post-discovery tool names, observed on v2's context event.
+     * Not a permission-rule cache. Absent preserves the v1 config-derived path. */
+    managementTools?: readonly string[]
 }
 
 const nonEmptyString = (value: unknown): value is string =>

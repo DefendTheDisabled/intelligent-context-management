@@ -76,10 +76,13 @@ export function resolveManagementCapabilities(
     state: SessionState,
     config: PluginConfig,
 ): ManagementCapabilities {
-    const agentPerms = state.agentName
+    const offered = state.requestContext.managementTools
+    const agentPerms = offered === undefined && state.agentName
         ? currentHostPermissions(config).agentToolPermissions.get(state.agentName)
         : undefined
-    const hostDenies = (toolName: string): boolean => agentPerms?.deny?.includes(toolName) ?? false
+    const hostDenies = (toolName: string): boolean => offered !== undefined
+        ? !offered.includes(toolName)
+        : agentPerms?.deny?.includes(toolName) ?? false
 
     const prune = config.tools.prune.permission !== "deny" && !hostDenies("prune")
     const distill = config.tools.distill.permission !== "deny" && !hostDenies("extract-distill")
