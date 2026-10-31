@@ -5,6 +5,7 @@ import { createSessionState } from "../../state/state"
 import { resetOnCompaction } from "../../state/utils"
 import { exitManagementPhase } from "../../state/phase-lifecycle"
 import { restComposedPlan, storeComposedPlan } from "../../state/composed-plan"
+import { rebuildStagedPrimaryTargets } from "../../state/staged-queue"
 import type { IcmV2SessionState, IcmV2QueueBasis, IcmV2ShellResultSpan } from "./session-state"
 import { createIcmV2SessionState } from "./session-state"
 import { createIcmV2State, decodeIcmV2State, encodeIcmV2State, type IcmV2State } from "./state"
@@ -23,11 +24,8 @@ export interface LifecycleLog {
 
 /** R-S1 is an observation, not removal-credit arithmetic (M2). */
 export function logNonCreditingReadings(readings: readonly Reading[], log: LifecycleLog): void {
-    for (const reading of readings) {
-        if (reading.revision === undefined) log("Reading non-crediting", {
-            assistantMessageID: reading.assistantMessageID, seq: reading.seq,
-        })
-    }
+    const count = readings.filter((reading) => reading.revision === undefined).length
+    if (count) log("Reading non-crediting", { count })
 }
 
 /** Irreducible history only. Never restores phases, queues, grants or population.
@@ -35,6 +33,11 @@ export function logNonCreditingReadings(readings: readonly Reading[], log: Lifec
 export function restorePolicyHistory(state: IcmV2State, sessionID: Session.ID): SessionState {
     const policy = createSessionState()
     policy.sessionId = sessionID
+    applyPolicyHistory(policy, state)
+    return policy
+}
+
+function applyPolicyHistory(policy: SessionState, state: IcmV2State): void {
     policy.contextAwareness.activated = state.activated
     policy.contextAwareness.managementCycleCount = state.managementCycleCount
     policy.checkpointEpoch = state.checkpointEpoch
@@ -42,22 +45,18 @@ export function restorePolicyHistory(state: IcmV2State, sessionID: Session.ID): 
     policy.resetCount = state.resetCount
     policy.initManagementUsedThisEpoch = state.initManagementUsedThisEpoch
     policy.resetNoticeShown = state.resetNoticeShown
-    policy.stats = { ...state.stats }
+    policy.stats = structuredClone(state.stats)
     policy.outputAuthority.nextCompressBlockId = state.blockLabelHighWater + 1
-    return policy
 }
 
-/** v1's reset, except that Core records and message ordinals outlive compaction. */
+/** v1's policy reset without retiring the record-derived graph. Legacy scratch
+ * and ref maps are rebuilt by M1b, not preserved as an alternate ordinal authority. */
 export function resetCompactedPolicy(policy: SessionState): void {
     const graph = policy.outputAuthority
     const regions = { ...policy.manage }
-    const summaries = policy.compressSummaries
-    const refs = policy.messageRefs
     resetOnCompaction(policy)
     policy.outputAuthority = graph
     policy.manage = regions
-    policy.compressSummaries = summaries
-    policy.messageRefs = refs
 }
 
 export class IcmV2CommitRejected extends Error {
@@ -96,7 +95,20 @@ export function createIcmV2Lifecycle<
         if (!result.ok) throw new IcmV2CommitRejected(result)
         return result.revision
     }
-    const readState = (view: View) => view.state ? decodeIcmV2State(view.state) : createIcmV2State()
+    const persistedState = (view: View) => view.state ? decodeIcmV2State(view.state) : createIcmV2State()
+    const readState = (view: View) => {
+        const state = persistedState(view)
+        // Release clears K-8, not its historical records. Never reuse a bN that
+        // a live, retired or released record already issued (M1b uses this seed).
+        for (const record of view.records) {
+            const meta = record.meta
+            if (meta && typeof meta === "object" && "blockId" in meta &&
+                typeof meta.blockId === "number" && Number.isSafeInteger(meta.blockId) && meta.blockId > state.blockLabelHighWater) {
+                state.blockLabelHighWater = meta.blockId
+            }
+        }
+        return state
+    }
     const dropDeadQueue = async (sessionID: Session.ID, entry: Entry, view: View) => {
         const policy = entry.policy
         if (!policy || !policy.stagedOps.length) return
@@ -109,7 +121,7 @@ export function createIcmV2Lifecycle<
         policy.stagedOps = kept
         // The cached valuation/target gates no longer describe this queue. Rebuild
         // at its next staging/execute boundary; no stale composed plan may apply.
-        policy.stagedPrimaryTargets.clear()
+        rebuildStagedPrimaryTargets(policy)
         if (kept.length === 0) restComposedPlan(policy)
         else storeComposedPlan(policy, {
             valid: false, displaySummaries: [],
@@ -120,19 +132,18 @@ export function createIcmV2Lifecycle<
     }
     const repairInvoker = async (
         sessionID: Session.ID, state: IcmV2State, view: View,
-        deleted?: ReadonlySet<string>,
-    ): Promise<boolean> => {
+    ): Promise<"absent" | "retained" | "epoch-cleared" | "boundary-gone"> => {
         const record = state.initControlRecord
-        if (!record) return false
+        if (!record) return "absent"
         if (record.epoch !== state.checkpointEpoch) {
             state.initControlRecord = null
-            return true
+            return "epoch-cleared"
         }
-        // Revert already provides exact deleted assistant IDs. A session-shell
-        // invoker is not an assistant, so its seq is checked against surviving rows.
+        // One resolver for fork, missed fork and revert-after-missed-fork. The
+        // post-event raw view is the survival evidence; seqs survive fork gaps.
         let row = view.rows.find((row) => row.id === record.messageID)
-        if (!deleted && !row) row = view.rows.find((row) => row.seq === record.seq)
-        let survives = row !== undefined && row.seq === record.seq && !deleted?.has(record.messageID)
+        if (!row) row = view.rows.find((row) => row.seq === record.seq)
+        let survives = row !== undefined && row.seq === record.seq
         if (survives && record.source === "tool") {
             const bodies = await context.bodies(sessionID, [row!.id as SessionMessage.ID], { presented: false })
             survives = bodies.some((message) => message.type === "assistant" &&
@@ -143,13 +154,12 @@ export function createIcmV2Lifecycle<
         if (!survives) {
             state.initManagementUsedThisEpoch = record.used
             state.initControlRecord = null
-            return true
+            return "boundary-gone"
         }
         if (record.messageID !== row!.id) {
             record.messageID = row!.id
-            return true
         }
-        return false
+        return "retained"
     }
     const restore = async (sessionID: Session.ID, view: View): Promise<Entry | null> => {
         if (view.released) { release(sessionID); return null }
@@ -164,61 +174,67 @@ export function createIcmV2Lifecycle<
     const lifecycle = async (event: LifecycleEvent): Promise<void> => {
         const sessionID = event.sessionID
         if (event.type === "release") { release(sessionID); return }
-        const view = await context.view(sessionID, { presented: false })
-        if (view.released) { release(sessionID); return }
         let entry = sessions.get(sessionID)
+        if (entry) entry.reconcilePending = true
         try {
-            if (event.type === "fork" || event.type === "import" || event.type === "reconcile" || !entry) {
-                const previousQueue = event.type === "reconcile" ? entry?.policy?.stagedOps : undefined
+            const view = await context.view(sessionID, { presented: false })
+            if (view.released) { release(sessionID); return }
+            if (event.type === "fork" || event.type === "import" || !entry) {
                 entry = (await restore(sessionID, view))!
-                if (previousQueue && entry.policy) entry.policy.stagedOps = previousQueue
             }
             entry.reconcilePending = true
-            const next = decodeIcmV2State(encodeIcmV2State(entry.ownerState))
-            let changed = false
+            // The value and base belong to the same fresh read. A current base
+            // must never authorize overwriting newer K-8 with stale memory.
+            const next = readState(view)
+            let invoker: Awaited<ReturnType<typeof repairInvoker>> = "absent"
             if (event.type === "fork") {
                 entry.forkRemap = event.rows
                 const record = next.initControlRecord
                 const mapped = record && new Map(event.rows).get(record.messageID as SessionMessage.ID)
                 if (record && mapped && record.messageID !== mapped) {
                     record.messageID = mapped
-                    changed = true
                 }
             }
             if (event.type === "fork" || event.type === "reconcile") {
                 logNonCreditingReadings(await context.readings(sessionID, {}), options.log)
             }
             if (event.type === "fork" || event.type === "reconcile" || event.type === "revert") {
-                changed = (await repairInvoker(sessionID, next, view,
-                    event.type === "revert" ? new Set(event.deletedAssistantIDs) : undefined)) || changed
+                invoker = await repairInvoker(sessionID, next, view)
             }
             if (event.type === "compaction") {
-                if (entry.policy) resetCompactedPolicy(entry.policy)
                 next.initControlRecord = null
                 next.initManagementUsedThisEpoch = false
                 next.capacityManagementOccurred = false
                 next.resetNoticeShown = false
                 next.accumulationEpochStart = event.boundary
-                changed = JSON.stringify(next) !== JSON.stringify(entry.ownerState)
+            }
+            const changed = JSON.stringify(encodeIcmV2State(next)) !== JSON.stringify(encodeIcmV2State(persistedState(view)))
+            if (changed) entry.latestViewRevision = await write(sessionID, view, next)
+            else entry.latestViewRevision = view.revision
+            // Only after the state commit succeeds may the local compaction reset
+            // or orphan close run. The missed-compaction durable marker is a CP
+            // checkpoint, not silently invented here (review S-3).
+            if (event.type === "compaction" && entry.policy) resetCompactedPolicy(entry.policy)
+            if (invoker === "boundary-gone" && entry.policy?.contextAwareness.managementPhaseActive &&
+                entry.policy.phaseReason === "optimization-checkpoint") {
+                const dropped = entry.policy.stagedOps.length
+                exitManagementPhase(entry.policy)
+                if (dropped) options.queueDropped(sessionID, dropped)
             }
             if (event.type === "revert" || event.type === "retired" || event.type === "reconcile") {
                 await dropDeadQueue(sessionID, entry, view)
             }
-            if (changed) entry.latestViewRevision = await write(sessionID, view, next)
             entry.ownerState = next
-            if (entry.policy) {
-                const orphan = entry.policy.initManagementUsedThisEpoch && !next.initManagementUsedThisEpoch
-                if (orphan && entry.policy.phaseReason === "optimization-checkpoint") exitManagementPhase(entry.policy)
-                entry.policy.initManagementUsedThisEpoch = next.initManagementUsedThisEpoch
-            }
+            if (entry.policy) applyPolicyHistory(entry.policy, next)
             dropPopulation(entry)
-            entry.forkRemap = null
             entry.reconcilePending = false
             options.invalidatePlaceholders(sessionID)
             options.log("Lifecycle reconcile", { sessionID, type: event.type, stateChanged: changed })
         } catch (error) {
             if (entry) entry.reconcilePending = true
             throw error // Core owns missed-callback reconciliation; never swallow a failed write.
+        } finally {
+            if (entry) entry.forkRemap = null // current reaction only, never deferred work
         }
     }
     return { lifecycle, restore, release }

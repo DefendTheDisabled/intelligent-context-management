@@ -90,9 +90,6 @@ test("block scratch direct/literal accesses are limited to historical APIs, init
         "lib/fork.ts:remapForkedState:compressSummaries": 1,
         "lib/fork.ts:verifyRemappedState:compressSummaries": 2,
         "lib/fork.ts:projectForkedCompression:compressSummaries": 2,
-        // CP-ctx-074 C-10: policy-only compaction temporarily retains the legacy
-        // scratch beside the graph. This is read/restore, never omission authority.
-        "lib/host/v2/lifecycle.ts:resetCompactedPolicy:compressSummaries": 2,
         "lib/state/compress-journal.ts:composeLegacyCompressionJournal:compressSummaries": 1,
         "lib/state/compress-journal.ts:convertUnmarkedFloor:compressSummaries": 1,
         "lib/state/migration.ts:migratePersistedStateToV4:compressSummaries": 3,

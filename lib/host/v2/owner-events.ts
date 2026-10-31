@@ -19,5 +19,5 @@ export function subscribeOwnerEvents(event: Context["event"], log: LifecycleLog)
     })()
     // Preserve the rejecting receipt without an unhandled background rejection.
     void done.catch((error) => log("ICM event subscription failed", { error }))
-    return { done, dispose: async () => { abort.abort(); await done } }
+    return { done, dispose: async () => { abort.abort(); await done.catch(() => {}) } }
 }
