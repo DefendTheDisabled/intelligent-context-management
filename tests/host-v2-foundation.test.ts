@@ -7,8 +7,7 @@ import { fileURLToPath } from "node:url"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import type { LLMRequest, Message } from "@opencode/ai/effect"
-import c0Pin from "../c0-pin.json" with { type: "json" }
-import c0Fixtures from "../.c0/packages/core/test/acf/context/fixtures.json" with { type: "json" }
+import { verifyC0Export } from "../scripts/c0-export.mjs"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { fakeAdapter } from "../.c0/packages/core/test/acf/context/fake-adapter"
 import {
@@ -95,24 +94,50 @@ test("C0 smoke: construct exported fake, register trivial owner and read a view"
 })
 
 test("C0 exported contract suite and calibrated controls under Node/tsx", async () => {
+    const root = fileURLToPath(new URL("../.c0/", import.meta.url))
+    const manifest = JSON.parse(
+        readFileSync(join(root, "packages/core/test/acf/context/manifest.json"), "utf8"),
+    )
+    const expected = JSON.parse(readFileSync(join(root, "RESULTS.json"), "utf8"))
+    const fixtureCount = manifest.paths
+        .filter((path: string) => path.endsWith(".json"))
+        .reduce((sum: number, path: string) => {
+            const fixture = JSON.parse(readFileSync(join(root, path), "utf8"))
+            return sum + (Array.isArray(fixture.cases) ? fixture.cases.length : 0)
+        }, 0)
     const result = await runContracts(fakeAdapter())
-    assert.ok(result.fixtures > 0)
-    assert.equal(result.fixtures, c0Fixtures.cases.length)
-    assert.equal(result.rejectionCodes.length, 16)
-    assert.equal((await runControls()).length, 13)
+    assert.equal(result.fixtures, fixtureCount)
+    assert.equal(result.fixtures, expected.scenarios)
+    assert.equal(result.decodedRows, expected.decoded_rows)
+    assert.equal(result.rejectionCodes.length, expected.rejection_codes)
+    assert.equal((await runControls()).length, expected.controls)
 })
 
 test("C0 export manifest hashes exact LF bytes", () => {
     const root = fileURLToPath(new URL("../.c0/", import.meta.url))
+    const c0Pin = JSON.parse(readFileSync(new URL("../c0-pin.json", import.meta.url), "utf8"))
     const manifest = JSON.parse(readFileSync(join(root, "SHA256.json"), "utf8"))
     assert.equal(manifest.pin, c0Pin.commit)
-    const exported = JSON.parse(
-        readFileSync(join(root, "packages/core/test/acf/context/manifest.json"), "utf8"),
-    )
+    const { manifest: exported, files } = verifyC0Export(root, c0Pin.manifestSha256)
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
     assert.equal(exported.effect, pkg.devDependencies.effect)
     assert.equal(exported.schema.version, pkg.devDependencies["@opencode/schema"])
-    assert.equal(manifest.files.length, 15)
+    assert.equal(manifest.files.length, exported.paths.length)
+    assert.deepEqual(manifest.files, files)
+    assert.equal(
+        exported.paths.some((path: string) => path.startsWith("packages/ai/")),
+        false,
+    )
+    assert.deepEqual(JSON.parse(readFileSync(join(root, "RESULTS.json"), "utf8")), c0Pin.results)
+    for (const dependency of exported.typecheck) {
+        const installed = JSON.parse(
+            readFileSync(
+                new URL(`../node_modules/${dependency.name}/package.json`, import.meta.url),
+                "utf8",
+            ),
+        )
+        assert.equal(installed.version, dependency.version, dependency.name)
+    }
     for (const file of manifest.files) {
         const bytes = readFileSync(join(root, file.path))
         assert.equal(createHash("sha256").update(bytes).digest("hex"), file.sha256, file.path)
