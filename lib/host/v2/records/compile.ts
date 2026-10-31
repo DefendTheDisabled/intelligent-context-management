@@ -21,6 +21,8 @@ import type { CoreAuthor, CoreCommit, CoreRecord, CoreResult, CoreView, RecordCo
 import type { IcmRecordMeta } from "./meta"
 import { CorePreInstallRefusal } from "./errors"
 import type { AppliedCallPlan } from "../applied-calls"
+import { prepareAppliedCallRestore, acceptedAppliedCallRestore,
+    type AppliedCallRestore, type AppliedCallRestoredInput } from "../applied-call-restorations"
 
 export interface FinishedGraph {
     readonly graph: OutputAuthorityCandidateGraph
@@ -439,6 +441,8 @@ export function compileRecordChange(
                     source: revision.source,
                     form: revision.representation.kind,
                     region: { seq: seq(message.info.id), tag: region },
+                    bodyStart: classification.value.bodyStart,
+                    bodyEnd: classification.value.bodyEnd,
                 } satisfies IcmRecordMeta,
             })
         }
@@ -465,16 +469,19 @@ export async function commitFinishedGraph(
     options: {
         revalue: (view: CoreView) => Promise<{ state: IcmV2State; delta: unknown }>
         /** C-17: the plan already included in this application's whole-view price. */
-        appliedCalls?: { plan: AppliedCallPlan; accepted: (revision: number) => void }
+        appliedCalls?: { plan: AppliedCallPlan; accepted: (revision: number, restoration?: AppliedCallRestore) => void }
     },
 ): Promise<{
     result: CoreResult
     correction?: CoreResult
     normalizationError?: unknown
+    notificationError?: unknown
+    restoration?: AppliedCallRestore
     compiled: CompiledRecords
 }> {
     let compiled: CompiledRecords
     let batch: CoreCommit
+    let restoredInputs: readonly AppliedCallRestoredInput[]
     try {
         compiled = compileRecordChange(basis, finished, author, options.appliedCalls?.plan)
         batch = {
@@ -486,6 +493,7 @@ export async function commitFinishedGraph(
             state: encodeIcmV2StateForSession(sessionID, finished.state),
             ...(finished.delta === undefined ? {} : { delta: finished.delta }),
         }
+        restoredInputs = await prepareAppliedCallRestore(core, sessionID, basis.view, batch)
     } catch (error) {
         throw new CorePreInstallRefusal(`ICM record compilation: ${String(error)}`)
     }
@@ -494,8 +502,13 @@ export async function commitFinishedGraph(
     slot.ownerState = decodeIcmV2State(batch.state)
     slot.latestViewRevision = result.revision
     slot.queueBasis = null
-    options.appliedCalls?.accepted(result.revision)
-    if (!result.normalized?.length) return { result, compiled }
+    const restoration = acceptedAppliedCallRestore(result.revision, restoredInputs)
+    let notificationError: unknown
+    try { options.appliedCalls?.accepted(result.revision, restoration) }
+    catch (error) { notificationError = error }
+    const accepted = { result, compiled, ...(restoration ? { restoration } : {}),
+        ...(notificationError ? { notificationError } : {}) }
+    if (!result.normalized?.length) return accepted
     try {
         const view = await core.view(sessionID, {
             presented: false,
@@ -513,9 +526,9 @@ export async function commitFinishedGraph(
             slot.ownerState = decodeIcmV2State(encodeIcmV2StateForSession(sessionID, valued.state))
             slot.latestViewRevision = correction.revision
         }
-        return { result, correction, compiled }
+        return { ...accepted, correction }
     } catch (normalizationError) {
         // The first commit has applied. A later failure cannot become a pre-install refusal.
-        return { result, normalizationError, compiled }
+        return { ...accepted, normalizationError }
     }
 }

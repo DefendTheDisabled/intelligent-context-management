@@ -66,11 +66,15 @@ export function readAppliedCallEvidence(view: CoreView, mapped: MappedRows, sour
                     const rawText = sourceText.get(record.target.messageID)
                     if (rawText === undefined) throw new Error("ICM applied text source missing")
                     const admitted = admitStructuralCandidate(target, target.parts[0])
-                    const span = meta.origin === "shell-result"
+                    const span = meta.bodyStart !== undefined && meta.bodyEnd !== undefined
                         ? { bodyStart: meta.bodyStart!, bodyEnd: meta.bodyEnd! }
                         : target.host && nativeCallbackSpan(target.host.row, rawText) ||
                             (admitted.kind === "admitted" ? admitted.envelope : null)
                     if (!span) throw new Error("ICM applied text span missing")
+                    if (span.bodyEnd < span.bodyStart || span.bodyEnd > rawText.length ||
+                        !record.value.startsWith(rawText.slice(0, span.bodyStart)) ||
+                        !record.value.endsWith(rawText.slice(span.bodyEnd)))
+                        throw new Error("ICM applied text span does not preserve its source envelope")
                     product = record.value.slice(span.bodyStart, record.value.length - (rawText.length - span.bodyEnd))
                 }
                 revisions[entry.id] = { revisions: [{ source: "extract-distill",
@@ -426,6 +430,9 @@ export function readRecordGraph(
                 }
                 const key = asyncRegionKey(target),
                     rawText = (message.parts[0] as any).text as string
+                if ((meta.bodyStart !== undefined && meta.bodyStart !== classification.value.bodyStart) ||
+                    (meta.bodyEnd !== undefined && meta.bodyEnd !== classification.value.bodyEnd))
+                    throw new Error("ICM region span does not resolve")
                 const body = record.value.slice(
                     classification.value.bodyStart,
                     record.value.length - (rawText.length - classification.value.bodyEnd),
