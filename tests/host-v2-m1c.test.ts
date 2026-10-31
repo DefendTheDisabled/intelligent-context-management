@@ -445,6 +445,7 @@ test("T-LIFE: compaction resets policy only; records, labels and high-water cont
     const summaries = entry.policy!.compressSummaries
     entry.policy!.contextAwareness.managementPhaseActive = true; entry.policy!.stagedOps = [op(1)]
     entry.policy!.promotedCallIds.add("call"); entry.policy!.allPromoted = true
+    h.core.drive.append({ ...row("msg_compaction"), seq: 8 })
     const before = await h.core.domain.view(SESSION, { presented: false })
     await h.owner.registration.hooks.lifecycle({ type: "compaction", sessionID: SESSION, boundary: 8 })
     assert.strictEqual(entry.policy!.outputAuthority, graph)
@@ -547,8 +548,8 @@ test("T-LIFE: reconcile missed revert/release, write rejection stays pending wit
     const failing = harness(h.core, { context })
     await assert.rejects(failing.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }), IcmV2CommitRejected)
     assert.equal(commits, 1)
-    assert.equal(failing.owner.sessions.get(SESSION)?.reconcilePending, true)
-    assert.equal(failing.owner.sessions.get(SESSION)?.ownerState.initControlRecord?.messageID, "gone")
+    assert.equal(failing.owner.sessions.has(SESSION), false, "cold rejection publishes no partially repaired entry")
+    assert.equal(decodeIcmV2State((await h.core.domain.view(SESSION, { presented: false })).state).initControlRecord?.messageID, "gone")
     await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
     assert.equal(h.owner.sessions.get(SESSION)?.ownerState.initControlRecord, null)
     await h.core.domain.release(SESSION)
@@ -703,6 +704,7 @@ test("S-4: rejected template commits remain unchecked but never skip M2 preRende
 
 test("S-3 bounded repair: rejected compaction state write does not install its local reset", async () => {
     const h = await enrolled()
+    h.core.drive.append({ ...row("msg_compaction"), seq: 8 })
     const failing = harness(h.core, { context: { ...h.core.domain, commit: async () => ({ ok: false, rejected: [{ code: "stale-base" }] }) } })
     const entry = h.owner.sessions.get(SESSION)!
     entry.policy!.contextAwareness.managementPhaseActive = true
@@ -712,7 +714,7 @@ test("S-3 bounded repair: rejected compaction state write does not install its l
     assert.equal(entry.policy!.contextAwareness.managementPhaseActive, true)
     assert.equal(entry.policy!.stagedOps.length, 1)
     assert.equal(entry.reconcilePending, true)
-    // Full missed-compaction recovery is deliberately NOT asserted: CP checkpoint S-3.
+    // Recovery through Core's following reconcile is covered in host-v2-compaction.test.ts.
 })
 
 test("N-3: revert after a missed fork callback still repairs the surviving invoker by seq", async () => {

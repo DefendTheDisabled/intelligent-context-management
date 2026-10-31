@@ -61,8 +61,9 @@ export function createIcmV2Owner(activation: { readonly context: ContextDomain }
             let entry = sessions.get(facts.sessionID)
             let view: View | undefined
             if (!entry) {
-                view = await context.view(facts.sessionID, { presented: false })
+                view = await context.view(facts.sessionID, { presented: false, boundary: "latest" })
                 entry = await controller.restore(facts.sessionID, view) ?? undefined
+                if (entry && entry.latestViewRevision !== view.revision) view = undefined
             }
             if (!entry || entry.released) return
             if (entry.policy && !initializedPolicies.has(entry)) {
@@ -73,7 +74,7 @@ export function createIcmV2Owner(activation: { readonly context: ContextDomain }
                 initializedPolicies.add(entry)
             }
             if (!checkedTemplates.has(entry)) {
-                view ??= await context.view(facts.sessionID, { presented: false })
+                view ??= await context.view(facts.sessionID, { presented: false, boundary: "latest" })
                 const result = await commitLabelTemplate(context, facts.sessionID, view, labels)
                 if (result && !result.ok) options.log("ICM label commit rejected; will check again", { rejections: result.rejected })
                 else checkedTemplates.add(entry)
