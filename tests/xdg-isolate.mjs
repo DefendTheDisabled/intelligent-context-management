@@ -65,6 +65,16 @@
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs"
+import { register } from "node:module"
+
+// Source tests use the accepted export; packet/stock-host children deliberately do not.
+register(new URL("./c0-runtime-alias.mjs", import.meta.url), {
+    data: {
+        useC0: process.env.ICM_TEST_NO_C0_ALIAS !== "1",
+        packetHost: process.env.ICM_TEST_PACKET_HOST,
+        runtimeModule: process.env.ICM_TEST_CONTEXT_RUNTIME_MODULE,
+    },
+})
 
 const TEMP_ROOT_NAME = process.platform === "win32" ? "icm-test" : `icm-test-${process.getuid()}`
 const DIRECTORY_OPTIONS = process.platform === "win32" ? {} : { mode: 0o700 }

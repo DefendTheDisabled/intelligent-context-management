@@ -1,0 +1,422 @@
+[
+    {
+        "id": "B2-cold-fallback-assertion",
+        "file": "lib/host/v2/async.ts",
+        "from": "pending.notificationID === undefined ||",
+        "to": "pending.notificationID === undefined &&",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-PV-3/T-LIFE native hidden-start regions",
+        "expect": "killed"
+    },
+    {
+        "id": "I7-compress-prepared-chronology",
+        "file": "lib/tools/compress.ts",
+        "from": "policyView?.chronology ?? stepChronology(",
+        "to": "stepChronology(",
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^extra-witness I7 compress:",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-distill-journal-compress-advice",
+        "file": "lib/tools/distill.ts",
+        "from": "configuredTool(config.tools.compress.protectedTools, metadata.tool)",
+        "to": "config.tools.compress.protectedTools.includes(metadata.tool)",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^extra-witness I5 extract-distill: journal-refinement",
+        "expect": "killed"
+    },
+    {
+        "id": "I5-prune-journal-compress-advice",
+        "file": "lib/tools/prune-shared.ts",
+        "from": "configuredTool(config.tools.compress.protectedTools, metadata.tool)",
+        "to": "config.tools.compress.protectedTools.includes(metadata.tool)",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-semantics.test.ts"],
+        "pattern": "^extra-witness I5 prune: journal-refinement",
+        "expect": "killed"
+    },
+    {
+        "id": "D1-meta-refusal-type",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "throw new CoreRecordReadRefusal(entry.id, entry.kind, error)",
+        "to": "throw error",
+        "count": 2,
+        "occurrence": 0,
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-COMP-11 unknown meta",
+        "expect": "killed"
+    },
+    {
+        "id": "D1-graph-refusal-type",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "throw new CoreRecordReadRefusal(\"graph\", \"graph\", error)",
+        "to": "throw error",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^C-6 whole-graph corruption",
+        "expect": "killed"
+    },
+    {
+        "id": "D1-graph-validation",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "validateOutputAuthorityCandidateGraph(graph, raw)",
+        "to": "void graph",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^C-6 whole-graph corruption",
+        "expect": "killed"
+    },
+    {
+        "id": "D3-executor-selector",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "(executor ? item.callID === executor : item.tool === \"execute-management\")",
+        "to": "item.tool === \"execute-management\"",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^reader contracts: exact executor",
+        "expect": "killed"
+    },
+    {
+        "id": "D6-removal-dedupe",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "if (removedBlocks.has(meta.blockId)) continue",
+        "to": "if (false) continue",
+        "tests": ["tests/host-v2-compiler-boundaries.test.ts"],
+        "pattern": "^T-COMP-4 multiple hideCarriers",
+        "expect": "killed"
+    },
+    {
+        "id": "D6-removal-edge-order",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "parsed.get(a.id)!.edgeOrder",
+        "to": "parsed.get(b.id)!.edgeOrder",
+        "tests": ["tests/host-v2-compiler-boundaries.test.ts"],
+        "pattern": "^T-COMP-4 multiple hideCarriers",
+        "expect": "killed"
+    },
+    {
+        "id": "D8-consumed-carrier-presence",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "!predecessor ||",
+        "to": "false ||",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^reader exact-unit contracts",
+        "expect": "killed"
+    },
+    {
+        "id": "D8-region-identity",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "if (!authoredKey || record.kind !== \"replace\" || record.field !== \"text\")",
+        "to": "if (false)",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^compiler region conservation",
+        "expect": "killed"
+    },
+    {
+        "id": "D8-region-classification",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "if (!message || classification?.kind !== \"classified\")",
+        "to": "if (false)",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^compiler region conservation",
+        "expect": "killed"
+    },
+    {
+        "id": "F2-floor-author",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "if (hi > maxTarget || omitted.has(basis.view.rows.at(-1)!.id))",
+        "to": "if (omitted.has(basis.view.rows.at(-1)!.id))",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^remaining compiler guards",
+        "expect": "killed"
+    },
+    {
+        "id": "F3-floor-newest",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "if (hi > maxTarget || omitted.has(basis.view.rows.at(-1)!.id))",
+        "to": "if (hi > maxTarget)",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^remaining compiler guards",
+        "expect": "killed"
+    },
+    {
+        "id": "F8-consumed-omit-supersede",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "if (predecessors.length) supersede.push({ by: omitID, ids: predecessors })",
+        "to": "void predecessors",
+        "tests": ["tests/host-v2-consumed-effect-checkpoint.test.ts"],
+        "pattern": "^T-PV lineage: U leaves",
+        "expect": "killed"
+    },
+    {
+        "id": "F8-body-supersede",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "if (predecessors.length) supersede.push({ by: record.id, ids: predecessors })",
+        "to": "void predecessors",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-COMP-3/DS-6 stacked body revisions",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-terminal-target",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "if (resolved.kind !== \"present\" || resolved.target.kind !== \"terminal\")",
+        "to": "if (false)",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^remaining compiler guards",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-migration-only",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "if (revision.source === \"migration-barrier\")",
+        "to": "if (false)",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^remaining compiler guards",
+        "expect": "killed"
+    },
+    {
+        "id": "F12-prewrite-classification",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "throw new CorePreInstallRefusal(`ICM record compilation: ${String(error)}`)",
+        "to": "throw error",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^compiler preflight contracts",
+        "expect": "killed"
+    },
+    {
+        "id": "F12-unknown-write-outcome",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "const result = await core.commit(sessionID, batch)",
+        "to": "const result = await core.commit(sessionID, batch).catch((error) => { throw new CorePreInstallRefusal(String(error)) })",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^compiler write-outcome contract",
+        "expect": "killed"
+    },
+    {
+        "id": "F12-postaccept-catch",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "return { result, normalizationError, compiled }",
+        "to": "throw normalizationError",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^bridge normalization contract",
+        "expect": "killed"
+    },
+    {
+        "id": "H1-raw-bodies",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "const raw = await core.bodies(sessionID, undefined, { presented: false })",
+        "to": "const raw = await core.bodies(sessionID, undefined, { presented: true, boundary: \"latest\" } as any)",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-PV-8 imported ordinals",
+        "expect": "killed"
+    },
+    {
+        "id": "H1-record-bodies",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "bodies: true,",
+        "to": "bodies: false,",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-PV-8 imported ordinals",
+        "expect": "killed"
+    },
+    {
+        "id": "H4-prepared-population",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "prepared?.population ?? view.population",
+        "to": "view.population",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-PV-10 prepared model-switch chronology",
+        "expect": "killed"
+    },
+    {
+        "id": "H4-tail-growth",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "row.seq <= max &&",
+        "to": "true &&",
+        "tests": ["tests/host-v2-policy-population.test.ts"],
+        "pattern": "^T-PV-7/10 prepared holes",
+        "expect": "killed"
+    },
+    {
+        "id": "H4-own-invoking-step",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "chronology.stepAtMessage.get(prepared.assistantMessageID) ?? chronology.total",
+        "to": "chronology.total",
+        "tests": ["tests/host-v2-policy-population.test.ts"],
+        "pattern": "^T-PV-7/10 prepared holes",
+        "expect": "killed"
+    },
+    {
+        "id": "H8-successful-fold",
+        "file": "lib/host/v2/evidence.ts",
+        "from": "skippedCompanions.delete(rowMeta.seq)",
+        "to": "void rowMeta.seq",
+        "tests": ["tests/host-v2-policy-population.test.ts"],
+        "pattern": "^T-PV-12 invalid per-read shapes",
+        "expect": "killed"
+    },
+    {
+        "id": "H9-ordinary-withholding",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "withheldCalls.add(record.target.callID)",
+        "to": "void record.target.callID",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^C-6 withholding decodes",
+        "expect": "killed"
+    },
+    {
+        "id": "H9-shell-withholding",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "if (shell) withheldCalls.add(shell.callID)",
+        "to": "if (false) withheldCalls.add(shell!.callID)",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^C-6 withholding decodes",
+        "expect": "killed"
+    },
+    {
+        "id": "H9-region-withholding",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "withheldRegions.add(",
+        "to": "new Set<string>().add(",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^C-6 withholding decodes",
+        "expect": "killed"
+    },
+    {
+        "id": "H10-native-presentation",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "!isNativelyCompacted(policy, message) &&",
+        "to": "true &&",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-PV-1 straddle equality",
+        "expect": "killed"
+    },
+    {
+        "id": "H10-empty-dropped-row",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "droppedParents.has(message.info.id) &&",
+        "to": "false &&",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-COMP-2 dropItem drops",
+        "expect": "killed"
+    },
+    {
+        "id": "I1-skipped-population",
+        "file": "lib/shared-utils.ts",
+        "from": "seq < population.boundary || population.skipped.has(seq)",
+        "to": "seq < population.boundary",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-PV-1 straddle equality",
+        "expect": "killed"
+    },
+    {
+        "id": "I3-shell-joined-form",
+        "file": "lib/token-utils.ts",
+        "from": "if (counted && part.state?.status === \"completed\")",
+        "to": "if (false)",
+        "tests": ["tests/host-v2-policy-population.test.ts"],
+        "pattern": "^T-SHELL prune/distill compile only the body",
+        "expect": "killed"
+    },
+    {
+        "id": "I3-shell-no-overhead",
+        "file": "lib/tools/compress.ts",
+        "from": "if (!p.state?.metadata?.icmCounted) toolCount++",
+        "to": "toolCount++",
+        "tests": ["tests/host-v2-policy-population.test.ts"],
+        "pattern": "^T-SHELL prune/distill compile only the body",
+        "expect": "killed"
+    },
+    {
+        "id": "I4-hosted-mapping",
+        "file": "lib/host/v2/evidence.ts",
+        "from": "item.executed === true ? { metadata: { providerExecuted: true } } : {}",
+        "to": "false ? { metadata: { providerExecuted: true } } : {}",
+        "tests": ["tests/host-v2-shared-guards.test.ts"],
+        "pattern": "^guards H5/I4",
+        "expect": "killed"
+    },
+    {
+        "id": "I4-hosted-admission",
+        "file": "lib/messages/active-representation.ts",
+        "from": "if (\"canonicalPart\" in active && !toolBodyEditable(active.canonicalPart))",
+        "to": "if (false)",
+        "tests": ["tests/host-v2-shared-guards.test.ts"],
+        "pattern": "^guards H5/I4",
+        "expect": "killed"
+    },
+    {
+        "id": "I6-cache-refresh",
+        "file": "lib/state/tool-cache.ts",
+        "from": "if (state.icmPopulation) {",
+        "to": "if (false) {",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-PV-6 same-phase raw append",
+        "expect": "killed"
+    },
+    {
+        "id": "R-F1-nonauthored-grade",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "(meta.kind === \"tool\" && !meta.authored && meta.source !== \"compress-induced\") ||",
+        "to": "",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^reader F1:",
+        "expect": "killed"
+    },
+    {
+        "id": "R-F2-mapped-tail",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "row.seq <= entry.authorSeq! && mapped.bySeq.has(row.seq)",
+        "to": "row.seq === entry.authorSeq! && mapped.bySeq.has(row.seq)",
+        "tests": ["tests/host-v2-record-guards.test.ts"],
+        "pattern": "^reader F2:",
+        "expect": "killed"
+    },
+    {
+        "id": "MERGE-current-stored-writer",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "stored?.writerSessionID === sessionID",
+        "to": "false",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^T-COMP-6/7 fresh state-only",
+        "expect": "killed"
+    },
+    {
+        "id": "MERGE-inherited-memory",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "stored?.writerSessionID === sessionID",
+        "to": "true",
+        "tests": ["tests/host-v2-compaction.test.ts"],
+        "pattern": "^R-46: first compiler-shaped batch",
+        "expect": "killed"
+    },
+    {
+        "id": "MERGE-cold-normalization",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "slot.ownerState.writerSessionID !== sessionID",
+        "to": "false",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^merge state load:",
+        "expect": "killed"
+    },
+    {
+        "id": "MERGE-latest-state-population",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "selectedBoundary === \"latest\"",
+        "to": "true",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "^merge state load:",
+        "expect": "killed"
+    },
+    {
+        "id": "MERGE-compiler-writer",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "encodeIcmV2StateForSession(sessionID, finished.state)",
+        "to": "encodeIcmV2StateForSession(\"ses_wrong_writer\" as Session.ID, finished.state)",
+        "tests": ["tests/host-v2-compaction.test.ts"],
+        "pattern": "^R-46: first compiler-shaped batch",
+        "expect": "killed"
+    }
+]

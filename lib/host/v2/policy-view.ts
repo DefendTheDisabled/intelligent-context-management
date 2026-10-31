@@ -1,0 +1,360 @@
+import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
+import type { PluginConfig } from "../../config"
+import type { Logger } from "../../logger"
+import type { WithParts } from "../../state/types"
+import { stepChronology } from "../../state/utils"
+import { syncToolCache } from "../../state/tool-cache"
+import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
+import { applyManagement } from "../../messages/apply-management"
+import { buildManagementActiveView } from "../../messages/target-classification"
+import { growManageableIdMap } from "../../messages/inject"
+import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
+import { loadIcmV2State } from "./loaded-state"
+import { decodeIcmV2State } from "./state"
+import { buildToolIdList, stripIcmMessageIdTags } from "../../messages/utils"
+import { formatMessageRef } from "../../ref-grammar"
+import { isNativelyCompacted } from "../../shared-utils"
+import { mapRows, type StoredRow } from "./evidence"
+import { readRecordGraph, policyRecords, type RecordGraph } from "./records/read"
+import type { CoreView, RecordCore, CoreRecordView } from "./records/types"
+import type { IcmV2SessionState, IcmV2Boundary, IcmV2PreparedPopulation } from "./session-state"
+import type { ShellResultSpan } from "./shell-rows"
+import { CoreRecordReadRefusal } from "./records/errors"
+import { loadContextRuntime } from "./capability"
+
+const reportedReadRefusals = new Set<string>()
+
+export interface PolicyBasis {
+    readonly revision: number
+    readonly boundary: IcmV2Boundary
+    readonly view: CoreView
+    readonly mapped: ReturnType<typeof mapRows>
+    readonly history: RecordGraph
+    readonly policyGraph: RecordGraph
+}
+export type RecordsSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
+
+export function observePreparedPopulation(
+    slot: IcmV2SessionState,
+    input: IcmV2PreparedPopulation,
+): void {
+    slot.preparedPopulation = {
+        ...input,
+        population: { ...input.population, skipped: [...input.population.skipped] },
+        intervals: input.intervals.map((interval) => ({ ...interval })),
+    }
+}
+
+/** The same source-only echo cleaning as Core; products are applied after this pass. */
+function cleanSources(messages: WithParts[], enabled: boolean): void {
+    if (!enabled) return
+    for (const message of messages)
+        for (const part of message.parts) {
+            const row = message.host?.row
+            const sourceText =
+                row && row.type !== "location-switched" && !row.nativeWindow && !row.reasoningAsText
+            if (
+                part.type === "text" &&
+                sourceText &&
+                (row.type !== "user" || part.id === row.textPartID)
+            )
+                part.text = stripIcmMessageIdTags(part.text)
+            if (
+                part.type === "tool" &&
+                part.metadata?.providerExecuted !== true &&
+                part.state.status === "completed"
+            )
+                part.state.output = stripIcmMessageIdTags(part.state.output)
+        }
+}
+function applyFrozen(entries: readonly CoreRecordView[], messages: WithParts[]): void {
+    const byID = new Map(messages.map((message) => [message.info.id, message]))
+    for (const entry of entries) {
+        if (entry.masked || entry.retired || entry.record?.kind !== "replace") continue
+        const record = entry.record,
+            message = byID.get(record.target.messageID)
+        if (!message) continue
+        if (record.field === "tool.input") {
+            const part = message.parts.find(
+                (part) => part.type === "tool" && part.callID === record.target.callID,
+            )
+            if (part?.type === "tool") part.state.input = structuredClone(record.value)
+        } else if (record.field === "tool.output") {
+            const part = message.parts.find(
+                (part) => part.type === "tool" && part.callID === record.target.callID,
+            )
+            if (part?.type === "tool" && part.state.status === "completed")
+                part.state.output = record.value
+        } else {
+            const partID =
+                record.target.ordinal === undefined
+                    ? message.host?.row.textPartID
+                    : `${message.info.id}#${record.target.ordinal}`
+            const part = message.parts.find((part) => part.type === "text" && part.id === partID)
+            if (part?.type === "text") part.text = record.value
+            const shell = message.parts.find(
+                (part) =>
+                    part.type === "tool" &&
+                    part.state.status === "completed" &&
+                    part.state.metadata?.icmCounted,
+            )
+            if (shell?.type === "tool" && shell.state.status === "completed") {
+                const counted = shell.state.metadata.icmCounted as { head: string; tail: string }
+                shell.state.output = record.value.slice(
+                    counted.head.length,
+                    record.value.length - counted.tail.length,
+                )
+            }
+        }
+    }
+}
+
+/** One fresh pair of raw reads per action. No cross-request cache of history or eligibility. */
+export async function readPolicyView(
+    core: RecordCore,
+    sessionID: Session.ID,
+    slot: RecordsSession,
+    config: PluginConfig,
+    logger: Logger,
+    boundary?: IcmV2Boundary,
+) {
+    if (!slot.policy) throw new Error("ICM policy state must be initialized by the session owner")
+    const raw = await core.bodies(sessionID, undefined, { presented: false })
+    const bodies = raw as unknown as readonly StoredRow[]
+    const newestAssistant = bodies.findLast((row) => row.type === "assistant")
+    const selectedBoundary =
+        boundary ??
+        slot.boundary ??
+        (newestAssistant?.model as IcmV2Boundary | undefined) ??
+        "latest"
+    const view = await core.view(sessionID, {
+        presented: false,
+        boundary: selectedBoundary,
+        bodies: true,
+    })
+    if (!view.population) throw new Error("ICM Core view omitted its named population")
+    // Keep inherited, memory-only normalization until the child's first write.
+    // Thereafter use the stored value from this CAS read, not stale entry memory.
+    const stored = view.state ? decodeIcmV2State(view.state) : null
+    const ownerState =
+        slot.ownerState.writerSessionID !== sessionID
+            ? (
+                  await loadIcmV2State(
+                      core,
+                      sessionID,
+                      selectedBoundary === "latest"
+                          ? view
+                          : await core.view(sessionID, { presented: false, boundary: "latest" }),
+                  )
+              ).state
+            : stored?.writerSessionID === sessionID
+              ? stored
+              : slot.ownerState
+    const mapped = mapRows(sessionID, bodies, view.rows, ownerState.importedCompanions)
+    for (const seq of mapped.skippedCompanions)
+        logger.warn("ICM imported companion skipped; its current row shape does not prove a pair", {
+            seq,
+        })
+    for (const rowID of mapped.unparsedShells)
+        logger.warn("ICM user shell result stays message-scale; its body span is not exact", {
+            rowID,
+        })
+    const policy = slot.policy
+    const model =
+        typeof selectedBoundary === "object" ? selectedBoundary : (newestAssistant?.model as any)
+    for (const message of mapped.messages) {
+        if (message.host && model)
+            message.host.request = {
+                agent: policy.agentName ?? String(newestAssistant?.agent ?? ""),
+                model,
+            }
+        if (message.info.role === "user" && model)
+            Object.assign(message.info, {
+                agent: policy.agentName ?? "build",
+                model: { providerID: model.providerID, modelID: model.id },
+            })
+    }
+    const projectedRecords = policyRecords(view, await loadContextRuntime())
+    let history: RecordGraph, policyGraph: RecordGraph
+    try {
+        history = readRecordGraph(view, mapped, ownerState.blockLabelHighWater)
+        policyGraph = readRecordGraph(
+            view,
+            mapped,
+            ownerState.blockLabelHighWater,
+            projectedRecords,
+        )
+    } catch (error) {
+        if (error instanceof CoreRecordReadRefusal) {
+            const key = `${sessionID}\0${error.recordID}`
+            if (!reportedReadRefusals.has(key)) {
+                reportedReadRefusals.add(key)
+                logger.warn(
+                    "ICM record read refused; management is unavailable and presentation is unchanged",
+                    {
+                        record: error.recordID,
+                        kind: error.recordKind,
+                        cause: error.detail,
+                    },
+                )
+            }
+        }
+        throw error
+    }
+    const classifications = classifyAsyncCallbacks(mapped.messages)
+    const withheldCalls = new Set<string>(),
+        withheldRegions = new Set<string>()
+    for (const entry of policyGraph.withholding) {
+        if (entry.masked || entry.record?.kind !== "replace") continue
+        const record = entry.record
+        if (record.field === "tool.output") withheldCalls.add(record.target.callID)
+        else if (record.field === "text") {
+            const shell = mapped.shells.get(record.target.messageID)
+            if (shell) withheldCalls.add(shell.callID)
+            const callback = classifications.get(record.target.messageID)
+            if (callback?.kind === "classified")
+                withheldRegions.add(
+                    asyncRegionKey({
+                        kind: "async-task-return-region",
+                        parentMessageId: record.target.messageID,
+                        partId: callback.witness.partId,
+                        region: callback.value.regionTag,
+                    }),
+                )
+        }
+    }
+    slot.ownerState = ownerState
+    policy.outputAuthority = policyGraph.graph
+    policy.manage.regionRevisions = policyGraph.regions
+    policy.manage.regionEvidence = policyGraph.evidence
+    policy.overflowWithheldCallIds = withheldCalls
+    policy.overflowWithheldRegionKeys = withheldRegions
+    const seqs = new Map(view.rows.map((row) => [row.id as string, row.seq]))
+    policy.icmPopulation = {
+        boundary: view.population.boundary,
+        skipped: new Set(view.population.skipped),
+        seqByMessageId: seqs,
+    }
+    slot.latestViewRevision = view.revision
+    slot.population = view.population
+    if (boundary !== undefined) slot.boundary = boundary
+    slot.shellResultSpans = new Map(
+        [...mapped.shells].map(([id, span]) => [id as SessionMessage.ID, span]),
+    )
+    policy.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
+    for (const row of view.rows)
+        if (row.ordinal !== undefined) {
+            const ref = formatMessageRef(row.ordinal)
+            policy.messageRefs.byRawId.set(row.id, ref)
+            policy.messageRefs.byRef.set(ref, row.id)
+            policy.messageRefs.nextRef = Math.max(policy.messageRefs.nextRef, row.ordinal + 1)
+        }
+    const snapshot = deriveCurrentCompressionSnapshot(policy, mapped.messages)
+    const prepared = slot.preparedPopulation
+    const clockPopulation = prepared?.population ?? view.population
+    const max = prepared ? Math.max(-1, ...prepared.intervals.map((interval) => interval.hi)) : -1
+    const omitted = prepared
+        ? new Set(
+              view.rows
+                  .filter(
+                      (row) =>
+                          row.seq <= max &&
+                          !prepared.intervals.some(
+                              (interval) => row.seq >= interval.lo && row.seq <= interval.hi,
+                          ),
+                  )
+                  .map((row) => row.id),
+          )
+        : snapshot.view.omittedMessageIds
+    const chronology = stepChronology(
+        {
+            ...policy,
+            icmPopulation: {
+                boundary: clockPopulation.boundary,
+                skipped: new Set(clockPopulation.skipped),
+                seqByMessageId: seqs,
+            },
+        },
+        mapped.messages,
+        omitted,
+        { includeToolParts: true },
+    )
+    policy.currentStep = prepared
+        ? (chronology.stepAtMessage.get(prepared.assistantMessageID) ?? chronology.total)
+        : chronology.total
+    const active = buildManagementActiveView(
+        policy,
+        mapped.messages,
+        snapshot.raw.orderedToolCallIds,
+        undefined,
+        snapshot,
+    )
+    syncToolCache(
+        policy,
+        config,
+        logger,
+        mapped.messages,
+        snapshot.view.omittedMessageIds,
+        active,
+        chronology,
+    )
+    buildToolIdList(policy, mapped.messages, logger, snapshot.view.omittedMessageIds)
+    if (policy.contextAwareness.managementPhaseActive)
+        growManageableIdMap(policy, config, logger, mapped.messages, active)
+    const messages = structuredClone(mapped.messages)
+    cleanSources(messages, view.template !== null)
+    const renderConfig = {
+        ...config,
+        tools: {
+            ...config.tools,
+            settings: { ...config.tools.settings, appliedCallPlaceholders: false },
+        },
+    }
+    applyManagement(policy, logger, renderConfig, messages, {
+        preManagementClassifications: classifications,
+    })
+    const extra = [
+        ...policyGraph.appliedInputs,
+        ...policyGraph.withholding,
+        ...view.records.filter(
+            (entry) => !entry.retired && !entry.masked && (entry.meta as any)?.kind === "region",
+        ),
+    ]
+    applyFrozen(extra, messages)
+    const droppedParents = new Set(
+        projectedRecords
+            .filter((entry) => !entry.masked && entry.kind === "dropItem")
+            .flatMap((entry) =>
+                entry.record?.kind === "dropItem" ? [entry.record.target.messageID as string] : [],
+            ),
+    )
+    const presented = messages.filter(
+        (message) =>
+            !isNativelyCompacted(policy, message) &&
+            !(
+                droppedParents.has(message.info.id) &&
+                message.parts.every(
+                    (part) => part.type === "step-start" || part.type === "step-finish",
+                )
+            ),
+    )
+    const basis: PolicyBasis = {
+        revision: view.revision,
+        boundary: selectedBoundary,
+        view,
+        mapped,
+        history,
+        policyGraph,
+    }
+    slot.queueBasis = policy.stagedOps.length ? basis : null
+    return {
+        basis,
+        rawMessages: mapped.messages,
+        messages: presented,
+        active,
+        snapshot,
+        chronology,
+        classifications,
+    }
+}

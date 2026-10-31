@@ -9,4 +9,8 @@ export interface ManageToolContext {
     logger: Logger
     config: PluginConfig
     workingDirectory: string
+    /** C-6/C-7: installed by the v2 owner, never by the v1 entry. Each action gets a fresh raw view. */
+    readPolicyView?: (sessionID: string) => Promise<Pick<Awaited<ReturnType<typeof import("../host/v2/policy-view").readPolicyView>>, "rawMessages" | "chronology" | "basis"> & { retainQueueBasis?: () => void }>
+    commitPolicyGraph?: (input: { sessionID: string; projected: SessionState; authorMessageID: string; callID: string;
+        basis?: import("../host/v2/policy-view").PolicyBasis; effects: import("../state/types").AppliedEffectsRecord }) => Promise<void>
 }

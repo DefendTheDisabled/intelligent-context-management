@@ -4,5 +4,31 @@ export interface ModelRef {
     readonly variant?: string
 }
 
-// TODO(C-6): operationalUser and v2Turn belong to the raw policy-view mapper.
-// Donor selection, request conversion and source certification from P are not reused.
+import type { WithParts } from "../../state/types"
+export interface V2Source {
+    row: {
+        id: string
+        type: string
+        description?: string
+        metadata?: Record<string, unknown>
+        nativeWindow?: boolean
+        reasoningAsText?: boolean
+        textPartID?: string
+    }
+    request?: { agent: string; model: ModelRef }
+}
+export const v2Turn = (message: WithParts): boolean =>
+    ["user", "synthetic", "skill", "location-switched"].includes(message.host!.row.type)
+export function operationalUser(message: WithParts): WithParts | null {
+    if (!message.host) return message
+    const request = message.host.request
+    if (message.info.role !== "user" || !request) return null
+    return {
+        ...message,
+        info: {
+            ...message.info,
+            agent: request.agent,
+            model: { providerID: request.model.providerID, modelID: request.model.id },
+        } as WithParts["info"],
+    }
+}

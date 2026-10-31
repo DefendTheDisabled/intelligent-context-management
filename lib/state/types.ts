@@ -22,6 +22,8 @@ import type {
 export interface WithParts {
     info: Message
     parts: Part[]
+    /** Raw v2 producer facts; process-local, not another transcript store. */
+    host?: import("../host/v2/source").V2Source
 }
 
 export type ToolStatus = "pending" | "running" | "completed" | "error"
@@ -702,6 +704,8 @@ export interface PresentationCoordinate {
 }
 
 export interface SessionState {
+    /** C-28: Core's population plus raw seq lookup; absent on the retained v1 path. */
+    icmPopulation?: { boundary: number; skipped: ReadonlySet<number>; seqByMessageId: ReadonlyMap<string, number> }
     /** CP-ctx-067 B1: raw-view request selector, captured before request rendering removes users.
      * Process-local, re-derived on every transform and never serialized. */
     replayedRequestModel: import("../messages/replayed-reasoning").ReplayedRequestModel | null

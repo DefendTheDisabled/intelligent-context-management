@@ -54,6 +54,7 @@ import { effectiveDelivery } from "../request-context"
 import { recordRequestOnlyPresentation, rememberNoticeKey } from "../state/notice-delivery"
 import type { NoticeCacheSlot } from "../state/notice-delivery"
 import { composeStoredNotice, warnStoredEveryStep, type PreparedIcmNotice } from "./stored-notices"
+import { configuredTool, semanticToolInList } from "../host/tool-binding"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -360,6 +361,7 @@ function isManageableEligible(
     messages: WithParts[],
     active: ActiveRepresentationTable,
     ops: readonly MatrixOperation[],
+    index?: { present: ReadonlySet<string>; containing: ReadonlyMap<string, WithParts> },
 ): boolean {
     if (!bodyFormEligible(state, config, callID, active, ops)) return false
     // Withholding removes the live body from this request; both body tools reject the resulting
@@ -368,7 +370,7 @@ function isManageableEligible(
     // Protected tools — honor promotedCallIds and allPromoted (C1 fix)
     if (
         !state.allPromoted &&
-        config.tools.settings.protectedTools.includes(entry.tool) &&
+        configuredTool(config.tools.settings.protectedTools, entry.tool) &&
         !state.promotedCallIds.has(callID)
     )
         return false
@@ -380,10 +382,10 @@ function isManageableEligible(
     // upstream in `syncToolCache`, where `isStepProtected` skips the part before it ever enters
     // `toolParameters`, the collection this predicate iterates. The prior comment credited the
     // filtering to this line, which would send anyone hunting a recency bug to the wrong gate.
-    if (!state.toolIdList.includes(callID)) return false
+    if (!(index ? index.present.has(callID) : state.toolIdList.includes(callID))) return false
     // M5 fix: skip user-message tool outputs at list construction, not just execution
     if (config.protectedUserMessages) {
-        const containingMessage = messages.find((msg) =>
+        const containingMessage = index ? index.containing.get(callID) : messages.find((msg) =>
             (Array.isArray(msg.parts) ? msg.parts : []).some(
                 (part: any) => part.type === "tool" && part.callID === callID,
             ),
@@ -408,8 +410,9 @@ function addManageableEntry(
     state: SessionState,
     callID: string,
     messages: WithParts[],
+    containingMessage?: WithParts,
 ): string | null {
-    const containing = findContainingMessage(callID, messages)
+    const containing = containingMessage ?? findContainingMessage(callID, messages)
     if (!containing) return null
     const messageRef = state.messageRefs.byRawId.get(containing.info.id) ?? null
     if (!messageRef) return null
@@ -442,7 +445,7 @@ export function admitManageableCallID(
 // capacity append, so an output admitted in either pass mints the same fragment. The retired form
 // had to reconstruct fragment occupancy from the existing map on every append precisely because it
 // scoped uniqueness to what had already been admitted.
-function growManageableIdMap(
+export function growManageableIdMap(
     state: SessionState,
     config: PluginConfig,
     logger: Logger,
@@ -450,11 +453,16 @@ function growManageableIdMap(
     active: ActiveRepresentationTable,
 ): void {
     const existingCallIDs = new Set(state.manageableIdMap.values())
+    const containing = new Map<string, WithParts>()
+    for (const message of messages) for (const part of message.parts) {
+        if (part.type === "tool") containing.set(part.callID, message)
+    }
+    const index = { present: new Set(state.toolIdList), containing }
     let appended = 0
     state.toolParameters.forEach((entry, callID) => {
         if (existingCallIDs.has(callID)) return
-        if (!isManageableEligible(state, config, callID, entry, messages, active, LIST_ADMISSION_OPS)) return
-        const ref = addManageableEntry(state, callID, messages)
+        if (!isManageableEligible(state, config, callID, entry, messages, active, LIST_ADMISSION_OPS, index)) return
+        const ref = addManageableEntry(state, callID, messages, containing.get(callID))
         if (ref) appended++
     })
     if (appended > 0) {
@@ -501,12 +509,12 @@ function regionListEligible(
     const granted = state.allPromoted || state.promotedCallIds.has(grantKey)
     switch (active.kind) {
         case "raw":
-            return !config.tools.settings.protectedTools.includes("task") || granted
+            return !semanticToolInList(config.tools.settings.protectedTools, "task") || granted
         case "journal-body":
             // CP-ctx-067 Part A — re-refinement is protection only while configured; otherwise a
             // journal-body region answers the same name relation as a raw one.
             if (reRefinementGrantRequired(active, config)) return granted
-            return !config.tools.settings.protectedTools.includes("task") || granted
+            return !semanticToolInList(config.tools.settings.protectedTools, "task") || granted
         case "journal-prune":
         case "bodyless":
         case "absent":

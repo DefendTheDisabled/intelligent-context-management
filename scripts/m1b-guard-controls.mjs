@@ -1,0 +1,223 @@
+// M1b's physical controls run in an owned, dependency-isolated copy, never in the builder tree.
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { spawnSync } from "node:child_process"
+import {
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    writeFileSync,
+} from "node:fs"
+import { basename, dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { controlOutcome } from "./m1b-control-outcome.mjs"
+
+const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
+const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
+const specPath = process.argv[2]
+assert.ok(specPath, "supply the exact M1b control-spec JSON path")
+assert.ok(lstatSync(parent).isDirectory())
+const cases = JSON.parse(readFileSync(resolve(specPath), "utf8"))
+assert.ok(Array.isArray(cases) && cases.length > 0)
+assert.equal(new Set(cases.map((item) => item.id)).size, cases.length)
+for (const item of cases) {
+    assert.match(item.id, /^[A-Za-z0-9_-]+$/)
+    assert.ok(item.file.startsWith("lib/") && !item.file.split("/").includes(".."))
+    assert.ok(typeof item.from === "string" && item.from.length > 0)
+    assert.ok(typeof item.to === "string")
+    assert.ok(Array.isArray(item.tests) && item.tests.length > 0)
+    assert.ok(item.tests.every((file) => /^tests\/[^/]+\.test\.ts$/.test(file)))
+    assert.ok(typeof item.pattern === "string" && item.pattern.length > 0)
+    assert.ok(item.expect === "killed" || item.expect === "survived")
+}
+function sitesOf(text, item) {
+    const sites = []
+    for (
+        let index = text.indexOf(item.from);
+        index >= 0;
+        index = text.indexOf(item.from, index + item.from.length)
+    )
+        sites.push(index)
+    assert.equal(
+        sites.length,
+        item.count ?? 1,
+        `${item.id}: source-site count must match the inventory`,
+    )
+    assert.ok(
+        Number.isSafeInteger(item.occurrence ?? 0) &&
+            (item.occurrence ?? 0) >= 0 &&
+            (item.occurrence ?? 0) < sites.length,
+    )
+    return sites[item.occurrence ?? 0]
+}
+const invalidSites = []
+for (const item of cases) {
+    try {
+        sitesOf(readFileSync(join(source, item.file), "utf8"), item)
+    } catch (error) {
+        invalidSites.push(String(error))
+    }
+}
+assert.deepEqual(
+    invalidSites,
+    [],
+    "all one-site controls must apply before making an isolated copy",
+)
+if (process.argv.includes("--preflight")) {
+    console.log(`${cases.length} exact physical sites verified`)
+    process.exit(0)
+}
+const root = mkdtempSync(join(parent, "icm3-m1b-guards-"))
+const receipts = join(root, "receipts")
+mkdirSync(receipts)
+const marker = {
+    owner: "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u",
+    purpose: "CP-ctx-074 M1b physical guard controls; retain receipts; no disposal granted",
+    source,
+    specSha256: sha(readFileSync(resolve(specPath))),
+    phase: "copying",
+}
+const mark = () => writeFileSync(join(root, "owner.json"), JSON.stringify(marker, null, 2) + "\n")
+mark()
+const manifest = []
+function copy(relative) {
+    // The exclusion precedes even lstat/read. No secret-bearing fixture is opened or copied.
+    if (basename(relative).startsWith(".env")) return
+    const input = join(source, relative),
+        output = join(root, relative)
+    const stat = lstatSync(input)
+    assert.equal(stat.isSymbolicLink(), false, `do not follow a copied link: ${relative}`)
+    if (stat.isDirectory()) {
+        mkdirSync(output, { recursive: true })
+        for (const name of readdirSync(input)) copy(join(relative, name))
+    } else {
+        assert.ok(stat.isFile(), `copy regular files only: ${relative}`)
+        const bytes = readFileSync(input)
+        mkdirSync(dirname(output), { recursive: true })
+        writeFileSync(output, bytes)
+        manifest.push({ path: relative, sha256: sha(bytes) })
+    }
+}
+for (const path of [
+    "lib",
+    "tests",
+    ".c0",
+    "scripts",
+    "server.ts",
+    "tui.ts",
+    "rpc.ts",
+    "package.json",
+    "package-lock.json",
+    "c0-pin.json",
+    "tsconfig.json",
+    "tsconfig.typecheck.json",
+    "tsconfig.v2.json",
+])
+    if (existsSync(join(source, path))) copy(path)
+writeFileSync(join(root, "source-manifest.json"), JSON.stringify(manifest, null, 2) + "\n")
+function command(executable, args, receipt) {
+    const result = spawnSync(executable, args, {
+        cwd: root,
+        encoding: "utf8",
+        timeout: 120000,
+        maxBuffer: 32 * 1024 * 1024,
+    })
+    const text = (result.stdout ?? "") + (result.stderr ?? "")
+    writeFileSync(join(receipts, receipt), text)
+    if (result.error) throw result.error
+    return { status: result.status, text }
+}
+marker.phase = "installing"
+mark()
+const npm = process.platform === "win32" ? "cmd.exe" : "npm"
+const installArgs = ["ci", "--ignore-scripts", "--legacy-peer-deps", "--no-audit", "--no-fund"]
+const install = command(
+    npm,
+    process.platform === "win32" ? ["/d", "/s", "/c", "npm", ...installArgs] : installArgs,
+    "install.txt",
+)
+assert.equal(install.status, 0, "isolated npm ci must succeed")
+marker.phase = "testing"
+mark()
+const results = []
+const baselines = new Map()
+function test(item, name) {
+    const result = command(
+        process.execPath,
+        [
+            "--import",
+            "tsx",
+            "--import",
+            "./tests/xdg-isolate.mjs",
+            "--test",
+            "--test-reporter=tap",
+            `--test-name-pattern=${item.pattern}`,
+            ...item.tests,
+        ],
+        name,
+    )
+    const names = [...result.text.matchAll(/^# Subtest: (.+)$/gm)].map((match) => match[1])
+    return {
+        ...result,
+        passes: Number(result.text.match(/^# pass (\d+)$/m)?.[1] ?? 0),
+        named: names.some((name) => new RegExp(item.pattern).test(name)),
+    }
+}
+for (const item of cases) {
+    const target = join(root, item.file),
+        original = readFileSync(target)
+    const text = original.toString("utf8"),
+        index = sitesOf(text, item)
+    const baselineKey = JSON.stringify([item.tests, item.pattern])
+    let baseline = baselines.get(baselineKey)
+    if (!baseline) {
+        baseline = { ...test(item, `${item.id}-baseline.tap`), receipt: `${item.id}-baseline.tap` }
+        baselines.set(baselineKey, baseline)
+    }
+    assert.equal(baseline.status, 0, `${item.id}: baseline must pass`)
+    assert.ok(baseline.passes > 0, `${item.id}: pattern must execute a passing assertion case`)
+    assert.ok(
+        baseline.named,
+        `${item.id}: a passing file with zero matching tests is not a baseline`,
+    )
+    let mutant
+    try {
+        writeFileSync(target, text.slice(0, index) + item.to + text.slice(index + item.from.length))
+        mutant = test(item, `${item.id}-mutant.tap`)
+    } finally {
+        writeFileSync(target, original)
+        assert.equal(sha(readFileSync(target)), sha(original), `${item.id}: exact-byte restoration`)
+    }
+    const actual = controlOutcome(mutant.status, mutant.text)
+    results.push({
+        id: item.id,
+        expected: item.expect,
+        actual,
+        baselinePasses: baseline.passes,
+        baselineReceipt: baseline.receipt,
+        status: mutant.status,
+    })
+    writeFileSync(join(root, "results.json"), JSON.stringify(results, null, 2) + "\n")
+    console.log(`${item.id}: ${actual} (expected ${item.expect})`)
+}
+marker.phase = "complete"
+mark()
+console.log(
+    JSON.stringify(
+        {
+            root,
+            cases: results.length,
+            matched: results.filter((item) => item.expected === item.actual).length,
+        },
+        null,
+        2,
+    ),
+)
+assert.ok(
+    results.every((item) => item.expected === item.actual),
+    "every guard must be assertion-killed; equivalent control must survive",
+)

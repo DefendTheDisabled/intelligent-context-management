@@ -1,19 +1,30 @@
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
-import type { ContextDomain, View } from "./owner-contract"
+import type { View } from "./owner-contract"
+import type { RecordCore } from "./records/types"
 import { createIcmV2State, decodeIcmV2State } from "./state"
 
 /** The single K-8 load path. Its caller supplies one fresh RAW view requested with
  * boundary:"latest", never the serving-model policy population. No write or local
  * reset happens here; the caller commits an owed reset before publishing this state.
  * All later writers consume this normalized, current-session-stamped value. */
-export async function loadIcmV2State(context: Pick<ContextDomain, "bodies">, sessionID: Session.ID, view: View) {
+export async function loadIcmV2State(
+    context: Pick<RecordCore, "bodies">,
+    sessionID: Session.ID,
+    view: View,
+) {
     const state = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
     // Release clears K-8, not historical blocks. Never reuse a live/retired bN.
     for (const record of view.records) {
         const meta = record.meta
-        if (meta && typeof meta === "object" && "blockId" in meta &&
-            typeof meta.blockId === "number" && Number.isSafeInteger(meta.blockId) && meta.blockId > state.blockLabelHighWater) {
+        if (
+            meta &&
+            typeof meta === "object" &&
+            "blockId" in meta &&
+            typeof meta.blockId === "number" &&
+            Number.isSafeInteger(meta.blockId) &&
+            meta.blockId > state.blockLabelHighWater
+        ) {
             state.blockLabelHighWater = meta.blockId
         }
     }
@@ -25,9 +36,12 @@ export async function loadIcmV2State(context: Pick<ContextDomain, "bodies">, ses
         else {
             // Core's 0 sentinel is otherwise indistinguishable from compaction0.
             // Only this edge needs a body; ordinary prefix compactions never do.
-            const bodies = await context.bodies(sessionID, [zero.id as SessionMessage.ID], { presented: false })
+            const bodies = await context.bodies(sessionID, [zero.id as SessionMessage.ID], {
+                presented: false,
+            })
             const body = bodies.find((body) => body.id === zero.id)
-            if (!body || body.type !== "compaction") throw new Error("ICM cannot verify the seq-0 compaction")
+            if (!body || body.type !== "compaction")
+                throw new Error("ICM cannot verify the seq-0 compaction")
             if (body.status !== "completed") latest = null
         }
     }
@@ -39,7 +53,8 @@ export async function loadIcmV2State(context: Pick<ContextDomain, "bodies">, ses
     } else {
         // Exact for an immediate writer-parent. A multi-hop or otherwise unknown
         // origin uses -1, deliberately accepting the full policy reset in World A.
-        const horizon = view.fork && state.writerSessionID === view.fork.parent ? view.fork.through : -1
+        const horizon =
+            view.fork && state.writerSessionID === view.fork.parent ? view.fork.through : -1
         resetOwed = latest !== null && latest > Math.min(old, horizon)
         state.compactionProcessedSeq = latest
     }

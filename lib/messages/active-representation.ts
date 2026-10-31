@@ -1,4 +1,5 @@
 import type { ToolPart } from "@opencode-ai/sdk/v2"
+import { hostToolView, toolBodyEditable } from "../host/tool-binding"
 import type { OutputAuthorityCandidateGraph } from "../state/output-authority-candidate-graph"
 import type { AsyncRegionJournal, AsyncRegionRevision } from "./async-task-return"
 import type { OverflowTokenCounter } from "../token-utils"
@@ -361,6 +362,7 @@ export function buildRawMessageIndex(messages: readonly WithParts[]): RawMessage
 // --- Identity resolution (AM-2) ---------------------------------------------
 
 function classifyForm(tool: string, status: string): { family: "ordinary" | "question" | "edit" | "write" } {
+    tool = hostToolView(tool, undefined).tool
     if (tool === "question") return { family: "question" }
     if (tool === "edit") return { family: "edit" }
     if (tool === "write") return { family: "write" }
@@ -822,6 +824,7 @@ export function materializeActiveTable(
  * for such a class under the same single authority (RA-1/RA-3, DD-57/DD-62).
  */
 export function classifyOperation(active: ActiveOutput, op: MatrixOperation): OperationClassification {
+    if ("canonicalPart" in active && !toolBodyEditable(active.canonicalPart)) return { kind: "reject", reason: "bodyless" }
     switch (active.kind) {
         // 1. Target absent.
         case "absent":

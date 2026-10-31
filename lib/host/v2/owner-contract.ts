@@ -7,7 +7,7 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import type { TokenUsage } from "@opencode/schema/token-usage"
 
 /** Promise contract restated locally so the build never depends on the ignored
- * .c0 export. Bidirectional type checks against accepted b84b9ac verify every public
+ * .c0 export. Bidirectional type checks against the accepted C0 pin verify every public
  * type used here. There are no runtime host implementations in this module. */
 export const ICM_HOOK_BUDGETS = {
     preRender: 50, project: 100, floor: 100, prepared: 25, lifecycle: 1000,
@@ -91,6 +91,15 @@ interface Population {
     readonly kept?: { readonly from: number; readonly to: number }
     readonly skipped: readonly number[]
 }
+export type Lineage = ReadonlyMap<string, boolean>
+export type LineageEntry = Pick<View["records"][number], "id" | "kind" | "anchorSeq" | "supersedes" | "retired">
+export declare function contains(intervals: readonly SeqInterval[], seq: number): boolean
+export declare function lineage(records: readonly LineageEntry[], population: SeqInterval): Lineage
+export declare function applies(
+    entry: { readonly unit?: string; readonly anchorSeq?: number },
+    population: SeqInterval,
+    index: Lineage,
+): boolean
 export interface View {
     readonly revision: Revision
     readonly owner?: string

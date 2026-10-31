@@ -8,11 +8,12 @@ import { icmLabelTemplate, commitLabelTemplate } from "./labels"
 import type { ContextDomain, OwnerHooks, RegisterInput, View } from "./owner-contract"
 import { ICM_HOOK_BUDGETS } from "./owner-contract"
 import type { IcmV2SessionState } from "./session-state"
-import type { M1bQueueBasis, M1bShellResultSpan } from "./m1b-types"
+import type { PolicyBasis } from "./policy-view"
+import type { ShellResultSpan } from "./shell-rows"
 import { createIcmV2Lifecycle, type IcmV2LifecycleReader, type LifecycleLog } from "./lifecycle"
 export { logNonCreditingReadings } from "./lifecycle"
 
-export type IcmV2OwnerSession = IcmV2SessionState<M1bQueueBasis, M1bShellResultSpan>
+export type IcmV2OwnerSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
 export type IcmV2RequestHooks = Omit<OwnerHooks, "lifecycle">
 
 /** The caller passes ONLY the ctx of this plugin's activation. No global domain,

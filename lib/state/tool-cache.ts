@@ -64,6 +64,7 @@ export function syncToolCache(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     requestActiveTable?: ActiveRepresentationTable | null,
+    preparedChronology?: ReturnType<typeof stepChronology>,
 ): void {
     try {
         logger.info("Syncing tool parameters from OpenCode messages")
@@ -71,7 +72,7 @@ export function syncToolCache(
         // CP-ctx-054 §4.6 — one absolute walk supplies both callback delivery age and this
         // cache's mid-message tool age. `toolOccurrences` preserves the incumbent ordering and
         // `[step-start, tool]` assignment; only the counter's home changed.
-        const chronology = stepChronology(state, messages, compressionOmittedMessageIds, {
+        const chronology = preparedChronology ?? stepChronology(state, messages, compressionOmittedMessageIds, {
             includeToolParts: true,
         })
         // null is the transform's admission-only pass. Its renderer owns the final
@@ -93,6 +94,12 @@ export function syncToolCache(
             const form = active?.get(part.callID)
             const existing = state.toolParameters.get(part.callID)
             if (existing) {
+                if (state.icmPopulation) {
+                    existing.parameters = part.state.input
+                    existing.status = part.state.status
+                    existing.error = part.state.status === "error" ? part.state.error : undefined
+                    existing.step = deliveryStep
+                }
                 if (active) applyValuation(existing, valueOutput(decision, form, existing))
                 continue
             }

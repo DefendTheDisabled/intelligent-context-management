@@ -1,4 +1,5 @@
 import { tool } from "@opencode-ai/plugin"
+import { configuredTool, semanticToolInList } from "../host/tool-binding"
 import type { ManageToolContext } from "./types"
 import type { WithParts, ManageOrigin, SessionState, ToolParameterEntry } from "../state"
 import { ensureSessionInitialized } from "../state"
@@ -419,18 +420,17 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 }
 
                 // Fetch messages for content access
-                const messagesResponse = await client.session.messages({
-                    path: { id: sessionId },
-                })
+                const policyView = await ctx.readPolicyView?.(sessionId)
+                const messagesResponse = policyView?.rawMessages ?? await client.session.messages({ path: { id: sessionId } })
                 const messages: WithParts[] = messagesResponse.data || messagesResponse
 
-                await ensureSessionInitialized(state, sessionId, logger, messages)
+                if (!policyView) await ensureSessionInitialized(state, sessionId, logger, messages)
                 const compression = deriveCurrentCompressionSnapshot(state, messages)
                 const compressionOmittedMessageIds = compression.view.omittedMessageIds
                 // The cache already values this population; body tools reuse its canonical
                 // table. Missing refs still fail identity before the operation matrix.
                 const activeView = buildManagementActiveView(state, messages, compression.raw.orderedToolCallIds, undefined, compression)
-                syncToolCache(state, config, logger, messages, compressionOmittedMessageIds, activeView)
+                if (!policyView) syncToolCache(state, config, logger, messages, compressionOmittedMessageIds, activeView)
 
                 // CP-ctx-066 P6(b) — does a ref that missed the map, or whose output missed the
                 // tool cache, name an output still inside the step hold? The chronology is walked
@@ -506,9 +506,9 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                             state,
                             regionContext,
                             ref,
-                            config.tools.settings.protectedTools.includes("task"),
+                            semanticToolInList(config.tools.settings.protectedTools, "task"),
                             config.contextAwareness.promotion.enabled,
-                            config.tools.compress.protectedTools.includes("task"),
+                            semanticToolInList(config.tools.compress.protectedTools, "task"),
                             hasExtractions ? target.extractions : undefined,
                             hasDistillation ? target.distillation : undefined,
                             config,
@@ -607,7 +607,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     // C1 fix: honor allPromoted (reset) and promotedCallIds (promotion)
                     const allProtectedTools = config.tools.settings.protectedTools
                     if (
-                        allProtectedTools.includes(metadata.tool) &&
+                        configuredTool(allProtectedTools, metadata.tool) &&
                         !state.allPromoted &&
                         !state.promotedCallIds.has(callID)
                     ) {
@@ -621,7 +621,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                             message: authorityReject(
                                 ref,
                                 config.contextAwareness.promotion.enabled,
-                                config.tools.compress.protectedTools.includes(metadata.tool),
+                                configuredTool(config.tools.compress.protectedTools, metadata.tool),
                             ),
                         })
                         continue
@@ -681,7 +681,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                             message: authorityReject(
                                 ref,
                                 config.contextAwareness.promotion.enabled,
-                                config.tools.compress.protectedTools.includes(metadata.tool),
+                                configuredTool(config.tools.compress.protectedTools, metadata.tool),
                             ),
                         })
                         continue
@@ -870,6 +870,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // count=N` counts), but the agent made a single decision, and `planGeneration`
                 // must date plan revisions rather than count staged records.
                 if (anySuccess) {
+                    policyView?.retainQueueBasis?.()
                     recomposeStagedPlan(
                         state,
                         messages,
@@ -982,7 +983,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // `saveSessionState` never rejects, so the former `.catch()` was dead code. Staging
                 // already applied in memory, so a failed write must not fail the tool call — surface
                 // it and re-arm the coalesced flush instead of diverging from disk permanently.
-                if (!(await saveSessionState(state, logger, messages))) {
+                if (!policyView && !(await saveSessionState(state, logger, messages))) {
                     logger.error("Failed to persist state", { sessionId: state.sessionId })
                     markPersistPending(state, "extract-distill-stage-save-failed")
                 }

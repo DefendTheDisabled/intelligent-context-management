@@ -1,3 +1,5 @@
+import { hostToolView } from "./host/tool-binding"
+
 function normalizePath(input: string): string {
     return input.replaceAll("\\\\", "/")
 }
@@ -66,6 +68,7 @@ export function matchesGlob(inputPath: string, pattern: string): boolean {
 }
 
 export function getFilePathsFromParameters(tool: string, parameters: unknown): string[] {
+    ;({ tool, parameters } = hostToolView(tool, parameters))
     if (typeof parameters !== "object" || parameters === null) {
         return []
     }

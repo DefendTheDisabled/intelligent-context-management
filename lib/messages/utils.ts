@@ -5,6 +5,7 @@ import { isMessageOutsideModelView } from "../shared-utils"
 import { Logger } from "../logger"
 import type { PresentationCoordinate, SessionState, WithParts } from "../state"
 import type { PluginConfig } from "../config"
+import { v2Turn } from "../host/v2/source"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
 import { hostToolView } from "../host/tool-binding"
 import {
@@ -445,6 +446,7 @@ export const isIcmTurnBoundaryMessage = (message: WithParts): boolean => {
     if (isCompleteClosurePair(message)) return false
     // A stored notice reports or holds context; it never starts a turn (CP-ctx-065 §4.5).
     if (isNoticeMessage(message)) return false
+    if (message.host) return v2Turn(message)
     const info = message.info as any
     const nonEmpty = (value: unknown): boolean => typeof value === "string" && value.length > 0
     return (
@@ -490,6 +492,7 @@ export const isUserAuthoredMessage = (message: WithParts): boolean => {
     if (message.info.role !== "user") return false
     if (isIcmGeneratedMessage(message)) return false
     if (isNoticeMessage(message)) return false
+    if (message.host && message.host.row.type === "skill") return true
     const parts = Array.isArray(message.parts) ? message.parts : []
     // `[].some()` is false, so an empty message needs no separate length guard.
     return parts.some((part: any) => !part.ignored && !part.synthetic)
