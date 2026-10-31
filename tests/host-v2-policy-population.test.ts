@@ -14,6 +14,7 @@ import {
     type RecordsSession,
 } from "../lib/host/v2/policy-view"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { authoredAt } from "../lib/host/v2/records/read"
 import { compileRecordChange, commitFinishedGraph } from "../lib/host/v2/records/compile"
 import { shellCallID, shellResultSpan } from "../lib/host/v2/shell-rows"
@@ -200,7 +201,10 @@ async function compress(
     await establishExactOwningCurrency(state.policy!, [id("stage"), id("execute")], identity)
     const initial = await readPolicyView(core.domain, SESSION, state, cfg, logger)
     establishExactAcceptedReading(state.policy!, rawMessage(initial, "execute"), identity)
-    const bridge = recordsToolBridge(core.domain, () => state, cfg, logger, { revalue: nope })
+    const bridge = recordsToolBridge(core.domain, () => state, cfg, logger, {
+        ...recordTestPolicy,
+        revalue: nope,
+    })
     const ctx: ManageToolContext = {
         client: { session: { messages: nope, prompt: nope }, tui: { showToast: nope } } as any,
         getState: () => state.policy!,

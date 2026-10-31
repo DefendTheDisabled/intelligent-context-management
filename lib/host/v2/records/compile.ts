@@ -21,8 +21,12 @@ import type { CoreAuthor, CoreCommit, CoreRecord, CoreResult, CoreView, RecordCo
 import type { IcmRecordMeta } from "./meta"
 import { CorePreInstallRefusal } from "./errors"
 import type { AppliedCallPlan } from "../applied-calls"
-import { prepareAppliedCallRestore, acceptedAppliedCallRestore,
-    type AppliedCallRestore, type AppliedCallRestoredInput } from "../applied-call-restorations"
+import {
+    prepareAppliedCallRestore,
+    acceptedAppliedCallRestore,
+    type AppliedCallRestore,
+    type AppliedCallRestoredInput,
+} from "../applied-call-restorations"
 
 export interface FinishedGraph {
     readonly graph: OutputAuthorityCandidateGraph
@@ -454,9 +458,16 @@ export function compileRecordChange(
         )
     if (appliedCalls) {
         records.push(...appliedCalls.records)
-        supersede.push(...appliedCalls.supersede.map((edge) => ({ by: edge.by, ids: [...edge.ids] })))
+        supersede.push(
+            ...appliedCalls.supersede.map((edge) => ({ by: edge.by, ids: [...edge.ids] })),
+        )
     }
-    return { records, supersede, units, ...(appliedCalls?.retire.length ? { retire: appliedCalls.retire } : {}) }
+    return {
+        records,
+        supersede,
+        units,
+        ...(appliedCalls?.retire.length ? { retire: appliedCalls.retire } : {}),
+    }
 }
 
 export async function commitFinishedGraph(
@@ -469,7 +480,10 @@ export async function commitFinishedGraph(
     options: {
         revalue: (view: CoreView) => Promise<{ state: IcmV2State; delta: unknown }>
         /** C-17: the plan already included in this application's whole-view price. */
-        appliedCalls?: { plan: AppliedCallPlan; accepted: (revision: number, restoration?: AppliedCallRestore) => void }
+        appliedCalls?: {
+            plan: AppliedCallPlan
+            accepted: (revision: number, restoration?: AppliedCallRestore) => void
+        }
     },
 ): Promise<{
     result: CoreResult
@@ -502,12 +516,19 @@ export async function commitFinishedGraph(
     slot.ownerState = decodeIcmV2State(batch.state)
     slot.latestViewRevision = result.revision
     slot.queueBasis = null
-    const restoration = acceptedAppliedCallRestore(result.revision, restoredInputs)
+    const restoration = acceptedAppliedCallRestore(result.revision, restoredInputs, batch)
     let notificationError: unknown
-    try { options.appliedCalls?.accepted(result.revision, restoration) }
-    catch (error) { notificationError = error }
-    const accepted = { result, compiled, ...(restoration ? { restoration } : {}),
-        ...(notificationError ? { notificationError } : {}) }
+    try {
+        options.appliedCalls?.accepted(result.revision, restoration)
+    } catch (error) {
+        notificationError = error
+    }
+    const accepted = {
+        result,
+        compiled,
+        ...(restoration ? { restoration } : {}),
+        ...(notificationError ? { notificationError } : {}),
+    }
     if (!result.normalized?.length) return accepted
     try {
         const view = await core.view(sessionID, {

@@ -10,13 +10,24 @@ import { asyncLaunchOf, asyncCallbackOf } from "../tool-binding"
 /** The producer's one body hole. Correlation is checked separately by the caller;
  * persisted region products also use this span without re-admitting a callback. */
 export function nativeCallbackSpan(row: NonNullable<WithParts["host"]>["row"], text: string) {
-    const state = row.metadata?.state, childID = row.metadata?.childID
-    if (row.type !== "synthetic" || row.metadata?.source !== "subagent" ||
-        typeof childID !== "string" || typeof row.description !== "string" ||
-        !["completed", "error", "cancelled"].includes(String(state))) return null
+    const state = row.metadata?.state,
+        childID = row.metadata?.childID
+    if (
+        row.type !== "synthetic" ||
+        row.metadata?.source !== "subagent" ||
+        typeof childID !== "string" ||
+        typeof row.description !== "string" ||
+        !["completed", "error", "cancelled"].includes(String(state))
+    )
+        return null
     const prefix = `<subagent sessionID="${childID}" state="${state}" description="${row.description}">\n`
     const suffix = "\n</subagent>"
-    if (!text.startsWith(prefix) || !text.endsWith(suffix) || text.length < prefix.length + suffix.length) return null
+    if (
+        !text.startsWith(prefix) ||
+        !text.endsWith(suffix) ||
+        text.length < prefix.length + suffix.length
+    )
+        return null
     return { bodyStart: prefix.length, bodyEnd: text.length - suffix.length }
 }
 
@@ -105,7 +116,10 @@ export function classifyV2Callbacks(
         }
         const state = row.metadata?.state
         // Some native callbacks omit childID; the unique launch supplies it.
-        const span = nativeCallbackSpan({ ...row, metadata: { ...row.metadata, childID } }, first.text)
+        const span = nativeCallbackSpan(
+            { ...row, metadata: { ...row.metadata, childID } },
+            first.text,
+        )
         if (!span) {
             reject("v2-envelope-mismatch")
             continue

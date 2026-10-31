@@ -21,6 +21,7 @@ import {
 } from "../lib/host/v2/records/compile"
 import { authoredAt, readRecordGraph } from "../lib/host/v2/records/read"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import type {
     CoreAuthor,
@@ -191,7 +192,10 @@ async function handlers(rows: CoreRow[], stages: string[], executeID = mid("exec
             return result
         },
     }
-    const bridge = recordsToolBridge(domain, () => session, cfg, logger, { revalue: nope })
+    const bridge = recordsToolBridge(domain, () => session, cfg, logger, {
+        ...recordTestPolicy,
+        revalue: nope,
+    })
     const ctx: ManageToolContext = {
         client: { session: { messages: nope, prompt: nope }, tui: { showToast: nope } } as any,
         getState: () => state,

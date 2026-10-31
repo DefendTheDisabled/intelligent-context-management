@@ -11,7 +11,11 @@ import type {
     OutputAuthorityCandidateGraph,
 } from "../../../state/output-authority-candidate-graph"
 import { validateOutputAuthorityCandidateGraph } from "../../../state/output-authority-candidate-graph"
-import { buildRawMessageIndex, deriveAppliedCallIndex, type AppliedCallGraph } from "../../../messages/active-representation"
+import {
+    buildRawMessageIndex,
+    deriveAppliedCallIndex,
+    type AppliedCallGraph,
+} from "../../../messages/active-representation"
 import {
     computeCandidateRecordIntegrity,
     computeOriginMigrationFingerprint,
@@ -43,46 +47,81 @@ export interface RecordGraph {
 
 /** CP-077 needs historical products and their staging rows, not source-history
  * presentation. Masks are included; Core retirement alone removes this evidence. */
-export function readAppliedCallEvidence(view: CoreView, mapped: MappedRows, sourceText: ReadonlyMap<string, string>) {
+export function readAppliedCallEvidence(
+    view: CoreView,
+    mapped: MappedRows,
+    sourceText: ReadonlyMap<string, string>,
+) {
     const records: AppliedCallGraph["records"][number][] = []
     const revisions: Record<string, { revisions: ToolRevision[] }> = {}
     for (const entry of view.records) {
         if (entry.retired) continue
         try {
-            const meta = RecordMeta.parse(entry.meta), record = entry.record
+            const meta = RecordMeta.parse(entry.meta),
+                record = entry.record
             if (!meta.authored) continue
             if (!record) throw new Error("ICM applied evidence body missing")
             if (meta.kind === "exact-compress" && record.kind === "carrier") {
                 if (!meta.blockId) throw new Error("ICM applied block identity missing")
-                records.push({ kind: "exact-compress", createdBlockId: meta.blockId,
+                records.push({
+                    kind: "exact-compress",
+                    createdBlockId: meta.blockId,
                     authoredKey: authoredAt(mapped, meta.authored.seq, meta.authored.callId),
-                    commit: { kind: "legacy-unanchored" } })
-            } else if (meta.source === "extract-distill" && meta.form === "extract-distill" &&
-                record.kind === "replace" && typeof record.value === "string") {
+                    commit: { kind: "legacy-unanchored" },
+                })
+            } else if (
+                meta.source === "extract-distill" &&
+                meta.form === "extract-distill" &&
+                record.kind === "replace" &&
+                typeof record.value === "string"
+            ) {
                 let product = record.value
                 if (record.field === "text") {
-                    const target = mapped.messages.find((message) => message.info.id === record.target.messageID)
+                    const target = mapped.messages.find(
+                        (message) => message.info.id === record.target.messageID,
+                    )
                     if (!target) throw new Error("ICM applied text target missing")
                     const rawText = sourceText.get(record.target.messageID)
                     if (rawText === undefined) throw new Error("ICM applied text source missing")
                     const admitted = admitStructuralCandidate(target, target.parts[0])
-                    const span = meta.bodyStart !== undefined && meta.bodyEnd !== undefined
-                        ? { bodyStart: meta.bodyStart!, bodyEnd: meta.bodyEnd! }
-                        : target.host && nativeCallbackSpan(target.host.row, rawText) ||
-                            (admitted.kind === "admitted" ? admitted.envelope : null)
+                    const span =
+                        meta.bodyStart !== undefined && meta.bodyEnd !== undefined
+                            ? { bodyStart: meta.bodyStart!, bodyEnd: meta.bodyEnd! }
+                            : (target.host && nativeCallbackSpan(target.host.row, rawText)) ||
+                              (admitted.kind === "admitted" ? admitted.envelope : null)
                     if (!span) throw new Error("ICM applied text span missing")
-                    if (span.bodyEnd < span.bodyStart || span.bodyEnd > rawText.length ||
+                    if (
+                        span.bodyEnd < span.bodyStart ||
+                        span.bodyEnd > rawText.length ||
                         !record.value.startsWith(rawText.slice(0, span.bodyStart)) ||
-                        !record.value.endsWith(rawText.slice(span.bodyEnd)))
-                        throw new Error("ICM applied text span does not preserve its source envelope")
-                    product = record.value.slice(span.bodyStart, record.value.length - (rawText.length - span.bodyEnd))
+                        !record.value.endsWith(rawText.slice(span.bodyEnd))
+                    )
+                        throw new Error(
+                            "ICM applied text span does not preserve its source envelope",
+                        )
+                    product = record.value.slice(
+                        span.bodyStart,
+                        record.value.length - (rawText.length - span.bodyEnd),
+                    )
                 }
-                revisions[entry.id] = { revisions: [{ source: "extract-distill",
-                    representation: { kind: "extract-distill", text: product },
-                    authoredKey: authoredAt(mapped, meta.authored.seq, meta.authored.callId),
-                    commit: { kind: "legacy-unanchored" } }] }
+                revisions[entry.id] = {
+                    revisions: [
+                        {
+                            source: "extract-distill",
+                            representation: { kind: "extract-distill", text: product },
+                            authoredKey: authoredAt(
+                                mapped,
+                                meta.authored.seq,
+                                meta.authored.callId,
+                            ),
+                            commit: { kind: "legacy-unanchored" },
+                        },
+                    ],
+                }
             }
-        } catch (error) { throw new CoreRecordReadRefusal(entry.id, entry.kind, error) }
+        } catch (error) {
+            throw new CoreRecordReadRefusal(entry.id, entry.kind, error)
+        }
     }
     return deriveAppliedCallIndex({ records, outputs: { revisions } }, {}, () => true)
 }
@@ -430,8 +469,11 @@ export function readRecordGraph(
                 }
                 const key = asyncRegionKey(target),
                     rawText = (message.parts[0] as any).text as string
-                if ((meta.bodyStart !== undefined && meta.bodyStart !== classification.value.bodyStart) ||
-                    (meta.bodyEnd !== undefined && meta.bodyEnd !== classification.value.bodyEnd))
+                if (
+                    (meta.bodyStart !== undefined &&
+                        meta.bodyStart !== classification.value.bodyStart) ||
+                    (meta.bodyEnd !== undefined && meta.bodyEnd !== classification.value.bodyEnd)
+                )
                     throw new Error("ICM region span does not resolve")
                 const body = record.value.slice(
                     classification.value.bodyStart,

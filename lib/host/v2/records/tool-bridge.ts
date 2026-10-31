@@ -1,7 +1,7 @@
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { ManageToolContext } from "../../../tools/types"
-import type { SessionState } from "../../../state/types"
+import type { AppliedEffectsRecord, SessionState } from "../../../state/types"
 import type { PluginConfig } from "../../../config"
 import type { Logger } from "../../../logger"
 import { readPolicyView, type RecordsSession } from "../policy-view"
@@ -9,13 +9,16 @@ import { commitFinishedGraph } from "./compile"
 import { CorePreInstallRefusal } from "./errors"
 import type { CoreView, RecordCore } from "./types"
 import type { IcmV2State } from "../state"
-import { planApplicationAppliedCalls, type AppliedCallPlan, type AppliedCallRestore } from "../applied-calls"
-import { resolveStepOverflowCounter } from "../../../messages/overflow-protection"
+import {
+    planApplicationAppliedCalls,
+    type AppliedCallPlan,
+    type AppliedCallRestore,
+} from "../applied-calls"
+import type { SelectAppliedCalls } from "../applied-call-policy"
 import type { OverflowTokenCounter } from "../../../token-utils"
 import type { PolicyBasis } from "../policy-view"
 import type { FinishedGraph } from "./compile"
 import type { CoreRecord } from "./types"
-import { deriveCurrentCompressionSnapshot } from "../../../state/current-compression"
 
 /** The accounting kernel prices the whole G/G' views with these ACTUAL input
  * overlays, not by re-running render-time CP-077 during its hiding lag. */
@@ -25,6 +28,16 @@ export interface RecordApplicationValuation {
     readonly counter: OverflowTokenCounter
     readonly beforeInputs: readonly CoreRecord[]
     readonly afterInputs: readonly CoreRecord[]
+    /** What the retained execute prepared for this application; the kernel's answer replaces it. */
+    readonly effects: AppliedEffectsRecord
+}
+/** The kernel's answer for one application. `state` is committed exactly as returned: the
+ * compiler encodes this object into the K8 batch and the slot adopts its decoded form.
+ * `effects` is what the retained execute installs and reports, in place of the prepared ones. */
+export interface RecordApplicationValued {
+    readonly delta: unknown
+    readonly state: IcmV2State
+    readonly effects: AppliedEffectsRecord
 }
 
 function ownerState(slot: RecordsSession, policy: SessionState): IcmV2State {
@@ -37,6 +50,38 @@ function ownerState(slot: RecordsSession, policy: SessionState): IcmV2State {
         ),
     }
 }
+
+/** Applied-call inputs now in force, keyed by record ID. A record the view served without its
+ * body would price as nothing and drop out of both overlays, so it refuses before any write.
+ * Masked entries are not in force, but they must still be readable: the planner reads them too. */
+function activeAppliedInputs(view: CoreView): ReadonlyMap<string, CoreRecord> {
+    const active = new Map<string, CoreRecord>()
+    for (const entry of view.records) {
+        if (
+            entry.retired ||
+            (entry.meta as { kind?: unknown } | undefined)?.kind !== "applied-call"
+        )
+            continue
+        if (!entry.record)
+            throw new CorePreInstallRefusal(
+                `ICM applied-call record ${entry.id} lacks its body in the policy view`,
+            )
+        if (!entry.masked) active.set(entry.id, entry.record)
+    }
+    return active
+}
+
+/** Selection, planning and valuation all precede the Core write. Whatever fails there is a
+ * known-no-write failure, so type it: the retained execute settles a typed refusal in full. */
+async function beforeWrite<T>(work: () => Promise<T>): Promise<T> {
+    try {
+        return await work()
+    } catch (error) {
+        if (error instanceof CorePreInstallRefusal) throw error
+        throw new CorePreInstallRefusal(`ICM application valuation failed: ${String(error)}`)
+    }
+}
+
 /** C-5/M2 elects when to install these hooks; no registration, binding switch or dispatch here. */
 export function recordsToolBridge(
     core: RecordCore,
@@ -44,13 +89,19 @@ export function recordsToolBridge(
     config: PluginConfig,
     logger: Logger,
     options: {
+        /** The activation's ONE selector, the same function its reconciler holds. No default, cache or fallback. */
+        select: SelectAppliedCalls
         revalue: (
             sessionID: string,
             view: CoreView,
         ) => Promise<{ state: IcmV2State; delta: unknown }>
-        counter?: (state: SessionState, basis: PolicyBasis) => OverflowTokenCounter
-        valueApplication?: (input: RecordApplicationValuation) => Promise<unknown>
-        applied?: (sessionID: Session.ID, plan: AppliedCallPlan, revision: number, restoration?: AppliedCallRestore) => void
+        valueApplication?: (input: RecordApplicationValuation) => Promise<RecordApplicationValued>
+        applied?: (
+            sessionID: Session.ID,
+            plan: AppliedCallPlan,
+            revision: number,
+            restoration?: AppliedCallRestore,
+        ) => void
     },
 ): Required<Pick<ManageToolContext, "readPolicyView" | "commitPolicyGraph">> {
     return {
@@ -71,36 +122,89 @@ export function recordsToolBridge(
                 throw new CorePreInstallRefusal(
                     "ICM execute has no fresh invocation-local policy basis",
                 )
-            const author = { kind: "tool-call" as const,
-                messageID: input.authorMessageID as SessionMessage.ID, callID: input.callID }
-            const finished: FinishedGraph = { graph: input.projected.outputAuthority,
+            const author = {
+                kind: "tool-call" as const,
+                messageID: input.authorMessageID as SessionMessage.ID,
+                callID: input.callID,
+            }
+            const finished: FinishedGraph = {
+                graph: input.projected.outputAuthority,
                 regions: input.projected.manage.regionRevisions,
                 state: ownerState(slot, input.projected),
-                delta: { total: input.effects.totalDelta, pre: input.effects.preAnchorDelta, post: input.effects.postAnchorDelta } }
-            const counter = options.counter?.(input.projected, basis) ??
-                resolveStepOverflowCounter(input.projected, config, basis.mapped.messages)
-            const plan = planApplicationAppliedCalls(basis, finished, config, counter, author,
-                deriveCurrentCompressionSnapshot(input.projected, basis.mapped.messages, "non-certifying").suppressedBlockIds)
-            const removed = new Set([...plan.retire, ...plan.supersede.flatMap((edge) => edge.ids)])
-            const beforeInputs = basis.view.records.flatMap((entry) =>
-                !entry.masked && !entry.retired && (entry.meta as any)?.kind === "applied-call" && entry.record ? [entry.record] : [])
-            const afterInputs = [...basis.view.records.flatMap((entry) =>
-                !entry.masked && !entry.retired && !removed.has(entry.id) && (entry.meta as any)?.kind === "applied-call" && entry.record ? [entry.record] : []),
-                ...plan.records] // Same-row deferred records are deliberately absent from this price.
-            let delta = finished.delta
-            if (options.valueApplication) delta = await options.valueApplication({ basis, finished, counter, beforeInputs, afterInputs })
-            else if (plan.records.length || plan.retire.length)
-                throw new CorePreInstallRefusal("ICM applied-call application requires the whole-view accounting kernel")
-            const { result, correction, normalizationError, notificationError } = await commitFinishedGraph(
-                core,
-                input.sessionID as Session.ID,
-                slot,
-                basis,
-                { ...finished, delta }, author,
-                { revalue: (view) => options.revalue(input.sessionID, view),
-                    appliedCalls: { plan, accepted: (revision, restoration) =>
-                        options.applied?.(input.sessionID as Session.ID, plan, revision, restoration) } },
-            )
+                delta: {
+                    total: input.effects.totalDelta,
+                    pre: input.effects.preAnchorDelta,
+                    post: input.effects.postAnchorDelta,
+                },
+            }
+            const { plan, committed, effects } = await beforeWrite(async () => {
+                const active = activeAppliedInputs(basis.view)
+                const { counter, suppressed } = options.select(input.sessionID as Session.ID, {
+                    kind: "application",
+                    projected: input.projected,
+                    basis,
+                })
+                const plan = planApplicationAppliedCalls(
+                    basis,
+                    finished,
+                    config,
+                    counter,
+                    author,
+                    suppressed,
+                )
+                if (!options.valueApplication) {
+                    if (plan.records.length || plan.retire.length)
+                        throw new CorePreInstallRefusal(
+                            "ICM applied-call application requires the whole-view accounting kernel",
+                        )
+                    return { plan, committed: finished, effects: input.effects }
+                }
+                const removed = new Set([
+                    ...plan.retire,
+                    ...plan.supersede.flatMap((edge) => edge.ids),
+                ])
+                const valued = await options.valueApplication({
+                    basis,
+                    finished,
+                    counter,
+                    effects: input.effects,
+                    beforeInputs: [...active.values()],
+                    // Same-row deferred hides are in plan.deferred, not plan.records: not applied, not priced.
+                    afterInputs: [
+                        ...[...active]
+                            .filter(([id]) => !removed.has(id))
+                            .map(([, record]) => record),
+                        ...plan.records,
+                    ],
+                })
+                return {
+                    plan,
+                    committed: { ...finished, state: valued.state, delta: valued.delta },
+                    effects: valued.effects,
+                }
+            })
+            const { result, correction, normalizationError, notificationError } =
+                await commitFinishedGraph(
+                    core,
+                    input.sessionID as Session.ID,
+                    slot,
+                    basis,
+                    committed,
+                    author,
+                    {
+                        revalue: (view) => options.revalue(input.sessionID, view),
+                        appliedCalls: {
+                            plan,
+                            accepted: (revision, restoration) =>
+                                options.applied?.(
+                                    input.sessionID as Session.ID,
+                                    plan,
+                                    revision,
+                                    restoration,
+                                ),
+                        },
+                    },
+                )
             if (!result.ok)
                 throw new CorePreInstallRefusal(
                     `ICM Core refused records: ${JSON.stringify(result.rejected)}`,
@@ -114,7 +218,10 @@ export function recordsToolBridge(
                     error: String(normalizationError),
                 })
             if (notificationError)
-                logger.warn("ICM application notification failed; the commit is applied", { error: String(notificationError) })
+                logger.warn("ICM application notification failed; the commit is applied", {
+                    error: String(notificationError),
+                })
+            return { effects }
         },
     }
 }
