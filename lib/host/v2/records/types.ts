@@ -20,6 +20,9 @@ type RowTarget = {
     readonly callID?: never
     readonly ordinal?: never
 }
+type Recovery =
+    | { readonly recoverable?: false; readonly unit?: string }
+    | { readonly recoverable: true; readonly unit?: never }
 export type CoreRecord = Base &
     (
         | {
@@ -29,14 +32,12 @@ export type CoreRecord = Base &
               readonly unit?: string
           }
         | { readonly kind: "carrier"; readonly anchor: SessionMessage.ID; readonly text: string }
-        | {
+        | ({
               readonly kind: "replace"
               readonly field: "tool.output"
               readonly target: ToolTarget
               readonly value: string
-              readonly recoverable?: boolean
-              readonly unit?: string
-          }
+          } & Recovery)
         | {
               readonly kind: "replace"
               readonly field: "tool.input"
@@ -45,14 +46,12 @@ export type CoreRecord = Base &
               readonly recoverable?: never
               readonly unit?: string
           }
-        | {
+        | ({
               readonly kind: "replace"
               readonly field: "text"
               readonly target: TextTarget | RowTarget
               readonly value: string
-              readonly recoverable?: boolean
-              readonly unit?: string
-          }
+          } & Recovery)
         | {
               readonly kind: "dropItem"
               readonly target: { readonly messageID: SessionMessage.ID; readonly callID: string }
@@ -68,7 +67,7 @@ export interface CoreRecordView {
     readonly authorSeq?: number
     readonly createdSeq: number
     readonly supersedes: readonly string[]
-    /** CP-097 v0.14 documented shape; the replacement C0 pin is still pending. */
+    /** CP-097 v0.14+, frozen at b84b9ac57c. */
     readonly unit?: string
     readonly anchorSeq?: number
     readonly masked: boolean
@@ -90,6 +89,7 @@ export interface CoreView {
     readonly revision: number
     readonly owner?: string
     readonly released: boolean
+    readonly fork?: { readonly parent: Session.ID; readonly through: number }
     readonly population?: IcmV2Population
     readonly rows: readonly CoreViewRow[]
     readonly records: readonly CoreRecordView[]

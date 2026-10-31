@@ -37,7 +37,10 @@ const authorIdentity = (key: AuthoredMutationKey | undefined): string =>
     key ? identity([key.messageId, key.partId, key.callId]) : ""
 
 /** CP-097 v0.14: only new exact-unit effects link to their same-batch carrier. */
-function linkUnit(record: CoreRecord, unit: string | undefined): CoreRecord {
+function linkUnit(
+    record: Exclude<CoreRecord, { recoverable: true }>,
+    unit: string | undefined,
+): CoreRecord {
     return unit &&
         (record.kind === "omit" || record.kind === "replace" || record.kind === "dropItem")
         ? { ...record, unit }
@@ -67,9 +70,14 @@ export function compileRecordChange(
         )
     }
     const currentBodies = new Map<string, string>()
+    const unitOmits = new Map<string, string[]>(),
+        unitMembers = new Map<string, string[]>()
     for (const entry of basis.view.records)
-        if (!entry.retired && !entry.masked && entry.record)
+        if (!entry.retired && !entry.masked && entry.record) {
             for (const key of bodyKeys(entry.record)) currentBodies.set(key, entry.id)
+            if (entry.kind === "omit" && entry.unit)
+                unitOmits.set(entry.unit, [...(unitOmits.get(entry.unit) ?? []), entry.id])
+        }
     const seq = (messageID: string): number => {
         const row = basis.mapped.rowByID.get(messageID)
         if (!row) throw new Error(`ICM compiler row does not resolve: ${messageID}`)
@@ -83,7 +91,6 @@ export function compileRecordChange(
             throw new Error("ICM compiler staging identity changed")
         return { seq: seq(key.messageId), callId: key.callId }
     }
-    const newest = basis.view.rows.at(-1)?.seq ?? -1
     const bound =
         author.kind === "tool-call"
             ? seq(author.messageID)
@@ -106,7 +113,7 @@ export function compileRecordChange(
                 : record.createdBlockId,
         ),
     )
-    const append = (record: CoreRecord, unit?: string) => {
+    const append = (record: Exclude<CoreRecord, { recoverable: true }>, unit?: string) => {
         if (author.kind === "tool-call")
             record = { ...record, meta: { ...(record.meta as object), executor: author.callID } }
         records.push(linkUnit(record, unit))
@@ -120,7 +127,11 @@ export function compileRecordChange(
             ]
         if (predecessors.length) supersede.push({ by: record.id, ids: predecessors })
         for (const key of keys) currentBodies.set(key, record.id)
-        if (unit) units.find((entry) => entry.carrier === unit)!.records.push(record.id)
+        if (unit) {
+            unitMembers.get(unit)!.push(record.id)
+            if (record.kind === "omit")
+                unitOmits.set(unit, [...(unitOmits.get(unit) ?? []), record.id])
+        }
     }
     for (const wrapper of finished.graph.records) {
         if (
@@ -159,7 +170,9 @@ export function compileRecordChange(
         }
         const carrier = newID()
         carrierIDs.set(record.createdBlockId, carrier)
-        units.push({ carrier, records: [carrier] })
+        const members = [carrier]
+        units.push({ carrier, records: members })
+        unitMembers.set(carrier, members)
         const meta: IcmRecordMeta = {
             v: 1,
             kind: record.kind,
@@ -208,9 +221,10 @@ export function compileRecordChange(
                             (row.keepOnly || !omitted.has(row.id)),
                     )
                     .map((row) => row.id as SessionMessage.ID)
+                const omitID = newID()
                 append(
                     {
-                        id: newID(),
+                        id: omitID,
                         kind: "omit",
                         intervals: [{ lo, hi }],
                         keep,
@@ -218,6 +232,8 @@ export function compileRecordChange(
                     },
                     carrier,
                 )
+                const predecessors = [...new Set(edgeIDs.flatMap((id) => unitOmits.get(id) ?? []))]
+                if (predecessors.length) supersede.push({ by: omitID, ids: predecessors })
             }
         } else hasNewLegacy = true
         append({

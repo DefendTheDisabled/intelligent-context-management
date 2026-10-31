@@ -12,12 +12,26 @@ export function classifyV2Callbacks(
     messages: readonly WithParts[],
 ): AsyncCallbackClassificationMap {
     const outcomes = new Map<string, AsyncTaskReturnClassificationResult>()
-    const pending: Array<{
+    type Launch = {
         notificationID?: string
         childID?: string
         callID: string
         parent: string
-    }> = []
+    }
+    // A present callback keeps its exact claim. In a cold fork the inherited
+    // notification ID names no child row, so the unique v1 child-ID proof applies.
+    const callbackIDs = new Set(
+        messages.flatMap((message) => {
+            const row = message.host?.row
+            return row && asyncCallbackOf(row) ? [row.id] : []
+        }),
+    )
+    const exact = new Map<string, Set<Launch>>(),
+        fallback = new Map<string, Set<Launch>>()
+    const add = (index: Map<string, Set<Launch>>, key: string, launch: Launch) => {
+        if (!index.has(key)) index.set(key, new Set())
+        index.get(key)!.add(launch)
+    }
     for (const message of messages) {
         const row = message.host?.row
         if (!row) continue
@@ -30,8 +44,21 @@ export function classifyV2Callbacks(
                     name: part.tool,
                     state: part.state,
                 })
-                if (launch)
-                    pending.push({ ...launch, callID: part.callID, parent: message.info.sessionID })
+                if (launch) {
+                    const pending = {
+                        ...launch,
+                        callID: part.callID,
+                        parent: message.info.sessionID,
+                    }
+                    if (pending.notificationID !== undefined)
+                        add(exact, pending.notificationID, pending)
+                    if (
+                        pending.childID &&
+                        (pending.notificationID === undefined ||
+                            !callbackIDs.has(pending.notificationID))
+                    )
+                        add(fallback, pending.childID, pending)
+                }
             }
             continue
         }
@@ -43,20 +70,17 @@ export function classifyV2Callbacks(
             reject("callback-not-single-source-text")
             continue
         }
-        const exact = pending.filter((p) => p.notificationID === callback.notificationID)
-        const candidates = exact.length
-            ? exact
-            : pending.filter(
-                  (p) =>
-                      p.notificationID === undefined &&
-                      !!callback.childID &&
-                      p.childID === callback.childID,
-              )
-        if (candidates.length !== 1) {
+        const claim = exact.get(callback.notificationID)
+        const candidates = claim?.size
+            ? claim
+            : callback.childID
+              ? fallback.get(callback.childID)
+              : undefined
+        if (candidates?.size !== 1) {
             reject("unpaired-none-or-ambiguous")
             continue
         }
-        const launch = candidates[0],
+        const launch = candidates.values().next().value!,
             childID = launch.childID ?? callback.childID
         if (
             !childID ||
@@ -66,7 +90,6 @@ export function classifyV2Callbacks(
             reject("callback-source-mismatch")
             continue
         }
-        pending.splice(pending.indexOf(launch), 1)
         const state = row.metadata?.state
         const prefix = `<subagent sessionID="${childID}" state="${state}" description="${row.description}">\n`
         const suffix = "\n</subagent>"
@@ -80,6 +103,8 @@ export function classifyV2Callbacks(
             reject("v2-envelope-mismatch")
             continue
         }
+        if (launch.notificationID !== undefined) exact.get(launch.notificationID)?.delete(launch)
+        if (launch.childID) fallback.get(launch.childID)?.delete(launch)
         outcomes.set(row.id, {
             kind: "classified",
             value: {

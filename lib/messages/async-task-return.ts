@@ -691,7 +691,12 @@ export type AsyncCallbackClassificationMap = ReadonlyMap<string, AsyncTaskReturn
  * their reason, because §10.3 requires those outcomes to be distinguishable from a not-found.
  */
 export const classifyAsyncCallbacks = (messages: readonly WithParts[]): AsyncCallbackClassificationMap => {
-    if (messages.some((message) => message.host?.row.metadata?.source === "subagent")) return classifyV2Callbacks(messages)
+    const outcomes = new Map(classifyLegacyAsyncCallbacks(messages))
+    for (const [id, outcome] of classifyV2Callbacks(messages)) outcomes.set(id, outcome)
+    return outcomes
+}
+
+const classifyLegacyAsyncCallbacks = (messages: readonly WithParts[]): AsyncCallbackClassificationMap => {
     const admitted = new Map<string, AdmittedCallback>()
     const outcomes = new Map<string, AsyncTaskReturnClassificationResult>()
     const candidates: Array<{ message: WithParts; part: any }> = []

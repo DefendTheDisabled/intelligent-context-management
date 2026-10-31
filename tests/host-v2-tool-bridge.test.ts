@@ -169,19 +169,23 @@ async function toolCase(keepOnly: boolean, readFailure = false) {
     return { core, state, calls, refusal, beforeStage }
 }
 
-test("C-7 known keep-only carrier contract conflict refuses atomically; matched no-goal control executes", async () => {
-    const blocked = await toolCase(true)
-    assert.ok(blocked.refusal instanceof CorePreInstallRefusal)
-    assert.ok((blocked.refusal as CorePreInstallRefusal).detail.includes("keep-only-target"))
-    assert.equal(blocked.state.stagedOps.length, 1)
-    assert.equal(blocked.state.turnHasUnresolvedManagementRetry, true)
+test("C-7 keep-only kickoff anchors preserve the row and v1's before-anchor carrier order", async () => {
+    const goal = await toolCase(true)
+    assert.equal(goal.refusal, undefined)
+    assert.equal(goal.state.stagedOps.length, 0)
+    assert.equal(goal.calls.length, 1)
+    assert.equal(goal.calls[0].result.ok, true)
     assert.equal(
-        (await blocked.core.domain.view(SESSION, { presented: false })).revision,
-        blocked.beforeStage,
-    )
-    assert.equal(
-        blocked.calls[0].input.records.find((record) => record.kind === "carrier")!.anchor,
+        goal.calls[0].input.records.find((record) => record.kind === "carrier")!.anchor,
         "msg_goal",
+    )
+    const shown = await goal.core.domain.bodies(SESSION, undefined, {
+        presented: true,
+        boundary: "latest",
+    })
+    const carrierIndex = shown.findIndex((message) => message.id.startsWith("ctx_"))
+    assert.ok(
+        carrierIndex >= 0 && carrierIndex < shown.findIndex((message) => message.id === "msg_goal"),
     )
     const control = await toolCase(false)
     assert.equal(control.refusal, undefined)

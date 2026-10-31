@@ -430,7 +430,11 @@ export function readRecordGraph(
             throw new CoreRecordReadRefusal(entry.id, entry.kind, error)
         }
     }
-    validateOutputAuthorityCandidateGraph(graph, raw)
+    try {
+        validateOutputAuthorityCandidateGraph(graph, raw)
+    } catch (error) {
+        throw new CoreRecordReadRefusal("graph", "graph", error)
+    }
     return { graph, regions, evidence, carriers, appliedInputs, withholding }
 }
 

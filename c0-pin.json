@@ -1,9 +1,9 @@
 {
-    "commit": "46eab6ccd7ffffba2f9a0ff3333170c86212618b",
-    "manifestSha256": "d9fdacdaf184716ac895ab27f9d18aeb7d3bf8ce59011061e48c5b1388f726b1",
+    "commit": "b84b9ac57c3a34f0def0e9555e3cf8ab1a720fdb",
+    "manifestSha256": "e0155e6c7fd2d384d787ccae029ee925bcdab85673e202e6acfe5d41a5d27131",
     "results": {
-        "scenarios": 95,
-        "decoded_rows": 45,
+        "scenarios": 123,
+        "decoded_rows": 50,
         "rejection_codes": 16,
         "controls": 16
     }

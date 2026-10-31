@@ -55,6 +55,13 @@ import { encodeIcmV2State } from "../lib/host/v2/state"
 import { CoreRecordReadRefusal, CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import { commitIcmV2State } from "../lib/host/v2/state-commit"
+import {
+    classifyAsyncCallbacks,
+    callbackEnvelopePrefix,
+    callbackEnvelopeSuffix,
+    taskStartStubPrefix,
+} from "../lib/messages/async-task-return"
+import { classifyV2Callbacks } from "../lib/host/v2/async"
 
 // The director authorized the v0.14 optional unit fields before the replacement pin.
 // Check the frozen common subset both ways, not false exact equality with v0.13.
@@ -66,6 +73,16 @@ function documentedRecord(record: ContextRecord): CoreRecord {
 }
 function unitTypeControls() {
     const good: CoreRecord = { id: "effect", kind: "omit", intervals: [], unit: "carrier" }
+    const badRecovery: CoreRecord = {
+        id: "floor",
+        kind: "replace",
+        field: "text",
+        target: { messageID: id("callback") },
+        value: "notice",
+        recoverable: true,
+        // @ts-expect-error v0.18 forbids a recoverable replacement from joining a unit.
+        unit: "carrier",
+    }
     const badCarrier: CoreRecord = {
         id: "carrier",
         kind: "carrier",
@@ -81,7 +98,7 @@ function unitTypeControls() {
         // @ts-expect-error hideCarrier already names its target; it cannot carry unit.
         unit: "carrier",
     }
-    void [good, badCarrier, badHide]
+    void [good, badCarrier, badHide, badRecovery]
 }
 function contract(domain: ContextDomain): RecordCore {
     return domain
@@ -185,6 +202,186 @@ const outputRecord = (value: string): CoreRecord => ({
         form: "extract-distill",
         authored: { seq: 5, callId: "call_STAGE123" },
     },
+})
+
+const NATIVE_CHILD = "ses_native_child"
+const nativeEnvelope = (body: string) =>
+    `<subagent sessionID="${NATIVE_CHILD}" state="completed" description="native work">\n${body}\n</subagent>`
+function nativeLaunch(notificationID: string | undefined = id("callback")) {
+    const launch = tool("call_NATIVE_START", "subagent") as any
+    launch.state.metadata = {
+        status: "running",
+        sessionID: NATIVE_CHILD,
+        ...(notificationID ? { notificationID } : {}),
+    }
+    return row(2, "launch", "assistant", { content: [launch] })
+}
+function nativeCallback(seq = 4, name = "callback", text = nativeEnvelope("native body")) {
+    return row(seq, name, "synthetic", {
+        text,
+        description: "native work",
+        metadata: { source: "subagent", childID: NATIVE_CHILD, state: "completed" },
+    })
+}
+async function mappedCallbacks(rows: CoreRow[]) {
+    const core = await setup(rows)
+    const view = await core.domain.view(SESSION, { presented: false })
+    return mapRows(SESSION, rows.map((row) => row.message) as unknown as StoredRow[], view.rows)
+        .messages
+}
+
+test("T-PV-3/T-LIFE native hidden-start regions rebuild in a cold fork with unchanged metadata", async () => {
+    const rows = sourceRows().filter((row) => row.seq !== 2)
+    rows.push(nativeLaunch(), nativeCallback())
+    const core = await setup(rows)
+    await commit(core, [
+        {
+            id: "hidden-start",
+            kind: "omit",
+            intervals: [{ lo: 2, hi: 2 }],
+            meta: { v: 1, kind: "floor" },
+        },
+        {
+            id: "native-region",
+            kind: "replace",
+            target: { messageID: id("callback") },
+            field: "text",
+            value: nativeEnvelope("reduced callback"),
+            meta: {
+                v: 1,
+                kind: "region",
+                form: "extract-distill",
+                source: "extract-distill",
+                authored: { seq: 5, callId: "call_STAGE123" },
+                executor: "call_EXECUTE",
+                region: { seq: 4, tag: "task_result" },
+            },
+        },
+    ])
+    const parent = await equality(core)
+    assert.equal(parent.classifications.get(id("callback"))?.kind, "classified")
+    assert.equal(
+        parent.messages.some((message) => message.info.id === id("launch")),
+        false,
+    )
+    const CHILD = "ses_native_fork" as typeof SESSION
+    const fork = core.drive.fork({ sessionID: CHILD, eventID: "evt_native_fork", through: 8 })
+    const child = createFake([], { sessionID: CHILD, snapshot: fork.snapshot })
+    const childSlot = slot()
+    childSlot.policy!.sessionId = CHILD
+    const rebuilt = await readPolicyView(child.domain, CHILD, childSlot, config(), logger)
+    const callbackID = fork.event.rows.find(([parent]) => parent === id("callback"))![1]
+    const stageID = fork.event.rows.find(([parent]) => parent === id("stage"))![1]
+    assert.notEqual(callbackID, id("callback"))
+    assert.equal(rebuilt.classifications.get(callbackID)?.kind, "classified")
+    assert.ok(
+        rebuilt.messages
+            .find((message) => message.info.id === callbackID)
+            ?.parts.some(
+                (part) => part.type === "text" && part.text === nativeEnvelope("reduced callback"),
+            ),
+    )
+    const revisions = Object.values(rebuilt.basis.history.regions).flat()
+    assert.equal(revisions.length, 1)
+    assert.equal(revisions[0].authoredKey?.partId, `${stageID}#2`)
+    assert.equal((await child.domain.view(CHILD, { presented: false })).fork?.through, 8)
+})
+
+test("C-6 native pairing reserves later exact callbacks, does not consume malformed bodies and rejects ambiguity", async () => {
+    const reserved = await mappedCallbacks([
+        nativeLaunch(),
+        nativeCallback(3, "orphan"),
+        nativeCallback(),
+    ])
+    const outcomes = classifyV2Callbacks(reserved)
+    assert.equal(outcomes.get(id("orphan"))?.kind, "not-classified")
+    assert.equal(outcomes.get(id("callback"))?.kind, "classified")
+    const fallback = nativeLaunch()
+    delete (fallback.message as any).content[0].state.metadata.notificationID
+    const malformed = await mappedCallbacks([
+        fallback,
+        nativeCallback(3, "malformed", "not the envelope"),
+        nativeCallback(),
+    ])
+    assert.equal(classifyV2Callbacks(malformed).get(id("malformed"))?.kind, "not-classified")
+    assert.equal(classifyV2Callbacks(malformed).get(id("callback"))?.kind, "classified")
+    const duplicate = tool("call_NATIVE_SECOND", "subagent") as any
+    duplicate.state.metadata = { status: "running", sessionID: NATIVE_CHILD }
+    const second = row(3, "launch2", "assistant", { content: [duplicate] })
+    const ambiguous = await mappedCallbacks([fallback, second, nativeCallback()])
+    assert.equal(classifyV2Callbacks(ambiguous).get(id("callback"))?.kind, "not-classified")
+})
+
+test("C-6 per-row merge keeps legacy SDK and native callback classifications", async () => {
+    const child = "ses_legacy_child"
+    const launch = tool(
+        "call_LEGACY_START",
+        "task",
+        { description: "legacy work" },
+        "completed",
+        taskStartStubPrefix(child) + "</task>",
+    ) as any
+    launch.state.metadata = {
+        background: true,
+        sessionId: child,
+        jobId: child,
+        parentSessionId: SESSION,
+    }
+    const messages = await mappedCallbacks([
+        row(0, "legacy-launch", "assistant", { content: [launch] }),
+        row(1, "legacy-callback", "synthetic", {
+            text:
+                callbackEnvelopePrefix(child, "completed") +
+                "legacy body" +
+                callbackEnvelopeSuffix("completed"),
+        }),
+        nativeLaunch(),
+        nativeCallback(),
+    ])
+    // SDK-classifier control, not an assertion about M3's importer framing.
+    for (const message of messages.filter((message) => message.info.id.startsWith("msg_legacy-")))
+        delete message.host
+    messages.find((message) => message.info.id === id("legacy-callback"))!.parts[0].id =
+        "prt_legacy_callback"
+    const outcomes = classifyAsyncCallbacks(messages)
+    assert.equal(outcomes.get(id("legacy-callback"))?.kind, "classified")
+    assert.equal(outcomes.get(id("callback"))?.kind, "classified")
+})
+
+test("C-6 whole-graph corruption is a typed read refusal before policy installation", async () => {
+    const core = await setup(sourceRows())
+    await commit(core, [
+        {
+            id: "bad-graph",
+            kind: "carrier",
+            anchor: id("body"),
+            text: "invalid owner graph",
+            meta: {
+                v: 1,
+                kind: "exact-compress",
+                blockId: 1,
+                authored: { seq: 5, callId: "call_STAGE123" },
+                range: { startSeq: 2, endSeq: 2 },
+                preserve: [{ callId: "call_body_123", parentSeq: 2, reason: "authored-preserve" }],
+                effects: [
+                    {
+                        callId: "call_MISSING",
+                        parentSeq: 2,
+                        disposition: "surviving-revision",
+                        parentBases: ["authored-retained"],
+                    },
+                ],
+            },
+        },
+    ])
+    const state = slot(),
+        before = state.policy!.outputAuthority
+    await assert.rejects(
+        () => readPolicyView(core.domain, SESSION, state, config(), logger),
+        (error: unknown) => error instanceof CoreRecordReadRefusal && error.recordID === "graph",
+    )
+    assert.equal(state.policy!.outputAuthority, before)
+    assert.equal(state.latestViewRevision, null)
 })
 
 /** Presentation comparison is value-complete at ICM's mapped boundary, including files and errors. */
@@ -538,56 +735,50 @@ test("T-SHELL mapper exposes only ! shell bodies and prices their one real strin
     )
 })
 
-test(
-    "T-PV-1 straddle equality waits for Core replacement pin after 46eab6ccd7",
-    {
-        skip: "Director msg0045: frozen 46eab6ccd7 has no typed unit link; enable after replacement pin and reader fixes",
-    },
-    async () => {
-        const fixtures = fixtureRows(),
-            summary = fixtures.find((entry) => entry.message.id === "msg_summary")!,
-            between = fixtures.find((entry) => entry.message.id === "msg_between")!,
-            native = fixtures.find((entry) => entry.message.id === "msg_native")!
-        const payload = row(96, "straddle_payload", "synthetic", {
-            text: "payload after native boundary",
-        })
-        const core = await setup([
-            summary,
-            between,
-            native,
-            payload,
-            row(100, "stage", "assistant", {
-                content: [
-                    tool("call_STAGE123", "compress", { content: { summary: "whole straddle" } }),
-                ],
-            }),
-            row(110, "execute", "assistant", {
-                content: [tool("call_EXECUTE", "execute-management")],
-            }),
-        ])
-        const records = unitRecords(between.message.id, between.seq, 100)
-        records[0] = {
-            ...records[0],
-            intervals: [{ lo: between.seq, hi: payload.seq }],
-            keep: [native.message.id],
-        } as CoreRecord
-        records[1] = {
-            ...records[1],
-            meta: {
-                ...(records[1].meta as any),
-                range: { startSeq: between.seq, endSeq: payload.seq },
-            },
-        }
-        await commit(core, records)
-        await equality(core, slot(), config(), { providerID: "other", id: "other" })
-        const modelA = await equality(core, slot(), config(), (native.message as any).model)
-        assert.ok(
-            modelA.messages.some((message) => message.info.id === payload.message.id),
-            "inactive carrier unit must restore post-boundary payload",
-        )
-        assert.equal(modelA.snapshot.view.activeBlocks.has(1), false)
-    },
-)
+test("T-PV-1 straddle equality across native boundaries", {}, async () => {
+    const fixtures = fixtureRows(),
+        summary = fixtures.find((entry) => entry.message.id === "msg_summary")!,
+        between = fixtures.find((entry) => entry.message.id === "msg_between")!,
+        native = fixtures.find((entry) => entry.message.id === "msg_native")!
+    const payload = row(96, "straddle_payload", "synthetic", {
+        text: "payload after native boundary",
+    })
+    const core = await setup([
+        summary,
+        between,
+        native,
+        payload,
+        row(100, "stage", "assistant", {
+            content: [
+                tool("call_STAGE123", "compress", { content: { summary: "whole straddle" } }),
+            ],
+        }),
+        row(110, "execute", "assistant", {
+            content: [tool("call_EXECUTE", "execute-management")],
+        }),
+    ])
+    const records = unitRecords(between.message.id, between.seq, 100)
+    records[0] = {
+        ...records[0],
+        intervals: [{ lo: between.seq, hi: payload.seq }],
+        keep: [native.message.id],
+    } as CoreRecord
+    records[1] = {
+        ...records[1],
+        meta: {
+            ...(records[1].meta as any),
+            range: { startSeq: between.seq, endSeq: payload.seq },
+        },
+    }
+    await commit(core, records)
+    await equality(core, slot(), config(), { providerID: "other", id: "other" })
+    const modelA = await equality(core, slot(), config(), (native.message as any).model)
+    assert.ok(
+        modelA.messages.some((message) => message.info.id === payload.message.id),
+        "inactive carrier unit must restore post-boundary payload",
+    )
+    assert.equal(modelA.snapshot.view.activeBlocks.has(1), false)
+})
 
 function unitRecords(
     anchor: CoreRow["message"]["id"],
@@ -624,9 +815,7 @@ function unitRecords(
 
 test(
     "T-PV-4/9 omitted anchor, old units, fallback, kept slice and compaction revert",
-    {
-        skip: "Unit/anchorSeq readback awaits the replacement pin after 46eab6ccd7",
-    },
+    {},
     async () => {
         const fixtures = fixtureRows()
         const summary = fixtures.find((entry) => entry.message.id === "msg_summary")!
@@ -1266,9 +1455,7 @@ test("T-COMP-2 dropItem drops an otherwise empty row, not its neighbor", async (
 
 test(
     "T-PV-1 tool output with file attachment preserves v1's complete presentation",
-    {
-        skip: "Director msg0141 CP-097 v0.16 attachment preservation awaits replacement pin after 46eab6ccd7",
-    },
+    {},
     async () => {
         const image =
             "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMuoAAAAASUVORK5CYII="
@@ -1378,9 +1565,7 @@ function addExact(
 
 test(
     "T-COMP-3/4 exact units, masked consumed evidence, prune bN and revert restore",
-    {
-        skip: "Typed unit validation/readback awaits the replacement pin after 46eab6ccd7",
-    },
+    {},
     async () => {
         const core = await setup(sourceRows()),
             state = slot(),
@@ -1416,6 +1601,10 @@ test(
         const replacement: any = {
             ...previous,
             createdBlockId: 2,
+            selectedSourceMessageIds: [],
+            removableMessageIds: [],
+            marginallyNewlyOmittedMessageIds: [],
+            outputEffects: [],
             storedSummary: "replacement\n<icm-id>b2</icm-id>",
             authoredKey: authoredAt(fresh.basis.mapped, 15, "call_STAGE2"),
             commit: {
@@ -1435,6 +1624,7 @@ test(
                 },
             ],
         }
+        replacement.storedSummary += "<icm-id>b2</icm-id>"
         replacement.recordIntegrityFingerprint = computeCandidateRecordIntegrity(replacement)
         after.records.push(replacement)
         after.nextCompressBlockId = 3
