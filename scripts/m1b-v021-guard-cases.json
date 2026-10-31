@@ -1,0 +1,62 @@
+[
+    {
+        "id": "A1-runtime-import-before-capability",
+        "file": "lib/host/v2/capability.ts",
+        "from": "    if (typeof context?.register !== \"function\") {",
+        "to": "    await loadContextRuntime()\n    if (typeof context?.register !== \"function\") {",
+        "tests": ["tests/host-v2-runtime.test.ts"],
+        "pattern": "^A-1 packet:",
+        "expect": "killed"
+    },
+    {
+        "id": "A1-failed-runtime-disposes-registration",
+        "file": "lib/host/v2/capability.ts",
+        "from": "await registration?.dispose()",
+        "to": "void registration",
+        "tests": ["tests/host-v2-runtime.test.ts"],
+        "pattern": "^A-1 packet:",
+        "expect": "killed"
+    },
+    {
+        "id": "V21-carrier-index-undefined-is-not-applicable",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "index.get(entry.id) === true",
+        "to": "index.get(entry.id) !== false",
+        "tests": [
+            "tests/host-v2-lineage-differential.test.ts",
+            "tests/host-v2-discriminators.test.ts"
+        ],
+        "pattern": "^(permanent lineage differential:|M1b-E)",
+        "expect": "killed"
+    },
+    {
+        "id": "V21-linked-record-uses-same-population-index",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "runtime.applies(entry, population, index)",
+        "to": "runtime.applies(entry, population, new Map())",
+        "tests": [
+            "tests/host-v2-lineage-differential.test.ts",
+            "tests/host-v2-discriminators.test.ts"
+        ],
+        "pattern": "^(permanent lineage differential:|M1b-E)",
+        "expect": "killed"
+    },
+    {
+        "id": "A1-runtime-functions-not-declarations",
+        "file": "lib/host/v2/capability.ts",
+        "from": ".some((value) => typeof value !== \"function\")",
+        "to": ".some(() => false)",
+        "tests": ["tests/host-v2-runtime.test.ts"],
+        "pattern": "^A-1 runtime validation",
+        "expect": "killed"
+    },
+    {
+        "id": "A1-disposal-failure-preserves-runtime-cause",
+        "file": "lib/host/v2/capability.ts",
+        "from": "        } catch {}",
+        "to": "        } catch (disposeError) { throw disposeError }",
+        "tests": ["tests/host-v2-runtime.test.ts"],
+        "pattern": "^A-1 runtime validation",
+        "expect": "killed"
+    }
+]

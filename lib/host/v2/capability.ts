@@ -3,6 +3,19 @@
  * before installing an owner (C0's ContextApiIncompatible contract). */
 export const ICM_CONTEXT_API_VERSION = 1
 
+/** The stock SDK lacks this module. Call only after Core's registration handshake. */
+export async function loadContextRuntime() {
+    const { lineage, applies, contains } = await import("@opencode/plugin/promise/acf-context")
+    if ([lineage, applies, contains].some((value) => typeof value !== "function"))
+        throw Object.assign(
+            new Error("ICM Core runtime must export lineage, applies and contains functions"),
+            {
+                name: "IcmContextRuntimeUnavailable",
+            },
+        )
+    return { lineage, applies, contains }
+}
+
 export const FOUNDATION_OWNER = {
     owner: "icm",
     api: ICM_CONTEXT_API_VERSION,
@@ -34,10 +47,16 @@ export async function activateFoundation(
         await report(INACTIVE_REPORT)
         return undefined
     }
+    let registration: { dispose(): Promise<void> } | undefined
     try {
         // TODO(C-5): replace this non-enrolling stub with the configured owner.
-        return await context.register(FOUNDATION_OWNER)
+        registration = await context.register(FOUNDATION_OWNER)
+        await loadContextRuntime()
+        return registration
     } catch (error) {
+        try {
+            await registration?.dispose()
+        } catch {}
         if (
             error &&
             typeof error === "object" &&

@@ -38,6 +38,7 @@ import { stripIcmMessageIdTags } from "../lib/messages/utils"
 import * as Local from "../lib/host/v2/owner-contract"
 import type * as Core from "../.c0/packages/plugin/src/promise/acf-context"
 import { HOOK_BUDGETS } from "../.c0/packages/plugin/src/promise/acf-context"
+import type * as Public from "@opencode/plugin/promise/acf-context"
 
 type Both<A, B> = [[A] extends [B] ? true : false, [B] extends [A] ? true : false]
 type ExtraEvent =
@@ -57,7 +58,21 @@ const contractTypes: [
     Both<Local.Reading, Core.Reading>,
     Both<Local.CommitResult, Core.CommitResult>,
     Both<Local.PreRenderFacts, Core.PreRenderFacts>,
+    Both<Local.Lineage, Core.Lineage>,
+    Both<Local.LineageEntry, Core.LineageEntry>,
+    Both<typeof Local.lineage, typeof Core.lineage>,
+    Both<typeof Local.applies, typeof Core.applies>,
+    Both<typeof Local.contains, typeof Core.contains>,
+    Both<Public.LineageEntry, Core.LineageEntry>,
+    Both<typeof Public.lineage, typeof Core.lineage>,
 ] = [
+    [true, true],
+    [true, true],
+    [true, true],
+    [true, true],
+    [true, true],
+    [true, true],
+    [true, true],
     [true, true],
     [true, true],
     [true, true],
@@ -72,6 +87,14 @@ const { notices: _requiredNotices, ...withoutNotices } = facts()
 // @ts-expect-error Required serving-request notice policy cannot be omitted locally.
 const missingNotices: Local.PreRenderFacts = withoutNotices
 void missingNotices
+
+function sharedRuntimeTypeNegatives(api: typeof Public) {
+    // @ts-expect-error Unit identity is never a numeric ordinal.
+    api.applies({ unit: 7 }, { lo: 0, hi: 2 }, new Map())
+    // @ts-expect-error The population is a closed interval, not its lower bound.
+    api.lineage([], 0)
+}
+void sharedRuntimeTypeNegatives
 
 test("C0: local Promise types are bidirectional and hook budgets equal the frozen export", () => {
     assert.ok(contractTypes.flat().every(Boolean))

@@ -31,6 +31,7 @@
  * rewrite the file has 0 diagnostics under both tsconfig.typecheck.json and tsconfig.v2.json.
  */
 import assert from "node:assert/strict"
+import * as runtime from "@opencode/plugin/promise/acf-context"
 import { createHash } from "node:crypto"
 import { test } from "node:test"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
@@ -446,10 +447,25 @@ test("M1b-A9 persisted shell span: exact offsets read back; any mismatch is a ty
 })
 
 test("M1b-A10 unparsed user-shell diagnostic collector: warns once with rowID only; plain notifications never warn", async () => {
-    const userLookalike = { ...sRow(USER_SHELL_PREFIX + "malformed"), id: "msg_lookalike", type: "user", time: { created: 1 } }
+    const userLookalike = {
+        ...sRow(USER_SHELL_PREFIX + "malformed"),
+        id: "msg_lookalike",
+        type: "user",
+        time: { created: 1 },
+    }
     let pure!: ReturnType<typeof mapRows>
-    assert.doesNotThrow(() => { pure = mapRows(SESSION, [userLookalike], [{ seq: 1, id: "msg_lookalike" as any, type: "user", keepOnly: false, ordinal: 0 }]) })
-    assert.deepEqual(pure.unparsedShells, [], "a user lookalike is not a malformed synthetic producer result")
+    assert.doesNotThrow(() => {
+        pure = mapRows(
+            SESSION,
+            [userLookalike],
+            [{ seq: 1, id: "msg_lookalike" as any, type: "user", keepOnly: false, ordinal: 0 }],
+        )
+    })
+    assert.deepEqual(
+        pure.unparsedShells,
+        [],
+        "a user lookalike is not a malformed synthetic producer result",
+    )
     const plainAgent = `<shell id="${SHELL_ID}" state="completed">\nbackground completion notice\n</shell>`
     const plainRestart = `<shell id="${SHELL_ID}" state="completed">\nrestart notice\n</shell>`
     const variants: [
@@ -1244,7 +1260,7 @@ const metaView = (boundary: number, records: any[]): any => ({
 })
 const selected = (boundary: number, records: any[]) =>
     run(() =>
-        policyRecords(metaView(boundary, records))
+        policyRecords(metaView(boundary, records), runtime)
             .map((entry: any) => entry.id)
             .sort(),
     )
@@ -1267,14 +1283,14 @@ test("M1b-E1 equal boundary: a carrier anchored exactly at the boundary applies,
     assert.deepEqual(selected(11, unit(10)), { value: [] }, "boundary moves past the anchor")
     // fail-closed: a view without Core's population is refused, never read as "everything applies"
     const noPopulation = run(() =>
-        policyRecords({ ...metaView(10, []), population: undefined } as any),
+        policyRecords({ ...metaView(10, []), population: undefined } as any, runtime),
     )
     assert.ok(
         "threw" in noPopulation && /requires Core's population/.test(noPopulation.threw),
         `a missing population is refused by name: ${JSON.stringify(noPopulation)}`,
     )
     assert.deepEqual(
-        run(() => policyRecords(metaView(10, []))),
+        run(() => policyRecords(metaView(10, []), runtime)),
         { value: [] },
         "control: the same empty view with a population returns no records",
     )
@@ -1293,6 +1309,15 @@ test("M1b-E5b unit with no head falls back to its own anchor; out-of-population 
         selected(10, [carrier("ghost", 12, { retired: { reason: "owner", rev: 1 } }), ...members]),
         { value: ["free", "in"] },
         "retired carrier is not a head either",
+    )
+    assert.deepEqual(
+        selected(10, [
+            carrier("p", 12, { masked: true }),
+            linked("pp", "replace", "p", 12),
+            rv({ id: "masker", kind: "replace", supersedes: ["p"], record: { kind: "replace" } }),
+        ]),
+        { value: ["masker", "pp"] },
+        "a noncarrier mask leaves the member's anchor fallback, not a false carrier history candidate",
     )
 })
 
@@ -1329,7 +1354,7 @@ test("M1b-E7 masked body history: reached through supersedes from an unmasked ca
     // the result keeps the view's own order (the history graph applies records in view order), not selection order
     assert.deepEqual(
         run(() =>
-            policyRecords(metaView(10, [history[0], history[2], history[1]])).map(
+            policyRecords(metaView(10, [history[0], history[2], history[1]]), runtime).map(
                 (entry: any) => entry.id,
             ),
         ),
@@ -1358,7 +1383,7 @@ test("M1b-E7 masked body history: reached through supersedes from an unmasked ca
     )
 })
 
-test("M1b-E2/E3/E4/E5a documented-lineage LOCAL rule (ICM metadata; Core v20 parity NOT verified)", () => {
+test("M1b-E2/E3/E4/E5a Core SDK lineage rule (ICM metadata projection fixtures)", () => {
     // P is consumed by U: P's carrier/omit are masked, P's induced replace is not; U's records supersede P's.
     const consumed = (uAnchor: number) => [
         carrier("cP", 20, { masked: true }),

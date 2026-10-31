@@ -449,43 +449,39 @@ export function readRecordGraph(
     return { graph, regions, evidence, carriers, appliedInputs, withholding }
 }
 
-/** One replacement seam for Core's forthcoming runtime lineage/applies exports. */
-function populationUnits(view: CoreView) {
+type PopulationFunctions = Pick<
+    typeof import("../owner-contract"),
+    "lineage" | "applies" | "contains"
+>
+
+/** Core owns applicability; ICM adds only its masked-history selection below. */
+function populationUnits(view: CoreView, runtime: PopulationFunctions) {
     if (!view.population) throw new Error("ICM policy view requires Core's population")
-    const carriers = new Map(
-        view.records
-            .filter((entry) => !entry.retired && entry.kind === "carrier")
-            .map((entry) => [entry.id, entry]),
+    const population = { lo: view.population.boundary, hi: Number.MAX_SAFE_INTEGER }
+    const index = runtime.lineage(
+        view.records.filter((entry) => !entry.retired),
+        population,
     )
-    const atBoundary = (entry: CoreRecordView) =>
-        entry.anchorSeq !== undefined && entry.anchorSeq >= view.population!.boundary
-    const heads = [...carriers.values()].filter((entry) => !entry.masked)
-    const ancestors = (heads: readonly CoreRecordView[]) => {
-        const found = new Set<string>(),
-            pending = heads.map((entry) => entry.id)
-        for (const id of pending) {
-            if (found.has(id)) continue
-            found.add(id)
-            const entry = carriers.get(id)
-            if (!entry) continue
-            pending.push(...entry.supersedes)
-        }
-        return found
-    }
-    const covered = ancestors(heads),
-        carrierIDs = ancestors(heads.filter(atBoundary))
+    const carrierIDs = new Set(
+        view.records
+            .filter(
+                (entry) =>
+                    !entry.retired && entry.kind === "carrier" && index.get(entry.id) === true,
+            )
+            .map((entry) => entry.id),
+    )
     return {
         carrierIDs,
-        applies: (entry: CoreRecordView) =>
-            entry.unit === undefined ||
-            carrierIDs.has(entry.unit) ||
-            (!covered.has(entry.unit) && atBoundary(entry)),
+        applies: (entry: CoreRecordView) => runtime.applies(entry, population, index),
     }
 }
 
 /** CP-097 v0.20 lineage. Kept units are checkpoint text, not addressable policy blocks. */
-export function policyRecords(view: CoreView): readonly CoreRecordView[] {
-    const { carrierIDs, applies } = populationUnits(view)
+export function policyRecords(
+    view: CoreView,
+    runtime: PopulationFunctions,
+): readonly CoreRecordView[] {
+    const { carrierIDs, applies } = populationUnits(view, runtime)
     const candidates = new Map(
         view.records
             .filter(

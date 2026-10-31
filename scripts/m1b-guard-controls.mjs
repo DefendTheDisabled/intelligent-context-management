@@ -13,6 +13,7 @@ import {
 } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { controlOutcome } from "./m1b-control-outcome.mjs"
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
@@ -106,6 +107,9 @@ for (const path of [
     "tests",
     ".c0",
     "scripts",
+    "server.ts",
+    "tui.ts",
+    "rpc.ts",
     "package.json",
     "package-lock.json",
     "c0-pin.json",
@@ -188,13 +192,7 @@ for (const item of cases) {
         writeFileSync(target, original)
         assert.equal(sha(readFileSync(target)), sha(original), `${item.id}: exact-byte restoration`)
     }
-    const invalid =
-        /ERR_MODULE_NOT_FOUND|ERR_UNKNOWN_FILE_EXTENSION|SyntaxError:|TransformError|Cannot find module/.test(
-            mutant.text,
-        )
-    const killed =
-        mutant.status !== 0 && /^\s*code: ['"]ERR_ASSERTION['"]\s*$/m.test(mutant.text) && !invalid
-    const actual = killed ? "killed" : mutant.status === 0 ? "survived" : "invalid"
+    const actual = controlOutcome(mutant.status, mutant.text)
     results.push({
         id: item.id,
         expected: item.expect,

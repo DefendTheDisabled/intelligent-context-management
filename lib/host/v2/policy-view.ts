@@ -21,6 +21,7 @@ import type { CoreView, RecordCore, CoreRecordView } from "./records/types"
 import type { IcmV2SessionState, IcmV2Boundary, IcmV2PreparedPopulation } from "./session-state"
 import type { ShellResultSpan } from "./shell-rows"
 import { CoreRecordReadRefusal } from "./records/errors"
+import { loadContextRuntime } from "./capability"
 
 const reportedReadRefusals = new Set<string>()
 
@@ -174,7 +175,7 @@ export async function readPolicyView(
                 model: { providerID: model.providerID, modelID: model.id },
             })
     }
-    const projectedRecords = policyRecords(view)
+    const projectedRecords = policyRecords(view, await loadContextRuntime())
     let history: RecordGraph, policyGraph: RecordGraph
     try {
         history = readRecordGraph(view, mapped, ownerState.blockLabelHighWater)

@@ -19,7 +19,8 @@
         "sourceMap": true,
         "types": ["node"],
         "paths": {
-            "@opencode-v2/plugin": ["./node_modules/@opencode/plugin/dist/promise/plugin.d.ts"]
+            "@opencode-v2/plugin": ["./node_modules/@opencode/plugin/dist/promise/plugin.d.ts"],
+            "@opencode/plugin/promise/acf-context": ["./lib/host/v2/owner-contract.ts"]
         }
     },
     "include": ["server.ts", "tui.ts", "rpc.ts", "lib/**/*"],

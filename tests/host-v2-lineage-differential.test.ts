@@ -5,10 +5,11 @@ import { runContracts, type Harness } from "../.c0/packages/core/test/acf/contex
 import { lineage, applies } from "../.c0/packages/core/src/acf/context/present"
 import type { Boundary, ContextDomain } from "../.c0/packages/plugin/src/promise/acf-context"
 import { policyRecords } from "../lib/host/v2/records/read"
+import * as runtime from "@opencode/plugin/promise/acf-context"
 import pin from "../c0-pin.json"
 
-// The runtime plugin package does not yet export Core's pure helpers. Keep the
-// local raw-history projection honest against the exact export at every re-pin.
+// Core's runtime functions own the rule. Keep ICM's selection and masked-history
+// layer honest against Core's applicable set at every re-pin.
 test("permanent lineage differential: every C0 fixture state matches Core's exported lineage/applies", async (t) => {
     const adapter = fakeAdapter()
     const originals = new WeakMap<Harness, Harness>()
@@ -57,7 +58,7 @@ test("permanent lineage differential: every C0 fixture state matches Core's expo
                             .sort()
                         let actual!: string[]
                         assert.doesNotThrow(() => {
-                            actual = policyRecords(view)
+                            actual = policyRecords(view, runtime)
                                 .filter((record) => !record.masked && record.kind !== "hideCarrier")
                                 .map((record) => record.id)
                                 .sort()
