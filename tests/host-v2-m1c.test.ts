@@ -1,0 +1,497 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
+import type { Context } from "@opencode-v2/plugin"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { facts, fixtureRows, SESSION, decodeRow, tokens } from "../.c0/packages/core/test/acf/context/suite"
+import { NUMBERED_TYPES, ordinals, plan, render } from "../.c0/packages/core/src/acf/context/labels"
+import { present, stripPattern } from "../.c0/packages/core/src/acf/context/present"
+import type { ContextDomain, StoredRow, View, OwnerHooks, LabelTemplate } from "../.c0/packages/plugin/src/promise/acf-context"
+import { defaultConfig, deepCloneConfig } from "../lib/config"
+import { icmLabelTemplate, commitLabelTemplate, sameLabelTemplate } from "../lib/host/v2/labels"
+import { createIcmV2Owner, registerIcmV2Owner, logNonCreditingReadings, type IcmV2OwnerSession } from "../lib/host/v2/owner"
+import { createIcmV2State, encodeIcmV2State, decodeIcmV2State } from "../lib/host/v2/state"
+import { registerTextCompletion, type CompletedText } from "../lib/host/v2/text"
+import { subscribeOwnerEvents } from "../lib/host/v2/owner-events"
+import { IcmV2CommitRejected } from "../lib/host/v2/lifecycle"
+import type { StagedOperation } from "../lib/state/types"
+import { stripIcmMessageIdTags } from "../lib/messages/utils"
+
+const id = (value: string) => value as SessionMessage.ID
+const sid = (value: string) => value as Session.ID
+const config = () => deepCloneConfig(defaultConfig)
+const label = () => icmLabelTemplate(config())
+const row = (name: string) => structuredClone(fixtureRows().find((row) => row.message.id === name)!)
+const nativeRows = () => fixtureRows().filter((row) => row.seq <= 7)
+const plainRow = (seq: number, text = "raw"): StoredRow => ({
+    seq, message: decodeRow({ id: `msg_test_${seq}`, type: "synthetic", text, time: { created: seq } }),
+})
+const op = (seq: number): StagedOperation => ({
+    tool: "prune", seq, callIDs: [`call_${seq}`], origins: new Map(), plannedDelta: 4, counterEpoch: "test",
+})
+function harness(core = createFake(nativeRows(), { sessionID: SESSION }), overrides: {
+    context?: ContextDomain; ready?: () => boolean; subagent?: boolean; hooks?: Partial<OwnerHooks>;
+    now?: () => number; cfg?: ReturnType<typeof config>;
+} = {}) {
+    const log: Array<[string, unknown]> = []
+    const invalidations: string[] = []
+    const dropped: number[] = []
+    const restored: string[] = []
+    const dead = new Set<number>()
+    const cfg = overrides.cfg ?? config()
+    const owner = createIcmV2Owner({ context: overrides.context ?? core.domain }, {
+        config: cfg,
+        enrollmentReady: overrides.ready ?? (() => true), // Fake only. server.ts is never enabled.
+        isSubagent: async () => overrides.subagent ?? false,
+        reader: {
+            restore: async (sessionID, _entry, _view) => { restored.push(sessionID) },
+            operationSurvives: async (_sessionID, operation, _view) => !dead.has(operation.seq),
+        },
+        hooks: {
+            preRender: async () => {}, project: async () => ({ figure: 17, overTrigger: false }),
+            floor: async () => ({}), prepared: async () => {}, ...overrides.hooks,
+        },
+        invalidatePlaceholders: (sessionID) => invalidations.push(sessionID),
+        queueDropped: (_sessionID, count) => dropped.push(count),
+        log: (message, detail) => log.push([message, detail]), now: overrides.now,
+    })
+    return { core, owner, log, invalidations, dropped, restored, dead }
+}
+async function enrolled(h = harness()) {
+    await h.owner.register()
+    await h.core.drive.enroll(facts())
+    return h
+}
+async function writeState(h: ReturnType<typeof harness>, state = createIcmV2State()) {
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal((await h.core.domain.commit(SESSION, {
+        base: view.revision, author: { kind: "operator" }, records: [], state: encodeIcmV2State(state),
+    })).ok, true)
+    // Loading the state is a cold-process operation, not a policy rollback on revert.
+    await h.owner.registration.hooks.lifecycle({ type: "import", sessionID: SESSION, revision: view.revision })
+}
+
+test("T-LAB: exact template, widening, emit false is not a null template", () => {
+    assert.deepEqual(label(), { separator: "\n", open: "<icm-id>", prefix: "msg", blockPrefix: "b", minDigits: 4, close: "</icm-id>", emit: true })
+    assert.equal(render(10000, label()), "\n<icm-id>msg10000</icm-id>")
+    const cfg = config(); cfg.tools.compress.permission = "deny"
+    assert.equal(icmLabelTemplate(cfg).emit, false)
+    assert.equal(sameLabelTemplate(null, label()), false)
+    for (const key of Object.keys(label()) as Array<keyof LabelTemplate>) {
+        const changed = { ...label(), [key]: key === "emit" ? false : key === "minDigits" ? 5 : "other" }
+        assert.equal(sameLabelTemplate(changed, label()), false, key)
+    }
+})
+
+test("T-LAB: numbered types, background/incomplete consume ordinals but no label", () => {
+    assert.deepEqual(NUMBERED_TYPES, ["user", "synthetic", "skill", "shell", "location-switched", "assistant", "compaction"])
+    const rows = fixtureRows().filter((row) => row.seq <= 15)
+    const numbers = ordinals(rows)
+    const labels = plan(present(rows, [], { template: label() }), numbers, label())
+    for (const row of rows) {
+        assert.equal(numbers.get(row.message.id) !== undefined, (NUMBERED_TYPES as readonly string[]).includes(row.message.type))
+    }
+    for (const name of ["msg_shell", "msg_background", "msg_compacting"]) {
+        assert.ok(numbers.has(id(name)))
+        assert.equal(labels.some((entry) => entry.messageID === name), false)
+    }
+    for (const name of ["msg_user", "msg_notice", "msg_skill", "msg_location", "msg_compaction", "msg_text"]) {
+        assert.equal(labels.find((entry) => entry.messageID === name)?.kind, "trailing", name)
+    }
+    assert.equal(labels.find((entry) => entry.messageID === "msg_tools")?.kind, "tool")
+    const frozen = ordinals(rows, [{ messageID: id("msg_user"), ordinal: 50 }])
+    assert.equal(frozen.get(id("msg_user")), 50)
+    assert.equal(frozen.get(id("msg_text")), 51)
+    assert.deepEqual(ordinals(rows), ordinals(structuredClone(rows))) // cold restart
+})
+
+test("T-LAB: user visibility, file-only and empty rows; dropped/kept ordinals do not get invented", () => {
+    let fileOnly = row("msg_user")
+    if (fileOnly.message.type !== "user") throw new Error("fixture")
+    fileOnly = { ...fileOnly, message: { ...fileOnly.message, text: "" } }
+    assert.equal(plan([fileOnly], ordinals([fileOnly]), label()).length, 1)
+    const empty = plainRow(0, "")
+    assert.equal(plan([empty], ordinals([empty]), label()).length, 0)
+    assert.equal(plan([fileOnly], new Map(), label()).length, 0)
+})
+
+test("T-LAB: last local completed, error/running/aborted last suppress; hosted fallback and structured output", () => {
+    let source = row("msg_tools")
+    if (source.message.type !== "assistant") throw new Error("fixture")
+    const tools = source.message.content.filter((item) => item.type === "tool")
+    assert.equal(plan([source], ordinals([source]), label())[0]?.kind, "tool")
+    assert.deepEqual(plan([source], ordinals([source]), label())[0], {
+        messageID: source.message.id, kind: "tool", callID: "c2", format: "content", text: render(0, label()),
+    })
+    const hosted = row("msg_hosted")
+    if (hosted.message.type !== "assistant") throw new Error("fixture")
+    source = { ...source, message: { ...source.message, content: [...tools, ...hosted.message.content] } }
+    if (source.message.type !== "assistant") throw new Error("fixture")
+    assert.equal((plan([source], ordinals([source]), label())[0] as { callID: string }).callID, "c2")
+    assert.equal(plan([hosted], ordinals([hosted]), label())[0]?.kind, "trailing")
+    for (const status of ["error", "running", "aborted"] as const) {
+        // Test placement's documented predicate; producer-shaped terminal/error
+        // rows are independently decoded in the frozen contract suite.
+        const last = { ...tools[1], state: { ...tools[1].state, status } } as typeof tools[number]
+        const changed: StoredRow = { ...source, message: { ...source.message, content: [tools[0], last] } }
+        assert.equal(plan([changed], ordinals([changed]), label()).length, 0, status)
+        const hostedLast: StoredRow = { ...source, message: { ...source.message, content: [last, ...hosted.message.content] } }
+        assert.equal(plan([hostedLast], ordinals([hostedLast]), label()).length, 0, `hosted/${status}`)
+    }
+})
+
+test("T-LAB: placement follows records; carrier keeps its frozen block label only", async () => {
+    const h = await enrolled()
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal((await h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [
+        { id: "drop", kind: "dropItem", target: { messageID: id("msg_tools"), callID: "c2" } },
+        { id: "carrier", kind: "carrier", anchor: id("msg_user"), text: "summary\n<icm-id>b7</icm-id>" },
+    ] })).ok, true)
+    const shown = h.core.drive.present()
+    assert.equal((shown.labels.find((item) => item.messageID === "msg_tools") as { callID: string }).callID, "c1")
+    assert.equal(shown.labels.some((item) => item.messageID === "ctx_carrier"), false)
+    assert.ok(JSON.stringify(shown.rows).includes("<icm-id>b7</icm-id>"))
+})
+
+test("T-LAB: strip grammar exactly matches v1, with no preceding separator removal", () => {
+    // Frozen oracle: canonical 92e6c4f utils.ts:25–28 + ref-grammar.ts:51.
+    const oracle = /<icm-id>(?:msg\d{4,}|b\d+)<\/icm-id>/g
+    assert.equal(stripPattern(label()).source, oracle.source)
+    const corpus = ["msg0000", "msg10000", "b1", "b0", "b012", "msg00000", "msg12", "msg123", "MSG0000", "b", "b-1"]
+    for (const token of corpus) {
+        const input = `before\n<icm-id>${token}</icm-id>inline<icm-id>${token}</icm-id>after`
+        const expected = input.replace(oracle, "")
+        assert.equal(input.replace(stripPattern(label()), ""), expected)
+        assert.equal(stripIcmMessageIdTags(input), expected)
+    }
+    assert.equal(stripIcmMessageIdTags("before\n<icm-id>msg0000</icm-id>"), "before\n")
+})
+
+test("T-LAB: compress deny suppresses labels but strips source classes, never products/hosted/reasoning/input", async () => {
+    const cfg = config(); cfg.tools.compress.permission = "deny"
+    const h = await enrolled(harness(createFake(fixtureRows(), { sessionID: SESSION }), { cfg }))
+    const shown = h.core.drive.present()
+    assert.deepEqual(shown.labels, [])
+    const user = shown.rows.find((row) => row.message.id === "msg_user")!.message
+    assert.equal("text" in user && user.text.includes("<icm-id>"), false)
+    const rendered = JSON.stringify(shown.rows)
+    assert.ok(rendered.includes("Reason <icm-id>b1</icm-id>"))
+    assert.ok(rendered.includes("Hosted <icm-id>b1</icm-id>"))
+    assert.ok(rendered.includes("Instructions\\n<icm-id>msg0000</icm-id>"))
+    // Synthetic !-shell completion is a numbered single-text source row too.
+    const shell = plainRow(100, '<user_shell>cmd</user_shell>\n<icm-id>b1</icm-id>')
+    assert.equal((present([shell], [], { template: icmLabelTemplate(cfg) })[0].message as { text: string }).text, '<user_shell>cmd</user_shell>\n')
+})
+
+test("T-LAB: template update is exactly one CAS commit; no-op writes nothing, rejection never refreshes", async () => {
+    const h = await enrolled()
+    let calls = 0
+    const context = { commit: async (...args: Parameters<ContextDomain["commit"]>) => { calls++; return h.core.domain.commit(...args) } }
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    const changed = { ...label(), emit: false }
+    assert.equal((await commitLabelTemplate(context, SESSION, view, changed))?.ok, true)
+    const current = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal(await commitLabelTemplate(context, SESSION, current, changed), null)
+    assert.equal(calls, 1)
+    assert.deepEqual(await commitLabelTemplate(context, SESSION, view, changed), { ok: false, rejected: [{ code: "stale-base" }] })
+    assert.equal(calls, 2)
+})
+
+test("T-LAB: text.completed strips stored text only for owned sessions, even with labels denied", async () => {
+    let callback!: (event: CompletedText) => void
+    let disposed = false
+    const registration = await registerTextCompletion({ hook: async (name, fn) => {
+        assert.equal(name, "text.completed"); callback = fn
+        return { dispose: async () => { disposed = true } }
+    } }, (sessionID) => sessionID === SESSION)
+    const event = { sessionID: SESSION, agent: "build", model: { id: "model", providerID: "test" }, assistantMessageID: "msg_new", ordinal: 0, text: "x\n<icm-id>msg10000</icm-id>" }
+    callback(event); assert.equal(event.text, "x\n")
+    const foreign = { ...event, sessionID: "foreign", text: "<icm-id>b1</icm-id>" }
+    callback(foreign); assert.equal(foreign.text, "<icm-id>b1</icm-id>")
+    await registration.dispose(); assert.equal(disposed, true)
+})
+
+test("C-5: readiness and v1 enrollment rules; primary disabled name still enrolls", async () => {
+    let ready = false
+    const cfg = config(); cfg.contextAwareness.disabledAgents = ["build"]
+    const h = harness(undefined, { ready: () => ready, subagent: true, cfg })
+    await h.owner.register(); await h.core.drive.enroll(facts())
+    assert.equal((await h.core.domain.view(SESSION, { presented: false })).owner, undefined)
+    ready = true; await h.owner.register(); await h.core.drive.enroll(facts())
+    assert.equal((await h.core.domain.view(SESSION, { presented: false })).owner, undefined)
+    const primary = await enrolled(harness(undefined, { cfg }))
+    assert.equal((await primary.core.domain.view(SESSION, { presented: false })).owner, "icm")
+    assert.ok(primary.owner.sessions.get(SESSION)?.policy?.enrolledContextAwareness)
+})
+
+test("C-5: per-plugin ctx identity, API failure, ordinary failure and absent capability", async () => {
+    const h = harness()
+    const wrong = harness(h.core, { context: h.core.asOwner("other-plugin") })
+    await wrong.owner.register(); await h.core.drive.enroll(facts())
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    assert.deepEqual(await wrong.owner.context.commit(SESSION, { base: view.revision, records: [], author: { kind: "operator" } }), { ok: false, rejected: [{ code: "not-owner" }] })
+    const reports: string[] = []
+    assert.equal(await registerIcmV2Owner(undefined, async (message) => { reports.push(message) }), undefined)
+    assert.equal(reports.length, 1)
+    const errorContext: ContextDomain = { ...h.core.domain, register: async () => { throw { _tag: "ContextApiIncompatible", core: 2, plugin: 1 } } }
+    const incompatible = harness(h.core, { context: errorContext })
+    assert.equal(await registerIcmV2Owner(incompatible.owner, async (message) => { reports.push(message) }), undefined)
+    assert.equal(reports.length, 2)
+    const failing = harness(h.core, { context: { ...errorContext, register: async () => { throw new Error("ordinary failure") } } })
+    await assert.rejects(registerIcmV2Owner(failing.owner, async () => {}), /ordinary failure/)
+})
+
+test("C-5: dispatch all four request hooks, first-process template sync, budget warning and disposal", async () => {
+    const called: string[] = []
+    let ticks = 0
+    const h = await enrolled(harness(undefined, { now: () => ticks += 1001, hooks: {
+        preRender: async () => { called.push("preRender") }, project: async () => { called.push("project"); return { figure: 17, overTrigger: false } },
+        floor: async () => { called.push("floor"); return {} }, prepared: async () => { called.push("prepared") },
+    } }))
+    await h.owner.registration.hooks.preRender(facts())
+    await h.owner.registration.hooks.preRender(facts())
+    await h.owner.registration.hooks.project({ ...facts(), assistantMessageID: id("msg_next"), attempt: 1, request: { messages: [], system: [], tools: [] } as never, sources: new Map() })
+    await h.owner.registration.hooks.floor({ sessionID: SESSION, revision: 0, projected: 17, tailSeq: 7, mode: "prepare" })
+    await h.owner.registration.hooks.prepared({ sessionID: SESSION, assistantMessageID: id("msg_next"), attempt: 1, revision: 0, request: {} as never, boundary: "latest", population: { boundary: 0, skipped: [] }, intervals: [] })
+    assert.deepEqual(called, ["preRender", "preRender", "project", "floor", "prepared"])
+    assert.equal(h.log.filter(([message]) => message === "ICM hook budget exceeded").length, 5)
+    const reg = await h.owner.register(); await reg.dispose()
+    assert.equal(h.owner.sessions.size, 0)
+    assert.equal(h.core.drive.status(), "absent")
+})
+
+test("C-5: typed bus filter handles move only, abort owns its subscription", async () => {
+    let types: readonly string[] | undefined
+    let signal!: AbortSignal
+    const log: string[] = []
+    const event = { subscribe(options: { types?: readonly string[]; signal?: AbortSignal }) {
+        types = options.types; signal = options.signal!
+        return (async function* () {
+            yield { type: "session.moved", data: { sessionID: SESSION } }
+            await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }))
+        })()
+    } } as unknown as Context["event"]
+    const subscription = subscribeOwnerEvents(event, (message) => log.push(message))
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(types, ["session.moved"])
+    await subscription.dispose()
+    assert.equal(signal.aborted, true)
+    assert.deepEqual(log, ["ICM session moved; records retained"])
+})
+
+test("T-LIFE: revert repairs only deleted invoker; records die with author, policy history stays", async () => {
+    const h = await enrolled()
+    const state = createIcmV2State()
+    state.checkpointEpoch = 3; state.managementCycleCount = 9; state.blockLabelHighWater = 12
+    state.initManagementUsedThisEpoch = true
+    state.initControlRecord = { messageID: "msg_tools", seq: 3, source: "tool", callID: "c1", epoch: 3, used: false }
+    await writeState(h, state)
+    const entry = h.owner.sessions.get(SESSION)!
+    entry.policy!.contextAwareness.managementPhaseActive = true
+    entry.policy!.phaseReason = "optimization-checkpoint"
+    entry.policy!.stagedOps = [op(1), op(2)]; h.dead.add(2)
+    entry.preparedPopulation = { assistantMessageID: id("msg_text"), boundary: "latest", population: { boundary: 0, skipped: [] }, intervals: [] }
+    entry.queueBasis = { revision: 0 }
+    entry.shellResultSpans.set(id("msg_user"), { bodyStart: 1, bodyEnd: 2 })
+    await h.core.drive.revert(3)
+    const durable = decodeIcmV2State((await h.core.domain.view(SESSION, { presented: false })).state)
+    assert.equal(durable.initControlRecord, null)
+    assert.equal(durable.initManagementUsedThisEpoch, false)
+    assert.equal(durable.managementCycleCount, 9)
+    assert.equal(durable.blockLabelHighWater, 12)
+    assert.equal(entry.policy!.contextAwareness.managementPhaseActive, false)
+    assert.equal(entry.preparedPopulation, null); assert.equal(entry.queueBasis, null)
+    assert.equal(entry.shellResultSpans.size, 0)
+    assert.deepEqual(h.dropped, [1])
+    assert.ok(h.invalidations.length > 0)
+})
+
+test("T-LIFE: revert before/after author boundaries and released retirement never revives", async () => {
+    const h = await enrolled()
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal((await h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "tool-call", messageID: id("msg_tools"), callID: "c1" }, records: [
+        { kind: "replace", id: "r", field: "text", target: { messageID: id("msg_user") }, value: "managed" },
+    ] })).ok, true)
+    await h.core.drive.revert(4)
+    assert.equal((await h.core.domain.view(SESSION, { presented: false })).records.length, 1)
+    await h.core.drive.revert(3)
+    assert.equal((await h.core.domain.view(SESSION, { presented: false })).records.length, 0)
+    const other = await enrolled()
+    const current = await other.core.domain.view(SESSION, { presented: false })
+    await other.core.domain.commit(SESSION, { base: current.revision, author: { kind: "operator" }, records: [
+        { kind: "replace", id: "released", field: "text", target: { messageID: id("msg_user") }, value: "managed" },
+    ] })
+    await other.core.domain.release(SESSION)
+    await other.core.drive.revert(8)
+    assert.equal((await other.core.domain.view(SESSION, { presented: false })).records[0]?.retired?.reason, "released")
+})
+
+test("T-LIFE: surviving/stale-epoch invoker, session shell and queue pruning without phase close", async () => {
+    const h = await enrolled()
+    const state = createIcmV2State(); state.checkpointEpoch = 1; state.initManagementUsedThisEpoch = true
+    state.initControlRecord = { messageID: "msg_tools", seq: 3, source: "tool", callID: "c1", epoch: 1, used: false }
+    await writeState(h, state)
+    await h.owner.registration.hooks.lifecycle({ type: "revert", sessionID: SESSION, boundary: 8, deletedAssistantIDs: [] })
+    assert.ok(h.owner.sessions.get(SESSION)!.ownerState.initControlRecord)
+    const entry = h.owner.sessions.get(SESSION)!
+    entry.policy!.stagedOps = [op(1), op(2)]; h.dead.add(2)
+    await h.owner.registration.hooks.lifecycle({ type: "retired", sessionID: SESSION, ids: ["record"], reason: "content-changed" })
+    assert.deepEqual(entry.policy!.stagedOps.map((op) => op.seq), [1])
+    assert.equal(entry.policy!.composedPlan.valid, false)
+    state.initControlRecord.epoch = 0
+    await writeState(h, state)
+    await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    assert.equal(h.owner.sessions.get(SESSION)!.ownerState.initControlRecord, null)
+    assert.equal(h.owner.sessions.get(SESSION)!.ownerState.initManagementUsedThisEpoch, true)
+    state.initControlRecord = { messageID: "msg_shell", seq: 4, source: "session", epoch: 1, used: false }
+    await writeState(h, state)
+    await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    assert.ok(h.owner.sessions.get(SESSION)!.ownerState.initControlRecord)
+})
+
+test("T-LIFE: compaction resets policy only; records, labels and high-water continue", async () => {
+    const h = await enrolled()
+    const state = createIcmV2State(); state.blockLabelHighWater = 42; state.managementCycleCount = 5
+    state.activated = true; state.capacityManagementOccurred = true; state.resetCount = 4
+    state.initManagementUsedThisEpoch = true
+    await writeState(h, state)
+    const entry = h.owner.sessions.get(SESSION)!
+    const graph = entry.policy!.outputAuthority
+    const summaries = entry.policy!.compressSummaries
+    entry.policy!.contextAwareness.managementPhaseActive = true; entry.policy!.stagedOps = [op(1)]
+    entry.policy!.promotedCallIds.add("call"); entry.policy!.allPromoted = true
+    const before = await h.core.domain.view(SESSION, { presented: false })
+    await h.owner.registration.hooks.lifecycle({ type: "compaction", sessionID: SESSION, boundary: 8 })
+    assert.strictEqual(entry.policy!.outputAuthority, graph)
+    assert.strictEqual(entry.policy!.compressSummaries, summaries)
+    assert.equal(entry.policy!.contextAwareness.managementPhaseActive, false)
+    assert.deepEqual(entry.policy!.stagedOps, []); assert.equal(entry.policy!.promotedCallIds.size, 0)
+    assert.equal(entry.policy!.allPromoted, false)
+    const after = await h.core.domain.view(SESSION, { presented: false })
+    assert.deepEqual(after.template, before.template)
+    assert.deepEqual(after.rows.map((row) => row.ordinal), before.rows.map((row) => row.ordinal))
+    assert.equal(entry.ownerState.blockLabelHighWater, 42); assert.equal(entry.ownerState.managementCycleCount, 5)
+    assert.equal(entry.ownerState.resetCount, 4); assert.equal(entry.ownerState.activated, true)
+    assert.equal(entry.ownerState.accumulationEpochStart, 8)
+})
+
+test("T-LIFE: invoker is exact by seq, source class and call ID; capacity phase is not orphan-closed", async () => {
+    for (const [source, messageID, seq, callID] of [
+        ["tool", "msg_tools", 3, "missing"],
+        ["tool", "msg_tools", 2, "c1"],
+        ["session", "msg_notice", 5, undefined],
+    ] as const) {
+        const h = await enrolled()
+        const state = createIcmV2State(); state.initManagementUsedThisEpoch = true
+        state.initControlRecord = { messageID, seq, source, ...(callID ? { callID } : {}), epoch: 0, used: false }
+        await writeState(h, state)
+        const entry = h.owner.sessions.get(SESSION)!
+        entry.policy!.contextAwareness.managementPhaseActive = true
+        entry.policy!.phaseReason = "capacity-threshold"
+        await h.owner.registration.hooks.lifecycle({ type: "revert", sessionID: SESSION, boundary: 8, deletedAssistantIDs: [] })
+        assert.equal(entry.ownerState.initControlRecord, null, `${source}/${messageID}/${seq}/${callID}`)
+        assert.equal(entry.ownerState.initManagementUsedThisEpoch, false)
+        assert.equal(entry.policy!.contextAwareness.managementPhaseActive, true)
+    }
+})
+
+test("T-LIFE: release drops session, reenroll is released-only and starts fresh", async () => {
+    const h = await enrolled()
+    const entry = h.owner.sessions.get(SESSION)!
+    const before = await h.core.domain.view(SESSION, { presented: false })
+    assert.deepEqual(await h.owner.reenroll(SESSION), { ok: false, reason: "not-released" })
+    assert.deepEqual(await h.core.domain.view(SESSION, { presented: false }), before)
+    assert.strictEqual(h.owner.sessions.get(SESSION), entry)
+    await h.core.domain.release(SESSION)
+    assert.equal(entry.released, true); assert.equal(h.owner.sessions.size, 0)
+    assert.equal(await h.owner.registration.owns(SESSION, facts().agent, facts().model), false)
+    assert.deepEqual(await h.owner.reenroll(SESSION), { ok: true })
+    await h.core.drive.enroll(facts())
+    assert.notStrictEqual(h.owner.sessions.get(SESSION), entry)
+    assert.equal(h.owner.sessions.get(SESSION)?.ownerState.blockLabelHighWater, 0)
+    assert.deepEqual(await harness().owner.reenroll(SESSION), { ok: false, reason: "not-released" })
+})
+
+test("T-LIFE: fork remaps K-8, child seq gaps; missed callback repairs by seq, writes only on change", async () => {
+    const h = await enrolled()
+    const state = createIcmV2State(); state.checkpointEpoch = 1; state.initManagementUsedThisEpoch = true
+    state.initControlRecord = { messageID: "msg_tools", seq: 3, source: "tool", callID: "c1", epoch: 1, used: false }
+    state.importedCompanions = [2, 6]
+    await writeState(h, state)
+    for (const missed of [false, true]) {
+        const forked = h.core.drive.fork({ sessionID: sid(`ses_child_${missed}`), eventID: `evt_fork_${missed}`, through: 7 })
+        const childCore = createFake([], { sessionID: forked.event.sessionID, snapshot: forked.snapshot })
+        const child = harness(childCore)
+        await child.owner.register()
+        await child.owner.registration.hooks.lifecycle(missed ? { type: "reconcile", sessionID: forked.event.sessionID } : forked.event)
+        const view = await childCore.domain.view(forked.event.sessionID, { presented: false })
+        const mapped = new Map(forked.event.rows).get(id("msg_tools"))
+        assert.equal(decodeIcmV2State(view.state).initControlRecord?.messageID, mapped)
+        assert.deepEqual(decodeIcmV2State(view.state).importedCompanions, [2, 6])
+        const entry = child.owner.sessions.get(forked.event.sessionID)!
+        assert.equal(entry.forkRemap, null); assert.equal(entry.reconcilePending, false)
+        assert.equal(entry.preparedPopulation, null)
+        await child.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: forked.event.sessionID })
+        assert.equal((await childCore.domain.view(forked.event.sessionID, { presented: false })).revision, view.revision)
+    }
+})
+
+test("T-LIFE: reconcile missed revert/release, write rejection stays pending without optimistic K-8 install", async () => {
+    const h = await enrolled()
+    const state = createIcmV2State(); state.initManagementUsedThisEpoch = true
+    state.initControlRecord = { messageID: "gone", seq: 99, source: "tool", callID: "gone", epoch: 0, used: false }
+    await writeState(h, state)
+    const entry = h.owner.sessions.get(SESSION)!
+    let commits = 0
+    const context = { ...h.core.domain, commit: async () => { commits++; return { ok: false as const, rejected: [{ code: "stale-base" as const }] } } }
+    const failing = harness(h.core, { context })
+    await assert.rejects(failing.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }), IcmV2CommitRejected)
+    assert.equal(commits, 1)
+    assert.equal(failing.owner.sessions.get(SESSION)?.reconcilePending, true)
+    assert.equal(failing.owner.sessions.get(SESSION)?.ownerState.initControlRecord?.messageID, "gone")
+    await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    assert.equal(h.owner.sessions.get(SESSION)?.ownerState.initControlRecord, null)
+    await h.core.domain.release(SESSION)
+    // Restore an intentionally stale in-memory entry to model a missed release.
+    h.owner.sessions.set(SESSION, entry)
+    await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    assert.equal(h.owner.sessions.size, 0)
+})
+
+test("T-LIFE: restart/import never restores transient phases, grants, queue or load population", async () => {
+    const h = await enrolled()
+    const state = createIcmV2State(); state.activated = true; state.blockLabelHighWater = 30
+    await writeState(h, state)
+    const cold = harness(createFake([], { sessionID: SESSION, snapshot: h.core.drive.snapshot() }))
+    await cold.owner.register(); await cold.owner.registration.hooks.preRender(facts())
+    const entry = cold.owner.sessions.get(SESSION)!
+    assert.equal(entry.ownerState.blockLabelHighWater, 30)
+    assert.equal(entry.policy!.contextAwareness.managementPhaseActive, false)
+    assert.equal(entry.policy!.contextAwareness.activated, true)
+    assert.equal(entry.policy!.promotedCallIds.size, 0); assert.deepEqual(entry.policy!.stagedOps, [])
+    assert.equal(entry.preparedPopulation, null); assert.equal(entry.population, null)
+    assert.equal(entry.queueBasis, null); assert.equal(entry.shellResultSpans.size, 0)
+})
+
+test("R-S1: copied reading with dropped binding is observed as non-crediting (no arithmetic here)", async () => {
+    const h = await enrolled()
+    h.core.drive.reading({ assistantMessageID: id("msg_text"), tokens: tokens(100) })
+    await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("msg_text"), attempt: 1, revision: 0, boundary: "latest", request: {} as never })
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    await h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [
+        { id: "later", kind: "replace", field: "text", target: { messageID: id("msg_user") }, value: "later" },
+    ] })
+    const forked = h.core.drive.fork({ sessionID: sid("ses_reading_child"), eventID: "evt_reading_fork", through: 7 })
+    const child = createFake([], { sessionID: forked.event.sessionID, snapshot: forked.snapshot })
+    const readings = await child.domain.readings(forked.event.sessionID, {})
+    assert.equal(readings.length, 1); assert.equal(readings[0].revision, undefined)
+    const reaction = harness(child)
+    await reaction.owner.register()
+    await reaction.owner.registration.hooks.lifecycle(forked.event)
+    assert.equal(reaction.log.filter(([message]) => message === "Reading non-crediting").length, 1)
+    const messages: string[] = []; logNonCreditingReadings(readings, (message) => messages.push(message))
+    assert.deepEqual(messages, ["Reading non-crediting"])
+    messages.length = 0; logNonCreditingReadings([{ ...readings[0], revision: 0 }], (message) => messages.push(message))
+    assert.deepEqual(messages, [])
+})
