@@ -22,7 +22,12 @@ import * as Local from "../lib/host/v2/owner-contract"
 import type * as Core from "../.c0/packages/plugin/src/promise/acf-context"
 import { HOOK_BUDGETS } from "../.c0/packages/plugin/src/promise/acf-context"
 
-type Both<A, B> = [A extends B ? true : false, B extends A ? true : false]
+type Both<A, B> = [[A] extends [B] ? true : false, [B] extends [A] ? true : false]
+type ExtraEvent = Core.LifecycleEvent | { readonly type: "invented"; readonly sessionID: Session.ID }
+const unionNegative: Both<Core.LifecycleEvent, ExtraEvent> = [true, false]
+// @ts-expect-error A mismatched union member cannot be widened to boolean and accept true.
+const unionWrong: Both<Core.LifecycleEvent, ExtraEvent> = [true, true]
+void [unionNegative, unionWrong]
 const contractTypes: [Both<Local.ContextDomain, Core.ContextDomain>, Both<Local.RegisterInput, Core.RegisterInput>,
     Both<Local.OwnerHooks, Core.OwnerHooks>, Both<Local.View, Core.View>, Both<Local.LabelTemplate, Core.LabelTemplate>,
     Both<Local.LifecycleEvent, Core.LifecycleEvent>, Both<Local.Reading, Core.Reading>,
@@ -59,6 +64,7 @@ const op = (seq: number): StagedOperation => ({
 function harness(core = createFake(nativeRows(), { sessionID: SESSION }), overrides: {
     context?: ContextDomain; ready?: () => boolean; subagent?: boolean; hooks?: Partial<OwnerHooks>;
     now?: () => number; cfg?: ReturnType<typeof config>;
+    operationSurvives?: (op: StagedOperation) => Promise<boolean>;
 } = {}) {
     const log: Array<[string, unknown]> = []
     const invalidations: string[] = []
@@ -72,7 +78,7 @@ function harness(core = createFake(nativeRows(), { sessionID: SESSION }), overri
         isSubagent: async () => overrides.subagent ?? false,
         reader: {
             restore: async (sessionID, _entry, _view) => { restored.push(sessionID) },
-            operationSurvives: async (_sessionID, operation, _view) => !dead.has(operation.seq),
+            operationSurvives: async (_sessionID, operation, _view) => overrides.operationSurvives ? overrides.operationSurvives(operation) : !dead.has(operation.seq),
         },
         hooks: {
             preRender: async () => {}, project: async () => ({ figure: 17, overTrigger: false }),
@@ -733,4 +739,53 @@ test("N-5: policy stats and owner-state epoch totals are detached", async () => 
     const entry = h.owner.sessions.get(SESSION)!
     entry.policy!.stats.epochTotals!.test.manageTokenCounter = 99
     assert.equal(entry.ownerState.stats.epochTotals!.test.manageTokenCounter, 1)
+})
+
+test("R-1: per-session lifecycle serialization and no duplicate preRender reconcile", async () => {
+    let unblock!: () => void
+    const blocked = new Promise<void>((resolve) => { unblock = resolve })
+    let entered!: () => void
+    const started = new Promise<void>((resolve) => { entered = resolve })
+    let probes = 0
+    let preRenders = 0
+    const h = await enrolled(harness(undefined, {
+        hooks: { preRender: async () => { preRenders++ } },
+        operationSurvives: async () => { probes++; entered(); await blocked; return true },
+    }))
+    preRenders = 0
+    const entry = h.owner.sessions.get(SESSION)!
+    entry.policy!.stagedOps = [op(1)]
+    const first = h.owner.registration.hooks.lifecycle({ type: "retired", sessionID: SESSION, ids: [], reason: "content-changed" })
+    await started
+    assert.equal(entry.reconcilePending, false, "in flight is not failed")
+    const second = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(probes, 1, "the second reaction waits for the first")
+    await h.owner.registration.hooks.preRender(facts())
+    assert.equal(preRenders, 1, "ordinary M2 work continues without another local reconcile")
+    assert.equal(probes, 1)
+    unblock()
+    await Promise.all([first, second])
+    assert.equal(probes, 2)
+    assert.equal(entry.reconcilePending, false)
+})
+
+test("R-3: queue staging during a lifecycle reader await is preserved by identity", async () => {
+    let unblock!: () => void
+    const blocked = new Promise<void>((resolve) => { unblock = resolve })
+    let entered!: () => void
+    const started = new Promise<void>((resolve) => { entered = resolve })
+    const h = await enrolled(harness(undefined, { operationSurvives: async () => { entered(); await blocked; return false } }))
+    const entry = h.owner.sessions.get(SESSION)!
+    entry.policy!.stagedOps = [op(1)]
+    const pending = h.owner.registration.hooks.lifecycle({ type: "retired", sessionID: SESSION, ids: [], reason: "content-changed" })
+    await started
+    const newer = op(2)
+    entry.policy!.stagedOps = [...entry.policy!.stagedOps, newer]
+    unblock()
+    await pending
+    assert.deepEqual(entry.policy!.stagedOps, [newer])
+    assert.strictEqual(entry.policy!.stagedOps[0], newer)
+    assert.deepEqual([...entry.policy!.stagedPrimaryTargets], ["call_2"])
+    assert.deepEqual(h.dropped, [1])
 })

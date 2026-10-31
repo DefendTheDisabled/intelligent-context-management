@@ -60,10 +60,6 @@ export function createIcmV2Owner(activation: { readonly context: ContextDomain }
         preRender: (facts) => timed("preRender", async () => {
             let entry = sessions.get(facts.sessionID)
             let view: View | undefined
-            if (entry?.reconcilePending) {
-                await controller.lifecycle({ type: "reconcile", sessionID: facts.sessionID })
-                entry = sessions.get(facts.sessionID)
-            }
             if (!entry) {
                 view = await context.view(facts.sessionID, { presented: false })
                 entry = await controller.restore(facts.sessionID, view) ?? undefined

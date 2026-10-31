@@ -112,10 +112,13 @@ export function createIcmV2Lifecycle<
     const dropDeadQueue = async (sessionID: Session.ID, entry: Entry, view: View) => {
         const policy = entry.policy
         if (!policy || !policy.stagedOps.length) return
-        const kept: StagedOperation[] = []
-        for (const op of policy.stagedOps) {
-            if (await reader.operationSurvives(sessionID, op, view)) kept.push(op)
+        const dead = new Set<StagedOperation>()
+        for (const op of [...policy.stagedOps]) {
+            if (!(await reader.operationSurvives(sessionID, op, view))) dead.add(op)
         }
+        // Staging/IPC may have changed the queue during the reader awaits. Only
+        // remove the exact dead objects still present, never transplant an old list.
+        const kept = policy.stagedOps.filter((op) => !dead.has(op))
         const dropped = policy.stagedOps.length - kept.length
         if (!dropped) return
         policy.stagedOps = kept
@@ -171,18 +174,16 @@ export function createIcmV2Lifecycle<
         sessions.set(sessionID, entry)
         return entry
     }
-    const lifecycle = async (event: LifecycleEvent): Promise<void> => {
+    const react = async (event: LifecycleEvent): Promise<void> => {
         const sessionID = event.sessionID
         if (event.type === "release") { release(sessionID); return }
         let entry = sessions.get(sessionID)
-        if (entry) entry.reconcilePending = true
         try {
             const view = await context.view(sessionID, { presented: false })
             if (view.released) { release(sessionID); return }
             if (event.type === "fork" || event.type === "import" || !entry) {
                 entry = (await restore(sessionID, view))!
             }
-            entry.reconcilePending = true
             // The value and base belong to the same fresh read. A current base
             // must never authorize overwriting newer K-8 with stale memory.
             const next = readState(view)
@@ -236,6 +237,19 @@ export function createIcmV2Lifecycle<
         } finally {
             if (entry) entry.forkRemap = null // current reaction only, never deferred work
         }
+    }
+    // Core may time out a callback while its asynchronous work is still running.
+    // Serialize reactions for that session; a later Core reconciliation waits for
+    // the earlier work instead of concurrently editing the same live policy.
+    const pending = new Map<Session.ID, Promise<void>>()
+    const lifecycle = (event: LifecycleEvent): Promise<void> => {
+        const previous = pending.get(event.sessionID) ?? Promise.resolve()
+        const current = previous.catch(() => {}).then(() => react(event))
+        pending.set(event.sessionID, current)
+        void current.finally(() => {
+            if (pending.get(event.sessionID) === current) pending.delete(event.sessionID)
+        }).catch(() => {})
+        return current
     }
     return { lifecycle, restore, release }
 }
