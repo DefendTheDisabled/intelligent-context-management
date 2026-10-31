@@ -2,6 +2,7 @@ import type { Model } from "@opencode/schema/model"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionState } from "../../state/types"
 import { createIcmV2State, type IcmV2State } from "./state"
+import type { AccountingFacts } from "./accounting-facts"
 
 /** CP-ctx-074 §2.6: the population supplied by Core, never an ICM selector. */
 export interface IcmV2Population {
@@ -44,6 +45,8 @@ export interface IcmV2SessionState<
 > {
     /** C-5 (M1c): the retained policy kernel, initialized by owner/restore. */
     policy: SessionState | null
+    /** C-11: ICM's own revision-gated commit/carrier authority, never history bodies. */
+    accounting: AccountingFacts | null
     /** C-9: decoded K-8; compiler (M1b) and lifecycle (M1c) share its write path. */
     ownerState: IcmV2State
     /** C-6 (M1b), M1-0 brief: last observed revision, never a cached view or a fresh commit base. */
@@ -73,6 +76,7 @@ export function createIcmV2SessionState<
 >(): IcmV2SessionState<QueueBasis, ShellSpan> {
     return {
         policy: null,
+        accounting: null,
         ownerState: createIcmV2State(),
         latestViewRevision: null,
         boundary: null,

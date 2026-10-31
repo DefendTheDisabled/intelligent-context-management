@@ -8,6 +8,7 @@ test("shared session record has only named defaults, with no lifecycle or policy
     const state = createIcmV2SessionState()
     assert.deepEqual(state, {
         policy: null,
+        accounting: null,
         ownerState: createIcmV2State(),
         latestViewRevision: null,
         boundary: null,
