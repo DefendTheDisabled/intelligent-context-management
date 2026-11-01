@@ -933,7 +933,7 @@ test("G5 block-prune retains its latest first-stage basis and does not write Cor
                         kind: "carrier",
                         anchor: mid("body"),
                         text: "Retained legacy synthesis. ".repeat(100),
-                        meta: { v: 1, kind: "legacy-compress", blockId: 1 },
+                        meta: { v: 2, kind: "legacy-compress", blockId: 1, direct: [] },
                     },
                 ],
             }),

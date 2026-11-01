@@ -204,7 +204,7 @@ test("guards H7/H9: no render-time placeholder and masked withholding never supp
         target: { messageID: id("body"), callID: "call_body123" },
         value: "full product ".repeat(400),
         meta: {
-            v: 1,
+            v: 2,
             kind: "tool",
             source: "extract-distill",
             form: "extract-distill",
@@ -223,7 +223,7 @@ test("guards H7/H9: no render-time placeholder and masked withholding never supp
                 target: product.target,
                 value: "withheld",
                 recoverable: true,
-                meta: { v: 1, kind: "withholding", tier: "rerun-safe" },
+                meta: { v: 2, kind: "withholding", tier: "rerun-safe" },
             },
             product,
         ],

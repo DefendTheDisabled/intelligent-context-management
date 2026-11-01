@@ -1,0 +1,29 @@
+[
+    {
+        "id": "G1-compiler-D-from-O",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "const directSeqs = new Set(record.removableMessageIds.map(seq))",
+        "to": "const directSeqs = new Set(record.omittedMessageIds.map(seq))",
+        "tests": ["tests/host-v2-m1g-direct-selection.test.ts"],
+        "pattern": "^R78 two worlds:",
+        "expect": "killed"
+    },
+    {
+        "id": "G2-reader-D-from-O",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "const removable = orderedIDs(direct)",
+        "to": "const removable = orderedIDs(omitted)",
+        "tests": ["tests/host-v2-m1g-direct-selection.test.ts"],
+        "pattern": "^R78 two worlds:",
+        "expect": "killed"
+    },
+    {
+        "id": "G3-drop-direct-before-carrier",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "        append({\n            id: carrier,",
+        "to": "        delete meta.direct\n        append({\n            id: carrier,",
+        "tests": ["tests/host-v2-m1g-direct-selection.test.ts"],
+        "pattern": "^R78 two worlds:",
+        "expect": "killed"
+    }
+]

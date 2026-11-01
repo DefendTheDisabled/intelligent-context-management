@@ -13,7 +13,13 @@ import {
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { WithParts } from "../../state/types"
 import { mapRows, type MappedRows, type StoredRow } from "./evidence"
-import { RecordMeta, type IcmRecordMeta } from "./records/meta"
+import {
+    CarrierMeta,
+    ICM_RECORD_META_VERSION,
+    RecordMeta,
+    type IcmRecordMeta,
+} from "./records/meta"
+import { CoreRecordReadRefusal } from "./records/errors"
 import { readAppliedCallEvidence } from "./records/read"
 import type {
     CoreAuthor,
@@ -47,6 +53,13 @@ const recordKey = (record: InputRecord) => `${record.target.messageID}\0${record
 const isApplied = (entry: CoreRecordView): boolean =>
     !entry.retired && (entry.meta as any)?.kind === "applied-call"
 const enabled = (config: PluginConfig) => config.tools.settings.appliedCallPlaceholders !== false
+const metadata = (entry: CoreRecordView): IcmRecordMeta => {
+    try {
+        return (entry.kind === "carrier" ? CarrierMeta : RecordMeta).parse(entry.meta)
+    } catch (error) {
+        throw new CoreRecordReadRefusal(entry.id, entry.kind, error)
+    }
+}
 
 export interface AppliedCallPlan {
     readonly records: readonly InputRecord[]
@@ -76,7 +89,7 @@ async function readEvidence(
         view = {
             ...view,
             records: view.records.filter((entry) => {
-                const meta = RecordMeta.parse(entry.meta)
+                const meta = metadata(entry)
                 return (
                     (meta.authored &&
                         calls.has(`${bySeq.get(meta.authored.seq)}\0${meta.authored.callId}`)) ||
@@ -88,7 +101,7 @@ async function readEvidence(
         }
     for (const entry of view.records) {
         if (entry.retired) continue
-        const meta = RecordMeta.parse(entry.meta)
+        const meta = metadata(entry)
         if (meta.authored) {
             const id = bySeq.get(meta.authored.seq)
             if (!id) throw new Error(`ICM applied-call author missing: ${meta.authored.seq}`)
@@ -141,7 +154,12 @@ function qualify(
         field: "tool.input",
         target: { messageID: message.info.id as SessionMessage.ID, callID: part.callID },
         value: next.state.input,
-        meta: { v: 1, kind: "applied-call", counter: counter.kind, basis } satisfies IcmRecordMeta,
+        meta: {
+            v: ICM_RECORD_META_VERSION,
+            kind: "applied-call",
+            counter: counter.kind,
+            basis,
+        } satisfies IcmRecordMeta,
     }
 }
 

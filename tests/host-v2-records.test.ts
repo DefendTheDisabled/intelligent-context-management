@@ -198,7 +198,7 @@ const outputRecord = (value: string): CoreRecord => ({
     field: "tool.output",
     value,
     meta: {
-        v: 1,
+        v: 2,
         kind: "tool",
         source: "extract-distill",
         form: "extract-distill",
@@ -241,7 +241,7 @@ test("T-PV-3/T-LIFE native hidden-start regions rebuild in a cold fork with unch
             id: "hidden-start",
             kind: "omit",
             intervals: [{ lo: 2, hi: 2 }],
-            meta: { v: 1, kind: "floor" },
+            meta: { v: 2, kind: "floor" },
         },
         {
             id: "native-region",
@@ -250,7 +250,7 @@ test("T-PV-3/T-LIFE native hidden-start regions rebuild in a cold fork with unch
             field: "text",
             value: nativeEnvelope("reduced callback"),
             meta: {
-                v: 1,
+                v: 2,
                 kind: "region",
                 form: "extract-distill",
                 source: "extract-distill",
@@ -361,11 +361,12 @@ test("C-6 whole-graph corruption is a typed read refusal before policy installat
             anchor: id("body"),
             text: "invalid owner graph",
             meta: {
-                v: 1,
+                v: 2,
                 kind: "exact-compress",
                 blockId: 1,
                 authored: { seq: 5, callId: "call_STAGE123" },
                 range: { startSeq: 2, endSeq: 2 },
+                direct: [],
                 preserve: [{ callId: "call_body_123", parentSeq: 2, reason: "authored-preserve" }],
                 effects: [
                     {
@@ -608,7 +609,7 @@ test("T-PV-6 canonical admission honors re-refinement, file holds, and withheld 
             {
                 ...outputRecord("recoverable notice"),
                 recoverable: true,
-                meta: { v: 1, kind: "withholding" },
+                meta: { v: 2, kind: "withholding" },
             } as CoreRecord,
         ])
         await equality(heldCore, state, cfg)
@@ -851,6 +852,10 @@ test("T-PV-1 straddle equality across native boundaries", {}, async () => {
         meta: {
             ...(records[1].meta as any),
             range: { startSeq: between.seq, endSeq: payload.seq },
+            direct: [
+                [between.seq, between.seq],
+                [payload.seq, payload.seq],
+            ],
         },
     }
     await commit(core, records)
@@ -876,7 +881,7 @@ function unitRecords(
             kind: "omit",
             intervals: [{ lo: anchorSeq, hi: anchorSeq }],
             unit: carrier,
-            meta: { v: 1, kind: "exact-compress" },
+            meta: { v: 2, kind: "exact-compress" },
         },
         {
             id: carrier,
@@ -884,11 +889,12 @@ function unitRecords(
             anchor,
             text: `summary ${block}\n<icm-id>b${block}</icm-id>`,
             meta: {
-                v: 1,
+                v: 2,
                 kind: "exact-compress",
                 blockId: block,
                 authored: { seq: authoredSeq, callId: "call_STAGE123" },
                 range: { startSeq: anchorSeq, endSeq: anchorSeq },
+                direct: [[anchorSeq, anchorSeq]],
                 effects: [],
                 preserve: [],
             },
@@ -1142,16 +1148,16 @@ test("C-7 CB-3 legacy carrier, floor and unanchored induced revisions remain ind
             kind: "carrier",
             anchor: id("body"),
             text: "Legacy summary\n\n<icm-id>b1</icm-id>",
-            meta: { v: 1, kind: "legacy-compress", blockId: 1 },
+            meta: { v: 2, kind: "legacy-compress", blockId: 1, direct: [] },
         },
-        { id: "floor", kind: "omit", intervals: [{ lo: 2, hi: 2 }], meta: { v: 1, kind: "floor" } },
+        { id: "floor", kind: "omit", intervals: [{ lo: 2, hi: 2 }], meta: { v: 2, kind: "floor" } },
         {
             id: "induced",
             kind: "replace",
             field: "tool.output",
             target: { messageID: id("legacy_survivor"), callID: "call_legacy_survivor" },
             value: "[Output removed — information served its purpose]",
-            meta: { v: 1, kind: "tool", form: "prune", source: "compress-induced" },
+            meta: { v: 2, kind: "tool", form: "prune", source: "compress-induced" },
         },
     ])
     const read = await equality(core)
@@ -1399,7 +1405,7 @@ test("T-COMP-14 frozen assistant text uses absolute content ordinal, not text or
             field: "text",
             target: { messageID: id("stage"), ordinal: 0 },
             value: "changed text",
-            meta: { v: 1, kind: "applied-call" },
+            meta: { v: 2, kind: "applied-call" },
         },
     ])
     const view = await equality(core)
@@ -1854,7 +1860,7 @@ test("C-6 withholding decodes ordinary, synthetic-shell and native-region target
             target: { messageID: id("body"), callID: "call_body_123" },
             value: "tool notice",
             recoverable: true,
-            meta: { v: 1, kind: "withholding", tier: "rerun-safe", withheldTokens: 1 },
+            meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: 1 },
         },
         {
             id: "withhold-shell",
@@ -1864,7 +1870,7 @@ test("C-6 withholding decodes ordinary, synthetic-shell and native-region target
             value: shellHead + "shell notice" + shellTail,
             recoverable: true,
             meta: {
-                v: 1,
+                v: 2,
                 kind: "withholding",
                 origin: "shell-result",
                 tier: "caution",
@@ -1879,7 +1885,7 @@ test("C-6 withholding decodes ordinary, synthetic-shell and native-region target
             value: nativeEnvelope("region notice"),
             recoverable: true,
             meta: {
-                v: 1,
+                v: 2,
                 kind: "withholding",
                 region: { seq: 4, tag: "task_result" },
                 withheldTokens: 1,

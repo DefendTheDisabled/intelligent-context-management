@@ -1,5 +1,5 @@
 // Author: Assistant-Sonnet 2026-10-31T23:25-05:00
-// Edited by: Partner-GPT 2026-10-31T23:47-05:00 — align native As fields and cover a population between retired consumer and returned carrier.
+// Edited by: Associate-GPT 2026-11-01T03:38-06:00 — R78 literal D metadata and direct/selected/effect differentials, chains and overlapping holds.
 // R74 owner-retirement semantics as a permanent semantic differential. The test that runs these
 // subcases is appended to host-v2-lineage-differential.test.ts; this module is not a *.test.ts.
 //
@@ -46,6 +46,7 @@ import { CoreRecordReadRefusal } from "../lib/host/v2/records/errors"
 import type { CoreRecord, RecordCore } from "../lib/host/v2/records/types"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/active-representation"
 import { V1_ICM, V1_PIN } from "./host-v2-m1f-v1"
+import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
 
 type Fake = ReturnType<typeof createFake>
 type Id = CoreRow["message"]["id"]
@@ -91,7 +92,7 @@ const exec = (n: number) =>
         content: [call(`call_EXEC${n}`, "execute-management", {}, "Executed.")],
     })
 /** goal, a..e (omittable), parent (three tool calls), n management batches, tail. */
-function historyRows(batches: 1 | 2): CoreRow[] {
+function historyRows(batches: 1 | 2 | 3): CoreRow[] {
     return [
         row(1, "goal", "user", { text: "Goal: settle the retirement semantics." }),
         row(2, "a", "user", { text: "Alpha: the first request. ".repeat(20) }),
@@ -112,8 +113,8 @@ function historyRows(batches: 1 | 2): CoreRow[] {
                 call("call_hold", "read", { path: "src/hold.ts" }, HOLD_RAW),
             ],
         }),
-        ...[1, 2].slice(0, batches).flatMap((n) => [stage(n), exec(n)]),
-        row(14, "tail", "user", { text: "Latest instruction remains." }),
+        ...[1, 2, 3].slice(0, batches).flatMap((n) => [stage(n), exec(n)]),
+        row(batches === 3 ? 18 : 14, "tail", "user", { text: "Latest instruction remains." }),
     ]
 }
 /** A completed ordinary checkpoint (the Q-AF "As") with a later row to anchor on. */
@@ -146,7 +147,7 @@ const omit = (rid: string, unit: string, lo: number, hi: number, keep: string[],
         intervals: [{ lo, hi }],
         keep: keep.map(id),
         unit,
-        meta: { v: 1, kind: "exact-compress", ...executor(n) },
+        meta: { v: 2, kind: "exact-compress", ...executor(n) },
     }) satisfies CoreRecord
 const carrier = (
     rid: string,
@@ -155,6 +156,7 @@ const carrier = (
     block: number,
     n: number,
     range: readonly [number, number],
+    direct: readonly (readonly [number, number])[],
     extra: object = {},
 ) =>
     ({
@@ -163,11 +165,12 @@ const carrier = (
         anchor: id(anchor),
         text: `${summary}\n<icm-id>b${block}</icm-id>`,
         meta: {
-            v: 1,
+            v: 2,
             kind: "exact-compress",
             blockId: block,
             authored: staged(n),
             range: { startSeq: range[0], endSeq: range[1] },
+            direct,
             preserve: [],
             effects: [],
             ...executor(n),
@@ -175,7 +178,7 @@ const carrier = (
         },
     }) satisfies CoreRecord
 const inducedMeta = {
-    v: 1,
+    v: 2,
     kind: "tool",
     source: "compress-induced",
     form: "prune",
@@ -204,7 +207,7 @@ const inducedDrop = (rid: string, unit: string, parent: string, callID: string) 
 /** Case 1. An ICM omit-only unit: one omission and its carrier. */
 const omitOnlyUnit = (): CoreRecord[] => [
     omit("u1-omit", "u1", 2, 4, []),
-    carrier("u1", "a", "Summary of the first exchange.", 1, 1, [2, 4]),
+    carrier("u1", "a", "Summary of the first exchange.", 1, 1, [2, 4], [[2, 4]]),
 ]
 /** Case 2. A Q-AF As-only unit: the mandatory linked blank on the checkpoint, no omission. */
 const asOnlyUnit = (): CoreRecord[] => [
@@ -215,9 +218,9 @@ const asOnlyUnit = (): CoreRecord[] => [
         target: { messageID: id("checkpoint") },
         value: "",
         unit: "qaf",
-        meta: { v: 1, kind: "exact-compress", ...executor(1) },
+        meta: { v: 2, kind: "exact-compress", ...executor(1) },
     },
-    carrier("qaf", "r", "Summary replacing the checkpoint.", 1, 1, [1, 1]),
+    carrier("qaf", "r", "Summary replacing the checkpoint.", 1, 1, [1, 1], [[1, 1]]),
 ]
 /** Case 3. P compresses around a parent it holds (call_hold preserved): read pruned, edit dropped. */
 const survivingRevisionUnit = (): CoreRecord[] => {
@@ -231,7 +234,7 @@ const survivingRevisionUnit = (): CoreRecord[] => {
         omit("p-omit", "p", 2, 7, ["parent"]),
         inducedPrune("p-read", "p", "parent", "call_read"),
         inducedDrop("p-edit", "p", "parent", "call_edit"),
-        carrier("p", "a", "Summary of the consolidated turns.", 1, 1, [2, 7], {
+        carrier("p", "a", "Summary of the consolidated turns.", 1, 1, [2, 7], [[2, 6]], {
             preserve: [{ callId: "call_hold", parentSeq: 7, reason: "authored-preserve" }],
             effects: [effect("call_read"), effect("call_edit")],
         }),
@@ -240,11 +243,12 @@ const survivingRevisionUnit = (): CoreRecord[] => {
 /** Cases 4, 5. B (b1) omits b..c; A (b2) consumes B and omits a..e from an earlier anchor. */
 const consumedUnitB = (): CoreRecord[] => [
     omit("b-omit", "B", 3, 4, []),
-    carrier("B", "b", "Summary of the second exchange.", 1, 1, [3, 4]),
+    carrier("B", "b", "Summary of the second exchange.", 1, 1, [3, 4], [[3, 4]]),
 ]
 const consumingUnitA = (): CoreRecord[] => [
     omit("a-omit", "A", 2, 6, [], 2),
-    carrier("A", "a", "Summary of everything so far.", 2, 2, [2, 6]),
+    // A directly selects b/c again. D is [2,6], NOT O minus B's [3,4].
+    carrier("A", "a", "Summary of everything so far.", 2, 2, [2, 6], [[2, 6]]),
 ]
 const consumes = [
     { by: "a-omit", ids: ["b-omit"] },
@@ -340,6 +344,7 @@ interface Look {
     /** A1's documented view.population override: the shown population starts at this seq. */
     lo?: number
     slot?: RecordsSession
+    config?: ReturnType<typeof config>
 }
 async function observe(core: Fake, label: string, options: Look = {}) {
     const domain: RecordCore =
@@ -361,7 +366,7 @@ async function observe(core: Fake, label: string, options: Look = {}) {
                 domain,
                 SESSION,
                 options.slot ?? slot(),
-                config(),
+                options.config ?? config(),
                 logger,
                 "latest",
             ).then(
@@ -593,9 +598,18 @@ function nativeMessages(rows: readonly CoreRow[]): any[] {
             time: { created: seq, completed: seq + 1 },
             ...extra,
         })
-        if (m.type === "user") {
+        if (m.type === "user" || m.type === "synthetic") {
             lastUser = m.id
-            out.push({ info: user, parts: [part(m.id, 0, { type: "text", text: m.text })] })
+            out.push({
+                info: user,
+                parts: [
+                    part(m.id, 0, {
+                        type: "text",
+                        text: m.text,
+                        ...(m.type === "synthetic" ? { synthetic: true } : {}),
+                    }),
+                ],
+            })
         } else if (m.type === "compaction") {
             const uc = `msg_uc_${m.id}`
             out.push({
@@ -696,7 +710,37 @@ interface Expected {
     graph: Graph
     /** Independently constructed retained-v1 state; omitted where none is built from literals. */
     v1?: V1Spec
+    /** Independently authored operation membership; O alone cannot determine these fields. */
+    selections?: Selection[]
 }
+interface Selection {
+    block: number
+    direct: string[]
+    selected: string[]
+    retained: string[]
+    effects: { call: string; parent: string; disposition: string; bases?: string[] }[]
+}
+const selection = (
+    block: number,
+    direct: string[],
+    retained: string[] = [],
+    effects: Selection["effects"] = [],
+): Selection => ({ block, direct, selected: [...direct, ...retained], retained, effects })
+const selectionFacts = (graph: any): Selection[] =>
+    graph.records
+        .filter((record: any) => record.kind === "exact-compress")
+        .map((record: any) => ({
+            block: record.createdBlockId,
+            direct: record.removableMessageIds.map(short),
+            selected: record.selectedSourceMessageIds.map(short),
+            retained: record.retainedMessageIds.map(short),
+            effects: record.outputEffects.map((effect: any) => ({
+                call: effect.callId,
+                parent: short(effect.parentMessageId),
+                disposition: effect.disposition,
+                ...(effect.parentBases ? { bases: effect.parentBases } : {}),
+            })),
+        }))
 async function verify(
     core: Fake,
     ledger: Ledger,
@@ -718,6 +762,12 @@ async function verify(
         signature(seen.read.messages),
         signature(seen.core),
     )
+    if (expected.selections)
+        ledger.same(
+            `${label}: literal direct/selected/retained/effect membership`,
+            selectionFacts(seen.read.basis.policyGraph.graph),
+            expected.selections,
+        )
     if (expected.v1) {
         v1Loaded ??= loadV1()
         const v1 = await v1Loaded
@@ -770,6 +820,7 @@ const FIRST_BLOCK: Expected = {
         floor: [],
         revisions: {},
     },
+    selections: [selection(1, ["a", "b", "c"])],
 }
 
 async function omitOnly(t: Diagnostic) {
@@ -831,6 +882,7 @@ async function asOnly() {
             floor: [],
             revisions: {},
         },
+        selections: [selection(1, ["checkpoint"])],
     })
 
     assert.deepEqual(await ownerRetire(core, ["qaf"]), [])
@@ -880,6 +932,27 @@ async function survivingRevision() {
                 call_edit: ["compress-induced/tool-call/prune"],
             },
         },
+        selections: [
+            selection(
+                1,
+                ["a", "b", "c", "d", "e"],
+                ["parent"],
+                [
+                    {
+                        call: "call_read",
+                        parent: "parent",
+                        disposition: "surviving-revision",
+                        bases: ["authored-retained"],
+                    },
+                    {
+                        call: "call_edit",
+                        parent: "parent",
+                        disposition: "surviving-revision",
+                        bases: ["authored-retained"],
+                    },
+                ],
+            ),
+        ],
     })
 
     assert.deepEqual(await ownerRetire(core, ["p"]), [])
@@ -925,6 +998,7 @@ const LIVE_CONSUMER: Expected = {
         floor: [],
         revisions: {},
     },
+    selections: [selection(1, ["b", "c"]), selection(2, ALL_FIVE)],
 }
 
 async function retireConsumer(t: Diagnostic) {
@@ -960,6 +1034,7 @@ async function retireConsumer(t: Diagnostic) {
             floor: ALL_FIVE,
             block: { id: 1, anchor: "b", summary: "Summary of the second exchange." },
         },
+        selections: [selection(1, ["b", "c"])],
     })
     // priorOmitted: rows already in the floor are not newly omitted by the returned block.
     const floor = seen.read.basis.policyGraph.graph.legacyCompressedMessageIds
@@ -1108,6 +1183,218 @@ async function maskedCarrierOutsidePopulation() {
     return ledger.finish()
 }
 
+/** These are Core-record reconstruction contracts, not native-v1 operations. The new M1g
+ * direct-selection test separately executes DS02/03 through actual native-v1 handlers. */
+async function threeCarrierChain() {
+    const ledger = new Ledger(
+        "7. three chained carriers: direct overlap, genuine product-only D=[], retire consumer",
+    )
+    const core = await setup(historyRows(3))
+    await commit(core, author(1), consumedUnitB())
+    await verify(core, ledger, "chain: first carrier", {
+        shape: [
+            "goal",
+            "a",
+            "block:b1",
+            "d",
+            "e",
+            parent(),
+            "stage1",
+            "exec1",
+            "stage2",
+            "exec2",
+            "stage3",
+            "exec3",
+            "tail",
+        ],
+        graph: {
+            blocks: [{ block: 1, kind: "exact-compress", omitted: ["b", "c"], consumed: [] }],
+            floor: [],
+            revisions: {},
+        },
+        selections: [selection(1, ["b", "c"])],
+    })
+    await commit(core, author(2), consumingUnitA(), consumes)
+    const tail = ["stage1", "exec1", "stage2", "exec2", "stage3", "exec3", "tail"]
+    await verify(core, ledger, "chain: overlapping second carrier, before third commit", {
+        ...LIVE_CONSUMER,
+        shape: ["goal", "block:b2", parent(), ...tail],
+    })
+    await commit(
+        core,
+        author(3),
+        [
+            omit("c-omit", "C", 2, 6, [], 3),
+            // This packet selects ONLY A's product. Its inherited O is not direct selection.
+            carrier("C", "a", "Product-only rewrite of the prior summary.", 3, 3, [2, 6], []),
+        ],
+        [
+            { by: "c-omit", ids: ["a-omit"] },
+            { by: "C", ids: ["A"] },
+        ],
+    )
+    await verify(core, ledger, "chain: product-only third carrier", {
+        shape: ["goal", "block:b3", parent(), ...tail],
+        graph: {
+            blocks: [
+                ...LIVE_CONSUMER.graph.blocks,
+                { block: 3, kind: "exact-compress", omitted: ALL_FIVE, consumed: [2] },
+            ],
+            floor: [],
+            revisions: {},
+        },
+        selections: [...LIVE_CONSUMER.selections!, selection(3, [])],
+        v1: {
+            floor: ALL_FIVE,
+            block: { id: 3, anchor: "a", summary: "Product-only rewrite of the prior summary." },
+        },
+    })
+    assert.deepEqual(await ownerRetire(core, ["C"]), [])
+    const retired: Expected = {
+        ...LIVE_CONSUMER,
+        shape: ["goal", "block:b2", parent(), ...tail],
+        graph: { ...LIVE_CONSUMER.graph, floor: ALL_FIVE },
+        v1: {
+            floor: ALL_FIVE,
+            block: { id: 2, anchor: "a", summary: "Summary of everything so far." },
+        },
+    }
+    await verify(core, ledger, "chain: C retired, A returns", retired)
+    await verify(coldCopy(core), ledger, "chain: C retired, cold reconstruction", retired)
+    ledger.same(
+        "chain: stored D intervals survive retirement/cold storage",
+        (await records(coldCopy(core)))
+            .filter((record) => record.kind === "carrier")
+            .map((record) => (record.meta as any).direct),
+        [[[3, 4]], [[2, 6]], []],
+    )
+    return ledger.finish()
+}
+
+async function overlappingHolds(hold: "user" | "task") {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    try {
+        const ledger = new Ledger(`8-${hold}. equal inherited O with ${hold}-held direct selection`)
+        const rows = historyRows(2)
+        rows[3] = row(4, "c", "synthetic", {
+            description: "Completed fixture callback",
+            text: "Synthetic callback C. ".repeat(20),
+            metadata: { source: "subagent", childID: "ses_retirement_child", state: "completed" },
+        })
+        const core = await setup(rows)
+        const all = ["a", "b", "c", "d"],
+            direct = hold === "user" ? ["b", "c", "d"] : ["a", "b", "d"]
+        const tuples =
+            hold === "user"
+                ? ([[3, 5]] as const)
+                : ([
+                      [2, 3],
+                      [5, 5],
+                  ] as const)
+        const cfg = config()
+        cfg.protectedUserMessages = true
+        cfg.tools.settings.protectedTools = ["task"]
+        cfg.tools.compress.protectedTools = ["task"]
+        await commit(core, author(1), [
+            omit("holds1-omit", "holds1", 2, 5, []),
+            carrier("holds1", "a", "First full selection.", 1, 1, [2, 5], [[2, 5]]),
+        ])
+        const shape1 = ["goal", "block:b1", "e", parent(), ...TWO_BATCHES]
+        await verify(
+            core,
+            ledger,
+            "holds: first full selection",
+            {
+                shape: shape1,
+                graph: {
+                    blocks: [{ block: 1, kind: "exact-compress", omitted: all, consumed: [] }],
+                    floor: [],
+                    revisions: {},
+                },
+                selections: [selection(1, all)],
+            },
+            { config: cfg },
+        )
+        await commit(
+            core,
+            author(2),
+            [
+                omit("holds2-omit", "holds2", 2, 5, [], 2),
+                carrier(
+                    "holds2",
+                    "a",
+                    "Replacement selection with inherited omissions.",
+                    2,
+                    2,
+                    [2, 5],
+                    tuples,
+                ),
+            ],
+            [
+                { by: "holds2-omit", ids: ["holds1-omit"] },
+                { by: "holds2", ids: ["holds1"] },
+            ],
+        )
+        const live: Expected = {
+            shape: ["goal", "block:b2", "e", parent(), ...TWO_BATCHES],
+            graph: {
+                blocks: [
+                    { block: 1, kind: "exact-compress", omitted: all, consumed: [] },
+                    { block: 2, kind: "exact-compress", omitted: all, consumed: [1] },
+                ],
+                floor: [],
+                revisions: {},
+            },
+            selections: [selection(1, all), selection(2, direct)],
+            v1: {
+                floor: all,
+                block: {
+                    id: 2,
+                    anchor: "a",
+                    summary: "Replacement selection with inherited omissions.",
+                },
+            },
+        }
+        await verify(core, ledger, "holds: second selection, both holds now enabled", live, {
+            config: cfg,
+        })
+        await verify(coldCopy(core), ledger, "holds: second selection, cold", live, { config: cfg })
+        ledger.same(
+            "holds: O cannot substitute for D even without output effects",
+            (await records(core)).find((record) => record.id === "holds2")!.meta,
+            carrier(
+                "holds2",
+                "a",
+                "Replacement selection with inherited omissions.",
+                2,
+                2,
+                [2, 5],
+                tuples,
+            ).meta,
+        )
+        await ownerRetire(core, ["holds2"])
+        await verify(
+            core,
+            ledger,
+            "holds: retiring replacement returns b1 with independent floor",
+            {
+                shape: shape1,
+                graph: {
+                    blocks: [{ block: 1, kind: "exact-compress", omitted: all, consumed: [] }],
+                    floor: all,
+                    revisions: {},
+                },
+                selections: [selection(1, all)],
+                v1: { floor: all, block: { id: 1, anchor: "a", summary: "First full selection." } },
+            },
+            { config: cfg },
+        )
+        return ledger.finish()
+    } finally {
+        restore()
+    }
+}
+
 export const retirementSubcases: RetirementSubcase[] = [
     { name: "1. omit-only ICM unit", run: omitOnly },
     { name: "2. Q-AF As-only unit", run: asOnly },
@@ -1119,4 +1406,13 @@ export const retirementSubcases: RetirementSubcase[] = [
         run: revertAndContrast,
     },
     { name: "N1. live masked carrier outside the population", run: maskedCarrierOutsidePopulation },
+    { name: "7. chained direct overlap and product-only third selection", run: threeCarrierChain },
+    {
+        name: "8-user. inherited omissions overlap a user-held direct selection",
+        run: () => overlappingHolds("user"),
+    },
+    {
+        name: "8-task. inherited omissions overlap a Task-held direct selection",
+        run: () => overlappingHolds("task"),
+    },
 ]
