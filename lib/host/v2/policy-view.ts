@@ -128,8 +128,10 @@ export async function readPolicyView(
     config: PluginConfig,
     logger: Logger,
     boundary?: IcmV2Boundary,
+    current?: () => boolean,
 ) {
     if (!slot.policy) throw new Error("ICM policy state must be initialized by the session owner")
+    const started = performance.now()
     const raw = await core.bodies(sessionID, undefined, { presented: false })
     const bodies = raw as unknown as readonly StoredRow[]
     const newestAssistant = bodies.findLast((row) => row.type === "assistant")
@@ -193,6 +195,7 @@ export async function readPolicyView(
         throw new CorePreInstallRefusal(
             "ICM policy read was overtaken by a newer context change; retry the action",
         )
+    if (current && !current()) throw new Error("ICM policy preparation was superseded")
     let history: DecodedRecordHistory, policyGraph: RecordGraph
     try {
         history = readRecordHistory(view, mapped, ownerState.blockLabelHighWater)
@@ -241,8 +244,15 @@ export async function readPolicyView(
                 )
         }
     }
+    if (current && !current()) throw new Error("ICM policy preparation was superseded")
     applyPolicyHistory(policy, ownerState, slot.ownerState)
     slot.ownerState = ownerState
+    // Durable reconstruction must not reuse a label allocated by a warm writer
+    // but not yet saved in K-8. Keep the live high-water when replacing the graph.
+    policyGraph.graph.nextCompressBlockId = Math.max(
+        policyGraph.graph.nextCompressBlockId,
+        policy.outputAuthority.nextCompressBlockId,
+    )
     policy.outputAuthority = policyGraph.graph
     policy.manage.regionRevisions = policyGraph.regions
     policy.manage.regionEvidence = policyGraph.evidence
@@ -395,6 +405,7 @@ export async function readPolicyView(
         policyGraph,
     }
     slot.queueBasis = policy.stagedOps.length ? basis : null
+    slot.lastPolicyReadMs = performance.now() - started
     return {
         basis,
         rawMessages: mapped.messages,

@@ -62,6 +62,12 @@ export interface ReconciliationInput {
     /** CP-ctx-051 §4.4 boundary-1 replay result; required for every whole-model-view walk. */
     compressionOmittedMessageIds: ReadonlySet<string>
     isNewTurn: boolean
+    /** Core's preRender binds accounting; its row-identified context hook owns policy. */
+    deferPhasePolicy?: boolean
+    /** V2's normalized K-8 has a token anchor but no restored live epoch. */
+    resumeUnestablished?: boolean
+    /** Canonical v2 row ordering is authoritative, including inverted timestamps. */
+    positionGrowth?: boolean
     selectedReading?: ProviderReadingSelection | null
     ordinaryCurrency: {
         identity: OrdinaryReadingIdentity
@@ -319,6 +325,8 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
                         baseline,
                         compressionOmittedMessageIds,
                         ordinaryCounter,
+                        false,
+                        input.positionGrowth ? messages.findIndex((message) => message.info.id === baseline.anchorMessageId) : undefined,
                     ),
                 }
             } catch (cause) {
@@ -401,7 +409,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // growth before the release was lost (closure C-M1). The anchor CAPTURES - deferred
     // re-anchor after a reset or compaction, session-start seed - still need a clean total.
     // Precedence: currency reset > resume rebuild > deferred re-anchor > session-start seed.
-    const resetsAccumulation = currencyTransition || establishingCurrency
+    const resetsAccumulation = currencyTransition || (establishingCurrency && !input.resumeUnestablished)
     const derivedThisStep = !resetsAccumulation && state.accumulationNeedsDerive
     let nextCounter = state.accumulationCounter
     let nextAnchor = state.accumulationAnchor
@@ -446,14 +454,14 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         if (delta > 0 && !(baseline?.removalGuard && diagBaseline?.released)) nextCounter += delta
     }
 
-    const freezeOrdinaryDecisions = ordinaryCurrency.requestMismatch
+    const freezeOrdinaryDecisions = ordinaryCurrency.requestMismatch || input.deferPhasePolicy === true
     // Freeze ordinary accumulation consumption, not mandatory currency sanitation.
     // A newly accepted epoch must never inherit the preceding epoch's anchor/counter.
     // CP-ctx-068 R2: the freeze KEEPS a resume rebuild (the rebuilt counter and the cleared flag)
     // and restores everything else. A frozen step still publishes its count; leaving the rebuild
     // pending would let its eventual net change charge every frozen step's growth, which the
     // running process deliberately excludes (closure C3-M1).
-    if (freezeOrdinaryDecisions && !resetsAccumulation) {
+    if (ordinaryCurrency.requestMismatch && !resetsAccumulation) {
         if (!derivedThisStep) {
             nextCounter = state.accumulationCounter
             nextNeedsDerive = state.accumulationNeedsDerive

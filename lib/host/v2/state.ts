@@ -46,10 +46,13 @@ export const IcmV2StateSchema = z
          * `null` is unestablished: nothing was anchored yet, or a compaction reset cleared it
          * before any figure existed (R-50), so the next governing figure seeds it. Never a row
          * position, and never derived from one. */
-        accumulationAnchor: z.number().nonnegative().nullable().default(null),
+        accumulationAnchor: z.number().finite().nonnegative().nullable().default(null),
         /** Last policy-reset compaction, in the writing session's sequence space. */
         compactionProcessedSeq: ordinal.nullable().default(null),
         writerSessionID: z.string().min(1).nullable().default(null),
+        /** R-70: the CAS base and identity of our last atomic template write. */
+        labelTemplateBase: ordinal.nullable().default(null),
+        labelTemplateHash: z.string().min(1).nullable().default(null),
         importProvenance: z
             .object({
                 icmVersion: z.string().min(1),
@@ -88,6 +91,8 @@ export function createIcmV2State(): IcmV2State {
         accumulationAnchor: null,
         compactionProcessedSeq: null,
         writerSessionID: null,
+        labelTemplateBase: null,
+        labelTemplateHash: null,
         importedCompanions: [],
     }
 }

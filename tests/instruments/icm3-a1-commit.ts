@@ -1,5 +1,5 @@
 // Author: Partner-GPT 2026-11-01T00:14-05:00
-// Edited by: Partner-GPT 2026-11-01T01:49-05:00 — retain Associate-GPT's actual-tool commit driver and add opaque-ID diagnostic discrimination.
+// Edited by: Partner-GPT 2026-11-01T09:17-06:00 — pass the normalized R70 entry to the commit-side label writer; packet and independent expectations unchanged.
 // Deliberately lib-dependent, commit-only half of A1. Never imported by the expected producer.
 import assert from "node:assert/strict"
 import { createFake } from "../../.c0/packages/core/test/acf/context/fake"
@@ -131,12 +131,14 @@ export async function compileSpec(spec: CaseSpec, stableIDs = true): Promise<Com
         await register()
         if (spec.enroll !== false) assert.equal(await fake.drive.enroll(facts(0, sessionID)), true)
         if (spec.emit === false) {
-            const view = await fake.domain.view(sessionID, { presented: false })
+            const view = await fake.domain.view(sessionID, { presented: false, boundary: "latest" })
+            slot.ownerState = (await loadIcmV2State(core, sessionID, view)).state
             const configured = await commitLabelTemplate(
                 core,
                 sessionID,
                 view,
                 icmLabelTemplate(config),
+                slot,
             )
             assert.equal(
                 configured?.ok,

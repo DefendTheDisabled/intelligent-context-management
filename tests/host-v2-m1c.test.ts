@@ -422,11 +422,12 @@ test("T-LAB: template update is exactly one CAS commit; no-op writes nothing, re
     }
     const view = await h.core.domain.view(SESSION, { presented: false })
     const changed = { ...label(), emit: false }
-    assert.equal((await commitLabelTemplate(context, SESSION, view, changed))?.ok, true)
+    const entry = h.owner.sessions.get(SESSION)!
+    assert.equal((await commitLabelTemplate(context, SESSION, view, changed, entry))?.ok, true)
     const current = await h.core.domain.view(SESSION, { presented: false })
-    assert.equal(await commitLabelTemplate(context, SESSION, current, changed), null)
+    assert.equal(await commitLabelTemplate(context, SESSION, current, changed, entry), null)
     assert.equal(calls, 1)
-    assert.deepEqual(await commitLabelTemplate(context, SESSION, view, changed), {
+    assert.deepEqual(await commitLabelTemplate(context, SESSION, view, changed, entry), {
         ok: false,
         rejected: [{ code: "stale-base" }],
     })
@@ -1298,6 +1299,55 @@ test("M-3/S-1: proposed in-place reconcile retains phase/grants/policy and rebui
     assert.deepEqual([...policy.stagedPrimaryTargets], ["call_1"])
     assert.equal(policy.composedPlan.valid, false)
     assert.deepEqual(h.dropped, [1])
+})
+
+test("M2a/M2b merge: a policy read installs template facts without clobbering unsaved policy or block high-water", async () => {
+    const h = await enrolled()
+    const entry = h.owner.sessions.get(SESSION)!
+    const policy = entry.policy!
+    const held = structuredClone(entry.ownerState)
+    policy.resetNoticeShown = !held.resetNoticeShown
+    policy.stats.manageTokenCounter++
+    const liveStats = structuredClone(policy.stats)
+    policy.accumulationAnchor = 900
+    policy.accumulationCounter = 30
+    policy.outputAuthority.nextCompressBlockId = 77
+    const view = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    const next = {
+        ...held,
+        resetCount: held.resetCount + 1,
+        blockLabelHighWater: 9,
+        accumulationAnchor: 4000,
+        stats: { manageTokenCounter: 17, totalManageTokens: 81 },
+        labelTemplateBase: view.revision,
+        labelTemplateHash: "merged-template-fact",
+    }
+    assert.equal(
+        (
+            await h.core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "operator" },
+                records: [],
+                state: encodeIcmV2State(next),
+            })
+        ).ok,
+        true,
+    )
+    const { readPolicyView } = await import("../lib/host/v2/policy-view")
+    const read = await readPolicyView(h.core.domain, SESSION, entry, defaultConfig, {
+        info() {},
+        debug() {},
+        warn() {},
+        error() {},
+    } as any)
+    assert.deepEqual(entry.ownerState, next, "the durable template, stats and anchor facts coexist")
+    assert.equal(policy.resetCount, next.resetCount, "unchanged held history follows the new read")
+    assert.equal(policy.resetNoticeShown, !held.resetNoticeShown, "the unsaved receipt latch stays")
+    assert.deepEqual(policy.stats, liveStats, "unsaved kernel totals are not overwritten")
+    assert.equal(policy.accumulationAnchor, 900)
+    assert.equal(policy.accumulationCounter, 30)
+    assert.strictEqual(policy.outputAuthority, read.basis.policyGraph.graph)
+    assert.equal(policy.outputAuthority.nextCompressBlockId, 77, "an unsaved allocation is not reused")
 })
 
 test("M-4/S-2: compact used:true orphan closes despite an unchanged latch and announces all queue loss", async () => {

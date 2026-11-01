@@ -1,8 +1,17 @@
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
-import type { View } from "./owner-contract"
+import type { Reading, View } from "./owner-contract"
 import type { RecordCore } from "./records/types"
 import { createIcmV2State, decodeIcmV2State } from "./state"
+
+/** R-76: copied readings have a parent's revision clock, even after K-8 is
+ * writer-normalized. Only the immediate fork horizon admits reading origin;
+ * this is NOT the position/identity rule used to partition presented growth. */
+export function admitIcmV2Reading(view: Pick<View, "fork">, reading?: Reading): Reading | undefined {
+    if (!reading || !view.fork || reading.seq > view.fork.through) return reading
+    const { revision: _revision, attempt: _attempt, ...unbound } = reading
+    return unbound
+}
 
 /** The single K-8 load path. Its caller supplies one fresh RAW view requested with
  * boundary:"latest", never the serving-model policy population. No write or local
@@ -51,6 +60,10 @@ export async function loadIcmV2State(
         // Policy history is not undone: a vanished/older compaction never lowers M.
         resetOwed = latest !== null && latest > old
     } else {
+        // R-70: R-50's writer stamp cannot promote a foreign template fact into
+        // our revision space. Its next real write carries the unknown forward.
+        state.labelTemplateBase = null
+        state.labelTemplateHash = null
         // Exact for an immediate writer-parent. A multi-hop or otherwise unknown
         // origin uses -1, deliberately accepting the full policy reset in World A.
         const horizon =

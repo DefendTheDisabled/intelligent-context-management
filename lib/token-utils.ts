@@ -525,7 +525,8 @@ export function extractToolContent(part: any): string[] {
             typeof part.state.output === "string"
                 ? part.state.output
                 : JSON.stringify(part.state.output)
-        contents.push(content)
+        const suffix = part.state?.metadata?.icmFloorSuffix
+        contents.push(typeof suffix === "string" && !content.endsWith(suffix) ? content + suffix : content)
     } else if (part.state?.status === "error" && part.state?.error) {
         const content =
             typeof part.state.error === "string"

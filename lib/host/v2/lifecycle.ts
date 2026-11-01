@@ -9,7 +9,7 @@ import { rebuildStagedPrimaryTargets } from "../../state/staged-queue"
 import type { IcmV2SessionState, IcmV2QueueBasis, IcmV2ShellResultSpan } from "./session-state"
 import { createIcmV2SessionState } from "./session-state"
 import { encodeIcmV2State, type IcmV2State } from "./state"
-import { loadIcmV2State } from "./loaded-state"
+import { admitIcmV2Reading, loadIcmV2State } from "./loaded-state"
 import { commitIcmV2StateRebased, type IcmV2FreshState } from "./state-commit"
 import type { ContextDomain, LifecycleEvent, View, CommitResult, Reading } from "./owner-contract"
 
@@ -286,6 +286,7 @@ export function createIcmV2Lifecycle<
     ): Promise<Entry> => {
         const entry = createIcmV2SessionState<Basis, Span>()
         entry.ownerState = state
+        entry.labelEnrollmentPending = view.state === undefined
         entry.latestViewRevision = revision
         entry.policy = restorePolicyHistory(entry.ownerState, sessionID)
         if (resetOwed) resetCompactedPolicy(entry.policy)
@@ -342,7 +343,12 @@ export function createIcmV2Lifecycle<
             const loaded = await loadIcmV2State(context, sessionID, view)
             if (event.type === "fork" && entry) entry.forkRemap = event.rows
             if (event.type === "fork" || event.type === "reconcile") {
-                logNonCreditingReadings(await context.readings(sessionID, {}), options.log)
+                logNonCreditingReadings(
+                    (await context.readings(sessionID, {})).map(
+                        (reading) => admitIcmV2Reading(view, reading)!,
+                    ),
+                    options.log,
+                )
             }
             let derived = await derive(event, sessionID, view, loaded)
             let revision = view.revision

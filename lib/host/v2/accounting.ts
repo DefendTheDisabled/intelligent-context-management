@@ -1,0 +1,692 @@
+import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
+import type { LLMRequest } from "@opencode/ai/effect"
+import type { PluginConfig } from "../../config"
+import type { Logger } from "../../logger"
+import type { WithParts, SessionState } from "../../state/types"
+import { overflowCounterForKind, type OverflowTokenCounter } from "../../token-utils"
+import { updateContextUsage } from "../../hooks"
+import { setContextCount } from "../../state/context-count"
+import { activeOrdinaryCounter, prepareOrdinaryDependencies } from "../../state/ordinary-accounting"
+import { createReadingProvenanceHandler } from "../../state/reading-provenance"
+import { GUARDED_STRUCTURE_REVISION, guardRemovalApplication, type RemovalAdjustment } from "../../accounting/removal-guard"
+import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../../state/post-management-baseline"
+import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
+import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
+import { projectOverflow, resolveStepOverflowCounter, enterOverflowPhase } from "../../messages/overflow-protection"
+import { tryCount } from "../../messages/overflow-currency"
+import { classifyAsyncCallbacks } from "../../messages/async-task-return"
+import { buildManagementActiveView } from "../../messages/target-classification"
+import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
+import { bindCapacity, creditAfterReading, ensureAccountingFacts, knownWindow, observeAccountingCommit,
+    pruneAccountingFacts, readingCount, refreshAccountingFacts, type AccountingDelta } from "./accounting-facts"
+import { pricedAccountingCommit, observeAccountingTemplate, sameAccountingPresentation } from "./accounting-facts"
+import { accountingDelta } from "./accounting-facts"
+import { pendingRestorations, restoreRetirementFacts } from "./restoration-facts"
+import { canonicalCountingView, policyAnchor, transportAnchor, labelSuffix, type CountingView, type Sources } from "./canonical-counting"
+import { applicationCountingView, applicationPartition, applicationPrice, priceApplicationChange, applicationBasisAt, renderApplicationViews } from "./application-accounting"
+import { priceAppliedInputs, applicationInputPrices, restorationPricer, transitionKey, type PricedAppliedInputs } from "./restoration-pricing"
+import { readAppliedCallAccounting } from "./applied-call-restorations"
+import { readPolicyView, type RecordsSession, type PolicyBasis } from "./policy-view"
+import { mapRow, type StoredRow } from "./evidence"
+import { dropsReasoning } from "./replay"
+import { shellResultSpan, USER_SHELL_PREFIX } from "./shell-rows"
+import { labelTemplateIncluded } from "./labels"
+import { admitIcmV2Reading } from "./loaded-state"
+import { anchorPartSide } from "../../state/utils"
+import type { ContextDomain, OwnerHooks, PreRenderFacts, Reading, View, LabelTemplate } from "./owner-contract"
+import type { AccountingRequest, AccountingRequestData, AccountingTokenQuote, AccountingInstallation, ValueIcmApplication, ApplicationCountingObservation } from "./accounting-contract"
+import { LEGACY_BODY_PROFILE_ID } from "../../accounting/legacy-body-counter"
+import type { RecordApplicationValuation, RecordApplicationValued } from "./records/tool-bridge"
+import type { SelectAppliedCalls } from "./applied-call-policy"
+import type { AppliedCallPlan } from "./applied-calls"
+import type { AppliedCallRestore } from "./applied-call-restorations"
+import { accumulationAnchorFor, type IcmV2State } from "./state"
+import type { ProviderReadingSelection } from "../../messages/sync"
+import { hostToolIs } from "../tool-binding"
+import { stableCanonicalJson } from "../../state/fingerprints"
+
+type Cut = Pick<Reading, "assistantMessageID" | "revision">
+interface Preparation {
+    facts: PreRenderFacts
+    selected: ProviderReadingSelection | null
+    inputPrices: Map<string, { activity: number; proof: string; values: PricedAppliedInputs }>
+    frame?: AccountingRequest
+    request?: AccountingRequestData
+    prepared?: Cut
+    heldThrough?: number
+    inputReadMs?: number
+    installation?: AccountingInstallation & { delta: unknown }
+    absorbed?: AccountingInstallation & { delta: unknown; revision: number }
+}
+interface ScalarValuation {
+    scopes: { cut: Cut; before: { pre: number; post: number }; restorationBefore: number; counter: OverflowTokenCounter }[]
+    input: Pick<RecordApplicationValuation, "effects"> & { state: RecordApplicationValued["state"] }
+    transitions?: readonly string[]
+}
+const noJournal = () => ({ changes: [], postReadingOutputGrowth: 0, postReadingRegionGrowth: 0, compressionUndoGrowth: 0, restoredOutputGrowth: 0 })
+export interface IcmV2Accounting extends Pick<OwnerHooks, "preRender" | "project" | "prepared"> {
+    policyFigure(sessionID: string, request: LLMRequest): Promise<number | null>
+    select: SelectAppliedCalls
+    valueApplication: ValueIcmApplication
+    valueFloorApplication: ValueIcmApplication
+    request(slot: RecordsSession): AccountingRequestData | undefined
+    tokenQuote(slot: RecordsSession, budgetRemainingMs: number, current?: () => boolean): Promise<AccountingTokenQuote | null>
+    quote(slot: RecordsSession, counter: OverflowTokenCounter, remaining: number, current?: () => boolean): Promise<ApplicationCountingObservation | null>
+    finishFloor(slot: RecordsSession, after: CountingView, projected: SessionState, delta: AccountingDelta, counter: OverflowTokenCounter, state: IcmV2State, guard?: RemovalAdjustment): { state: IcmV2State; installation?: AccountingInstallation }
+    adoptFloor(sessionID: string, installation: AccountingInstallation | undefined, delta: unknown, revision: number): void
+    getFrame(sessionID: string): AccountingRequest | undefined
+    readBasis(slot: RecordsSession, budgetRemainingMs: number, current?: () => boolean): Promise<PolicyBasis | null>
+    revalue(sessionID: string, view: View): Promise<{ state: IcmV2State; delta: unknown }>
+    reconcile(sessionID: string, view: View, reading?: Reading): Promise<void>
+    observeCommit(sessionID: string, batch: Parameters<ContextDomain["commit"]>[1], result: Awaited<ReturnType<ContextDomain["commit"]>>,
+        authorSeq: number, carrierAnchors?: ReadonlyMap<string, number>): void
+    applied(sessionID: Session.ID, plan?: AppliedCallPlan, revision?: number, restoration?: AppliedCallRestore): void
+}
+
+/** Targeted raw evidence supplies the reading's ACTUAL time/model/error. Core's
+ * reading supplies usage and its presentation binding. No timeCreated=seq fiction. */
+export async function readAccountingReading(context: Pick<ContextDomain, "bodies">, sessionID: Session.ID, reading?: Reading): Promise<ProviderReadingSelection | null> {
+    if (!reading || !Number.isFinite(readingCount(reading)) || readingCount(reading) <= 0) return null
+    const row = (await context.bodies(sessionID, [reading.assistantMessageID], { presented: false }))[0] as StoredRow | undefined
+    if (row?.id !== reading.assistantMessageID || row.type !== "assistant") return null
+    const mapped = mapRow(sessionID, row)
+    if (!mapped || mapped.info.role !== "assistant") return null
+    const tokens = { ...reading.tokens, reasoning: dropsReasoning(row) ? 0 : reading.tokens.reasoning }
+    const message = { info: { ...mapped.info, tokens }, parts: [{ id: `${row.id}#usage`, type: "step-finish", tokens }] } as WithParts
+    return { message, info: message.info }
+}
+
+/** One activation, one selector and one kernel. No owner registration or binding
+ * switch. The caller orders this preRender after load/repair and before CP-077. */
+export function createIcmV2Accounting(options: {
+    context: ContextDomain
+    getSlot: (sessionID: string) => RecordsSession
+    config: PluginConfig
+    logger: Logger
+    now?: () => number
+}): IcmV2Accounting {
+    const { context, getSlot, config, logger } = options, now = options.now ?? (() => performance.now())
+    const preparations = new WeakMap<RecordsSession, Preparation>(), scalars = new WeakMap<RecordsSession, ScalarValuation>()
+    const strictQuotes = new WeakSet<OverflowTokenCounter>()
+    const check = (current?: () => boolean) => { if (current && !current()) throw new Error("ICM request superseded or accounting budget expired") }
+    const policy = (slot: RecordsSession) => {
+        if (!slot.policy) throw new Error("ICM accounting requires the lifecycle-owned policy")
+        return slot.policy
+    }
+    const usableReading = (slot: RecordsSession, reading?: Reading) => {
+        const admitted = admitIcmV2Reading(slot.accounting!, reading), population = slot.population
+        return admitted && population && admitted.seq >= population.boundary && !population.skipped.includes(admitted.seq) ? admitted : undefined
+    }
+    const repair = async (slot: RecordsSession, view: View, reading?: Reading, current?: () => boolean) => {
+        const old = slot.accounting
+        const draft = { accounting: old, policy: slot.policy }
+        refreshAccountingFacts(draft, view)
+        draft.accounting!.reasoning = old?.reasoning
+        draft.accounting!.template = old?.template
+        observeAccountingTemplate(draft.accounting!, view.template, view.revision, view.state)
+        await restoreRetirementFacts(draft.accounting!, view, admitIcmV2Reading(view, reading))
+        check(current); slot.accounting = draft.accounting
+    }
+    const inputPriceKey = (cut: Cut | undefined, counter: OverflowTokenCounter) =>
+        JSON.stringify([cut?.assistantMessageID, cut?.revision, counter.kind])
+    const inputProof = (facts: NonNullable<RecordsSession["accounting"]>, counter: OverflowTokenCounter) => [...facts.commits.values()].flatMap((commit) => {
+        const value = pricedAccountingCommit(facts, commit.revision, counter.kind)
+        return value?.inputTransitions?.length ? [commit.revision, ...value.inputTransitions] : []
+    }).join("\0")
+    const inputs = async (slot: RecordsSession, prep: Preparation, cuts: readonly (Cut | undefined)[],
+        counters: readonly OverflowTokenCounter[], view?: View, current?: () => boolean) => {
+        check(current)
+        const facts = slot.accounting!, activity = facts.appliedRevision ?? 0
+        const needed = cuts.flatMap((cut) => counters.map((counter) => ({ cut, counter, proof: inputProof(facts, counter), key: inputPriceKey(cut, counter) })))
+            .filter(({ cut, key, proof }) => {
+                const old = prep.inputPrices.get(key)
+                if (activity <= (cut?.revision ?? 0)) {
+                    prep.inputPrices.set(key, { activity, proof, values: [] }); return false
+                }
+                return old?.activity !== activity || old.proof !== proof
+            })
+        if (!needed.length) return
+        // ONE invocation-local pull after AP activity, a changed bound reading or
+        // a new counter needs operands. State-only/unrelated revisions do not admit it.
+        const revision = view?.revision ?? facts.expectedRevision
+        const started = now()
+        const raw = await readAppliedCallAccounting(context, { sessionID: prep.facts.sessionID, revision }, {
+            afterRevision: Math.min(revision, ...needed.map(({ cut }) => cut?.revision ?? 0)), view,
+        })
+        check(current)
+        const priced = needed.map(({ cut, counter, key, proof }) => ({ key,
+            value: { activity, proof, values: priceAppliedInputs(facts, raw, cut, counter, strictQuotes.has(counter)) } }))
+        check(current)
+        for (const { key, value } of priced) prep.inputPrices.set(key, value) // numbers/selectors only
+        prep.inputReadMs = now() - started
+    }
+    const preRender: OwnerHooks["preRender"] = async (facts) => {
+        const slot = getSlot(facts.sessionID), state = policy(slot), previous = preparations.get(slot)
+        const prep: Preparation = { facts, selected: null, prepared: previous?.prepared, heldThrough: previous?.heldThrough, absorbed: previous?.absorbed, inputReadMs: previous?.inputReadMs, inputPrices: previous?.inputPrices ?? new Map() }
+        preparations.set(slot, prep); state.nextRequestEstimate = null
+        const current = () => preparations.get(slot) === prep
+        const refreshed = await ensureAccountingFacts(context, slot, facts, (message, detail) => logger.debug(message, detail), current)
+        check(current)
+        const boundary = slot.boundary, same = typeof boundary === "object" && boundary !== null &&
+            boundary.providerID === facts.model.providerID && boundary.id === facts.model.id
+        const population = refreshed?.population ?? (same ? slot.population : null) ??
+            (await context.view(facts.sessionID, { presented: false, boundary: facts.model })).population
+        check(current); slot.population = population ?? null; slot.boundary = facts.model
+        facts = { ...facts, reading: usableReading(slot, facts.reading) }
+        bindCapacity(state, facts.capacity)
+        state.agentName = facts.agent
+        state.modelLimitsFor = { providerId: facts.model.providerID, modelId: facts.model.id, apiModelId: facts.apiModelID }
+        state.replayedRequestModel = { providerID: facts.model.providerID, modelID: facts.model.id }
+        state.requestContext = { ...state.requestContext, sessionID: facts.sessionID,
+            servingModel: state.replayedRequestModel, requestOnly: facts.notices.requestOnly }
+        const selected = await readAccountingReading(context, facts.sessionID, facts.reading)
+        check(current); prep.facts = facts; prep.selected = selected
+        if (facts.reading) slot.accounting!.reasoning?.set(facts.reading.assistantMessageID, facts.reading.tokens.reasoning)
+        await prepareOrdinaryDependencies(state, selected)
+        check(current)
+        if (!selected) {
+            setContextCount(state, { count: null, usagePct: null, provenance: null, basis: { kind: "carry" } })
+            state.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0, projectionRefused: true }
+        } else if (!state.contextAwareness.postManagementBaseline?.active || !isAtOrBeforeAnchor(selected.info.id,
+            selected.info.time?.created ?? 0, state.contextAwareness.postManagementBaseline.anchorMessageId,
+            state.contextAwareness.postManagementBaseline.anchorCreatedAt)) {
+            const limit = state.modelContextLimit
+            // Infinity is a local binding sentinel, not a learned host limit.
+            state.modelContextLimit ??= Infinity
+            try { updateContextUsage(state, { ...config, contextAwareness: { ...config.contextAwareness, enabled: true } },
+                logger, [selected.message], new Set(), false, { selected, deferPhasePolicy: true,
+                    resumeUnestablished: state.accumulationNeedsDerive, journalReconciliation: noJournal }) }
+            finally { state.modelContextLimit = limit }
+        }
+        if (slot.accounting) pruneAccountingFacts(slot.accounting, facts.reading)
+        // A prepared floor re-render may call preRender twice on the same row.
+        // This function never writes a correction or any other Core commit.
+    }
+    const pending = (slot: RecordsSession, cut: Cut | undefined, counter: OverflowTokenCounter) => {
+        const facts = slot.accounting!
+        return pendingRestorations(facts, cut as Reading | undefined)
+    }
+    const restoration = (slot: RecordsSession, prep: Preparation, view: CountingView, counter: OverflowTokenCounter, cut: Cut | undefined = prep.facts.reading) => {
+        const facts = slot.accounting!
+        const partition = applicationPartition(view.messages, cut)
+        return restorationPricer({ pending: pending(slot, cut, counter), facts, counter,
+            strict: strictQuotes.has(counter),
+            inputs: prep.inputPrices.get(inputPriceKey(cut, counter))?.values, reading: cut as Reading | undefined,
+            anchorMessageID: partition.anchorMessageId, covered: view.anchorIndex < 0 ? null : partition.preAnchorMessageIds })
+    }
+    const reprice = async (slot: RecordsSession, prep: Preparation, shown: CountingView, counter: OverflowTokenCounter, current?: () => boolean) => {
+        const reading = prep.facts.reading, facts = slot.accounting!
+        if (reading?.revision === undefined) return
+        const missing = [...facts.commits.values()].filter((commit) => commit.revision > reading.revision! &&
+            accountingDelta(commit.delta) && !pricedAccountingCommit(facts, commit.revision, counter.kind))
+        if (!missing.length) return
+        const fresh = await readPolicyView(context, prep.facts.sessionID, slot, config, logger, undefined, current)
+        check(current)
+        if (fresh.basis.revision !== facts.expectedRevision) throw new Error("ICM counter repair basis moved")
+        const activeInputs = (basis: PolicyBasis) => basis.policyGraph.appliedInputs.flatMap((entry) => !entry.masked && entry.record ? [entry.record] : [])
+        for (const commit of missing.sort((a, b) => a.revision - b.revision)) {
+            const pair = await Promise.all([commit.revision - 1, commit.revision].map((revision) =>
+                applicationBasisAt(fresh.basis, revision, slot.ownerState.blockLabelHighWater)))
+            check(current)
+            const [before, after] = pair.map((basis) => renderApplicationViews({ basis, counter,
+                finished: { graph: basis.policyGraph.graph, regions: basis.policyGraph.regions, state: slot.ownerState },
+                effects: { representation: "bound-real", totalDelta: 0, preAnchorDelta: 0, postAnchorDelta: 0, credit: 0,
+                    perIntentSummaryAfter: new Map(), perIntentSiblingDelta: new Map() },
+                beforeInputs: activeInputs(basis), afterInputs: activeInputs(basis),
+            }, policy(slot), config, logger).after)
+            const partition = applicationPartition(before, reading, after)
+            const original = accountingDelta(commit.delta)!, key = inputPriceKey(reading, counter), cached = prep.inputPrices.get(key)!
+            const afterInputs = applicationInputPrices(cached.values, activeInputs(pair[0]), activeInputs(pair[1]), after, counter, original.inputTransitions ?? [])
+            const scope = { facts, pending: pending(slot, reading, counter), counter, reading,
+                anchorMessageID: partition.anchorMessageId, covered: shown.anchorIndex < 0 ? null : partition.preAnchorMessageIds }
+            const restore = restorationPricer({ ...scope, inputs: afterInputs })
+            const priced = priceApplicationChange(policy(slot), before, after, counter, partition, restore,
+                readingCount(reading) - creditAfterReading(facts, reading, counter.kind).pre,
+                { restorationBefore: restorationPricer({ ...scope, inputs: cached.values })(before) })
+            const delta: AccountingDelta = { ...priced.delta, counter: counter.kind, inputTransitions: original.inputTransitions,
+                scopes: [{ assistantMessageID: reading.assistantMessageID, revision: reading.revision, pre: priced.delta.pre, post: priced.delta.post, removal: priced.removal,
+                    beforePost: priced.before.post, restoration: priced.delta.restoration }] }
+            // Recomputed ICM commit metadata only; no Core write, secondary ledger or raw cache.
+            check(current)
+            facts.commits.set(commit.revision, { ...commit, valuations: [...commit.valuations ?? [], delta] })
+            prep.inputPrices.set(key, { ...cached, values: afterInputs, proof: inputProof(facts, counter) })
+        }
+    }
+    const bind = (slot: RecordsSession, prep: Preparation, view: CountingView) => {
+        const state = policy(slot)
+        if (prep.selected) {
+            const message = view.messages.find((message) => message.info.id === prep.selected!.info.id) ?? prep.selected.message
+            const limit = state.modelContextLimit
+            state.modelContextLimit ??= Infinity
+            try { updateContextUsage(state, { ...config, contextAwareness: { ...config.contextAwareness, enabled: true } }, logger,
+                view.messages, new Set(), false, { selected: { ...prep.selected, message }, deferPhasePolicy: true,
+                    positionGrowth: true, resumeUnestablished: state.accumulationNeedsDerive, journalReconciliation: noJournal }) }
+            finally { state.modelContextLimit = limit }
+        }
+        return resolveStepOverflowCounter(state, config, view.messages)
+    }
+    const kernel = async (slot: RecordsSession, prep: Preparation, view: CountingView, current?: () => boolean, counter = bind(slot, prep, view)) => {
+        const state = policy(slot)
+        await inputs(slot, prep, [prep.facts.reading], [counter], undefined, current)
+        await reprice(slot, prep, view, counter, current)
+        check(current)
+        const charge = restoration(slot, prep, view, counter)
+        if (!prep.selected || !prep.facts.reading) return { counter, restoration: charge, figure: 0, projection: null }
+        const reading = prep.facts.reading, valuation = cloneStateForValuation(state)
+        const held = state.contextAwareness.lastTokenCountProvenance === "derived"
+        const credit = creditAfterReading(slot.accounting!, reading, counter.kind, held ? prep.heldThrough : undefined,
+            state.overflowBoundEffects.transaction?.base ?? undefined)
+        valuation.lastCompaction = 0
+        valuation.icmPopulation = undefined // Core has already selected this final view.
+        valuation.modelInputLimit ??= Infinity
+        valuation.modelContextLimit ??= Infinity
+        const transaction = valuation.overflowBoundEffects.transaction
+        if (view.anchorIndex >= 0 && transaction?.base !== null && transaction?.base !== undefined) transaction.base = Math.max(0, transaction.base - credit.pre)
+        valuation.overflowBoundEffects = { ...valuation.overflowBoundEffects,
+            growthCharge: charge(view.messages), suppressionCharge: 0 }
+        const absorbed = prep.absorbed, baseline = state.contextAwareness.postManagementBaseline
+        if (held && view.anchorIndex >= 0 && absorbed && baseline?.active && baseline.baselineCount === absorbed.adjustment.baselineCount &&
+            absorbed.counter === counter.kind && absorbed.reading?.assistantMessageID === reading.assistantMessageID &&
+            absorbed.reading.revision === reading.revision && !slot.accounting!.commits.get(absorbed.revision)?.deltaStale &&
+            stableCanonicalJson(JSON.parse(JSON.stringify(slot.accounting!.commits.get(absorbed.revision)?.delta ?? null))) ===
+                stableCanonicalJson(JSON.parse(JSON.stringify(absorbed.delta))))
+            valuation.overflowBoundEffects.growthCharge = Math.max(0, valuation.overflowBoundEffects.growthCharge - absorbed.restoration)
+        const shown = [...view.messages]
+        // New or inherited carriers before the anchor were not in D. Presence in
+        // THIS view, not metadata masking, is their final membership authority.
+        if (view.anchorIndex >= 0) for (const carrier of slot.accounting!.carriers.values()) {
+            if (reading.revision !== undefined && carrier.revision <= reading.revision) continue
+            const priced = pricedAccountingCommit(slot.accounting!, carrier.revision, counter.kind)
+            if (priced && (!priced.scopes || priced.scopes.some((scope) => scope.assistantMessageID === reading.assistantMessageID && scope.revision === reading.revision))) continue
+            const message = view.messages.slice(0, view.anchorIndex + 1).find((message) => message.info.id === `ctx_${carrier.id}`)
+            if (message) {
+                const a = applicationPrice(valuation, [message], counter, applicationPartition([]))
+                valuation.overflowBoundEffects.growthCharge += a.pre + a.post
+            }
+        }
+        // Template-only positive growth; shortening/off is never a forward credit.
+        const facts = slot.accounting!, template = facts.template?.template
+        const included = labelTemplateIncluded(prep.facts.sessionID, facts.labelState ?? slot.ownerState,
+            template ?? null, reading.revision, facts.template)
+        if (view.anchorIndex >= 0) {
+            for (const message of view.messages.slice(0, view.anchorIndex + 1)) for (const part of message.parts) {
+                const atReading = message.info.id === reading.assistantMessageID
+                // The final step's tools (and their labels) are already growth. R's
+                // trailing TEXT label, in contrast, was appended after generation.
+                if (atReading && part.type === "tool" && anchorPartSide(message, part) !== "pre") continue
+                const anchorText = atReading && part.type === "text"
+                if (!anchorText && (included || !template?.emit)) continue
+                const text = part.type === "text" ? part.text : part.type === "tool" && part.state.status === "completed" ? part.state.output : ""
+                // A late emit-off/width change cannot erase a label already in
+                // this request. R's text label was never in its measured output.
+                const current = labelSuffix(text, template, anchorText)
+                if (!current) continue
+                const a = tryCount(counter, current)
+                valuation.overflowBoundEffects.growthCharge += a.ok ? a.value : Buffer.byteLength(current)
+            }
+        }
+        const projection = projectOverflow(valuation, { ...config, compactionAuto: prep.facts.capacity.auto,
+            contextAwareness: { ...config.contextAwareness, overflowProtection: { ...config.contextAwareness.overflowProtection, enabled: true } } },
+            shown, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex: view.anchorIndex })
+        return { counter, restoration: charge, figure: projection?.projected ?? 0, projection }
+    }
+    const adapt = (slot: RecordsSession, prep: Preparation, request: LLMRequest, sources: Sources | undefined, transport: boolean,
+        shells: ReadonlyMap<string, import("./shell-rows").ShellResultSpan> = slot.shellResultSpans, evidence = new Map<string, WithParts>()) => {
+        if (prep.selected) evidence.set(prep.selected.info.id, prep.selected.message)
+        return canonicalCountingView(request, prep.facts.reading, transport ? transportAnchor(sources!) : policyAnchor, sources, {
+            sessionID: prep.facts.sessionID, shells, template: slot.accounting?.template?.template, evidence,
+            reasoning: slot.accounting?.reasoning, model: policy(slot).replayedRequestModel ?? undefined,
+        })
+    }
+    const counting = async (slot: RecordsSession, prep: Preparation, request: LLMRequest, sources: Sources | undefined, transport: boolean, current?: () => boolean) => {
+        const shells = new Map<string, import("./shell-rows").ShellResultSpan>(slot.shellResultSpans), evidence = new Map<string, WithParts>()
+        const anchor = (transport ? transportAnchor(sources!) : policyAnchor)(request.messages, prep.facts.reading)
+        const ids = request.messages.flatMap((message, index) => {
+                const id = sources?.get(message)?.row ?? message.id
+                return index > anchor && anchor >= 0 && id && !shells.has(id) && message.role === "user" &&
+                    message.content.some((part) => part.type === "text" && part.text.startsWith(USER_SHELL_PREFIX)) ? [id as SessionMessage.ID] : []
+             })
+        const raw = ids.length ? await context.bodies(prep.facts.sessionID, ids, { presented: false }) : []
+        check(current)
+        for (const row of raw) {
+            const span = shellResultSpan(row as StoredRow, [row as StoredRow])
+            if (span) { shells.set(row.id as SessionMessage.ID, span); slot.shellResultSpans.set(row.id as SessionMessage.ID, span) }
+            const mapped = mapRow(prep.facts.sessionID, row as StoredRow, span)
+            if (mapped) {
+                mapped.host = { row: { id: row.id, type: row.type, metadata: row.metadata,
+                    description: typeof (row as StoredRow).description === "string" ? String((row as StoredRow).description) : undefined } }
+                evidence.set(row.id, mapped)
+            }
+        }
+        return adapt(slot, prep, request, sources, transport, shells, evidence)
+    }
+    const project: OwnerHooks["project"] = async (input) => {
+        const slot = getSlot(input.sessionID), prep = preparations.get(slot)
+        if (!prep) throw new Error("ICM project requires preRender")
+        const data = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision,
+            request: input.request, sources: input.sources, reading: prep.facts.reading,
+            view: undefined as CountingView | undefined, counter: undefined as OverflowTokenCounter | undefined,
+            canWithhold: (id: string) => {
+                const address = data.view?.addresses.get(id)
+                return sameAccountingPresentation(slot.accounting, data.revision) && address?.addressable === true &&
+                    ![...slot.accounting.effects?.values() ?? []].some(({ target }) => target.messageID === address.row &&
+                        (target.callID === undefined || target.callID === address.callID))
+            } }
+        prep.request = data; prep.frame = undefined; policy(slot).nextRequestEstimate = null
+        const ownsRequest = () => preparations.get(slot) === prep && prep.request === data
+        const current = () => ownsRequest() && sameAccountingPresentation(slot.accounting, data.revision)
+        data.view = adapt(slot, prep, input.request, input.sources, true)
+        data.counter = bind(slot, prep, data.view)
+        // A floor commit may move the revision; refresh facts and CP-077 authority
+        // before the second projection, even if its preRender was skipped by a host.
+        if (!sameAccountingPresentation(slot.accounting, input.revision) || prep.facts.revision !== input.revision) {
+            const refreshed = await ensureAccountingFacts(context, slot, input, (message, detail) => logger.debug(message, detail), ownsRequest)
+            check(ownsRequest)
+            if (refreshed?.population) slot.population = refreshed.population
+            prep.facts = { ...input, reading: usableReading(slot, input.reading) }; data.reading = prep.facts.reading
+        }
+        check(current)
+        const view = await counting(slot, prep, input.request, input.sources, true, current)
+        check(current); data.view = view
+        const result = await kernel(slot, prep, view, current, data.counter)
+        check(current)
+        const state = policy(slot), snapshot = deriveCurrentCompressionSnapshot(state, view.messages)
+        const correlation = structuredClone(view.messages)
+        for (const message of correlation) for (const part of message.parts) if (part.type === "text") {
+            const suffix = (part as any).metadata?.icmFloorSuffix
+            if (suffix && part.text.endsWith(suffix)) part.text = part.text.slice(0, -suffix.length)
+        }
+        prep.frame = { ...data, ...result,
+            view, classifications: classifyAsyncCallbacks(correlation),
+            classify: async () => {
+                const ids = [...new Set(input.request.messages.filter((message) => message.content.some((part) =>
+                    (part.type === "tool-call" && hostToolIs(part.name, "task")) ||
+                    (part.type === "text" && part.text.startsWith("<subagent "))))
+                    .flatMap((message) => { const id = input.sources.get(message)?.row ?? message.id; return id ? [id as SessionMessage.ID] : [] }))]
+                const raw = ids.length ? await context.bodies(input.sessionID, ids, { presented: false }) : []
+                const evidence = new Map<string, WithParts>(raw.flatMap((row) => {
+                    const mapped = mapRow(input.sessionID, row as StoredRow)
+                    if (mapped) mapped.host = { row: { id: row.id, type: row.type, metadata: row.metadata,
+                        description: typeof (row as StoredRow).description === "string" ? String((row as StoredRow).description) : undefined } }
+                    return mapped ? [[row.id, mapped] as const] : []
+                }))
+                const hydrated = correlation.map((message) => {
+                    const source = evidence.get(message.info.id)
+                    return source ? { ...message, host: source.host, parts: message.parts.map((part) => {
+                        const raw = source.parts.find((item) => item.id === part.id)
+                        return raw?.type === "tool" && part.type === "tool" ? { ...part, state: { ...part.state, metadata: (raw.state as any).metadata } } as typeof part : part
+                    }) } : message
+                })
+                return classifyAsyncCallbacks(hydrated)
+            },
+            resolveActive: () => buildManagementActiveView(state, view.messages, snapshot.raw.orderedToolCallIds),
+            canWithhold: data.canWithhold }
+        const transaction = state.overflowBoundEffects.transaction
+        state.nextRequestEstimate = prep.selected ? { count: result.figure, currency: transaction?.currency.identity ?? result.counter.kind,
+            requiresPValuation: transaction?.requiresPValuation ?? false, imageMediaTokens: result.projection?.components.imageMediaTokens ?? 0 } : null
+        return { figure: result.figure, overTrigger: !!result.projection && config.contextAwareness.overflowProtection.enabled &&
+            result.figure > result.projection.triggerThreshold }
+    }
+    const policyFigure = async (sessionID: string, request: LLMRequest): Promise<number | null> => {
+        const slot = getSlot(sessionID), prep = preparations.get(slot)
+        if (!prep?.selected) return null
+        const data = prep.request, current = () => preparations.get(slot) === prep && prep.request === data
+        const result = await kernel(slot, prep, await counting(slot, prep, request, undefined, false, current), current)
+        check(current)
+        const transaction = policy(slot).overflowBoundEffects.transaction
+        policy(slot).nextRequestEstimate = { count: result.figure, currency: transaction?.currency.identity ?? result.counter.kind,
+            requiresPValuation: transaction?.requiresPValuation ?? false, imageMediaTokens: result.projection?.components.imageMediaTokens ?? 0 }
+        return result.figure
+    }
+    const prepared: OwnerHooks["prepared"] = async (input) => {
+        const slot = getSlot(input.sessionID), prep = preparations.get(slot)
+        if (prep) prep.prepared = { assistantMessageID: input.assistantMessageID, revision: input.revision }
+        if (prep) await createReadingProvenanceHandler(new Map([[input.sessionID, policy(slot)]]))({
+            sessionID: input.sessionID, assistantMessageID: input.assistantMessageID,
+            model: { ...prep.facts.model, api: { id: prep.facts.apiModelID } },
+        })
+    }
+    const select: SelectAppliedCalls = (sessionID, input) => {
+        const state = input.kind === "application" ? input.projected : policy(getSlot(sessionID))
+        const counter = activeOrdinaryCounter(state)
+        return { counter: { kind: counter.profileId, count: (text) => counter.count(text), countBatch: (texts) => counter.countBatch(texts) },
+            suppressed: new Set(state.pendingUnrenderableBlockIds) }
+    }
+    const installation = (slot: RecordsSession, after: CountingView, projected: SessionState, delta: AccountingDelta,
+        counter: OverflowTokenCounter, flags = { withheldCredit: false, degraded: false }): AccountingInstallation | undefined => {
+        const prep = preparations.get(slot), reading = prep?.facts.reading
+        const anchor = after.messages.findLast((message) => message.info.role === "assistant")?.info
+        if (!prep?.selected || !reading || !anchor) return
+        const restored = delta.restoration?.after ?? 0
+        const base = Math.max(0, readingCount(reading) - creditAfterReading(slot.accounting!, reading, counter.kind).pre - delta.pre)
+        const post = estimatePostAnchorGrowth(projected, after.messages, { active: true, baselineCount: 0,
+            baselineUsagePct: 0, overflowReasoningCarry: 0, anchorMessageId: reading.assistantMessageID,
+            anchorCreatedAt: prep.selected.info.time?.created ?? 0 }, new Set(), counter, true, after.anchorIndex)
+        const adjustment: RemovalAdjustment = { structureRevision: GUARDED_STRUCTURE_REVISION, preCount: base + restored,
+            postCount: post, count: base + restored + post, preDelta: delta.pre, postDelta: delta.post, ...flags }
+        const local = cloneStateForValuation(projected)
+        armPostManagementBaseline(local, after.messages, adjustment.count, 0, adjustment)
+        const effects = prepareApplicationBaseline({ representation: "bound-real", totalDelta: 0, preAnchorDelta: 0,
+            postAnchorDelta: 0, credit: 0, perIntentSummaryAfter: new Map(), perIntentSiblingDelta: new Map(), removalGuard: adjustment }, local, after.messages, true)
+        return { anchor, adjustment: effects.removalGuard!, counter: counter.kind, reading, restoration: restored }
+    }
+    const value = async (input: RecordApplicationValuation, observe?: (after: ApplicationCountingObservation) => void, floor = false,
+        previous?: ScalarValuation, additional: readonly OverflowTokenCounter[] = [], current?: () => boolean): Promise<RecordApplicationValued> => {
+        check(current)
+        const sessionID = input.basis.mapped.messages[0]?.info.sessionID
+        if (!sessionID) throw new Error("ICM valuation requires an invocation-local session")
+        const slot = getSlot(sessionID), prep = preparations.get(slot)
+        if (!prep) throw new Error("ICM valuation requires the request's accounting binding")
+        if (input.basis.revision >= (slot.accounting?.expectedRevision ?? 0)) await repair(slot, input.basis.view, prep.facts.reading, current)
+        else if (slot.queueBasis !== input.basis) throw new Error("ICM application basis is not record-equivalent to the current request")
+        check(current)
+        const frame = prep.frame ?? prep.request
+        const rendered = renderApplicationViews(input, policy(slot), config, logger)
+        const beforeView = applicationCountingView(frame, rendered.before, rendered.before, frame?.revision !== input.basis.revision)
+        const afterView = applicationCountingView(frame, rendered.before, rendered.after, frame?.revision !== input.basis.revision)
+        if (!floor) for (const [view, raw] of [[beforeView, rendered.before], [afterView, rendered.after]] as const)
+            for (const message of raw) if (!message.host?.row.nativeWindow && !view.messages.some((item) => item.info.id === message.info.id)) view.messages.push(message)
+        const cuts = [prep.facts.reading, ...(!floor && prep.prepared ? [prep.prepared] : [])].filter((cut): cut is Cut => !!cut)
+        if (!cuts.length) throw new Error("ICM application has no usable reading/prepared scope; retain the queue")
+        const counters = [...new Map([input.counter, ...(frame?.counter ? [frame.counter] : []), ...additional,
+            ...previous?.scopes.map((scope) => scope.counter) ?? []].map((counter) => [counter.kind, counter])).values()]
+        await inputs(slot, prep, cuts, counters, input.basis.revision >= prep.facts.revision ? input.basis.view : undefined, current)
+        check(current)
+        const captured: ScalarValuation["scopes"] = [], deltas: AccountingDelta[] = []
+        const observations: ApplicationCountingObservation[] = []
+        let withheldCredit = false, degraded = false
+        for (const counter of counters) {
+            const scopes: NonNullable<AccountingDelta["scopes"]>[number][] = []
+            let delta: AccountingDelta = { total: 0, pre: 0, post: 0, counter: counter.kind }, primary: AccountingDelta | undefined
+            for (const cut of cuts) {
+                const partition = applicationPartition(beforeView.messages, cut, afterView.messages)
+                const inputPrices = prep.inputPrices.get(inputPriceKey(cut, counter))?.values ?? []
+                const scope = { facts: slot.accounting!, counter, reading: cut as Reading, strict: strictQuotes.has(counter),
+                    pending: pending(slot, cut, counter),
+                    anchorMessageID: partition.anchorMessageId,
+                    covered: partition.preAnchorMessageIds.size ? new Set([...partition.preAnchorMessageIds, ...partition.preAnchorSummaryCarrierIds]) : null }
+                const restore = restorationPricer({ ...scope,
+                    inputs: applicationInputPrices(inputPrices, input.beforeInputs, input.afterInputs, afterView.messages, counter) })
+                const saved = previous?.scopes.find((item) => item.cut.assistantMessageID === cut.assistantMessageID && item.cut.revision === cut.revision && item.counter.kind === counter.kind)
+                const currentCut = cut.assistantMessageID === prep.facts.reading?.assistantMessageID && cut.revision === prep.facts.reading.revision
+                const base = prep.facts.reading ? readingCount(prep.facts.reading) - creditAfterReading(slot.accounting!, prep.facts.reading, counter.kind).pre : 0
+                const priced = priceApplicationChange(policy(slot), beforeView.messages, afterView.messages, counter, partition,
+                    restore, currentCut ? base : null, saved ?? { restorationBefore: restorationPricer({ ...scope, inputs: inputPrices })(beforeView.messages) })
+                const { before, restoreBefore, removal, guard } = priced
+                if (counter === counters[0]) { withheldCredit ||= guard.withheldCredit; degraded ||= guard.degraded }
+                delta = priced.delta
+                if (cut.revision === undefined) { const pre = Math.min(0, delta.pre); delta = { ...delta, pre, post: delta.total - pre } }
+                primary ??= delta
+                captured.push({ cut, counter, before: { pre: before.pre, post: before.post }, restorationBefore: restoreBefore })
+                scopes.push({ ...cut, pre: delta.pre, post: delta.post, removal, beforePost: before.post, restoration: delta.restoration })
+                if (cut === cuts[0]) observations.push({ view: afterView, restoration: restore, delta: { ...delta, counter: counter.kind } })
+            }
+            deltas.push({ ...(primary ?? delta), counter: counter.kind, scopes })
+        }
+        const original = previous?.input ?? { effects: input.effects, state: input.finished.state }
+        const raw = deltas[0].raw ?? deltas[0], credit = Math.max(0, raw.total)
+        let effects: RecordApplicationValued["effects"] = { ...input.effects, totalDelta: raw.total, preAnchorDelta: raw.pre, postAnchorDelta: raw.post,
+            credit, removalGuard: undefined, removalAccounting: undefined }
+        // Preserve the raw report while the existing v1 install receives the
+        // conservative reading-relative occupancy, not raw removal from unseen restoration.
+        let savedCount = policy(slot).contextAwareness.lastTokenCount
+        const installed = installation(slot, afterView, rendered.afterState, deltas[0], input.counter, { withheldCredit, degraded })
+        if (installed) {
+            savedCount = installed.adjustment.count
+            effects = { ...effects, removalGuard: installed.adjustment }
+        }
+        const state = { ...input.finished.state, accumulationAnchor: accumulationAnchorFor(policy(slot), savedCount), stats: { ...input.finished.state.stats,
+            manageTokenCounter: Math.max(0, original.state.stats.manageTokenCounter - original.effects.credit + credit),
+            totalManageTokens: Math.max(0, original.state.stats.totalManageTokens - original.effects.credit + credit) } }
+        const beforeIDs = new Map(input.beforeInputs.flatMap((record) => record.kind === "replace" && record.field === "tool.input" ? [[`${record.target.messageID}\0${record.target.callID}`, record]] : []))
+        const afterIDs = new Map(input.afterInputs.flatMap((record) => record.kind === "replace" && record.field === "tool.input" ? [[`${record.target.messageID}\0${record.target.callID}`, record]] : []))
+        const transitions = previous?.transitions ?? [...new Set([...beforeIDs.keys(), ...afterIDs.keys()])].flatMap((key) => {
+            const before = beforeIDs.get(key), after = afterIDs.get(key), record = before ?? after!
+            const present = (messages: WithParts[]) => messages.some((message) => message.info.id === record.target.messageID &&
+                message.parts.some((part) => part.type === "tool" && part.callID === record.target.callID))
+            if (!present(beforeView.messages) && !present(afterView.messages)) return []
+            return before?.id === after?.id ? [] : [transitionKey(record.target.messageID, record.target.callID!, before?.id ?? null, after?.id ?? null)]
+        })
+        const delta = { ...deltas[0], inputTransitions: transitions,
+            currencies: deltas.slice(1).map((delta) => ({ ...delta, inputTransitions: transitions })) }
+        if (installed && !floor) prep.installation = { ...installed, delta }
+        check(current)
+        scalars.set(slot, { scopes: captured, input: original, transitions }) // numbers/metadata only, never raw history
+        // Publish only with a successful return, after every count/state calculation.
+        if (observe) for (const observation of observations) observe(observation)
+        return { delta, state, effects }
+    }
+    const valueApplication: ValueIcmApplication = (input, observe, current) => value(input, observe, false, undefined, [], current)
+    return {
+        preRender, project, prepared, policyFigure, select, valueApplication,
+        valueFloorApplication: (input, observe, current) => value(input, observe, true, undefined, [], current),
+        request: (slot: RecordsSession) => { const prep = preparations.get(slot); return prep?.frame ?? prep?.request },
+        getFrame: (sessionID: string) => preparations.get(getSlot(sessionID))?.frame,
+        async quote(slot, counter, remaining, valid) {
+            const prep = preparations.get(slot), data = prep?.request, start = now()
+            if (!prep || !data?.view || !(remaining > 0)) return null
+            const current = () => (!valid || valid()) && getSlot(prep.facts.sessionID) === slot && preparations.get(slot) === prep && prep.request === data &&
+                sameAccountingPresentation(slot.accounting, data.revision) && now() - start <= remaining
+            await inputs(slot, prep, [prep.facts.reading], [counter], undefined, current)
+            check(current)
+            return { view: data.view, restoration: restoration(slot, prep, data.view, counter), delta: { total: 0, pre: 0, post: 0, counter: counter.kind } }
+        },
+        finishFloor(slot, after, projected, delta, counter, state, guard) {
+            const installed = installation(slot, after, projected, delta, counter, guard && { withheldCredit: guard.withheldCredit, degraded: guard.degraded })
+            const local = cloneStateForValuation(projected), count = installed?.adjustment.count ?? local.contextAwareness.lastTokenCount
+            if (!local.contextAwareness.managementPhaseActive) enterOverflowPhase(local, count, logger)
+            return { state: { ...state, activated: local.contextAwareness.activated, initManagementUsedThisEpoch: local.initManagementUsedThisEpoch,
+                accumulationAnchor: accumulationAnchorFor(local, count) }, installation: installed }
+        },
+        adoptFloor(sessionID, installed, delta, revision) {
+            const slot = getSlot(sessionID), prep = preparations.get(slot)
+            if (!policy(slot).contextAwareness.managementPhaseActive) enterOverflowPhase(policy(slot), installed?.adjustment.count ?? policy(slot).contextAwareness.lastTokenCount, logger)
+            if (!installed) return
+            armPostManagementBaseline(policy(slot), [{ info: installed.anchor, parts: [] }], installed.adjustment.count, 0, installed.adjustment)
+            if (prep) { prep.heldThrough = revision; prep.absorbed = { ...installed, delta, revision } }
+        },
+        async tokenQuote(slot: RecordsSession, budgetRemainingMs: number, valid): Promise<AccountingTokenQuote | null> {
+            const prep = preparations.get(slot), data = prep?.request, shown = data?.view, start = now()
+            if (!prep || !data || !shown || !(budgetRemainingMs > 0) || !sameAccountingPresentation(slot.accounting, data.revision)) return null
+            const candidates: OverflowTokenCounter[] = [], p = data.counter
+            if (p && !overflowCounterForKind(p.kind)) candidates.push(p)
+            try { const ordinary = activeOrdinaryCounter(policy(slot))
+                if (ordinary.profileId !== LEGACY_BODY_PROFILE_ID) candidates.push({ kind: ordinary.profileId,
+                    count: (text) => ordinary.count(text), countBatch: (texts) => ordinary.countBatch(texts) })
+            } catch { /* No usable ordinary profile; the explicit generic quote remains available. */ }
+            candidates.push(overflowCounterForKind("claude2")!)
+            for (const source of new Map(candidates.map((counter) => [counter.kind, counter])).values()) {
+                const current = () => (!valid || valid()) && getSlot(prep.facts.sessionID) === slot && preparations.get(slot) === prep && prep.request === data && data.view === shown &&
+                    sameAccountingPresentation(slot.accounting, data.revision) && now() - start <= budgetRemainingMs
+                const counter: OverflowTokenCounter = { kind: source.kind, count: (text) => source.count(text), countBatch: (texts) => source.countBatch(texts) }
+                strictQuotes.add(counter) // A failed token quote NEVER silently degrades to bytes.
+                const cut = prep.facts.reading, old = prep.inputPrices.get(inputPriceKey(cut, counter)), facts = slot.accounting
+                const pull = (facts.appliedRevision ?? 0) > (cut?.revision ?? 0) &&
+                    (old?.activity !== facts.appliedRevision || old?.proof !== inputProof(facts, counter))
+                const measured = prep.inputReadMs
+                // Targeted AP pricing is not a whole-history CB4 read. Unknown cost
+                // admits this rare activity-triggered pull; elapsed time still gates publication.
+                if (pull && measured !== undefined && measured > budgetRemainingMs - (now() - start)) return null
+                try {
+                    await inputs(slot, prep, [cut], [counter], undefined, current)
+                    if (pull && (await context.view(prep.facts.sessionID, { presented: false })).revision !== slot.accounting?.expectedRevision) return null
+                    check(current)
+                    const restore = restoration(slot, prep, shown, counter)
+                    applicationPrice(policy(slot), shown.messages, counter, applicationPartition(shown.messages, cut))
+                    check(current)
+                    return { counter, basis: source.kind === "claude2" ? "generic-token-estimate" : "profile", view: shown,
+                        restoration: (messages) => { const n = restore(messages); check(current); return n },
+                        valueApplication: (input, observe, guard) => { check(current); if (input.basis.revision !== input.basis.view.revision ||
+                             (!sameAccountingPresentation(slot.accounting, input.basis.revision) && input.basis !== slot.queueBasis)) throw new Error("ICM token quote basis moved")
+                             return value(input, observe, true, undefined, [counter], () => current() && (!guard || guard())) } }
+                } catch (error) { if (!current()) return null; logger.debug("ICM token quote unavailable", { error: String(error) }) }
+            }
+            return null
+        },
+        async readBasis(slot: RecordsSession, budgetRemainingMs: number, valid): Promise<PolicyBasis | null> {
+            const start = now(), id = policy(slot).sessionId, measured = slot.lastPolicyReadMs
+            if (!id || !(budgetRemainingMs > 0) || measured === null || !Number.isFinite(measured) || measured < 0 || measured > budgetRemainingMs) return null
+            const prep = preparations.get(slot), head = Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0)
+            const current = () => (!valid || valid()) && getSlot(id) === slot && preparations.get(slot) === prep &&
+                Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0) === head && now() - start <= budgetRemainingMs
+            const result = await readPolicyView(context, id as Session.ID, slot, config, logger, undefined, current)
+            return now() - start <= budgetRemainingMs ? result.basis : null
+        },
+        async revalue(sessionID: string, view: View) {
+            const slot = getSlot(sessionID), previous = scalars.get(slot)
+            if (!previous) throw new Error("ICM correction has no original scalar valuation")
+            const fresh = await readPolicyView(context, sessionID as Session.ID, slot, config, logger)
+            if (fresh.basis.revision !== view.revision) throw new Error("ICM correction basis moved")
+            const inputs = fresh.basis.policyGraph.appliedInputs.flatMap((entry) => !entry.masked && entry.record ? [entry.record] : [])
+            const valued = await value({ basis: fresh.basis, finished: { graph: policy(slot).outputAuthority,
+                regions: policy(slot).manage.regionRevisions, state: slot.ownerState },
+                counter: previous.scopes[0].counter, effects: previous.input.effects, beforeInputs: inputs, afterInputs: inputs }, undefined, false, previous)
+            scalars.delete(slot)
+            return { state: valued.state, delta: valued.delta }
+        },
+        async reconcile(sessionID: string, view: View, reading?: Reading) {
+            const slot = getSlot(sessionID)
+            await repair(slot, view, reading)
+            const prep = preparations.get(slot)
+            if (prep) { prep.frame = undefined; prep.request = undefined; prep.inputPrices.clear(); prep.prepared = undefined }
+            scalars.delete(slot)
+        },
+        /** Caller forwards accepted OWN commits with their known author position.
+         * Missing metadata deliberately leaves the revision gate to perform repair. */
+        observeCommit(sessionID: string, batch: Parameters<ContextDomain["commit"]>[1], result: Awaited<ReturnType<ContextDomain["commit"]>>, authorSeq: number,
+            carrierAnchors: ReadonlyMap<string, number> = new Map()) {
+            if (!result.ok) return
+            const slot = getSlot(sessionID)
+            if (slot.queueBasis && slot.queueBasis.revision < result.revision && (batch.records.length || batch.retire?.length || batch.supersede?.length)) slot.queueBasis = null
+            if (batch.records.some((record) => record.kind === "carrier" && !carrierAnchors.has(record.id))) return
+            observeAccountingCommit(slot, { ...batch, revision: result.revision, authorSeq, deltaStale: !!result.normalized?.length },
+                batch.records.flatMap((record) => record.kind === "carrier" && carrierAnchors.has(record.id) ?
+                    [{ id: record.id, revision: result.revision, anchorSeq: carrierAnchors.get(record.id)! }] : []),
+                [...batch.retire ?? [], ...result.closure ?? []])
+            if (slot.accounting?.expectedRevision === result.revision) {
+                if (batch.records.length || batch.retire?.length || batch.supersede?.length || "labels" in batch)
+                    slot.accounting.presentationRevision = result.revision
+                const ap = batch.records.filter((record) => (record.meta as any)?.kind === "applied-call")
+                if (ap.length || (batch.retire ?? []).some((id) => slot.accounting!.appliedIDs?.has(id))) slot.accounting.appliedRevision = result.revision
+                for (const record of ap) slot.accounting.appliedIDs?.add(record.id)
+                for (const edge of batch.supersede ?? []) for (const id of edge.ids) slot.accounting.effects?.delete(id)
+                for (const record of batch.records) if ((record.kind === "replace" || record.kind === "dropItem") && (record.meta as any)?.kind !== "applied-call")
+                    slot.accounting.effects?.set(record.id, { revision: result.revision, target: { ...record.target,
+                        field: record.kind === "dropItem" ? "item" : record.field } })
+            }
+            if ("labels" in batch && slot.accounting) observeAccountingTemplate(slot.accounting, batch.labels ?? null, batch.base, batch.state)
+        },
+        /** Use as the reconciler/bridge's activity notification, never as a charge ledger. */
+        applied(sessionID: Session.ID, plan?: AppliedCallPlan, revision?: number) {
+            const slot = getSlot(sessionID), prep = preparations.get(slot)
+            if (revision !== undefined && slot.queueBasis && slot.queueBasis.revision < revision && plan && (plan.records.length || plan.retire.length)) slot.queueBasis = null
+            if (prep) {
+                if (!plan || plan.records.length || plan.retire.length) prep.inputPrices.clear()
+                if (revision !== undefined && prep.installation) { prep.heldThrough = revision; prep.absorbed = { ...prep.installation, revision } }
+                prep.installation = undefined
+            }
+            if (slot.accounting && revision !== undefined && plan && (plan.records.length || plan.retire.length)) slot.accounting.appliedRevision = revision
+        },
+    }
+}

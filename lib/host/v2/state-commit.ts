@@ -34,7 +34,14 @@ export function encodeIcmV2StateForSession(
     sessionID: Session.ID,
     state: IcmV2State,
 ): EncodedIcmV2State {
-    return encodeIcmV2State({ ...state, writerSessionID: sessionID })
+    return encodeIcmV2State({
+        ...state,
+        writerSessionID: sessionID,
+        // Never turn an unnormalized foreign label datum into local proof.
+        ...(state.writerSessionID === sessionID
+            ? {}
+            : { labelTemplateBase: null, labelTemplateHash: null }),
+    })
 }
 
 /**

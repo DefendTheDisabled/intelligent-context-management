@@ -81,8 +81,9 @@ import {
 } from "../token-utils"
 import { markPersistPending } from "../state/persistence"
 import { recordAccumulationZeroing } from "../state/accumulation-zeroing"
+import { hostToolView as storedHostToolView, configuredTool, semanticToolInList } from "../host/tool-binding"
 
-const TOOL_RESULT_OVERHEAD = 65
+export const TOOL_RESULT_OVERHEAD = 65
 /**
  * The per-message framing allowance, and it is EXPORTED rather than copied.
  *
@@ -183,7 +184,7 @@ interface OverflowRegionCandidate extends OverflowCandidateBase {
     replacementText: string
 }
 
-type OverflowCandidate = OverflowToolCandidate | OverflowRegionCandidate
+export type OverflowCandidate = OverflowToolCandidate | OverflowRegionCandidate
 
 interface CandidateGroup {
     tier: OverflowRecoveryTier
@@ -1512,7 +1513,7 @@ export function projectOverflow(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter?: OverflowTokenCounter,
-    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number } = {},
+    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number; actualPresentation?: boolean; anchorIndex?: number } = {},
 ): OverflowProjection | null {
     observeAppliedCallFirstTransform(state, config)
     const cfg = getOverflowConfig(config)
@@ -1540,7 +1541,15 @@ export function projectOverflow(
         compressionOmittedMessageIds,
         baseTokens,
         overflowCounter,
+        appliedCalls.anchorIndex,
     )
+    // CP-ctx-074 R-69: v2 prices labels and the allow tail already present in
+    // the canonical request. Only their two v1 stand-ins disappear; framing,
+    // media, reasoning and the independent recovery margins are unchanged.
+    if (appliedCalls.actualPresentation) {
+        components.futureIcmInjection = 0
+        components.messageIdTags = 0
+    }
     const projected =
         components.baseTokens +
         components.reasoningCarry + // §2.5: exact reasoning added back EXACTLY ONCE
@@ -1565,7 +1574,7 @@ function emptyResult(baseTokens: number, boundary: number): OverflowProtectionRe
     }
 }
 
-function enterOverflowPhase(state: SessionState, projectedAfter: number, logger: Logger): void {
+export function enterOverflowPhase(state: SessionState, projectedAfter: number | null, logger: Logger): void {
     if (state.assessmentCheckpointActive) {
         state.assessmentCheckpointActive = false
         state.assessmentStepCounter = 0
@@ -1577,8 +1586,10 @@ function enterOverflowPhase(state: SessionState, projectedAfter: number, logger:
     state.managementPhaseEntryThisStep = true
     state.phaseReason = "overflow"
     state.accumulationCounter = 0
-    state.accumulationAnchor = projectedAfter
-    state.accumulationNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
+    if (projectedAfter !== null) {
+        state.accumulationAnchor = projectedAfter
+        state.accumulationNeedsDerive = false // CP-ctx-068 R2: a known re-zeroing cancels a pending rebuild
+    }
     state.initManagementUsedThisEpoch = false
     // R41 Phase A: recorded in the state this entry mutates (a local candidate is not a publication).
     recordAccumulationZeroing(state, "capacity-entry")
@@ -1925,8 +1936,9 @@ function estimateCurrentProjection(
     compressionOmittedMessageIds: ReadonlySet<string>,
     baseTokens: number,
     counter: OverflowTokenCounter,
+    anchorIndex?: number,
 ): ProjectionComponents {
-    const anchorIdx = resolveOverflowAnchorIndex(state, messages)
+    const anchorIdx = anchorIndex ?? resolveOverflowAnchorIndex(state, messages)
     const {
         tokens: postReadingGrowth,
         imageMediaTokens,
@@ -2151,15 +2163,15 @@ function buildOverflowWarnings(outcome: OverflowOutcome): OverflowWarning[] {
 }
 
 function classifyRecoveryTier(
-    tool: string,
+    semantic: string,
     cfg: PluginConfig["contextAwareness"]["overflowProtection"],
 ): OverflowRecoveryTier {
-    if (STORAGE_ONLY_TOOLS.has(tool)) return "storage-only"
-    if (cfg.reRunSafeTools.includes(tool)) return "rerun-safe"
+    if (STORAGE_ONLY_TOOLS.has(semantic)) return "storage-only"
+    if (semanticToolInList(cfg.reRunSafeTools, semantic)) return "rerun-safe"
     return "caution"
 }
 
-function collectCandidates(
+export function collectCandidates(
     state: SessionState,
     config: PluginConfig,
     messages: WithParts[],
@@ -2170,7 +2182,6 @@ function collectCandidates(
 ): OverflowCandidate[] {
     const out: OverflowCandidate[] = []
     const overflowConfig = getOverflowConfig(config)
-    const excluded = new Set(overflowConfig.excludedTools)
     const transaction = state.overflowBoundEffects?.transaction
     const floorIdx = findReachFloorIndex(
         state,
@@ -2195,7 +2206,7 @@ function collectCandidates(
     // Still paid only when `task` can actually be withheld, and only inside candidacy, which runs
     // only after the projection has already crossed the trigger. Where the caller supplies the
     // verdict this costs nothing; where it does not, the resolver classifies at most once.
-    const classifications = excluded.has(ASYNC_REGION_LOGICAL_TOOL)
+    const classifications = semanticToolInList(overflowConfig.excludedTools, ASYNC_REGION_LOGICAL_TOOL)
         ? undefined
         : resolveClassifications()
     for (let i = floorIdx; i < messages.length; i++) {
@@ -2223,7 +2234,7 @@ function collectCandidates(
             if (state.overflowWithheldCallIds.has(p.callID)) continue
             const form = resolveActive().get(p.callID)
             if (!form || !candidateOverflowRecoverable(form)) continue
-            if (excluded.has(p.tool) || hasAttachmentOutput(p)) continue
+            if (configuredTool(overflowConfig.excludedTools, p.tool) || hasAttachmentOutput(p)) continue
             // §8 side (b): count BOTH the candidate output AND its replacement notice with the
             // SAME provider counter — they form netSaved = output − notice, subtracted directly from
             // the projection (also provider-counted), so a tokenizer mismatch would make the
@@ -2241,7 +2252,7 @@ function collectCandidates(
                 continue
             }
             const outputTokens = outputAttempt.value
-            const tier = classifyRecoveryTier(p.tool, overflowConfig)
+            const tier = classifyRecoveryTier(storedHostToolView(p.tool, undefined).tool, overflowConfig)
             const noticeAttempt = tryCount(
                 counter,
                 buildOverflowReplacementNotice(p.callID, {
@@ -2508,7 +2519,7 @@ function hasAttachmentOutput(part: any): boolean {
     return getToolAttachments(part).length > 0
 }
 
-function selectCandidates(
+export function selectCandidates(
     candidates: OverflowCandidate[],
     neededTokens: number,
     cfg: PluginConfig["contextAwareness"]["overflowProtection"],

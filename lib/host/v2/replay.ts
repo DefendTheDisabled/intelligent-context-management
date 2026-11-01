@@ -1,8 +1,6 @@
 import type { StoredRow } from "./evidence"
-// TODO(C-11): replay eligibility consumes Core's serving-model facts, not P's converter.
-
-/** U/A to-llm-message.ts: row-wide, not just the reasoning part being inspected. */
-export function reasoningAsText(row: StoredRow): boolean {
+/** 56e72bb8c8 to-llm-message.ts: row-wide, DROP rather than demote. */
+export function dropsReasoning(row: StoredRow): boolean {
     return (
         row.error !== undefined ||
         (Array.isArray(row.content) &&
@@ -14,6 +12,10 @@ export function reasoningAsText(row: StoredRow): boolean {
             ))
     )
 }
+
+/** Kept for the raw evidence adapter's echo-stripping flag. Native reasoning is
+ * never demoted to ordinary text; raw evidence itself is deliberately untouched. */
+export function reasoningAsText(_row: StoredRow): boolean { return false }
 
 /** Stored native OpenAI Responses item, not v1's SDK providerOptions spelling. */
 export function encryptedPayload(part: any): string | undefined {

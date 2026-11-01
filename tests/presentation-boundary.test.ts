@@ -35,20 +35,20 @@ import ts from "typescript"
  * violation, requiring opposite results. Resemblance is the point: `const messages: string[]`
  * pushed with a template literal LOOKS exactly like a message append to a syntactic scan.
  *
- * WHAT IT DOES NOT SEE. A gate's scope is part of its result, so both known gaps are stated
- * here rather than left for a reader to infer from a green run. Each is safe today by where
- * its sites happen to sit, not by anything this file asserts:
+ * WHAT IT DOES NOT SEE. This is the R1–R4 syntax census below and the separate R5
+ * constructor census, not an ownership/type/alias analysis or a list of every possible
+ * write. A green run does not establish whole-valuation purity. In particular:
  *
  *   1. WHOLESALE PART-ARRAY REPLACEMENT — `msg.parts = [...]`. R3 sees `.parts.push(...)`,
  *      never assignment to `.parts` itself. This is canonical message-STRUCTURE mutation and
  *      falls outside §4.16's three presentation classes.
  *
- *   2. TOOL-INPUT MUTATION — the question/error scrubs and CP-ctx-077's authoring-input
- *      placeholders. R1 matches only `<chain>.state.output = ...`. These writes live in
- *      CANONICAL: `active-representation.ts#withScrubbedQuestions`, `#withScrubbedErrorInputs`
- *      and `#withAppliedCallPlaceholders` (copy-on-write), rendered by `applyManagement` — so
- *      AM-6's first sentence holds by their location, and an input scrub added
- *      anywhere else under `lib/` would change nothing this file observes.
+ *   2. INPUT AND RECEIVER ALIASES — R1 matches output, not tool input; R4 requires a
+ *      part-shaped receiver name. Neither follows aliases. Canonical input scrubs remain
+ *      copy-on-write, while v2 valuation also overlays detached input copies outside the
+ *      materializer. Their ownership needs source review and writable-input regressions,
+ *      not an inference from this gate. Borrowed input/evidence references are not made
+ *      universally immutable by listing the function that currently does not write them.
  *
  * A rule for (2) was considered and deliberately NOT added, on this file's own standard.
  * The existing scrubs mutate through an ALIAS (`const input = part.state.input; ...;
@@ -85,6 +85,19 @@ const POLICY_VIEW = [
     "lib/host/v2/policy-view.ts#applyFrozen",
     // Q-AF's detached shadow keeps Core's empty checkpoint frame; no policy text is authored here.
     "lib/host/v2/policy-view.ts#blankSummaryFrame",
+]
+
+/** M2a's invocation-local counting/counterfactual views never become the provider
+ * request. Each receiver was source-audited; mutable policy-container isolation has
+ * separate runtime tests. Exact functions/counts, never a host/v2 file exemption. */
+const COUNTING_VALUATION = [
+    "lib/host/v2/canonical-counting.ts#canonicalCountingView",
+    "lib/host/v2/application-accounting.ts#render",
+    "lib/host/v2/application-accounting.ts#applicationCountingView",
+    "lib/host/v2/accounting.ts#project",
+    "lib/host/v2/accounting.ts#value",
+    // Withholding valuation writes only cloneView's detached message/part tree.
+    "lib/host/v2/floor.ts#replaceIn",
 ]
 
 function sourceFiles(directory: string): string[] {
@@ -250,6 +263,7 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
         const offenders = [...new Set(scan(findMutationsInSource))]
             .filter((entry) => !PRE_MATERIALIZATION.includes(entry))
             .filter((entry) => !POLICY_VIEW.includes(entry))
+            .filter((entry) => !COUNTING_VALUATION.includes(entry))
             .filter((entry) => !CANONICAL.includes(entry.split("#")[0]))
 
         assert.deepEqual(
@@ -261,8 +275,15 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
 
     it("pins the exact mutation sites, with counts", () => {
         assert.deepEqual(tally(scan(findMutationsInSource)), [
+            // --- detached counting/valuation, not provider-presentation authorities ---
+            "lib/host/v2/accounting.ts#project×1",
+            "lib/host/v2/accounting.ts#value×1",
+            "lib/host/v2/application-accounting.ts#applicationCountingView×1",
+            "lib/host/v2/application-accounting.ts#render×5",
+            "lib/host/v2/canonical-counting.ts#canonicalCountingView×8",
             "lib/host/v2/evidence.ts#mapRows×2",
             "lib/host/v2/evidence.ts#mapRow×3",
+            "lib/host/v2/floor.ts#replaceIn×2",
             "lib/host/v2/policy-view.ts#applyFrozen×3",
             "lib/host/v2/policy-view.ts#blankSummaryFrame×1",
             "lib/host/v2/policy-view.ts#cleanSources×2",
