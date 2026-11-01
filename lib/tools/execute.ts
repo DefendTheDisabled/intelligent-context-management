@@ -433,10 +433,15 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             throw error
                         }
                     },
-                    persist: async ({ projected, effects, authorCallID }: ExplicitQueueCandidate) => {
+                    persist: async (candidate: ExplicitQueueCandidate) => {
+                        const { projected, effects, authorCallID } = candidate
                         if (ctx.commitPolicyGraph) {
-                            await ctx.commitPolicyGraph({ sessionID: sessionId, projected, effects,
+                            const committed = await ctx.commitPolicyGraph({ sessionID: sessionId, projected, effects,
                                 authorMessageID: toolCtx.messageID, callID: authorCallID ?? "", basis: policyView?.basis })
+                            // The v2 accounting kernel valued the application Core ACCEPTED. `install` reads
+                            // `candidate.effects` after this returns, so the live state and the report carry
+                            // that valuation, not the prepared one. A void result (v1 mocks) leaves it alone.
+                            if (committed) candidate.effects = committed.effects
                             return
                         }
                         // `saveSessionState` never rejects, so its boolean IS the signal — but

@@ -47,6 +47,7 @@ import type { MeasureMessageTokens } from "../state/staged-queue"
 import { isStepProtected, stepChronology } from "../state/utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { activeOrdinaryCounter, countBody, selectedBodyCounter } from "../state/ordinary-accounting"
+import { isSummaryCompaction } from "../host/v2/source"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import { replaysEncrypted, replayedReasoning, reasoningAmountTokens, selectReplayedRequestModel } from "../messages/replayed-reasoning"
 import type { ReplayedReasoning, ReplayedRequestModel } from "../messages/replayed-reasoning"
@@ -1291,7 +1292,7 @@ export function collectRemovedMass(
         ) {
             continue
         }
-        msgCount++
+        if (!isSummaryCompaction(msg)) msgCount++ // Q-AF removes As text, never the physical wrapper/frame.
         if (replaysEncrypted(msg, requestModel)) reasoning.push(replayedReasoning(msg))
         const parts = Array.isArray(msg.parts) ? msg.parts : []
         for (const part of parts) {

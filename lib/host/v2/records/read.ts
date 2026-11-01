@@ -11,7 +11,11 @@ import type {
     OutputAuthorityCandidateGraph,
 } from "../../../state/output-authority-candidate-graph"
 import { validateOutputAuthorityCandidateGraph } from "../../../state/output-authority-candidate-graph"
-import { buildRawMessageIndex } from "../../../messages/active-representation"
+import {
+    buildRawMessageIndex,
+    deriveAppliedCallIndex,
+    type AppliedCallGraph,
+} from "../../../messages/active-representation"
 import {
     computeCandidateRecordIntegrity,
     computeOriginMigrationFingerprint,
@@ -24,8 +28,11 @@ import {
     type AsyncRegionJournal,
     type AsyncRegionTargetEvidenceStore,
     classifyAsyncCallbacks,
+    admitStructuralCandidate,
 } from "../../../messages/async-task-return"
+import { nativeCallbackSpan } from "../async"
 import type { MappedRows } from "../evidence"
+import { isSummaryCompaction } from "../source"
 import type { CoreRecordView, CoreView } from "./types"
 import { RecordMeta, type IcmRecordMeta } from "./meta"
 import { CoreRecordReadRefusal } from "./errors"
@@ -37,6 +44,87 @@ export interface RecordGraph {
     carriers: Map<number, string>
     appliedInputs: CoreRecordView[]
     withholding: CoreRecordView[]
+}
+
+/** CP-077 needs historical products and their staging rows, not source-history
+ * presentation. Masks are included; Core retirement alone removes this evidence. */
+export function readAppliedCallEvidence(
+    view: CoreView,
+    mapped: MappedRows,
+    sourceText: ReadonlyMap<string, string>,
+) {
+    const records: AppliedCallGraph["records"][number][] = []
+    const revisions: Record<string, { revisions: ToolRevision[] }> = {}
+    for (const entry of view.records) {
+        if (entry.retired) continue
+        try {
+            const meta = RecordMeta.parse(entry.meta),
+                record = entry.record
+            if (!meta.authored) continue
+            if (!record) throw new Error("ICM applied evidence body missing")
+            if (meta.kind === "exact-compress" && record.kind === "carrier") {
+                if (!meta.blockId) throw new Error("ICM applied block identity missing")
+                records.push({
+                    kind: "exact-compress",
+                    createdBlockId: meta.blockId,
+                    authoredKey: authoredAt(mapped, meta.authored.seq, meta.authored.callId),
+                    commit: { kind: "legacy-unanchored" },
+                })
+            } else if (
+                meta.source === "extract-distill" &&
+                meta.form === "extract-distill" &&
+                record.kind === "replace" &&
+                typeof record.value === "string"
+            ) {
+                let product = record.value
+                if (record.field === "text") {
+                    const target = mapped.messages.find(
+                        (message) => message.info.id === record.target.messageID,
+                    )
+                    if (!target) throw new Error("ICM applied text target missing")
+                    const rawText = sourceText.get(record.target.messageID)
+                    if (rawText === undefined) throw new Error("ICM applied text source missing")
+                    const admitted = admitStructuralCandidate(target, target.parts[0])
+                    const span =
+                        meta.bodyStart !== undefined && meta.bodyEnd !== undefined
+                            ? { bodyStart: meta.bodyStart!, bodyEnd: meta.bodyEnd! }
+                            : (target.host && nativeCallbackSpan(target.host.row, rawText)) ||
+                              (admitted.kind === "admitted" ? admitted.envelope : null)
+                    if (!span) throw new Error("ICM applied text span missing")
+                    if (
+                        span.bodyEnd < span.bodyStart ||
+                        span.bodyEnd > rawText.length ||
+                        !record.value.startsWith(rawText.slice(0, span.bodyStart)) ||
+                        !record.value.endsWith(rawText.slice(span.bodyEnd))
+                    )
+                        throw new Error(
+                            "ICM applied text span does not preserve its source envelope",
+                        )
+                    product = record.value.slice(
+                        span.bodyStart,
+                        record.value.length - (rawText.length - span.bodyEnd),
+                    )
+                }
+                revisions[entry.id] = {
+                    revisions: [
+                        {
+                            source: "extract-distill",
+                            representation: { kind: "extract-distill", text: product },
+                            authoredKey: authoredAt(
+                                mapped,
+                                meta.authored.seq,
+                                meta.authored.callId,
+                            ),
+                            commit: { kind: "legacy-unanchored" },
+                        },
+                    ],
+                }
+            }
+        } catch (error) {
+            throw new CoreRecordReadRefusal(entry.id, entry.kind, error)
+        }
+    }
+    return deriveAppliedCallIndex({ records, outputs: { revisions } }, {}, () => true)
 }
 export function authoredAt(mapped: MappedRows, seq: number, callId: string): AuthoredMutationKey {
     const message = mapped.bySeq.get(seq)
@@ -110,6 +198,14 @@ export function readRecordGraph(
     entries: readonly CoreRecordView[] = view.records,
 ): RecordGraph {
     const live = entries.filter((entry) => !entry.retired)
+    const retiredCarriers = new Set(
+        view.records
+            .filter((entry) => entry.kind === "carrier" && entry.retired)
+            .map((entry) => entry.id),
+    )
+    // A projection can omit a healthy carrier. Only Core's actual retirement makes a unit orphaned.
+    const orphaned = (entry: CoreRecordView) =>
+        entry.unit !== undefined && retiredCarriers.has(entry.unit)
     const parsed = new Map(
         live.map((entry) => {
             try {
@@ -144,8 +240,29 @@ export function readRecordGraph(
     const removedBlocks = new Set<number>()
     const byBlock = new Map<number, CandidateCompressionRecord>()
     const omitsByUnit = new Map<string, Set<string>>()
+    const summaryHides = new Set<string>()
+    const summaryRows = new Set(mapped.messages.filter(isSummaryCompaction).map((m) => m.info.id))
+    for (const entry of live) {
+        const record = entry.record!
+        if (record.kind !== "replace" || parsed.get(entry.id)!.kind !== "exact-compress") continue
+        if (
+            !entry.unit ||
+            record.field !== "text" ||
+            record.value !== "" ||
+            record.target.ordinal !== undefined ||
+            !summaryRows.has(record.target.messageID)
+        )
+            throw new CoreRecordReadRefusal(
+                entry.id,
+                entry.kind,
+                new Error(
+                    'ICM summary hide requires a linked text replacement on a completed non-window checkpoint, with value "" and no ordinal',
+                ),
+            )
+        summaryHides.add(entry.id)
+    }
     for (const entry of live)
-        if (entry.kind === "omit" && entry.unit) {
+        if ((entry.kind === "omit" || summaryHides.has(entry.id)) && entry.unit) {
             const ids = omitsByUnit.get(entry.unit) ?? new Set<string>()
             for (const id of entry.targets) ids.add(foldedParents.get(id) ?? id)
             omitsByUnit.set(entry.unit, ids)
@@ -154,9 +271,18 @@ export function readRecordGraph(
         [...new Set(ids)].sort(
             (a, b) => (raw.messageIndexById.get(a) ?? 0) - (raw.messageIndexById.get(b) ?? 0),
         )
+    const floor = new Set(
+        live
+            .filter(
+                (entry) =>
+                    (entry.kind === "omit" || summaryHides.has(entry.id)) &&
+                    (!entry.unit || (orphaned(entry) && !entry.masked)),
+            )
+            .map((entry) => entry.id),
+    )
     const priorOmitted = new Set<string>(
         live
-            .filter((entry) => entry.kind === "omit" && !entry.unit)
+            .filter((entry) => floor.has(entry.id))
             .flatMap((entry) => entry.targets.map((id) => foldedParents.get(id) ?? id)),
     )
     const rowID = (seq: number): string => {
@@ -195,8 +321,8 @@ export function readRecordGraph(
             const record = entry.record!,
                 meta = parsed.get(entry.id)!
             // Recoverable notices have target lifetime, not the ordinary commit's author.
-            if (record.kind === "omit") {
-                if (!entry.unit)
+            if (record.kind === "omit" || summaryHides.has(entry.id)) {
+                if (floor.has(entry.id))
                     graph.legacyCompressedMessageIds.push(
                         ...entry.targets.map((id) => foldedParents.get(id) ?? id),
                     )
@@ -210,10 +336,12 @@ export function readRecordGraph(
                 withholding.push(entry)
                 continue
             }
+            // A live hide of an already retired carrier is Core's no-op, not a forged bN removal.
+            if (record.kind === "hideCarrier" && retiredCarriers.has(record.carrier)) continue
             const commit: CommitBoundary =
                 meta.kind === "legacy-compress" ||
                 (meta.kind === "tool" && !meta.authored && meta.source !== "compress-induced") ||
-                (meta.source === "compress-induced" && !entry.unit)
+                (meta.source === "compress-induced" && (!entry.unit || orphaned(entry)))
                     ? { kind: "legacy-unanchored" }
                     : boundaryAt(view, entry, mapped, meta.executor)
             const authoredKey =
@@ -221,9 +349,15 @@ export function readRecordGraph(
             if (record.kind === "carrier") {
                 if (!meta.blockId) throw new Error("ICM carrier identity missing")
                 const consumedBlocks = edges(entry)
+                const start = meta.range && mapped.bySeq.get(meta.range.startSeq)
                 const common = {
                     createdBlockId: meta.blockId,
-                    anchorMessageId: record.anchor,
+                    anchorMessageId:
+                        start &&
+                        isSummaryCompaction(start) &&
+                        omitsByUnit.get(entry.id)?.has(start.info.id)
+                            ? start.info.id
+                            : record.anchor,
                     storedSummary: record.text,
                     consumedBlocks,
                     commit,
@@ -328,6 +462,7 @@ export function readRecordGraph(
                             parsed.get(item.id)!.blockId !== meta.blockId
                         )
                             return []
+                        if (retiredCarriers.has(item.record.carrier)) return []
                         const target = built.get(item.record.carrier)
                         if (
                             !target ||
@@ -382,6 +517,12 @@ export function readRecordGraph(
                 }
                 const key = asyncRegionKey(target),
                     rawText = (message.parts[0] as any).text as string
+                if (
+                    (meta.bodyStart !== undefined &&
+                        meta.bodyStart !== classification.value.bodyStart) ||
+                    (meta.bodyEnd !== undefined && meta.bodyEnd !== classification.value.bodyEnd)
+                )
+                    throw new Error("ICM region span does not resolve")
                 const body = record.value.slice(
                     classification.value.bodyStart,
                     record.value.length - (rawText.length - classification.value.bodyEnd),

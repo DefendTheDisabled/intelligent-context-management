@@ -54,6 +54,7 @@ import { getFilePathsFromParameters } from "../lib/protected-file-patterns"
 import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { CoreRecordReadRefusal, CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { commitIcmV2State } from "../lib/host/v2/state-commit"
 import {
     classifyAsyncCallbacks,
@@ -1228,6 +1229,7 @@ test("T-COMP-6/7 fresh state-only base and invocation-local basis; explicit refu
     assert.equal(state.policy!.stagedOps, retained)
     assert.equal(state.ownerState, oldOwner)
     const bridge = recordsToolBridge(core.domain, () => state, config(), logger, {
+        ...recordTestPolicy,
         revalue: noNormalization,
     })
     state.queueBasis = before.basis
@@ -1514,37 +1516,43 @@ test("T-COMP-1/2 every supported v1 form compiles and round-trips through Core, 
             }
 })
 
-test("T-COMP-2 dropItem drops an otherwise empty row, not its neighbor", async () => {
-    const rows = sourceRows()
-    rows[1] = row(2, "body", "assistant", { content: [tool("call_body_123", "edit")] })
-    const core = await setup(rows),
-        state = slot(),
-        current = await readPolicyView(core.domain, SESSION, state, config(), logger)
-    const finished = finishedOutput(current.basis, state, { kind: "prune" })
-    assert.equal(
-        (
-            await commitFinishedGraph(
-                core.domain,
-                SESSION,
-                state,
-                current.basis,
-                finished,
-                author,
-                { revalue: noNormalization },
-            )
-        ).result.ok,
-        true,
-    )
-    const round = await equality(core, state)
-    assert.equal(
-        round.messages.some((message) => message.info.id === id("body")),
-        false,
-    )
-    assert.equal(
-        round.messages.some((message) => message.info.id === id("stage")),
-        true,
-    )
-})
+for (const labels of [false, true])
+    test(`T-COMP-2 dropItem ${labels ? "keeps a label-only" : "drops an empty"} row, not its neighbor`, async () => {
+        const rows = sourceRows()
+        rows[1] = row(2, "body", "assistant", { content: [tool("call_body_123", "edit")] })
+        const core = await setup(rows, labels),
+            state = slot(),
+            current = await readPolicyView(core.domain, SESSION, state, config(), logger)
+        const finished = finishedOutput(current.basis, state, { kind: "prune" })
+        assert.equal(
+            (
+                await commitFinishedGraph(
+                    core.domain,
+                    SESSION,
+                    state,
+                    current.basis,
+                    finished,
+                    author,
+                    { revalue: noNormalization },
+                )
+            ).result.ok,
+            true,
+        )
+        const round = await equality(core, state)
+        assert.equal(
+            round.messages.some((message) => message.info.id === id("body")),
+            labels,
+        )
+        assert.equal(
+            round.messages.some((message) => message.info.id === id("stage")),
+            true,
+        )
+        assert.deepEqual(
+            round.basis.view.rows.map((row) => [row.id, row.ordinal]),
+            current.basis.view.rows.map((row) => [row.id, row.ordinal]),
+            "dropItem never shifts the row's or its neighbors' ordinals",
+        )
+    })
 
 test(
     "T-PV-1 tool output with file attachment preserves v1's complete presentation",

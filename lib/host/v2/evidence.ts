@@ -30,6 +30,22 @@ export interface MappedRows {
     readonly companions: ReadonlyMap<string, string>
     readonly skippedCompanions: ReadonlySet<number>
     readonly unparsedShells: readonly string[]
+    /** Request-local source facts for Core's carrier-anchor settlement rule. */
+    readonly unsettled: ReadonlySet<string>
+}
+// C0 validate.ts::settled: completion alone is insufficient while a tool is running.
+function settledAnchor(row: StoredRow): boolean {
+    // Decoded Core bodies already satisfy the host's per-type field schema.
+    const content = row.content as readonly { type: string; state: { status: string } }[]
+    if (row.type === "assistant")
+        return (
+            row.time?.completed !== undefined &&
+            content.every(
+                (item) =>
+                    item.type !== "tool" || ["completed", "error"].includes(item.state.status),
+            )
+        )
+    return (row.type !== "shell" && row.type !== "compaction") || row.status !== "running"
 }
 const zero = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
 const base = (sessionID: string, row: StoredRow) => ({ sessionID, messageID: row.id })
@@ -248,7 +264,10 @@ export function mapRow(
                     ...(row.error
                         ? {
                               error: {
-                                  name: "UnknownError",
+                                  name:
+                                      (row.error as any).type === "aborted"
+                                          ? "MessageAbortedError"
+                                          : "UnknownError",
                                   data: { message: String((row.error as any).message ?? "") },
                               },
                           }
@@ -257,18 +276,34 @@ export function mapRow(
                 parts,
             }
         }
-        case "compaction":
-            return row.status === "completed"
-                ? user([
-                      {
-                          ...base(sessionID, row),
-                          id: `${row.id}#compaction`,
-                          type: "compaction",
-                          auto: row.reason === "auto",
-                      },
-                      text(sessionID, row, 0, String(row.summary ?? "")),
-                  ])
-                : undefined
+        case "compaction": {
+            if (row.status !== "completed") return undefined
+            if (!object(row.native) || row.native.messages === undefined) {
+                // R-68: the one Core ref is As. Core population/lifecycle already
+                // own the marker's detection duties; no phantom user/ref/step.
+                const summary = mapRow(sessionID, {
+                    ...row,
+                    type: "assistant",
+                    agent: "compaction",
+                    model: row.model ?? { providerID: "", id: "" },
+                    content: [{ type: "text", text: String(row.summary ?? "") }],
+                    time: { ...row.time, completed: row.time!.created },
+                    finish: "stop",
+                })!
+                Object.assign(summary.info, { summary: true, finish: "stop" })
+                summary.parts = summary.parts.filter((part) => part.type === "text")
+                return summary
+            }
+            return user([
+                {
+                    ...base(sessionID, row),
+                    id: `${row.id}#compaction`,
+                    type: "compaction",
+                    auto: row.reason === "auto",
+                },
+                text(sessionID, row, 0, String(row.summary ?? "")),
+            ])
+        }
         default:
             return undefined // Core's carried/control rows remain raw, never recreated by ICM.
     }
@@ -287,8 +322,10 @@ export function mapRows(
     const companions = new Map<string, string>()
     const skippedCompanions = new Set(importedCompanions)
     const unparsedShells: string[] = []
+    const unsettled = new Set<string>()
     const messages: WithParts[] = []
     for (const row of rows) {
+        if (!settledAnchor(row)) unsettled.add(row.id)
         const rowMeta = rowByID.get(row.id as any)
         if (!rowMeta) throw new Error(`ICM raw read and view disagree on row ${row.id}`)
         const span = shellResultSpan(row, rows)
@@ -336,5 +373,14 @@ export function mapRows(
         bySeq.set(rowMeta.seq, mapped)
         messages.push(mapped)
     }
-    return { messages, bySeq, rowByID, shells, companions, skippedCompanions, unparsedShells }
+    return {
+        messages,
+        bySeq,
+        rowByID,
+        shells,
+        companions,
+        skippedCompanions,
+        unparsedShells,
+        unsettled,
+    }
 }

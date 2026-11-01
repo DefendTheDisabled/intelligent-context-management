@@ -9,6 +9,7 @@ import { AssistantMessage, UserMessage } from "@opencode-ai/sdk/v2"
 import { Logger } from "./logger"
 import { countLegacyBody } from "./accounting/legacy-body-counter"
 import { countBody, selectedBodyCounter } from "./state/ordinary-accounting"
+import { spliceShellBody } from "./host/v2/shell-rows"
 // CP-ICM-reasoning-token-overflow-accounting §8: o200k (GPT-4o/4.1/5.x + codex) tokenizer, used
 // ONLY on the overflow path (never in the shared countTokens/estimateTokensBatch). Static subpath
 // import; an import-time failure of this subpath is covered by a build + runtime smoke test (§8.4),
@@ -503,7 +504,8 @@ export function overflowCounterForKind(kind: string): OverflowTokenCounter | nul
 
 export function extractToolContent(part: any): string[] {
     const counted = part.state?.metadata?.icmCounted
-    if (counted && part.state?.status === "completed") return [counted.head + part.state.output + counted.tail]
+    if (counted && part.state?.status === "completed")
+        return [spliceShellBody(counted.head + counted.tail, counted.head.length, counted.head.length, part.state.output)]
     const contents: string[] = []
 
     // Extract tool input for ALL tools (not just edit/write/question).

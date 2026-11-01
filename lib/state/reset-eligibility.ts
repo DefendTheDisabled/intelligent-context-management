@@ -2,6 +2,7 @@ import { currentHostPermissions, type PluginConfig } from "../config"
 import type { PhaseReason, SessionState } from "./types"
 import { stagedTotals } from "./staged-queue"
 import { capacityThresholdHolds, type CapacityThreshold } from "../compact-threshold"
+import { managementToolsView } from "../request-context"
 
 /**
  * CP-036 §3 — the ONE reset-eligibility definition, shared by the E.12 notice and the
@@ -76,10 +77,13 @@ export function resolveManagementCapabilities(
     state: SessionState,
     config: PluginConfig,
 ): ManagementCapabilities {
-    const agentPerms = state.agentName
+    const view = managementToolsView(state.requestContext)
+    const agentPerms = view.kind === "config" && state.agentName
         ? currentHostPermissions(config).agentToolPermissions.get(state.agentName)
         : undefined
-    const hostDenies = (toolName: string): boolean => agentPerms?.deny?.includes(toolName) ?? false
+    const hostDenies = (toolName: string): boolean => view.kind === "observed"
+        ? !view.names.includes(toolName)
+        : view.kind === "unobserved" || (agentPerms?.deny?.includes(toolName) ?? false)
 
     const prune = config.tools.prune.permission !== "deny" && !hostDenies("prune")
     const distill = config.tools.distill.permission !== "deny" && !hostDenies("extract-distill")

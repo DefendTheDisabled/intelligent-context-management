@@ -7,6 +7,30 @@ import type {
 } from "../../messages/async-task-return"
 import { asyncLaunchOf, asyncCallbackOf } from "../tool-binding"
 
+/** The producer's one body hole. Correlation is checked separately by the caller;
+ * persisted region products also use this span without re-admitting a callback. */
+export function nativeCallbackSpan(row: NonNullable<WithParts["host"]>["row"], text: string) {
+    const state = row.metadata?.state,
+        childID = row.metadata?.childID
+    if (
+        row.type !== "synthetic" ||
+        row.metadata?.source !== "subagent" ||
+        typeof childID !== "string" ||
+        typeof row.description !== "string" ||
+        !["completed", "error", "cancelled"].includes(String(state))
+    )
+        return null
+    const prefix = `<subagent sessionID="${childID}" state="${state}" description="${row.description}">\n`
+    const suffix = "\n</subagent>"
+    if (
+        !text.startsWith(prefix) ||
+        !text.endsWith(suffix) ||
+        text.length < prefix.length + suffix.length
+    )
+        return null
+    return { bodyStart: prefix.length, bodyEnd: text.length - suffix.length }
+}
+
 /** v2's stored producer/correlation facts, not a new admission policy. Always run over raw. */
 export function classifyV2Callbacks(
     messages: readonly WithParts[],
@@ -91,15 +115,12 @@ export function classifyV2Callbacks(
             continue
         }
         const state = row.metadata?.state
-        const prefix = `<subagent sessionID="${childID}" state="${state}" description="${row.description}">\n`
-        const suffix = "\n</subagent>"
-        if (
-            !["completed", "error", "cancelled"].includes(String(state)) ||
-            typeof row.description !== "string" ||
-            !first.text.startsWith(prefix) ||
-            !first.text.endsWith(suffix) ||
-            first.text.length < prefix.length + suffix.length
-        ) {
+        // Some native callbacks omit childID; the unique launch supplies it.
+        const span = nativeCallbackSpan(
+            { ...row, metadata: { ...row.metadata, childID } },
+            first.text,
+        )
+        if (!span) {
             reject("v2-envelope-mismatch")
             continue
         }
@@ -113,8 +134,8 @@ export function classifyV2Callbacks(
                 regionTag: state === "completed" ? "task_result" : "task_error",
                 childSessionId: childID,
                 sourceTaskCallId: launch.callID,
-                bodyStart: prefix.length,
-                bodyEnd: first.text.length - suffix.length,
+                bodyStart: span.bodyStart,
+                bodyEnd: span.bodyEnd,
             },
             witness: {
                 parentSessionId: message.info.sessionID,

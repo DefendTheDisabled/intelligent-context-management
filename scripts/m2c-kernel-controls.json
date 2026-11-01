@@ -1,0 +1,166 @@
+[
+    {
+        "id": "K-kernel-delta-committed",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "delta: valued.delta",
+        "to": "delta: finished.delta",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^kernel answer: Core commits the valuer's delta and state exactly, and the slot adopts them$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-kernel-state-committed",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "state: valued.state,",
+        "to": "state: finished.state,",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^kernel answer: Core commits the valuer's delta and state exactly, and the slot adopts them$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-slot-adopts-committed-state",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "slot.ownerState = decodeIcmV2State(batch.state)",
+        "to": "slot.ownerState = slot.ownerState",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^kernel answer: Core commits the valuer's delta and state exactly, and the slot adopts them$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-execute-adopts-kernel-effects",
+        "file": "lib/tools/execute.ts",
+        "from": "if (committed) candidate.effects = committed.effects",
+        "to": "if (committed) void committed.effects",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^effects: the valuer's replace the prepared ones for the live install and the execute report$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-before-overlay-excludes-masked",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "if (!entry.masked) active.set(entry.id, entry.record)",
+        "to": "active.set(entry.id, entry.record)",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^overlays: only inputs in force are priced before; retired and superseded ones are gone after$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-after-overlay-drops-retired",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "...plan.retire,",
+        "to": "",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^overlays: only inputs in force are priced before; retired and superseded ones are gone after$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-after-overlay-drops-superseded",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "...plan.supersede.flatMap((edge) => edge.ids),",
+        "to": "",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^overlays: only inputs in force are priced before; retired and superseded ones are gone after$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-after-overlay-adds-planned",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "...plan.records,",
+        "to": "",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^kernel answer: Core commits the valuer's delta and state exactly, and the slot adopts them$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-bodiless-applied-call-refused",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "if (!entry.record)",
+        "to": "if (!entry.record && false)",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^bodies: an applied-call record the view served without its body refuses before any write$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-prewrite-failure-typed",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "throw new CorePreInstallRefusal(`ICM application valuation failed: ${String(error)}`)",
+        "to": "throw error",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^pre-write failures are typed refusals: the retained execute settles them and applies nothing$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-absent-kernel-refuses-nonempty",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "if (plan.records.length || plan.retire.length)",
+        "to": "if (false)",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^valuer absent: a nonempty application refuses before any write; an empty one keeps the prepared effects$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-zero-diff-keeps-prepared-effects",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "return { plan, committed: finished, effects: input.effects }",
+        "to": "return { plan, committed: finished, effects: { ...input.effects, totalDelta: input.effects.totalDelta + 1 } }",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^valuer absent: a nonempty application refuses before any write; an empty one keeps the prepared effects$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-selector-invoking-session",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "options.select(input.sessionID as Session.ID, {",
+        "to": "options.select(\"ses_other\" as Session.ID, {",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^selector: the application is priced with the selected counter, asked once for the invoking session$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-planner-uses-selected-counter",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "                    counter,",
+        "to": "                    { ...counter, kind: \"mutated-counter\" },",
+        "count": 2,
+        "occurrence": 0,
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^selector: the application is priced with the selected counter, asked once for the invoking session$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-core-refusal-typed",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "if (!result.ok)",
+        "to": "if (false)",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^notification: it follows an accepted commit; its failure is no refusal, and a refused batch never notifies$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-refused-batch-never-notifies",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "if (!result.ok) return { result, compiled }",
+        "to": "if (false) return { result, compiled }",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^notification: it follows an accepted commit; its failure is no refusal, and a refused batch never notifies$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-observer-throw-no-veto",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "notificationError = error",
+        "to": "throw error",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^notification: it follows an accepted commit; its failure is no refusal, and a refused batch never notifies$",
+        "expect": "killed"
+    },
+    {
+        "id": "K-CAL-after-filter-explicit-false",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": ".filter(([id]) => !removed.has(id))",
+        "to": ".filter(([id]) => removed.has(id) === false)",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^overlays: only inputs in force are priced before; retired and superseded ones are gone after$",
+        "expect": "survived"
+    }
+]

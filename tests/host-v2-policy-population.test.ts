@@ -14,6 +14,7 @@ import {
     type RecordsSession,
 } from "../lib/host/v2/policy-view"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { authoredAt } from "../lib/host/v2/records/read"
 import { compileRecordChange, commitFinishedGraph } from "../lib/host/v2/records/compile"
 import { shellCallID, shellResultSpan } from "../lib/host/v2/shell-rows"
@@ -101,7 +102,7 @@ async function setup(rows: CoreRow[]) {
 type Fake = Awaited<ReturnType<typeof setup>>
 type Policy = Awaited<ReturnType<typeof readPolicyView>>
 
-test("reader source fidelity F4: only a user row's own text is stripped, never its inline skill", async () => {
+test("reader source fidelity F4: every user text part is stripped, including its inline skill", async () => {
     const tag = "<" + "icm-id>msg0042</" + "icm-id>"
     const skill = `Skill literal ${tag} stays`,
         own = `Own text\n${tag}`
@@ -119,7 +120,7 @@ test("reader source fidelity F4: only a user row's own text is stripped, never i
         read = await readPolicyView(core.domain, SESSION, slot(), config(), logger)
     })
     assert.deepEqual(texts(read.rawMessages[0]), [skill, own])
-    assert.deepEqual(texts(read.messages[0]), [skill, "Own text\n"])
+    assert.deepEqual(texts(read.messages[0]), ["Skill literal  stays", "Own text\n"])
     const view = await core.domain.view(SESSION, { presented: true, boundary: "latest" })
     const bodies = await core.domain.bodies(SESSION, undefined, {
         presented: true,
@@ -200,7 +201,10 @@ async function compress(
     await establishExactOwningCurrency(state.policy!, [id("stage"), id("execute")], identity)
     const initial = await readPolicyView(core.domain, SESSION, state, cfg, logger)
     establishExactAcceptedReading(state.policy!, rawMessage(initial, "execute"), identity)
-    const bridge = recordsToolBridge(core.domain, () => state, cfg, logger, { revalue: nope })
+    const bridge = recordsToolBridge(core.domain, () => state, cfg, logger, {
+        ...recordTestPolicy,
+        revalue: nope,
+    })
     const ctx: ManageToolContext = {
         client: { session: { messages: nope, prompt: nope }, tui: { showToast: nope } } as any,
         getState: () => state.policy!,
