@@ -54,11 +54,7 @@ function cleanSources(messages: WithParts[], enabled: boolean): void {
             const row = message.host?.row
             const sourceText =
                 row && row.type !== "location-switched" && !row.nativeWindow && !row.reasoningAsText
-            if (
-                part.type === "text" &&
-                sourceText &&
-                (row.type !== "user" || part.id === row.textPartID)
-            )
+            if (part.type === "text" && sourceText)
                 part.text = stripIcmMessageIdTags(part.text)
             if (
                 part.type === "tool" &&
@@ -333,6 +329,7 @@ export async function readPolicyView(
         (message) =>
             !isNativelyCompacted(policy, message) &&
             !(
+                view.template?.emit !== true &&
                 droppedParents.has(message.info.id) &&
                 message.parts.every(
                     (part) => part.type === "step-start" || part.type === "step-finish",

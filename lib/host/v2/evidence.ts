@@ -248,7 +248,10 @@ export function mapRow(
                     ...(row.error
                         ? {
                               error: {
-                                  name: "UnknownError",
+                                  name:
+                                      (row.error as any).type === "aborted"
+                                          ? "MessageAbortedError"
+                                          : "UnknownError",
                                   data: { message: String((row.error as any).message ?? "") },
                               },
                           }
@@ -257,18 +260,34 @@ export function mapRow(
                 parts,
             }
         }
-        case "compaction":
-            return row.status === "completed"
-                ? user([
-                      {
-                          ...base(sessionID, row),
-                          id: `${row.id}#compaction`,
-                          type: "compaction",
-                          auto: row.reason === "auto",
-                      },
-                      text(sessionID, row, 0, String(row.summary ?? "")),
-                  ])
-                : undefined
+        case "compaction": {
+            if (row.status !== "completed") return undefined
+            if (!object(row.native) || row.native.messages === undefined) {
+                // R-68: the one Core ref is As. Core population/lifecycle already
+                // own the marker's detection duties; no phantom user/ref/step.
+                const summary = mapRow(sessionID, {
+                    ...row,
+                    type: "assistant",
+                    agent: "compaction",
+                    model: row.model ?? { providerID: "", id: "" },
+                    content: [{ type: "text", text: String(row.summary ?? "") }],
+                    time: { ...row.time, completed: row.time!.created },
+                    finish: "stop",
+                })!
+                Object.assign(summary.info, { summary: true, finish: "stop" })
+                summary.parts = summary.parts.filter((part) => part.type === "text")
+                return summary
+            }
+            return user([
+                {
+                    ...base(sessionID, row),
+                    id: `${row.id}#compaction`,
+                    type: "compaction",
+                    auto: row.reason === "auto",
+                },
+                text(sessionID, row, 0, String(row.summary ?? "")),
+            ])
+        }
         default:
             return undefined // Core's carried/control rows remain raw, never recreated by ICM.
     }

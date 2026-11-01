@@ -1,6 +1,6 @@
 // Author: Partner-GPT 2026-10-31T19:39-05:00
-// Diagnostic checkpoint only: real v1 tagging versus Core's row-level ordinal/label functions.
-// This is not an M1f implementation, converter test, or acceptance certificate.
+// Edited by: Partner-GPT 2026-10-31T21:13-05:00 — R68 settles the one-address interpretation; retain the count characterization at v0.26.
+// Real v1 tagging versus Core's row-level ordinals; no converter or build acceptance certificate.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -27,7 +27,7 @@ execFileSync(
 const v1 = await import(pathToFileURL(join(oracle, "lib/message-ids.ts")).href)
 const predicates = await import(pathToFileURL(join(oracle, "lib/messages/utils.ts")).href)
 const c0 = JSON.parse(readFileSync(join(root, "c0-pin.json"), "utf8"))
-assert.equal(c0.commit, "bde7b0ec4b38e5f07806c8e2f33fd1b3be5dd88e")
+assert.equal(c0.commit, "db902cbb716001a9fe8cc6ba1e9cf4c6c5d1b025")
 const logger = { debug() {}, warn() {}, info() {}, error() {} }
 const template = {
     emit: true,
@@ -187,7 +187,8 @@ assert.equal(sameLabelCardinality(summaryCompactionPair), false)
 console.log(
     JSON.stringify(
         {
-            verdict: "CHECKPOINT / NOT READY — two v1 refs versus one Core compaction ordinal",
+            verdict:
+                "CHARACTERIZATION — R68 assigns the one checkpoint address to As; the v1 pair's two refs are a settled host-representation difference",
             scope: "Real v1 allocation/tag/hold functions versus C0 ordinal/label functions; no mapRows, conversion or application-model call",
             v1Pin,
             c0Pin: c0.commit,
