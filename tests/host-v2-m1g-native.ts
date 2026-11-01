@@ -1,6 +1,8 @@
 // Author: Associate-GPT 2026-11-01T03:38-06:00
+// Edited by: Partner-GPT 2026-11-01T05:26-06:00 — literal legacy-view seeding for independent R79 consumption.
 // Native-v1 oracle for M1g. No current ICM mapper, reader, compiler, or A1 worktree imports.
-// Only fixture rows/currency are supplied here; real pinned handlers create every management fact.
+// Only fixture rows/currency and explicit initial legacy views are supplied here;
+// real pinned handlers create every new management application fact.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
@@ -57,6 +59,11 @@ async function load() {
         "lib/tools/compress.ts",
         "lib/tools/execute.ts",
         "lib/state/persistence.ts",
+        "lib/state/fingerprints.ts",
+        "lib/state/migration.ts",
+        "lib/state/staged-queue.ts",
+        "lib/state/bind.ts",
+        "lib/messages/overflow-protection.ts",
         "tests/ordinary-epoch-fixture.ts",
     ]
     const modules = await Promise.all(
@@ -229,6 +236,36 @@ export async function nativeV1Harness(raw: any[]) {
         get state() {
             return state
         },
+        seedLegacyBlock(
+            block: { id: number; anchorMessageId: string; storedSummary: string },
+            floor: string[] = [],
+            highWater = block.id,
+        ) {
+            const record = {
+                kind: "legacy-compress",
+                createdBlockId: block.id,
+                anchorMessageId: block.anchorMessageId,
+                storedSummary: block.storedSummary,
+                consumedBlocks: [],
+                commit: { kind: "legacy-unanchored" },
+                forkLineage: [],
+                originProof: {
+                    kind: "legacy-migration",
+                    originMigrationFingerprint: v1.computeOriginMigrationFingerprint({
+                        legacyBlockId: block.id,
+                        anchorMessageId: block.anchorMessageId,
+                        storedSummary: block.storedSummary,
+                        legacyFloorEvidence: floor,
+                    }),
+                },
+                recordIntegrityFingerprint: "",
+            }
+            record.recordIntegrityFingerprint = v1.recomputeRecordIntegrity(record)
+            state.outputAuthority.records = [record]
+            state.outputAuthority.legacyCompressedMessageIds = [...floor]
+            state.outputAuthority.nextCompressBlockId = highWater + 1
+            refresh()
+        },
         async batch(
             args: object,
             stage: { messageID: string; callID: string },
@@ -247,6 +284,55 @@ export async function nativeV1Harness(raw: any[]) {
             )
             assert.equal(state.stagedOps.length, 0, `native execution must apply: ${executed}`)
             return { staged, executed }
+        },
+        /** Conditional queue/bind contract, not public compress admission. The public
+         * empty-removal guard is separately required to refuse this product-only range. */
+        async productIntent(
+            anchorMessageId: string,
+            summary: string,
+            stage: { messageID: string; callID: string },
+            execute: { messageID: string; callID: string },
+        ) {
+            state.contextAwareness.managementPhaseActive = true
+            refresh()
+            const authoredKey = v1.resolveAuthoredKey(
+                raw,
+                stage.messageID,
+                "compress",
+                stage.callID,
+            )
+            assert.ok(authoredKey)
+            v1.stageOperation(state, {
+                tool: "compress",
+                anchorMessageId,
+                expandedSummary: summary,
+                consumedBlockIds: [1],
+                manageableToolIds: [],
+                manageableMessageIds: [],
+                preserveCallIds: [],
+                outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
+                authoredKey,
+                newSummaryTokens: 0,
+                liveRemoved: null,
+                plannedDelta: 0,
+                guardCurrentTurn: config.protectedUserMessages,
+                origins: new Map(),
+                semanticGuard: {
+                    inRangeBlockCount: 1,
+                    carriedBlockCount: 0,
+                    replacedAny: true,
+                    inRangeBlockAnchors: [anchorMessageId],
+                    authoredBodyEmpty: false,
+                },
+            })
+            assert.equal(state.stagedOps.length, 1)
+            v1.recomposeStagedPlan(state, raw, v1.resolveQueueCurrencyIdentity(state, config, raw))
+            const executed = storeReturn(
+                execute.callID,
+                await v1.createExecuteTool(context).execute({}, { sessionID, ...execute }),
+            )
+            assert.equal(state.stagedOps.length, 0, executed)
+            return { staged: "internal queue contract; no public compress result", executed }
         },
         async restart() {
             assert.equal(await v1.saveSessionState(state, nativeLogger, raw), true)

@@ -181,7 +181,7 @@ test("permanent retirement semantic differential: owner-retired units keep apply
     const states = done.reduce((sum, item) => sum + item.states, 0)
     const comparisons = done.reduce((sum, item) => sum + item.comparisons, 0)
     assert.ok(
-        done.length === 10 && states === 31 && comparisons === 192,
+        done.length === 15 && states === 61 && comparisons === 426,
         `state/comparison coverage: ${done.length}/${states}/${comparisons}`,
     )
     t.diagnostic(`${done.length} subcases; ${states} presented states; ${comparisons} comparisons`)

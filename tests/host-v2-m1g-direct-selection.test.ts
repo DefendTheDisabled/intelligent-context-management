@@ -754,14 +754,14 @@ test("R78 active and masked v2 compression carriers missing direct fail with Cor
     }
 })
 
-test("R78 explicitly product-only legacy carrier accepts D=[] but never defaults missing D to empty", async () => {
+test("R80 explicit legacy carrier has no D and rejects fabricated exact-selection evidence", async () => {
     const restore = setHostToolBinding(V2_HOST_BINDING)
     try {
         const spec = counterexample("ses_m1g_product_only_legacy")
         const h = await current(spec.rows, spec.batches)
         const before = await h.core.domain.view(SESSION, { presented: false })
-        // An independently authored Core contract fixture, NOT compilation of an old v1 legacy
-        // record with unknowable choices: this packet has no source removals or omission member.
+        // An independently authored legacy packet: its kind, not an invented empty selection,
+        // explicitly says that v1 stores no attributable exact topology.
         const accepted = await h.core.domain.commit(SESSION, {
             base: before.revision,
             author: { kind: "operator" },
@@ -771,7 +771,7 @@ test("R78 explicitly product-only legacy carrier accepts D=[] but never defaults
                     kind: "carrier",
                     anchor: mid("a"),
                     text: "A source-free product.\n<icm-id>b1</icm-id>",
-                    meta: { v: 2, kind: "legacy-compress", blockId: 1, direct: [] },
+                    meta: { v: 2, kind: "legacy-compress", blockId: 1 },
                 },
             ],
         })
@@ -780,20 +780,24 @@ test("R78 explicitly product-only legacy carrier accepts D=[] but never defaults
             assert.deepEqual([...read.snapshot.view.activeBlocks.keys()], [1])
             assert.deepEqual([...read.snapshot.view.omittedMessageIds], [])
         }
-        const snapshot = structuredClone(h.core.drive.snapshot())
-        const carrier = snapshot.entries.find((entry) => entry.record.id === "product-only-legacy")!
-        assert.deepEqual((carrier.record.meta as any).direct, [])
-        delete (carrier.record.meta as any).direct
-        const broken = createFake([], { sessionID: SESSION, snapshot })
-        const policy = await restored(broken)
-        await assert.rejects(
-            () => readPolicyView(broken.domain, SESSION, policy, h.config, logger, "latest"),
-            (error: unknown) =>
-                error instanceof CoreRecordReadRefusal &&
-                error.recordID === "product-only-legacy" &&
-                error.recordKind === "carrier" &&
-                /direct/.test(error.detail),
-        )
+        for (const direct of [[], [[2, 2]]]) {
+            const snapshot = structuredClone(h.core.drive.snapshot())
+            const carrier = snapshot.entries.find(
+                (entry) => entry.record.id === "product-only-legacy",
+            )!
+            assert.equal(Object.hasOwn(carrier.record.meta as object, "direct"), false)
+            ;(carrier.record.meta as any).direct = direct
+            const broken = createFake([], { sessionID: SESSION, snapshot })
+            const policy = await restored(broken)
+            await assert.rejects(
+                () => readPolicyView(broken.domain, SESSION, policy, h.config, logger, "latest"),
+                (error: unknown) =>
+                    error instanceof CoreRecordReadRefusal &&
+                    error.recordID === "product-only-legacy" &&
+                    error.recordKind === "carrier" &&
+                    /direct/.test(error.detail),
+            )
+        }
     } finally {
         restore()
     }

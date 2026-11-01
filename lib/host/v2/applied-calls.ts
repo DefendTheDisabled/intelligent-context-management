@@ -265,9 +265,6 @@ export function planApplicationAppliedCalls(
 ): AppliedCallPlan {
     const graph = structuredClone(basis.history.graph),
         regions = structuredClone(basis.history.regions)
-    const unique = <T>(before: readonly T[], after: readonly T[], key: (item: T) => string) => [
-        ...new Map([...before, ...after].map((item) => [key(item), item])).values(),
-    ]
     const revisionKey = (item: {
         source?: string
         authoredKey?: unknown
@@ -293,13 +290,16 @@ export function planApplicationAppliedCalls(
         }
         return merged
     }
-    graph.records = unique(graph.records, finished.graph.records, (item) =>
+    const blockID = (item: (typeof graph.records)[number]) =>
         String(
             item.kind === "recorded-v6-exact-compress"
                 ? item.record.createdBlockId
                 : item.createdBlockId,
-        ),
-    )
+        )
+    // R-79: an old population projection is not a new historical product. In particular,
+    // legacy-projected B cannot replace the exact B that proves its authoring call applied.
+    const historical = new Set(graph.records.map(blockID))
+    graph.records.push(...finished.graph.records.filter((item) => !historical.has(blockID(item))))
     for (const [key, stream] of Object.entries(finished.graph.outputs.revisions)) {
         const old = graph.outputs.revisions[key]
         graph.outputs.revisions[key] = {

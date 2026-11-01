@@ -87,10 +87,13 @@ export const RecordMeta = z
         withheldTokens: seq.optional(),
     })
     .strict()
-/** R-78: even an empty direct selection is explicit; absence never means empty or aggregate O. */
-export const CarrierMeta = RecordMeta.extend({
-    kind: z.enum(["exact-compress", "legacy-compress"]),
-    blockId: seq,
-    direct,
-})
+/** R-78/R-80: exact D is explicit; legacy is the v1 no-topology kind, not an empty D. */
+export const CarrierMeta = z.discriminatedUnion("kind", [
+    RecordMeta.extend({ kind: z.literal("exact-compress"), blockId: seq, direct }),
+    RecordMeta.extend({
+        kind: z.literal("legacy-compress"),
+        blockId: seq,
+        direct: z.never().optional(),
+    }),
+])
 export type IcmRecordMeta = z.infer<typeof RecordMeta>

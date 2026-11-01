@@ -25,5 +25,68 @@
         "tests": ["tests/host-v2-m1g-direct-selection.test.ts"],
         "pattern": "^R78 two worlds:",
         "expect": "killed"
+    },
+    {
+        "id": "G4-restore-exact-empty-O-projection",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "if (!coherent) {",
+        "to": "if (false && !coherent) {",
+        "tests": ["tests/host-v2-m1g-population.test.ts"],
+        "pattern": "^R79 returned B anchor-only",
+        "expect": "killed"
+    },
+    {
+        "id": "G5-restore-historical-O-in-policy",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "const omitted = omitsByUnit.get(entry.id) ?? new Set<string>()",
+        "to": "const omitted = destination === \"population\" ? new Set(view.records.filter((item) => !item.retired && item.unit === entry.id && item.kind === \"omit\").flatMap((item) => item.targets)) : omitsByUnit.get(entry.id) ?? new Set<string>()",
+        "tests": ["tests/host-v2-m1g-population.test.ts"],
+        "pattern": "^R79 returned B anchor-only",
+        "expect": "killed"
+    },
+    {
+        "id": "G6-let-projection-replace-historical-application",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "    const historical = new Set(graph.records.map(blockID))\n    graph.records.push(...finished.graph.records.filter((item) => !historical.has(blockID(item))))",
+        "to": "    graph.records = [...new Map([...graph.records, ...finished.graph.records].map((item) => [blockID(item), item])).values()]",
+        "tests": ["tests/host-v2-m1g-population.test.ts"],
+        "pattern": "^R79 returned B anchor-only",
+        "expect": "killed"
+    },
+    {
+        "id": "G7-require-history-to-be-one-v1-graph",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "    return decodeRecordFacts(view, mapped, highWater, view.records, \"history\").decoded",
+        "to": "    return readRecordGraph(view, mapped, highWater)",
+        "tests": ["tests/host-v2-m1g-population.test.ts"],
+        "pattern": "^R79 returned B anchor-only",
+        "expect": "killed"
+    },
+    {
+        "id": "G8-require-D-on-legacy-carrier",
+        "file": "lib/host/v2/records/meta.ts",
+        "from": "        direct: z.never().optional(),",
+        "to": "        direct,",
+        "tests": ["tests/host-v2-m1g-direct-selection.test.ts"],
+        "pattern": "^R80 explicit legacy",
+        "expect": "killed"
+    },
+    {
+        "id": "G9-drop-projected-unit-floor",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "                                graph.legacyCompressedMessageIds.push(id)\n                                priorOmitted.add(id)",
+        "to": "                                void id",
+        "tests": ["tests/host-v2-m1g-population.test.ts"],
+        "pattern": "^R79 partial-unit projection floor",
+        "expect": "killed"
+    },
+    {
+        "id": "G10-drop-projected-revision-unanchoring",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "        if (projectedLegacyUnits.has(unit)) revision.commit = { kind: \"legacy-unanchored\" }",
+        "to": "        if (false && projectedLegacyUnits.has(unit)) revision.commit = { kind: \"legacy-unanchored\" }",
+        "tests": ["tests/host-v2-m1g-population.test.ts"],
+        "pattern": "^R79 partial-unit induced revisions",
+        "expect": "killed"
     }
 ]

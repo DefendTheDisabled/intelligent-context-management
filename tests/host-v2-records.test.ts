@@ -1148,7 +1148,7 @@ test("C-7 CB-3 legacy carrier, floor and unanchored induced revisions remain ind
             kind: "carrier",
             anchor: id("body"),
             text: "Legacy summary\n\n<icm-id>b1</icm-id>",
-            meta: { v: 2, kind: "legacy-compress", blockId: 1, direct: [] },
+            meta: { v: 2, kind: "legacy-compress", blockId: 1 },
         },
         { id: "floor", kind: "omit", intervals: [{ lo: 2, hi: 2 }], meta: { v: 2, kind: "floor" } },
         {

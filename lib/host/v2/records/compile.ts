@@ -197,10 +197,6 @@ export function compileRecordChange(
                 })
             continue
         }
-        // A bare v1 legacy record explicitly has no attributable direct selection. Do not
-        // fabricate D from its independent floor; M3 must supply the stored selection.
-        if (record.kind === "legacy-compress")
-            throw new Error("ICM legacy carrier requires explicit direct-selection provenance")
         const carrier = newID()
         carrierIDs.set(record.createdBlockId, carrier)
         const members = [carrier]

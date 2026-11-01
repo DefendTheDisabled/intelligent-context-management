@@ -3,6 +3,7 @@ import type {
     CommitBoundary,
     CompressOutputEffect,
     ExactCompressCommitRecordCandidate,
+    RawMessageIndex,
     ToolRevision,
     WithParts,
 } from "../../../state/types"
@@ -11,6 +12,7 @@ import type {
     OutputAuthorityCandidateGraph,
 } from "../../../state/output-authority-candidate-graph"
 import { validateOutputAuthorityCandidateGraph } from "../../../state/output-authority-candidate-graph"
+import { validateExactCompressCommitRecordCandidateTopology } from "../../../state/output-authority-candidate-validators"
 import {
     buildRawMessageIndex,
     deriveAppliedCallIndex,
@@ -37,7 +39,9 @@ import type { CoreRecordView, CoreView } from "./types"
 import { CarrierMeta, RecordMeta, type IcmRecordMeta } from "./meta"
 import { CoreRecordReadRefusal } from "./errors"
 
-export interface RecordGraph {
+/** Decoded storage facts, not a certified v1 replay graph. A stored predecessor's kind
+ * does not say which population projection a later operation consumed. */
+export interface DecodedRecordHistory {
     graph: OutputAuthorityCandidateGraph
     regions: AsyncRegionJournal
     evidence: AsyncRegionTargetEvidenceStore
@@ -45,6 +49,9 @@ export interface RecordGraph {
     appliedInputs: CoreRecordView[]
     withholding: CoreRecordView[]
 }
+
+/** Only the strict/projected readers below certify this as an ordinary v1 policy graph. */
+export interface RecordGraph extends DecodedRecordHistory {}
 
 /** CP-077 needs historical products and their staging rows, not source-history
  * presentation. Masks are included; Core retirement alone removes this evidence. */
@@ -190,13 +197,14 @@ export function boundaryAt(
         : { kind: "legacy-message", messageId: message.info.id }
 }
 
-/** One builder for full history and the population projection; no mutation of Core records. */
-export function readRecordGraph(
+/** Shared storage decoding; its explicit destinations separate historical facts from policy. */
+function decodeRecordFacts(
     view: CoreView,
     mapped: MappedRows,
-    highWater = 0,
-    entries: readonly CoreRecordView[] = view.records,
-): RecordGraph {
+    highWater: number,
+    entries: readonly CoreRecordView[],
+    destination: "history" | "strict" | "population",
+): { decoded: DecodedRecordHistory; raw: RawMessageIndex } {
     const live = entries.filter((entry) => !entry.retired)
     const retiredCarriers = new Set(
         view.records
@@ -242,6 +250,9 @@ export function readRecordGraph(
     const built = new Map<string, CandidateCompressionRecord>()
     const removedBlocks = new Set<number>()
     const omitsByUnit = new Map<string, Set<string>>()
+    const activeOmitsByUnit = new Map<string, Set<string>>()
+    const projectedLegacyUnits = new Set<string>()
+    const ownedRevisions: { revision: ToolRevision; unit: string }[] = []
     const summaryHides = new Set<string>()
     const summaryRows = new Set(mapped.messages.filter(isSummaryCompaction).map((m) => m.info.id))
     for (const entry of live) {
@@ -268,6 +279,11 @@ export function readRecordGraph(
             const ids = omitsByUnit.get(entry.unit) ?? new Set<string>()
             for (const id of entry.targets) ids.add(foldedParents.get(id) ?? id)
             omitsByUnit.set(entry.unit, ids)
+            if (destination === "population" && !entry.masked) {
+                const active = activeOmitsByUnit.get(entry.unit) ?? new Set<string>()
+                for (const id of entry.targets) active.add(foldedParents.get(id) ?? id)
+                activeOmitsByUnit.set(entry.unit, active)
+            }
         }
     const orderedIDs = (ids: Iterable<string>) =>
         [...new Set(ids)].sort(
@@ -372,23 +388,28 @@ export function readRecordGraph(
                     recordIntegrityFingerprint: "",
                 }
                 let result: CandidateCompressionRecord
-                if (meta.kind === "legacy-compress") {
-                    result = {
+                const legacy = (): CandidateCompressionRecord => {
+                    const value: CandidateCompressionRecord = {
                         ...common,
                         kind: "legacy-compress",
+                        // A summary-only projection keeps Core's physical carrier placement.
+                        anchorMessageId: record.anchor,
                         commit: { kind: "legacy-unanchored" },
                         originProof: {
                             kind: "legacy-migration",
                             originMigrationFingerprint: computeOriginMigrationFingerprint({
-                                legacyBlockId: meta.blockId,
+                                legacyBlockId: common.createdBlockId,
                                 anchorMessageId: record.anchor,
                                 storedSummary: record.text,
                                 legacyFloorEvidence: [],
                             }),
                         },
                     }
-                    result.recordIntegrityFingerprint = recomputeRecordIntegrity(result)
-                } else {
+                    value.recordIntegrityFingerprint = recomputeRecordIntegrity(value)
+                    return value
+                }
+                if (meta.kind === "legacy-compress") result = legacy()
+                else {
                     if (!authoredKey) throw new Error("ICM exact carrier lacks staging call")
                     if (!meta.range) throw new Error("ICM compress range missing")
                     const omitted = omitsByUnit.get(entry.id) ?? new Set<string>()
@@ -445,6 +466,33 @@ export function readRecordGraph(
                     }
                     exact.recordIntegrityFingerprint = computeCandidateRecordIntegrity(exact)
                     result = exact
+                    if (destination === "history")
+                        validateExactCompressCommitRecordCandidateTopology(exact, raw, "historical")
+                    if (destination === "population") {
+                        const inheritable = new Set(removable)
+                        for (const id of entry.supersedes) {
+                            const producer = built.get(id)
+                            if (producer?.kind === "exact-compress")
+                                for (const target of producer.omittedMessageIds)
+                                    inheritable.add(target)
+                        }
+                        // R-79: topology belongs to THIS population. Never edit stored D/O to
+                        // force an exact record: v1 already has a summary-only legacy kind.
+                        const coherent =
+                            omitted.size === inheritable.size &&
+                            [...omitted].every((id) => inheritable.has(id)) &&
+                            retained.every((id) => !omitted.has(id))
+                        if (!coherent) {
+                            result = legacy()
+                            projectedLegacyUnits.add(entry.id)
+                            // Partial applicability still hides its actually applied rows. This
+                            // is projection-only floor authority, not a new durable floor write.
+                            for (const id of activeOmitsByUnit.get(entry.id) ?? []) {
+                                graph.legacyCompressedMessageIds.push(id)
+                                priorOmitted.add(id)
+                            }
+                        }
+                    }
                 }
                 graph.records.push(result)
                 built.set(entry.id, result)
@@ -578,23 +626,71 @@ export function readRecordGraph(
                               form: meta.form === "legacy-edit" ? "edit" : "write",
                               text: value,
                           }
-            ;(graph.outputs.revisions[callId] ??= { renderFrom: 0, revisions: [] }).revisions.push({
+            const revision: ToolRevision = {
                 representation,
                 commit,
                 ...(authoredKey ? { authoredKey } : {}),
                 source: meta.source,
-            })
+            }
+            ;(graph.outputs.revisions[callId] ??= { renderFrom: 0, revisions: [] }).revisions.push(
+                revision,
+            )
+            if (destination === "population" && meta.source === "compress-induced" && entry.unit)
+                ownedRevisions.push({ revision, unit: entry.unit })
         } catch (error) {
             throw new CoreRecordReadRefusal(entry.id, entry.kind, error)
         }
     }
+    for (const { revision, unit } of ownedRevisions)
+        if (projectedLegacyUnits.has(unit)) revision.commit = { kind: "legacy-unanchored" }
     graph.legacyCompressedMessageIds = orderedIDs(graph.legacyCompressedMessageIds)
+    return { decoded: { graph, regions, evidence, carriers, appliedInputs, withholding }, raw }
+}
+
+/** Historical storage facts/products keep D/O and authorship even when the complete durable
+ * lineage is not one ordinary v1 graph. This result never installs policy or grants write authority. */
+export function readRecordHistory(
+    view: CoreView,
+    mapped: MappedRows,
+    highWater = 0,
+): DecodedRecordHistory {
+    return decodeRecordFacts(view, mapped, highWater, view.records, "history").decoded
+}
+
+function certifyRecords(
+    view: CoreView,
+    mapped: MappedRows,
+    highWater: number,
+    entries: readonly CoreRecordView[],
+    destination: "strict" | "population",
+): RecordGraph {
+    const { decoded, raw } = decodeRecordFacts(view, mapped, highWater, entries, destination)
     try {
-        validateOutputAuthorityCandidateGraph(graph, raw)
+        validateOutputAuthorityCandidateGraph(decoded.graph, raw)
     } catch (error) {
         throw new CoreRecordReadRefusal("graph", "graph", error)
     }
-    return { graph, regions, evidence, carriers, appliedInputs, withholding }
+    return decoded
+}
+
+/** Strict ordinary-v1 graph read; malformed topology is never silently projected here. */
+export function readRecordGraph(
+    view: CoreView,
+    mapped: MappedRows,
+    highWater = 0,
+    entries: readonly CoreRecordView[] = view.records,
+): RecordGraph {
+    return certifyRecords(view, mapped, highWater, entries, "strict")
+}
+
+/** R-79 application view, then the unchanged complete v1 validator. Never persisted. */
+export function readPolicyRecordGraph(
+    view: CoreView,
+    mapped: MappedRows,
+    highWater: number,
+    entries: readonly CoreRecordView[],
+): RecordGraph {
+    return certifyRecords(view, mapped, highWater, entries, "population")
 }
 
 type PopulationFunctions = Pick<

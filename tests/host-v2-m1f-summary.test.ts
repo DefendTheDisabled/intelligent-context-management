@@ -961,7 +961,7 @@ test("summary-hide semantic differential restores raw As on revert, masking outs
                     kind: "carrier",
                     anchor: mid("goal"),
                     text: "Outside population",
-                    meta: { v: 2, kind: "legacy-compress", blockId: 2, direct: [] },
+                    meta: { v: 2, kind: "legacy-compress", blockId: 2 },
                 },
             ],
             supersede: [{ by: "outside", ids: [carrier.id] }],
