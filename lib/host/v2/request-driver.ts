@@ -100,7 +100,8 @@ export function createIcmV2RequestDriver(options: {
     ) => Promise<IcmV2PolicyRender>
     accounting: Pick<OwnerHooks, "project" | "floor" | "prepared">
     /** Same reconciler/selector as the application bridge; activation owns its jobs. */
-    appliedCalls: Pick<ReturnType<typeof createAppliedCallReconciler>, "preRender">
+    appliedCalls: Pick<ReturnType<typeof createAppliedCallReconciler>, "preRender"> &
+        Partial<Pick<ReturnType<typeof createAppliedCallReconciler>, "observePrepared">>
     persist: (
         sessionID: Session.ID,
         entry: IcmV2OwnerSession,
@@ -126,6 +127,13 @@ export function createIcmV2RequestDriver(options: {
     const probes = new WeakMap<object, { row: string; attempt: number; keys: Set<string> }>()
     const absentLogged = new Set<Session.ID>()
     const logger = (id: Session.ID) => options.logger.forSession(id)
+    const floorProposal = (batch: Awaited<ReturnType<OwnerHooks["floor"]>>["commit"]) =>
+        batch && { base: batch.base, records: batch.records.map((record) => record.id), retired: [...(batch.retire ?? [])] }
+    type FloorTrace = { mode: "prepare" | "late"; revision: number;
+        commit: ReturnType<typeof floorProposal>; fallback: ReturnType<typeof floorProposal> }
+    // XR-5: proposals, never acceptance evidence. Keep the last two returns since
+    // prepared (late + prepare); no bodies, state blobs or request objects.
+    const floorReturns = new Map<Session.ID, FloorTrace[]>()
     const entryFor = (id: Session.ID) => {
         const entry = options.getSlot(id)
         return entry?.policy && !entry.released ? entry : undefined
@@ -410,8 +418,25 @@ export function createIcmV2RequestDriver(options: {
             // failure must not turn a genuinely shown opener into an unseen one.
             return options.accounting.project(input)
         },
-        floor: options.accounting.floor,
+        async floor(input) {
+            const result = await options.accounting.floor(input)
+            const trace = { mode: input.mode, revision: input.revision,
+                commit: floorProposal(result.commit), fallback: floorProposal(result.fallback) }
+            floorReturns.set(input.sessionID, [...(floorReturns.get(input.sessionID) ?? []), trace].slice(-2))
+            logger(input.sessionID).debug("ICM floor returned", { floorReturn: JSON.stringify(trace) })
+            return result
+        },
         async prepared(input) {
+            // R-77 also observes a timed-out cold restoration before any policy
+            // entry exists. Accepted writes are not evidence about this load.
+            options.appliedCalls.observePrepared?.(input)
+            const ownFloorReturns = floorReturns.get(input.sessionID) ?? []
+            floorReturns.delete(input.sessionID)
+            logger(input.sessionID).debug("Prepared observed", {
+                assistantMessageID: input.assistantMessageID, attempt: input.attempt,
+                revision: input.revision, floor: input.floor && JSON.stringify(input.floor),
+                ownFloorReturns: JSON.stringify(ownFloorReturns),
+            })
             const entry = entryFor(input.sessionID)
             const frame = entry && drafts.get(entry)
             const draft = frame?.id === input.assistantMessageID ? frame.captured : undefined
@@ -451,12 +476,6 @@ export function createIcmV2RequestDriver(options: {
                     lifetime.firstResponseID = input.assistantMessageID
             }
             observePreparedPopulation(entry, input)
-            logger(input.sessionID).debug("Prepared observed", {
-                assistantMessageID: input.assistantMessageID,
-                attempt: input.attempt,
-                revision: input.revision,
-                floor: input.floor,
-            })
             await options.accounting.prepared(input)
             await snapshot
             // Post-floor notice assembly is not installed: a directive-only
@@ -528,7 +547,7 @@ export function createIcmV2RequestDriver(options: {
             const entry = entryFor(id)
             return [...(entry && noticeRows.get(entry)?.values() || [])].map((receipt) => ({ ...receipt }))
         },
-        forget(id: Session.ID) { factsBySession.delete(id) },
-        dispose: () => factsBySession.clear(),
+        forget(id: Session.ID) { factsBySession.delete(id); floorReturns.delete(id) },
+        dispose: () => { factsBySession.clear(); floorReturns.clear() },
     }
 }

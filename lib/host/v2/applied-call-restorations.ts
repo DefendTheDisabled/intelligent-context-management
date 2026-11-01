@@ -48,12 +48,40 @@ interface Transition {
     before: CoreRecordView
     after?: InputRecord
 }
+export interface AppliedCallRestoreTarget {
+    readonly recordID: string
+    readonly messageID: SessionMessage.ID
+    readonly callID: string
+}
+type ObserveTarget = (target: AppliedCallRestoreTarget, required: boolean, upkeep?: string) => void
 async function inputsFor(
     core: RecordCore,
     sessionID: Session.ID,
     view: CoreView,
     transitions: readonly Transition[],
+    observe?: ObserveTarget,
 ) {
+    // Identical presented values cannot restore anything, regardless of raw input.
+    // Expose only a changed-metadata replacement as presentation-neutral upkeep.
+    transitions = transitions.filter(({ before, after }) => {
+        const record = before.record
+        if (
+            after &&
+            record?.kind === "replace" &&
+            record.field === "tool.input" &&
+            record.target.messageID === after.target.messageID &&
+            record.target.callID === after.target.callID &&
+            same(record.value, after.value)
+        ) {
+            observe?.(
+                { recordID: before.id, ...record.target },
+                false,
+                same(before.meta, after.meta) ? undefined : after.id,
+            )
+            return false
+        }
+        return true
+    })
     const ids = [...new Set(transitions.flatMap(({ before }) => before.targets))]
     if (!ids.length) return []
     const rows = await core.bodies(sessionID, ids, { presented: false })
@@ -63,6 +91,7 @@ async function inputsFor(
         const record = before.record
         if (record?.kind !== "replace" || record.field !== "tool.input")
             throw new Error(`ICM restoration input record unavailable: ${before.id}`)
+        const target = { recordID: before.id, ...record.target }
         const row = byID.get(record.target.messageID)
         // A removed row/call has no input in the request to charge.
         const part =
@@ -71,11 +100,17 @@ async function inputsFor(
                       (item) => item.type === "tool" && item.id === record.target.callID,
                   )
                 : undefined
-        if (part?.type !== "tool") return []
+        if (part?.type !== "tool") {
+            // Missing raw storage is uncertainty, not proof that a known row vanished.
+            if (row || !seqs.has(record.target.messageID)) observe?.(target, false)
+            return []
+        }
         const full = part.state.input
         if (!full || typeof full !== "object" || Array.isArray(full))
             throw new Error(`ICM restoration raw input malformed: ${before.id}`)
-        if (after && !restoresInput(record.value, after.value, full)) return []
+        const restoring = restoresInput(record.value, after?.value ?? full, full)
+        observe?.(target, restoring)
+        if (after && !restoring) return []
         const seq = seqs.get(record.target.messageID)
         if (seq === undefined) throw new Error(`ICM restoration row seq unavailable: ${before.id}`)
         return [
@@ -100,6 +135,7 @@ export async function prepareAppliedCallRestore(
     sessionID: Session.ID,
     view: CoreView,
     batch: Pick<CoreCommit, "records" | "retire" | "supersede">,
+    observe?: ObserveTarget,
 ): Promise<readonly AppliedCallRestoredInput[]> {
     const retire = new Set(batch.retire),
         replacements = new Map(batch.records.map((record) => [record.id, record]))
@@ -131,7 +167,19 @@ export async function prepareAppliedCallRestore(
                 : {}),
         }
     })
-    return (await inputsFor(core, sessionID, full, transitions)).map((item) => item.input)
+    // A retirement's actual row/call is available after record expansion, before
+    // the indispensable raw-input await. Supersessions require the full comparison.
+    for (const { before, after } of transitions) {
+        const record = before.record
+        if (
+            !after &&
+            record?.kind === "replace" &&
+            record.field === "tool.input" &&
+            full.rows.some((row) => row.id === record.target.messageID)
+        )
+            observe?.({ recordID: before.id, ...record.target }, true)
+    }
+    return (await inputsFor(core, sessionID, full, transitions, observe)).map((item) => item.input)
 }
 
 export function acceptedAppliedCallRestore(

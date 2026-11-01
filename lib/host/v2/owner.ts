@@ -44,6 +44,9 @@ export function createIcmV2Owner(
         /** Request-driver assembly supplies its synchronous observer here, so a
          * cold restore/label timeout cannot leave context with stale facts. */
         observeFacts?: (facts: PreRenderFacts) => void
+        /** R-77: first substantive await, before cold publication, readers and labels.
+         * Restoring record commits need no policy entry or K-8 write. */
+        restoreAppliedCalls?: (facts: PreRenderFacts, cold: boolean) => Promise<void>
         invalidatePlaceholders: (sessionID: Session.ID) => void
         queueDropped: (sessionID: Session.ID, count: number) => void
         log: LifecycleLog
@@ -104,6 +107,9 @@ export function createIcmV2Owner(
                 ready()
                 currentFacts.set(facts.sessionID, facts)
                 options.observeFacts?.(facts)
+                if (options.restoreAppliedCalls) {
+                    await options.restoreAppliedCalls(facts, cold)
+                }
                 let entry = sessions.get(facts.sessionID)
                 let view: View | undefined
                 if (!entry) {

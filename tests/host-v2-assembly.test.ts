@@ -91,6 +91,9 @@ test("M2b assembly: complete stack precedes one registration and lazy import; co
     await h.context(h.makeEvent("msg_second"))
     assert.equal(h.captures(), 2)
     assert.equal(entry.policy!.requestContext, requestContext)
+    let appliedDisposed = 0
+    const disposeApplied = runtime.appliedCalls.dispose
+    runtime.appliedCalls.dispose = () => { appliedDisposed++; disposeApplied() }
     const disposal = runtime.dispose()
     assert.ok(runtime.dispose() === disposal)
     await disposal
@@ -100,6 +103,26 @@ test("M2b assembly: complete stack precedes one registration and lazy import; co
     assert.equal(h.captures(), 2)
     await runtime.dispose()
     assert.equal(h.trace.filter((item) => item === "dispose-context").length, 1)
+    assert.equal(appliedDisposed, 1)
+})
+
+test("R77 assembly: measurement and lifetime capture precede the CP077 queue wait", async () => {
+    const h = await harness()
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    await runtime.owner.registration.hooks.preRender(facts())
+    const entered = deferred(), release = deferred()
+    const prepareRestore = runtime.appliedCalls.prepareRestore
+    let captures = 0
+    runtime.appliedCalls.prepareRestore = (...args) => { captures++; return prepareRestore(...args) }
+    runtime.appliedCalls.afterRestore = async () => { entered.resolve(); await release.promise }
+    const first = runtime.owner.registration.hooks.preRender(facts())
+    await entered.promise
+    const second = runtime.owner.registration.hooks.preRender(facts())
+    try {
+        await new Promise<void>((done) => setImmediate(done))
+        assert.equal(captures, 2, "start/lifetime must be captured before waiting behind earlier optional work")
+    } finally { release.resolve(); await Promise.all([first, second]); await runtime.dispose() }
 })
 
 test("M2b assembly: a cold wait joins initialization; a rejected cold receipt still supplies known system text", async () => {
@@ -168,7 +191,7 @@ test("M2b assembly: overlapping CP077 preparations serialize, lifecycle reasons 
     await h.core.drive.enroll(facts())
     const entered = deferred(), release = deferred()
     let active = 0, maximum = 0, calls = 0
-    runtime.appliedCalls.preRender = async () => {
+    runtime.appliedCalls.afterRestore = async () => {
         calls++; active++; maximum = Math.max(maximum, active)
         if (calls === 1) { entered.resolve(); await release.promise }
         active--
@@ -176,7 +199,7 @@ test("M2b assembly: overlapping CP077 preparations serialize, lifecycle reasons 
     const first = runtime.owner.registration.hooks.preRender(facts())
     await entered.promise
     const second = runtime.owner.registration.hooks.preRender(facts())
-    await Promise.resolve()
+    await new Promise<void>((done) => setImmediate(done))
     assert.equal(calls, 1)
     release.resolve()
     await Promise.all([first, second])
@@ -205,7 +228,7 @@ test("M2b overrun: a late preRender commit is absent from load one and present i
     const runtime = (await h.setup())!
     await h.core.drive.enroll(facts())
     const entered = deferred(), release = deferred()
-    runtime.appliedCalls.preRender = async (_facts, entry) => {
+    runtime.appliedCalls.afterRestore = async (_facts, entry) => {
         entered.resolve(); await release.promise
         const view = await h.core.domain.view(SESSION, { presented: false })
         const target = view.rows.find((row) => row.type === "user")!.id as any
@@ -243,7 +266,7 @@ test("M2b overrun: a late preRender commit is absent from load one and present i
     await runtime.owner.registration.hooks.prepared({ sessionID: SESSION, assistantMessageID: event.assistantMessageID!, attempt: 0,
         revision: loaded.revision, request, boundary: facts().model, population: loaded.population!, intervals: [] })
     assert.deepEqual(h.revisions, [loaded.revision, loaded.revision])
-    runtime.appliedCalls.preRender = async () => {}
+    runtime.appliedCalls.afterRestore = async () => {}
     const fresh = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
     await runtime.owner.registration.hooks.preRender({ ...facts(), revision: fresh.revision })
     const next = h.makeEvent("msg_new_load")
@@ -309,11 +332,15 @@ test("M2b assembly: queued CP077 work ignores an entry removed while its predece
     await h.core.drive.enroll(facts())
     const entered = deferred(), release = deferred()
     let calls = 0
-    runtime.appliedCalls.preRender = async () => { calls++; entered.resolve(); await release.promise }
+    runtime.appliedCalls.afterRestore = async () => { calls++; entered.resolve(); await release.promise }
     const first = runtime.owner.registration.hooks.preRender(facts())
     await entered.promise
-    const second = runtime.owner.registration.hooks.preRender(facts())
-    await Promise.resolve()
+    // Exercise the late CP-077 queue with its captured entry. A whole new owner
+    // preparation is now allowed to cold-restore a replacement after early work.
+    const current = facts()
+    runtime.driver.observeFacts(current)
+    const second = runtime.driver.hooks.preRender(current)
+    await new Promise<void>((done) => setImmediate(done))
     runtime.owner.sessions.delete(SESSION)
     release.resolve()
     await Promise.all([first, second])

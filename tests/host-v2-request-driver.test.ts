@@ -2,7 +2,10 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Message } from "@opencode/ai/effect"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
-import { Logger } from "../lib/logger"
+import { Logger, flushLogs } from "../lib/logger"
+import { readFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { isAbsolute, relative } from "node:path"
 import { createSessionState } from "../lib/state/state"
 import { setContextCount } from "../lib/state/context-count"
 import { beginNoticePreparation, rememberNoticeKey } from "../lib/state/notice-delivery"
@@ -60,6 +63,8 @@ async function harness(
         failWarning?: boolean
         warning?: () => Promise<void>
         receiptKind?: "waiting" | "stored"
+        floor?: OwnerHooks["floor"]
+        sink?: Logger
     } = {},
 ) {
     const config = deepCloneConfig(defaultConfig)
@@ -126,7 +131,7 @@ async function harness(
     const snapshots: unknown[] = []
     const log = {
         forSession: () => log,
-        debug: (message: string, data: unknown) => logs.push({ message, data }),
+        debug: (message: string, data: unknown) => { logs.push({ message, data }); options.sink?.forSession(SESSION).debug(message, data) },
         info: (message: string, data: unknown) => logs.push({ message, data }),
         warn: (message: string, data: unknown) => logs.push({ message, data }),
         error: (message: string, data: unknown) => logs.push({ message, data }),
@@ -213,7 +218,7 @@ async function harness(
                 if (rejectProjection) throw new Error("counter failed")
                 return { figure: 1000, overTrigger: false }
             },
-            floor: async () => ({}),
+            floor: options.floor ?? (async () => ({})),
             prepared: async () => {
                 if (options.failPrepared) throw new Error("prepared accounting failed")
             },
@@ -359,6 +364,58 @@ async function harness(
         },
     }
 }
+
+test("M2b XR5: own late and prepare proposals survive Core's late-only floor outcome without implying acceptance", async () => {
+    assert.ok(process.env.XDG_CONFIG_HOME, "the reported test command installs xdg-isolate")
+    const relativeHome = relative(tmpdir(), process.env.XDG_CONFIG_HOME!)
+    assert.ok(!relativeHome.startsWith("..") && !isAbsolute(relativeHome), "production logger test stays in the existing isolated Temp root")
+    const sink = new Logger(true, "off", false)
+    const id = (mode: string, kind: string) => `icm_${mode}_${kind}_realistic_record_identifier_12345678901234567890`
+    const h = await harness({ sink, floor: async (input) => ({
+        commit: { base: input.revision, records: [{ id: id(input.mode, "proposal"), kind: "omit", intervals: [{ lo: 1, hi: 1 }] }], retire: [id(input.mode, "retired")] },
+        fallback: { base: input.revision, records: [{ id: id(input.mode, "fallback"), kind: "omit", intervals: [{ lo: 1, hi: 1 }] }], retire: [id(input.mode, "fallback_retired")] },
+    }) })
+    const a = await h.run("msg_xr5", { deferPrepared: true })
+    const before = h.counts()
+    await h.driver.hooks.floor({ sessionID: SESSION, revision: 30, projected: 1, tailSeq: 7, mode: "prepare" })
+    for (const mode of ["late", "prepare"] as const) {
+        const result = await h.driver.hooks.floor({ sessionID: SESSION, revision: 31,
+            projected: 9000, tailSeq: 7, ...(mode === "late" ? { mode, target: 5000, rejected: "fixture" } : { mode }) })
+        assert.equal(result.commit!.records[0].id, id(mode, "proposal"))
+    }
+    const coreFloor: NonNullable<Prepared["floor"]> = { mode: "late", accepted: "none", rejected: [{ batch: "commit", rejections: [{ code: "stale-base", detail: "core_rejection_detail_kept_even_when_the_object_exceeds_fifty_characters" }] }] }
+    const prepared: Prepared = { ...a.prepared, floor: coreFloor }
+    await h.driver.hooks.prepared(prepared)
+    const first = h.logs.filter((line) => line.message === "Prepared observed").at(-1)!.data
+    const parse = (value: unknown): any => { assert.equal(typeof value, "string"); return JSON.parse(value as string) }
+    const own = parse(first.ownFloorReturns)
+    assert.deepEqual(parse(first.floor), coreFloor)
+    assert.deepEqual(own.map((item: any) => item.mode), ["late", "prepare"])
+    assert.deepEqual(own[1].commit?.records, [id("prepare", "proposal")])
+    assert.deepEqual(own[1].fallback?.records, [id("prepare", "fallback")])
+    assert.deepEqual(h.counts(), before, "debugging does not compose or deliver an overflow directive")
+    await h.driver.hooks.prepared({ ...a.prepared, attempt: 1 })
+    assert.deepEqual(parse(h.logs.filter((line) => line.message === "Prepared observed").at(-1)!.data.ownFloorReturns), [])
+    await h.driver.hooks.floor({ sessionID: SESSION, revision: 32, projected: 1, tailSeq: 7, mode: "prepare" })
+    h.driver.forget(SESSION)
+    h.slots.clear()
+    await h.driver.hooks.prepared({ ...a.prepared, attempt: 2 })
+    assert.deepEqual(parse(h.logs.filter((line) => line.message === "Prepared observed").at(-1)!.data.ownFloorReturns), [], "release drops pending log metadata even without an entry")
+    await h.driver.hooks.floor({ sessionID: SESSION, revision: 33, projected: 1, tailSeq: 7, mode: "prepare" })
+    h.driver.dispose()
+    await h.driver.hooks.prepared({ ...a.prepared, attempt: 3 })
+    assert.deepEqual(parse(h.logs.filter((line) => line.message === "Prepared observed").at(-1)!.data.ownFloorReturns), [], "disposal clears the bounded proposal log")
+    await flushLogs()
+    const scoped = sink.forSession(SESSION) as any
+    const text = await readFile(scoped.getLogFilePath(scoped.logDir), "utf8")
+    const observed = text.split("\n").find((line) => line.includes("Prepared observed") && line.includes("attempt=0"))!
+    assert.ok(observed.includes(id("prepare", "proposal")))
+    assert.ok(observed.includes(id("prepare", "fallback")))
+    assert.ok(observed.includes(id("prepare", "retired")))
+    assert.ok(observed.includes("core_rejection_detail_kept_even_when_the_object_exceeds_fifty_characters"))
+    const returned = text.split("\n").find((line) => line.includes("ICM floor returned") && line.includes(id("late", "proposal")))
+    assert.ok(returned?.includes(id("late", "fallback_retired")), "real production formatter/sink retains the complete proposal metadata")
+})
 
 test("M2b CP077: the actual reconciler receives current facts and the owned slot before policy", async () => {
     const h = await harness()

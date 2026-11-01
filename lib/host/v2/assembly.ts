@@ -28,6 +28,8 @@ import type { loadContextRuntime } from "./capability"
 export interface IcmV2DriverServices {
     reader: IcmV2LifecycleReader<IcmV2OwnerSession>
     accounting: Pick<OwnerHooks, "project" | "floor" | "prepared">
+    /** Preparation selection must resolve from current Core facts even before a cold
+     * entry is published. No invented counter or empty suppression fallback. */
     select: SelectAppliedCalls
     restored: (sessionID: Session.ID, fact: AppliedCallRestore) => void
     reconcile: (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession,
@@ -71,23 +73,29 @@ export async function assembleIcmV2Driver(
     // Only overlapping CP-077 preparations serialize, not warm K-8 writers. Core can stop
     // waiting at its budget; a later preparation must not consume the same ready plan twice.
     const preparations = new Map<Session.ID, Promise<void>>()
+    const queueAppliedPreparation = (facts: PreRenderFacts, callback: () => Promise<void>) => {
+        const previous = preparations.get(facts.sessionID) ?? Promise.resolve()
+        const job = previous.catch(() => {}).then(async () => {
+            if (!activation.closed) await callback()
+        })
+        preparations.set(facts.sessionID, job)
+        void job.finally(() => {
+            if (preparations.get(facts.sessionID) === job) preparations.delete(facts.sessionID)
+        }).catch(() => {})
+        return activation.track(job)
+    }
     const driver = createIcmV2RequestDriver({
         config, logger, getSlot, warn,
         synthetic: (input) => ctx.session.synthetic(input),
         accounting: services.accounting,
         appliedCalls: {
             preRender(facts, entry) {
-                const previous = preparations.get(facts.sessionID) ?? Promise.resolve()
-                const job = previous.catch(() => {}).then(async () => {
-                    if (!activation.closed && getSlot(facts.sessionID) === entry)
-                        await appliedCalls.preRender(facts, entry)
+                return queueAppliedPreparation(facts, async () => {
+                    if (getSlot(facts.sessionID) === entry)
+                        await appliedCalls.afterRestore(facts, entry)
                 })
-                preparations.set(facts.sessionID, job)
-                void job.finally(() => {
-                    if (preparations.get(facts.sessionID) === job) preparations.delete(facts.sessionID)
-                }).catch(() => {})
-                return activation.track(job)
             },
+            observePrepared: (input) => appliedCalls.observePrepared(input),
         },
         reconcile: async (event, facts, entry) => services.reconcile(event, facts, entry, await observation.observe(event, entry)),
         persist: createPolicyEventWriter(ctx.context, logger),
@@ -95,6 +103,12 @@ export async function assembleIcmV2Driver(
     owner = createIcmV2Owner(ctx, {
         config, reader: services.reader, isSubagent: options.isSubagent,
         hooks: driver.hooks, observeFacts: driver.observeFacts,
+        restoreAppliedCalls: (facts, cold) => {
+            // Capture the measurement/lifetime before the CP-077 lane can wait.
+            // The getter is resolved only for a successful watermark publication.
+            const restore = appliedCalls.prepareRestore(facts, () => getSlot(facts.sessionID), cold)
+            return queueAppliedPreparation(facts, restore)
+        },
         observe: observation.seed,
         observeLifecycle(event) {
             const entry = getSlot(event.sessionID)
@@ -127,6 +141,7 @@ export async function assembleIcmV2Driver(
         const outcomes = await Promise.allSettled(resources.reverse().map((resource) => resource.dispose()))
         await activation.dispose()
         driver.dispose()
+        appliedCalls.dispose()
         observation.dispose()
         preparations.clear()
         const failed = outcomes.find((item) => item.status === "rejected")
