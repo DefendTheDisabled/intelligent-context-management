@@ -1,0 +1,1122 @@
+// Author: Assistant-Sonnet 2026-10-31T23:25-05:00
+// Edited by: Partner-GPT 2026-10-31T23:47-05:00 — align native As fields and cover a population between retired consumer and returned carrier.
+// R74 owner-retirement semantics as a permanent semantic differential. The test that runs these
+// subcases is appended to host-v2-lineage-differential.test.ts; this module is not a *.test.ts.
+//
+// R74: Core's SDK applies a linked record by its STORED anchor, not by carrier liveness (`applies`:
+// lineage.get(unit) ?? own anchorSeq in the population), so a unit member whose carrier was
+// owner-retired keeps presenting. The 1004 comparisons in the lineage differential compare only
+// selected record IDs against the SDK; they cannot see what readRecordGraph/readPolicyView build
+// from those records. This file compares what is PRESENTED.
+//
+// Per state, three renderings, each also held to literal expected shapes and graph facts:
+//   1. Core: the fake's presentation (`bodies/view presented:true`, or `drive.present({population})`).
+//   2. ICM: the actual `readPolicyView` (readRecordGraph + retained v1 applyManagement). The reader
+//      call alone sits inside `assert.doesNotReject`; imports and fixture setup stay outside it.
+//   3. Retained v1: the PINNED 92e6c4f `applyManagement` over native messages and a FLOOR +
+//      legacy-unanchored state written here from literals; it never reads the reader under test.
+//
+// LIMITS (a pass proves no more than this):
+//   - The states are direct Core packets that pass the fake's real `validate`, not tool output. Raw
+//     owner retirement (`commit({author:{kind:"preparation"}, retire:[ids]})`) is NOT a v1 tool
+//     operation. Real-tool prune bN + raw retire is covered by the parent's summary tests.
+//   - `lo` populations use A1's documented `view.population` override with the fake's test-only
+//     `drive.present({population})`. They are NOT a real kept-cut; nothing here is a converter claim.
+//   - Retained-v1 equality is by presented shape (v1's Uc+As pair stands for Core's one compaction
+//     row). A block returned by a retired consumer is modelled in v1 as a legacy block plus the
+//     floor, which renders identically; it is not an exact-compress record.
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { pathToFileURL } from "node:url"
+import * as runtime from "@opencode/plugin/promise/acf-context"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import {
+    SESSION,
+    decodeRow,
+    facts as preRenderFacts,
+} from "../.c0/packages/core/test/acf/context/suite"
+import type { StoredRow as CoreRow } from "../.c0/packages/plugin/src/promise/acf-context"
+import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state"
+import { createSessionState } from "../lib/state/state"
+import { defaultConfig } from "../lib/config"
+import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
+import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
+import { CoreRecordReadRefusal } from "../lib/host/v2/records/errors"
+import type { CoreRecord, RecordCore } from "../lib/host/v2/records/types"
+import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/active-representation"
+import { V1_ICM, V1_PIN } from "./host-v2-m1f-v1"
+
+type Fake = ReturnType<typeof createFake>
+type Id = CoreRow["message"]["id"]
+const MAX = Number.MAX_SAFE_INTEGER
+const logger: any = { info() {}, warn() {}, debug() {}, error() {}, forSession: () => logger }
+const id = (name: string) => `msg_${name}` as Id
+const short = (value: string) => value.replace(/^msg_/, "")
+
+// ---------------------------------------------------------------------------------------------
+// Rows. A staging call sits at 8+2n and its execute call at 9+2n, as the compiler binds them.
+// ---------------------------------------------------------------------------------------------
+const row = (seq: number, name: string, type: string, extra: object = {}): CoreRow => ({
+    seq,
+    message: decodeRow({
+        id: id(name),
+        type,
+        time: { created: seq, ...(type === "assistant" ? { completed: seq + 1 } : {}) },
+        ...(type === "assistant"
+            ? { agent: "build", model: { providerID: "test", id: "model" }, content: [] }
+            : {}),
+        ...extra,
+    }),
+})
+const call = (callID: string, name: string, input: object, output: string) => ({
+    type: "tool",
+    id: callID,
+    name,
+    state: { status: "completed", input, content: [{ type: "text", text: output }] },
+    time: { created: 2, completed: 3 },
+})
+const text = (value: string) => ({ type: "text", text: value })
+const READ_RAW = "READ-RAW output of the first file. ".repeat(20)
+const EDIT_RAW = "EDIT-RAW result of the applied change. ".repeat(10)
+const HOLD_RAW = "HOLD-RAW output of the preserved file. ".repeat(20)
+const SUMMARY_RAW = "Prior checkpoint summary text. ".repeat(30)
+const stageSeq = (n: number) => 8 + 2 * n
+const stage = (n: number) =>
+    row(stageSeq(n), `stage${n}`, "assistant", {
+        content: [call(`call_STAGE${n}`, "compress", { topic: "consolidate" }, "staged")],
+    })
+const exec = (n: number) =>
+    row(stageSeq(n) + 1, `exec${n}`, "assistant", {
+        content: [call(`call_EXEC${n}`, "execute-management", {}, "Executed.")],
+    })
+/** goal, a..e (omittable), parent (three tool calls), n management batches, tail. */
+function historyRows(batches: 1 | 2): CoreRow[] {
+    return [
+        row(1, "goal", "user", { text: "Goal: settle the retirement semantics." }),
+        row(2, "a", "user", { text: "Alpha: the first request. ".repeat(20) }),
+        row(3, "b", "assistant", { content: [text("Bravo: the first findings. ".repeat(20))] }),
+        row(4, "c", "user", { text: "Charlie: the follow-up. ".repeat(20) }),
+        row(5, "d", "assistant", { content: [text("Delta: the second findings. ".repeat(20))] }),
+        row(6, "e", "user", { text: "Echo: more context. ".repeat(20) }),
+        row(7, "parent", "assistant", {
+            content: [
+                text("Reading three files. "),
+                call("call_read", "read", { path: "src/read.ts" }, READ_RAW),
+                call(
+                    "call_edit",
+                    "edit",
+                    { filePath: "src/edit.ts", oldString: "a", newString: "b" },
+                    EDIT_RAW,
+                ),
+                call("call_hold", "read", { path: "src/hold.ts" }, HOLD_RAW),
+            ],
+        }),
+        ...[1, 2].slice(0, batches).flatMap((n) => [stage(n), exec(n)]),
+        row(14, "tail", "user", { text: "Latest instruction remains." }),
+    ]
+}
+/** A completed ordinary checkpoint (the Q-AF "As") with a later row to anchor on. */
+const summaryRows = (): CoreRow[] => [
+    row(0, "goal", "user", { text: "Goal: settle the retirement semantics." }),
+    row(1, "checkpoint", "compaction", {
+        status: "completed",
+        reason: "manual",
+        summary: SUMMARY_RAW,
+    }),
+    row(2, "r", "user", { text: "Continue with the later findings." }),
+    row(3, "body", "assistant", { content: [text("Later findings. ".repeat(20))] }),
+    stage(1),
+    exec(1),
+    row(14, "tail", "user", { text: "Latest instruction remains." }),
+]
+
+// ---------------------------------------------------------------------------------------------
+// Raw Core packets, with ICM metadata in the shapes compile.ts emits and the proven fixtures use
+// (host-v2-records `unitRecords`, the consumed-effect checkpoint).
+// ---------------------------------------------------------------------------------------------
+const author = (n: number) =>
+    ({ kind: "tool-call", messageID: id(`exec${n}`), callID: `call_EXEC${n}` }) as const
+const executor = (n: number) => ({ executor: `call_EXEC${n}` })
+const staged = (n: number) => ({ seq: stageSeq(n), callId: `call_STAGE${n}` })
+const omit = (rid: string, unit: string, lo: number, hi: number, keep: string[], n = 1) =>
+    ({
+        id: rid,
+        kind: "omit",
+        intervals: [{ lo, hi }],
+        keep: keep.map(id),
+        unit,
+        meta: { v: 1, kind: "exact-compress", ...executor(n) },
+    }) satisfies CoreRecord
+const carrier = (
+    rid: string,
+    anchor: string,
+    summary: string,
+    block: number,
+    n: number,
+    range: readonly [number, number],
+    extra: object = {},
+) =>
+    ({
+        id: rid,
+        kind: "carrier",
+        anchor: id(anchor),
+        text: `${summary}\n<icm-id>b${block}</icm-id>`,
+        meta: {
+            v: 1,
+            kind: "exact-compress",
+            blockId: block,
+            authored: staged(n),
+            range: { startSeq: range[0], endSeq: range[1] },
+            preserve: [],
+            effects: [],
+            ...executor(n),
+            ...extra,
+        },
+    }) satisfies CoreRecord
+const inducedMeta = {
+    v: 1,
+    kind: "tool",
+    source: "compress-induced",
+    form: "prune",
+    authored: staged(1),
+    ...executor(1),
+}
+const inducedPrune = (rid: string, unit: string, parent: string, callID: string) =>
+    ({
+        id: rid,
+        kind: "replace",
+        field: "tool.output",
+        target: { messageID: id(parent), callID },
+        value: REMOVED_TOOL_OUTPUT_REPLACEMENT,
+        unit,
+        meta: inducedMeta,
+    }) satisfies CoreRecord
+const inducedDrop = (rid: string, unit: string, parent: string, callID: string) =>
+    ({
+        id: rid,
+        kind: "dropItem",
+        target: { messageID: id(parent), callID },
+        unit,
+        meta: inducedMeta,
+    }) satisfies CoreRecord
+
+/** Case 1. An ICM omit-only unit: one omission and its carrier. */
+const omitOnlyUnit = (): CoreRecord[] => [
+    omit("u1-omit", "u1", 2, 4, []),
+    carrier("u1", "a", "Summary of the first exchange.", 1, 1, [2, 4]),
+]
+/** Case 2. A Q-AF As-only unit: the mandatory linked blank on the checkpoint, no omission. */
+const asOnlyUnit = (): CoreRecord[] => [
+    {
+        id: "qaf-hide",
+        kind: "replace",
+        field: "text",
+        target: { messageID: id("checkpoint") },
+        value: "",
+        unit: "qaf",
+        meta: { v: 1, kind: "exact-compress", ...executor(1) },
+    },
+    carrier("qaf", "r", "Summary replacing the checkpoint.", 1, 1, [1, 1]),
+]
+/** Case 3. P compresses around a parent it holds (call_hold preserved): read pruned, edit dropped. */
+const survivingRevisionUnit = (): CoreRecord[] => {
+    const effect = (callId: string) => ({
+        callId,
+        parentSeq: 7,
+        disposition: "surviving-revision",
+        parentBases: ["authored-retained"],
+    })
+    return [
+        omit("p-omit", "p", 2, 7, ["parent"]),
+        inducedPrune("p-read", "p", "parent", "call_read"),
+        inducedDrop("p-edit", "p", "parent", "call_edit"),
+        carrier("p", "a", "Summary of the consolidated turns.", 1, 1, [2, 7], {
+            preserve: [{ callId: "call_hold", parentSeq: 7, reason: "authored-preserve" }],
+            effects: [effect("call_read"), effect("call_edit")],
+        }),
+    ]
+}
+/** Cases 4, 5. B (b1) omits b..c; A (b2) consumes B and omits a..e from an earlier anchor. */
+const consumedUnitB = (): CoreRecord[] => [
+    omit("b-omit", "B", 3, 4, []),
+    carrier("B", "b", "Summary of the second exchange.", 1, 1, [3, 4]),
+]
+const consumingUnitA = (): CoreRecord[] => [
+    omit("a-omit", "A", 2, 6, [], 2),
+    carrier("A", "a", "Summary of everything so far.", 2, 2, [2, 6]),
+]
+const consumes = [
+    { by: "a-omit", ids: ["b-omit"] },
+    { by: "A", ids: ["B"] },
+]
+
+// ---------------------------------------------------------------------------------------------
+// Core fake driving.
+// ---------------------------------------------------------------------------------------------
+async function setup(rows: CoreRow[]): Promise<Fake> {
+    const core = createFake(rows, { sessionID: SESSION })
+    await core.domain.register({ ...FOUNDATION_OWNER, labels: null, owns: async () => true })
+    assert.equal(await core.drive.enroll(preRenderFacts()), true, "the fixture session enrolls")
+    return core
+}
+const coldCopy = (core: Fake): Fake =>
+    createFake([], { sessionID: SESSION, snapshot: core.drive.snapshot() })
+const records = async (core: Fake) =>
+    (await core.domain.view(SESSION, { presented: false })).records
+async function commit(
+    core: Fake,
+    who: ReturnType<typeof author>,
+    batch: CoreRecord[],
+    supersede: readonly { by: string; ids: string[] }[] = [],
+) {
+    const { revision } = await core.domain.view(SESSION, { presented: false })
+    const result = await core.domain.commit(SESSION, {
+        base: revision,
+        author: who,
+        records: batch,
+        ...(supersede.length ? { supersede } : {}),
+    })
+    assert.equal(result.ok, true, JSON.stringify(result))
+}
+/** RAW OWNER RETIREMENT. Not a v1 tool operation: no records, only the retire stamp. */
+async function ownerRetire(core: Fake, ids: string[]) {
+    const { revision } = await core.domain.view(SESSION, { presented: false })
+    const result = await core.domain.commit(SESSION, {
+        base: revision,
+        author: { kind: "preparation" },
+        records: [],
+        retire: ids,
+    })
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return result.ok ? (result.closure ?? []) : []
+}
+/**
+ * Orphans from Core's own data: an unretired member whose carrier is ACTUALLY retired. A carrier
+ * merely absent from some population projection is not retired. `lineage` and `applies` are the
+ * SDK's own exports, evaluated for the stated population.
+ */
+async function orphans(core: Fake, lo = 0) {
+    const all = await records(core)
+    const carriers = new Map(all.filter((r) => r.kind === "carrier").map((r) => [r.id, r]))
+    const population = { lo, hi: MAX }
+    const index = runtime.lineage(
+        all.filter((r) => !r.retired),
+        population,
+    )
+    return all
+        .filter((r) => !r.retired && r.unit !== undefined && carriers.get(r.unit)?.retired)
+        .map((r) => ({
+            id: r.id,
+            carrier: r.unit,
+            masked: r.masked,
+            applies: runtime.applies(r, population, index),
+        }))
+}
+const stamp = async (core: Fake, rid: string) =>
+    (await records(core)).find((r) => r.id === rid)!.retired?.reason
+
+// ---------------------------------------------------------------------------------------------
+// ICM side: the actual reader/renderer, and the Core presentation it must equal.
+// ---------------------------------------------------------------------------------------------
+function config() {
+    const value = structuredClone(defaultConfig)
+    value.manageNotification = "off"
+    value.contextAwareness.stepProtection = 0
+    value.stepProtection.enabled = false
+    value.compactionAuto = false
+    value.tools.settings.appliedCallPlaceholders = false
+    return value
+}
+function slot(): RecordsSession {
+    const value = createIcmV2SessionState() as RecordsSession
+    value.policy = createSessionState()
+    value.policy.sessionId = SESSION
+    value.policy.agentName = "build"
+    value.policy.contextAwareness.managementPhaseActive = true
+    return value
+}
+interface Look {
+    /** A1's documented view.population override: the shown population starts at this seq. */
+    lo?: number
+    slot?: RecordsSession
+}
+async function observe(core: Fake, label: string, options: Look = {}) {
+    const domain: RecordCore =
+        options.lo === undefined
+            ? core.domain
+            : {
+                  ...core.domain,
+                  view: async (session, settings) => ({
+                      ...(await core.domain.view(session, settings)),
+                      population: { boundary: options.lo!, skipped: [] },
+                  }),
+              }
+    let read!: Awaited<ReturnType<typeof readPolicyView>>
+    // The no-refusal contract is asserted around the actual reader call and nothing else. Imports
+    // and fixture setup are outside it, so a refusal is an assertion failure of this contract.
+    await assert.doesNotReject(
+        () =>
+            readPolicyView(
+                domain,
+                SESSION,
+                options.slot ?? slot(),
+                config(),
+                logger,
+                "latest",
+            ).then(
+                (value) => {
+                    read = value
+                },
+                (error) => {
+                    throw error instanceof CoreRecordReadRefusal
+                        ? new Error(
+                              `ICM record ${error.recordID} (${error.recordKind}): ${error.detail}`,
+                          )
+                        : error
+                },
+            ),
+        `${label}: ICM must read the state without refusing`,
+    )
+    let shown
+    if (options.lo === undefined) {
+        const bodies = await core.domain.bodies(SESSION, undefined, {
+            presented: true,
+            boundary: "latest",
+        })
+        const view = await core.domain.view(SESSION, { presented: true, boundary: "latest" })
+        shown = mapRows(SESSION, bodies as unknown as StoredRow[], view.rows).messages
+    } else {
+        const presented = core.drive.present({ population: { lo: options.lo, hi: MAX } })
+        shown = mapRows(
+            SESSION,
+            presented.rows.map((r) => r.message) as unknown as StoredRow[],
+            presented.rows.map((r) => ({
+                seq: r.seq,
+                id: r.message.id,
+                type: r.message.type,
+                keepOnly: false,
+            })),
+        ).messages
+    }
+    return { read, core: shown as readonly any[] }
+}
+const synthetic = (messageID: string) => /^(ctx_|msg_icm_summary_)/.test(messageID)
+const toolOutput = (output: string) =>
+    [READ_RAW, EDIT_RAW, HOLD_RAW].includes(output)
+        ? "raw"
+        : output === REMOVED_TOOL_OUTPUT_REPLACEMENT
+          ? "stub"
+          : `other(${output.slice(0, 24)})`
+/** Value-complete enough to expose any text or tool-output difference; block IDs are not comparable. */
+const signature = (messages: readonly any[]) =>
+    messages.map((m) => ({
+        id: synthetic(m.info.id) ? "block" : m.info.id,
+        role: m.info.role,
+        parts: m.parts.flatMap((p: any) =>
+            p.type === "text" || p.type === "reasoning"
+                ? [{ type: p.type, text: p.text }]
+                : p.type === "tool"
+                  ? [{ type: p.type, call: p.callID, input: p.state.input, output: p.state.output }]
+                  : [],
+        ),
+    }))
+/** One line per visible message. `native` is v1's own checkpoint: Uc (wrapper) then As (summary). */
+function shape(messages: readonly any[], native: boolean): string[] {
+    return messages.flatMap((m): string[] => {
+        const body = m.parts
+            .filter((p: any) => p.type === "text")
+            .map((p: any) => p.text)
+            .join("")
+        if (native && m.parts.some((p: any) => p.type === "compaction")) return ["wrapper"]
+        if (m.info.summary === true)
+            return native ? (body ? ["summary"] : []) : ["wrapper", ...(body ? ["summary"] : [])]
+        if (synthetic(m.info.id)) return [`block:${body.match(/<icm-id>(b\d+)<\/icm-id>/)?.[1]}`]
+        const name = short(m.info.id)
+        if (name !== "parent") return [name]
+        const calls = m.parts
+            .filter((p: any) => p.type === "tool")
+            .map((p: any) => `${p.callID}=${toolOutput(p.state.output)}`)
+        return [`${name}{${calls.join(",")}}`]
+    })
+}
+interface Graph {
+    blocks: { block: number; kind: string; omitted: string[]; consumed: number[] }[]
+    floor: string[]
+    revisions: Record<string, string[]>
+}
+function graphFacts(graph: any): Graph {
+    return {
+        blocks: graph.records.map((r: any) => ({
+            block: r.createdBlockId,
+            kind: r.kind,
+            omitted: (r.omittedMessageIds ?? []).map(short),
+            consumed: (r.consumedBlocks ?? []).map((edge: any) => edge.blockId),
+        })),
+        floor: graph.legacyCompressedMessageIds.map(short),
+        revisions: Object.fromEntries(
+            Object.entries(graph.outputs.revisions).map(([callId, stream]: [string, any]) => [
+                callId,
+                stream.revisions.map(
+                    (r: any) => `${r.source}/${r.commit.kind}/${r.representation.kind}`,
+                ),
+            ]),
+        ),
+    }
+}
+const NOTHING: Graph = { blocks: [], floor: [], revisions: {} }
+const parent = (read: "raw" | "stub" = "raw", edit = true) =>
+    `parent{call_read=${read}${edit ? ",call_edit=raw" : ""},call_hold=raw}`
+
+// ---------------------------------------------------------------------------------------------
+// Retained v1: the pinned canonical applyManagement, fed independently constructed state.
+// ---------------------------------------------------------------------------------------------
+interface V1Spec {
+    floor: string[]
+    /** Calls carrying a compress-induced prune revision at a legacy-unanchored boundary. */
+    pruned?: string[]
+    /** A live block modelled as a legacy block; its omitted rows are carried by the floor. */
+    block?: { id: number; anchor: string; summary: string }
+}
+let v1Loaded: ReturnType<typeof loadV1> | undefined
+async function loadV1() {
+    // The tracked canonical source must equal the real pin BEFORE anything is imported from it.
+    execFileSync(
+        "git",
+        ["diff", "--exit-code", V1_PIN, "--", "lib", "package.json", "package-lock.json"],
+        { cwd: V1_ICM, stdio: "pipe" },
+    )
+    const load = (file: string) => import(pathToFileURL(`${V1_ICM}/${file}`).href)
+    const [stateModule, configModule, render, fingerprints, migration] = await Promise.all([
+        load("lib/state/state.ts"),
+        load("lib/config.ts"),
+        load("lib/messages/apply-management.ts"),
+        load("lib/state/fingerprints.ts"),
+        load("lib/state/migration.ts"),
+    ])
+    const cfg = structuredClone(configModule.defaultConfig)
+    cfg.manageNotification = "off"
+    cfg.contextAwareness.stepProtection = 0
+    cfg.stepProtection.enabled = false
+    cfg.compactionAuto = false
+    cfg.tools.settings.appliedCallPlaceholders = false
+    return {
+        render(rows: readonly CoreRow[], spec: V1Spec): readonly any[] {
+            const state = stateModule.createSessionState()
+            Object.assign(state, { sessionId: SESSION, agentName: "build" })
+            const blocks: any[] = []
+            if (spec.block) {
+                const anchorMessageId = id(spec.block.anchor)
+                const storedSummary = `${spec.block.summary}\n<icm-id>b${spec.block.id}</icm-id>`
+                const record: any = {
+                    kind: "legacy-compress",
+                    createdBlockId: spec.block.id,
+                    anchorMessageId,
+                    storedSummary,
+                    consumedBlocks: [],
+                    commit: { kind: "legacy-unanchored" },
+                    forkLineage: [],
+                    originProof: {
+                        kind: "legacy-migration",
+                        originMigrationFingerprint: fingerprints.computeOriginMigrationFingerprint({
+                            legacyBlockId: spec.block.id,
+                            anchorMessageId,
+                            storedSummary,
+                            legacyFloorEvidence: [],
+                        }),
+                    },
+                    recordIntegrityFingerprint: "",
+                }
+                record.recordIntegrityFingerprint = migration.recomputeRecordIntegrity(record)
+                blocks.push(record)
+            }
+            state.outputAuthority = {
+                records: blocks,
+                outputs: {
+                    outputRepresentationAuthority: "journal",
+                    revisions: Object.fromEntries(
+                        (spec.pruned ?? []).map((callId) => [
+                            callId,
+                            {
+                                renderFrom: 0,
+                                revisions: [
+                                    {
+                                        representation: { kind: "prune" },
+                                        commit: { kind: "legacy-unanchored" },
+                                        source: "compress-induced",
+                                    },
+                                ],
+                            },
+                        ]),
+                    ),
+                    unresolvedLegacyOutputBaselines: [],
+                },
+                legacyCompressedMessageIds: spec.floor.map(id),
+                nextCompressBlockId: (spec.block?.id ?? 0) + 1,
+            }
+            const messages = nativeMessages(rows)
+            render.applyManagement(state, logger, cfg, messages)
+            return messages
+        },
+    }
+}
+/** Native v1 messages written by hand from the stored rows: no mapRows, no reader. */
+function nativeMessages(rows: readonly CoreRow[]): any[] {
+    const out: any[] = []
+    const part = (messageID: string, key: string | number, body: object) => ({
+        id: `prt_${messageID}_${key}`,
+        sessionID: SESSION,
+        messageID,
+        ...body,
+    })
+    let lastUser = ""
+    for (const { seq, message } of rows) {
+        const m: any = message
+        const common = { id: m.id, sessionID: SESSION, time: { created: seq } }
+        const user = {
+            ...common,
+            role: "user",
+            agent: "build",
+            model: { providerID: "test", modelID: "model" },
+        }
+        const assistant = (extra: object) => ({
+            ...common,
+            role: "assistant",
+            parentID: lastUser,
+            agent: "build",
+            mode: "build",
+            modelID: "model",
+            providerID: "test",
+            path: { cwd: "", root: "" },
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: seq, completed: seq + 1 },
+            ...extra,
+        })
+        if (m.type === "user") {
+            lastUser = m.id
+            out.push({ info: user, parts: [part(m.id, 0, { type: "text", text: m.text })] })
+        } else if (m.type === "compaction") {
+            const uc = `msg_uc_${m.id}`
+            out.push({
+                info: { ...user, id: uc },
+                parts: [part(uc, 0, { type: "compaction", auto: false })],
+            })
+            lastUser = uc
+            out.push({
+                info: assistant({
+                    summary: true,
+                    finish: "stop",
+                    agent: "compaction",
+                    mode: "compaction",
+                }),
+                parts: [
+                    part(m.id, "step", { type: "step-start" }),
+                    part(m.id, 0, { type: "text", text: m.summary }),
+                    part(m.id, "finish", {
+                        type: "step-finish",
+                        reason: "stop",
+                        cost: 0,
+                        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                    }),
+                ],
+            })
+        } else {
+            out.push({
+                info: assistant({}),
+                parts: [
+                    part(m.id, "step", { type: "step-start" }),
+                    ...m.content.map((item: any, n: number) =>
+                        item.type === "tool"
+                            ? part(m.id, n, {
+                                  type: "tool",
+                                  callID: item.id,
+                                  tool: item.name,
+                                  state: {
+                                      status: "completed",
+                                      input: item.state.input,
+                                      title: item.name,
+                                      metadata: {},
+                                      output: item.state.content[0].text,
+                                      time: { start: seq, end: seq + 1 },
+                                  },
+                              })
+                            : part(m.id, n, { type: item.type, text: item.text }),
+                    ),
+                ],
+            })
+        }
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------------------------------
+// The per-state comparison. Disagreements are collected so one run names every layer that
+// differs. Fixture-protocol facts (Core's own data) and the no-refusal contract are hard asserts.
+// ---------------------------------------------------------------------------------------------
+class Ledger {
+    readonly problems: string[] = []
+    comparisons = 0
+    states = 0
+    constructor(readonly name: string) {}
+    same(label: string, actual: unknown, expected: unknown) {
+        this.comparisons++
+        try {
+            assert.deepEqual(actual, expected)
+        } catch {
+            this.problems.push(
+                `${label}\n      actual:   ${JSON.stringify(actual)}\n      expected: ${JSON.stringify(expected)}`,
+            )
+        }
+    }
+    /** Instrument calibration: renderings of different states must NOT agree. */
+    differs(label: string, actual: unknown, other: unknown) {
+        this.comparisons++
+        try {
+            assert.notDeepEqual(actual, other)
+        } catch {
+            this.problems.push(
+                `${label}: the instrument is blind, both are ${JSON.stringify(actual)}`,
+            )
+        }
+    }
+    finish(): RetirementEvidence {
+        assert.equal(
+            this.problems.length,
+            0,
+            `${this.name}: ${this.problems.length} disagreement(s)\n  - ${this.problems.join("\n  - ")}`,
+        )
+        return { name: this.name, comparisons: this.comparisons, states: this.states }
+    }
+}
+interface Expected {
+    /** Literal: what Core presents, and so what ICM and retained v1 must present. */
+    shape: string[]
+    /** Literal: what ICM's population graph must hold (floor, blocks, revision streams). */
+    graph: Graph
+    /** Independently constructed retained-v1 state; omitted where none is built from literals. */
+    v1?: V1Spec
+}
+async function verify(
+    core: Fake,
+    ledger: Ledger,
+    label: string,
+    expected: Expected,
+    options: Look = {},
+) {
+    ledger.states++
+    const seen = await observe(core, label, options)
+    ledger.same(`${label}: Core presents`, shape(seen.core, false), expected.shape)
+    ledger.same(`${label}: ICM presents`, shape(seen.read.messages, false), expected.shape)
+    ledger.same(
+        `${label}: ICM population graph`,
+        graphFacts(seen.read.basis.policyGraph.graph),
+        expected.graph,
+    )
+    ledger.same(
+        `${label}: ICM equals Core, value-complete`,
+        signature(seen.read.messages),
+        signature(seen.core),
+    )
+    if (expected.v1) {
+        v1Loaded ??= loadV1()
+        const v1 = await v1Loaded
+        const start =
+            options.lo ??
+            (await core.domain.view(SESSION, { presented: false, boundary: "latest" })).population!
+                .boundary
+        const stored = core.drive.snapshot().rows.filter((r) => r.seq >= start)
+        ledger.same(
+            `${label}: retained v1 (pinned ${V1_PIN.slice(0, 7)}) presents`,
+            shape(v1.render(stored, expected.v1), true),
+            expected.shape,
+        )
+        // Calibration: the oracle must depend on what it is given, or agreement proves nothing.
+        if (expected.v1.floor.length)
+            ledger.differs(
+                `${label}: v1 given no floor`,
+                shape(v1.render(stored, { ...expected.v1, floor: [] }), true),
+                expected.shape,
+            )
+        if (expected.v1.pruned?.length)
+            ledger.differs(
+                `${label}: v1 given no induced revisions`,
+                shape(v1.render(stored, { ...expected.v1, pruned: [] }), true),
+                expected.shape,
+            )
+    }
+    return seen
+}
+
+// ---------------------------------------------------------------------------------------------
+// The subcases.
+// ---------------------------------------------------------------------------------------------
+export interface Diagnostic {
+    diagnostic(message: string): void
+}
+export interface RetirementEvidence {
+    name: string
+    comparisons: number
+    states: number
+}
+export interface RetirementSubcase {
+    name: string
+    run(t: Diagnostic): Promise<RetirementEvidence>
+}
+const FIRST_BLOCK: Expected = {
+    shape: ["goal", "block:b1", "d", "e", parent(), "stage1", "exec1", "tail"],
+    graph: {
+        blocks: [{ block: 1, kind: "exact-compress", omitted: ["a", "b", "c"], consumed: [] }],
+        floor: [],
+        revisions: {},
+    },
+}
+
+async function omitOnly(t: Diagnostic) {
+    const ledger = new Ledger("1. omit-only ICM unit: body stays hidden, no bN, floor holds it")
+    const core = await setup(historyRows(1))
+    await commit(core, author(1), omitOnlyUnit())
+    // Positive control: before retirement this is an ordinary, valid ICM state.
+    const warm = slot()
+    await verify(core, ledger, "live unit", FIRST_BLOCK, { slot: warm })
+
+    assert.deepEqual(await ownerRetire(core, ["u1"]), [], "owner retirement does not expand")
+    assert.equal(await stamp(core, "u1"), "owner")
+    assert.equal(await stamp(core, "u1-omit"), undefined, "the member is still live")
+    assert.deepEqual(await orphans(core), [
+        { id: "u1-omit", carrier: "u1", masked: false, applies: true },
+    ])
+    const retired: Expected = {
+        shape: ["goal", "d", "e", parent(), "stage1", "exec1", "tail"],
+        graph: { blocks: [], floor: ["a", "b", "c"], revisions: {} },
+        v1: { floor: ["a", "b", "c"] },
+    }
+    // Reused slot (the live process), fresh slot, and cold restart (a snapshot-restored fake).
+    const seen = await verify(core, ledger, "owner-retired, reused slot", retired, { slot: warm })
+    await verify(core, ledger, "owner-retired, fresh slot", retired)
+    await verify(coldCopy(core), ledger, "owner-retired, cold restart", retired)
+    ledger.same("owner-retired: no addressable block", seen.read.basis.policyGraph.carriers.size, 0)
+    ledger.same("owner-retired: no active bN", seen.read.snapshot.view.activeBlocks.size, 0)
+
+    // Population from seq 3, after the orphan's stored anchor (seq 2): Core resolves against THIS
+    // population, so the omission must not apply, and neither may ICM's floor.
+    assert.deepEqual(await orphans(core, 3), [
+        { id: "u1-omit", carrier: "u1", masked: false, applies: false },
+    ])
+    await verify(
+        core,
+        ledger,
+        "owner-retired, population from seq 3",
+        {
+            shape: ["b", "c", "d", "e", parent(), "stage1", "exec1", "tail"],
+            graph: NOTHING,
+            v1: { floor: [] },
+        },
+        { lo: 3 },
+    )
+    t.diagnostic("population override is A1's view.population wrapper, not a real kept-cut")
+    return ledger.finish()
+}
+
+async function asOnly() {
+    const ledger = new Ledger(
+        "2. Q-AF As-only unit: raw summary stays hidden, blank wrapper matches Core",
+    )
+    const core = await setup(summaryRows())
+    await commit(core, author(1), asOnlyUnit())
+    await verify(core, ledger, "live unit", {
+        shape: ["wrapper", "block:b1", "r", "body", "stage1", "exec1", "tail"],
+        graph: {
+            blocks: [{ block: 1, kind: "exact-compress", omitted: ["checkpoint"], consumed: [] }],
+            floor: [],
+            revisions: {},
+        },
+    })
+
+    assert.deepEqual(await ownerRetire(core, ["qaf"]), [])
+    assert.deepEqual(await orphans(core), [
+        { id: "qaf-hide", carrier: "qaf", masked: false, applies: true },
+    ])
+    const seen = await verify(core, ledger, "owner-retired", {
+        shape: ["wrapper", "r", "body", "stage1", "exec1", "tail"],
+        graph: { blocks: [], floor: ["checkpoint"], revisions: {} },
+        v1: { floor: ["checkpoint"] },
+    })
+    const summaryOf = (messages: readonly any[]) =>
+        messages
+            .find((m) => m.info.id === id("checkpoint"))
+            ?.parts.find((p: any) => p.type === "text")?.text
+    // The stored summary is untouched; only the presented copy is blank, in ICM and in Core.
+    ledger.same(
+        "owner-retired: raw checkpoint keeps its summary",
+        summaryOf(seen.read.rawMessages),
+        SUMMARY_RAW,
+    )
+    ledger.same("owner-retired: ICM's physical wrapper is blank", summaryOf(seen.read.messages), "")
+    ledger.same("owner-retired: Core's wrapper is blank", summaryOf(seen.core), "")
+    return ledger.finish()
+}
+
+async function survivingRevision() {
+    const ledger = new Ledger(
+        "3. surviving-revision compress-induced unit: effects present, no refusal",
+    )
+    const core = await setup(historyRows(1))
+    await commit(core, author(1), survivingRevisionUnit())
+    await verify(core, ledger, "live unit", {
+        shape: ["goal", "block:b1", parent("stub", false), "stage1", "exec1", "tail"],
+        graph: {
+            blocks: [
+                {
+                    block: 1,
+                    kind: "exact-compress",
+                    omitted: ["a", "b", "c", "d", "e"],
+                    consumed: [],
+                },
+            ],
+            floor: [],
+            revisions: {
+                call_read: ["compress-induced/tool-call/prune"],
+                call_edit: ["compress-induced/tool-call/prune"],
+            },
+        },
+    })
+
+    assert.deepEqual(await ownerRetire(core, ["p"]), [])
+    assert.deepEqual(
+        (await orphans(core)).map((o) => [o.id, o.masked, o.applies]),
+        [
+            ["p-omit", false, true],
+            ["p-read", false, true],
+            ["p-edit", false, true],
+        ],
+    )
+    await verify(core, ledger, "owner-retired", {
+        shape: ["goal", parent("stub", false), "stage1", "exec1", "tail"],
+        graph: {
+            blocks: [],
+            floor: ["a", "b", "c", "d", "e"],
+            revisions: {
+                call_read: ["compress-induced/legacy-unanchored/prune"],
+                call_edit: ["compress-induced/legacy-unanchored/prune"],
+            },
+        },
+        v1: { floor: ["a", "b", "c", "d", "e"], pruned: ["call_read", "call_edit"] },
+    })
+    return ledger.finish()
+}
+
+/** A consumes B: batch 1 is B, batch 2 is A. */
+async function consumption() {
+    const core = await setup(historyRows(2))
+    await commit(core, author(1), consumedUnitB())
+    await commit(core, author(2), consumingUnitA(), consumes)
+    return core
+}
+const ALL_FIVE = ["a", "b", "c", "d", "e"]
+const TWO_BATCHES = ["stage1", "exec1", "stage2", "exec2", "tail"]
+const LIVE_CONSUMER: Expected = {
+    shape: ["goal", "block:b2", parent(), ...TWO_BATCHES],
+    graph: {
+        blocks: [
+            { block: 1, kind: "exact-compress", omitted: ["b", "c"], consumed: [] },
+            { block: 2, kind: "exact-compress", omitted: ALL_FIVE, consumed: [1] },
+        ],
+        floor: [],
+        revisions: {},
+    },
+}
+
+async function retireConsumer(t: Diagnostic) {
+    const ledger = new Ledger(
+        "4. A consumes B, retire A: B's block returns, A's omission keeps applying",
+    )
+    const core = await consumption()
+    await verify(core, ledger, "live A over consumed B", LIVE_CONSUMER)
+
+    assert.deepEqual(
+        await ownerRetire(core, ["A"]),
+        [],
+        "nothing consumes A, so nothing else closes",
+    )
+    assert.equal(await stamp(core, "A"), "owner")
+    assert.equal(await stamp(core, "B"), undefined, "B is live again")
+    assert.equal(
+        (await records(core)).find((r) => r.id === "b-omit")!.masked,
+        true,
+        "A's live omission still masks B's",
+    )
+    assert.deepEqual(await orphans(core), [
+        { id: "a-omit", carrier: "A", masked: false, applies: true },
+    ])
+    const seen = await verify(core, ledger, "A retired", {
+        shape: ["goal", "block:b1", parent(), ...TWO_BATCHES],
+        graph: {
+            blocks: [{ block: 1, kind: "exact-compress", omitted: ["b", "c"], consumed: [] }],
+            floor: ALL_FIVE,
+            revisions: {},
+        },
+        v1: {
+            floor: ALL_FIVE,
+            block: { id: 1, anchor: "b", summary: "Summary of the second exchange." },
+        },
+    })
+    // priorOmitted: rows already in the floor are not newly omitted by the returned block.
+    const floor = seen.read.basis.policyGraph.graph.legacyCompressedMessageIds
+    for (const outer of seen.read.basis.policyGraph.graph.records) {
+        const record = outer.kind === "recorded-v6-exact-compress" ? outer.record : outer
+        const marginal =
+            "marginallyNewlyOmittedMessageIds" in record
+                ? record.marginallyNewlyOmittedMessageIds
+                : []
+        ledger.same(
+            `A retired: b${record.createdBlockId} marginally omits nothing already in the floor`,
+            marginal.filter((rowID) => floor.includes(rowID)),
+            [],
+        )
+    }
+    // A's orphan omit has anchor 2 and is out of this population. Its structural mask
+    // still covers B's omit, so Core presents BOTH B's product and the raw b/c rows.
+    await verify(
+        core,
+        ledger,
+        "A retired, population between A and B anchors",
+        {
+            shape: ["block:b1", "b", "c", "d", "e", parent(), ...TWO_BATCHES],
+            graph: {
+                blocks: [{ block: 1, kind: "exact-compress", omitted: [], consumed: [] }],
+                floor: [],
+                revisions: {},
+            },
+            v1: {
+                floor: [],
+                block: { id: 1, anchor: "b", summary: "Summary of the second exchange." },
+            },
+        },
+        { lo: 3 },
+    )
+    t.diagnostic("v1 models the returned B as a legacy block plus the floor, not as exact-compress")
+    return ledger.finish()
+}
+
+async function retireConsumed() {
+    const ledger = new Ledger(
+        "5. A consumes B, retire B: Core closes both carriers, both members stay",
+    )
+    const core = await consumption()
+    await verify(core, ledger, "live A over consumed B", LIVE_CONSUMER)
+
+    assert.deepEqual(await ownerRetire(core, ["B"]), ["A"], "retiring B closes its consumer A")
+    assert.equal(await stamp(core, "B"), "owner")
+    assert.equal(await stamp(core, "A"), "closure")
+    assert.equal(await stamp(core, "a-omit"), undefined)
+    assert.equal(await stamp(core, "b-omit"), undefined, "closure does not expand to unit members")
+    assert.deepEqual(
+        (await orphans(core)).map((o) => [o.id, o.carrier, o.masked, o.applies]),
+        [
+            ["b-omit", "B", true, true],
+            ["a-omit", "A", false, true],
+        ],
+        "both members are orphans; only the unmasked one presents",
+    )
+    await verify(core, ledger, "both retired", {
+        shape: ["goal", parent(), ...TWO_BATCHES],
+        graph: { blocks: [], floor: ALL_FIVE, revisions: {} },
+        v1: { floor: ALL_FIVE },
+    })
+    return ledger.finish()
+}
+
+async function revertAndContrast() {
+    const ledger = new Ledger(
+        "6. reverting the retiring commit restores the carrier; content-change restores raw bodies",
+    )
+    const core = await setup(historyRows(1))
+    await commit(core, author(1), omitOnlyUnit())
+    const before = await verify(core, ledger, "live unit", FIRST_BLOCK)
+
+    // The bound row is appended AFTER the management authors, so the preparation commit is
+    // attributed to it and reverting it cannot delete the original authors' records.
+    core.drive.append(row(15, "bound", "user", { text: "Row the retiring commit binds to." }))
+    await ownerRetire(core, ["u1"])
+    const commits = (await core.domain.view(SESSION, { presented: false })).commits
+    assert.equal(commits.at(-1)!.authorKind, "preparation")
+    assert.equal(commits.at(-1)!.authorMessageID, id("bound"))
+    assert.equal(await stamp(core, "u1"), "owner")
+    assert.deepEqual(
+        (await orphans(core)).map((o) => o.id),
+        ["u1-omit"],
+    )
+
+    await core.drive.revert(15)
+    assert.equal(await stamp(core, "u1"), undefined, "Core un-retires the carrier")
+    assert.deepEqual(await orphans(core), [], "no orphan remains")
+    const restored = await verify(core, ledger, "after reverting the retiring commit", FIRST_BLOCK)
+    ledger.same(
+        "restored presentation equals the pre-retirement presentation, value-complete",
+        signature(restored.read.messages),
+        signature(before.read.messages),
+    )
+
+    // Contrast: content-change retirement closes the WHOLE unit, so no member is left to apply.
+    await core.drive.retire(["u1-omit"])
+    assert.deepEqual(
+        (await records(core)).map((r) => [r.id, r.retired?.reason]),
+        [
+            ["u1-omit", "content-changed"],
+            ["u1", "content-changed"],
+        ],
+    )
+    assert.deepEqual(await orphans(core), [], "no live member survives content-change retirement")
+    const raw = await verify(core, ledger, "after content-change retirement of the whole unit", {
+        shape: ["goal", "a", "b", "c", "d", "e", parent(), "stage1", "exec1", "tail"],
+        graph: NOTHING,
+    })
+    ledger.differs(
+        "content-change retirement shows the bodies that owner retirement hides",
+        shape(raw.core, false),
+        ["goal", "d", "e", parent(), "stage1", "exec1", "tail"],
+    )
+    return ledger.finish()
+}
+
+/** Negative control for the orphan definition: a live, masked carrier is not an orphan. */
+async function maskedCarrierOutsidePopulation() {
+    const ledger = new Ledger(
+        "N1. a live masked carrier whose consumer is outside the population is no orphan",
+    )
+    const core = await consumption()
+    // Population from seq 3: A (stored anchor 2) is out; B (anchor 3) is in but masked by A. No
+    // carrier is retired, so no member is an orphan; Core follows A's lineage and applies nothing.
+    assert.deepEqual(await orphans(core, 3), [], "no carrier is retired")
+    const index = runtime.lineage(
+        (await records(core)).filter((r) => !r.retired),
+        { lo: 3, hi: MAX },
+    )
+    assert.equal(index.get("B"), false, "B is reached through A and is not presenting")
+    await verify(
+        core,
+        ledger,
+        "live A over B, population from seq 3",
+        {
+            shape: ["b", "c", "d", "e", parent(), ...TWO_BATCHES],
+            graph: NOTHING,
+            v1: { floor: [] },
+        },
+        { lo: 3 },
+    )
+    return ledger.finish()
+}
+
+export const retirementSubcases: RetirementSubcase[] = [
+    { name: "1. omit-only ICM unit", run: omitOnly },
+    { name: "2. Q-AF As-only unit", run: asOnly },
+    { name: "3. surviving-revision compress-induced unit", run: survivingRevision },
+    { name: "4. A consumes B, retire A", run: retireConsumer },
+    { name: "5. A consumes B, retire B", run: retireConsumed },
+    {
+        name: "6. revert of the retiring commit, and the content-change contrast",
+        run: revertAndContrast,
+    },
+    { name: "N1. live masked carrier outside the population", run: maskedCarrierOutsidePopulation },
+]

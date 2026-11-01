@@ -32,6 +32,7 @@ import {
 } from "../../../messages/async-task-return"
 import { nativeCallbackSpan } from "../async"
 import type { MappedRows } from "../evidence"
+import { isSummaryCompaction } from "../source"
 import type { CoreRecordView, CoreView } from "./types"
 import { RecordMeta, type IcmRecordMeta } from "./meta"
 import { CoreRecordReadRefusal } from "./errors"
@@ -197,6 +198,14 @@ export function readRecordGraph(
     entries: readonly CoreRecordView[] = view.records,
 ): RecordGraph {
     const live = entries.filter((entry) => !entry.retired)
+    const retiredCarriers = new Set(
+        view.records
+            .filter((entry) => entry.kind === "carrier" && entry.retired)
+            .map((entry) => entry.id),
+    )
+    // A projection can omit a healthy carrier. Only Core's actual retirement makes a unit orphaned.
+    const orphaned = (entry: CoreRecordView) =>
+        entry.unit !== undefined && retiredCarriers.has(entry.unit)
     const parsed = new Map(
         live.map((entry) => {
             try {
@@ -231,8 +240,29 @@ export function readRecordGraph(
     const removedBlocks = new Set<number>()
     const byBlock = new Map<number, CandidateCompressionRecord>()
     const omitsByUnit = new Map<string, Set<string>>()
+    const summaryHides = new Set<string>()
+    const summaryRows = new Set(mapped.messages.filter(isSummaryCompaction).map((m) => m.info.id))
+    for (const entry of live) {
+        const record = entry.record!
+        if (record.kind !== "replace" || parsed.get(entry.id)!.kind !== "exact-compress") continue
+        if (
+            !entry.unit ||
+            record.field !== "text" ||
+            record.value !== "" ||
+            record.target.ordinal !== undefined ||
+            !summaryRows.has(record.target.messageID)
+        )
+            throw new CoreRecordReadRefusal(
+                entry.id,
+                entry.kind,
+                new Error(
+                    'ICM summary hide requires a linked text replacement on a completed non-window checkpoint, with value "" and no ordinal',
+                ),
+            )
+        summaryHides.add(entry.id)
+    }
     for (const entry of live)
-        if (entry.kind === "omit" && entry.unit) {
+        if ((entry.kind === "omit" || summaryHides.has(entry.id)) && entry.unit) {
             const ids = omitsByUnit.get(entry.unit) ?? new Set<string>()
             for (const id of entry.targets) ids.add(foldedParents.get(id) ?? id)
             omitsByUnit.set(entry.unit, ids)
@@ -241,9 +271,18 @@ export function readRecordGraph(
         [...new Set(ids)].sort(
             (a, b) => (raw.messageIndexById.get(a) ?? 0) - (raw.messageIndexById.get(b) ?? 0),
         )
+    const floor = new Set(
+        live
+            .filter(
+                (entry) =>
+                    (entry.kind === "omit" || summaryHides.has(entry.id)) &&
+                    (!entry.unit || (orphaned(entry) && !entry.masked)),
+            )
+            .map((entry) => entry.id),
+    )
     const priorOmitted = new Set<string>(
         live
-            .filter((entry) => entry.kind === "omit" && !entry.unit)
+            .filter((entry) => floor.has(entry.id))
             .flatMap((entry) => entry.targets.map((id) => foldedParents.get(id) ?? id)),
     )
     const rowID = (seq: number): string => {
@@ -282,8 +321,8 @@ export function readRecordGraph(
             const record = entry.record!,
                 meta = parsed.get(entry.id)!
             // Recoverable notices have target lifetime, not the ordinary commit's author.
-            if (record.kind === "omit") {
-                if (!entry.unit)
+            if (record.kind === "omit" || summaryHides.has(entry.id)) {
+                if (floor.has(entry.id))
                     graph.legacyCompressedMessageIds.push(
                         ...entry.targets.map((id) => foldedParents.get(id) ?? id),
                     )
@@ -297,10 +336,12 @@ export function readRecordGraph(
                 withholding.push(entry)
                 continue
             }
+            // A live hide of an already retired carrier is Core's no-op, not a forged bN removal.
+            if (record.kind === "hideCarrier" && retiredCarriers.has(record.carrier)) continue
             const commit: CommitBoundary =
                 meta.kind === "legacy-compress" ||
                 (meta.kind === "tool" && !meta.authored && meta.source !== "compress-induced") ||
-                (meta.source === "compress-induced" && !entry.unit)
+                (meta.source === "compress-induced" && (!entry.unit || orphaned(entry)))
                     ? { kind: "legacy-unanchored" }
                     : boundaryAt(view, entry, mapped, meta.executor)
             const authoredKey =
@@ -308,9 +349,15 @@ export function readRecordGraph(
             if (record.kind === "carrier") {
                 if (!meta.blockId) throw new Error("ICM carrier identity missing")
                 const consumedBlocks = edges(entry)
+                const start = meta.range && mapped.bySeq.get(meta.range.startSeq)
                 const common = {
                     createdBlockId: meta.blockId,
-                    anchorMessageId: record.anchor,
+                    anchorMessageId:
+                        start &&
+                        isSummaryCompaction(start) &&
+                        omitsByUnit.get(entry.id)?.has(start.info.id)
+                            ? start.info.id
+                            : record.anchor,
                     storedSummary: record.text,
                     consumedBlocks,
                     commit,
@@ -415,6 +462,7 @@ export function readRecordGraph(
                             parsed.get(item.id)!.blockId !== meta.blockId
                         )
                             return []
+                        if (retiredCarriers.has(item.record.carrier)) return []
                         const target = built.get(item.record.carrier)
                         if (
                             !target ||

@@ -20,7 +20,11 @@ const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const specPath = process.argv[2]
 assert.ok(specPath, "supply the exact control-spec JSON path")
-const campaign = process.argv.includes("--m2c") ? "M2c" : "M1b"
+const campaign = process.argv.includes("--m1f")
+    ? "M1f"
+    : process.argv.includes("--m2c")
+      ? "M2c"
+      : "M1b"
 assert.ok(lstatSync(parent).isDirectory())
 const cases = JSON.parse(readFileSync(resolve(specPath), "utf8"))
 assert.ok(Array.isArray(cases) && cases.length > 0)
