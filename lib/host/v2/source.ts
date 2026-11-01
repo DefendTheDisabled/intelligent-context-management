@@ -19,6 +19,12 @@ export interface V2Source {
 }
 export const v2Turn = (message: WithParts): boolean =>
     ["user", "synthetic", "skill", "location-switched"].includes(message.host!.row.type)
+/** The addressable As body, not the keep-only physical checkpoint wrapper. */
+export const isSummaryCompaction = (message: WithParts): boolean =>
+    message.host?.row.type === "compaction" &&
+    !message.host.row.nativeWindow &&
+    message.info.role === "assistant" &&
+    message.info.summary === true
 export function operationalUser(message: WithParts): WithParts | null {
     if (!message.host) return message
     const request = message.host.request

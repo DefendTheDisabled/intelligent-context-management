@@ -17,6 +17,7 @@ import type { PolicyBasis, RecordsSession } from "../policy-view"
 import { decodeIcmV2State, type IcmV2State } from "../state"
 import { commitIcmV2State, encodeIcmV2StateForSession } from "../state-commit"
 import { spliceShellBody } from "../shell-rows"
+import { isSummaryCompaction } from "../source"
 import type { CoreAuthor, CoreCommit, CoreRecord, CoreResult, CoreView, RecordCore } from "./types"
 import type { IcmRecordMeta } from "./meta"
 import { CorePreInstallRefusal } from "./errors"
@@ -70,7 +71,8 @@ export function compileRecordChange(
     let next = 0
     // A child's CAS revision is relational, not an ID namespace for copied records.
     const batchID = randomUUID()
-    const newID = () => `icm_${batchID}_${++next}`
+    // Same-commit, same-anchor carriers sort by ID in Core. Keep decimal order past 9.
+    const newID = () => `icm_${batchID}_${String(++next).padStart(16, "0")}`
     const bodyKeys = (record: CoreRecord): string[] => {
         if (record.kind !== "replace" && record.kind !== "dropItem") return []
         const target = "callID" in record.target ? record.target.callID : record.target.ordinal
@@ -115,6 +117,24 @@ export function compileRecordChange(
     const ownerUnits = new Map<string, string>()
     let hasNewLegacy = false
     const carrierIDs = new Map(basis.history.carriers)
+    const physicalAnchors = new Map(
+        basis.view.records.flatMap((entry) =>
+            !entry.retired && entry.record?.kind === "carrier"
+                ? [[entry.id, entry.record.anchor] as const]
+                : [],
+        ),
+    )
+    const endedBlocks = new Set(
+        finished.graph.records.flatMap((wrapper) => {
+            const record = wrapper.kind === "recorded-v6-exact-compress" ? wrapper.record : wrapper
+            return "consumedBlocks" in record
+                ? (record.consumedBlocks ?? []).map((edge) => edge.blockId)
+                : []
+        }),
+    )
+    const summaries = new Set(
+        basis.mapped.messages.filter(isSummaryCompaction).map((m) => m.info.id),
+    )
     const previousBlocks = new Set(
         basis.policyGraph.graph.records.map((record) =>
             record.kind === "recorded-v6-exact-compress"
@@ -188,13 +208,21 @@ export function compileRecordChange(
             blockId: record.createdBlockId,
             ...(stage ? { authored: stage } : {}),
         }
+        let anchor = record.anchorMessageId as SessionMessage.ID
         if (record.kind === "exact-compress") {
+            const hiddenSummaries = record.omittedMessageIds.filter((id) => summaries.has(id))
             const selected = [
                 ...record.selectedSourceMessageIds,
                 ...record.outputEffects.map((effect) => effect.parentMessageId),
                 record.anchorMessageId,
             ].map(seq)
-            meta.range = { startSeq: Math.min(...selected), endSeq: Math.max(...selected) }
+            meta.range = {
+                // Q-AF reuses this existing slot for its logical start, independently of placement.
+                startSeq: hiddenSummaries.length
+                    ? seq(record.anchorMessageId)
+                    : Math.min(...selected),
+                endSeq: Math.max(...selected),
+            }
             meta.preserve = record.preserveEvidence.map((item) => ({
                 callId: item.callId,
                 parentSeq: seq(item.parentMessageId),
@@ -209,11 +237,52 @@ export function compileRecordChange(
                     : {}),
             }))
             ownerUnits.set(authorIdentity(record.authoredKey), carrier)
+            for (const id of hiddenSummaries) {
+                if (seq(id) > maxTarget || id === basis.view.rows.at(-1)?.id)
+                    throw new Error("ICM compiler summary hide reaches its author or newest row")
+                append(
+                    {
+                        id: newID(),
+                        kind: "replace",
+                        field: "text",
+                        target: { messageID: id as SessionMessage.ID },
+                        value: "",
+                        meta: { v: 1, kind: "exact-compress" } satisfies IcmRecordMeta,
+                    },
+                    carrier,
+                )
+            }
+            if (hiddenSummaries.includes(record.anchorMessageId)) {
+                // The summary target fence above excludes the newest row, so this row exists.
+                const following = basis.view.rows.find(
+                    (row) => row.seq > seq(record.anchorMessageId),
+                )!
+                // R-73: G′ is the already-projected policy view after the whole queue replay.
+                // Include earlier same-batch carriers, excluding final consumption and hides.
+                const collision = finished.graph.records.some((wrapper) => {
+                    const other =
+                        wrapper.kind === "recorded-v6-exact-compress" ? wrapper.record : wrapper
+                    return (
+                        !endedBlocks.has(other.createdBlockId) &&
+                        physicalAnchors.get(carrierIDs.get(other.createdBlockId) ?? "") ===
+                            following.id
+                    )
+                })
+                // R-74. The raw Core view establishes presence at this compile-time observation.
+                // Carrier anchors have no newest/keep-only veto: only settlement and author bounds.
+                const admissible =
+                    following.seq <= maxTarget && !basis.mapped.unsettled.has(following.id)
+                if (!collision && admissible) anchor = following.id as SessionMessage.ID
+            }
             const omitted = new Set(
-                record.omittedMessageIds.flatMap((id) => [
-                    id,
-                    ...(basis.mapped.companions.has(id) ? [basis.mapped.companions.get(id)!] : []),
-                ]),
+                record.omittedMessageIds
+                    .filter((id) => !summaries.has(id))
+                    .flatMap((id) => [
+                        id,
+                        ...(basis.mapped.companions.has(id)
+                            ? [basis.mapped.companions.get(id)!]
+                            : []),
+                    ]),
             )
             const all = [...omitted].map(seq)
             if (all.length) {
@@ -248,10 +317,11 @@ export function compileRecordChange(
         append({
             id: carrier,
             kind: "carrier",
-            anchor: record.anchorMessageId as SessionMessage.ID,
+            anchor,
             text: record.storedSummary,
             meta,
         })
+        physicalAnchors.set(carrier, anchor)
         if (edgeIDs.length) supersede.push({ by: carrier, ids: edgeIDs })
     }
     const previousFloor = new Set(basis.policyGraph.graph.legacyCompressedMessageIds)

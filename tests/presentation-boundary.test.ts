@@ -83,6 +83,8 @@ const POLICY_VIEW = [
     "lib/host/v2/evidence.ts#mapRows",
     "lib/host/v2/policy-view.ts#cleanSources",
     "lib/host/v2/policy-view.ts#applyFrozen",
+    // Q-AF's detached shadow keeps Core's empty checkpoint frame; no policy text is authored here.
+    "lib/host/v2/policy-view.ts#blankSummaryFrame",
 ]
 
 function sourceFiles(directory: string): string[] {
@@ -129,10 +131,7 @@ function stringArrayLocals(file: ts.SourceFile): Set<string> {
             if (ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.ReadonlyKeyword) {
                 type = type.type
             }
-            if (
-                ts.isArrayTypeNode(type) &&
-                type.elementType.kind === ts.SyntaxKind.StringKeyword
-            ) {
+            if (ts.isArrayTypeNode(type) && type.elementType.kind === ts.SyntaxKind.StringKeyword) {
                 names.add(node.name.text)
             }
         }
@@ -175,8 +174,7 @@ function findMutationsInSource(path: string, source: string): string[] {
     const allArgumentsAreStrings = (node: ts.CallExpression): boolean =>
         node.arguments.length > 0 &&
         node.arguments.every(
-            (argument) =>
-                ts.isStringLiteralLike(argument) || ts.isTemplateExpression(argument),
+            (argument) => ts.isStringLiteralLike(argument) || ts.isTemplateExpression(argument),
         )
 
     function visit(node: ts.Node): void {
@@ -266,6 +264,7 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
             "lib/host/v2/evidence.ts#mapRows×2",
             "lib/host/v2/evidence.ts#mapRow×3",
             "lib/host/v2/policy-view.ts#applyFrozen×3",
+            "lib/host/v2/policy-view.ts#blankSummaryFrame×1",
             "lib/host/v2/policy-view.ts#cleanSources×2",
             // --- canonical: the materializer builds the immutable canonical part ---
             "lib/messages/active-representation.ts#withOutput×1",
@@ -341,12 +340,16 @@ describe("CP-038 AM-6 — the presentation module cannot reach a forbidden sourc
         })
 
         assert.deepEqual(
-            valueImports.map((declaration) => (declaration.moduleSpecifier as ts.StringLiteral).text),
+            valueImports.map(
+                (declaration) => (declaration.moduleSpecifier as ts.StringLiteral).text,
+            ),
             [],
             "a value import gives presentation code a runtime edge it must not have",
         )
         assert.deepEqual(
-            declarations.map((declaration) => (declaration.moduleSpecifier as ts.StringLiteral).text).sort(),
+            declarations
+                .map((declaration) => (declaration.moduleSpecifier as ts.StringLiteral).text)
+                .sort(),
             ["../logger", "../state"],
             "type surface is pinned so a new dependency is reviewed rather than absorbed",
         )
@@ -390,9 +393,7 @@ describe("CP-038 AM-6 — gate calibration", () => {
             ].join("\n"),
         )
 
-        assert.deepEqual(tally(found), [
-            "lib/messages/inject.ts#reintroduce×4",
-        ])
+        assert.deepEqual(tally(found), ["lib/messages/inject.ts#reintroduce×4"])
     })
 
     it("POSITIVE: catches a message minted outside the two permitted constructors", () => {
@@ -446,16 +447,18 @@ describe("CP-038 AM-6 — gate calibration", () => {
                 'import { type SessionState, type WithParts } from "../state"',
             ].join("\n"),
         )
-        const valueImports = probe.statements.filter(ts.isImportDeclaration).filter((declaration) => {
-            const clause = declaration.importClause
-            if (!clause) return true
-            if (clause.isTypeOnly) return false
-            const bindings = clause.namedBindings
-            if (bindings && ts.isNamedImports(bindings)) {
-                return !bindings.elements.every((element) => element.isTypeOnly)
-            }
-            return true
-        })
+        const valueImports = probe.statements
+            .filter(ts.isImportDeclaration)
+            .filter((declaration) => {
+                const clause = declaration.importClause
+                if (!clause) return true
+                if (clause.isTypeOnly) return false
+                const bindings = clause.namedBindings
+                if (bindings && ts.isNamedImports(bindings)) {
+                    return !bindings.elements.every((element) => element.isTypeOnly)
+                }
+                return true
+            })
         assert.deepEqual(valueImports, [], "inline `type` specifiers are erased too")
     })
 

@@ -18,9 +18,15 @@ import { controlOutcome } from "./m1b-control-outcome.mjs"
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
-const specPaths = process.argv.slice(2).filter((arg) => !["--preflight", "--m2c", "--m2b"].includes(arg))
+const specPaths = process.argv.slice(2).filter((arg) => !["--preflight", "--m2c", "--m2b", "--m1f"].includes(arg))
 assert.ok(specPaths.length, "supply exact control-spec JSON paths")
-const campaign = process.argv.includes("--m2c") ? "M2c" : process.argv.includes("--m2b") ? "M2b" : "M1b"
+const campaign = process.argv.includes("--m1f")
+    ? "M1f"
+    : process.argv.includes("--m2c")
+      ? "M2c"
+      : process.argv.includes("--m2b")
+        ? "M2b"
+        : "M1b"
 assert.ok(lstatSync(parent).isDirectory())
 const specs = specPaths.map((path) => ({ path: resolve(path), bytes: readFileSync(resolve(path)) }))
 const cases = specs.flatMap((spec) => JSON.parse(spec.bytes.toString("utf8")))
