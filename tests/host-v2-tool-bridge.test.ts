@@ -10,6 +10,7 @@ import { createSessionState } from "../lib/state/state"
 import { defaultConfig } from "../lib/config"
 import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { mapRows } from "../lib/host/v2/evidence"
 import { createCompressTool } from "../lib/tools/compress"
@@ -101,6 +102,10 @@ async function toolCase(keepOnly: boolean, readFailure = false) {
     cfg.contextAwareness.stepProtection = 0
     cfg.stepProtection.enabled = false
     cfg.compactionAuto = false
+    // This case pins carrier order and the v1 oracle's A1 equality, as it did before the bridge priced
+    // applied calls. With placeholders on, the bridge also commits the staging call's applied-call record,
+    // which the oracle below renders only if it is switched on as well. Placeholders: host-v2-kernel-effects.
+    cfg.tools.settings.appliedCallPlaceholders = false
     const slot = createIcmV2SessionState() as RecordsSession,
         state = createSessionState()
     slot.policy = state
@@ -119,6 +124,7 @@ async function toolCase(keepOnly: boolean, readFailure = false) {
         identity,
     )
     const bridge = recordsToolBridge(domain, () => slot, cfg, logger, {
+        ...recordTestPolicy,
         revalue: async () => {
             throw new Error("unexpected normalization")
         },

@@ -13,6 +13,7 @@ import {
     type RecordsSession,
 } from "../lib/host/v2/policy-view"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
 import type { CoreCommit, RecordCore } from "../lib/host/v2/records/types"
 import { createSessionState } from "../lib/state/state"
 import { getSessionFilePath } from "../lib/state/persistence"
@@ -186,7 +187,10 @@ async function fixture(source = rows()) {
         },
     }
     const reads: Read[] = []
-    const bridge = recordsToolBridge(domain, () => slot, config, logger, { revalue: nope })
+    const bridge = recordsToolBridge(domain, () => slot, config, logger, {
+        ...recordTestPolicy,
+        revalue: nope,
+    })
     const ctx: ManageToolContext = {
         client: { session: { messages: nope, prompt: nope }, tui: { showToast: nope } },
         getState: () => state,

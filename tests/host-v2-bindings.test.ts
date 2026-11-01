@@ -28,10 +28,11 @@ const native = {
     progress: async () => {},
 }
 
-/** CP-ctx-074 §2.5 Revision 5: a host with only `tool` and `location`; no permission or agent domain. */
-function registrationHost(tools: any[]) {
+/** The permission fake answers the host's question, never an ICM classifier. */
+function registrationHost(tools: any[], calls: any[] = []) {
     return {
         location: { directory: "work" },
+        permission: { assert: async (input: any) => { calls.push(structuredClone(input)) } },
         tool: {
             transform: async (fn: any) => {
                 fn({ add: (tool: any) => tools.push(tool) })
@@ -42,8 +43,9 @@ function registrationHost(tools: any[]) {
 }
 
 for (const effect of ["allow", "ask", "deny"] as const) {
-    it(`TOOL-${effect}: registration is the whole policy; native identity and unmodified content`, async () => {
+    it(`TOOL-${effect}: registration switch and per-invocation host decision; native identity and unmodified content`, async () => {
         const tools: any[] = []
+        const calls: any[] = []
         let ran = 0,
             received: any
         const definition = {
@@ -62,8 +64,7 @@ for (const effect of ["allow", "ask", "deny"] as const) {
                 return "same result"
             },
         }
-        // The host has no permission/agent domain: any assert or agent rule write would throw.
-        await registerManagementTools(registrationHost(tools), {
+        await registerManagementTools(registrationHost(tools, calls), {
             compress: { effect, tool: definition },
         })
         assert.equal(registeredEffect(effect), effect !== "deny")
@@ -71,6 +72,7 @@ for (const effect of ["allow", "ask", "deny"] as const) {
         assert.equal(tools.length, effect === "deny" ? 0 : 1)
         if (effect === "deny") {
             assert.equal(ran, 0)
+            assert.equal(calls.length, 0)
             return
         }
         assert.equal(tools[0].name, "compress")
@@ -81,6 +83,8 @@ for (const effect of ["allow", "ask", "deny"] as const) {
         assert.equal(received.callID, native.id)
         assert.equal(received.messageID, native.messageID)
         assert.equal(received.abort, native.signal)
+        assert.deepEqual(calls, [{ sessionID: native.sessionID, agent: native.agent, action: "compress",
+            resources: ["*"], save: ["*"], source: { type: "tool", messageID: native.messageID, id: native.id } }])
     })
 }
 

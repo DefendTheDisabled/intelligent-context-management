@@ -17,6 +17,7 @@ import { defaultConfig } from "../lib/config"
 import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
 import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { createCompressTool } from "../lib/tools/compress"
 import { createExecuteTool } from "../lib/tools/execute"
 import type { ManageToolContext } from "../lib/tools/types"
@@ -116,7 +117,10 @@ async function manage(fake: Fake, tag: "P" | "U", who: string, args: object) {
     const nope = async (): Promise<never> => {
         throw new Error("unexpected call")
     }
-    const bridge = recordsToolBridge(fake.domain, () => slot, cfg, logger, { revalue: nope })
+    const bridge = recordsToolBridge(fake.domain, () => slot, cfg, logger, {
+        ...recordTestPolicy,
+        revalue: nope,
+    })
     const ctx: ManageToolContext = {
         client: { session: { messages: nope, prompt: nope }, tui: { showToast: nope } } as any,
         getState: () => state,

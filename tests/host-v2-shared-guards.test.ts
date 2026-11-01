@@ -18,6 +18,7 @@ import { classifyOperation } from "../lib/messages/active-representation"
 import { captureScopeIdentity } from "../lib/commands/enumerate"
 import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { createPruneTool } from "../lib/tools/prune"
 import { createDistillTool } from "../lib/tools/distill"
 import { establishExactOwningCurrency } from "./ordinary-epoch-fixture"
@@ -280,6 +281,7 @@ test("guards I5/G5: native/legacy tool holds agree and body staging retains its 
                 assert.ok(target)
                 await establishExactOwningCurrency(state.policy!, [id("stage")])
                 const bridge = recordsToolBridge(core.domain, () => state, cfg, logger, {
+                    ...recordTestPolicy,
                     revalue: nope,
                 })
                 const ctx: ManageToolContext = {

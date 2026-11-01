@@ -54,6 +54,7 @@ import { getFilePathsFromParameters } from "../lib/protected-file-patterns"
 import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { CoreRecordReadRefusal, CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { commitIcmV2State } from "../lib/host/v2/state-commit"
 import {
     classifyAsyncCallbacks,
@@ -1228,6 +1229,7 @@ test("T-COMP-6/7 fresh state-only base and invocation-local basis; explicit refu
     assert.equal(state.policy!.stagedOps, retained)
     assert.equal(state.ownerState, oldOwner)
     const bridge = recordsToolBridge(core.domain, () => state, config(), logger, {
+        ...recordTestPolicy,
         revalue: noNormalization,
     })
     state.queueBasis = before.basis

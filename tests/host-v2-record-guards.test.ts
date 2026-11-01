@@ -17,6 +17,7 @@ import {
     type FinishedGraph,
 } from "../lib/host/v2/records/compile"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { CorePreInstallRefusal, CoreRecordReadRefusal } from "../lib/host/v2/records/errors"
 import type { CoreAuthor, CoreRecord, CoreView, RecordCore } from "../lib/host/v2/records/types"
 import { decodeIcmV2State } from "../lib/host/v2/state"
@@ -705,7 +706,10 @@ test("bridge authority contracts: invocation basis is required; Core refusal sta
                 return { ok: false, rejected: [{ code: "stale-base", detail: "guard probe" }] }
             },
         }
-        const bridge = recordsToolBridge(domain, () => h.slot, cfg(), logger, { revalue: nope })
+        const bridge = recordsToolBridge(domain, () => h.slot, cfg(), logger, {
+            ...recordTestPolicy,
+            revalue: nope,
+        })
         const input = bridgeInput(h)
         const owner = h.slot.ownerState
         await assert.rejects(
@@ -734,7 +738,10 @@ test("bridge high-water contract: durable label 7 survives a policy graph with n
     h.slot.policy!.stats.totalManageTokens = 3
     const input = bridgeInput(h)
     assert.equal(input.projected.outputAuthority.nextCompressBlockId, 1)
-    const bridge = recordsToolBridge(h.core.domain, () => h.slot, cfg(), logger, { revalue: nope })
+    const bridge = recordsToolBridge(h.core.domain, () => h.slot, cfg(), logger, {
+        ...recordTestPolicy,
+        revalue: nope,
+    })
     await assert.doesNotReject(() => bridge.commitPolicyGraph(input))
     const saved = await h.core.domain.view(SESSION, { presented: false })
     assert.equal(decodeIcmV2State(saved.state).blockLabelHighWater, 7)
@@ -778,6 +785,7 @@ test("bridge normalization contract: accepted correction rejection/throw only wa
             },
         }
         const bridge = recordsToolBridge(domain, () => h.slot, cfg(), log, {
+            ...recordTestPolicy,
             revalue: async () => ({
                 state: { ...h.slot.ownerState, checkpointEpoch: 9 },
                 delta: { corrected: true },
