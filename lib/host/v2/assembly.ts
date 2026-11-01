@@ -10,10 +10,10 @@ import { observeManagementTools } from "./management-capabilities"
 import { createActivationWarning } from "./operator"
 import type { ToastMessage } from "../notifications"
 import type { Activation } from "./activation"
-import type { ContextDomain, OwnerHooks, PreRenderFacts, LifecycleEvent } from "./owner-contract"
+import type { ContextDomain, OwnerHooks, PreRenderFacts } from "./owner-contract"
 import { createIcmV2Owner, type IcmV2OwnerSession } from "./owner"
 import type { IcmV2LifecycleReader } from "./lifecycle"
-import { createIcmV2RequestDriver, type IcmV2ContextEvent, type IcmV2PolicyRender, type RevertReceiptEvidence, type NoticeReceipt } from "./request-driver"
+import { createIcmV2RequestDriver, type IcmV2ContextEvent, type IcmV2PolicyRender } from "./request-driver"
 import { createPolicyEventWriter } from "./policy-event"
 import { createIcmV2Observation } from "./observation"
 import { createAppliedCallReconciler, type AppliedCallRestore } from "./applied-calls"
@@ -33,8 +33,6 @@ export interface IcmV2DriverServices {
     reconcile: (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession,
         observation: { isNewTurn: boolean }) => Promise<IcmV2PolicyRender>
     queueDropped: (sessionID: Session.ID, count: number) => void
-    /** Stored-synthetic deletion adapter remains unbound; waiting drops use Core's typed field. */
-    noticeLiveness: (event: Extract<LifecycleEvent, { type: "revert" }>, receipts: readonly NoticeReceipt[]) => RevertReceiptEvidence
 }
 
 /** Composition skeleton only: server.ts DOES NOT call this yet. Tests supply the missing
@@ -58,7 +56,10 @@ export async function assembleIcmV2Driver(
     let owner!: ReturnType<typeof createIcmV2Owner>
     const getSlot = (id: Session.ID) => owner?.sessions.get(id)
     const services = options.services(getSlot)
-    const observation = createIcmV2Observation(ctx.context, logger)
+    const observation = createIcmV2Observation(ctx.context, logger, {
+        pending: (id) => driver.receipts(id).filter((receipt) => receipt.seq === undefined).map((receipt) => receipt.id),
+        observed: (id, rows) => driver.observeReceiptRows(id, rows),
+    })
     const appliedCalls = createAppliedCallReconciler({
         core: ctx.context, config, select: services.select,
         track: (job) => activation.track(job),
@@ -103,7 +104,10 @@ export async function assembleIcmV2Driver(
                 if (entry) observation.forget(entry)
             } else {
                 appliedCalls.invalidate(event.sessionID, event.type)
-                if (event.type === "revert") driver.revert(event, services.noticeLiveness(event, driver.receipts(event.sessionID)))
+                if (event.type === "revert") {
+                    if (entry) driver.revert(event)
+                    else return () => driver.revert(event) // cold reaction first publishes normalized K-8
+                }
                 if (event.type === "fork") return driver.fork(event)
             }
         },

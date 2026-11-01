@@ -12,7 +12,7 @@ import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
 import { setContextCount } from "../lib/state/context-count"
 import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
-import { fixtureRows, facts, SESSION } from "../.c0/packages/core/test/acf/context/suite"
+import { fixtureRows, facts, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 
 function deferred() { let resolve!: () => void; const promise = new Promise<void>((done) => resolve = done); return { promise, resolve } }
 async function harness(options: { restore?: () => Promise<void>; runtimeFailure?: boolean; toast?: () => Promise<void>; disabled?: boolean; figure?: (event: IcmV2ContextEvent) => number; beforeCapture?: () => Promise<void> } = {}) {
@@ -42,7 +42,6 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
         reader: { restore: async () => { await options.restore?.() }, operationSurvives: async () => true },
         accounting: { project: async (input: any) => { revisions.push(input.revision); return { figure: 1000, overTrigger: false } }, floor: async () => ({}), prepared: async (input: any) => { revisions.push(input.revision) } },
         select: recordTestPolicy.select, restored: () => {}, queueDropped: () => {},
-        noticeLiveness: () => ({ deletedRows: [] }), // stored-row fake, not a production proof source
         reconcile: async (_event: IcmV2ContextEvent, _facts: any, entry: IcmV2OwnerSession, observed: { isNewTurn: boolean }) => {
             await options.beforeCapture?.()
             captures++
@@ -346,5 +345,57 @@ test("Q-AJ2 assembly: Core's waiting-drop field reaches the driver and survives 
     assert.equal(entry.policy!.resetNoticeShown, false)
     assert.equal(entry.policy!.noticeDelivery.successfulKeys.reset, undefined)
     assert.equal(runtime.driver.receipts(SESSION).some((item) => item.id === receipt.id), false)
+    await runtime.dispose()
+})
+
+test("M2b stored seq assembly: history metadata records the actual row, survivor stays consumed and inclusive revert rearms", async () => {
+    const h = await harness()
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    await runtime.owner.registration.hooks.preRender(facts())
+    const entry = runtime.owner.sessions.get(SESSION)!
+    entry.policy!.contextAwareness.managementPhaseActive = true
+    entry.policy!.contextAwareness.activated = true
+    const first = h.makeEvent("msg_seq_root")
+    Object.assign(first, { notices: { requestOnly: "refuse", source: "user" } })
+    await h.context(first)
+    const receipt = runtime.driver.receipts(SESSION)[0]
+    rememberNoticeKey(entry.policy!, "reset", "prep:msg_seq_root", "msg_seq_root")
+    entry.policy!.resetNoticeShown = true
+    h.core.drive.append({ seq: 8, message: decodeRow({ id: receipt.id, type: "synthetic", text: "notice",
+        metadata: { stored_notice: { producer: "icm", key: "prep:msg_seq_root", kind: "event" } }, time: { created: 8 } }) })
+    const next = h.makeEvent("msg_seq_observed")
+    Object.assign(next, { notices: first.notices })
+    next.messages = [{ id: receipt.id, role: "user", content: [{ type: "text", text: "notice" }] }]
+    await h.context(next)
+    assert.equal(runtime.driver.receipts(SESSION).find((item) => item.id === receipt.id)?.seq, 8)
+    assert.equal(entry.policy!.noticeDelivery.management?.firstResponseID, null, "raw history is not model first sight")
+    await h.core.drive.revert(9)
+    assert.equal(entry.policy!.resetNoticeShown, true)
+    assert.ok(runtime.driver.receipts(SESSION).some((item) => item.id === receipt.id))
+    await h.core.drive.revert(8)
+    assert.equal(entry.policy!.resetNoticeShown, false)
+    assert.equal(entry.policy!.noticeDelivery.successfulKeys.reset, undefined)
+    assert.equal(runtime.driver.receipts(SESSION).some((item) => item.id === receipt.id), false)
+    await runtime.dispose()
+})
+
+test("M2b stored seq assembly: a cold revert rearms the normalized K-8 latch after the controller publishes", async () => {
+    const h = await harness()
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    await runtime.owner.registration.hooks.preRender(facts())
+    const entry = runtime.owner.sessions.get(SESSION)!
+    const current = await h.core.domain.view(SESSION, { presented: false })
+    const saved = await h.core.domain.commit(SESSION, { base: current.revision, author: { kind: "preparation" }, records: [],
+        state: encodeIcmV2State({ ...entry.ownerState, resetNoticeShown: true }) })
+    assert.equal(saved.ok, true)
+    runtime.owner.sessions.delete(SESSION) // a different process has no receipt registry
+    await h.core.drive.revert(1000)
+    const restored = runtime.owner.sessions.get(SESSION)!
+    assert.equal(restored.ownerState.resetNoticeShown, true, "normalized durable history is still the held CAS state")
+    assert.equal(restored.policy!.resetNoticeShown, false, "the unknown receipt rearms only the live cadence")
+    assert.equal(restored.policy!.persistPending, true)
+    assert.deepEqual(runtime.driver.receipts(SESSION), [])
     await runtime.dispose()
 })

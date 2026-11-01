@@ -23,7 +23,10 @@ const management = new Set(["prune", "extract-distill", "compress", "execute-man
 /** Only ids in THIS context event may supply new turns. Terminal evidence additionally reads
  * the exact preceding prepared assistant, which can be absent from conversion (empty/reasoning
  * only). No afterSeq feed, source-history cache or receipt-as-history shortcut. */
-export function createIcmV2Observation(core: ContextDomain, logger: Logger) {
+export function createIcmV2Observation(core: ContextDomain, logger: Logger, receipts?: {
+    pending: (id: Session.ID) => readonly string[]
+    observed: (id: Session.ID, rows: View["rows"]) => void
+}) {
     let observations = new WeakMap<IcmV2OwnerSession, Observation>()
     const read = async (id: Session.ID, ids: readonly string[]) => ids.length
         ? await core.bodies(id, ids as readonly SessionMessage.ID[], { presented: false }) as unknown as readonly StoredRow[]
@@ -37,6 +40,7 @@ export function createIcmV2Observation(core: ContextDomain, logger: Logger) {
      * Worst case is one synthetic-class scan per cold load/lifecycle, never per ordinary row. */
     const seed = async (id: Session.ID, entry: IcmV2OwnerSession, view: View) => {
         if (!view.population) throw new Error("ICM observation requires Core's population")
+        receipts?.observed(id, view.rows) // reuse raw metadata even for currently omitted receipts
         const skipped = new Set(view.population.skipped)
         const rows = view.rows.filter((row) => row.seq >= view.population!.boundary && !row.keepOnly && !skipped.has(row.seq))
         const base = rows.findLast((row) => ["user", "skill", "location-switched"].includes(row.type))
@@ -98,6 +102,16 @@ export function createIcmV2Observation(core: ContextDomain, logger: Logger) {
             // The event itself chooses membership/order; a concurrent append outside it cannot
             // become an early turn. Unstored plugin messages never become an identity watermark.
             const raw = new Map((await read(event.sessionID, [...new Set(ids)])).map((row) => [row.id, row]))
+            const pending = new Set(receipts?.pending(event.sessionID))
+            if (ids.some((id) => pending.has(id) && raw.has(id))) {
+                // Bodies carry no seq. One metadata read only when a newly observed own
+                // receipt needs it; ordinary steps and already-known receipts do no view I/O.
+                try {
+                    receipts!.observed(event.sessionID, (await core.view(event.sessionID, { presented: false })).rows)
+                } catch (error) {
+                    logger.forSession(event.sessionID).warn("ICM notice receipt seq unavailable; revert will recompose conservatively", { error: String(error) })
+                }
+            }
             const mapped = ids.flatMap((id) => {
                 const row = raw.get(id)
                 if (!row) return []

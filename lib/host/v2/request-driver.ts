@@ -12,7 +12,7 @@ import { insertManagementContext } from "../../messages/inject"
 import { storePreparedNotice, type PreparedIcmNotice } from "../../messages/stored-notices"
 import { observePreparedPopulation } from "./policy-view"
 import type { IcmV2OwnerSession } from "./owner"
-import type { OwnerHooks, PreRenderFacts } from "./owner-contract"
+import type { OwnerHooks, PreRenderFacts, View } from "./owner-contract"
 import type { createAppliedCallReconciler } from "./applied-calls"
 import { observeManagementTools } from "./management-capabilities"
 import { rearmStoredNoticeKeys } from "../../state/notice-delivery"
@@ -61,9 +61,8 @@ let absentToastShown = false
 export interface NoticeReceipt {
     id: string
     kind: "waiting" | "stored" | "unknown"
-}
-export interface RevertReceiptEvidence {
-    deletedRows: readonly string[]
+    /** Actual native row seq, never the enqueue tail or a presentation ordinal. */
+    seq?: number
 }
 export function retainNoticeReceiptRows<T>(
     rows: Map<string, T>,
@@ -131,8 +130,23 @@ export function createIcmV2RequestDriver(options: {
         const entry = options.getSlot(id)
         return entry?.policy && !entry.released ? entry : undefined
     }
+    const rearmUnknownReset = (entry: IcmV2OwnerSession, rows?: Map<string, NoticeReceipt>) => {
+        const state = entry.policy!
+        const reset = state.noticeDelivery.successfulKeys.reset
+        // K-8 carries this latch, not a receipt-id ledger. Restart/fork or a request-only
+        // carrier can leave no row evidence: the director chose fresh composition over loss.
+        if (!state.resetNoticeShown || (reset && rows?.has(reset.key))) return false
+        state.resetNoticeShown = false
+        state.noticeDelivery.resetAvailabilityDue = false
+        return true
+    }
     const observeFacts = (facts: PreRenderFacts) => {
         factsBySession.set(facts.sessionID, facts)
+        // Promotion can precede this load and context may never run (abort/timeout).
+        // "Waiting" was known only at its ack; another preparation makes it uncertain.
+        const entry = entryFor(facts.sessionID)
+        for (const receipt of entry && noticeRows.get(entry)?.values() || [])
+            if (receipt.kind === "waiting") receipt.kind = "unknown"
     }
     const absent = async (id: Session.ID, missing: string) => {
         if (!absentLogged.has(id)) {
@@ -451,23 +465,24 @@ export function createIcmV2RequestDriver(options: {
     }
     return {
         context, hooks, observeFacts,
-        /** Stored-row deletion evidence still needs its Core adapter. Waiting drops use the
-         * required Q-AJ2 field, never raw absence or guessed enqueue arithmetic. */
-        revert(event: Extract<LifecycleEvent, { type: "revert" }>, evidence: RevertReceiptEvidence) {
+        /** Stored seq >= Core's inclusive boundary proves deletion; unknown stored/ambiguous
+         * receipts re-arm conservatively. Known waiting receipts use Q-AJ2, never a tail guess. */
+        revert(event: Extract<LifecycleEvent, { type: "revert" }>) {
             const dropped = Array.isArray(event.droppedSyntheticIDs) ? new Set<string>(event.droppedSyntheticIDs) : null
             if (dropped === null)
                 logger(event.sessionID).warn("ICM revert lacks droppedSyntheticIDs; re-arming unobserved notice receipts", { boundary: event.boundary })
             const entry = entryFor(event.sessionID)
             const rows = entry && noticeRows.get(entry)
-            if (!entry || !rows) return
-            const deleted = new Set(evidence.deletedRows)
+            if (!entry) return
             const keys = new Set<string>()
-            for (const [key, receipt] of rows) if (deleted.has(receipt.id) ||
-                (receipt.kind !== "stored" && (dropped === null || dropped.has(receipt.id)))) {
+            for (const [key, receipt] of rows ?? []) if (receipt.kind === "waiting"
+                ? dropped === null || dropped.has(receipt.id)
+                : receipt.seq === undefined || receipt.seq >= event.boundary) {
                 keys.add(key)
-                rows.delete(key)
+                rows!.delete(key)
             }
-            if (rearmStoredNoticeKeys(entry.policy!, keys))
+            const changed = rearmStoredNoticeKeys(entry.policy!, keys)
+            if (rearmUnknownReset(entry, rows) || changed)
                 markPersistPending(entry.policy!, "removed-stored-reset-availability")
         },
         /** Capture bounded receipt/cadence metadata now, never the parent's draft or text;
@@ -484,16 +499,31 @@ export function createIcmV2RequestDriver(options: {
                 const missing = new Set<string>()
                 for (const [key, receipt] of receipts) {
                     const id = remap.get(receipt.id)
-                    if (id) copied.set(key, { id, kind: "stored" })
+                    if (id) copied.set(key, { ...receipt, id, kind: "stored" }) // Core forks preserve seq
                     else missing.add(key) // typed fork pairs, not raw absence, prove non-copy
                 }
                 Object.assign(child.policy!.noticeDelivery.successfulKeys, keys)
                 noticeRows.set(child, copied)
-                if (rearmStoredNoticeKeys(child.policy!, missing))
+                const changed = rearmStoredNoticeKeys(child.policy!, missing)
+                if (rearmUnknownReset(child, copied) || changed)
                     markPersistPending(child.policy!, "fork-stored-reset-availability-not-copied")
             }
         },
-        /** Metadata for the Core-supplied liveness adapter; no captured text is exposed. */
+        /** Raw metadata is durability evidence, NOT first sight. Only prepared can set that clock. */
+        observeReceiptRows(id: Session.ID, metadata: View["rows"]) {
+            const entry = entryFor(id)
+            const receipts = entry && noticeRows.get(entry)
+            if (!receipts?.size) return
+            const byID = new Map([...receipts.values()].map((receipt) => [receipt.id, receipt]))
+            for (const row of metadata) {
+                const receipt = byID.get(row.id)
+                if (receipt && row.type === "synthetic" && Number.isSafeInteger(row.seq) && row.seq >= 0) {
+                    receipt.kind = "stored"
+                    receipt.seq = row.seq
+                }
+            }
+        },
+        /** Bounded metadata only; no captured text is exposed. */
         receipts(id: Session.ID): readonly NoticeReceipt[] {
             const entry = entryFor(id)
             return [...(entry && noticeRows.get(entry)?.values() || [])].map((receipt) => ({ ...receipt }))

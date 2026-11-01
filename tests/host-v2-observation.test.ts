@@ -213,3 +213,47 @@ test("M2b observer: a native base turn needs no body read; missing synthetic bod
     await h.observation.seed(SESSION, h.entry, h.view)
     assert.equal(h.state.historyHoldsNotice, true, "a released entry is not republished")
 })
+
+test("M2b receipt metadata: reuse seeds and read once only for a newly observed own row, without first-sight credit", async () => {
+    const h = await harness([row(1, "u", "user", { text: "goal" }), row(2, "n", "synthetic", { text: "notice", metadata: marker() }),
+        row(3, "foreign", "synthetic", { text: "other", metadata: marker("sams") })])
+    let pending: readonly string[] = [mid("n")]
+    const seen: number[] = []
+    let views = 0
+    const observer = createIcmV2Observation({ ...h.core.domain, view: async (...args) => { views++; return h.core.domain.view(...args) } }, log, {
+        pending: () => pending,
+        observed: (_id, rows) => { const native = rows.find((row) => row.id === mid("n")); if (native) { seen.push(native.seq); pending = [] } },
+    })
+    await observer.seed(SESSION, h.entry, { ...h.view, rows: h.view.rows.filter((row) => row.seq === 1) })
+    await observer.observe(event([user("u"), user("foreign")]), h.entry)
+    assert.equal(views, 0, "another producer's row causes no receipt metadata read")
+    pending = [mid("unstored")]
+    await observer.observe(event([user("foreign"), user("unstored")]), h.entry)
+    assert.equal(views, 0, "a matching but unstored suffix is not a stored receipt")
+    pending = [mid("n")]
+    await observer.observe(event([user("u"), user("foreign"), user("n")]), h.entry)
+    assert.deepEqual(seen, [2])
+    assert.equal(views, 1)
+    await observer.observe(event([user("n")]), h.entry)
+    assert.equal(views, 1, "no per-step view after the receipt seq is known")
+    pending = [mid("n")]
+    await observer.seed(SESSION, h.entry, { ...h.view, population: { boundary: 3, skipped: [] } })
+    assert.deepEqual(seen, [2, 2], "raw seq evidence survives omission/population, independently of presentation")
+    assert.equal(views, 1, "lifecycle reuses its existing metadata read")
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID ?? null, null)
+})
+
+test("M2b receipt metadata: failed optional seq lookup keeps the row usable and leaves conservative repair", async () => {
+    const h = await harness([row(1, "u", "user", { text: "goal" }), row(2, "n", "synthetic", { text: "notice", metadata: marker() })])
+    let observed = false
+    const warnings: string[] = []
+    const logger: any = { ...log, forSession: () => logger, warn: (message: string) => warnings.push(message) }
+    const observer = createIcmV2Observation({ ...h.core.domain, view: async () => { throw new Error("metadata unavailable") } }, logger, {
+        pending: () => [mid("n")], observed: (_id, rows) => { observed ||= rows.some((row) => row.id === mid("n")) },
+    })
+    await observer.seed(SESSION, h.entry, { ...h.view, rows: h.view.rows.filter((row) => row.seq === 1) })
+    await assert.doesNotReject(observer.observe(event([user("u"), user("n")]), h.entry))
+    assert.equal(observed, false)
+    assert.equal(h.state.historyHoldsNotice, true)
+    assert.equal(warnings.filter((message) => message.includes("seq unavailable")).length, 1)
+})

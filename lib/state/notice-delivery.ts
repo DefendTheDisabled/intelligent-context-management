@@ -87,8 +87,8 @@ function responseEvidence(lifetime: NoticeLifetime | null, responseID?: string):
     return !!lifetime?.firstResponseID && lifetime.firstResponseID !== responseID
 }
 
-/** Cadence repair after the caller has proved deletion. v1 supplies complete raw-history
- * evidence; v2 supplies ONLY a typed revert naming the receipt's own stored row. */
+/** Cadence repair after deletion evidence or authorized conservative repair. v1 uses complete
+ * raw history; v2 uses native stored seq plus the typed revert boundary, or unknown-receipt repair. */
 export function rearmStoredNoticeKeys(state: SessionState, keys: ReadonlySet<string>): boolean {
     const notice = state.noticeDelivery
     let changed = false

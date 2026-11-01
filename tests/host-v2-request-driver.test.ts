@@ -26,11 +26,13 @@ import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
 import type { IcmV2OwnerSession } from "../lib/host/v2/owner"
 import type { OwnerHooks, PreRenderFacts } from "../lib/host/v2/owner-contract"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
-import { facts, fixtureRows, SESSION } from "../.c0/packages/core/test/acf/context/suite"
+import { facts, fixtureRows, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
 import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { resolveManagementCapabilities } from "../lib/state/reset-eligibility"
 import { recordAccumulationZeroing } from "../lib/state/accumulation-zeroing"
+import { restorePolicyHistory } from "../lib/host/v2/lifecycle"
+import type { NoticeLifetime } from "../lib/state/notice-delivery"
 
 type Prepared = Parameters<OwnerHooks["prepared"]>[0]
 type Project = Parameters<OwnerHooks["project"]>[0]
@@ -230,7 +232,7 @@ async function harness(
             if (event.type !== "revert") return
             droppedLists.push([...event.droppedSyntheticIDs])
             for (const [key, notice] of notices) if (event.droppedSyntheticIDs.includes(notice.id as any)) notices.delete(key)
-            driver.revert(event, { deletedRows: [] })
+            driver.revert(event)
         } },
     })
     assert.equal(await core.drive.enroll(f), true)
@@ -860,13 +862,14 @@ test("M2b liveness: stored-row and dropped-waiting proofs rearm only the receipt
         assert.equal(h.state.noticeDelivery.checkpoint?.key, "prep:msg_liveness")
         if (!waiting) {
             await h.run("msg_seen")
+            h.driver.observeReceiptRows(SESSION, [{ id: first.id, seq: 8, type: "synthetic", keepOnly: false }] as any)
             assert.equal(h.driver.receipts(SESSION).find((receipt) => receipt.id === first.id)?.kind, "stored")
         }
-        const revert: any = { type: "revert", sessionID: SESSION, boundary: 8, deletedAssistantIDs: ["msg_liveness"], droppedSyntheticIDs: [] }
-        h.driver.revert(revert, { deletedRows: ["msg_liveness"] })
+        const revert: any = { type: "revert", sessionID: SESSION, boundary: 9, deletedAssistantIDs: ["msg_liveness"], droppedSyntheticIDs: [] }
+        h.driver.revert(revert)
         assert.equal(h.state.noticeDelivery.checkpoint?.key, "prep:msg_liveness", "the composing assistant is not the receipt row")
         const writes = h.counts().writes
-        h.driver.revert({ ...revert, droppedSyntheticIDs: waiting ? [first.id] : [] }, { deletedRows: waiting ? [] : [first.id] })
+        h.driver.revert({ ...revert, boundary: 8, droppedSyntheticIDs: waiting ? [first.id] : [] })
         assert.equal(h.state.noticeDelivery.checkpoint, null)
         assert.equal(h.state.noticeDelivery.checkpointRestatement, true)
         assert.equal(h.counts().writes, writes, "proof clears cadence, never sends the old draft")
@@ -882,6 +885,7 @@ test("M2b liveness: fork pairs copy stored receipt identities and rearm non-copi
     const h = await harness({ checkpoint: true })
     await h.run("msg_parent", { deferPrepared: true })
     const receipt = h.driver.receipts(SESSION)[0]
+    h.driver.observeReceiptRows(SESSION, [{ id: receipt.id, seq: 6, type: "synthetic", keepOnly: false }] as any)
     h.state.resetNoticeShown = true
     rememberNoticeKey(h.state, "reset", "prep:msg_parent", "msg_parent")
     const child = (name: string) => {
@@ -903,9 +907,8 @@ test("M2b liveness: fork pairs copy stored receipt identities and rearm non-copi
     const copied = child("ses_copied")
     h.driver.fork({ type: "fork", sessionID: "ses_copied", parentID: SESSION, rows: [[receipt.id, "msg_child_notice"]] } as any)()
     assert.equal(copied.policy!.resetNoticeShown, true)
-    assert.deepEqual(h.driver.receipts("ses_copied" as any), [{ id: "msg_child_notice", kind: "stored" }])
-    h.driver.revert({ type: "revert", sessionID: "ses_copied", boundary: 1, deletedAssistantIDs: [], droppedSyntheticIDs: [] } as any,
-        { deletedRows: ["msg_child_notice"] })
+    assert.deepEqual(h.driver.receipts("ses_copied" as any), [{ id: "msg_child_notice", kind: "stored", seq: 6 }])
+    h.driver.revert({ type: "revert", sessionID: "ses_copied", boundary: 6, deletedAssistantIDs: [], droppedSyntheticIDs: [] } as any)
     assert.equal(copied.policy!.resetNoticeShown, false)
     assert.equal(h.counts().writes, writes)
 })
@@ -917,7 +920,7 @@ for (const scenario of [
     { name: "own survivor before the boundary", own: 7, rearm: false },
     { name: "mixed producers and an own survivor", own: 8, foreign: 9, mixed: true, rearm: true },
 ]) test(`Q-AJ2 waiting: ${scenario.name}`, async () => {
-    const h = await harness({ checkpoint: true })
+    const h = await harness({ checkpoint: true, receiptKind: "waiting" })
     await h.run("msg_waiting_drop", { deferPrepared: true })
     const first = h.driver.receipts(SESSION)[0]
     let survivor: string | undefined
@@ -957,16 +960,120 @@ test("Q-AJ2 missing list: rearm unobserved waiting or unknown receipts, never an
         const h = await harness({ checkpoint: true, ...(kind === "waiting" ? { receiptKind: "waiting" as const } : {}) })
         await h.run("msg_mismatch", { deferPrepared: true })
         const first = h.driver.receipts(SESSION)[0]
-        if (kind === "stored") await h.run("msg_observed")
+        if (kind === "stored") {
+            await h.run("msg_observed")
+            h.driver.observeReceiptRows(SESSION, [{ id: first.id, seq: 7, type: "synthetic", keepOnly: false }] as any)
+        }
         assert.equal(h.driver.receipts(SESSION).find((receipt) => receipt.id === first.id)!.kind, kind)
         h.state.resetNoticeShown = true
         rememberNoticeKey(h.state, "reset", "prep:msg_mismatch", "msg_mismatch")
         const writes = h.counts().writes
-        h.driver.revert({ type: "revert", sessionID: SESSION, boundary: 8, deletedAssistantIDs: [] } as any, { deletedRows: [] })
+        h.driver.revert({ type: "revert", sessionID: SESSION, boundary: 8, deletedAssistantIDs: [] } as any)
         assert.equal(h.state.resetNoticeShown, kind === "stored")
         assert.equal(h.counts().writes, writes)
         assert.equal(h.logs.filter((line) => line.message.includes("lacks droppedSyntheticIDs")).length, 1)
     }
+})
+
+test("M2b stored seq: unknown stored seq rearms, but raw metadata alone never starts first sight", async () => {
+    const h = await harness({ checkpoint: true, receiptKind: "stored" })
+    await h.run("msg_seq_unknown", { deferPrepared: true })
+    const receipt = h.driver.receipts(SESSION)[0]
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
+    const writes = h.counts().writes
+    h.driver.revert({ type: "revert", sessionID: SESSION, boundary: 8, deletedAssistantIDs: [], droppedSyntheticIDs: [] })
+    assert.equal(h.state.noticeDelivery.checkpoint, null)
+    assert.equal(h.counts().writes, writes)
+    assert.equal(h.driver.receipts(SESSION).some((item) => item.id === receipt.id), false)
+    await h.run("msg_seq_fresh", { deferPrepared: true })
+    const fresh = h.driver.receipts(SESSION)[0]
+    h.driver.observeReceiptRows(SESSION, [{ id: fresh.id, seq: 0, type: "synthetic", keepOnly: false }] as any)
+    assert.equal(h.driver.receipts(SESSION)[0].seq, 0, "native seq zero is valid")
+    assert.equal((h.state.noticeDelivery.checkpoint as NoticeLifetime | null)?.firstResponseID, null)
+    h.driver.revert({ type: "revert", sessionID: SESSION, boundary: 1, deletedAssistantIDs: [], droppedSyntheticIDs: [] })
+    assert.equal((h.state.noticeDelivery.checkpoint as NoticeLifetime | null)?.key, "prep:msg_seq_fresh", "a known survivor stays consumed")
+})
+
+test("M2b stored seq: the ordinary unknown-kind SDK receipt rearms with an empty drop list, without resending", async () => {
+    const h = await harness({ checkpoint: true })
+    await h.run("msg_sdk_unknown", { deferPrepared: true })
+    const receipt = h.driver.receipts(SESSION)[0]
+    assert.equal(receipt.kind, "unknown")
+    assert.equal(receipt.seq, undefined)
+    const writes = h.counts().writes
+    h.driver.revert({ type: "revert", sessionID: SESSION, boundary: 8, deletedAssistantIDs: [], droppedSyntheticIDs: [] })
+    assert.equal(h.state.noticeDelivery.checkpoint, null)
+    assert.equal(h.driver.receipts(SESSION).some((item) => item.id === receipt.id), false)
+    assert.equal(h.counts().writes, writes, "unknown is not a proof of waiting survival; rearm never replays old text")
+})
+
+test("M2b stored seq D1: a later preparation invalidates waiting certainty before context, but keeps stored evidence", async () => {
+    const h = await harness({ checkpoint: true, receiptKind: "waiting" })
+    await h.run("msg_promotable", { deferPrepared: true })
+    const receipt = h.driver.receipts(SESSION)[0]
+    const writes = h.counts().writes
+    await h.core.drive.revert(8)
+    assert.equal(h.state.noticeDelivery.checkpoint?.key, "prep:msg_promotable", "no later preparation: a known waiting survivor remains consumed")
+    h.core.drive.append({ seq: 8, message: decodeRow({ id: receipt.id, type: "synthetic", text: "notice",
+        metadata: { stored_notice: { producer: "icm", key: "prep:msg_promotable", kind: "event" } }, time: { created: 8 } }) })
+    h.driver.observeFacts(h.f) // owner's synchronous preparation entry, before any restore await
+    await h.driver.hooks.preRender(h.f)
+    assert.equal(h.driver.receipts(SESSION)[0].kind, "unknown")
+    assert.equal(h.driver.receipts(SESSION)[0].seq, undefined)
+    // No context or metadata observer ran. Core deletes a STORED row, so Q-AJ2 is empty.
+    await h.core.drive.revert(8)
+    assert.deepEqual(h.droppedLists, [[], []])
+    assert.equal(h.state.noticeDelivery.checkpoint, null)
+    assert.equal(h.driver.receipts(SESSION).length, 0)
+    assert.equal(h.counts().writes, writes)
+    const known = await harness({ checkpoint: true, receiptKind: "waiting" })
+    await known.run("msg_known_seq", { deferPrepared: true })
+    const stored = known.driver.receipts(SESSION)[0]
+    known.driver.observeReceiptRows(SESSION, [{ id: stored.id, seq: 7, type: "synthetic", keepOnly: false }] as any)
+    known.driver.observeFacts(known.f)
+    assert.deepEqual(known.driver.receipts(SESSION), [{ id: stored.id, kind: "stored", seq: 7 }], "another preparation cannot erase actual stored evidence")
+    await known.core.drive.revert(8)
+    assert.equal(known.state.noticeDelivery.checkpoint?.key, "prep:msg_known_seq")
+})
+
+test("M2b stored seq: wrong-type or malformed metadata does not manufacture a stored seq", async () => {
+    const h = await harness({ checkpoint: true, receiptKind: "waiting" })
+    await h.run("msg_seq_bad", { deferPrepared: true })
+    const receipt = h.driver.receipts(SESSION)[0]
+    for (const [type, seq] of [["assistant", 1], ["synthetic", -1], ["synthetic", 1.5], ["synthetic", Infinity]])
+        h.driver.observeReceiptRows(SESSION, [{ id: receipt.id, seq, type, keepOnly: false }] as any)
+    assert.deepEqual(h.driver.receipts(SESSION), [receipt])
+    assert.doesNotThrow(() => h.driver.observeReceiptRows(SESSION, [{ id: "msg_foreign", seq: 9, type: "synthetic", keepOnly: false }] as any))
+    h.entry.released = true
+    assert.doesNotThrow(() => h.driver.observeReceiptRows(SESSION, []))
+    assert.doesNotThrow(() => h.driver.observeReceiptRows("ses_unknown" as any, []))
+})
+
+test("M2b stored seq: cold-parent fork and cold-revert K-8 latch without receipt ids compose fresh", async () => {
+    const h = await harness()
+    const makeCold = (id: string) => {
+        const slot = createIcmV2SessionState() as IcmV2OwnerSession
+        slot.ownerState = { ...createIcmV2State(), activated: true, resetNoticeShown: true, resetCount: 2 }
+        slot.policy = restorePolicyHistory(slot.ownerState, id as any)
+        h.slots.set(id, slot)
+        return slot
+    }
+    const child = makeCold("ses_cold_child")
+    assert.equal(Object.keys(child.ownerState).some((key) => /receipt/i.test(key)), false, "K-8 carries the reset latch, no receipt ledger")
+    h.driver.fork({ type: "fork", sessionID: "ses_cold_child", parentID: "ses_unloaded", rows: [["msg_parent_notice", "msg_copied_notice"]] } as any)()
+    assert.equal(child.policy!.resetNoticeShown, false)
+    assert.equal(child.policy!.resetCount, 2)
+    assert.equal(child.policy!.contextAwareness.activated, true)
+    assert.equal(child.policy!.noticeDelivery.firstPreparation, true)
+    assert.equal(child.policy!.persistPending, true)
+    assert.deepEqual(h.driver.receipts("ses_cold_child" as any), [])
+    const restarted = makeCold("ses_cold_restart")
+    h.driver.revert({ type: "revert", sessionID: "ses_cold_restart", boundary: 9, deletedAssistantIDs: [], droppedSyntheticIDs: [] } as any)
+    assert.equal(restarted.policy!.resetNoticeShown, false)
+    assert.equal(restarted.policy!.persistPending, true)
+    assert.equal(h.counts().writes, 0, "neither lifecycle repair sends a parent's old text")
+    h.driver.revert({ type: "revert", sessionID: SESSION, boundary: 9, deletedAssistantIDs: [], droppedSyntheticIDs: [] })
+    assert.equal(h.state.persistPending, false, "no durable latch means no repair write")
 })
 
 test("M2b zeroing consumer: an external source fact is captured once and request context is updated in place", async () => {
