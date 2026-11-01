@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
 import type { LLMRequest, Message } from "@opencode/ai/effect"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
@@ -121,7 +122,7 @@ test("A2 counter mismatch: an own retire-restoration never loses its positive gr
     const t = await sample(false, full)
     const old = await t.core.domain.commit(SESSION, { base: t.f.revision, author: { kind: "operator" }, records: [
         { id: "old-head", kind: "replace", field: "tool.output", target: { messageID: t.sourceID, callID: "call_source" },
-            value: short, meta: { v: 1, kind: "tool", source: "extract-distill", form: "extract-distill" } },
+            value: short, meta: { v: ICM_RECORD_META_VERSION, kind: "tool", source: "extract-distill", form: "extract-distill" } },
     ] })
     assert.ok(old.ok)
     const reading = { ...t.f.reading, revision: old.revision }

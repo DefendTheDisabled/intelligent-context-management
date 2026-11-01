@@ -24,6 +24,7 @@ import type { PolicyBasis, RecordsSession } from "./policy-view"
 import { planApplicationAppliedCalls, type AppliedCallPlan } from "./applied-calls"
 import { compileRecordChange, type FinishedGraph } from "./records/compile"
 import type { CoreRecord } from "./records/types"
+import { ICM_RECORD_META_VERSION } from "./records/meta"
 import { decodeAccountingDelta, sameAccountingPresentation, type AccountingDelta } from "./accounting-facts"
 import { encodeIcmV2StateForSession } from "./state-commit"
 import { decodeIcmV2State } from "./state"
@@ -120,7 +121,7 @@ function replacement(candidate: OverflowCandidate, view: CountingView, counter: 
     return { candidate: { ...candidate, netSaved }, text, record: { id: `icm_floor_${randomUUID()}`, kind: "replace",
         ...(candidate.kind === "async-region" || counted ? { field: "text" as const, target: { messageID: address.row as any } } :
             { field: "tool.output" as const, target: { messageID: address.row as any, callID: address.callID! } }),
-        value, recoverable: true, meta: { v: 1, kind: "withholding", tier: candidate.tier, withheldTokens: candidate.outputTokens, counter: counter.kind } } }
+        value, recoverable: true, meta: { v: ICM_RECORD_META_VERSION, kind: "withholding", tier: candidate.tier, withheldTokens: candidate.outputTokens, counter: counter.kind } } }
 }
 function replaceIn(view: CountingView, replacements: readonly Replacement[]): CountingView {
     const after = cloneView(view)

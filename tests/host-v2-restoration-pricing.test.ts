@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
 import { restorationPricer, composeReadingDelta, priceAppliedInputs, transitionKey } from "../lib/host/v2/restoration-pricing"
 import { creditAfterReading, decodeAccountingDelta, type AccountingFacts } from "../lib/host/v2/accounting-facts"
 import { canonicalCountingView, policyAnchor } from "../lib/host/v2/canonical-counting"
@@ -191,7 +192,7 @@ test(`F2 actual normalized AP growth accepts only authoritative matching correct
     const initial = await core.domain.view(SESSION, { presented: false })
     const head = await core.domain.commit(SESSION, { base: initial.revision, author: { kind: "preparation" }, records: [{
         id: "ap_head", kind: "replace", field: "tool.input", target: { messageID: author, callID }, value: ph,
-        meta: { v: 1, kind: "applied-call" },
+        meta: { v: ICM_RECORD_META_VERSION, kind: "applied-call" },
     }] })
     assert.ok(head.ok); if (!head.ok) return
     await core.drive.prepared({ sessionID: SESSION, assistantMessageID: anchor, attempt: 0, revision: head.revision,

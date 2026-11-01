@@ -103,7 +103,7 @@ const productRecord = (same = false): CoreRecord => ({
     target: { messageID: mid("body"), callID: "call_body123" },
     value: product,
     meta: {
-        v: 1,
+        v: 2,
         kind: "tool",
         source: "extract-distill",
         form: "extract-distill",
@@ -1083,11 +1083,12 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
                 anchor: mid("body"),
                 text: product + "\n<icm-id>b1</icm-id>",
                 meta: {
-                    v: 1,
+                    v: 2,
                     kind: "exact-compress",
                     blockId: 1,
                     authored: { seq: 3, callId: "call_STAGE123" },
                     range: { startSeq: 2, endSeq: 2 },
+                    direct: [[2, 2]],
                     effects: [
                         {
                             callId: "call_body123",
@@ -1102,7 +1103,7 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
                 kind: "omit",
                 intervals: [{ lo: 2, hi: 2 }],
                 unit: "carrier",
-                meta: { v: 1, kind: "floor" },
+                meta: { v: 2, kind: "floor" },
             },
         ],
     })
@@ -1128,7 +1129,7 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
                         kind: "hideCarrier",
                         carrier: "carrier",
                         meta: {
-                            v: 1,
+                            v: 2,
                             kind: "block-removal",
                             blockId: 2,
                             authored: { seq: 5, callId: "call_HIDE" },

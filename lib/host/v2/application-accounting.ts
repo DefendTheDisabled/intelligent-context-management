@@ -15,7 +15,7 @@ import type { Reading } from "./owner-contract"
 import { isNativelyCompacted } from "../../shared-utils"
 import { guardRemovalApplication } from "../../accounting/removal-guard"
 import { composeReadingDelta } from "./restoration-pricing"
-import { readRecordGraph, policyRecords } from "./records/read"
+import { readRecordHistory, readPolicyRecordGraph, policyRecords } from "./records/read"
 import { loadContextRuntime } from "./capability"
 import type { PolicyBasis } from "./policy-view"
 
@@ -140,8 +140,8 @@ export async function applicationBasisAt(basis: PolicyBasis, revision: number, h
     }))
     const masked = new Set(records.filter((entry) => !entry.retired).flatMap((entry) => entry.supersedes))
     const view = { ...basis.view, records: records.map((entry) => ({ ...entry, masked: masked.has(entry.id) })) }
-    const history = readRecordGraph(view, basis.mapped, highWater)
-    const policyGraph = readRecordGraph(view, basis.mapped, highWater, policyRecords(view, await loadContextRuntime()))
+    const history = readRecordHistory(view, basis.mapped, highWater)
+    const policyGraph = readPolicyRecordGraph(view, basis.mapped, highWater, policyRecords(view, await loadContextRuntime()))
     return { ...basis, view, history, policyGraph }
 }
 

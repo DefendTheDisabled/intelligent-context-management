@@ -2,10 +2,24 @@ import { z } from "zod"
 
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const call = z.object({ seq, callId: z.string().min(1) }).strict()
+export const ICM_RECORD_META_VERSION = 2
+/** Inclusive row-seq runs, canonical and compact; never ordinals, row IDs or inherited O. */
+const direct = z.array(z.tuple([seq, seq])).superRefine((runs, ctx) => {
+    let previous = -2
+    for (const [index, [lo, hi]] of runs.entries()) {
+        if (lo > hi || lo <= previous + 1)
+            ctx.addIssue({
+                code: "custom",
+                path: [index],
+                message: "Direct selection must use ordered, disjoint, coalesced intervals",
+            })
+        previous = hi
+    }
+})
 /** No body or row-ID slot exists in this grammar. Core remaps typed IDs, never opaque meta. */
 export const RecordMeta = z
     .object({
-        v: z.literal(1),
+        v: z.literal(ICM_RECORD_META_VERSION),
         kind: z.enum([
             "exact-compress",
             "legacy-compress",
@@ -21,6 +35,7 @@ export const RecordMeta = z
         executor: z.string().min(1).optional(),
         edgeOrder: seq.optional(),
         range: z.object({ startSeq: seq, endSeq: seq }).strict().optional(),
+        direct: direct.optional(),
         preserve: z
             .array(
                 z
@@ -72,4 +87,13 @@ export const RecordMeta = z
         withheldTokens: seq.optional(),
     })
     .strict()
+/** R-78/R-80: exact D is explicit; legacy is the v1 no-topology kind, not an empty D. */
+export const CarrierMeta = z.discriminatedUnion("kind", [
+    RecordMeta.extend({ kind: z.literal("exact-compress"), blockId: seq, direct }),
+    RecordMeta.extend({
+        kind: z.literal("legacy-compress"),
+        blockId: seq,
+        direct: z.never().optional(),
+    }),
+])
 export type IcmRecordMeta = z.infer<typeof RecordMeta>

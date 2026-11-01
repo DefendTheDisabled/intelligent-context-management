@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
 import type { LLMRequest, Message } from "@opencode/ai/effect"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
@@ -336,7 +337,7 @@ test("T-RET actual application: retirement -> new management composes; projectio
     const t = await setup({}, "raw source ".repeat(4000))
     const initial = await t.fake.domain.commit(SESSION, { base: t.f.revision, author: { kind: "operator" }, records: [{
         id: "product", kind: "replace", field: "tool.output", target: { messageID: id("body"), callID: "call_body" },
-        value: "managed", meta: { v: 1, kind: "tool", source: "extract-distill", form: "extract-distill" },
+        value: "managed", meta: { v: ICM_RECORD_META_VERSION, kind: "tool", source: "extract-distill", form: "extract-distill" },
     }] })
     assert.ok(initial.ok)
     const f = { ...t.f, revision: initial.revision, reading: { ...t.reading, revision: initial.revision } }
@@ -358,7 +359,7 @@ test("T-RET actual application: retirement -> new management composes; projectio
     assert.equal(observation!.restoration(changed), input.counter.count("even smaller"))
     const batch = { base: input.basis.revision, author: { kind: "operator" as const }, records: [{ id: "new-product",
         kind: "replace" as const, field: "tool.output" as const, target: { messageID: id("body"), callID: "call_body" },
-        value: "small", meta: { v: 1, kind: "tool", source: "extract-distill", form: "extract-distill" } }], delta: valued.delta }
+        value: "small", meta: { v: ICM_RECORD_META_VERSION, kind: "tool", source: "extract-distill", form: "extract-distill" } }], delta: valued.delta }
     const committed = await t.fake.domain.commit(SESSION, batch)
     assert.ok(committed.ok)
     t.accounting.observeCommit(SESSION, batch, committed, 2)
@@ -374,7 +375,7 @@ test("T-RET accepted ordinary HOLD absorbs its own restoration once, not later r
         state: { status: "completed", input: {}, content: [{ type: "text", text: full }] }, time: { created: 101, completed: 102 } }])
     const short = await t.fake.domain.commit(SESSION, { base: t.f.revision, author: { kind: "operator" }, records: [{
         id: "restore-head", kind: "replace", field: "tool.output", target: { messageID: id("body"), callID: "call_restore" },
-        value: "short", meta: { v: 1, kind: "tool", source: "extract-distill", form: "extract-distill" },
+        value: "short", meta: { v: ICM_RECORD_META_VERSION, kind: "tool", source: "extract-distill", form: "extract-distill" },
     }] })
     assert.ok(short.ok); if (!short.ok) return
     const reading = { ...t.reading, revision: short.revision }
@@ -460,7 +461,7 @@ test("T-ACC prepared cut: usage arriving after application receives its own boun
     assert.deepEqual(delta.scopes!.map((scope) => scope.assistantMessageID), [id("reading"), id("execute")])
     const batch = { base: input.basis.revision, author: { kind: "operator" as const }, records: [{ id: "product", kind: "replace" as const,
         field: "tool.output" as const, target: { messageID: id("body"), callID: "call_body" }, value: "small",
-        meta: { v: 1, kind: "tool", source: "extract-distill", form: "extract-distill" } }], delta: valued.delta }
+        meta: { v: ICM_RECORD_META_VERSION, kind: "tool", source: "extract-distill", form: "extract-distill" } }], delta: valued.delta }
     const committed = await t.fake.domain.commit(SESSION, batch)
     assert.ok(committed.ok)
     t.accounting.observeCommit(SESSION, batch, committed, 3)
@@ -613,7 +614,7 @@ test("T-ACC missing-anchor fallback retains v1's full-view recount WITHOUT pre-a
     const input = await application(t, "small"), valued = await t.accounting.valueApplication(input)
     const batch = { base: input.basis.revision, author: { kind: "operator" as const }, records: [{
         id: "fallback-product", kind: "replace" as const, field: "tool.output" as const, target: { messageID: id("body"), callID: "call_body" },
-        value: "small", meta: { v: 1, kind: "tool", source: "extract-distill", form: "extract-distill" },
+        value: "small", meta: { v: ICM_RECORD_META_VERSION, kind: "tool", source: "extract-distill", form: "extract-distill" },
     }], delta: valued.delta }
     const accepted = await t.fake.domain.commit(SESSION, batch)
     assert.ok(accepted.ok); t.accounting.observeCommit(SESSION, batch, accepted, 2)
@@ -743,7 +744,7 @@ test("T-LATE P0 + native token counts never spend governing bytelen as tokens", 
 test("T-LATE extra token quote reprices AP operands after admitted activity, with no byte degradation or ordinary re-pull", async () => {
     const full = { text: "large restored input ".repeat(400) }, ph = { text: "PH" }, t = await setup({}, "body", full)
     const born = await t.fake.domain.commit(SESSION, { base: t.f.revision, author: { kind: "operator" }, records: [{ id: "quote-ph", kind: "replace",
-        field: "tool.input", target: { messageID: id("body"), callID: "call_body" }, value: ph, meta: { v: 1, kind: "applied-call" } }] })
+        field: "tool.input", target: { messageID: id("body"), callID: "call_body" }, value: ph, meta: { v: ICM_RECORD_META_VERSION, kind: "applied-call" } }] })
     assert.ok(born.ok)
     await t.fake.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0, revision: born.revision, boundary: t.f.model, request: request([t.a, t.b]) })
     t.fake.drive.reading({ assistantMessageID: id("reading"), tokens: usage() })
@@ -784,7 +785,7 @@ test("T-ACC AP admission retains numeric operands, not raw heads across ordinary
     const full = { text: "large raw input ".repeat(1_000) }, t = await setup({}, "body", full)
     const born = await t.fake.domain.commit(SESSION, { base: t.f.revision, author: { kind: "operator" }, records: [{
         id: "ap-cost", kind: "replace", field: "tool.input", target: { messageID: id("body"), callID: "call_body" },
-        value: { text: "PH" }, meta: { v: 1, kind: "applied-call" },
+        value: { text: "PH" }, meta: { v: ICM_RECORD_META_VERSION, kind: "applied-call" },
     }] })
     assert.ok(born.ok)
     const calls: { ids?: readonly string[]; recordBodies?: boolean }[] = []
@@ -818,7 +819,7 @@ test("T-ACC AP admission retains numeric operands, not raw heads across ordinary
 for (const oldCounter of [false, true]) test(`T-077 priced restoration after a background basis supersession debits once (${oldCounter ? "counter repair" : "same counter"})`, async () => {
     const full = { text: "large input ".repeat(1_000) }, ph = { text: "PH" }, t = await setup({}, "body", full)
     const head = (name: string) => ({ id: name, kind: "replace" as const, field: "tool.input" as const,
-        target: { messageID: id("body"), callID: "call_body" }, value: ph, meta: { v: 1, kind: "applied-call" } })
+        target: { messageID: id("body"), callID: "call_body" }, value: ph, meta: { v: ICM_RECORD_META_VERSION, kind: "applied-call" } })
     const first = await t.fake.domain.commit(SESSION, { base: t.f.revision, author: { kind: "operator" }, records: [head("ap-first")] })
     assert.ok(first.ok)
     await t.fake.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
