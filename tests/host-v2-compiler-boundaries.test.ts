@@ -309,7 +309,7 @@ test("T-COMP-12 real same-row stage/execute, cold key, manual preparation placeh
         field: "tool.input",
         target: { messageID: mid("execute"), callID: "call_STAGE123" },
         value: staged.state.input,
-        meta: { v: 1, kind: "applied-call", counter: "c7-character-test", basis: "token" },
+        meta: { v: 2, kind: "applied-call", counter: "c7-character-test", basis: "token" },
     }
     const control = createFake([], { sessionID: SESSION, snapshot: original })
     const badBatch = await control.domain.commit(SESSION, {
@@ -483,7 +483,7 @@ test("T-COMP-14 absolute text slot 2 survives a prior tool drop; single-text row
         field: "text",
         target: { messageID: mid("body"), ordinal: 2 },
         value: "absolute replacement",
-        meta: { v: 1, kind: "applied-call" },
+        meta: { v: 2, kind: "applied-call" },
     }
     const single: CoreRecord = {
         id: "single",
@@ -491,7 +491,7 @@ test("T-COMP-14 absolute text slot 2 survives a prior tool drop; single-text row
         field: "text",
         target: { messageID: mid("single") },
         value: "single replacement",
-        meta: { v: 1, kind: "applied-call" },
+        meta: { v: 2, kind: "applied-call" },
     }
     const before = await core.domain.view(SESSION, { presented: false })
     for (const [target, code] of [
@@ -515,7 +515,7 @@ test("T-COMP-14 absolute text slot 2 survives a prior tool drop; single-text row
             kind: "dropItem",
             target: { messageID: mid("body"), callID: "call_drop123" },
             meta: {
-                v: 1,
+                v: 2,
                 kind: "tool",
                 source: "prune",
                 form: "prune",
@@ -888,7 +888,7 @@ async function failedHandler(mode: string, stub: boolean) {
                 target: { messageID: mid("body"), callID: "call_body123" },
                 value: previousProduct,
                 meta: {
-                    v: 1,
+                    v: 2,
                     kind: "tool",
                     source: "extract-distill",
                     form: "extract-distill",
@@ -946,7 +946,7 @@ async function failedHandler(mode: string, stub: boolean) {
                       field: "tool.input",
                       target: { messageID: mid("execute"), callID: "call_EXECUTE" },
                       value: {},
-                      meta: { v: 1, kind: "applied-call" },
+                      meta: { v: 2, kind: "applied-call" },
                   }
                 : {
                       id: "illegal-goal",
@@ -954,7 +954,7 @@ async function failedHandler(mode: string, stub: boolean) {
                       field: "text",
                       target: { messageID: mid("goal") },
                       value: "forbidden",
-                      meta: { v: 1, kind: "applied-call" },
+                      meta: { v: 2, kind: "applied-call" },
                   }
         return h.core.domain.commit(SESSION, { ...input, records: [...input.records, probe] })
     }
