@@ -1,0 +1,157 @@
+import type { SessionState, WithParts } from "../../state/types"
+import type { PluginConfig } from "../../config"
+import type { Logger } from "../../logger"
+import type { OverflowTokenCounter } from "../../token-utils"
+import { applyManagement } from "../../messages/apply-management"
+import { stripIcmMessageIdTags, generateStableId } from "../../messages/utils"
+import { cloneStateForValuation, priceDetailedProjectionView, type ViewSidePartition } from "../../tools/projection-queue-valuation"
+import { emptyRemoval, type ScopedRemovalAccounting } from "../../accounting/removal-guard"
+import { TOOL_RESULT_OVERHEAD } from "../../messages/overflow-protection"
+import type { RecordApplicationValuation } from "./records/tool-bridge"
+import type { CountingView } from "./canonical-counting"
+import type { AccountingRequest } from "./accounting-contract"
+import type { Reading } from "./owner-contract"
+import { isNativelyCompacted } from "../../shared-utils"
+
+/** Real v1 presentation on invocation-local clones; CP-077 overlays are the
+ * bridge's ACTUAL beforeInputs/afterInputs, never a speculative qualification. */
+export function renderApplicationViews(
+    input: RecordApplicationValuation, policy: SessionState, config: PluginConfig, logger: Logger,
+): { before: WithParts[]; after: WithParts[] } {
+    const render = (after: boolean) => {
+        const state = cloneStateForValuation(policy)
+        state.outputAuthority = after ? structuredClone(input.finished.graph) : structuredClone(input.basis.policyGraph.graph)
+        state.manage.regionRevisions = structuredClone(after ? input.finished.regions : input.basis.policyGraph.regions)
+        const messages = structuredClone(input.basis.mapped.messages)
+        for (const message of messages) {
+            message.parts = message.parts.filter((part) => part.type !== "reasoning" || !message.host?.row.reasoningDropped)
+            for (const part of message.parts) {
+                if (part.type === "reasoning" && (part as any).metadata?.native)
+                    (part as any).metadata.openai = (part as any).metadata.native
+                if (input.basis.view.template !== null) {
+                    if (part.type === "text") part.text = stripIcmMessageIdTags(part.text)
+                    if (part.type === "tool" && part.state.status === "completed") part.state.output = stripIcmMessageIdTags(part.state.output)
+                }
+            }
+        }
+        applyManagement(state, logger, { ...config, tools: { ...config.tools, settings: {
+            ...config.tools.settings, appliedCallPlaceholders: false,
+        } } }, messages, { overflowCounter: input.counter })
+        const byID = new Map(messages.map((message) => [message.info.id, message]))
+        for (const entry of input.basis.policyGraph.withholding) {
+            const record = entry.record
+            if (entry.masked || entry.retired || record?.kind !== "replace") continue
+            const message = byID.get(record.target.messageID)
+            if (record.field === "tool.output" && state.overflowWithheldCallIds.has(record.target.callID)) {
+                const part = message?.parts.find((part) => part.type === "tool" && part.callID === record.target.callID)
+                if (part?.type === "tool" && part.state.status === "completed") part.state.output = record.value
+            } else if (record.field === "text" && message) {
+                const part = message.parts.find((part) => part.type === "text" && (record.target.ordinal === undefined || part.id === `${message.info.id}#${record.target.ordinal}`))
+                const raw = input.basis.mapped.messages.find((item) => item.info.id === message.info.id)?.parts.find((item) => item.id === part?.id)
+                if (part?.type === "text" && raw?.type === "text" && part.text === stripIcmMessageIdTags(raw.text)) part.text = record.value
+                const shell = message.parts.find((part) => part.type === "tool" && (part.state as any).metadata?.icmCounted)
+                if (shell?.type === "tool" && shell.state.status === "completed" && state.overflowWithheldCallIds.has(shell.callID)) {
+                    const counted = shell.state.metadata.icmCounted as { head: string; tail: string }
+                    shell.state.output = record.value.slice(counted.head.length, record.value.length - counted.tail.length)
+                }
+            }
+        }
+        for (const record of after ? input.afterInputs : input.beforeInputs) {
+            if (record.kind !== "replace" || record.field !== "tool.input") continue
+            const part = byID.get(record.target.messageID)?.parts.find((part) => part.type === "tool" && part.callID === record.target.callID)
+            if (part?.type === "tool") part.state.input = structuredClone(record.value)
+        }
+        // V1 stable carrier IDs become their existing Core identities. New products
+        // have no target address until committed, and may safely keep the v1 ID here.
+        for (const record of state.outputAuthority.records) {
+            if (!("createdBlockId" in record) || !("anchorMessageId" in record)) continue
+            const coreID = input.basis.policyGraph.carriers.get(record.createdBlockId)
+            const message = byID.get(generateStableId("msg_icm_summary", record.anchorMessageId))
+            if (message) {
+                ;(message.info as any).icmAnchorID = record.anchorMessageId
+                if (coreID) message.info.id = `ctx_${coreID}`
+            }
+        }
+        return messages.filter((message) => !isNativelyCompacted(state, message))
+    }
+    return { before: render(false), after: render(true) }
+}
+
+export function applicationPartition(messages: WithParts[], reading?: Pick<Reading, "assistantMessageID" | "revision">, products: WithParts[] = []): ViewSidePartition {
+    const index = reading?.revision === undefined ? -1 : messages.findIndex((message) => message.info.id === reading.assistantMessageID)
+    const pre = new Set(index < 0 ? [] : messages.slice(0, index + 1).map((message) => message.info.id))
+    const summaries = new Set([...pre].map((id) => generateStableId("msg_icm_summary", id)))
+    for (const message of [...messages, ...products]) if (pre.has((message.info as any).icmAnchorID)) summaries.add(message.info.id)
+    return { preAnchorMessageIds: pre, preAnchorSummaryCarrierIds: summaries, anchorMessageId: null }
+}
+
+/** The v1 pricer is the definition of body/media/reasoning/message mass. Add its
+ * exported tool framing term for an actually present local tool, not shell text. */
+export function applicationPrice(state: SessionState, messages: WithParts[], counter: OverflowTokenCounter, partition: ViewSidePartition) {
+    const detail = priceDetailedProjectionView(state, messages, counter, partition, "after"), total = detail.totals
+    for (const message of messages) {
+        const side = partition.preAnchorMessageIds.has(message.info.id) ? "pre" : "post"
+        for (const part of message.parts) if (part.type === "tool" && !(part.state as any).metadata?.icmCounted) {
+            total[side] += TOOL_RESULT_OVERHEAD
+            detail.entries.set(`${message.info.id}:${part.id}:tool-framing`, { side, kind: "framing", tokens: TOOL_RESULT_OVERHEAD })
+        }
+    }
+    return { ...total, entries: detail.entries }
+}
+
+export function applicationRemoval(before: ReturnType<typeof applicationPrice>, after: ReturnType<typeof applicationPrice>): ScopedRemovalAccounting {
+    const result = { pre: { removed: emptyRemoval(), added: 0 }, post: { removed: emptyRemoval(), added: 0 } }
+    for (const [key, entry] of before.entries) if (!after.entries.has(key)) result[entry.side].removed = {
+        ...result[entry.side].removed, [entry.kind]: result[entry.side].removed[entry.kind] + entry.tokens,
+    }
+    for (const [key, entry] of after.entries) if (!before.entries.has(key)) result[entry.side].added += entry.tokens
+    return result
+}
+
+/** Apply only the ICM counterfactual to the original final request adapter. This
+ * retains each surviving candidate's genuine address/canonical coordinates and
+ * hook additions. It is not a second Core render or a prediction of co-tenants. */
+export function applicationCountingView(frame: AccountingRequest | undefined, before: WithParts[], after: WithParts[], force = false): CountingView {
+    if (!frame) return { messages: after, anchorIndex: -1, addresses: new Map(), canonicalIndices: new Map() }
+    const old = new Map(before.map((message) => [message.info.id, message])), next = new Map(after.map((message) => [message.info.id, message]))
+    const messages = structuredClone(frame.view.messages).flatMap((message) => {
+        const previous = old.get(message.info.id), successor = next.get(message.info.id)
+        if (!previous) return [message] // unsourced/other-hook additions are unchanged
+        if (!successor) return []
+        message.info = { ...previous.info }
+        message.host = previous.host
+        const priorParts = new Map(previous.parts.map((part) => [part.id, part]))
+        const afterParts = new Map(successor.parts.map((part) => [part.id, part]))
+        message.parts = message.parts.flatMap((part) => {
+            const previous = priorParts.get(part.id), successor = afterParts.get(part.id)
+            if (!previous) return [part]
+            if (!successor) return []
+            if (!force && JSON.stringify(previous) === JSON.stringify(successor)) return [part]
+            const result = structuredClone(successor) as any
+            const suffix = (part as any).state?.metadata?.icmFloorSuffix
+            if (part.type === "tool" && result.type === "tool") {
+                result.state.metadata = { ...result.state.metadata, ...(part.state as any).metadata }
+                if (typeof suffix === "string" && result.state.status === "completed" && !result.state.output.endsWith(suffix) && !result.state.metadata?.icmCounted)
+                    result.state.output += suffix
+            } else if (part.type === "text" && result.type === "text") {
+                // A changed callback body keeps Core's already-placed label once.
+                const suffix = (part as any).metadata?.icmFloorSuffix
+                if (typeof suffix === "string" && !result.text.endsWith(suffix)) result.text += suffix
+                result.metadata = { ...(part as any).metadata, ...result.metadata }
+            }
+            return [result]
+        })
+        return [message]
+    })
+    for (const [index, message] of after.entries()) {
+        if (old.has(message.info.id) || messages.some((item) => item.info.id === message.info.id)) continue
+        const following = after.slice(index + 1).find((item) => messages.some((current) => current.info.id === item.info.id))
+        const position = following ? messages.findIndex((item) => item.info.id === following.info.id) : messages.length
+        messages.splice(position, 0, structuredClone(message))
+    }
+    const anchorID = frame.view.messages[frame.view.anchorIndex]?.info.id
+    const ids = new Set(messages.flatMap((message) => message.parts.map((part) => part.id)))
+    return { messages, anchorIndex: anchorID ? messages.findIndex((message) => message.info.id === anchorID) : -1,
+        addresses: new Map([...frame.view.addresses].filter(([id]) => ids.has(id))),
+        canonicalIndices: frame.view.canonicalIndices }
+}

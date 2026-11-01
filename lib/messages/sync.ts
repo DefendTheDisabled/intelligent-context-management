@@ -62,6 +62,8 @@ export interface ReconciliationInput {
     /** CP-ctx-051 §4.4 boundary-1 replay result; required for every whole-model-view walk. */
     compressionOmittedMessageIds: ReadonlySet<string>
     isNewTurn: boolean
+    /** Core's preRender binds accounting; its row-identified context hook owns policy. */
+    deferPhasePolicy?: boolean
     selectedReading?: ProviderReadingSelection | null
     ordinaryCurrency: {
         identity: OrdinaryReadingIdentity
@@ -463,14 +465,14 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
               ? policy.accumulationInterval.optimize
               : policy.accumulationInterval.cyclic
 
-    const freezeOrdinaryDecisions = ordinaryCurrency.requestMismatch
+    const freezeOrdinaryDecisions = ordinaryCurrency.requestMismatch || input.deferPhasePolicy === true
     // Freeze ordinary accumulation consumption, not mandatory currency sanitation.
     // A newly accepted epoch must never inherit the preceding epoch's anchor/counter.
     // CP-ctx-068 R2: the freeze KEEPS a resume rebuild (the rebuilt counter and the cleared flag)
     // and restores everything else. A frozen step still publishes its count; leaving the rebuild
     // pending would let its eventual net change charge every frozen step's growth, which the
     // running process deliberately excludes (closure C3-M1).
-    if (freezeOrdinaryDecisions && !resetsAccumulation) {
+    if (ordinaryCurrency.requestMismatch && !resetsAccumulation) {
         if (!derivedThisStep) {
             nextCounter = state.accumulationCounter
             nextNeedsDerive = state.accumulationNeedsDerive

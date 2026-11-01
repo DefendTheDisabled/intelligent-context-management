@@ -2,7 +2,7 @@ import type { Message, Part, ToolPart, UserMessage } from "@opencode-ai/sdk/v2"
 import type { WithParts } from "../../state/types"
 import type { CoreViewRow } from "./records/types"
 import { shellResultSpan, USER_SHELL_PREFIX, type ShellResultSpan } from "./shell-rows"
-import { reasoningAsText } from "./replay"
+import { reasoningAsText, dropsReasoning } from "./replay"
 
 /** Decoded raw-row vocabulary. No selection, replay, storage or stock fallback here. */
 export interface StoredRow {
@@ -312,6 +312,7 @@ export function mapRows(
                     object(row.native) &&
                     row.native.messages !== undefined,
                 reasoningAsText: row.type === "assistant" && reasoningAsText(row),
+                reasoningDropped: row.type === "assistant" && dropsReasoning(row),
                 textPartID: `${row.id}#${row.type === "user" && Array.isArray(row.skills) ? row.skills.length : 0}`,
                 ...(typeof row.description === "string" ? { description: row.description } : {}),
             },

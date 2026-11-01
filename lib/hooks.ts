@@ -1101,6 +1101,11 @@ export function updateContextUsage(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     isNewTurn: boolean,
+    binding?: {
+        selected: import("./messages/sync").ProviderReadingSelection | null
+        deferPhasePolicy?: boolean
+        journalReconciliation?: import("./messages/sync").ReconciliationInput["journalReconciliation"]
+    },
 ): boolean {
     observeAppliedCallFirstTransform(state, config)
     // C-4 — retire LAST step's counter identity before any guard can return.
@@ -1144,7 +1149,9 @@ export function updateContextUsage(
     // Currency observation is shared with overflow-only operation. It establishes no ordinary
     // phase decision by itself; the enabled path below hands the same selected reading to the
     // pure reconciliation.
-    const ordinary = observeOrdinaryCurrency(state, messages)
+    const ordinary = binding ? { selected: binding.selected,
+        currency: binding.selected ? observeReadingCurrency(state, messages, binding.selected) : null } :
+        observeOrdinaryCurrency(state, messages)
     // B3: carry the accounting decision's freeze to the late capacity-entry seam.
     const freezeOrdinaryDecisions = ordinary.currency?.requestMismatch === true
 
@@ -1308,6 +1315,7 @@ export function updateContextUsage(
         messages,
         compressionOmittedMessageIds,
         isNewTurn,
+        deferPhasePolicy: binding?.deferPhasePolicy,
         selectedReading: ordinary.selected,
         ordinaryCurrency: ordinary.currency ?? {
             identity: fallbackIdentity,
@@ -1318,9 +1326,9 @@ export function updateContextUsage(
             // No usable reading is not loss of retained evidence; PA-3 creates no transition.
             binding: state.acceptedReadingBinding,
         },
-        journalReconciliation: (cutoff) =>
+        journalReconciliation: binding?.journalReconciliation ?? ((cutoff) =>
             computeJournalReconciliation({ state, messages, counter: overflowCounter, cutoff,
-                appliedCallPlaceholders: config.tools?.settings?.appliedCallPlaceholders }),
+                appliedCallPlaceholders: config.tools?.settings?.appliedCallPlaceholders })),
     })
 
     // §9.3/§9.4 bound effects are carried on BOTH branches — the conservative-unknown

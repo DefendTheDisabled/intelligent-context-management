@@ -523,7 +523,7 @@ export function priceViewInProjectionCurrency(
     ).totals
 }
 
-function priceDetailedProjectionView(
+export function priceDetailedProjectionView(
     viewState: SessionState,
     viewMessages: WithParts[],
     counter: OverflowTokenCounter,

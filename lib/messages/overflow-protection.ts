@@ -81,7 +81,7 @@ import {
 } from "../token-utils"
 import { markPersistPending } from "../state/persistence"
 
-const TOOL_RESULT_OVERHEAD = 65
+export const TOOL_RESULT_OVERHEAD = 65
 /**
  * The per-message framing allowance, and it is EXPORTED rather than copied.
  *
@@ -182,7 +182,7 @@ interface OverflowRegionCandidate extends OverflowCandidateBase {
     replacementText: string
 }
 
-type OverflowCandidate = OverflowToolCandidate | OverflowRegionCandidate
+export type OverflowCandidate = OverflowToolCandidate | OverflowRegionCandidate
 
 interface CandidateGroup {
     tier: OverflowRecoveryTier
@@ -1511,7 +1511,7 @@ export function projectOverflow(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter?: OverflowTokenCounter,
-    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number } = {},
+    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number; actualPresentation?: boolean } = {},
 ): OverflowProjection | null {
     observeAppliedCallFirstTransform(state, config)
     const cfg = getOverflowConfig(config)
@@ -1540,6 +1540,13 @@ export function projectOverflow(
         baseTokens,
         overflowCounter,
     )
+    // CP-ctx-074 R-69: v2 prices labels and the allow tail already present in
+    // the canonical request. Only their two v1 stand-ins disappear; framing,
+    // media, reasoning and the independent recovery margins are unchanged.
+    if (appliedCalls.actualPresentation) {
+        components.futureIcmInjection = 0
+        components.messageIdTags = 0
+    }
     const projected =
         components.baseTokens +
         components.reasoningCarry + // §2.5: exact reasoning added back EXACTLY ONCE
@@ -2156,7 +2163,7 @@ function classifyRecoveryTier(
     return "caution"
 }
 
-function collectCandidates(
+export function collectCandidates(
     state: SessionState,
     config: PluginConfig,
     messages: WithParts[],
@@ -2505,7 +2512,7 @@ function hasAttachmentOutput(part: any): boolean {
     return getToolAttachments(part).length > 0
 }
 
-function selectCandidates(
+export function selectCandidates(
     candidates: OverflowCandidate[],
     neededTokens: number,
     cfg: PluginConfig["contextAwareness"]["overflowProtection"],

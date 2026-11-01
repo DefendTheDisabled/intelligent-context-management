@@ -13,6 +13,7 @@ export interface V2Source {
         metadata?: Record<string, unknown>
         nativeWindow?: boolean
         reasoningAsText?: boolean
+        reasoningDropped?: boolean
         textPartID?: string
     }
     request?: { agent: string; model: ModelRef }

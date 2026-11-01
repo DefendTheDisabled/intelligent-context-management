@@ -1,7 +1,8 @@
-import type { CommitResult, ContextDomain, PreRenderFacts, Reading, View } from "./owner-contract"
+import type { CommitResult, ContextDomain, PreRenderFacts, Reading, View, LabelTemplate } from "./owner-contract"
 import type { SessionState } from "../../state/types"
-import type { RetirementRestoration } from "./restoration-facts"
+import type { RetirementRestoration, RestoredTarget } from "./restoration-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
+import { guardRemovalApplication, type ScopedRemovalAccounting } from "../../accounting/removal-guard"
 
 type Commit = View["commits"][number]
 export type AccountingCommitFact = Pick<Commit, "revision" | "authorSeq" | "delta" | "deltaStale">
@@ -18,6 +19,10 @@ export interface AccountingFacts {
     retired: Set<string>
     restorations?: RetirementRestoration[]
     prunedThrough?: number
+    /** Numeric usage, shared with C9's one restart query; never message bodies. */
+    reasoning?: Map<string, number>
+    templateChanges?: { revision: number; before: LabelTemplate | null; after: LabelTemplate | null }[]
+    effects?: Map<string, { readonly revision: number; readonly target: RestoredTarget }>
 }
 export interface AccountingSlot {
     accounting: AccountingFacts | null
@@ -26,6 +31,11 @@ export interface AccountingSlot {
 }
 export type AccountingCore = Pick<ContextDomain, "view" | "readings">
 export const knownWindow = (value: number): boolean => Number.isFinite(value) && value > 0
+export function observeAccountingTemplate(facts: AccountingFacts, template: LabelTemplate | null, revision: number): void {
+    const changes = facts.templateChanges ??= []
+    if (!changes.length || JSON.stringify(changes.at(-1)!.after) !== JSON.stringify(template))
+        changes.push({ revision, before: changes.at(-1)?.after ?? null, after: template })
+}
 
 /** Core resolves percentage buffers; both sentinels remain unknown, never zero capacity. */
 export function bindCapacity(policy: SessionState, capacity: PreRenderFacts["capacity"]): void {
@@ -66,13 +76,20 @@ export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
             }] as const] : [])),
         retired: new Set(view.records.filter((record) => record.retired).map((record) => record.id)),
         restorations: [],
+        effects: new Map(view.records.flatMap((entry) => {
+            const record = entry.record
+            if (entry.retired || entry.masked || (entry.meta as any)?.kind === "applied-call" ||
+                (record?.kind !== "replace" && record?.kind !== "dropItem")) return []
+            return [[entry.id, { revision: entry.createdSeq, target: { ...record.target,
+                field: record.kind === "dropItem" ? "item" as const : record.field } }]] as const
+        })),
     }
 }
 /** First load is permitted; ordinary equal-revision steps perform no Core read. */
 export async function ensureAccountingFacts(
     core: AccountingCore, slot: AccountingSlot, facts: PreRenderFacts,
     debug: (message: string, detail?: unknown) => void,
-): Promise<void> {
+): Promise<View | undefined> {
     const old = slot.accounting
     const regressed = old?.prunedThrough !== undefined &&
         (facts.reading?.revision === undefined || facts.reading.revision < old.prunedThrough)
@@ -86,16 +103,21 @@ export async function ensureAccountingFacts(
         presented: false, bodies: true, boundary: facts.model,
     })
     refreshAccountingFacts(slot, view)
+    slot.accounting!.reasoning = old?.reasoning
+    slot.accounting!.templateChanges = old?.templateChanges ??
+        []
+    observeAccountingTemplate(slot.accounting!, view.template, view.revision)
     await restoreRetirementFacts(slot.accounting!, view, facts.reading)
     if (old) debug("ICM accounting revision refresh", {
         expected: old.expectedRevision, observed: facts.revision, loaded: view.revision,
     })
     else if (slot.policy) {
-        slot.policy.accumulationCounter = deriveAccumulation(
-            await core.readings(facts.sessionID, {}), slot.ownerState.accumulationEpochStart,
-        )
+        const readings = await core.readings(facts.sessionID, {})
+        slot.policy.accumulationCounter = deriveAccumulation(readings, slot.ownerState.accumulationEpochStart)
+        slot.accounting!.reasoning = new Map(readings.map((reading) => [reading.assistantMessageID, reading.tokens.reasoning]))
         slot.policy.accumulationNeedsDerive = false
     }
+    return view
 }
 /** The caller supplies its known author/anchor facts from the invocation's own read.
  * retired is the input retire list UNION CommitResult.closure. No read, retry
@@ -114,6 +136,7 @@ export function observeAccountingCommit(
     for (const id of retired) {
         facts.carriers.delete(id)
         facts.retired.add(id)
+        facts.effects?.delete(id)
     }
 }
 /** Context-hook K-8 phase writes explain a revision, not a change in counted mass.
@@ -128,11 +151,37 @@ export function observeStateOnlyAccountingCommit(
 }
 const object = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value)
-export interface AccountingDelta { readonly total: number; readonly pre: number; readonly post: number }
-function delta(value: unknown): AccountingDelta | null {
-    return object(value) && [value.total, value.pre, value.post].every(
+export interface AccountingDelta {
+    readonly total: number; readonly pre: number; readonly post: number
+    readonly counter?: string
+    readonly raw?: { readonly total: number; readonly pre: number; readonly post: number }
+    readonly inputTransitions?: readonly string[]
+    readonly restoration?: { readonly before: number; readonly after: number }
+    readonly currencies?: readonly AccountingDelta[]
+    readonly scopes?: readonly {
+        readonly assistantMessageID: string; readonly revision?: number; readonly pre: number; readonly post: number
+        readonly removal?: ScopedRemovalAccounting
+        readonly beforePost?: number
+        readonly restoration?: { readonly before: number; readonly after: number }
+    }[]
+}
+export function accountingDelta(value: unknown, counter?: string): AccountingDelta | null {
+    if (object(value) && counter !== undefined && value.counter !== counter && Array.isArray(value.currencies))
+        return value.currencies.map((item) => accountingDelta(item, counter)).find(Boolean) ?? null
+    return object(value) && (counter === undefined || value.counter === counter) && [value.total, value.pre, value.post].every(
         (number) => typeof number === "number" && Number.isFinite(number),
     ) ? value as unknown as AccountingDelta : null
+}
+/** Concrete wire decoder used by the floor and the projection. `pre`/`post`
+ * are ALREADY reading-relative; raw is reporting only and must not be corrected again. */
+export const decodeAccountingDelta = accountingDelta
+export function pricedAccountingCommit(facts: AccountingFacts, revision: number, counter: string): AccountingDelta | null {
+    let value = facts.commits.get(revision)
+    let result = value && !value.deltaStale ? accountingDelta(value.delta, counter) : null
+    for (const commit of [...facts.commits.values()].sort((a, b) => a.revision - b.revision))
+        if (!commit.deltaStale && object(commit.delta) && commit.delta.correctsRevision === revision)
+            result = accountingDelta(commit.delta.value, counter)
+    return result
 }
 export function assertAccountingReading(facts: AccountingFacts, reading: Reading | undefined): void {
     if (reading?.revision !== undefined && facts.prunedThrough !== undefined &&
@@ -152,24 +201,35 @@ export function pruneAccountingFacts(facts: AccountingFacts, reading: Reading | 
     facts.prunedThrough = reading.revision
 }
 /** Corrections replace the original valuation at its revision; never add a second credit. */
-export function creditAfterReading(facts: AccountingFacts, reading: Reading | undefined): AccountingDelta {
+export function creditAfterReading(facts: AccountingFacts, reading: Reading | undefined, counter?: string): AccountingDelta {
     assertAccountingReading(facts, reading)
     const result = { total: 0, pre: 0, post: 0 }
     if (reading?.revision === undefined) return result
     const corrections = new Map<number, AccountingDelta>()
     for (const commit of [...facts.commits.values()].sort((a, b) => a.revision - b.revision))
         if (object(commit.delta) && typeof commit.delta.correctsRevision === "number") {
-            const value = delta(commit.delta.value)
+            const value = accountingDelta(commit.delta.value, counter)
             if (value) corrections.set(commit.delta.correctsRevision, value)
         }
-    for (const commit of facts.commits.values()) {
+    for (const commit of [...facts.commits.values()].sort((a, b) => a.revision - b.revision)) {
         if (commit.revision <= reading.revision) continue
         const value = corrections.get(commit.revision) ??
-            (commit.deltaStale ? null : delta(commit.delta))
+            (commit.deltaStale ? null : accountingDelta(commit.delta, counter))
         if (!value) continue // An unvalued/stale effect never earns invented credit.
+        const scoped = value.scopes?.find((scope) => scope.assistantMessageID === reading.assistantMessageID && scope.revision === reading.revision)
         result.total += value.total
-        result.pre += value.pre
-        result.post += value.post
+        // A scoped value proves only its named readings. Unknown inherited cuts
+        // receive additions, never unearned positive removal credit.
+        // An executing row's provider usage can arrive AFTER its commit. Spend
+        // the same v1 guard against that reading's actual D, not the older D
+        // available when the future cut was valued. Metadata is numeric only.
+        const pre = scoped?.removal && scoped.restoration ? guardRemovalApplication(
+            Math.max(0, readingCount(reading) - result.pre) + scoped.restoration.before,
+            scoped.beforePost ?? 0, scoped.removal,
+        ).preDelta + scoped.restoration.after - scoped.restoration.before :
+            scoped?.pre ?? (value.scopes ? Math.min(0, value.pre) : value.pre)
+        result.pre += pre
+        result.post += value.total - pre
     }
     return result
 }
