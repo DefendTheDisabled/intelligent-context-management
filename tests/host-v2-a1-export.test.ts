@@ -1,10 +1,21 @@
+// Edited by: Partner-GPT 2026-11-01T01:49-05:00 — retain historical packet checks and add independent handler/import-boundary witnesses.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { fakeRun } from "./instruments/icm3-a1-export"
 import { match } from "../.c0/packages/core/test/acf/context/suite"
+import { template } from "../.c0/packages/core/test/acf/context/suite"
+import { caseSpecs } from "./instruments/icm3-a1-spec"
+import { v2Form } from "./instruments/icm3-a1-v2"
+import { expectedSpec, executeNativeSubstory, summarizePresented } from "./instruments/icm3-a1-v1"
+import { compileSpec } from "./instruments/icm3-a1-commit"
+import {
+    assertExpectedImports,
+    expectedImportGuardProof,
+    expectedRoots,
+} from "./instruments/icm3-a1-import-guard"
 
-test("A1 conditional-render packet validates on C0 and catches confusable byte/order/skill errors", async () => {
+test("Historical cab58 conditional packet remains frozen; this is NOT independent rebuild clearance", async () => {
     const data = JSON.parse(
         readFileSync(new URL("./fixtures/icm3-a1.json", import.meta.url), "utf8"),
     )
@@ -242,4 +253,77 @@ test("A1 conditional-render packet validates on C0 and catches confusable byte/o
 
     match({ field: undefined }, { field: "absent" }, "positive absent")
     assert.throws(() => match({ field: "absent" }, { field: "absent" }, "negative absent"))
+})
+
+test("A1 independent expected module graph rejects a confusable indirect lib import", () => {
+    const graph = assertExpectedImports(expectedRoots())
+    assert.equal(
+        graph.c0FilesVerified,
+        20,
+        "a trust boundary requires full file hashes, not pin-marker agreement",
+    )
+    assert.ok(graph.modules.some((path) => path.endsWith("icm3-a1-v2.ts")))
+    assert.deepEqual(expectedImportGuardProof(), {
+        positive: true,
+        plantedIndirectImportRejected: true,
+    })
+})
+
+test("A1 real-v1 handler witnesses independently match compiler commits on C0", async () => {
+    const specs = caseSpecs()
+    for (const name of [
+        "matrix_read_completed_prune",
+        "matrix_read_completed_extract-distill",
+        "ds01",
+        "region_prune",
+        "compaction_summary_start",
+        "compaction_r73_older_live_at_r",
+    ]) {
+        const spec = specs.find((entry) => entry.name === name)!
+        const expected = await expectedSpec(spec)
+        const compiled = await compileSpec(spec)
+        const steps = structuredClone(compiled.steps)
+        for (const [key, index] of compiled.observations) {
+            const projection = expected.observations.get(key)!
+            steps[index].expect = {
+                rows: projection.rows.map((row) => summarizePresented(row.message)),
+                labels: projection.labels,
+            }
+        }
+        const form = v2Form(spec)
+        const result = await fakeRun({
+            source: {
+                commit: "cc8e637666985e64dc63c89fee8eb50eea9ebe4f",
+                note: "Independent handler witness, not a full export",
+            },
+            template,
+            rows: form.all,
+            cases: [
+                {
+                    name,
+                    slice: "M1",
+                    rows: form.initial.map((row) => row.message.id),
+                    steps: steps as any,
+                    note: "v1-parity witness",
+                },
+            ],
+        })
+        assert.deepEqual(result.failures, [], name)
+    }
+    const owner = specs.find((entry) => entry.name === "kept_cut_owner-retired")!
+    const substory = await executeNativeSubstory(owner)
+    assert.ok(substory)
+    const floor = substory.observations.get("native-substory-only")!
+    assert.equal(
+        floor.rows.some((row) => row.message.id.endsWith("_body")),
+        false,
+        "real compress/execute/prune b1/execute retains the omission floor",
+    )
+    const planted = structuredClone(specs[0])
+    ;(planted.actions[0] as any).rejects = true
+    await assert.rejects(
+        () => expectedSpec(planted),
+        /actual v1 handler rejection/,
+        "a returned success must not be swallowed as expected rejection",
+    )
 })
