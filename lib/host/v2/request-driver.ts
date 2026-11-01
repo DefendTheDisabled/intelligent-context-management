@@ -149,7 +149,6 @@ export function createIcmV2RequestDriver(options: {
             const existing = rows.has(input.key)
             rows.set(input.key, receipt.id)
             noticeRows.set(entry, rows)
-            policy.historyHoldsNotice = true
             return existing ? "existing" : "stored"
         }
         await storePreparedNotice(policy, notice, logger(id))
@@ -320,8 +319,12 @@ export function createIcmV2RequestDriver(options: {
                     },
                 )
                 try {
-                    await options.warn(
+                    void options.warn(
                         "ICM applied-call preparation failed; existing input may remain. See the session log.",
+                    ).catch((warning) =>
+                        logger(facts.sessionID).error("ICM applied-call operator warning failed", {
+                            error: String(warning),
+                        }),
                     )
                 } catch (warning) {
                     logger(facts.sessionID).error("ICM applied-call operator warning failed", {

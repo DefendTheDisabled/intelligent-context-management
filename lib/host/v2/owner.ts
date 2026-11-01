@@ -62,6 +62,7 @@ export function createIcmV2Owner(
     let closing = false
     const activeHooks = new Set<Promise<unknown>>()
     const currentFacts = new Map<Session.ID, PreRenderFacts>()
+    const coldPreparations = new Map<Session.ID, Promise<void>>()
     const ready = () => {
         if (!runtimeReady || closing) throw new Error("ICM owner request hooks unavailable")
     }
@@ -93,8 +94,10 @@ export function createIcmV2Owner(
         return true
     }
     const hooks: OwnerHooks = {
-        preRender: (facts) =>
-            timed("preRender", async () => {
+        preRender: (facts) => {
+            const existing = sessions.get(facts.sessionID)
+            const cold = !existing || !initializedPolicies.has(existing) || coldPreparations.has(facts.sessionID)
+            const call = timed("preRender", async () => {
                 ready()
                 currentFacts.set(facts.sessionID, facts)
                 options.observeFacts?.(facts)
@@ -153,7 +156,16 @@ export function createIcmV2Owner(
                 }
                 if (currentFacts.get(facts.sessionID) === facts)
                     await options.hooks.preRender(facts)
-            }),
+            })
+            if (cold) {
+                coldPreparations.set(facts.sessionID, call)
+                void call.finally(() => {
+                    if (coldPreparations.get(facts.sessionID) === call)
+                        coldPreparations.delete(facts.sessionID)
+                }).catch(() => {})
+            }
+            return call
+        },
         project: (input) =>
             timed("project", async () => {
                 ready()
@@ -187,6 +199,12 @@ export function createIcmV2Owner(
         sessions,
         registration,
         context,
+        /** Core's budget may stop waiting for a cold preRender. The context hook
+         * must still await its initialization; warm requests do not join this lane. */
+        async waitForCold(sessionID: Session.ID) {
+            let pending: Promise<void> | undefined
+            while ((pending = coldPreparations.get(sessionID))) await pending
+        },
         async register() {
             // Register once, only after the operational callback stack exists.
             // A false per-session owns answer would be cached by Core.
@@ -221,6 +239,7 @@ export function createIcmV2Owner(
                         await Promise.allSettled([...activeHooks])
                         sessions.clear()
                         currentFacts.clear()
+                        coldPreparations.clear()
                         runtimeReady = false
                     }
                 },

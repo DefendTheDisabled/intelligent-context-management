@@ -80,6 +80,7 @@ import {
     type OverflowTokenCounter,
 } from "../token-utils"
 import { markPersistPending } from "../state/persistence"
+import { recordAccumulationZeroing } from "../state/accumulation-zeroing"
 
 const TOOL_RESULT_OVERHEAD = 65
 /**
@@ -1579,6 +1580,8 @@ function enterOverflowPhase(state: SessionState, projectedAfter: number, logger:
     state.accumulationAnchor = projectedAfter
     state.accumulationNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
     state.initManagementUsedThisEpoch = false
+    // R41 Phase A: recorded in the state this entry mutates (a local candidate is not a publication).
+    recordAccumulationZeroing(state, "capacity-entry")
     logger.info("Overflow phase entered", {
         projectedTokens: projectedAfter,
         cycleCount: state.contextAwareness.managementCycleCount,

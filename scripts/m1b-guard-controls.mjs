@@ -18,9 +18,9 @@ import { controlOutcome } from "./m1b-control-outcome.mjs"
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
-const specPaths = process.argv.slice(2).filter((arg) => arg !== "--preflight" && arg !== "--m2c")
+const specPaths = process.argv.slice(2).filter((arg) => !["--preflight", "--m2c", "--m2b"].includes(arg))
 assert.ok(specPaths.length, "supply exact control-spec JSON paths")
-const campaign = process.argv.includes("--m2c") ? "M2c" : "M1b"
+const campaign = process.argv.includes("--m2c") ? "M2c" : process.argv.includes("--m2b") ? "M2b" : "M1b"
 assert.ok(lstatSync(parent).isDirectory())
 const specs = specPaths.map((path) => ({ path: resolve(path), bytes: readFileSync(resolve(path)) }))
 const cases = specs.flatMap((spec) => JSON.parse(spec.bytes.toString("utf8")))
@@ -90,8 +90,10 @@ const marker = {
     owner:
         process.env.ICM_CONTROL_OWNER ??
         (campaign === "M2c"
-            ? "Partner-GPT@context-management:ses_e6c4fdd14ffeRfkIHsWAqYUmvx"
-            : "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u"),
+             ? "Partner-GPT@context-management:ses_e6c4fdd14ffeRfkIHsWAqYUmvx"
+             : campaign === "M2b"
+               ? "Partner-GPT@context-management:ses_e6c504137ffeE5DeS4w3qSPQ3S"
+             : "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u"),
     purpose:
         process.env.ICM_CONTROL_PURPOSE ??
         `CP-ctx-074 ${campaign} physical guard controls; retain receipts; no disposal granted`,

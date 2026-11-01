@@ -3,6 +3,7 @@ import { ensureEnrolledContextAwarenessPolicy } from "../../config"
 import type { Logger } from "../../logger"
 import type { SessionState } from "../../state/types"
 import { markPersistPending } from "../../state/persistence"
+import { recordPhaseZeroings } from "../../state/accumulation-zeroing"
 import { reconcilePhaseOnFigure } from "../../messages/sync"
 import { enterCapacityPhaseOnFigure } from "../../hooks"
 
@@ -68,6 +69,13 @@ export function reconcileIcmV2Phases(
         cliManagementOccurredLastStep: next.nextCliManagementOccurredLastStep,
     })
     for (const reason of next.durableReasons) markPersistPending(state, reason)
+    // R41 Phase A: forward each source event of THIS call once - the caller's currency input and the
+    // kernel's own flags - as serial edges on the state, never as a latch that outlives the row.
+    recordPhaseZeroings(state, {
+        resetsAccumulation: input.resetsAccumulation,
+        checkpointFired: next.checkpointFired,
+        capacityEntered: next.capacityEntered,
+    })
     // v1's separate capacity-figure crossing, including its image-only exclusion.
     enterCapacityPhaseOnFigure(state, config, logger, input.freezeOrdinaryDecisions)
     state.managementPhaseEntryThisStep =

@@ -103,6 +103,66 @@ test("M2b early facts: cold waits publish current facts first and an old callbac
     assert.deepEqual(delegates, [second])
 })
 
+test("M2b cold completion: a context waiter includes initialization and the cold delegate, not warm work", async () => {
+    const reached = deferred(), release = deferred()
+    const warmReached = deferred(), warmRelease = deferred()
+    let block = true
+    const h = ownerHarness({ hooks: { preRender: async () => {
+        if (block) { reached.resolve(); await release.promise }
+        else { warmReached.resolve(); await warmRelease.promise }
+    } } })
+    const registration = await h.owner.register()
+    await h.core.drive.enroll(facts())
+    const first = h.owner.registration.hooks.preRender(facts())
+    await reached.promise
+    let done = false
+    const context = h.owner.waitForCold(SESSION).then(() => { done = true })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(done, false, "cold policy exists, but its delegate is not finished")
+    release.resolve()
+    await Promise.all([first, context])
+    assert.equal(done, true)
+    assert.equal(h.owner.sessions.get(SESSION)!.policy!.agentName, facts().agent)
+    block = false
+    const warm = h.owner.registration.hooks.preRender(facts())
+    await warmReached.promise
+    let warmWaited = false
+    const notJoined = h.owner.waitForCold(SESSION).then(() => { warmWaited = true })
+    try {
+        await new Promise((resolve) => setImmediate(resolve))
+        assert.equal(warmWaited, true, "ordinary warm work is not cold initialization")
+    } finally {
+        warmRelease.resolve()
+        await Promise.all([warm, notJoined])
+    }
+    await registration.dispose()
+})
+
+test("M2b cold completion: an older completion cannot release a newer cold wait", async () => {
+    const enteredA = deferred(), enteredB = deferred(), releaseA = deferred(), releaseB = deferred()
+    let calls = 0
+    const h = ownerHarness({ hooks: { preRender: async () => {
+        if (++calls === 1) { enteredA.resolve(); await releaseA.promise }
+        else { enteredB.resolve(); await releaseB.promise }
+    } } })
+    const registration = await h.owner.register()
+    await h.core.drive.enroll(facts())
+    const a = h.owner.registration.hooks.preRender(facts())
+    await enteredA.promise
+    let done = false
+    const context = h.owner.waitForCold(SESSION).then(() => { done = true })
+    const b = h.owner.registration.hooks.preRender(facts())
+    await enteredB.promise
+    releaseA.resolve()
+    await a
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(done, false)
+    releaseB.resolve()
+    await Promise.all([b, context])
+    assert.equal(done, true)
+    await registration.dispose()
+})
+
 test("M2b cold lane: a late cold lifecycle cannot overwrite preRender's published entry", async () => {
     const reached = deferred(),
         release = deferred()

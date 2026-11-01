@@ -48,6 +48,7 @@ async function harness(
         readingSeq?: number
         deferPolicyWrites?: number
         failWarning?: boolean
+        warning?: () => Promise<void>
     } = {},
 ) {
     const config = deepCloneConfig(defaultConfig)
@@ -163,6 +164,7 @@ async function harness(
         warn: async () => {
             warnings++
             if (options.failWarning) throw new Error("warning delivery failed")
+            await options.warning?.()
         },
         reconcile: async () => {
             captures++
@@ -443,6 +445,29 @@ test("M2b CP077: an unexpected failure and warning rejection are isolated from p
         ),
     )
     assert.ok(h.logs.some((line) => line.message === "ICM applied-call operator warning failed"))
+})
+
+test("M2b CP077: a slow warning cannot spend the preRender budget", async () => {
+    let release!: () => void
+    const slow = new Promise<void>((resolve) => { release = resolve })
+    const h = await harness({ warning: () => slow })
+    h.appliedCalls.preRender = async () => { throw new Error("selection") }
+    let done = false
+    const run = h.run("msg_slow_warning").then(() => { done = true })
+    try {
+        await new Promise((resolve) => setImmediate(resolve))
+        assert.equal(done, true)
+    } finally {
+        release()
+        await run
+    }
+})
+
+test("M2b receipt: a waiting acknowledgement is not raw-history evidence", async () => {
+    const h = await harness({ checkpoint: true })
+    await h.run("msg_waiting_ack")
+    assert.equal(h.counts().writes, 1)
+    assert.equal(h.state.historyHoldsNotice, false)
 })
 
 test("M2b offered tools: the current offer survives request-context construction and precedes guidance", async () => {

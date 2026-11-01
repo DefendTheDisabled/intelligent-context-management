@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode-v2/plugin"
 import { getConfig } from "./lib/config"
 import { Activation } from "./lib/host/v2/activation"
-import { createOperatorOutput } from "./lib/host/v2/operator"
+import { createOperatorOutput, createActivationWarning } from "./lib/host/v2/operator"
 import { activateFoundation, type ContextCapability } from "./lib/host/v2/capability"
 import type { ToastMessage } from "./lib/host/notifications"
 
@@ -34,13 +34,16 @@ const plugin: Plugin = {
                 console.error("[ICM] operator output unavailable", error)
             }
         }
+        const warning = createActivationWarning(activation, transientToast, (error) =>
+            console.error("[ICM] operator warning failed", error),
+        )
         try {
             const config = getConfig({
                 directory: ctx.location.directory,
                 // Config warnings use the same operator-only carrier, never session.prompt.
                 client: {
                     notifications: {
-                        toast: (_id: string | null, body: ToastMessage) => transientToast(body),
+                        toast: (_id: string | null, body: ToastMessage) => warning(body),
                     },
                 },
                 defer: activation.defer,

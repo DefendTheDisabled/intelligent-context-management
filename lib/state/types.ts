@@ -5,6 +5,7 @@ import type { ContextCountUpdateWithBasis } from "./context-count"
 import type { OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
 import type { CompactThreshold } from "../compact-threshold"
 import type { RequestContext } from "../request-context"
+import type { AccumulationZeroing } from "./accumulation-zeroing"
 // CP-040 §3.5.2 — the SAME type-only back-edge, for the same reason. The async-region domain is
 // single-homed in `messages/async-task-return.ts`, which imports this module for `CommitBoundary`
 // and `AuthoredMutationKey`; naming its stores here would close a runtime cycle if the import
@@ -1260,6 +1261,9 @@ export interface SessionState {
      *  compaction in utils.ts); updateContextUsage captures the fresh accumulationAnchor on
      *  the next non-writeback step, then clears this (DD-1/B5). */
     accumulationAnchorNeedsReset: boolean
+    /** R41 Phase A: the latest explicit accumulation zeroing (serial + cause). Process-only; replaced
+     *  by the next genuine zeroing, never cleared; absent until the first. See `accumulation-zeroing.ts`. */
+    accumulationZeroing?: AccumulationZeroing
     /** MED-2 (CP-ICM-sticky-baseline-accounting): set true by restoreFromPersistence when an
      *  active postManagementBaseline was rehydrated (restore has no message array to validate the
      *  anchor). Consumed ONCE in the transform head where output.messages exists — if the anchor

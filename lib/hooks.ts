@@ -153,6 +153,11 @@ import {
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { clearTurnBoundary, completeAppliedReset } from "./state/phase-lifecycle"
 import {
+    recordAccumulationZeroing,
+    recordPhaseZeroings,
+    type PhaseZeroingEvents,
+} from "./state/accumulation-zeroing"
+import {
     armPostManagementBaseline,
     estimatePostAnchorGrowth,
     // CP-ctx-058 L5a fixes 2 B5(b) — the HOLD-release predicate, imported rather than
@@ -1404,7 +1409,15 @@ export function updateContextUsage(
     }
 
     // --- applier (the ONLY writer of accounting-mutated fields) ------------
-    applyContextUsageTransition(state, outcome.transition)
+    // R41 Phase A: the zeroings this transition applies arrive as typed source events - the currency
+    // relation that sets `resetsAccumulation` in the pure reconciliation, and its own checkpoint and
+    // capacity diagnostics - never inferred from a counter or phase-flag difference.
+    const epochRelation = outcome.transition.ordinary.epochRelation
+    applyContextUsageTransition(state, outcome.transition, {
+        resetsAccumulation: epochRelation === "transition" || epochRelation === "unestablished",
+        checkpointFired: outcome.diagnostics.checkpointFired,
+        capacityEntered: outcome.diagnostics.capacityEntered,
+    })
 
     // CP-ctx-058 §5.3 step 1 — "finalize the base from the same transition before mutation."
     //
@@ -1495,6 +1508,7 @@ export function enterCapacityPhaseOnFigure(
     state.accumulationAnchor = storedCount
     state.accumulationNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
     state.initManagementUsedThisEpoch = false
+    recordAccumulationZeroing(state, "capacity-entry")
     markPersistPending(state, "capacity-entry")
     // Use accounting's event vocabulary/conditions so the field census sees this entry.
     if (hadCheckpoint) logger.info("Assessment closed — capacity threshold override")
@@ -1543,6 +1557,7 @@ export function enterCapacityPhaseOnFigure(
 export function applyContextUsageTransition(
     state: SessionState,
     transition: ContextUsageTransition,
+    zeroings?: PhaseZeroingEvents,
 ): void {
     const ordinary = transition.ordinary
     const previousEpoch = state.ordinaryCounterEpoch
@@ -1601,6 +1616,11 @@ export function applyContextUsageTransition(
     for (const reason of transition.application.durableReasons) {
         markPersistPending(state, reason)
     }
+
+    // R41 Phase A: the applier records the zeroing facts it was told of (process-only; see
+    // `accumulation-zeroing.ts`), so it stays the only writer of an accounting step's state. A caller
+    // that passes none records none.
+    if (zeroings) recordPhaseZeroings(state, zeroings)
 }
 
 /**
@@ -2288,6 +2308,7 @@ function applyCurrencyMetadataOnly(
         state.accumulationAnchor = undefined
         state.accumulationNeedsDerive = false
         state.accumulationAnchorNeedsReset = true
+        recordAccumulationZeroing(state, "currency-transition")
     }
     if (currency.relation !== "same" || bindingChanged) {
         markPersistPending(state, `ordinary-counter-epoch-${currency.relation}`)
