@@ -831,6 +831,34 @@ test("T-077 lifecycle retirement restores a fallback head without waiting for it
     )
 })
 
+test("M2b restoration deadline witness: a load before the pending restore has neither the retired product nor its input text", async () => {
+    const f = await fixture()
+    await f.quiesce()
+    assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+    assert.ok(JSON.stringify(await f.core.domain.bodies(SESSION, undefined, {
+        presented: true, boundary: "latest",
+    })).includes(product), "the positive case still has the product")
+    await f.core.drive.retire(["product"])
+    f.driver.invalidate(SESSION, "retired")
+    let release!: () => void, entered!: () => void
+    const waiting = new Promise<void>((done) => release = done)
+    const reached = new Promise<void>((done) => entered = done)
+    f.setBodyBarrier(async () => { entered(); await waiting })
+    const preparation = f.pre()
+    await reached
+    // This barrier represents the ordering Core's 50ms overrun rule permits. It
+    // is not a native timeout/frequency test and deliberately witnesses no fix.
+    const firstLoad = await f.core.domain.bodies(SESSION, undefined, {
+        presented: true, boundary: "latest",
+    })
+    assert.equal(JSON.stringify(firstLoad).includes(product), false)
+    assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+    release()
+    await preparation
+    assert.deepEqual(await f.shownInput(), input, "the next load sees the accepted restoration")
+    assert.equal(JSON.stringify(firstLoad).includes(product), false, "a late commit does not repair the old load")
+})
+
 test("T-077 a rejected required restore is visible, contained, and not resubmitted until a trigger", async () => {
     const f = await fixture()
     await f.quiesce()
