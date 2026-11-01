@@ -12,7 +12,7 @@ import { growManageableIdMap } from "../../messages/inject"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { loadIcmV2State } from "./loaded-state"
 import { decodeIcmV2State } from "./state"
-import { buildToolIdList, stripIcmMessageIdTags } from "../../messages/utils"
+import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
 import { isNativelyCompacted } from "../../shared-utils"
 import { mapRows, type StoredRow } from "./evidence"
@@ -22,6 +22,7 @@ import type { IcmV2SessionState, IcmV2Boundary, IcmV2PreparedPopulation } from "
 import type { ShellResultSpan } from "./shell-rows"
 import { CoreRecordReadRefusal } from "./records/errors"
 import { loadContextRuntime } from "./capability"
+import { isSummaryCompaction } from "./source"
 
 const reportedReadRefusals = new Set<string>()
 
@@ -54,8 +55,7 @@ function cleanSources(messages: WithParts[], enabled: boolean): void {
             const row = message.host?.row
             const sourceText =
                 row && row.type !== "location-switched" && !row.nativeWindow && !row.reasoningAsText
-            if (part.type === "text" && sourceText)
-                part.text = stripIcmMessageIdTags(part.text)
+            if (part.type === "text" && sourceText) part.text = stripIcmMessageIdTags(part.text)
             if (
                 part.type === "tool" &&
                 part.metadata?.providerExecuted !== true &&
@@ -104,6 +104,12 @@ function applyFrozen(entries: readonly CoreRecordView[], messages: WithParts[]):
             }
         }
     }
+}
+
+function blankSummaryFrame(source: WithParts): WithParts {
+    const frame = structuredClone(source)
+    for (const part of frame.parts) if (part.type === "text") part.text = ""
+    return frame
 }
 
 /** One fresh pair of raw reads per action. No cross-request cache of history or eligibility. */
@@ -310,6 +316,34 @@ export async function readPolicyView(
     applyManagement(policy, logger, renderConfig, messages, {
         preManagementClassifications: classifications,
     })
+    // Q-AF omits As logically, never the physical checkpoint frame. Restore only its
+    // empty body, at the frozen Core placement (R-68/R-73), not a second v1 marker.
+    const emptySummaries = mapped.messages.filter(
+        (message) =>
+            isSummaryCompaction(message) &&
+            snapshot.view.omittedMessageIds.has(message.info.id) &&
+            !isNativelyCompacted(policy, message),
+    )
+    if (emptySummaries.length) {
+        const physical = new Map(view.rows.map((row) => [row.id as string, row.seq]))
+        const carriers = new Map(view.records.map((entry) => [entry.id, entry]))
+        for (const block of snapshot.view.activeBlocks.values()) {
+            const entry = carriers.get(policyGraph.carriers.get(block.blockId) ?? "")
+            if (entry?.anchorSeq !== undefined)
+                physical.set(
+                    generateStableId("msg_icm_summary", block.anchorMessageId),
+                    entry.anchorSeq,
+                )
+        }
+        for (const source of emptySummaries) {
+            const frame = blankSummaryFrame(source)
+            const index = messages.findIndex(
+                (message) =>
+                    (physical.get(message.info.id) ?? Infinity) > physical.get(source.info.id)!,
+            )
+            messages.splice(index < 0 ? messages.length : index, 0, frame)
+        }
+    }
     const extra = [
         ...policyGraph.appliedInputs,
         ...policyGraph.withholding,

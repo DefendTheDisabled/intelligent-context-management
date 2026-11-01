@@ -30,6 +30,22 @@ export interface MappedRows {
     readonly companions: ReadonlyMap<string, string>
     readonly skippedCompanions: ReadonlySet<number>
     readonly unparsedShells: readonly string[]
+    /** Request-local source facts for Core's carrier-anchor settlement rule. */
+    readonly unsettled: ReadonlySet<string>
+}
+// C0 validate.ts::settled: completion alone is insufficient while a tool is running.
+function settledAnchor(row: StoredRow): boolean {
+    // Decoded Core bodies already satisfy the host's per-type field schema.
+    const content = row.content as readonly { type: string; state: { status: string } }[]
+    if (row.type === "assistant")
+        return (
+            row.time?.completed !== undefined &&
+            content.every(
+                (item) =>
+                    item.type !== "tool" || ["completed", "error"].includes(item.state.status),
+            )
+        )
+    return (row.type !== "shell" && row.type !== "compaction") || row.status !== "running"
 }
 const zero = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
 const base = (sessionID: string, row: StoredRow) => ({ sessionID, messageID: row.id })
@@ -306,8 +322,10 @@ export function mapRows(
     const companions = new Map<string, string>()
     const skippedCompanions = new Set(importedCompanions)
     const unparsedShells: string[] = []
+    const unsettled = new Set<string>()
     const messages: WithParts[] = []
     for (const row of rows) {
+        if (!settledAnchor(row)) unsettled.add(row.id)
         const rowMeta = rowByID.get(row.id as any)
         if (!rowMeta) throw new Error(`ICM raw read and view disagree on row ${row.id}`)
         const span = shellResultSpan(row, rows)
@@ -355,5 +373,14 @@ export function mapRows(
         bySeq.set(rowMeta.seq, mapped)
         messages.push(mapped)
     }
-    return { messages, bySeq, rowByID, shells, companions, skippedCompanions, unparsedShells }
+    return {
+        messages,
+        bySeq,
+        rowByID,
+        shells,
+        companions,
+        skippedCompanions,
+        unparsedShells,
+        unsettled,
+    }
 }

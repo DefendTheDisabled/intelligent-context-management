@@ -1,0 +1,290 @@
+[
+    {
+        "id": "R73-force-next",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "if (!collision && admissible) anchor = following.id as SessionMessage.ID",
+        "to": "if (admissible) anchor = following.id as SessionMessage.ID",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R73 B then A:",
+        "expect": "killed"
+    },
+    {
+        "id": "R73-force-checkpoint",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "if (!collision && admissible) anchor = following.id as SessionMessage.ID",
+        "to": "if (false) anchor = following.id as SessionMessage.ID",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "Q-AF As-only:",
+        "expect": "killed"
+    },
+    {
+        "id": "R73-ignore-ended",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "!endedBlocks.has(other.createdBlockId) &&",
+        "to": "true &&",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R73 hidden or consumed B:",
+        "expect": "killed"
+    },
+    {
+        "id": "R73-ignore-same-batch",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "physicalAnchors.set(carrier, anchor)",
+        "to": "void carrier",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R73 same-batch B then A",
+        "expect": "killed"
+    },
+    {
+        "id": "same-batch-ID-order",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": ".padStart(16, \"0\")",
+        "to": ".padStart(1, \"0\")",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R73 A first then B:",
+        "expect": "killed"
+    },
+    {
+        "id": "logical-As-anchor",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "omitsByUnit.get(entry.id)?.has(start.info.id)",
+        "to": "false",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "Q-AF As-only:",
+        "expect": "killed"
+    },
+    {
+        "id": "summary-read-contract",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "if (\n            !entry.unit ||\n            record.field !== \"text\" ||\n            record.value !== \"\" ||\n            record.target.ordinal !== undefined ||\n            !summaryRows.has(record.target.messageID)\n        )",
+        "to": "if (false)",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "Q-AF reader refuses malformed",
+        "expect": "killed"
+    },
+    {
+        "id": "summary-target-fence",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "if (seq(id) > maxTarget || id === basis.view.rows.at(-1)?.id)",
+        "to": "if (false)",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "Q-AF compiler summary targets",
+        "expect": "killed"
+    },
+    {
+        "id": "summary-unit-link",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "value: \"\",\n                        meta: { v: 1, kind: \"exact-compress\" } satisfies IcmRecordMeta,\n                    },\n                    carrier,",
+        "to": "value: \"\",\n                        meta: { v: 1, kind: \"exact-compress\" } satisfies IcmRecordMeta,\n                    },\n                    undefined,",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "Q-AF direct compiler packet",
+        "expect": "killed"
+    },
+    {
+        "id": "empty-wrapper-shadow",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "const frame = blankSummaryFrame(source)",
+        "to": "const frame = structuredClone(source)",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "Q-AF As-only:",
+        "expect": "killed"
+    },
+    {
+        "id": "I1-attached-skill-text",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "part.text = stripIcmMessageIdTags(part.text)",
+        "to": "if (message.info.role !== \"user\" || part === message.parts.find((p) => p.type === \"text\")) part.text = stripIcmMessageIdTags(part.text)",
+        "tests": ["tests/host-v2-policy-population.test.ts"],
+        "pattern": "reader source fidelity F4:",
+        "expect": "killed"
+    },
+    {
+        "id": "I2-label-only-parent",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "view.template?.emit !== true &&",
+        "to": "true &&",
+        "tests": ["tests/host-v2-records.test.ts"],
+        "pattern": "T-COMP-2 dropItem keeps a label-only row",
+        "expect": "killed"
+    },
+    {
+        "id": "N1-abort-mapper",
+        "file": "lib/host/v2/evidence.ts",
+        "from": "? \"MessageAbortedError\"",
+        "to": "? \"UnknownError\"",
+        "tests": ["tests/host-v2-m1f.test.ts"],
+        "pattern": "error=aborted",
+        "expect": "killed"
+    },
+    {
+        "id": "completed-As-info-finish",
+        "file": "lib/host/v2/evidence.ts",
+        "from": "Object.assign(summary.info, { summary: true, finish: \"stop\" })",
+        "to": "Object.assign(summary.info, { summary: true, finish: undefined })",
+        "tests": ["tests/host-v2-m1f.test.ts"],
+        "pattern": "R68 mapper:",
+        "expect": "killed"
+    },
+    {
+        "id": "summary-frame-credit",
+        "file": "lib/tools/compress.ts",
+        "from": "if (!isSummaryCompaction(msg)) msgCount++",
+        "to": "msgCount++",
+        "tests": ["tests/host-v2-m1f.test.ts"],
+        "pattern": "R68 mapper:",
+        "expect": "killed"
+    },
+    {
+        "id": "summary-form-positive",
+        "file": "lib/host/v2/source.ts",
+        "from": "message.host?.row.type === \"compaction\" &&\n    !message.host.row.nativeWindow &&\n    message.info.role === \"assistant\" &&\n    message.info.summary === true",
+        "to": "false",
+        "tests": ["tests/host-v2-m1f.test.ts"],
+        "pattern": "R68 mapper:",
+        "expect": "killed"
+    },
+    {
+        "id": "summary-form-negative",
+        "file": "lib/host/v2/source.ts",
+        "from": "message.host?.row.type === \"compaction\" &&\n    !message.host.row.nativeWindow &&\n    message.info.role === \"assistant\" &&\n    message.info.summary === true",
+        "to": "true",
+        "tests": ["tests/host-v2-m1f.test.ts"],
+        "pattern": "R68 mapper:",
+        "expect": "killed"
+    },
+    {
+        "id": "R74-author-bound",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "following.seq <= maxTarget",
+        "to": "true",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R74 direct anchor admissibility:",
+        "expect": "killed"
+    },
+    {
+        "id": "R74-settled-bound",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "!basis.mapped.unsettled.has(following.id)",
+        "to": "true",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R74 direct anchor admissibility:",
+        "expect": "killed"
+    },
+    {
+        "id": "R74-assistant-class",
+        "file": "lib/host/v2/evidence.ts",
+        "from": "function settledAnchor(row: StoredRow): boolean {",
+        "to": "function settledAnchor(row: StoredRow): boolean { if (row.type === \"assistant\") return true",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R74 source settlement facts",
+        "expect": "killed"
+    },
+    {
+        "id": "R74-assistant-completion",
+        "file": "lib/host/v2/evidence.ts",
+        "from": "row.time?.completed !== undefined &&",
+        "to": "true &&",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R74 source settlement facts",
+        "expect": "killed"
+    },
+    {
+        "id": "R74-tool-settlement",
+        "file": "lib/host/v2/evidence.ts",
+        "from": "[\"completed\", \"error\"].includes(item.state.status)",
+        "to": "true",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R74 source settlement facts",
+        "expect": "killed"
+    },
+    {
+        "id": "R74-shell-settlement",
+        "file": "lib/host/v2/evidence.ts",
+        "from": "row.type !== \"shell\" && row.type !== \"compaction\"",
+        "to": "row.type !== \"compaction\"",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R74 source settlement facts",
+        "expect": "killed"
+    },
+    {
+        "id": "R74-compaction-settlement",
+        "file": "lib/host/v2/evidence.ts",
+        "from": "row.type !== \"shell\" && row.type !== \"compaction\"",
+        "to": "row.type !== \"shell\"",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R74 source settlement facts",
+        "expect": "killed"
+    },
+    {
+        "id": "orphan-summary-floor",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "(!entry.unit || (orphaned(entry) && !entry.masked))",
+        "to": "!entry.unit",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "real v1 prune bN",
+        "expect": "killed"
+    },
+    {
+        "id": "retired-hide-is-noop",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "if (record.kind === \"hideCarrier\" && retiredCarriers.has(record.carrier)) continue",
+        "to": "if (false) continue",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "real v1 prune bN",
+        "expect": "killed"
+    },
+    {
+        "id": "R74-errored-tool-is-settled",
+        "file": "lib/host/v2/evidence.ts",
+        "from": "[\"completed\", \"error\"].includes(item.state.status)",
+        "to": "[\"completed\"].includes(item.state.status)",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R74 source settlement facts",
+        "expect": "killed"
+    },
+    {
+        "id": "R74-terminal-nonassistant-is-settled",
+        "file": "lib/host/v2/evidence.ts",
+        "from": "row.status !== \"running\"",
+        "to": "false",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "R74 source settlement facts",
+        "expect": "killed"
+    },
+    {
+        "id": "healthy-unit-is-not-orphan",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "entry.unit !== undefined && retiredCarriers.has(entry.unit)",
+        "to": "entry.unit !== undefined",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "Q-AF As-only:",
+        "expect": "killed"
+    },
+    {
+        "id": "orphan-induced-revision-is-unanchored",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "(meta.source === \"compress-induced\" && (!entry.unit || orphaned(entry)))",
+        "to": "(meta.source === \"compress-induced\" && !entry.unit)",
+        "tests": ["tests/host-v2-lineage-differential.test.ts"],
+        "pattern": "permanent retirement semantic differential",
+        "expect": "killed"
+    },
+    {
+        "id": "orphan-floor-seeds-prior-omitted",
+        "file": "lib/host/v2/records/read.ts",
+        "from": ".filter((entry) => floor.has(entry.id))",
+        "to": ".filter((entry) => entry.kind === \"omit\" && !entry.unit)",
+        "tests": ["tests/host-v2-lineage-differential.test.ts"],
+        "pattern": "permanent retirement semantic differential",
+        "expect": "killed"
+    },
+    {
+        "id": "equivalent-R73-predicate",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "if (!collision && admissible) anchor = following.id as SessionMessage.ID",
+        "to": "if (collision === false && admissible) anchor = following.id as SessionMessage.ID",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": ".*",
+        "expect": "survived"
+    }
+]
