@@ -10,6 +10,7 @@ import {
     bindCapacity, knownWindow, ensureAccountingFacts, deriveAccumulation,
     observeAccountingCommit, creditAfterReading,
     observeStateOnlyAccountingCommit,
+    pruneAccountingFacts, refreshAccountingFacts,
 } from "../lib/host/v2/accounting-facts"
 import type { Reading } from "../lib/host/v2/owner-contract"
 
@@ -68,7 +69,7 @@ test("T-ACC revision gate: one initial read, no ordinary read, one explained ref
     assert.ok(changed.ok)
     await ensureAccountingFacts(observed, value, facts(changed.revision), (message) => logs.push(message))
     assert.equal(reads.length, 2)
-    assert.deepEqual(reads[1], { presented: false })
+    assert.deepEqual(reads[1], { presented: false, bodies: true, boundary: facts().model })
     assert.deepEqual(logs, ["ICM accounting revision refresh"])
     assert.equal(value.accounting!.commits.get(changed.revision)?.authorSeq, 24)
 })
@@ -161,4 +162,26 @@ test("T-ACC context phase write: explained revision changes neither credit nor c
         view: async () => { throw new Error("state-only write was not explained") },
         readings: async () => { throw new Error("unexpected re-derivation") },
     }, value, facts(3), () => {})
+})
+
+test("T-ACC pending facts: queries are read-only; explicit pruning guards a reading regression", () => {
+    const value = slot()
+    value.accounting = { expectedRevision: 2, commits: new Map([[2, {
+        revision: 2, authorSeq: 10, deltaStale: false, delta: { total: 20, pre: 18, post: 2 },
+    }]]), carriers: new Map(), retired: new Set(), restorations: [{ revision: 2, targets: [], carriers: ["ctx_old"] }] }
+    assert.equal(creditAfterReading(value.accounting, reading(10, 100, 2)).pre, 0)
+    assert.equal(value.accounting.commits.size, 1)
+    assert.equal(creditAfterReading(value.accounting, reading(10, 100, 1)).pre, 18)
+    pruneAccountingFacts(value.accounting, reading(10, 100, 2))
+    assert.equal(value.accounting.commits.size, 0)
+    assert.deepEqual(value.accounting.restorations, [])
+    assert.throws(() => creditAfterReading(value.accounting!, reading(10, 100, 1)), /lifecycle repair/)
+    assert.throws(() => pruneAccountingFacts(value.accounting!, reading(10, 100, 1)), /lifecycle repair/)
+    // Full replacement resets the monotonic boundary; restoration reconstruction
+    // is separately required from the same lifecycle view when effects survive.
+    const view = { revision: 1, released: false, rows: [], records: [], commits: [], template: null }
+    refreshAccountingFacts(value, view)
+    assert.equal(value.accounting!.prunedThrough, undefined)
+    assert.deepEqual(value.accounting!.restorations, [])
+    assert.doesNotThrow(() => creditAfterReading(value.accounting!, reading(10, 100, 1)))
 })
