@@ -7,6 +7,7 @@ import type { Boundary, ContextDomain } from "../.c0/packages/plugin/src/promise
 import { policyRecords } from "../lib/host/v2/records/read"
 import * as runtime from "@opencode/plugin/promise/acf-context"
 import pin from "../c0-pin.json"
+import { retirementSubcases, type RetirementEvidence } from "./host-v2-retirement-differential"
 
 // Core's runtime functions own the rule. Keep ICM's selection and masked-history
 // layer honest against Core's applicable set at every re-pin.
@@ -162,4 +163,26 @@ test("permanent lineage differential: every C0 fixture state matches Core's expo
     t.diagnostic(
         `${result.fixtures} official scenarios; ${states} observed states; ${comparisons} comparisons (${linked} with units)`,
     )
+})
+
+// R74: Core applies a linked record by its stored anchor, not by carrier liveness, so the members of
+// an owner-retired carrier keep presenting. The test above compares selected record IDs; this one
+// compares what is PRESENTED: Core's presentation, the actual readRecordGraph/readPolicyView, and the
+// pinned v1 renderer fed an independently built FLOOR + legacy-unanchored state.
+// Raw owner retirement is NOT a v1 tool operation, and nothing here is a converter or kept-cut claim.
+test("permanent retirement semantic differential: owner-retired units keep applying by stored anchor in ICM, retained v1 and Core", async (t) => {
+    const done: RetirementEvidence[] = []
+    for (const subcase of retirementSubcases)
+        await t.test(subcase.name, async (subtest) => {
+            done.push(await subcase.run(subtest))
+        })
+    // A failed subcase is already reported by its own subtest.
+    if (done.length !== retirementSubcases.length) return
+    const states = done.reduce((sum, item) => sum + item.states, 0)
+    const comparisons = done.reduce((sum, item) => sum + item.comparisons, 0)
+    assert.ok(
+        done.length === 7 && states === 18 && comparisons === 98,
+        `state/comparison coverage: ${done.length}/${states}/${comparisons}`,
+    )
+    t.diagnostic(`${done.length} subcases; ${states} presented states; ${comparisons} comparisons`)
 })
