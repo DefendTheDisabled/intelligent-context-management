@@ -482,6 +482,8 @@ export function createAppliedCallReconciler(options: {
         ) {
             const state = get(sessionID)
             raise(state)
+            // Revert/reconcile can revive older heads, including character fallbacks.
+            state.seeded = false
             state.checkHistory ||= reason === "retired" || reason === "reconcile"
             state.deferred = undefined
         },
@@ -593,6 +595,7 @@ export function createAppliedCallReconciler(options: {
                     state.ready ||
                     state.deferred
                 ) {
+                    const observedGeneration = state.generation
                     const present = (await read()).records.filter(isApplied)
                     for (const recordID of state.fallback)
                         if (!present.some((entry) => entry.id === recordID && !entry.masked))
@@ -604,7 +607,7 @@ export function createAppliedCallReconciler(options: {
                                 (entry.meta as IcmRecordMeta).basis === "character"
                             )
                                 state.fallback.add(entry.id)
-                        state.seeded = true
+                        state.seeded = state.generation === observedGeneration
                     }
                     // FIRST: metadata-only mandatory sets. Optional evidence cannot
                     // obstruct feature-off or counter-change restoration.

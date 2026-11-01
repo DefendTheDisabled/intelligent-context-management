@@ -852,11 +852,89 @@ test("M2b restoration deadline witness: a load before the pending restore has ne
         presented: true, boundary: "latest",
     })
     assert.equal(JSON.stringify(firstLoad).includes(product), false)
-    assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+    const loadedStage = firstLoad.find((message) => message.id === mid("stage")) as any
+    assert.equal(loadedStage.content.find((part: any) => part.id === "call_STAGE123")
+        .state.input.targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
     release()
     await preparation
     assert.deepEqual(await f.shownInput(), input, "the next load sees the accepted restoration")
     assert.equal(JSON.stringify(firstLoad).includes(product), false, "a late commit does not repair the old load")
+})
+
+test("M2b restoration invalidation: a reverted feature-off or old-counter restore is repaired on the next preparation", async () => {
+    for (const kind of ["feature-off", "counter"]) {
+        const f = await fixture()
+        await f.quiesce()
+        f.core.drive.append(row(6, "restore_author", "user", { text: "newest durable row" }))
+        if (kind === "feature-off") {
+            f.cfg.tools.settings.appliedCallPlaceholders = false
+            f.restart() // The setting is init-only; this is its warm-session activation.
+        }
+        else f.setCounter(counter("B", () => 1))
+        await f.quiesce()
+        assert.deepEqual(await f.shownInput(), input)
+        await f.core.drive.revert(6)
+        assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+        f.driver.invalidate(SESSION, "revert")
+        await f.pre()
+        assert.deepEqual(await f.shownInput(), input, kind)
+        await f.drain()
+    }
+})
+
+test("M2b restoration invalidation: revived character heads are rediscovered after revert or missed-event reconcile", async () => {
+    for (const reason of ["revert", "reconcile"] as const) {
+        const f = await fixture()
+        let failing = true
+        f.setCounter(counter("same-A", () => {
+            if (failing) throw new Error("counter unavailable")
+            return 1
+        }))
+        await f.quiesce()
+        assert.equal(f.driver.status(SESSION).fallback, 1)
+        f.core.drive.append(row(6, "restore_author", "user", { text: "newest durable row" }))
+        failing = false
+        await f.quiesce()
+        assert.deepEqual(await f.shownInput(), input)
+        await f.core.drive.revert(6)
+        failing = true
+        f.driver.invalidate(SESSION, reason)
+        await f.pre()
+        assert.equal(f.driver.status(SESSION).fallback, 1, reason)
+        failing = false
+        await f.pre()
+        assert.deepEqual(await f.shownInput(), input)
+        await f.drain()
+    }
+})
+
+test("M2b restoration invalidation: an older metadata read cannot mark a newer invalidation seeded", async () => {
+    const f = await fixture()
+    await f.quiesce()
+    f.core.drive.append(row(6, "restore_author", "user", { text: "newest durable row" }))
+    f.cfg.tools.settings.appliedCallPlaceholders = false
+    f.restart()
+    await f.quiesce()
+    assert.deepEqual(await f.shownInput(), input, "the later author really restored the input")
+    const view = f.domain.view
+    let release!: () => void, entered!: () => void, once = true
+    const waiting = new Promise<void>((done) => release = done)
+    const reached = new Promise<void>((done) => entered = done)
+    f.domain.view = async (...args) => {
+        const snapshot = structuredClone(await view(...args))
+        if (once) { once = false; entered(); await waiting }
+        return snapshot
+    }
+    f.driver.invalidate(SESSION, "reconcile")
+    const older = f.pre()
+    await reached
+    await f.core.drive.revert(6)
+    f.driver.invalidate(SESSION, "revert")
+    release()
+    await older
+    f.domain.view = view
+    await f.pre()
+    assert.deepEqual(await f.shownInput(), input)
 })
 
 test("T-077 a rejected required restore is visible, contained, and not resubmitted until a trigger", async () => {
