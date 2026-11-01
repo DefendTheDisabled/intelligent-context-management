@@ -18,10 +18,11 @@ import { controlOutcome } from "./m1b-control-outcome.mjs"
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
-const specPath = process.argv[2]
-assert.ok(specPath, "supply the exact M1b control-spec JSON path")
+const specPaths = process.argv.slice(2).filter((arg) => arg !== "--preflight")
+assert.ok(specPaths.length, "supply exact control-spec JSON paths")
 assert.ok(lstatSync(parent).isDirectory())
-const cases = JSON.parse(readFileSync(resolve(specPath), "utf8"))
+const specs = specPaths.map((path) => ({ path: resolve(path), bytes: readFileSync(resolve(path)) }))
+const cases = specs.flatMap((spec) => JSON.parse(spec.bytes.toString("utf8")))
 assert.ok(Array.isArray(cases) && cases.length > 0)
 assert.equal(new Set(cases.map((item) => item.id)).size, cases.length)
 for (const item of cases) {
@@ -82,7 +83,8 @@ const marker = {
         process.env.ICM_CONTROL_PURPOSE ??
         "CP-ctx-074 M1b physical guard controls; retain receipts; no disposal granted",
     source,
-    specSha256: sha(readFileSync(resolve(specPath))),
+    specSha256: sha(Buffer.concat(specs.map((spec) => spec.bytes))),
+    specs: specs.map((spec) => ({ path: spec.path, sha256: sha(spec.bytes) })),
     phase: "copying",
 }
 const mark = () => writeFileSync(join(root, "owner.json"), JSON.stringify(marker, null, 2) + "\n")

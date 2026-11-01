@@ -1,0 +1,124 @@
+import type { Session } from "@opencode/schema/session"
+import type { Logger } from "../../logger"
+import type { SessionState } from "../../state/types"
+import type { IcmV2OwnerSession } from "./owner"
+import type { ContextDomain } from "./owner-contract"
+import { decodeIcmV2State, createIcmV2State, type IcmV2State } from "./state"
+import { commitIcmV2StateRebased } from "./state-commit"
+import { applyPolicyHistory } from "./lifecycle"
+
+const flags = [
+    "activated",
+    "capacityManagementOccurred",
+    "initManagementUsedThisEpoch",
+    "resetNoticeShown",
+] as const
+const counters = ["checkpointEpoch", "managementCycleCount", "resetCount"] as const
+const history = (policy: SessionState) => ({
+    activated: policy.contextAwareness.activated,
+    checkpointEpoch: policy.checkpointEpoch,
+    managementCycleCount: policy.contextAwareness.managementCycleCount,
+    capacityManagementOccurred: policy.capacityManagementOccurred,
+    resetCount: policy.resetCount,
+    initManagementUsedThisEpoch: policy.initManagementUsedThisEpoch,
+    resetNoticeShown: policy.resetNoticeShown,
+})
+
+/** One context-hook call site for C-9. The irreducible policy fields are a small
+ * event patch; stats, import provenance, label high-water and the normalized
+ * compaction marker belong to their other writers and are never transplanted.
+ * A normal row changes none of these fields and performs no read or write. */
+export function createPolicyEventWriter(core: ContextDomain, logger: Logger) {
+    return async (
+        sessionID: Session.ID,
+        entry: IcmV2OwnerSession,
+        epochStart?: number | null,
+    ): Promise<boolean> => {
+        const policy = entry.policy!
+        const pendingReason = policy.persistPendingReason
+        const before = entry.ownerState
+        const wanted = history(policy)
+        const changedFlags = flags.filter((key) => wanted[key] !== before[key])
+        const changedCounters = counters.filter((key) => wanted[key] !== before[key])
+        // The producer supplies the actual zeroing event, not a last-writer-wins
+        // diagnostic reason. Undefined means no event; null is the empty-history epoch.
+        const epochEvent = epochStart !== undefined && epochStart !== before.accumulationEpochStart
+        if (!changedFlags.length && !changedCounters.length && !epochEvent) return true
+        const view = await core.view(sessionID, { presented: false, boundary: "latest" })
+        if (view.released) {
+            entry.released = true
+            return false
+        }
+        const stored = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
+        // Consume M1c's memory normalization; an ordinary writer does not
+        // re-interpret an inherited marker or claim it applied a compaction.
+        const fresh =
+            stored.writerSessionID === sessionID
+                ? stored
+                : {
+                      ...stored,
+                      compactionProcessedSeq: before.compactionProcessedSeq,
+                      writerSessionID: sessionID,
+                  }
+        const apply = (state: IcmV2State) => {
+            const next = { ...state }
+            for (const key of changedFlags) next[key] = wanted[key]
+            for (const key of changedCounters)
+                next[key] =
+                    key === "managementCycleCount" && wanted[key] === 0
+                        ? 0
+                        : Math.max(0, state[key] + Math.max(0, wanted[key] - before[key]))
+            // The preparation's reading watermark, NOT the fresh CAS view's
+            // newest row: a concurrent append may not have been in this load.
+            if (epochEvent && state.accumulationEpochStart === before.accumulationEpochStart)
+                next.accumulationEpochStart = epochStart
+            if (next.initControlRecord && next.initControlRecord.epoch !== next.checkpointEpoch)
+                next.initControlRecord = null
+            return next
+        }
+        const out = await commitIcmV2StateRebased(core, sessionID, {
+            base: view.revision,
+            author: { kind: "preparation" },
+            state: apply(fresh),
+            rebase: ({ state }) => apply(state),
+        })
+        const log = logger.forSession(sessionID)
+        if (out.status === "committed") {
+            log.debug("Commit accepted", {
+                revision: out.revision,
+                authorKind: "preparation",
+                records: 0,
+            })
+            // A late accepted receipt cannot lower a newer local observation.
+            if ((entry.latestViewRevision ?? -1) <= out.revision) {
+                entry.ownerState = out.state
+                entry.latestViewRevision = out.revision
+            }
+            // Sync from the NEWEST published history, not an older receipt.
+            // This proposal's own slots may take the rebased values; another
+            // writer's still-unstored slots (notably stats) remain live.
+            applyPolicyHistory(policy, entry.ownerState, { ...before, ...wanted })
+            // This event committed even when a newer writer already published
+            // locally. Clear only its still-current reason, not another event's.
+            const current = history(policy)
+            if (
+                policy.persistPendingReason === pendingReason &&
+                [...flags, ...counters].every((key) => current[key] === entry.ownerState[key])
+            ) {
+                policy.persistPending = false
+                policy.persistPendingReason = undefined
+            }
+            return true
+        } else {
+            // The captured write is dropped, not looped. The next NEW row
+            // recomposes the event from current policy and the durable state.
+            if (out.status === "released") entry.released = true
+            log.warn(out.status === "rejected" ? "Commit rejected" : "Policy event deferred", {
+                status: out.status,
+                codes:
+                    out.status === "rejected" ? out.result.rejected.map((item) => item.code) : [],
+            })
+            return false
+        }
+    }
+}

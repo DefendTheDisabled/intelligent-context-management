@@ -20,8 +20,9 @@ import { readRecordGraph, policyRecords, type RecordGraph } from "./records/read
 import type { CoreView, RecordCore, CoreRecordView } from "./records/types"
 import type { IcmV2SessionState, IcmV2Boundary, IcmV2PreparedPopulation } from "./session-state"
 import type { ShellResultSpan } from "./shell-rows"
-import { CoreRecordReadRefusal } from "./records/errors"
+import { CorePreInstallRefusal, CoreRecordReadRefusal } from "./records/errors"
 import { loadContextRuntime } from "./capability"
+import { applyPolicyHistory } from "./lifecycle"
 
 const reportedReadRefusals = new Set<string>()
 
@@ -40,7 +41,8 @@ export function observePreparedPopulation(
     input: IcmV2PreparedPopulation,
 ): void {
     slot.preparedPopulation = {
-        ...input,
+        assistantMessageID: input.assistantMessageID,
+        boundary: input.boundary,
         population: { ...input.population, skipped: [...input.population.skipped] },
         intervals: input.intervals.map((interval) => ({ ...interval })),
     }
@@ -176,6 +178,13 @@ export async function readPolicyView(
             })
     }
     const projectedRecords = policyRecords(view, await loadContextRuntime())
+    // The runtime load (or the reads above it) may have yielded to a warm
+    // writer. Do not install an older graph/K-8 or lower its observation revision.
+    // A fresh action retries; transport-floor callers retain their withholding path.
+    if ((slot.latestViewRevision ?? -1) > view.revision)
+        throw new CorePreInstallRefusal(
+            "ICM policy read was overtaken by a newer context change; retry the action",
+        )
     let history: RecordGraph, policyGraph: RecordGraph
     try {
         history = readRecordGraph(view, mapped, ownerState.blockLabelHighWater)
@@ -224,6 +233,7 @@ export async function readPolicyView(
                 )
         }
     }
+    applyPolicyHistory(policy, ownerState, slot.ownerState)
     slot.ownerState = ownerState
     policy.outputAuthority = policyGraph.graph
     policy.manage.regionRevisions = policyGraph.regions

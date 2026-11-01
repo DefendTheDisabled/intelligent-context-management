@@ -2308,6 +2308,55 @@ function applyCurrencyMetadataOnly(
     })
 }
 
+/** Pure rendering shared by the v1 system hook and v2's context hook. The latter
+ * must not run v1's sidecar restore or model-limit hydration just to render text. */
+export function renderIcmSystemPrompt(
+    state: SessionState,
+    config: PluginConfig,
+): string | undefined {
+    const promptCapabilities = resolveManagementCapabilities(state, config)
+    const resolvedMode = state.resolvedMode
+    const flags = {
+        prune: promptCapabilities.prune,
+        distill: promptCapabilities.distill,
+        compress: promptCapabilities.compress,
+        appliedCallPlaceholders:
+            config.tools?.settings?.appliedCallPlaceholders !== false &&
+            (promptCapabilities.compress || promptCapabilities.distill),
+        contextAwareness: config.contextAwareness.enabled,
+        modeOptimize: resolvedMode === "optimize",
+        modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",
+        modeCompact: resolvedMode === "compact",
+        noticeHistory: effectiveDelivery(state.requestContext) === "refuse",
+        storedNotices:
+            effectiveDelivery(state.requestContext) === "refuse" || state.historyHoldsNotice,
+        // CP-037 C-6.1: configuration enters at this ONE flag supply site;
+        // module-level tool descriptions cannot supply that conditional.
+        protectedUserMessages: config.protectedUserMessages,
+        promotionEnabled: config.contextAwareness.promotion.enabled,
+        taskCompressAnchored: semanticToolInList(config.tools.compress.protectedTools, "task"),
+        // CP-ctx-067 Part A: ask each relation's home, not just the raw keys.
+        taskProtected:
+            semanticToolInList(config.tools.settings.protectedTools, "task") ||
+            semanticToolInList(config.tools.compress.protectedTools, "task") ||
+            distilledOutputsProtected(config),
+        managedProtected: compressedBlocksProtected(config) || distilledOutputsProtected(config),
+        blocksProtected: compressedBlocksProtected(config),
+        // Same predicate as the column: the legend must neither invent nor
+        // omit an authority column relative to the management surface.
+        bodyProtection: bodyProtectedColumnApplies({
+            enabled: { prune: promptCapabilities.prune, distill: promptCapabilities.distill },
+            protectedTools: config.tools.settings.protectedTools,
+            protectedDistilledOutputs: config.protectedDistilledOutputs,
+            protectedCompressedBlocks: config.protectedCompressedBlocks,
+        }),
+    }
+    // anyStageTool is intentional, not execute: denying execute alone must not
+    // suppress the entire management prompt (CP-036's unchanged distinction).
+    if (!promptCapabilities.anyStageTool) return undefined
+    return renderSystemPrompt({ ...flags, executeManagement: true })
+}
+
 export function createSystemPromptHandler(
     sessions: Map<string, SessionState>,
     logger: Logger,
@@ -2453,7 +2502,7 @@ export function createSystemPromptHandler(
         // === REQUEST-MODE RESOLUTION (CP-ctx-065 §4.8) ===
         // A supplied serving-model rule wins mode preferences; older hosts keep enrollment's
         // mode fallback. Numeric enrollment policy remains pinned in either path.
-        const resolvedMode = resolveRequestMode(
+        resolveRequestMode(
             state,
             config,
             { providerID: input.model?.providerID, modelID: observedId },
@@ -2465,63 +2514,11 @@ export function createSystemPromptHandler(
         // ("most restrictive wins" between ICM config and opencode.json) now live in the
         // shared resolver; this site consumes it, so the conditional prompt cannot render a
         // tool the notice and handler consider unusable.
-        const promptCapabilities = resolveManagementCapabilities(state, config)
-
-        const flags = {
-            prune: promptCapabilities.prune,
-            distill: promptCapabilities.distill,
-            compress: promptCapabilities.compress,
-            appliedCallPlaceholders: config.tools?.settings?.appliedCallPlaceholders !== false &&
-                (promptCapabilities.compress || promptCapabilities.distill),
-            contextAwareness: config.contextAwareness.enabled,
-            modeOptimize: resolvedMode === "optimize",
-            modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",
-            modeCompact: resolvedMode === "compact",
-            noticeHistory: effectiveDelivery(state.requestContext) === "refuse",
-            storedNotices:
-                effectiveDelivery(state.requestContext) === "refuse" || state.historyHoldsNotice,
-            // CP-037 C-6.1 — the one supply site for the `protected-user-messages` conditional.
-            // This is the only render path that already sees config, which is why `system.md`
-            // can be gated while `compress.md` must condition-scope its sentence in prose: tool
-            // descriptions are module-level constants evaluated before config exists.
-            protectedUserMessages: config.protectedUserMessages,
-            promotionEnabled: config.contextAwareness.promotion.enabled,
-            taskCompressAnchored: semanticToolInList(config.tools.compress.protectedTools, "task"),
-            // CP-ctx-067 Part A — which kinds of content are configured as protected, each asked
-            // of its relation's one home (`body-protected.ts`) rather than of the raw keys.
-            taskProtected:
-                semanticToolInList(config.tools.settings.protectedTools, "task") ||
-                semanticToolInList(config.tools.compress.protectedTools, "task") ||
-                distilledOutputsProtected(config),
-            managedProtected:
-                compressedBlocksProtected(config) || distilledOutputsProtected(config),
-            blocksProtected: compressedBlocksProtected(config),
-            // The SAME function that decides whether the column renders, over the same capability
-            // view, so the legend never names a column the map omits (or omits one it renders).
-            bodyProtection: bodyProtectedColumnApplies({
-                enabled: { prune: promptCapabilities.prune, distill: promptCapabilities.distill },
-                protectedTools: config.tools.settings.protectedTools,
-                protectedDistilledOutputs: config.protectedDistilledOutputs,
-                protectedCompressedBlocks: config.protectedCompressedBlocks,
-            }),
-        }
-
-        // DELIBERATELY `anyStageTool`, not the resolver's `execute` term. This gates whether
-        // ICM's system prompt renders AT ALL, and its established meaning is "some management
-        // tool exists to talk about". The `execute` term additionally accounts for a host deny
-        // of `execute-management` itself; substituting it here would suppress the entire ICM
-        // prompt for such an agent — a behaviour change CP-036 does not propose. The two terms
-        // are kept distinct on purpose; see §2.4's no-silent-expansion rule.
-        const executeManagement = promptCapabilities.anyStageTool
-
-        if (!executeManagement) {
-            return
-        }
-
         // System prompt is ALWAYS present from turn 1 when ICM is enabled.
         // No activation gate. Modes of Management section orients the model.
         // This is part of the static cached prefix — identical every turn.
-        output.system.push(renderSystemPrompt({ ...flags, executeManagement }))
+        const text = renderIcmSystemPrompt(state, config)
+        if (text !== undefined) output.system.push(text)
         // CP-ctx-065 §6: reset adds nothing here, in any mode. Its method arrives in the result
         // of the `icm-cmd reset` call that starts it (`messages/reset-carrier.ts`).
     }

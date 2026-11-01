@@ -10,7 +10,7 @@ import type { IcmV2SessionState, IcmV2QueueBasis, IcmV2ShellResultSpan } from ".
 import { createIcmV2SessionState } from "./session-state"
 import { encodeIcmV2State, type IcmV2State } from "./state"
 import { loadIcmV2State } from "./loaded-state"
-import { commitIcmV2State } from "./state-commit"
+import { commitIcmV2StateRebased, type IcmV2FreshState } from "./state-commit"
 import type { ContextDomain, LifecycleEvent, View, CommitResult, Reading } from "./owner-contract"
 
 /** M1b supplies these operations over its own reader. Lifecycle knows neither its
@@ -38,16 +38,46 @@ export function restorePolicyHistory(state: IcmV2State, sessionID: Session.ID): 
     return policy
 }
 
-function applyPolicyHistory(policy: SessionState, state: IcmV2State): void {
-    policy.contextAwareness.activated = state.activated
-    policy.contextAwareness.managementCycleCount = state.managementCycleCount
-    policy.checkpointEpoch = state.checkpointEpoch
-    policy.capacityManagementOccurred = state.capacityManagementOccurred
-    policy.resetCount = state.resetCount
-    policy.initManagementUsedThisEpoch = state.initManagementUsedThisEpoch
-    policy.resetNoticeShown = state.resetNoticeShown
-    policy.stats = structuredClone(state.stats)
-    policy.outputAuthority.nextCompressBlockId = state.blockLabelHighWater + 1
+/** Value equality that ignores key order and undefined-valued keys. */
+const canonical = (value: unknown) =>
+    JSON.stringify(value, (_key, item) =>
+        item && typeof item === "object" && !Array.isArray(item)
+            ? Object.fromEntries(
+                  Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+              )
+            : item,
+    )
+
+/** Durable history into the kernel. `held` is what memory last held of K-8 (absent for a new
+ * entry: everything applies). A kernel slot that differs from it was moved by a warm writer
+ * that has not stored it yet: newer than this read, so it stays. Phases, grants and the queue
+ * are never touched. Without `held`, EVERY history slot is rewritten, `stats` included. */
+export function applyPolicyHistory(
+    policy: SessionState,
+    state: IcmV2State,
+    held?: IcmV2State,
+): void {
+    const follows = (kernel: unknown, was: unknown) =>
+        held === undefined || canonical(kernel) === canonical(was)
+    const aware = policy.contextAwareness
+    if (follows(aware.activated, held?.activated)) aware.activated = state.activated
+    if (follows(aware.managementCycleCount, held?.managementCycleCount))
+        aware.managementCycleCount = state.managementCycleCount
+    if (follows(policy.checkpointEpoch, held?.checkpointEpoch))
+        policy.checkpointEpoch = state.checkpointEpoch
+    if (follows(policy.capacityManagementOccurred, held?.capacityManagementOccurred))
+        policy.capacityManagementOccurred = state.capacityManagementOccurred
+    if (follows(policy.resetCount, held?.resetCount)) policy.resetCount = state.resetCount
+    if (follows(policy.initManagementUsedThisEpoch, held?.initManagementUsedThisEpoch))
+        policy.initManagementUsedThisEpoch = state.initManagementUsedThisEpoch
+    if (follows(policy.resetNoticeShown, held?.resetNoticeShown))
+        policy.resetNoticeShown = state.resetNoticeShown
+    if (follows(policy.stats, held?.stats)) policy.stats = structuredClone(state.stats)
+    // The block-label high-water only rises: a warm compile may have allocated past K-8.
+    policy.outputAuthority.nextCompressBlockId = Math.max(
+        policy.outputAuthority.nextCompressBlockId,
+        state.blockLabelHighWater + 1,
+    )
 }
 
 /** v1's policy reset without retiring the record-derived graph. Legacy scratch
@@ -66,6 +96,15 @@ export class IcmV2CommitRejected extends Error {
             `ICM lifecycle state commit rejected: ${result.rejected.map((r) => r.code).join(", ")}`,
         )
     }
+}
+
+type Invoker = "absent" | "retained" | "epoch-cleared" | "boundary-gone"
+/** One derivation of this reaction's owned K-8 slots from one loaded read. */
+interface Derived {
+    readonly loaded: Pick<IcmV2FreshState, "state" | "resetOwed">
+    readonly invoker: Invoker
+    /** A reset, repair or remap owes a write; normalization alone does not. */
+    readonly changed: boolean
 }
 
 export function createIcmV2Lifecycle<
@@ -92,14 +131,43 @@ export function createIcmV2Lifecycle<
         if (entry) entry.released = true
         sessions.delete(sessionID)
     }
-    const write = async (sessionID: Session.ID, view: View, next: IcmV2State) => {
-        const result = await commitIcmV2State(context, sessionID, {
+    /** The only lifecycle write. One attempt from `view`; after a lost compare-and-set, ONE
+     * rebase: a fresh read, re-deriving only the slots this reaction owns (never the first
+     * attempt's blob), committed once. A second refusal throws with nothing installed; Core's
+     * reconcile, or the next preRender, recomposes from a fresh read. No lock, no retry loop. */
+    const writeOwned = async (
+        sessionID: Session.ID,
+        view: View,
+        first: Derived,
+        rederive: (fresh: IcmV2FreshState) => Promise<Derived>,
+    ) => {
+        let derived = first
+        let current = view
+        let resetOwed = first.loaded.resetOwed
+        const outcome = await commitIcmV2StateRebased(context, sessionID, {
             base: view.revision,
             author: { kind: "preparation" },
-            state: next,
+            state: first.loaded.state,
+            ownsReset: true,
+            rebase: async (fresh) => {
+                derived = await rederive(fresh)
+                current = fresh.view
+                resetOwed ||= fresh.resetOwed // the local reset is owed whoever advanced the marker
+                return derived.changed ? fresh.state : null
+            },
         })
-        if (!result.ok) throw new IcmV2CommitRejected(result)
-        return result.revision
+        if (outcome.rebased)
+            options.log("Lifecycle state write rebased", { sessionID, status: outcome.status })
+        if (outcome.status === "rejected") throw new IcmV2CommitRejected(outcome.result)
+        if (outcome.status === "released") return null
+        return {
+            derived,
+            view: current,
+            resetOwed,
+            revision: outcome.revision,
+            wrote: outcome.status === "committed",
+            rebased: outcome.rebased,
+        }
     }
     const dropDeadQueue = async (sessionID: Session.ID, entry: Entry, view: View) => {
         const policy = entry.policy
@@ -137,7 +205,7 @@ export function createIcmV2Lifecycle<
         sessionID: Session.ID,
         state: IcmV2State,
         view: View,
-    ): Promise<"absent" | "retained" | "epoch-cleared" | "boundary-gone"> => {
+    ): Promise<Invoker> => {
         const record = state.initControlRecord
         if (!record) return "absent"
         if (record.epoch !== state.checkpointEpoch) {
@@ -173,6 +241,32 @@ export function createIcmV2Lifecycle<
         }
         return "retained"
     }
+    /** The slots this reaction owns, applied in memory to one loaded K-8; the caller writes.
+     * The first attempt and the single rebase run this same code, the rebase on a fresh read. */
+    const derive = async (
+        event: LifecycleEvent,
+        sessionID: Session.ID,
+        view: View,
+        loaded: Derived["loaded"],
+    ): Promise<Derived> => {
+        const next = loaded.state
+        const baseline = JSON.stringify(encodeIcmV2State(next))
+        if (event.type === "fork") {
+            const record = next.initControlRecord
+            const mapped = record && new Map(event.rows).get(record.messageID as SessionMessage.ID)
+            if (record && mapped && record.messageID !== mapped) {
+                record.messageID = mapped
+            }
+        }
+        const invoker: Invoker =
+            event.type === "fork" || event.type === "reconcile" || event.type === "revert"
+                ? await repairInvoker(sessionID, next, view)
+                : "absent"
+        // Normalization alone is memory-only. A reset, invoker repair or remap
+        // is a real write, carrying the normalized marker and current writer.
+        const changed = loaded.resetOwed || JSON.stringify(encodeIcmV2State(next)) !== baseline
+        return { loaded, invoker, changed }
+    }
     const newEntry = async (
         sessionID: Session.ID,
         view: View,
@@ -194,12 +288,28 @@ export function createIcmV2Lifecycle<
             return null
         }
         const loaded = await loadIcmV2State(context, sessionID, view)
-        const revision = loaded.resetOwed
-            ? await write(sessionID, view, loaded.state)
-            : view.revision
+        let { state } = loaded
+        let current = view
+        let revision = view.revision
+        let resetOwed = loaded.resetOwed
+        if (resetOwed) {
+            const written = await writeOwned(
+                sessionID,
+                view,
+                { loaded, invoker: "absent", changed: true },
+                async (fresh) => ({ loaded: fresh, invoker: "absent", changed: fresh.resetOwed }),
+            )
+            if (!written) {
+                release(sessionID)
+                return null
+            }
+            // The rebase may have adopted a fresher read; the entry restores from that one.
+            ;({ view: current, revision, resetOwed } = written)
+            state = written.derived.loaded.state
+        }
         // Do not publish a half-restored cold entry. A rejected first preRender
         // can retry this same load path next time, without relying on a Core flag.
-        const entry = await newEntry(sessionID, view, loaded.state, revision, loaded.resetOwed)
+        const entry = await newEntry(sessionID, current, state, revision, resetOwed)
         sessions.set(sessionID, entry)
         return entry
     }
@@ -211,7 +321,7 @@ export function createIcmV2Lifecycle<
         }
         let entry = sessions.get(sessionID)
         try {
-            const view = await context.view(sessionID, { presented: false, boundary: "latest" })
+            let view = await context.view(sessionID, { presented: false, boundary: "latest" })
             if (view.released) {
                 release(sessionID)
                 return
@@ -219,34 +329,43 @@ export function createIcmV2Lifecycle<
             // The value and base belong to the same fresh read. A current base
             // must never authorize overwriting newer K-8 with stale memory.
             const loaded = await loadIcmV2State(context, sessionID, view)
-            const next = loaded.state
-            const baseline = JSON.stringify(encodeIcmV2State(next))
-            let invoker: Awaited<ReturnType<typeof repairInvoker>> = "absent"
-            if (event.type === "fork") {
-                if (entry) entry.forkRemap = event.rows
-                const record = next.initControlRecord
-                const mapped =
-                    record && new Map(event.rows).get(record.messageID as SessionMessage.ID)
-                if (record && mapped && record.messageID !== mapped) {
-                    record.messageID = mapped
-                }
-            }
+            if (event.type === "fork" && entry) entry.forkRemap = event.rows
             if (event.type === "fork" || event.type === "reconcile") {
                 logNonCreditingReadings(await context.readings(sessionID, {}), options.log)
             }
-            if (event.type === "fork" || event.type === "reconcile" || event.type === "revert") {
-                invoker = await repairInvoker(sessionID, next, view)
+            let derived = await derive(event, sessionID, view, loaded)
+            let revision = view.revision
+            let resetOwed = loaded.resetOwed
+            let wrote = false
+            let rebased = false
+            if (derived.changed) {
+                const written = await writeOwned(sessionID, view, derived, (fresh) =>
+                    derive(event, sessionID, fresh.view, fresh),
+                )
+                if (!written) {
+                    release(sessionID)
+                    return
+                }
+                // After a rebase these are the surviving attempt's, from the fresher read.
+                ;({ derived, view, resetOwed, revision, wrote, rebased } = written)
             }
-            // Normalization alone is memory-only. A reset, invoker repair or remap
-            // is a real write, carrying the normalized marker and current writer.
-            const changed = loaded.resetOwed || JSON.stringify(encodeIcmV2State(next)) !== baseline
-            const revision = changed ? await write(sessionID, view, next) : view.revision
+            const next = derived.loaded.state
+            // For a warm entry the install runs synchronously after the commit, before the first
+            // later await, so a writer composing from memory never sees a half-applied repair.
+            let advanced = false
+            let held: IcmV2State | undefined
             if (!entry || event.type === "import")
-                entry = await newEntry(sessionID, view, next, revision, loaded.resetOwed)
-            else if (loaded.resetOwed && entry.policy) resetCompactedPolicy(entry.policy)
-            entry.latestViewRevision = revision
+                entry = await newEntry(sessionID, view, next, revision, resetOwed)
+            else {
+                // A warm writer that committed during this reaction's awaits already moved
+                // memory past this read; what it holds is newer than anything read here.
+                advanced = entry.latestViewRevision !== null && entry.latestViewRevision > revision
+                held = entry.ownerState
+                if (resetOwed && entry.policy) resetCompactedPolicy(entry.policy)
+            }
+            entry.latestViewRevision = Math.max(entry.latestViewRevision ?? revision, revision)
             if (
-                invoker === "boundary-gone" &&
+                derived.invoker === "boundary-gone" &&
                 entry.policy?.contextAwareness.managementPhaseActive &&
                 entry.policy.phaseReason === "optimization-checkpoint"
             ) {
@@ -254,11 +373,13 @@ export function createIcmV2Lifecycle<
                 exitManagementPhase(entry.policy)
                 if (dropped) options.queueDropped(sessionID, dropped)
             }
+            if (!advanced) {
+                entry.ownerState = next
+                if (entry.policy) applyPolicyHistory(entry.policy, next, held)
+            }
             if (event.type === "revert" || event.type === "retired" || event.type === "reconcile") {
                 await dropDeadQueue(sessionID, entry, view)
             }
-            entry.ownerState = next
-            if (entry.policy) applyPolicyHistory(entry.policy, next)
             dropPopulation(entry)
             entry.reconcilePending = false
             sessions.set(sessionID, entry)
@@ -266,7 +387,8 @@ export function createIcmV2Lifecycle<
             options.log("Lifecycle reconcile", {
                 sessionID,
                 type: event.type,
-                stateChanged: changed,
+                stateChanged: wrote,
+                rebased,
             })
         } catch (error) {
             if (entry) entry.reconcilePending = true

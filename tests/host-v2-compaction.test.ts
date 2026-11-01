@@ -229,7 +229,7 @@ test("R-46: rejected compaction commit preserves warm state; reconcile repairs o
         }),
         IcmV2CommitRejected,
     )
-    assert.equal(writes, 1)
+    assert.equal(writes, 2)
     assert.equal((await stored(h)).compactionProcessedSeq, null)
     assert.equal(entry.ownerState.compactionProcessedSeq, null)
     assert.equal(entry.policy!.stagedOps.length, 1)
@@ -237,7 +237,7 @@ test("R-46: rejected compaction commit preserves warm state; reconcile repairs o
     assert.equal(entry.reconcilePending, true)
     reject = false
     await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
-    assert.equal(writes, 2)
+    assert.equal(writes, 3)
     assertReset(entry, 20)
     assertHistory(entry)
     assert.equal(entry.ownerState.writerSessionID, SESSION)
@@ -245,7 +245,7 @@ test("R-46: rejected compaction commit preserves warm state; reconcile repairs o
     assert.strictEqual(entry.policy!.manage.regionEvidence, regionJournal)
     assert.deepEqual((await h.core.domain.view(SESSION, { presented: false })).records, records)
     await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
-    assert.equal(writes, 2, "the repaired marker is idempotent")
+    assert.equal(writes, 3, "the repaired marker is idempotent")
 })
 
 test("R-46: a timed-out/lost callback is repaired by Core's next preRender reconcile", async () => {
@@ -316,7 +316,7 @@ test("R-46: cold restart repairs an unprocessed compaction before publishing sta
     assertReset(entry, 20)
     assertHistory(entry)
     await start(h)
-    assert.equal(writes, 2, "one rejection and one acceptance; no retry loop or repeat write")
+    assert.equal(writes, 3, "two rejections (attempt and its one rebase), one acceptance; no loop")
 })
 
 test("R-46: same-session equal marker writes nothing, and an older/vanished compaction never regresses it", async () => {

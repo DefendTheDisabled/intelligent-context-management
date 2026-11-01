@@ -380,6 +380,24 @@ export class Logger {
     }
 
     async saveContext(sessionId: string, messages: any[]) {
+        return this.saveSnapshot(sessionId, () => JSON.stringify(this.minimizeForDebug(messages), null, 2))
+    }
+
+    /** C-21: the exact final canonical request, observed only at prepared. No v1
+     * minimizer or earlier/fallback presentation is a substitute for this value. */
+    async savePreparedRequest(sessionId: string, request: unknown) {
+        if (this.snapshotMode === "off" || this.logDir === null) return
+        try {
+            // Capture at prepared, before the publisher's first filesystem await.
+            // A later adapter must not change what this observation records.
+            const serialized = JSON.stringify(request, null, 2)
+            return this.saveSnapshot(sessionId, () => serialized)
+        } catch (error) {
+            reportLogWriteFailure(error)
+        }
+    }
+
+    private async saveSnapshot(sessionId: string, data: () => string | undefined) {
         if (this.snapshotMode === "off" || this.logDir === null) return
 
         try {
@@ -388,14 +406,13 @@ export class Logger {
                 await mkdir(contextDir, { recursive: true, mode: 0o700 })
             }
 
-            const minimized = this.minimizeForDebug(messages)
             const names = createSnapshotPublicationNames()
             const partPath = join(contextDir, names.partName)
             const finalPath = join(contextDir, names.finalName)
             const handle = await openPartRecreatingFolder(contextDir, partPath)
 
             try {
-                await handle.writeFile(JSON.stringify(minimized, null, 2))
+                await handle.writeFile(data() as string)
             } finally {
                 // D-17: no final name may exist until the producer's write handle
                 // is closed. A close failure leaves only the non-selectable part.

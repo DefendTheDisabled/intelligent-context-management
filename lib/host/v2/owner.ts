@@ -8,7 +8,13 @@ import {
 } from "../../enrollment"
 import { ICM_CONTEXT_API_VERSION, INACTIVE_REPORT, loadContextRuntime } from "./capability"
 import { icmLabelTemplate, commitLabelTemplate } from "./labels"
-import type { ContextDomain, OwnerHooks, RegisterInput, View } from "./owner-contract"
+import type {
+    ContextDomain,
+    OwnerHooks,
+    PreRenderFacts,
+    RegisterInput,
+    View,
+} from "./owner-contract"
 import { ICM_HOOK_BUDGETS } from "./owner-contract"
 import type { IcmV2SessionState } from "./session-state"
 import type { PolicyBasis } from "./policy-view"
@@ -32,6 +38,9 @@ export function createIcmV2Owner(
         isSubagent: (sessionID: Session.ID) => Promise<boolean>
         reader: IcmV2LifecycleReader<IcmV2OwnerSession>
         hooks: IcmV2RequestHooks
+        /** Request-driver assembly supplies its synchronous observer here, so a
+         * cold restore/label timeout cannot leave context with stale facts. */
+        observeFacts?: (facts: PreRenderFacts) => void
         invalidatePlaceholders: (sessionID: Session.ID) => void
         queueDropped: (sessionID: Session.ID, count: number) => void
         log: LifecycleLog
@@ -52,6 +61,7 @@ export function createIcmV2Owner(
     let runtimeReady = false
     let closing = false
     const activeHooks = new Set<Promise<unknown>>()
+    const currentFacts = new Map<Session.ID, PreRenderFacts>()
     const ready = () => {
         if (!runtimeReady || closing) throw new Error("ICM owner request hooks unavailable")
     }
@@ -86,6 +96,8 @@ export function createIcmV2Owner(
         preRender: (facts) =>
             timed("preRender", async () => {
                 ready()
+                currentFacts.set(facts.sessionID, facts)
+                options.observeFacts?.(facts)
                 let entry = sessions.get(facts.sessionID)
                 let view: View | undefined
                 if (!entry) {
@@ -112,12 +124,14 @@ export function createIcmV2Owner(
                 }
                 if (!entry || entry.released) return
                 if (entry.policy && !initializedPolicies.has(entry)) {
+                    const isSubAgent = await options.isSubagent(facts.sessionID)
+                    if (currentFacts.get(facts.sessionID) !== facts) return
                     applyEnrollmentContextAwarenessPolicy(
                         entry.policy,
                         options.config.contextAwareness,
                         {
                             sessionID: facts.sessionID,
-                            isSubAgent: await options.isSubagent(facts.sessionID),
+                            isSubAgent,
                             agentName: facts.agent,
                             modelId: facts.model.id,
                             variant: undefined,
@@ -137,7 +151,8 @@ export function createIcmV2Owner(
                         })
                     else checkedTemplates.add(entry)
                 }
-                await options.hooks.preRender(facts)
+                if (currentFacts.get(facts.sessionID) === facts)
+                    await options.hooks.preRender(facts)
             }),
         project: (input) =>
             timed("project", async () => {
@@ -205,6 +220,7 @@ export function createIcmV2Owner(
                         // outstanding calls so a late delegate cannot outlive disposal.
                         await Promise.allSettled([...activeHooks])
                         sessions.clear()
+                        currentFacts.clear()
                         runtimeReady = false
                     }
                 },

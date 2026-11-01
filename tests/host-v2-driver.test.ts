@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import type { OwnerHooks, ContextDomain } from "../lib/host/v2/owner-contract"
+import type { OwnerHooks, ContextDomain, PreRenderFacts } from "../lib/host/v2/owner-contract"
 import { ICM_HOOK_BUDGETS } from "../lib/host/v2/owner-contract"
 import { createIcmV2Owner, type IcmV2OwnerSession } from "../lib/host/v2/owner"
 import {
@@ -28,6 +28,7 @@ function ownerHarness(
         hooks?: Partial<OwnerHooks>
         loadRuntime?: typeof loadContextRuntime
         now?: () => number
+        observeFacts?: (facts: PreRenderFacts) => void
     } = {},
 ) {
     const core =
@@ -59,6 +60,7 @@ function ownerHarness(
                 prepared: async () => {},
                 ...overrides.hooks,
             },
+            observeFacts: overrides.observeFacts,
             invalidatePlaceholders: () => {},
             queueDropped: () => {},
             log: (message, detail) => logs.push([message, detail]),
@@ -69,6 +71,37 @@ function ownerHarness(
     )
     return { owner, core, logs, warnings, restores: () => restores }
 }
+
+test("M2b early facts: cold waits publish current facts first and an old callback cannot delegate late", async () => {
+    const reached = deferred(),
+        release = deferred()
+    const observations: PreRenderFacts[] = [],
+        delegates: PreRenderFacts[] = []
+    const h = ownerHarness({
+        restore: async () => {
+            reached.resolve()
+            await release.promise
+        },
+        observeFacts: (facts) => observations.push(facts),
+        hooks: {
+            preRender: async (facts) => {
+                delegates.push(facts)
+            },
+        },
+    })
+    await h.owner.register()
+    await h.core.drive.enroll(facts())
+    const first = facts(),
+        second = { ...facts(), apiModelID: "new-serving-model" }
+    const old = h.owner.registration.hooks.preRender(first)
+    await reached.promise
+    assert.deepEqual(observations, [first])
+    const current = h.owner.registration.hooks.preRender(second)
+    assert.deepEqual(observations, [first, second], "facts precede the first cold await")
+    release.resolve()
+    await Promise.all([old, current])
+    assert.deepEqual(delegates, [second])
+})
 
 test("M2b cold lane: a late cold lifecycle cannot overwrite preRender's published entry", async () => {
     const reached = deferred(),

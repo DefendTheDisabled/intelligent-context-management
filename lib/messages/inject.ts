@@ -1607,7 +1607,7 @@ export const insertManagementContext = (
             } else {
                 const capacityLabel =
                     state.phaseReason === "capacity-threshold" ? " — capacity" : ""
-                const taskFoldLine = config.tools.compress.protectedTools.includes("task")
+                const taskFoldLine = semanticToolInList(config.tools.compress.protectedTools, "task")
                     ? ""
                     : TASK_FOLD_LINE
                 const promoteClause = config.contextAwareness.promotion.enabled

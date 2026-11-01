@@ -1090,7 +1090,7 @@ test("T-LIFE: reconcile missed revert/release, write rejection stays pending wit
         failing.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
         IcmV2CommitRejected,
     )
-    assert.equal(commits, 1)
+    assert.equal(commits, 2)
     assert.equal(
         failing.owner.sessions.has(SESSION),
         false,

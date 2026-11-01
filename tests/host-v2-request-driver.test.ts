@@ -1,0 +1,953 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import type { Message } from "@opencode/ai/effect"
+import { defaultConfig, deepCloneConfig } from "../lib/config"
+import { Logger } from "../lib/logger"
+import { createSessionState } from "../lib/state/state"
+import { setContextCount } from "../lib/state/context-count"
+import { beginNoticePreparation, rememberNoticeKey } from "../lib/state/notice-delivery"
+import { applyEnrollmentContextAwarenessPolicy } from "../lib/enrollment"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state"
+import {
+    createIcmV2RequestDriver,
+    retainNoticeReceiptRows,
+    type IcmV2ContextEvent,
+} from "../lib/host/v2/request-driver"
+import { setHostToolBinding, V1_HOST_BINDING, V2_HOST_BINDING } from "../lib/host/tool-binding"
+import { TASK_FOLD_LINE } from "../lib/messages/task-fold-line"
+import { createPolicyEventWriter } from "../lib/host/v2/policy-event"
+import { createIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
+import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
+import type { IcmV2OwnerSession } from "../lib/host/v2/owner"
+import type { OwnerHooks, PreRenderFacts } from "../lib/host/v2/owner-contract"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { facts, fixtureRows, SESSION } from "../.c0/packages/core/test/acf/context/suite"
+
+type Prepared = Parameters<OwnerHooks["prepared"]>[0]
+type Project = Parameters<OwnerHooks["project"]>[0]
+
+async function harness(
+    options: {
+        compact?: boolean
+        checkpoint?: boolean
+        refuseStore?: boolean
+        failStore?: boolean
+        failCapture?: boolean
+        failPrepared?: boolean
+        readingSeq?: number
+        deferPolicyWrites?: number
+        failWarning?: boolean
+    } = {},
+) {
+    const config = deepCloneConfig(defaultConfig)
+    config.snapshots = "off"
+    config.contextAwareness.mode = options.compact ? "compact" : "optimize"
+    config.contextAwareness.modelModes = {}
+    config.contextAwareness.accumulationInterval.optimize = 1000
+    config.contextAwareness.accumulationInterval.compact = 1000
+    config.contextAwareness.thresholds = { advisory: 0, managementPhase: 80, critical: 0 }
+    config.contextAwareness.assessmentStepLimit = 3
+    const core = createFake(
+        fixtureRows().filter((row) => row.seq <= 7),
+        { sessionID: SESSION },
+    )
+    const entry = createIcmV2SessionState() as IcmV2OwnerSession
+    entry.policy = createSessionState()
+    const state = entry.policy
+    state.sessionId = SESSION
+    const f: PreRenderFacts = {
+        ...facts(),
+        capacity: { ...facts().capacity, context: 1_000_000, input: 1_000_000, ceiling: 1_000_000 },
+        ...(options.readingSeq === undefined
+            ? {}
+            : {
+                  reading: {
+                      assistantMessageID: "msg_anchor",
+                      seq: options.readingSeq,
+                      tokens: {},
+                  } as any,
+              }),
+    }
+    applyEnrollmentContextAwarenessPolicy(state, config.contextAwareness, {
+        sessionID: SESSION,
+        isSubAgent: false,
+        agentName: f.agent,
+        modelId: f.model.id,
+        variant: undefined,
+    })
+    state.modelContextLimit = 1_000_000
+    state.modelInputLimit = 1_000_000
+    state.contextAwareness.usableCapacity = 1_000_000
+    state.accumulationCounter = options.checkpoint ? 1000 : 0
+    const base: any = {
+        info: {
+            id: "msg_user",
+            sessionID: SESSION,
+            role: "user",
+            agent: f.agent,
+            model: { providerID: f.model.providerID, modelID: f.model.id },
+            time: { created: 1 },
+        },
+        parts: [
+            {
+                id: "part_user",
+                sessionID: SESSION,
+                messageID: "msg_user",
+                type: "text",
+                text: "work",
+            },
+        ],
+    }
+    const logs: Array<{ message: string; data: any }> = []
+    const snapshots: unknown[] = []
+    const log = {
+        forSession: () => log,
+        debug: (message: string, data: unknown) => logs.push({ message, data }),
+        info: (message: string, data: unknown) => logs.push({ message, data }),
+        warn: (message: string, data: unknown) => logs.push({ message, data }),
+        error: (message: string, data: unknown) => logs.push({ message, data }),
+        savePreparedRequest: async (_id: string, request: unknown) => {
+            snapshots.push(request)
+        },
+    } as unknown as Logger
+    const notices = new Map<string, { id: string; text: string; row: string; promoted: boolean }>()
+    let captures = 0,
+        writes = 0,
+        warnings = 0,
+        previousRow: string | undefined
+    let rejectProjection = false
+    let policyWrites = 0
+    const persist = createPolicyEventWriter(core.domain, log)
+    const driver = createIcmV2RequestDriver({
+        config,
+        logger: log,
+        getSlot: (id) => (id === SESSION ? entry : undefined),
+        synthetic: async (input) => {
+            writes++
+            if (options.failStore) throw new Error("injected store failure")
+            if (options.refuseStore) return { id: "" }
+            const key = input.metadata.stored_notice.key
+            const existing = notices.get(key)
+            if (existing) return existing
+            const notice = {
+                id: `msg_notice_${notices.size + 1}`,
+                text: input.text,
+                row: state.requestContext.responseID!,
+                promoted: false,
+            }
+            notices.set(key, notice)
+            return notice
+        },
+        warn: async () => {
+            warnings++
+            if (options.failWarning) throw new Error("warning delivery failed")
+        },
+        reconcile: async () => {
+            captures++
+            beginNoticePreparation(state, [base], false)
+            setContextCount(state, {
+                count: 1000,
+                usagePct: 0.1,
+                provenance: "measured",
+                basis: { kind: "establish", removalGuard: null },
+            })
+            const next = reconcileIcmV2Phases(state, config, log, {
+                isNewTurn: false,
+                freezeOrdinaryDecisions: false,
+                resetsAccumulation: false,
+            })
+            if (options.failCapture) throw new Error("capture failed after the clock")
+            return {
+                messages: [base],
+                epochStart: f.reading?.seq ?? null,
+                accumulationReset: !!(next?.checkpointFired || next?.capacityEntered),
+            }
+        },
+        accounting: {
+            project: async () => {
+                if (rejectProjection) throw new Error("counter failed")
+                return { figure: 1000, overTrigger: false }
+            },
+            floor: async () => ({}),
+            prepared: async () => {
+                if (options.failPrepared) throw new Error("prepared accounting failed")
+            },
+        },
+        persist: async (...args) => {
+            policyWrites++
+            if (policyWrites <= (options.deferPolicyWrites ?? 0)) return false
+            return persist(...args)
+        },
+    })
+    await core.domain.register({
+        owner: "icm",
+        api: 1,
+        owns: async () => true,
+        hooks: { ...driver.hooks, lifecycle: async () => {} },
+    })
+    assert.equal(await core.drive.enroll(f), true)
+    entry.latestViewRevision = (await core.domain.view(SESSION, { presented: false })).revision
+    const run = async (
+        row: string,
+        input: {
+            attempt?: number
+            policy?: "allow" | "refuse" | "absent"
+            tail?: boolean
+            deferPrepared?: boolean
+        } = {},
+    ) => {
+        if (row !== previousRow) {
+            for (const notice of notices.values()) if (notice.row !== row) notice.promoted = true
+            previousRow = row
+        }
+        const policy = input.policy ?? "refuse"
+        const currentFacts = {
+            ...f,
+            revision: (await core.domain.view(SESSION, { presented: false })).revision,
+            notices: {
+                requestOnly: policy === "absent" ? ("allow" as const) : policy,
+                source: "user" as const,
+            },
+        }
+        driver.observeFacts(currentFacts)
+        await driver.hooks.preRender(currentFacts)
+        const message: Message = {
+            id: "msg_user",
+            role: "user",
+            content: [{ type: "text", text: "work" }],
+        }
+        const promoted: Message[] = [...notices.values()]
+            .filter((notice) => notice.promoted)
+            .map((notice) => ({
+                id: notice.id,
+                role: "user",
+                content: [{ type: "text", text: notice.text }],
+            }))
+        const originalSystem = {
+            type: "text" as const,
+            text: "Core instructions",
+            metadata: {
+                experimental: { instructions: [{ key: "core", text: "Core instructions" }] },
+            },
+        }
+        const event: IcmV2ContextEvent = {
+            sessionID: SESSION,
+            assistantMessageID: row as any,
+            agent: f.agent,
+            model: f.model,
+            messages: [message, ...promoted],
+            system: [originalSystem],
+            ...(policy === "absent" ? {} : { notices: currentFacts.notices }),
+            ...(input.tail === false ? {} : { tail: [] }),
+        }
+        const beforeMessages = [...event.messages]
+        await driver.context(event)
+        assert.deepEqual(event.messages, beforeMessages)
+        event.messages.forEach((value, index) => assert.equal(value, beforeMessages[index]))
+        assert.equal(event.system[0], originalSystem)
+        assert.equal(originalSystem.text, originalSystem.metadata.experimental.instructions[0].text)
+        const request: any = {
+            system: event.system,
+            messages: [...event.messages, ...(event.tail ?? [])],
+            tools: [],
+        }
+        const sources = new Map(event.messages.map((value) => [value, { row: value.id as any }]))
+        const project: Project = {
+            ...currentFacts,
+            assistantMessageID: row as any,
+            attempt: input.attempt ?? 0,
+            request,
+            sources,
+        }
+        const prepared: Prepared = {
+            sessionID: SESSION,
+            assistantMessageID: row as any,
+            attempt: input.attempt ?? 0,
+            revision: currentFacts.revision,
+            boundary: f.model,
+            population: { boundary: 0, skipped: [] },
+            intervals: [{ lo: 0, hi: 7 }],
+            request,
+        }
+        if (!input.deferPrepared) {
+            await driver.hooks.project(project)
+            await driver.hooks.prepared(prepared)
+        }
+        return { event, request, project, prepared }
+    }
+    return {
+        core,
+        driver,
+        state,
+        entry,
+        config,
+        logs,
+        log,
+        snapshots,
+        notices,
+        run,
+        persist,
+        f,
+        counts: () => ({ captures, writes, warnings }),
+        policyWrites: () => policyWrites,
+        rejectProjection: () => {
+            rejectProjection = true
+        },
+    }
+}
+
+test("M2b row clock: start-snapshot failure plus provider rejection spends one row, not three attempts", async () => {
+    const h = await harness({ checkpoint: true })
+    const first = await h.run("msg_r1")
+    assert.equal(h.state.assessmentStepCounter, 1)
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
+    // Both failures are after preparation. Core retries this row; it does not
+    // promote its waiting notice or give ICM a new response-row clock tick.
+    await h.run("msg_r1", { attempt: 1 })
+    await h.run("msg_r1", { attempt: 2 })
+    assert.deepEqual(h.counts(), { captures: 1, writes: 1, warnings: 0 })
+    assert.equal(h.state.assessmentStepCounter, 1)
+    assert.ok(
+        h.entry.latestViewRevision! > first.prepared.revision,
+        "state-only write is not the sent reading revision",
+    )
+    await h.run("msg_r2")
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, "msg_r2")
+    assert.equal(h.state.assessmentStepCounter, 1)
+    await h.run("msg_r3")
+    assert.equal(h.state.assessmentStepCounter, 2)
+    await h.run("msg_r4")
+    assert.equal(h.state.assessmentCheckpointActive, false)
+})
+
+test("M2b row clock: no-output retry then success deduplicates the captured prep key", async () => {
+    const h = await harness({ checkpoint: true })
+    const a = await h.run("msg_retry")
+    const b = await h.run("msg_retry", { attempt: 1 })
+    assert.deepEqual(a.request, b.request)
+    assert.equal(h.counts().captures, 1)
+    assert.equal(h.counts().writes, 1)
+    assert.deepEqual([...h.notices.keys()], ["prep:msg_retry"])
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
+    await h.run("msg_success")
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, "msg_success")
+    assert.equal(h.state.assessmentStepCounter, 1)
+})
+
+test("M2b P10: failed and refused stored writes are consumed, not resent on a retry", async () => {
+    for (const failure of [{ failStore: true }, { refuseStore: true }]) {
+        const h = await harness({ checkpoint: true, ...failure })
+        await h.run("msg_p10")
+        await h.run("msg_p10", { attempt: 1 })
+        assert.equal(h.counts().writes, 1)
+        assert.equal(h.state.noticeDelivery.checkpoint, null)
+        await h.run("msg_next")
+        assert.equal(h.state.assessmentStepCounter, 2, "failed store created no lifetime gate")
+        assert.equal(h.counts().writes, 1, "a new row is not a retry obligation")
+        assert.ok(h.logs.some((line) => /ICM notice storage (failed|refused)/.test(line.message)))
+    }
+})
+
+test("M2b notice absence: policy/tail defects use stored delivery, log once per session and warn once", async () => {
+    const h = await harness({ compact: true, checkpoint: true, failWarning: true })
+    let absentPolicy!: Awaited<ReturnType<typeof h.run>>
+    await assert.doesNotReject(async () => {
+        absentPolicy = await h.run("msg_absent", { policy: "absent" })
+    })
+    assert.equal(h.state.resolvedMode, "optimize")
+    assert.deepEqual(absentPolicy.event.tail, [])
+    await assert.doesNotReject(() =>
+        h.run("msg_absent", { policy: "allow", tail: false, attempt: 1 }),
+    )
+    assert.equal(h.logs.filter((line) => line.message === "Notice stack absent").length, 1)
+    assert.equal(h.counts().warnings, 1)
+    assert.equal(h.counts().captures, 1)
+    assert.equal(h.counts().writes, 1)
+})
+
+test("M2b allow: U1/U2 use only the native tail and the system is its own unchanged part", async () => {
+    const h = await harness({ compact: true, checkpoint: true })
+    const a = await h.run("msg_allow", { policy: "allow" })
+    const b = await h.run("msg_allow", { policy: "allow", attempt: 1 })
+    assert.equal(h.state.resolvedMode, "optimize", "explicit allow governs the first request")
+    assert.ok(a.event.tail!.length > 0)
+    assert.deepEqual(a.event.tail, b.event.tail)
+    assert.deepEqual(a.event.system, b.event.system)
+    assert.equal(a.event.system.length, 2)
+    assert.equal(h.counts().writes, 0)
+    assert.equal(h.counts().captures, 1)
+})
+
+test("M2b first sight: a ghost source, copied ID or different prepared request cannot credit a notice", async () => {
+    const h = await harness({ checkpoint: true })
+    await h.run("msg_open")
+    const step = await h.run("msg_seen", { deferPrepared: true })
+    const original = step.request.messages.find((message: Message) => message.id !== "msg_user")!
+    const absent = {
+        ...step.request,
+        messages: step.request.messages.filter((message: Message) => message !== original),
+    }
+    await h.driver.hooks.project({ ...step.project, request: absent })
+    await h.driver.hooks.prepared({ ...step.prepared, request: absent })
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
+    const copied = {
+        ...step.request,
+        messages: step.request.messages.map((message: Message) => ({ ...message })),
+    }
+    await h.driver.hooks.project({ ...step.project, request: copied })
+    await h.driver.hooks.prepared({ ...step.prepared, request: copied })
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
+    await h.driver.hooks.project(step.project)
+    await h.driver.hooks.prepared({ ...step.prepared, request: { ...step.request } })
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
+    await h.driver.hooks.prepared({ ...step.prepared, attempt: 1 })
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
+    await h.driver.hooks.project(step.project)
+    await h.driver.hooks.prepared({ ...step.prepared, assistantMessageID: "msg_other" as any })
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
+    h.state.noticeDelivery.checkpoint!.requestOnly = true
+    await h.driver.hooks.project(step.project)
+    await h.driver.hooks.prepared(step.prepared)
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
+    h.state.noticeDelivery.checkpoint!.requestOnly = false
+    await h.driver.hooks.project(step.project)
+    await h.driver.hooks.prepared(step.prepared)
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, "msg_seen")
+    await h.driver.hooks.project({ ...step.project, assistantMessageID: "msg_later" as any })
+    await h.driver.hooks.prepared({ ...step.prepared, assistantMessageID: "msg_later" as any })
+    assert.equal(
+        h.state.noticeDelivery.checkpoint?.firstResponseID,
+        "msg_seen",
+        "first sight never moves",
+    )
+})
+
+test("M2b first sight: a projection counter failure does not erase already-observed presentation", async () => {
+    const h = await harness({ checkpoint: true })
+    await h.run("msg_open")
+    const step = await h.run("msg_seen", { deferPrepared: true })
+    h.rejectProjection()
+    await assert.rejects(h.driver.hooks.project(step.project), /counter failed/)
+    await h.driver.hooks.prepared(step.prepared)
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, "msg_seen")
+})
+
+test("M2b prepared snapshot is the final canonical request, never a context-hook approximation", async () => {
+    const h = await harness()
+    h.config.snapshots = "all"
+    const step = await h.run("msg_snapshot", { deferPrepared: true })
+    assert.equal(h.snapshots.length, 0)
+    step.request.messages.push({
+        role: "user",
+        content: [{ type: "text", text: "later plugin's final contribution" }],
+    })
+    step.request.tools = [{ name: "final-tool", description: "final definition" }]
+    await h.driver.hooks.project(step.project)
+    await h.driver.hooks.prepared(step.prepared)
+    assert.equal(h.snapshots.length, 1)
+    assert.equal(h.snapshots[0], step.request)
+    assert.ok(JSON.stringify(h.snapshots[0]).includes("final definition"))
+    assert.ok(JSON.stringify(h.snapshots[0]).includes("later plugin's final contribution"))
+})
+
+test("M2b C9: ordinary unchanged rows do not write K8", async () => {
+    const h = await harness()
+    const before = (await h.core.domain.view(SESSION, { presented: false })).revision
+    for (let row = 0; row < 200; row++) await h.run(`msg_quiet_${row}`)
+    const after = (await h.core.domain.view(SESSION, { presented: false })).revision
+    assert.equal(after, before)
+    assert.equal(h.entry.ownerState.accumulationEpochStart, null)
+    assert.equal(h.counts().writes, 0)
+})
+
+test("M2b C9: an event merges only its changed slots and installs the accepted history", async () => {
+    const h = await harness()
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    const newer = {
+        ...createIcmV2State(),
+        checkpointEpoch: 5,
+        writerSessionID: SESSION,
+        stats: { manageTokenCounter: 20, totalManageTokens: 30 },
+        blockLabelHighWater: 9,
+        capacityManagementOccurred: true,
+        resetNoticeShown: true,
+    }
+    assert.equal(
+        (
+            await h.core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "preparation" },
+                records: [],
+                state: encodeIcmV2State(newer),
+            })
+        ).ok,
+        true,
+    )
+    h.state.checkpointEpoch = 1
+    h.state.contextAwareness.activated = true
+    h.state.persistPending = true
+    h.state.persistPendingReason = "checkpoint-fire"
+    await h.persist(SESSION, h.entry, 2)
+    assert.equal(h.entry.ownerState.checkpointEpoch, 6)
+    assert.equal(h.state.checkpointEpoch, 6, "a later row must not undo the rebased increment")
+    assert.deepEqual(h.entry.ownerState.stats, newer.stats)
+    assert.deepEqual(h.state.stats, newer.stats)
+    assert.equal(h.state.capacityManagementOccurred, true)
+    assert.equal(h.state.resetNoticeShown, true)
+    assert.equal(h.state.outputAuthority.nextCompressBlockId, 10)
+    assert.equal(
+        h.entry.ownerState.accumulationEpochStart,
+        2,
+        "future CAS-view rows do not move this preparation's watermark",
+    )
+    const revision = (await h.core.domain.view(SESSION, { presented: false })).revision
+    await h.persist(SESSION, h.entry, 2)
+    assert.equal((await h.core.domain.view(SESSION, { presented: false })).revision, revision)
+})
+
+test("M2b C9: two conflicts drop the write, and a later event can recompose it", async () => {
+    const h = await harness()
+    h.state.checkpointEpoch = 1
+    let attempts = 0
+    const writer = createPolicyEventWriter(
+        {
+            ...h.core.domain,
+            commit: async () => {
+                attempts++
+                return { ok: false as const, rejected: [{ code: "stale-base" as const }] }
+            },
+        },
+        h.log,
+    )
+    const before = h.entry.latestViewRevision
+    await writer(SESSION, h.entry, null)
+    assert.equal(attempts, 2)
+    assert.equal(h.entry.ownerState.checkpointEpoch, 0)
+    assert.equal(h.entry.latestViewRevision, before)
+    await h.persist(SESSION, h.entry, null)
+    assert.equal(h.entry.ownerState.checkpointEpoch, 1)
+})
+
+test("M2b C9: released sessions stop event writes", async () => {
+    const h = await harness()
+    await h.core.domain.release(SESSION)
+    h.state.checkpointEpoch = 1
+    const before = (await h.core.domain.view(SESSION, { presented: false })).revision
+    await h.persist(SESSION, h.entry, null)
+    assert.equal(h.entry.released, true)
+    assert.equal((await h.core.domain.view(SESSION, { presented: false })).revision, before)
+})
+
+test("M2b C9: a phase write does not overwrite the kernel's unstored stats", async () => {
+    const h = await harness()
+    h.state.stats = { manageTokenCounter: 5, totalManageTokens: 7 }
+    h.state.checkpointEpoch = 1
+    await h.persist(SESSION, h.entry, null)
+    assert.deepEqual(h.state.stats, { manageTokenCounter: 5, totalManageTokens: 7 })
+    assert.deepEqual(h.entry.ownerState.stats, { manageTokenCounter: 0, totalManageTokens: 0 })
+})
+
+test("M2b C9: an older accept syncs the kernel from newer published history, not its stale receipt", async () => {
+    const h = await harness()
+    h.state.checkpointEpoch = 1
+    h.state.persistPending = true
+    h.state.persistPendingReason = "checkpoint-fire"
+    let newestRevision = -1
+    const writer = createPolicyEventWriter(
+        {
+            ...h.core.domain,
+            commit: async (session, input) => {
+                const accepted = await h.core.domain.commit(session, input)
+                assert.equal(accepted.ok, true)
+                if (!accepted.ok) return accepted
+                const newer = {
+                    ...h.entry.ownerState,
+                    writerSessionID: SESSION,
+                    checkpointEpoch: 6,
+                    stats: { manageTokenCounter: 33, totalManageTokens: 44 },
+                }
+                const next = await h.core.domain.commit(session, {
+                    base: accepted.revision,
+                    author: { kind: "preparation" },
+                    records: [],
+                    state: encodeIcmV2State(newer),
+                })
+                assert.equal(next.ok, true)
+                if (next.ok) newestRevision = next.revision
+                h.entry.ownerState = newer
+                h.entry.latestViewRevision = newestRevision
+                return accepted
+            },
+        },
+        h.log,
+    )
+    await writer(SESSION, h.entry, null)
+    assert.equal(h.entry.latestViewRevision, newestRevision)
+    assert.equal(h.entry.ownerState.checkpointEpoch, 6)
+    assert.equal(h.state.checkpointEpoch, 6)
+    assert.deepEqual(h.state.stats, { manageTokenCounter: 33, totalManageTokens: 44 })
+    assert.equal(h.state.persistPending, false)
+    await h.persist(SESSION, h.entry, null)
+    assert.equal((await h.core.domain.view(SESSION, { presented: false })).revision, newestRevision)
+})
+
+test("M2b context admission: missing bookkeeping skips capture without failing the user request", async () => {
+    const h = await harness()
+    const event = {
+        sessionID: SESSION,
+        assistantMessageID: "msg_guard" as any,
+        agent: h.f.agent,
+        model: h.f.model,
+        messages: [],
+        system: [],
+        tail: [],
+        notices: h.f.notices,
+    }
+    await assert.doesNotReject(h.driver.context(event))
+    h.driver.observeFacts(h.f)
+    await h.driver.hooks.preRender(h.f)
+    await assert.doesNotReject(h.driver.context({ ...event, assistantMessageID: undefined }))
+    await assert.doesNotReject(h.driver.context({ ...event, sessionID: "ses_foreign" as any }))
+    const foreignFacts = { ...h.f, sessionID: "ses_foreign" as any }
+    h.driver.observeFacts(foreignFacts)
+    await assert.doesNotReject(h.driver.hooks.preRender(foreignFacts))
+    h.entry.released = true
+    await assert.doesNotReject(h.driver.context(event))
+    assert.deepEqual(h.counts(), { captures: 0, writes: 0, warnings: 0 })
+    assert.equal(event.system.length, 2, "known system text survives both skips")
+    assert.deepEqual(
+        h.logs
+            .filter((line) => line.message === "ICM context capture skipped")
+            .map((line) => line.data.missing),
+        ["preRender facts", "assistantMessageID"],
+    )
+})
+
+test("M2b receipt retention: five cadence slots retain their rows, stale rows are evicted", () => {
+    const state = createSessionState()
+    const rows = new Map<string, string>([["stale", "msg_stale"]])
+    for (const slot of ["phase", "footer", "reset", "checkpoint", "management"] as const) {
+        rememberNoticeKey(state, slot, `key:${slot}`, `row:${slot}`)
+        rows.set(`key:${slot}`, `row:${slot}`)
+    }
+    state.noticeDelivery.checkpoint = {
+        key: "key:checkpoint",
+        firstResponseID: null,
+        requestOnly: false,
+    }
+    state.noticeDelivery.management = {
+        key: "key:management",
+        firstResponseID: null,
+        requestOnly: false,
+    }
+    retainNoticeReceiptRows(rows, state.noticeDelivery)
+    assert.equal(rows.size, 5)
+    assert.equal(rows.has("stale"), false)
+    assert.equal(rows.get("key:checkpoint"), "row:checkpoint")
+    assert.equal(rows.get("key:management"), "row:management")
+})
+
+test("M2b notice delta: absence from an incomplete observation is not raw deletion or an ICM restart bit", () => {
+    const state = createSessionState()
+    state.noticeDelivery.firstPreparation = false
+    state.noticeDelivery.phaseLine = "held phase"
+    state.requestContext = { responseID: "new" }
+    rememberNoticeKey(state, "phase", "key:old", "old")
+    beginNoticePreparation(state, [], false)
+    assert.equal(state.noticeDelivery.phaseLine, "held phase")
+    beginNoticePreparation(state, [], true)
+    assert.equal(state.noticeDelivery.phaseLine, null)
+    state.noticeDelivery.firstPreparation = true
+    state.historyHoldsNotice = true
+    beginNoticePreparation(state, [], false, false)
+    assert.equal(state.noticeDelivery.restartPhaseDue, false)
+    beginNoticePreparation(state, [], false, true)
+    assert.equal(state.noticeDelivery.restartPhaseDue, true)
+})
+
+test("M2b prepared serializer captures before its first I/O await, retaining the final canonical fields", async () => {
+    const log = new Logger(false, "all", false)
+    let captured: string | undefined
+    ;(log as any).logDir = "unused-by-the-controlled-publisher"
+    ;(log as any).saveSnapshot = async (_session: string, encode: () => string) => {
+        await Promise.resolve()
+        captured = encode()
+    }
+    const request = {
+        system: [{ type: "text", text: "final system" }],
+        messages: [],
+        tools: [{ name: "final-tool" }],
+    }
+    const expected = JSON.stringify(request, null, 2)
+    const writing = log.savePreparedRequest(SESSION, request)
+    request.system[0].text = "later adapter change"
+    await writing
+    assert.equal(captured, expected)
+    assert.ok(captured!.includes("final-tool"))
+    log.snapshotMode = "off"
+    captured = undefined
+    await log.savePreparedRequest(SESSION, request)
+    assert.equal(captured, undefined)
+})
+
+test("M2b inject binding: a native subagent hold suppresses the task-fold suggestion", async () => {
+    setHostToolBinding(V2_HOST_BINDING)
+    try {
+        const held = await harness()
+        held.config.tools.compress.protectedTools = ["subagent"]
+        held.state.contextAwareness.managementPhaseActive = true
+        held.state.contextAwareness.activated = true
+        held.state.phaseReason = "optimization-checkpoint"
+        await held.run("msg_native_hold")
+        assert.equal(
+            [...held.notices.values()].some((notice) =>
+                notice.text.includes(TASK_FOLD_LINE.trim()),
+            ),
+            false,
+        )
+        const open = await harness()
+        open.state.contextAwareness.managementPhaseActive = true
+        open.state.contextAwareness.activated = true
+        open.state.phaseReason = "optimization-checkpoint"
+        await open.run("msg_native_open")
+        assert.equal(
+            [...open.notices.values()].some((notice) =>
+                notice.text.includes(TASK_FOLD_LINE.trim()),
+            ),
+            true,
+        )
+    } finally {
+        setHostToolBinding(V1_HOST_BINDING)
+    }
+})
+
+test("M2b epoch: checkpoint plus E12 uses the explicit zeroing fact, never the overwritten reason", async () => {
+    const h = await harness({ checkpoint: true, readingSeq: 2 })
+    h.state.capacityManagementOccurred = true
+    h.state.contextAwareness.activated = true
+    await h.run("msg_e12", { policy: "allow" })
+    assert.ok(h.logs.some((line) => line.message === "Reset availability notice injected (E.12)"))
+    assert.equal(h.entry.ownerState.resetNoticeShown, true)
+    assert.equal(h.entry.ownerState.accumulationEpochStart, 2)
+    assert.equal(h.policyWrites(), 1, "phase and shown fields commit at one ordinary call site")
+    const revision = h.entry.latestViewRevision
+    h.state.persistPending = true
+    h.state.persistPendingReason = "checkpoint-fire"
+    await assert.doesNotReject(h.persist(SESSION, h.entry))
+    assert.equal(
+        h.entry.latestViewRevision,
+        revision,
+        "a stale diagnostic reason cannot move the epoch",
+    )
+})
+
+test("M2b epoch: a dropped write keeps its scalar fact for the next new row, not a retry", async () => {
+    const h = await harness({ checkpoint: true, readingSeq: 2, deferPolicyWrites: 1 })
+    await h.run("msg_deferred")
+    assert.equal(h.entry.ownerState.accumulationEpochStart, null)
+    await h.run("msg_deferred", { attempt: 1 })
+    assert.equal(h.policyWrites(), 1)
+    await h.run("msg_next")
+    assert.equal(h.entry.ownerState.accumulationEpochStart, 2)
+    assert.equal(h.policyWrites(), 2)
+    const revision = h.entry.latestViewRevision
+    await h.run("msg_later")
+    assert.equal(h.entry.latestViewRevision, revision)
+})
+
+test("M2b capture failure: a possibly spent clock is consumed and no cached rejection breaks retries", async () => {
+    const h = await harness({ checkpoint: true, failCapture: true })
+    await assert.doesNotReject(h.run("msg_failed_capture"))
+    assert.equal(h.state.assessmentStepCounter, 1)
+    await assert.doesNotReject(h.run("msg_failed_capture", { attempt: 1 }))
+    assert.equal(h.state.assessmentStepCounter, 1)
+    assert.equal(h.counts().captures, 1)
+    assert.equal(h.counts().writes, 0)
+    assert.ok(h.logs.some((line) => line.message === "ICM row capture failed; row consumed"))
+})
+
+test("M2b snapshot entry: accounting failure cannot postpone serialization beyond the prepared entry", async () => {
+    const h = await harness({ failPrepared: true })
+    h.config.snapshots = "all"
+    const step = await h.run("msg_early_snapshot", { deferPrepared: true })
+    await h.driver.hooks.project(step.project)
+    await assert.rejects(h.driver.hooks.prepared(step.prepared), /prepared accounting failed/)
+    assert.equal(h.snapshots.length, 1)
+    assert.equal(h.snapshots[0], step.request)
+    assert.deepEqual(Object.keys(h.entry.preparedPopulation!).sort(), [
+        "assistantMessageID",
+        "boundary",
+        "intervals",
+        "population",
+    ])
+})
+
+test("M2b C9: stale local counters never subtract from the durable checkpoint or reset history", async () => {
+    const h = await harness()
+    const state = {
+        ...h.entry.ownerState,
+        writerSessionID: SESSION,
+        checkpointEpoch: 7,
+        resetCount: 5,
+    }
+    const out = await h.core.domain.commit(SESSION, {
+        base: h.entry.latestViewRevision!,
+        author: { kind: "preparation" },
+        records: [],
+        state: encodeIcmV2State(state),
+    })
+    assert.equal(out.ok, true)
+    h.entry.ownerState = state
+    await h.persist(SESSION, h.entry)
+    assert.equal(h.entry.ownerState.checkpointEpoch, 7)
+    assert.equal(h.entry.ownerState.resetCount, 5)
+    assert.equal(h.state.checkpointEpoch, 7)
+    assert.equal(h.state.resetCount, 5)
+})
+
+test("M2b first sight incremental: no pending opener scans nothing; an anchor bounds an unseen delta", async () => {
+    const h = await harness({ checkpoint: true, readingSeq: 2 })
+    await h.run("msg_probe_open")
+    const step = await h.run("msg_probe_seen", { deferPrepared: true })
+    const notice = step.request.messages.find((message: Message) => message.id !== "msg_user")!
+    const anchor: Message = {
+        id: "msg_anchor",
+        role: "assistant",
+        content: [{ type: "text", text: "anchor" }],
+    }
+    const old: Message[] = Array.from({ length: 1000 }, (_, i) => ({
+        id: `msg_old_${i}`,
+        role: "user",
+        content: [{ type: "text", text: "old" }],
+    }))
+    const absent = { ...step.request, messages: [...old, anchor, step.request.messages[0]] }
+    let reads = 0
+    const originalGet = step.project.sources.get.bind(step.project.sources)
+    const sources = new Map(step.project.sources)
+    sources.get = (message) => {
+        reads++
+        return originalGet(message)
+    }
+    await h.driver.hooks.project({ ...step.project, request: absent, sources })
+    assert.equal(reads, 1, "old rows before the bound reading are not scanned")
+    await h.driver.hooks.prepared({ ...step.prepared, request: absent })
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
+    const shown = { ...step.request, messages: [...old, anchor, step.request.messages[0], notice] }
+    reads = 0
+    await h.driver.hooks.project({ ...step.project, request: shown, sources })
+    assert.equal(reads, 1, "stop as soon as the one pending opener is found")
+    await h.driver.hooks.prepared({ ...step.prepared, request: shown })
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, "msg_probe_seen")
+    sources.get = () => assert.fail("no pending opener must not walk a request")
+    await assert.doesNotReject(h.driver.hooks.project({ ...step.project, request: shown, sources }))
+})
+
+test("M2b epoch: a newer durable epoch supersedes a dropped older fact", async () => {
+    const h = await harness({ checkpoint: true, readingSeq: 2, deferPolicyWrites: 1 })
+    await h.run("msg_old_epoch")
+    const newer = { ...h.entry.ownerState, writerSessionID: SESSION, accumulationEpochStart: 5 }
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal(
+        (
+            await h.core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "preparation" },
+                records: [],
+                state: encodeIcmV2State(newer),
+            })
+        ).ok,
+        true,
+    )
+    h.entry.ownerState = newer
+    await h.run("msg_new_epoch")
+    assert.equal(h.entry.ownerState.accumulationEpochStart, 5)
+})
+
+test("M2b epoch: the writer's fresh CAS read cannot rewind another writer's newer epoch", async () => {
+    const h = await harness()
+    h.state.checkpointEpoch = 1
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    const newer = { ...h.entry.ownerState, writerSessionID: SESSION, accumulationEpochStart: 5 }
+    assert.equal(
+        (
+            await h.core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "preparation" },
+                records: [],
+                state: encodeIcmV2State(newer),
+            })
+        ).ok,
+        true,
+    )
+    await h.persist(SESSION, h.entry, 2)
+    assert.equal(h.entry.ownerState.accumulationEpochStart, 5)
+})
+
+test("M2b C9: reset cycle zero is intentional, and a new pending writer reason is not cleared", async () => {
+    const h = await harness()
+    const initial = { ...h.entry.ownerState, writerSessionID: SESSION, managementCycleCount: 4 }
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal(
+        (
+            await h.core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "preparation" },
+                records: [],
+                state: encodeIcmV2State(initial),
+            })
+        ).ok,
+        true,
+    )
+    h.entry.ownerState = initial
+    h.state.persistPending = true
+    h.state.persistPendingReason = "old-event"
+    const writer = createPolicyEventWriter(
+        {
+            ...h.core.domain,
+            commit: async (...args) => {
+                const out = await h.core.domain.commit(...args)
+                h.state.persistPendingReason = "newer-event"
+                return out
+            },
+        },
+        h.log,
+    )
+    assert.equal(await writer(SESSION, h.entry), true)
+    assert.equal(h.entry.ownerState.managementCycleCount, 0)
+    assert.equal(h.state.persistPending, true)
+    assert.equal(h.state.persistPendingReason, "newer-event")
+})
+
+test("M2b C9: only an old-epoch control is retired by a checkpoint event", async () => {
+    const h = await harness()
+    const initial = {
+        ...h.entry.ownerState,
+        writerSessionID: SESSION,
+        initControlRecord: {
+            messageID: "msg_control",
+            seq: 2,
+            source: "session" as const,
+            epoch: 0,
+            used: true,
+        },
+    }
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal(
+        (
+            await h.core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "preparation" },
+                records: [],
+                state: encodeIcmV2State(initial),
+            })
+        ).ok,
+        true,
+    )
+    h.entry.ownerState = initial
+    h.state.resetNoticeShown = true
+    await h.persist(SESSION, h.entry)
+    assert.deepEqual(h.entry.ownerState.initControlRecord, initial.initControlRecord)
+    h.state.checkpointEpoch = 1
+    await h.persist(SESSION, h.entry)
+    assert.equal(h.entry.ownerState.initControlRecord, null)
+})

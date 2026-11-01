@@ -79,10 +79,7 @@ export function containsIcmNotice(messages: readonly WithParts[], key?: string):
     })
 }
 
-function responseEvidence(
-    lifetime: NoticeLifetime | null,
-    responseID?: string,
-): boolean {
+function responseEvidence(lifetime: NoticeLifetime | null, responseID?: string): boolean {
     if (lifetime?.requestOnly) return true
     // H4 identifies the preparation. After first sight the ordinary response clock resumes;
     // neither the notice nor its first response must remain in the current history. The raw-key
@@ -94,9 +91,13 @@ function responseEvidence(
 export function beginNoticePreparation(
     state: SessionState,
     messages: readonly WithParts[],
+    rawHistoryComplete = true,
+    icmNoticeInHistory = containsIcmNotice(messages),
 ): boolean {
     const notice = state.noticeDelivery
-    notice.restartPhaseDue = notice.firstPreparation && containsIcmNotice(messages)
+    // A delta caller supplies its cold-read ICM bit. A SAMS/foreign notice is
+    // not evidence that ICM itself had published a phase indicator before restart.
+    notice.restartPhaseDue = notice.firstPreparation && icmNoticeInHistory
     if (!state.assessmentCheckpointActive || notice.checkpoint?.epoch !== state.checkpointEpoch) {
         notice.checkpoint = null
         delete notice.successfulKeys.checkpoint
@@ -110,6 +111,9 @@ export function beginNoticePreparation(
     let persistedPresentationChanged = false
     const slots = Object.entries(notice.successfulKeys) as [NoticeCacheSlot, SuccessfulNoticeKey][]
     if (
+        // v2's ordinary observation is a delta, not raw history. Only a lifecycle
+        // repair with fresh by-ID evidence may interpret its absence as deletion.
+        rawHistoryComplete &&
         slots.length > 0 &&
         state.requestContext.purpose !== "compaction" &&
         findLatestCompletedCompaction(messages) === null
