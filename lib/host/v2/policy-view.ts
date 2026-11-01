@@ -16,7 +16,13 @@ import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../
 import { formatMessageRef } from "../../ref-grammar"
 import { isNativelyCompacted } from "../../shared-utils"
 import { mapRows, type StoredRow } from "./evidence"
-import { readRecordGraph, policyRecords, type RecordGraph } from "./records/read"
+import {
+    readRecordHistory,
+    readPolicyRecordGraph,
+    policyRecords,
+    type DecodedRecordHistory,
+    type RecordGraph,
+} from "./records/read"
 import type { CoreView, RecordCore, CoreRecordView } from "./records/types"
 import type { IcmV2SessionState, IcmV2Boundary, IcmV2PreparedPopulation } from "./session-state"
 import type { ShellResultSpan } from "./shell-rows"
@@ -32,7 +38,7 @@ export interface PolicyBasis {
     readonly boundary: IcmV2Boundary
     readonly view: CoreView
     readonly mapped: ReturnType<typeof mapRows>
-    readonly history: RecordGraph
+    readonly history: DecodedRecordHistory
     readonly policyGraph: RecordGraph
 }
 export type RecordsSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
@@ -187,10 +193,10 @@ export async function readPolicyView(
         throw new CorePreInstallRefusal(
             "ICM policy read was overtaken by a newer context change; retry the action",
         )
-    let history: RecordGraph, policyGraph: RecordGraph
+    let history: DecodedRecordHistory, policyGraph: RecordGraph
     try {
-        history = readRecordGraph(view, mapped, ownerState.blockLabelHighWater)
-        policyGraph = readRecordGraph(
+        history = readRecordHistory(view, mapped, ownerState.blockLabelHighWater)
+        policyGraph = readPolicyRecordGraph(
             view,
             mapped,
             ownerState.blockLabelHighWater,

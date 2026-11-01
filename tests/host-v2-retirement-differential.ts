@@ -1,5 +1,5 @@
 // Author: Assistant-Sonnet 2026-10-31T23:25-05:00
-// Edited by: Partner-GPT 2026-10-31T23:47-05:00 — align native As fields and cover a population between retired consumer and returned carrier.
+// Edited by: Partner-GPT 2026-11-01T06:30-06:00 — discriminate partial-unit projection floor and induced-revision conversion.
 // R74 owner-retirement semantics as a permanent semantic differential. The test that runs these
 // subcases is appended to host-v2-lineage-differential.test.ts; this module is not a *.test.ts.
 //
@@ -17,7 +17,8 @@
 //      legacy-unanchored state written here from literals; it never reads the reader under test.
 //
 // LIMITS (a pass proves no more than this):
-//   - The states are direct Core packets that pass the fake's real `validate`, not tool output. Raw
+//   - Initial states are direct Core packets that pass the fake's real `validate`; R79 then runs
+//     actual compress/execute handlers on both current and independently seeded native views. Raw
 //     owner retirement (`commit({author:{kind:"preparation"}, retire:[ids]})`) is NOT a v1 tool
 //     operation. Real-tool prune bN + raw retire is covered by the parent's summary tests.
 //   - `lo` populations use A1's documented `view.population` override with the fake's test-only
@@ -46,6 +47,26 @@ import { CoreRecordReadRefusal } from "../lib/host/v2/records/errors"
 import type { CoreRecord, RecordCore } from "../lib/host/v2/records/types"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/active-representation"
 import { V1_ICM, V1_PIN } from "./host-v2-m1f-v1"
+import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
+import {
+    readRecordGraph,
+    policyRecords,
+    readAppliedCallEvidence,
+} from "../lib/host/v2/records/read"
+import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { planApplicationAppliedCalls } from "../lib/host/v2/applied-calls"
+import { createCompressTool } from "../lib/tools/compress"
+import { createExecuteTool } from "../lib/tools/execute"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
+import {
+    establishExactAcceptedReading,
+    establishExactOwningCurrency,
+} from "./ordinary-epoch-fixture"
+import { nativeV1Harness, nativeIdentity, nativeUsage } from "./host-v2-m1g-native"
+import { stageOperation, resolveAuthoredKey } from "../lib/state/staged-queue"
+import { recomposeStagedPlan } from "../lib/state/bind"
+import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection"
+import { formatMessageRef, mintCallIdFragment, parseCompoundRef } from "../lib/ref-grammar"
 
 type Fake = ReturnType<typeof createFake>
 type Id = CoreRow["message"]["id"]
@@ -91,7 +112,7 @@ const exec = (n: number) =>
         content: [call(`call_EXEC${n}`, "execute-management", {}, "Executed.")],
     })
 /** goal, a..e (omittable), parent (three tool calls), n management batches, tail. */
-function historyRows(batches: 1 | 2): CoreRow[] {
+function historyRows(batches: 1 | 2 | 3): CoreRow[] {
     return [
         row(1, "goal", "user", { text: "Goal: settle the retirement semantics." }),
         row(2, "a", "user", { text: "Alpha: the first request. ".repeat(20) }),
@@ -112,8 +133,8 @@ function historyRows(batches: 1 | 2): CoreRow[] {
                 call("call_hold", "read", { path: "src/hold.ts" }, HOLD_RAW),
             ],
         }),
-        ...[1, 2].slice(0, batches).flatMap((n) => [stage(n), exec(n)]),
-        row(14, "tail", "user", { text: "Latest instruction remains." }),
+        ...[1, 2, 3].slice(0, batches).flatMap((n) => [stage(n), exec(n)]),
+        row(batches === 3 ? 18 : 14, "tail", "user", { text: "Latest instruction remains." }),
     ]
 }
 /** A completed ordinary checkpoint (the Q-AF "As") with a later row to anchor on. */
@@ -146,7 +167,7 @@ const omit = (rid: string, unit: string, lo: number, hi: number, keep: string[],
         intervals: [{ lo, hi }],
         keep: keep.map(id),
         unit,
-        meta: { v: 1, kind: "exact-compress", ...executor(n) },
+        meta: { v: 2, kind: "exact-compress", ...executor(n) },
     }) satisfies CoreRecord
 const carrier = (
     rid: string,
@@ -155,6 +176,7 @@ const carrier = (
     block: number,
     n: number,
     range: readonly [number, number],
+    direct: readonly (readonly [number, number])[],
     extra: object = {},
 ) =>
     ({
@@ -163,11 +185,12 @@ const carrier = (
         anchor: id(anchor),
         text: `${summary}\n<icm-id>b${block}</icm-id>`,
         meta: {
-            v: 1,
+            v: 2,
             kind: "exact-compress",
             blockId: block,
             authored: staged(n),
             range: { startSeq: range[0], endSeq: range[1] },
+            direct,
             preserve: [],
             effects: [],
             ...executor(n),
@@ -175,7 +198,7 @@ const carrier = (
         },
     }) satisfies CoreRecord
 const inducedMeta = {
-    v: 1,
+    v: 2,
     kind: "tool",
     source: "compress-induced",
     form: "prune",
@@ -204,7 +227,7 @@ const inducedDrop = (rid: string, unit: string, parent: string, callID: string) 
 /** Case 1. An ICM omit-only unit: one omission and its carrier. */
 const omitOnlyUnit = (): CoreRecord[] => [
     omit("u1-omit", "u1", 2, 4, []),
-    carrier("u1", "a", "Summary of the first exchange.", 1, 1, [2, 4]),
+    carrier("u1", "a", "Summary of the first exchange.", 1, 1, [2, 4], [[2, 4]]),
 ]
 /** Case 2. A Q-AF As-only unit: the mandatory linked blank on the checkpoint, no omission. */
 const asOnlyUnit = (): CoreRecord[] => [
@@ -215,9 +238,9 @@ const asOnlyUnit = (): CoreRecord[] => [
         target: { messageID: id("checkpoint") },
         value: "",
         unit: "qaf",
-        meta: { v: 1, kind: "exact-compress", ...executor(1) },
+        meta: { v: 2, kind: "exact-compress", ...executor(1) },
     },
-    carrier("qaf", "r", "Summary replacing the checkpoint.", 1, 1, [1, 1]),
+    carrier("qaf", "r", "Summary replacing the checkpoint.", 1, 1, [1, 1], [[1, 1]]),
 ]
 /** Case 3. P compresses around a parent it holds (call_hold preserved): read pruned, edit dropped. */
 const survivingRevisionUnit = (): CoreRecord[] => {
@@ -231,7 +254,7 @@ const survivingRevisionUnit = (): CoreRecord[] => {
         omit("p-omit", "p", 2, 7, ["parent"]),
         inducedPrune("p-read", "p", "parent", "call_read"),
         inducedDrop("p-edit", "p", "parent", "call_edit"),
-        carrier("p", "a", "Summary of the consolidated turns.", 1, 1, [2, 7], {
+        carrier("p", "a", "Summary of the consolidated turns.", 1, 1, [2, 7], [[2, 6]], {
             preserve: [{ callId: "call_hold", parentSeq: 7, reason: "authored-preserve" }],
             effects: [effect("call_read"), effect("call_edit")],
         }),
@@ -240,11 +263,12 @@ const survivingRevisionUnit = (): CoreRecord[] => {
 /** Cases 4, 5. B (b1) omits b..c; A (b2) consumes B and omits a..e from an earlier anchor. */
 const consumedUnitB = (): CoreRecord[] => [
     omit("b-omit", "B", 3, 4, []),
-    carrier("B", "b", "Summary of the second exchange.", 1, 1, [3, 4]),
+    carrier("B", "b", "Summary of the second exchange.", 1, 1, [3, 4], [[3, 4]]),
 ]
 const consumingUnitA = (): CoreRecord[] => [
     omit("a-omit", "A", 2, 6, [], 2),
-    carrier("A", "a", "Summary of everything so far.", 2, 2, [2, 6]),
+    // A directly selects b/c again. D is [2,6], NOT O minus B's [3,4].
+    carrier("A", "a", "Summary of everything so far.", 2, 2, [2, 6], [[2, 6]]),
 ]
 const consumes = [
     { by: "a-omit", ids: ["b-omit"] },
@@ -340,6 +364,7 @@ interface Look {
     /** A1's documented view.population override: the shown population starts at this seq. */
     lo?: number
     slot?: RecordsSession
+    config?: ReturnType<typeof config>
 }
 async function observe(core: Fake, label: string, options: Look = {}) {
     const domain: RecordCore =
@@ -361,7 +386,7 @@ async function observe(core: Fake, label: string, options: Look = {}) {
                 domain,
                 SESSION,
                 options.slot ?? slot(),
-                config(),
+                options.config ?? config(),
                 logger,
                 "latest",
             ).then(
@@ -593,9 +618,18 @@ function nativeMessages(rows: readonly CoreRow[]): any[] {
             time: { created: seq, completed: seq + 1 },
             ...extra,
         })
-        if (m.type === "user") {
+        if (m.type === "user" || m.type === "synthetic") {
             lastUser = m.id
-            out.push({ info: user, parts: [part(m.id, 0, { type: "text", text: m.text })] })
+            out.push({
+                info: user,
+                parts: [
+                    part(m.id, 0, {
+                        type: "text",
+                        text: m.text,
+                        ...(m.type === "synthetic" ? { synthetic: true } : {}),
+                    }),
+                ],
+            })
         } else if (m.type === "compaction") {
             const uc = `msg_uc_${m.id}`
             out.push({
@@ -696,7 +730,37 @@ interface Expected {
     graph: Graph
     /** Independently constructed retained-v1 state; omitted where none is built from literals. */
     v1?: V1Spec
+    /** Independently authored operation membership; O alone cannot determine these fields. */
+    selections?: Selection[]
 }
+interface Selection {
+    block: number
+    direct: string[]
+    selected: string[]
+    retained: string[]
+    effects: { call: string; parent: string; disposition: string; bases?: string[] }[]
+}
+const selection = (
+    block: number,
+    direct: string[],
+    retained: string[] = [],
+    effects: Selection["effects"] = [],
+): Selection => ({ block, direct, selected: [...direct, ...retained], retained, effects })
+const selectionFacts = (graph: any): Selection[] =>
+    graph.records
+        .filter((record: any) => record.kind === "exact-compress")
+        .map((record: any) => ({
+            block: record.createdBlockId,
+            direct: record.removableMessageIds.map(short),
+            selected: record.selectedSourceMessageIds.map(short),
+            retained: record.retainedMessageIds.map(short),
+            effects: record.outputEffects.map((effect: any) => ({
+                call: effect.callId,
+                parent: short(effect.parentMessageId),
+                disposition: effect.disposition,
+                ...(effect.parentBases ? { bases: effect.parentBases } : {}),
+            })),
+        }))
 async function verify(
     core: Fake,
     ledger: Ledger,
@@ -718,6 +782,12 @@ async function verify(
         signature(seen.read.messages),
         signature(seen.core),
     )
+    if (expected.selections)
+        ledger.same(
+            `${label}: literal direct/selected/retained/effect membership`,
+            selectionFacts(seen.read.basis.policyGraph.graph),
+            expected.selections,
+        )
     if (expected.v1) {
         v1Loaded ??= loadV1()
         const v1 = await v1Loaded
@@ -770,6 +840,7 @@ const FIRST_BLOCK: Expected = {
         floor: [],
         revisions: {},
     },
+    selections: [selection(1, ["a", "b", "c"])],
 }
 
 async function omitOnly(t: Diagnostic) {
@@ -831,6 +902,7 @@ async function asOnly() {
             floor: [],
             revisions: {},
         },
+        selections: [selection(1, ["checkpoint"])],
     })
 
     assert.deepEqual(await ownerRetire(core, ["qaf"]), [])
@@ -880,6 +952,27 @@ async function survivingRevision() {
                 call_edit: ["compress-induced/tool-call/prune"],
             },
         },
+        selections: [
+            selection(
+                1,
+                ["a", "b", "c", "d", "e"],
+                ["parent"],
+                [
+                    {
+                        call: "call_read",
+                        parent: "parent",
+                        disposition: "surviving-revision",
+                        bases: ["authored-retained"],
+                    },
+                    {
+                        call: "call_edit",
+                        parent: "parent",
+                        disposition: "surviving-revision",
+                        bases: ["authored-retained"],
+                    },
+                ],
+            ),
+        ],
     })
 
     assert.deepEqual(await ownerRetire(core, ["p"]), [])
@@ -925,6 +1018,7 @@ const LIVE_CONSUMER: Expected = {
         floor: [],
         revisions: {},
     },
+    selections: [selection(1, ["b", "c"]), selection(2, ALL_FIVE)],
 }
 
 async function retireConsumer(t: Diagnostic) {
@@ -960,6 +1054,7 @@ async function retireConsumer(t: Diagnostic) {
             floor: ALL_FIVE,
             block: { id: 1, anchor: "b", summary: "Summary of the second exchange." },
         },
+        selections: [selection(1, ["b", "c"])],
     })
     // priorOmitted: rows already in the floor are not newly omitted by the returned block.
     const floor = seen.read.basis.policyGraph.graph.legacyCompressedMessageIds
@@ -984,7 +1079,7 @@ async function retireConsumer(t: Diagnostic) {
         {
             shape: ["block:b1", "b", "c", "d", "e", parent(), ...TWO_BATCHES],
             graph: {
-                blocks: [{ block: 1, kind: "exact-compress", omitted: [], consumed: [] }],
+                blocks: [{ block: 1, kind: "legacy-compress", omitted: [], consumed: [] }],
                 floor: [],
                 revisions: {},
             },
@@ -1108,6 +1203,775 @@ async function maskedCarrierOutsidePopulation() {
     return ledger.finish()
 }
 
+/** These are Core-record reconstruction contracts, not native-v1 operations. The new M1g
+ * direct-selection test separately executes DS02/03 through actual native-v1 handlers. */
+async function threeCarrierChain() {
+    const ledger = new Ledger(
+        "7. three chained carriers: direct overlap, genuine product-only D=[], retire consumer",
+    )
+    const core = await setup(historyRows(3))
+    await commit(core, author(1), consumedUnitB())
+    await verify(core, ledger, "chain: first carrier", {
+        shape: [
+            "goal",
+            "a",
+            "block:b1",
+            "d",
+            "e",
+            parent(),
+            "stage1",
+            "exec1",
+            "stage2",
+            "exec2",
+            "stage3",
+            "exec3",
+            "tail",
+        ],
+        graph: {
+            blocks: [{ block: 1, kind: "exact-compress", omitted: ["b", "c"], consumed: [] }],
+            floor: [],
+            revisions: {},
+        },
+        selections: [selection(1, ["b", "c"])],
+    })
+    await commit(core, author(2), consumingUnitA(), consumes)
+    const tail = ["stage1", "exec1", "stage2", "exec2", "stage3", "exec3", "tail"]
+    await verify(core, ledger, "chain: overlapping second carrier, before third commit", {
+        ...LIVE_CONSUMER,
+        shape: ["goal", "block:b2", parent(), ...tail],
+    })
+    await commit(
+        core,
+        author(3),
+        [
+            omit("c-omit", "C", 2, 6, [], 3),
+            // This packet selects ONLY A's product. Its inherited O is not direct selection.
+            carrier("C", "a", "Product-only rewrite of the prior summary.", 3, 3, [2, 6], []),
+        ],
+        [
+            { by: "c-omit", ids: ["a-omit"] },
+            { by: "C", ids: ["A"] },
+        ],
+    )
+    await verify(core, ledger, "chain: product-only third carrier", {
+        shape: ["goal", "block:b3", parent(), ...tail],
+        graph: {
+            blocks: [
+                ...LIVE_CONSUMER.graph.blocks,
+                { block: 3, kind: "exact-compress", omitted: ALL_FIVE, consumed: [2] },
+            ],
+            floor: [],
+            revisions: {},
+        },
+        selections: [...LIVE_CONSUMER.selections!, selection(3, [])],
+        v1: {
+            floor: ALL_FIVE,
+            block: { id: 3, anchor: "a", summary: "Product-only rewrite of the prior summary." },
+        },
+    })
+    assert.deepEqual(await ownerRetire(core, ["C"]), [])
+    const retired: Expected = {
+        ...LIVE_CONSUMER,
+        shape: ["goal", "block:b2", parent(), ...tail],
+        graph: { ...LIVE_CONSUMER.graph, floor: ALL_FIVE },
+        v1: {
+            floor: ALL_FIVE,
+            block: { id: 2, anchor: "a", summary: "Summary of everything so far." },
+        },
+    }
+    await verify(core, ledger, "chain: C retired, A returns", retired)
+    await verify(coldCopy(core), ledger, "chain: C retired, cold reconstruction", retired)
+    ledger.same(
+        "chain: stored D intervals survive retirement/cold storage",
+        (await records(coldCopy(core)))
+            .filter((record) => record.kind === "carrier")
+            .map((record) => (record.meta as any).direct),
+        [[[3, 4]], [[2, 6]], []],
+    )
+    return ledger.finish()
+}
+
+async function overlappingHolds(hold: "user" | "task") {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    try {
+        const ledger = new Ledger(`8-${hold}. equal inherited O with ${hold}-held direct selection`)
+        const rows = historyRows(2)
+        rows[3] = row(4, "c", "synthetic", {
+            description: "Completed fixture callback",
+            text: "Synthetic callback C. ".repeat(20),
+            metadata: { source: "subagent", childID: "ses_retirement_child", state: "completed" },
+        })
+        const core = await setup(rows)
+        const all = ["a", "b", "c", "d"],
+            direct = hold === "user" ? ["b", "c", "d"] : ["a", "b", "d"]
+        const tuples =
+            hold === "user"
+                ? ([[3, 5]] as const)
+                : ([
+                      [2, 3],
+                      [5, 5],
+                  ] as const)
+        const cfg = config()
+        cfg.protectedUserMessages = true
+        cfg.tools.settings.protectedTools = ["task"]
+        cfg.tools.compress.protectedTools = ["task"]
+        await commit(core, author(1), [
+            omit("holds1-omit", "holds1", 2, 5, []),
+            carrier("holds1", "a", "First full selection.", 1, 1, [2, 5], [[2, 5]]),
+        ])
+        const shape1 = ["goal", "block:b1", "e", parent(), ...TWO_BATCHES]
+        await verify(
+            core,
+            ledger,
+            "holds: first full selection",
+            {
+                shape: shape1,
+                graph: {
+                    blocks: [{ block: 1, kind: "exact-compress", omitted: all, consumed: [] }],
+                    floor: [],
+                    revisions: {},
+                },
+                selections: [selection(1, all)],
+            },
+            { config: cfg },
+        )
+        await commit(
+            core,
+            author(2),
+            [
+                omit("holds2-omit", "holds2", 2, 5, [], 2),
+                carrier(
+                    "holds2",
+                    "a",
+                    "Replacement selection with inherited omissions.",
+                    2,
+                    2,
+                    [2, 5],
+                    tuples,
+                ),
+            ],
+            [
+                { by: "holds2-omit", ids: ["holds1-omit"] },
+                { by: "holds2", ids: ["holds1"] },
+            ],
+        )
+        const live: Expected = {
+            shape: ["goal", "block:b2", "e", parent(), ...TWO_BATCHES],
+            graph: {
+                blocks: [
+                    { block: 1, kind: "exact-compress", omitted: all, consumed: [] },
+                    { block: 2, kind: "exact-compress", omitted: all, consumed: [1] },
+                ],
+                floor: [],
+                revisions: {},
+            },
+            selections: [selection(1, all), selection(2, direct)],
+            v1: {
+                floor: all,
+                block: {
+                    id: 2,
+                    anchor: "a",
+                    summary: "Replacement selection with inherited omissions.",
+                },
+            },
+        }
+        await verify(core, ledger, "holds: second selection, both holds now enabled", live, {
+            config: cfg,
+        })
+        await verify(coldCopy(core), ledger, "holds: second selection, cold", live, { config: cfg })
+        ledger.same(
+            "holds: O cannot substitute for D even without output effects",
+            (await records(core)).find((record) => record.id === "holds2")!.meta,
+            carrier(
+                "holds2",
+                "a",
+                "Replacement selection with inherited omissions.",
+                2,
+                2,
+                [2, 5],
+                tuples,
+            ).meta,
+        )
+        await ownerRetire(core, ["holds2"])
+        await verify(
+            core,
+            ledger,
+            "holds: retiring replacement returns b1 with independent floor",
+            {
+                shape: shape1,
+                graph: {
+                    blocks: [{ block: 1, kind: "exact-compress", omitted: all, consumed: [] }],
+                    floor: all,
+                    revisions: {},
+                },
+                selections: [selection(1, all)],
+                v1: { floor: all, block: { id: 1, anchor: "a", summary: "First full selection." } },
+            },
+            { config: cfg },
+        )
+        return ledger.finish()
+    } finally {
+        restore()
+    }
+}
+
+/** R79's composed management witness, shared with the named physical-control tests. */
+export async function returnedBConsumption(
+    kind: "product-only" | "raw-range" | "anchor-only" | "partial-floor" | "partial-induced",
+) {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    try {
+        const ledger = new Ledger(
+            `R79 returned B ${kind}: native bind, compiler and population replay`,
+        )
+        const partial = kind === "partial-floor" || kind === "partial-induced"
+        const induced = kind === "partial-induced"
+        const source = historyRows(3)
+        if (partial) {
+            // This row is OUTSIDE A's old omission [2,6]. C's own applied omit is its only
+            // authority after a full-population downgrade, so A's floor cannot mask a loss.
+            source.push(
+                row(8, "later", "assistant", {
+                    content: [text("Later new findings. ".repeat(20))],
+                }),
+            )
+            source.sort((a, b) => a.seq - b.seq)
+        }
+        const parentRow = source.find((entry) => entry.message.id === id("parent"))!.message as any
+        const holdID = "call_holdR79"
+        if (induced) parentRow.content.find((part: any) => part.id === "call_hold").id = holdID
+        const parentRef = formatMessageRef(
+            source.findIndex((entry) => entry.message.id === id("parent")),
+        )
+        const preserveRef = `${parentRef}-${mintCallIdFragment(
+            holdID,
+            parentRow.content
+                .filter((part: any) => part.type === "tool")
+                .map((part: any) => part.id),
+        )}`
+        if (induced) assert.ok(parseCompoundRef(preserveRef), "mint a real compound preserve ref")
+        const args = {
+            topic: `returned B ${kind}`,
+            content: {
+                startId: "b1",
+                endId: partial
+                    ? formatMessageRef(
+                          source.findIndex((entry) => entry.message.id === id("later")),
+                      )
+                    : kind === "raw-range"
+                      ? "msg0003"
+                      : "b1",
+                summary:
+                    "The new conclusion preserves the established reasoning and remaining questions. ".repeat(
+                        4,
+                    ),
+            },
+            replace: ["b1"],
+            ...(induced ? { preserve: [preserveRef] } : {}),
+        }
+        if (kind === "product-only") {
+            // v1's b1..b1 range also encounters its visible raw anchor. Holding it proves
+            // unchanged PUBLIC refusal parity. The conditional product-only bind is then
+            // exercised through real queue staging + execute, not a fabricated public result.
+            const index = source.findIndex((row) => row.message.id === id("b"))
+            source[index] = {
+                ...source[index],
+                message: decodeRow({
+                    id: id("b"),
+                    type: "user",
+                    time: { created: 3 },
+                    text: "Bravo: the first findings. ".repeat(20),
+                }),
+            }
+        }
+        for (const row of source)
+            if (row.message.type === "assistant")
+                (row.message as any).tokens = structuredClone(nativeUsage)
+        const oldSummary = "Summary of the second exchange and its retained reasoning. ".repeat(20)
+        const storedB = `${oldSummary}\n\u003cicm-id\u003eb1\u003c/icm-id\u003e`
+        const stage1 = source.find((r) => r.message.id === id("stage1"))!.message as any
+        stage1.content[0].state.input = {
+            topic: "old B",
+            content: { startId: "msg0002", endId: "msg0003", summary: oldSummary },
+        }
+        const stage3 = source.find((r) => r.message.id === id("stage3"))!.message as any
+        stage3.content[0].state.input = structuredClone(args)
+        if (kind === "product-only")
+            stage3.content[0].state.content = [
+                text("Internal queue contract fixture; no public compress result"),
+            ]
+        const core = await setup(source)
+        const b = consumedUnitB()
+        ;(b.find((entry) => entry.kind === "carrier") as any).text = storedB
+        await commit(core, author(1), b)
+        await commit(core, author(2), consumingUnitA(), consumes)
+        await ownerRetire(core, ["A"])
+        const originalB = structuredClone(
+            core.drive.snapshot().entries.find((e) => e.record.id === "B")!.record,
+        )
+        const cfg = config()
+        cfg.protectedUserMessages = kind === "product-only" || partial
+        const owner = slot()
+        const domain: RecordCore = {
+            ...core.domain,
+            view: async (session, settings) => ({
+                ...(await core.domain.view(session, settings)),
+                population: { boundary: 3, skipped: [] },
+            }),
+        }
+        const before = await observe(core, "R79 returned B", { lo: 3, slot: owner, config: cfg })
+        ledger.states++
+        ledger.same(
+            "returned B equals Core before management",
+            signature(before.read.messages),
+            signature(before.core),
+        )
+        ledger.same(
+            "returned B is a legacy application projection",
+            before.read.basis.policyGraph.graph.records[0].kind,
+            "legacy-compress",
+        )
+        ledger.same(
+            "returned B has no applicable floor",
+            before.read.basis.policyGraph.graph.legacyCompressedMessageIds,
+            [],
+        )
+        const historicalB = before.read.basis.history.graph.records[0] as any
+        ledger.same("historical B keeps its genuine D", historicalB.removableMessageIds, [
+            id("b"),
+            id("c"),
+        ])
+        ledger.same("historical B keeps its genuine O", historicalB.omittedMessageIds, [
+            id("b"),
+            id("c"),
+        ])
+        // Same source metadata, strict v1 destination: exact B with empty O is STILL refused.
+        assert.throws(
+            () =>
+                readRecordGraph(
+                    before.read.basis.view,
+                    before.read.basis.mapped,
+                    2,
+                    policyRecords(before.read.basis.view, runtime),
+                ),
+            (error: unknown) =>
+                error instanceof CoreRecordReadRefusal &&
+                /missing from omittedMessageIds/.test(error.detail),
+        )
+
+        // Native rows are hand-shaped by this module, not mapRows/readRecordGraph. The only
+        // seeded policy fact is the literal legacy B + empty floor that R79 specifies.
+        const nativeRows = nativeMessages(source)
+        for (const message of nativeRows) {
+            message.info.sessionID = `ses_r79_${kind}`
+            for (const part of message.parts) part.sessionID = `ses_r79_${kind}`
+            if (message.info.role === "assistant")
+                message.info.tokens = structuredClone(nativeUsage)
+        }
+        const native = await nativeV1Harness(nativeRows)
+        native.config.protectedUserMessages = cfg.protectedUserMessages
+        native.seedLegacyBlock({ id: 1, anchorMessageId: id("b"), storedSummary: storedB }, [], 2)
+        if (induced) {
+            assert.equal(owner.policy!.messageRefs.byRawId.get(id("parent")), parentRef)
+            assert.equal(native.state.messageRefs.byRawId.get(id("parent")), parentRef)
+            assert.ok(native.state.toolIdList.includes(holdID))
+        }
+        const populationSignature = (messages: readonly any[], lo: number) =>
+            signature(messages.filter((message) => message.info.time.created >= lo)).map(
+                (message) => ({
+                    ...message,
+                    parts: message.parts.map((part: any) =>
+                        part.type === "tool" && /^call_(STAGE|EXEC)\d+$/.test((part as any).call)
+                            ? { ...part, output: "actual management replies asserted separately" }
+                            : part,
+                    ),
+                }),
+            )
+        ledger.same(
+            "independent native legacy B matches the current population",
+            populationSignature(native.render(), 3),
+            populationSignature(before.read.messages, 3),
+        )
+        // Stop a presentation-changing physical mutant BEFORE any subsequent handler runs.
+        ledger.finish()
+
+        const state = owner.policy!
+        Object.assign(state, {
+            sessionId: SESSION,
+            agentName: "build",
+            modelContextLimit: 20_000,
+            modelInputLimit: 20_000,
+        })
+        Object.assign(state.contextAwareness, {
+            activated: true,
+            managementPhaseActive: true,
+            lastTokenCount: 10_000,
+            usableCapacity: 20_000,
+        })
+        await establishExactOwningCurrency(
+            state,
+            before.read.rawMessages
+                .filter((m) => m.info.role === "assistant")
+                .map((m) => m.info.id),
+            nativeIdentity,
+        )
+        establishExactAcceptedReading(
+            state,
+            before.read.rawMessages.find((m) => m.info.id === id("exec3"))!,
+            nativeIdentity,
+        )
+        const nope = async (): Promise<never> => {
+            throw new Error("R79 fixture attempted a host/model call")
+        }
+        let finished: any
+        const writes: any[] = []
+        const writing: RecordCore = {
+            ...domain,
+            commit: async (session, input) => {
+                writes.push(structuredClone(input))
+                return domain.commit(session, input)
+            },
+        }
+        const captured = recordsToolBridge(writing, () => owner, cfg, logger, {
+            ...recordTestPolicy,
+            revalue: nope,
+        })
+        const context: any = {
+            client: { session: { messages: nope, prompt: nope }, tui: { showToast: nope } },
+            getState: () => state,
+            config: cfg,
+            logger,
+            workingDirectory: "",
+            ...captured,
+            commitPolicyGraph: async (input: any) => {
+                finished = structuredClone(input.projected.outputAuthority)
+                return captured.commitPolicyGraph(input)
+            },
+        }
+        const at = (executing: boolean) => ({
+            sessionID: SESSION,
+            messageID: id(executing ? "exec3" : "stage3"),
+            callID: executing ? "call_EXEC3" : "call_STAGE3",
+            agent: "build",
+            directory: "",
+            worktree: "",
+            abort: new AbortController().signal,
+            metadata() {},
+            ask: nope,
+        })
+        const settle = async (callID: string, value: unknown) => {
+            assert.equal(typeof value, "string")
+            const bodies = await core.domain.bodies(SESSION, undefined, { presented: false })
+            const part = (bodies as any[])
+                .flatMap((m) => m.content ?? [])
+                .find((p) => p.id === callID)
+            assert.ok(part)
+            part.state.content = [text(value as string)]
+            return value as string
+        }
+        let staged: string
+        let nativeReplies: { staged: string; executed: string } | undefined
+        if (kind === "product-only") {
+            const refusal = /Nothing to compress in range/
+            await assert.rejects(
+                () => createCompressTool(context).execute(args, at(false)),
+                refusal,
+            )
+            await assert.rejects(
+                () =>
+                    native.batch(
+                        args,
+                        { messageID: id("stage3"), callID: "call_STAGE3" },
+                        { messageID: id("exec3"), callID: "call_EXEC3" },
+                    ),
+                refusal,
+            )
+            assert.equal(state.stagedOps.length, 0)
+            assert.equal(native.state.stagedOps.length, 0)
+            assert.equal(writes.length, 0)
+            const view = await captured.readPolicyView(SESSION)
+            const authoredKey = resolveAuthoredKey(
+                view.rawMessages,
+                id("stage3"),
+                "compress",
+                "call_STAGE3",
+            )
+            assert.ok(authoredKey)
+            stageOperation(state, {
+                tool: "compress",
+                anchorMessageId: id("b"),
+                expandedSummary: args.content.summary,
+                consumedBlockIds: [1],
+                manageableToolIds: [],
+                manageableMessageIds: [],
+                preserveCallIds: [],
+                outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
+                authoredKey,
+                newSummaryTokens: 0,
+                liveRemoved: null,
+                plannedDelta: 0,
+                guardCurrentTurn: cfg.protectedUserMessages,
+                semanticGuard: {
+                    inRangeBlockCount: 1,
+                    carriedBlockCount: 0,
+                    replacedAny: true,
+                    inRangeBlockAnchors: [id("b")],
+                    authoredBodyEmpty: false,
+                },
+                origins: new Map(),
+            })
+            view.retainQueueBasis?.()
+            recomposeStagedPlan(
+                state,
+                view.rawMessages,
+                resolveQueueCurrencyIdentity(state, cfg, view.rawMessages),
+            )
+            staged = "internal queue contract; no public compress result"
+            nativeReplies = await native.productIntent(
+                id("b"),
+                args.content.summary,
+                { messageID: id("stage3"), callID: "call_STAGE3" },
+                { messageID: id("exec3"), callID: "call_EXEC3" },
+            )
+        } else
+            staged = await settle(
+                "call_STAGE3",
+                await createCompressTool(context).execute(args, at(false)),
+            )
+        assert.equal(state.stagedOps.length, 1, staged)
+        assert.equal(writes.length, 0, "stage cannot write a projection")
+        const executed = await settle(
+            "call_EXEC3",
+            await createExecuteTool(context).execute({}, at(true)),
+        )
+        assert.equal(state.stagedOps.length, 0, executed)
+        assert.equal(writes.length, 1, executed)
+        nativeReplies ??= await native.batch(
+            args,
+            { messageID: id("stage3"), callID: "call_STAGE3" },
+            { messageID: id("exec3"), callID: "call_EXEC3" },
+        )
+        assert.ok(nativeReplies.staged && nativeReplies.executed)
+        const expectedDirect = partial
+            ? [id("b"), id("d"), ...(induced ? [] : [id("parent")]), id("later")]
+            : kind === "product-only"
+              ? []
+              : kind === "raw-range"
+                ? [id("b"), id("c")]
+                : [id("b")]
+        const nativeC = native
+            .graph()
+            .records.find((record: any) => record.createdBlockId === 3) as any
+        ledger.same(
+            "native v1 actually made the required direct selection",
+            nativeC.removableMessageIds,
+            expectedDirect,
+        )
+        ledger.same(
+            "native v1 inherits no rows from legacy B",
+            [...nativeC.omittedMessageIds].sort(),
+            [...expectedDirect].sort(),
+        )
+        const c = writes[0].records.find((entry: any) => entry.kind === "carrier")
+        ledger.same(
+            "C stores its own D only",
+            c.meta.direct,
+            partial
+                ? [[3, 3], [5, 5], ...(induced ? [[8, 8]] : [[7, 8]])]
+                : kind === "product-only"
+                  ? []
+                  : [[3, kind === "raw-range" ? 4 : 3]],
+        )
+        ledger.same("C stays exact in durable storage", c.meta.kind, "exact-compress")
+        ledger.same(
+            "new C supersedes the existing B carrier ID",
+            writes[0].supersede.find((edge: any) => edge.by === c.id)?.ids,
+            ["B"],
+        )
+        ledger.same(
+            "no new legacy carrier or projection floor is persisted",
+            writes[0].records.filter(
+                (entry: any) =>
+                    entry.meta.kind === "legacy-compress" || entry.meta.kind === "floor",
+            ),
+            [],
+        )
+        ledger.same(
+            "B's stored body and D metadata never change",
+            core.drive.snapshot().entries.find((e) => e.record.id === "B")!.record,
+            originalB,
+        )
+        if (kind === "product-only")
+            ledger.same(
+                "product-only C writes no omit",
+                writes[0].records.filter((entry: any) => entry.kind === "omit"),
+                [],
+            )
+        if (partial) {
+            ledger.same(
+                "held c is NOT inherited through legacy B",
+                nativeC.omittedMessageIds.includes(id("c")),
+                false,
+            )
+            ledger.same(
+                "the outside-A later row is genuinely removed by native C",
+                nativeC.removableMessageIds.includes(id("later")),
+                true,
+            )
+        }
+        if (induced) {
+            ledger.same("native C retains the authored tool parent", nativeC.retainedMessageIds, [
+                id("parent"),
+            ])
+            ledger.same(
+                "native C's two sibling effects really survive",
+                nativeC.outputEffects
+                    .map((effect: any) => [effect.callId, effect.disposition])
+                    .sort(),
+                [
+                    ["call_edit", "surviving-revision"],
+                    ["call_read", "surviving-revision"],
+                ],
+            )
+            ledger.same(
+                "C stores both sibling revision records in its own unit",
+                writes[0].records
+                    .filter((entry: any) => entry.meta.source === "compress-induced")
+                    .map((entry: any) => [entry.target.callID, entry.kind, entry.unit === c.id])
+                    .sort(),
+                [
+                    ["call_edit", "dropItem", true],
+                    ["call_read", "replace", true],
+                ],
+            )
+        }
+        const durableAfterApplication = structuredClone(core.drive.snapshot().entries)
+
+        // Product evidence is historical, even when the finished graph contains legacy B.
+        const featureOn = structuredClone(cfg)
+        featureOn.tools.settings.appliedCallPlaceholders = true
+        const plan = planApplicationAppliedCalls(
+            before.read.basis,
+            { graph: finished, regions: {}, state: owner.ownerState },
+            featureOn,
+            {
+                kind: "test-characters",
+                count: (value) => value.length,
+                countBatch: (values) => values.join(" ").length,
+            },
+            author(3),
+        )
+        const placeholder = plan.records.find((entry) => entry.target.callID === "call_STAGE1")
+        assert.ok(
+            placeholder,
+            "historical B must win over the legacy projection for applied-call evidence",
+        )
+        ledger.same(
+            "B's historical application remains b1",
+            (placeholder.value as any).content.summary,
+            "[Applied as block b1; summary text omitted]",
+        )
+
+        const compare = async (host: Fake, label: string, lo?: number) => {
+            const seen = await observe(host, label, {
+                ...(lo === undefined ? {} : { lo }),
+                config: cfg,
+                slot: host === core ? owner : slot(),
+            })
+            ledger.states++
+            ledger.same(
+                `${label}: ICM equals Core`,
+                signature(seen.read.messages),
+                signature(seen.core),
+            )
+            ledger.same(
+                `${label}: independent native-v1 presentation`,
+                populationSignature(seen.read.messages, lo ?? 0),
+                populationSignature(native.render(), lo ?? 0),
+            )
+            const own = seen.read.basis.history.graph.records.find(
+                (record) =>
+                    record.kind !== "recorded-v6-exact-compress" && record.createdBlockId === 3,
+            ) as any
+            ledger.same(
+                `${label}: historical C D matches native`,
+                own.removableMessageIds,
+                nativeC.removableMessageIds,
+            )
+            ledger.same(
+                `${label}: historical C O matches native`,
+                [...own.omittedMessageIds].sort(),
+                [...nativeC.omittedMessageIds].sort(),
+            )
+            const index = readAppliedCallEvidence(
+                seen.read.basis.view,
+                seen.read.basis.mapped,
+                new Map(),
+            )
+            const authorKey = historicalB.authoredKey
+            ledger.same(
+                `${label}: historical B application index survives`,
+                index.get(`${authorKey.messageId}\0${authorKey.partId}\0${authorKey.callId}`)
+                    ?.compressBlockId,
+                1,
+            )
+            if (partial) {
+                const activeC = seen.read.basis.policyGraph.graph.records.find(
+                    (record: any) => record.createdBlockId === 3,
+                )!
+                ledger.same(
+                    `${label}: C re-projects without rewriting its historical identity`,
+                    activeC.kind,
+                    lo === undefined ? "legacy-compress" : "exact-compress",
+                )
+                ledger.same(
+                    `${label}: C's outside-A row stays hidden`,
+                    seen.read.messages.some((message) => message.info.id === id("later")),
+                    false,
+                )
+                if (lo === undefined)
+                    ledger.same(
+                        `${label}: projection-only floor retains C's unique outside-A omission`,
+                        seen.read.basis.policyGraph.graph.legacyCompressedMessageIds.includes(
+                            id("later"),
+                        ),
+                        true,
+                    )
+                if (induced)
+                    ledger.same(
+                        `${label}: surviving revisions follow the current owner projection`,
+                        ["call_read", "call_edit"].map((callID) =>
+                            seen.read.basis.policyGraph.graph.outputs.revisions[
+                                callID
+                            ].revisions.map((revision) => revision.commit.kind),
+                        ),
+                        [
+                            [lo === undefined ? "legacy-unanchored" : "tool-call"],
+                            [lo === undefined ? "legacy-unanchored" : "tool-call"],
+                        ],
+                    )
+            }
+            return seen
+        }
+        await compare(core, "C in returned-B population", 3)
+        await compare(coldCopy(core), "C cold in returned-B population", 3)
+        native.state.outputAuthority.legacyCompressedMessageIds = ALL_FIVE.map(id)
+        await compare(core, "C after returning to full population")
+        await compare(coldCopy(core), "C cold in full population")
+        native.state.outputAuthority.legacyCompressedMessageIds = []
+        await compare(core, "C after re-entering returned-B population", 3)
+        if (partial)
+            ledger.same(
+                "population changes never persist a projection or rewrite historical evidence",
+                core.drive.snapshot().entries,
+                durableAfterApplication,
+            )
+        return ledger.finish()
+    } finally {
+        restore()
+    }
+}
+
 export const retirementSubcases: RetirementSubcase[] = [
     { name: "1. omit-only ICM unit", run: omitOnly },
     { name: "2. Q-AF As-only unit", run: asOnly },
@@ -1119,4 +1983,30 @@ export const retirementSubcases: RetirementSubcase[] = [
         run: revertAndContrast,
     },
     { name: "N1. live masked carrier outside the population", run: maskedCarrierOutsidePopulation },
+    { name: "7. chained direct overlap and product-only third selection", run: threeCarrierChain },
+    {
+        name: "8-user. inherited omissions overlap a user-held direct selection",
+        run: () => overlappingHolds("user"),
+    },
+    {
+        name: "8-task. inherited omissions overlap a Task-held direct selection",
+        run: () => overlappingHolds("task"),
+    },
+    {
+        name: "R79 returned B conditional product-only queue consumption",
+        run: () => returnedBConsumption("product-only"),
+    },
+    { name: "R79 returned B raw-range consumption", run: () => returnedBConsumption("raw-range") },
+    {
+        name: "R79 returned B anchor-only public consumption",
+        run: () => returnedBConsumption("anchor-only"),
+    },
+    {
+        name: "R79 partial-unit C keeps an outside-A omission in its projection floor",
+        run: () => returnedBConsumption("partial-floor"),
+    },
+    {
+        name: "R79 partial-unit C retains induced sibling revisions after legacy downgrade",
+        run: () => returnedBConsumption("partial-induced"),
+    },
 ]

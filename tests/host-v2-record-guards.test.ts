@@ -307,7 +307,7 @@ const outputRecord = (): CoreRecord => ({
     target: { messageID: mid("body"), callID: "call_BODY123" },
     value: "reduced product",
     meta: {
-        v: 1,
+        v: 2,
         kind: "tool",
         source: "extract-distill",
         form: "extract-distill",
@@ -322,7 +322,7 @@ function unitRecords(): CoreRecord[] {
             kind: "omit",
             intervals: [{ lo: 3, hi: 3 }],
             unit: "carrier",
-            meta: { v: 1, kind: "exact-compress", executor: "call_EXEC2" },
+            meta: { v: 2, kind: "exact-compress", executor: "call_EXEC2" },
         },
         {
             id: "carrier",
@@ -330,12 +330,13 @@ function unitRecords(): CoreRecord[] {
             anchor: mid("target"),
             text: "summary\n<icm-id>b1</icm-id>",
             meta: {
-                v: 1,
+                v: 2,
                 kind: "exact-compress",
                 blockId: 1,
                 authored: { seq: 5, callId: "call_COMPRESS" },
                 executor: "call_EXEC2",
                 range: { startSeq: 3, endSeq: 3 },
+                direct: [[3, 3]],
                 preserve: [],
                 effects: [],
             },
@@ -512,7 +513,8 @@ test("reader exact-unit contracts: required identities, dangling edge, and no le
     assert.deepEqual(good.graph.legacyCompressedMessageIds, [])
     assert.deepEqual((good.graph.records[0] as any).omittedMessageIds, [mid("target")])
     for (const [field, detail] of [
-        ["blockId", /ICM carrier identity missing/],
+        ["blockId", /blockId/],
+        ["direct", /direct/],
         ["authored", /ICM exact carrier lacks staging call/],
         ["range", /ICM compress range missing/],
     ] as const) {
@@ -530,7 +532,7 @@ test("reader exact-unit contracts: required identities, dangling edge, and no le
             kind: "hideCarrier",
             carrier: "carrier",
             meta: {
-                v: 1,
+                v: 2,
                 kind: "block-removal",
                 blockId: 2,
                 authored: { seq: 5, callId: "call_PRUNE" },
@@ -584,6 +586,70 @@ test("compiler preflight contracts: invalid finished fingerprint and changed exa
                 ),
         )
         assert.equal(commits, 0, "preflight failure never reaches Core.commit")
+    }
+})
+
+test("R78 direct intervals bridge absent event seqs, but never an existing unselected row", async () => {
+    for (const keep of [false, true]) {
+        const base = rows()
+        const h = await fixture([
+            row(0, "goal", "user", { text: "goal" }),
+            row(1, "target", "synthetic", { text: "first direct row" }),
+            ...(keep ? [row(3, "kept", "synthetic", { text: "unselected row" })] : []),
+            row(4, "second", "synthetic", { text: "second direct row" }),
+            ...base.filter((entry) => entry.seq >= 5),
+        ])
+        const selected = [mid("target"), mid("second")]
+        const finished = finishExact(h, selected)
+        let installed!: Awaited<ReturnType<typeof commitFinishedGraph>>
+        await assert.doesNotReject(async () => {
+            installed = await commitFinishedGraph(
+                h.core.domain,
+                SESSION,
+                h.slot,
+                h.basis,
+                finished,
+                author,
+                { revalue: nope },
+            )
+        })
+        assert.equal(installed.result.ok, true)
+        const carrier = installed.compiled.records.find((record) => record.kind === "carrier")!
+        assert.deepEqual(
+            (carrier.meta as any).direct,
+            keep
+                ? [
+                      [1, 1],
+                      [4, 4],
+                  ]
+                : [[1, 4]],
+        )
+        const cold = await coldParity(h.core)
+        const rebuilt = cold.basis.history.graph.records[0] as any
+        assert.deepEqual(rebuilt.removableMessageIds, selected)
+        assert.deepEqual(rebuilt.selectedSourceMessageIds, selected)
+        assert.equal(
+            cold.messages.some((message) => message.info.id === mid("kept")),
+            keep,
+        )
+        const CHILD = `ses_sparse_direct_${keep}` as typeof SESSION
+        const copied = h.core.drive.fork({
+            sessionID: CHILD,
+            eventID: `evt_sparse_${keep}`,
+            through: 8,
+        })
+        const fork = createFake([], { sessionID: CHILD, snapshot: copied.snapshot })
+        const policy = newSlot()
+        policy.policy!.sessionId = CHILD
+        let read!: Awaited<ReturnType<typeof readPolicyView>>
+        await assert.doesNotReject(async () => {
+            read = await readPolicyView(fork.domain, CHILD, policy, cfg(), logger)
+        })
+        const remap = new Map(copied.event.rows)
+        assert.deepEqual(
+            (read.basis.history.graph.records[0] as any).removableMessageIds,
+            selected.map((id) => remap.get(id as any)),
+        )
     }
 })
 

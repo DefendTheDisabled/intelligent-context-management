@@ -19,7 +19,7 @@ import { commitIcmV2State, encodeIcmV2StateForSession } from "../state-commit"
 import { spliceShellBody } from "../shell-rows"
 import { isSummaryCompaction } from "../source"
 import type { CoreAuthor, CoreCommit, CoreRecord, CoreResult, CoreView, RecordCore } from "./types"
-import type { IcmRecordMeta } from "./meta"
+import { ICM_RECORD_META_VERSION, type IcmRecordMeta } from "./meta"
 import { CorePreInstallRefusal } from "./errors"
 import type { AppliedCallPlan } from "../applied-calls"
 import {
@@ -188,7 +188,7 @@ export function compileRecordChange(
                     kind: "hideCarrier",
                     carrier,
                     meta: {
-                        v: 1,
+                        v: ICM_RECORD_META_VERSION,
                         kind: "block-removal",
                         blockId: record.createdBlockId,
                         authored: stage,
@@ -203,13 +203,29 @@ export function compileRecordChange(
         units.push({ carrier, records: members })
         unitMembers.set(carrier, members)
         const meta: IcmRecordMeta = {
-            v: 1,
+            v: ICM_RECORD_META_VERSION,
             kind: record.kind,
             blockId: record.createdBlockId,
             ...(stage ? { authored: stage } : {}),
         }
         let anchor = record.anchorMessageId as SessionMessage.ID
         if (record.kind === "exact-compress") {
+            meta.direct = []
+            const directSeqs = new Set(record.removableMessageIds.map(seq))
+            let run: [number, number] | undefined
+            // Seq is an event address: absent integers are not rows and do not split a run.
+            // An existing unselected row does, including a folded companion or control row.
+            for (const row of basis.view.rows) {
+                if (!directSeqs.has(row.seq)) {
+                    run = undefined
+                    continue
+                }
+                if (run) run[1] = row.seq
+                else {
+                    run = [row.seq, row.seq]
+                    meta.direct.push(run)
+                }
+            }
             const hiddenSummaries = record.omittedMessageIds.filter((id) => summaries.has(id))
             const selected = [
                 ...record.selectedSourceMessageIds,
@@ -247,7 +263,10 @@ export function compileRecordChange(
                         field: "text",
                         target: { messageID: id as SessionMessage.ID },
                         value: "",
-                        meta: { v: 1, kind: "exact-compress" } satisfies IcmRecordMeta,
+                        meta: {
+                            v: ICM_RECORD_META_VERSION,
+                            kind: "exact-compress",
+                        } satisfies IcmRecordMeta,
                     },
                     carrier,
                 )
@@ -306,7 +325,10 @@ export function compileRecordChange(
                         kind: "omit",
                         intervals: [{ lo, hi }],
                         keep,
-                        meta: { v: 1, kind: "exact-compress" } satisfies IcmRecordMeta,
+                        meta: {
+                            v: ICM_RECORD_META_VERSION,
+                            kind: "exact-compress",
+                        } satisfies IcmRecordMeta,
                     },
                     carrier,
                 )
@@ -348,7 +370,7 @@ export function compileRecordChange(
                         row.seq >= lo && row.seq <= hi && (row.keepOnly || !omitted.has(row.id)),
                 )
                 .map((row) => row.id as SessionMessage.ID),
-            meta: { v: 1, kind: "floor" },
+            meta: { v: ICM_RECORD_META_VERSION, kind: "floor" },
         })
     }
     for (const [callId, stream] of Object.entries(finished.graph.outputs.revisions)) {
@@ -373,7 +395,7 @@ export function compileRecordChange(
             )
                 throw new Error("ICM compiler induced revision has no new owner")
             const meta: IcmRecordMeta = {
-                v: 1,
+                v: ICM_RECORD_META_VERSION,
                 kind: "tool",
                 source: revision.source ?? "prune",
                 form:
@@ -509,7 +531,7 @@ export function compileRecordChange(
                     product +
                     part.text.slice(classification.value.bodyEnd),
                 meta: {
-                    v: 1,
+                    v: ICM_RECORD_META_VERSION,
                     kind: "region",
                     authored: authored(revision.authoredKey),
                     source: revision.source,

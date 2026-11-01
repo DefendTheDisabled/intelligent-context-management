@@ -143,7 +143,7 @@ test("reader F5: carrier-less floor omits fold both imported physical targets to
                 id: "folded-floor",
                 kind: "omit",
                 intervals: [{ lo: 3, hi: 4 }],
-                meta: { v: 1, kind: "floor" },
+                meta: { v: 2, kind: "floor" },
             },
         ],
     })
@@ -646,7 +646,7 @@ test("T-PV-7/10 prepared holes and tail growth share v1 chronology without count
                 id: "prepared-hole",
                 kind: "omit",
                 intervals: [{ lo: 12, hi: 12 }],
-                meta: { v: 1, kind: "floor" },
+                meta: { v: 2, kind: "floor" },
             },
         ],
     })
@@ -1082,7 +1082,7 @@ test("T-SHELL prune/distill compile only the body, price the joined string, and 
         assert.deepEqual(
             { ...(record.meta as object), executor: undefined },
             {
-                v: 1,
+                v: 2,
                 kind: "tool",
                 source: operation,
                 form: operation,

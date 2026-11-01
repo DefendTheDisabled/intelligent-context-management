@@ -70,7 +70,7 @@ const metaKind = (record: CoreRecord): unknown =>
     (record as { meta?: { kind?: unknown } }).meta?.kind
 const appliedRecords = (batch: CoreCommit) =>
     batch.records.filter((record) => metaKind(record) === "applied-call")
-const appliedMeta = { v: 1, kind: "applied-call", counter: "fixture-characters", basis: "token" }
+const appliedMeta = { v: 2, kind: "applied-call", counter: "fixture-characters", basis: "token" }
 
 /** The real tool path of host-v2-tool-bridge.test.ts, with every seam of the bridge observable. */
 async function kernelCase(options: CaseOptions = {}) {
