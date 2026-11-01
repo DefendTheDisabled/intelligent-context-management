@@ -833,6 +833,7 @@ test("T-LIFE: surviving/stale-epoch invoker, session shell and queue pruning wit
         sessionID: SESSION,
         boundary: 8,
         deletedAssistantIDs: [],
+        droppedSyntheticIDs: [],
     })
     assert.ok(h.owner.sessions.get(SESSION)!.ownerState.initControlRecord)
     const entry = h.owner.sessions.get(SESSION)!
@@ -907,7 +908,7 @@ test("T-LIFE: compaction resets policy only; records, labels and high-water cont
     assert.equal(entry.ownerState.managementCycleCount, 5)
     assert.equal(entry.ownerState.resetCount, 4)
     assert.equal(entry.ownerState.activated, true)
-    assert.equal(entry.ownerState.accumulationEpochStart, 8)
+    assert.equal(entry.ownerState.accumulationAnchor, null)
 })
 
 test("T-LIFE: invoker is exact by seq, source class and call ID; capacity phase is not orphan-closed", async () => {
@@ -936,6 +937,7 @@ test("T-LIFE: invoker is exact by seq, source class and call ID; capacity phase 
             sessionID: SESSION,
             boundary: 8,
             deletedAssistantIDs: [],
+            droppedSyntheticIDs: [],
         })
         assert.equal(
             entry.ownerState.initControlRecord,
@@ -1259,6 +1261,7 @@ test("M-2: lifecycle uses fresh K-8 values as well as the fresh CAS base", async
         sessionID: SESSION,
         boundary: 100,
         deletedAssistantIDs: [],
+        droppedSyntheticIDs: [],
     })
     const state = decodeIcmV2State((await h.core.domain.view(SESSION, { presented: false })).state)
     assert.equal(state.blockLabelHighWater, 80)
@@ -1409,6 +1412,7 @@ test("N-3: revert after a missed fork callback still repairs the surviving invok
         sessionID: forked.event.sessionID,
         boundary: 8,
         deletedAssistantIDs: [],
+        droppedSyntheticIDs: [],
     })
     const entry = child.owner.sessions.get(forked.event.sessionID)!
     assert.equal(

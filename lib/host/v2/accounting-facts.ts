@@ -5,9 +5,14 @@ import { restoreRetirementFacts } from "./restoration-facts"
 import { guardRemovalApplication, type ScopedRemovalAccounting } from "../../accounting/removal-guard"
 import { observeLabelTemplate, type LabelTemplateObservation } from "./labels"
 import { decodeIcmV2State, type IcmV2State } from "./state"
+import { admitIcmV2Reading } from "./loaded-state"
+import { stableCanonicalJson } from "../../state/fingerprints"
 
 type Commit = View["commits"][number]
-export type AccountingCommitFact = Pick<Commit, "revision" | "authorSeq" | "delta" | "deltaStale">
+export type AccountingCommitFact = Pick<Commit, "revision" | "authorSeq" | "delta" | "deltaStale"> & {
+    /** Same-source, memoized alternate-counter prices; never raw/rendered bodies. */
+    readonly valuations?: readonly AccountingDelta[]
+}
 export interface CarrierFact {
     readonly id: string
     readonly anchorSeq: number
@@ -16,6 +21,8 @@ export interface CarrierFact {
 /** ICM-owned authority, not a cache of rows, bodies, eligibility or a policy view. */
 export interface AccountingFacts {
     expectedRevision: number
+    /** Conservative presentation watermark; explained state-only writes leave it unchanged. */
+    presentationRevision?: number
     commits: Map<number, AccountingCommitFact>
     carriers: Map<string, CarrierFact>
     retired: Set<string>
@@ -28,14 +35,18 @@ export interface AccountingFacts {
     effects?: Map<string, { readonly revision: number; readonly target: RestoredTarget }>
     /** Admission hint only. The authoritative pull supplies every head/transition. */
     appliedRevision?: number
+    appliedIDs?: Set<string>
+    fork?: View["fork"]
 }
 export interface AccountingSlot {
     accounting: AccountingFacts | null
     policy: SessionState | null
-    ownerState: { accumulationEpochStart: number | null }
 }
 export type AccountingCore = Pick<ContextDomain, "view" | "readings">
 export const knownWindow = (value: number): boolean => Number.isFinite(value) && value > 0
+/** A sent load may precede our own context-hook K8 write without its bytes changing. */
+export const sameAccountingPresentation = (facts: AccountingFacts | null | undefined, revision: number): facts is AccountingFacts =>
+    !!facts && revision <= facts.expectedRevision && (facts.presentationRevision ?? facts.expectedRevision) <= revision
 export function observeAccountingTemplate(facts: AccountingFacts, template: LabelTemplate | null, revision: number, state?: unknown): void {
     facts.template = observeLabelTemplate(facts.template, template, revision)
     if (state !== undefined) {
@@ -57,25 +68,25 @@ export function readingCount(reading: Reading): number {
     const { input, output, cache } = reading.tokens
     return input + output + cache.read + cache.write
 }
-/** CP §2.14: positive reading deltas, not per-step persistence or a restored phase. */
-export function deriveAccumulation(readings: readonly Reading[], epoch: number | null): number {
-    let previous: number | undefined, total = 0
-    for (const reading of [...readings].sort((a, b) => a.seq - b.seq)) {
-        const count = readingCount(reading)
-        if (previous !== undefined && (epoch === null || reading.seq > epoch))
-            total += Math.max(0, count - previous)
-        previous = count
-    }
-    return total
-}
 export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
     const commits = new Map<number, AccountingCommitFact>()
-    for (const commit of view.commits) commits.set(commit.revision, {
+    for (const commit of view.commits) {
+        const old = slot.accounting?.commits.get(commit.revision)
+        const stamp = (c: AccountingCommitFact) => [c.authorSeq ?? null, JSON.parse(JSON.stringify(c.delta ?? null)), c.deltaStale]
+        const corrections = (items: Iterable<AccountingCommitFact>) => [...items].filter((item) =>
+            object(item.delta) && item.delta.correctsRevision === commit.revision).map(stamp)
+        const unchanged = old?.valuations?.length && stableCanonicalJson(stamp(old)) === stableCanonicalJson(stamp(commit)) &&
+            stableCanonicalJson(corrections(slot.accounting!.commits.values())) === stableCanonicalJson(corrections(view.commits))
+        commits.set(commit.revision, {
         revision: commit.revision, authorSeq: commit.authorSeq,
         delta: commit.delta, deltaStale: commit.deltaStale,
-    })
+        ...(unchanged && old.valuations ? { valuations: old.valuations } : {}),
+        })
+    }
     slot.accounting = {
         expectedRevision: view.revision,
+        presentationRevision: view.revision,
+        fork: view.fork,
         commits,
         carriers: new Map(view.records.flatMap((record) => record.kind === "carrier" &&
             !record.retired && record.anchorSeq !== undefined ? [[record.id, {
@@ -85,6 +96,7 @@ export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
         restorations: [],
         appliedRevision: Math.max(0, ...view.records.filter((entry) => (entry.meta as any)?.kind === "applied-call")
             .flatMap((entry) => [entry.createdSeq, entry.retired?.rev ?? 0])),
+        appliedIDs: new Set(view.records.filter((entry) => (entry.meta as any)?.kind === "applied-call").map((entry) => entry.id)),
         effects: new Map(view.records.flatMap((entry) => {
             const record = entry.record
             if (entry.retired || entry.masked || (entry.meta as any)?.kind === "applied-call" ||
@@ -98,10 +110,12 @@ export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
 export async function ensureAccountingFacts(
     core: AccountingCore, slot: AccountingSlot, facts: PreRenderFacts,
     debug: (message: string, detail?: unknown) => void,
+    current?: () => boolean,
 ): Promise<View | undefined> {
     const old = slot.accounting
+    const reading = admitIcmV2Reading(old ?? {}, facts.reading)
     const regressed = old?.prunedThrough !== undefined &&
-        (facts.reading?.revision === undefined || facts.reading.revision < old.prunedThrough)
+        (reading?.revision === undefined || reading.revision < old.prunedThrough)
     if (old?.expectedRevision === facts.revision && !regressed) return
     // A delta-only commit list cannot prove which commits a missed revert deleted.
     // This remains the same ONE rare metadata read; replacement needs its full list.
@@ -111,20 +125,21 @@ export async function ensureAccountingFacts(
     const view = await core.view(facts.sessionID, {
         presented: false, bodies: true, boundary: facts.model,
     })
-    refreshAccountingFacts(slot, view)
-    slot.accounting!.reasoning = old?.reasoning
-    slot.accounting!.template = old?.template
-    observeAccountingTemplate(slot.accounting!, view.template, view.revision, view.state)
-    await restoreRetirementFacts(slot.accounting!, view, facts.reading)
+    const draft = { accounting: old, policy: slot.policy }
+    refreshAccountingFacts(draft, view)
+    draft.accounting!.reasoning = old?.reasoning
+    draft.accounting!.template = old?.template
+    observeAccountingTemplate(draft.accounting!, view.template, view.revision, view.state)
+    await restoreRetirementFacts(draft.accounting!, view, admitIcmV2Reading(view, facts.reading))
     if (old) debug("ICM accounting revision refresh", {
         expected: old.expectedRevision, observed: facts.revision, loaded: view.revision,
     })
     else if (slot.policy) {
-        const readings = await core.readings(facts.sessionID, {})
-        slot.policy.accumulationCounter = deriveAccumulation(readings, slot.ownerState.accumulationEpochStart)
-        slot.accounting!.reasoning = new Map(readings.map((reading) => [reading.assistantMessageID, reading.tokens.reasoning]))
-        slot.policy.accumulationNeedsDerive = false
+        const readings = (await core.readings(facts.sessionID, {})).map((reading) => admitIcmV2Reading(view, reading)!)
+        draft.accounting!.reasoning = new Map(readings.map((reading) => [reading.assistantMessageID, reading.tokens.reasoning]))
     }
+    if (current && !current()) throw new Error("ICM accounting preparation was superseded")
+    slot.accounting = draft.accounting
     return view
 }
 /** The caller supplies its known author/anchor facts from the invocation's own read.
@@ -140,6 +155,10 @@ export function observeAccountingCommit(
     if (commit.base !== facts.expectedRevision) return // Never step over an unobserved Core change.
     facts.expectedRevision = commit.revision
     facts.commits.set(commit.revision, commit)
+    if (object(commit.delta) && typeof commit.delta.correctsRevision === "number") {
+        const corrected = facts.commits.get(commit.delta.correctsRevision)
+        if (corrected) facts.commits.set(corrected.revision, { ...corrected, valuations: undefined })
+    }
     for (const carrier of carriers) facts.carriers.set(carrier.id, carrier)
     for (const id of retired) {
         facts.carriers.delete(id)
@@ -189,7 +208,7 @@ export function pricedAccountingCommit(facts: AccountingFacts, revision: number,
     for (const commit of [...facts.commits.values()].sort((a, b) => a.revision - b.revision))
         if (!commit.deltaStale && object(commit.delta) && commit.delta.correctsRevision === revision)
             result = accountingDelta(commit.delta.value, counter)
-    return result
+    return result ?? value?.valuations?.find((delta) => delta.counter === counter) ?? null
 }
 export function assertAccountingReading(facts: AccountingFacts, reading: Reading | undefined): void {
     if (reading?.revision !== undefined && facts.prunedThrough !== undefined &&
@@ -209,20 +228,20 @@ export function pruneAccountingFacts(facts: AccountingFacts, reading: Reading | 
     facts.prunedThrough = reading.revision
 }
 /** Corrections replace the original valuation at its revision; never add a second credit. */
-export function creditAfterReading(facts: AccountingFacts, reading: Reading | undefined, counter?: string): AccountingDelta {
+export function creditAfterReading(facts: AccountingFacts, reading: Reading | undefined, counter?: string, afterRevision?: number, base?: number): AccountingDelta {
     assertAccountingReading(facts, reading)
     const result = { total: 0, pre: 0, post: 0 }
     if (reading?.revision === undefined) return result
     const corrections = new Map<number, AccountingDelta>()
     for (const commit of [...facts.commits.values()].sort((a, b) => a.revision - b.revision))
-        if (object(commit.delta) && typeof commit.delta.correctsRevision === "number") {
+        if (!commit.deltaStale && object(commit.delta) && typeof commit.delta.correctsRevision === "number") {
             const value = accountingDelta(commit.delta.value, counter)
             if (value) corrections.set(commit.delta.correctsRevision, value)
         }
     for (const commit of [...facts.commits.values()].sort((a, b) => a.revision - b.revision)) {
-        if (commit.revision <= reading.revision) continue
-        const value = corrections.get(commit.revision) ??
-            (commit.deltaStale ? null : accountingDelta(commit.delta, counter))
+        if (commit.revision <= Math.max(reading.revision, afterRevision ?? 0)) continue
+        const value = counter === undefined ? corrections.get(commit.revision) ??
+            (commit.deltaStale ? null : accountingDelta(commit.delta)) : pricedAccountingCommit(facts, commit.revision, counter)
         if (!value) continue // An unvalued/stale effect never earns invented credit.
         const scoped = value.scopes?.find((scope) => scope.assistantMessageID === reading.assistantMessageID && scope.revision === reading.revision)
         result.total += value.total
@@ -232,7 +251,7 @@ export function creditAfterReading(facts: AccountingFacts, reading: Reading | un
         // the same v1 guard against that reading's actual D, not the older D
         // available when the future cut was valued. Metadata is numeric only.
         const pre = scoped?.removal && scoped.restoration ? guardRemovalApplication(
-            Math.max(0, readingCount(reading) - result.pre) + scoped.restoration.before,
+            Math.max(0, (base ?? readingCount(reading)) - result.pre) + scoped.restoration.before,
             scoped.beforePost ?? 0, scoped.removal,
         ).preDelta + scoped.restoration.after - scoped.restoration.before :
             scoped?.pre ?? (value.scopes ? Math.min(0, value.pre) : value.pre)

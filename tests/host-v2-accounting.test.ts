@@ -7,12 +7,13 @@ import { createSessionState } from "../lib/state/state"
 import { getCapacityThresholdPct } from "../lib/state/context-count"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import {
-    bindCapacity, knownWindow, ensureAccountingFacts, deriveAccumulation,
+    bindCapacity, knownWindow, ensureAccountingFacts,
     observeAccountingCommit, creditAfterReading,
     observeStateOnlyAccountingCommit,
     pruneAccountingFacts, refreshAccountingFacts,
 } from "../lib/host/v2/accounting-facts"
 import type { Reading } from "../lib/host/v2/owner-contract"
+import { resumeAccumulation } from "../lib/host/v2/state"
 import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorations"
 
 const reading = (seq: number, input: number, revision?: number): Reading => ({
@@ -98,11 +99,10 @@ test("T-ACC corrections: correction replaces original, never earns a second cred
     assert.deepEqual(creditAfterReading(value.accounting, reading(10, 100, 1)), { total: 20, pre: 18, post: 2 })
     assert.equal(creditAfterReading(value.accounting, reading(10, 100, 2)).total, 0)
 })
-test("T-ACC restart: positive reading deltas rederive without writes or phase restoration", () => {
-    const readings = [reading(1, 100), reading(2, 150), reading(3, 125), reading(4, 180)]
-    assert.equal(deriveAccumulation(readings, null), 105)
-    assert.equal(deriveAccumulation(readings, 2), 55)
-    assert.equal(deriveAccumulation([], null), 0)
+test("T-ACC restart: token anchor rebuild is not a row-sequence accumulation", () => {
+    assert.deepEqual(resumeAccumulation(75, 180), { counter: 105, anchor: 75 })
+    assert.deepEqual(resumeAccumulation(200, 180), { counter: 0, anchor: 200 })
+    assert.deepEqual(resumeAccumulation(null, 180), { counter: 0, anchor: 180 })
 })
 
 test("T-ACC own commit: a mismatched base cannot hide an intervening Core revision", () => {

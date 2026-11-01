@@ -9,7 +9,7 @@ import { rebuildStagedPrimaryTargets } from "../../state/staged-queue"
 import type { IcmV2SessionState, IcmV2QueueBasis, IcmV2ShellResultSpan } from "./session-state"
 import { createIcmV2SessionState } from "./session-state"
 import { encodeIcmV2State, type IcmV2State } from "./state"
-import { loadIcmV2State } from "./loaded-state"
+import { admitIcmV2Reading, loadIcmV2State } from "./loaded-state"
 import { commitIcmV2State } from "./state-commit"
 import type { ContextDomain, LifecycleEvent, View, CommitResult, Reading } from "./owner-contract"
 
@@ -35,6 +35,8 @@ export function restorePolicyHistory(state: IcmV2State, sessionID: Session.ID): 
     const policy = createSessionState()
     policy.sessionId = sessionID
     applyPolicyHistory(policy, state)
+    policy.accumulationAnchor = state.accumulationAnchor ?? undefined
+    policy.accumulationNeedsDerive = state.accumulationAnchor !== null
     return policy
 }
 
@@ -193,7 +195,7 @@ export function createIcmV2Lifecycle<
                 }
             }
             if (event.type === "fork" || event.type === "reconcile") {
-                logNonCreditingReadings(await context.readings(sessionID, {}), options.log)
+                logNonCreditingReadings((await context.readings(sessionID, {})).map((reading) => admitIcmV2Reading(view, reading)!), options.log)
             }
             if (event.type === "fork" || event.type === "reconcile" || event.type === "revert") {
                 invoker = await repairInvoker(sessionID, next, view)

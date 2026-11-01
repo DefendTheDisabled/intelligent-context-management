@@ -1,5 +1,7 @@
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
+import { loadIcmV2State } from "./loaded-state"
+import type { CommitResult, ContextDomain, View } from "./owner-contract"
 import { encodeIcmV2State, type EncodedIcmV2State, type IcmV2State } from "./state"
 
 /**
@@ -63,4 +65,49 @@ export async function commitIcmV2State<Result>(
         state: encodeIcmV2StateForSession(sessionID, input.state),
         ...(input.delta === undefined ? {} : { delta: input.delta }),
     })
+}
+
+/** Bounded M2b 38c458f4 port. Record-bearing compiler batches encode their valued
+ * state atomically; this helper is only for genuine state-only events. */
+export type IcmV2StateWriter = Pick<ContextDomain, "view" | "bodies" | "commit">
+export interface IcmV2FreshState {
+    readonly view: View
+    readonly state: IcmV2State
+    readonly resetOwed: boolean
+}
+export interface IcmV2RebasedWriteInput {
+    readonly base: number
+    readonly author: IcmV2StateAuthor
+    readonly state: IcmV2State
+    readonly delta?: unknown
+    readonly ownsReset?: boolean
+    /** Recompute only this writer's slots on fresh normalized state; null declines. */
+    readonly rebase: (fresh: IcmV2FreshState) => IcmV2State | null | Promise<IcmV2State | null>
+}
+export type IcmV2RebasedWrite =
+    | { readonly status: "committed"; readonly revision: number; readonly state: IcmV2State; readonly rebased: boolean }
+    | { readonly status: "unchanged"; readonly revision: number; readonly rebased: true }
+    | { readonly status: "released"; readonly rebased: true }
+    | { readonly status: "rejected"; readonly result: Extract<CommitResult, { ok: false }>; readonly rebased: boolean }
+
+/** Only a nonempty, exclusively stale-base refusal admits ONE normalized rebase.
+ * No loop, local install, carried first-attempt delta, or overwritten unowned slot. */
+export async function commitIcmV2StateRebased(
+    context: IcmV2StateWriter, sessionID: Session.ID, write: IcmV2RebasedWriteInput,
+): Promise<IcmV2RebasedWrite> {
+    const attempt = (base: number, state: IcmV2State, delta?: unknown) =>
+        commitIcmV2State(context, sessionID, { base, author: write.author, state, delta })
+    const first = await attempt(write.base, write.state, write.delta)
+    if (first.ok) return { status: "committed", revision: first.revision, state: write.state, rebased: false }
+    if (!first.rejected.length || first.rejected.some((item) => item.code !== "stale-base"))
+        return { status: "rejected", result: first, rebased: false }
+    const view = await context.view(sessionID, { presented: false, boundary: "latest" })
+    if (view.released) return { status: "released", rebased: true }
+    const fresh = await loadIcmV2State(context, sessionID, view)
+    if (fresh.resetOwed && !write.ownsReset) return { status: "unchanged", revision: view.revision, rebased: true }
+    const next = await write.rebase({ view, state: fresh.state, resetOwed: fresh.resetOwed })
+    if (next === null) return { status: "unchanged", revision: view.revision, rebased: true }
+    const second = await attempt(view.revision, next)
+    return second.ok ? { status: "committed", revision: second.revision, state: next, rebased: true }
+        : { status: "rejected", result: second, rebased: true }
 }

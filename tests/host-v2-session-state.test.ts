@@ -9,6 +9,7 @@ test("shared session record has only named defaults, with no lifecycle or policy
     assert.deepEqual(state, {
         policy: null,
         accounting: null,
+        floor: null,
         ownerState: createIcmV2State(),
         labelEnrollmentPending: false,
         latestViewRevision: null,
@@ -20,6 +21,7 @@ test("shared session record has only named defaults, with no lifecycle or policy
         released: false,
         forkRemap: null,
         reconcilePending: false,
+        lastPolicyReadMs: null,
     })
     assert.deepEqual(encodeIcmV2State(state.ownerState).blob, createIcmV2State())
 })

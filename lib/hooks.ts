@@ -1104,6 +1104,8 @@ export function updateContextUsage(
     binding?: {
         selected: import("./messages/sync").ProviderReadingSelection | null
         deferPhasePolicy?: boolean
+        resumeUnestablished?: boolean
+        positionGrowth?: boolean
         journalReconciliation?: import("./messages/sync").ReconciliationInput["journalReconciliation"]
     },
 ): boolean {
@@ -1316,6 +1318,8 @@ export function updateContextUsage(
         compressionOmittedMessageIds,
         isNewTurn,
         deferPhasePolicy: binding?.deferPhasePolicy,
+        resumeUnestablished: binding?.resumeUnestablished,
+        positionGrowth: binding?.positionGrowth,
         selectedReading: ordinary.selected,
         ordinaryCurrency: ordinary.currency ?? {
             identity: fallbackIdentity,

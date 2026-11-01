@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { restorationPricer, composeReadingDelta, transitionKey } from "../lib/host/v2/restoration-pricing"
+import { restorationPricer, composeReadingDelta, priceAppliedInputs, transitionKey } from "../lib/host/v2/restoration-pricing"
 import { creditAfterReading, decodeAccountingDelta, type AccountingFacts } from "../lib/host/v2/accounting-facts"
 import { canonicalCountingView, policyAnchor } from "../lib/host/v2/canonical-counting"
 import { applicationCountingView, applicationPartition } from "../lib/host/v2/application-accounting"
@@ -10,6 +10,15 @@ import type { AccountingRequest } from "../lib/host/v2/accounting-contract"
 import type { AppliedCallAccountingView } from "../lib/host/v2/applied-call-restorations"
 import type { Reading } from "../lib/host/v2/owner-contract"
 import { extractToolContent } from "../lib/token-utils"
+import { admitIcmV2Reading } from "../lib/host/v2/loaded-state"
+import { pendingRestorations } from "../lib/host/v2/restoration-facts"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { SESSION, facts as coreFacts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
+import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorations"
+import { refreshAccountingFacts } from "../lib/host/v2/accounting-facts"
+import { createIcmV2State } from "../lib/host/v2/state"
+import { commitIcmV2State } from "../lib/host/v2/state-commit"
 
 const counter = { kind: "chars", count: (text: string) => text.length, countBatch: (texts: string[]) => texts.filter(Boolean).join(" ").length }
 const facts = (): AccountingFacts => ({ expectedRevision: 3, commits: new Map(), carriers: new Map(), retired: new Set() })
@@ -87,6 +96,32 @@ test("T-077 pricer: reading scope advances head; intentional whole-row/input ove
     assert.equal(overlap([tool({ text: "a".repeat(100) })]), counter.countBatch(extractToolContent(tool({ text: "a".repeat(100) }).parts[0])) + 98)
 })
 
+test("R76 one origin admission governs removal, retirement ending and AP pricing, not three clock heuristics", () => {
+    const origin = { fork: { parent: "ses_parent" as any, through: 10 } }
+    const low = { ...reading, revision: 1, attempt: 3 }, high = { ...reading, revision: 100, attempt: 3 }
+    const admitted = admitIcmV2Reading(origin, high)!
+    assert.equal(admitted.revision, undefined); assert.equal(admitted.attempt, undefined)
+    const authority = facts()
+    authority.commits.set(3, { revision: 3, authorSeq: 11, deltaStale: false,
+        delta: { total: 20, pre: 20, post: 0, counter: counter.kind } })
+    assert.equal(creditAfterReading(authority, low, counter.kind).pre, 20)
+    assert.equal(creditAfterReading(authority, admitIcmV2Reading(origin, low), counter.kind).pre, 0)
+    authority.restorations = [{ revision: 3, targets: [{ messageID: "author", field: "tool.output", callID: "call" }], carriers: [] }]
+    assert.equal(pendingRestorations(authority, high).length, 0)
+    assert.equal(pendingRestorations(authority, admitted).length, 1)
+    const old = appliedView().calls[0]
+    const inputs: AppliedCallAccountingView = { revision: 3, afterRevision: 1, calls: [{ ...old,
+        current: null, transitions: [old.transitions[0]] }] }
+    const restore = (r: Reading) => restorationPricer({ facts: authority, pending: [], counter, covered: new Set(["author"]),
+        inputs: priceAppliedInputs(authority, inputs, r, counter), reading: r })([tool(old.full)])
+    assert.equal(restore(high), 0)
+    assert.equal(restore(admitted), 98)
+    const own = { ...low, seq: 11 }
+    assert.equal(admitIcmV2Reading(origin, own), own)
+    assert.equal(creditAfterReading(authority, admitIcmV2Reading(origin, own), counter.kind).pre, 20)
+    assert.equal(admitIcmV2Reading({ fork: { parent: "ses_child" as any, through: 11 } }, own)!.revision, undefined)
+})
+
 test("T-ACC decoder: reading-relative scopes, raw report and alternate P remain distinct", () => {
     const authority = facts()
     const delta = { total: 39950, pre: 0, post: 39950, counter: "E", raw: { total: 39950, pre: 39950, post: 0 },
@@ -138,4 +173,67 @@ test("T-RET item restoration includes input, media/framing; failed credits never
     const pricer = restorationPricer({ facts: facts(), counter: broken, inputs: input, covered: new Set(["author"]), pending: [] })
     const full = { text: "a".repeat(100) }
     assert.equal(pricer([tool(full)]), Buffer.byteLength(JSON.stringify(full)))
+})
+
+for (const correction of ["none", "same", "wrong-counter", "stale", "wrong-transition"] as const)
+test(`F2 actual normalized AP growth accepts only authoritative matching correction (${correction}, warm and cold)`, async () => {
+    const author = "msg_ap_author" as Reading["assistantMessageID"], anchor = "msg_ap_anchor" as typeof author
+    const full = { text: "x".repeat(1002) }, ph = { text: "PH" }, callID = "call_AP"
+    const core = createFake([
+        { seq: 1, message: decodeRow({ id: author, type: "assistant", agent: "build", model: coreFacts().model,
+            time: { created: 100, completed: 101 }, content: [{ type: "tool", id: callID, name: "extract-distill",
+                time: { created: 100, completed: 101 }, state: { status: "completed", input: full, content: [{ type: "text", text: "queued" }] } }] }) },
+        { seq: 2, message: decodeRow({ id: "msg_ap_goal", type: "user", text: "goal", time: { created: 200 }, metadata: { source: "goal", goalID: "g" } }) },
+        { seq: 4, message: decodeRow({ id: anchor, type: "assistant", agent: "build", model: coreFacts().model,
+            time: { created: 400, completed: 401 }, content: [{ type: "text", text: "answer" }] }) },
+    ], { sessionID: SESSION })
+    await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true }); await core.drive.enroll(coreFacts())
+    const initial = await core.domain.view(SESSION, { presented: false })
+    const head = await core.domain.commit(SESSION, { base: initial.revision, author: { kind: "preparation" }, records: [{
+        id: "ap_head", kind: "replace", field: "tool.input", target: { messageID: author, callID }, value: ph,
+        meta: { v: 1, kind: "applied-call" },
+    }] })
+    assert.ok(head.ok); if (!head.ok) return
+    await core.drive.prepared({ sessionID: SESSION, assistantMessageID: anchor, attempt: 0, revision: head.revision,
+        boundary: coreFacts().model, request: { messages: [], system: [], tools: [] } as any })
+    core.drive.reading({ assistantMessageID: anchor, tokens: { input: 10000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } })
+    const bound = (await core.domain.readings(SESSION, {})).find((r) => r.assistantMessageID === anchor)!
+    const growth = counter.count(JSON.stringify(full)) - counter.count(JSON.stringify(ph))
+    assert.equal(growth, 1000)
+    const key = transitionKey(author, callID, "ap_head", null), delta = {
+        total: -growth, pre: -growth, post: 0, counter: counter.kind, inputTransitions: [key],
+    }
+    // Direct C0 normalization exercises its stale transaction metadata. This is
+    // an AP-proof fixture, not a claim that the ordinary compiler omits known keepers.
+    const grown = await core.domain.commit(SESSION, { base: head.revision, author: { kind: "preparation" }, retire: ["ap_head"],
+        records: [{ id: "normalized_omit", kind: "omit", intervals: [{ lo: 2, hi: 2 }], keep: [] }], delta })
+    assert.ok(grown.ok && grown.normalized?.length); if (!grown.ok) return
+    if (correction !== "none") {
+        const value = { ...delta, counter: correction === "wrong-counter" ? "other" : counter.kind,
+            inputTransitions: correction === "wrong-transition" ? [transitionKey(author, callID, "another", null)] : [key] }
+        const packet = { base: grown.revision, author: { kind: "preparation" as const },
+            delta: { correctsRevision: grown.revision, value } }
+        const corrected = correction === "stale" ? await core.domain.commit(SESSION, { ...packet,
+            records: [{ id: "stale_correction", kind: "omit", intervals: [{ lo: 2, hi: 2 }], keep: [] }] }) :
+            await commitIcmV2State(core.domain, SESSION, { ...packet, state: createIcmV2State() })
+        assert.ok(corrected.ok)
+        if (correction === "stale") assert.ok(corrected.ok && corrected.normalized?.length)
+    }
+    for (const cold of [false, true]) {
+        const view = await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+        const slot = { accounting: null as AccountingFacts | null, policy: null }
+        refreshAccountingFacts(slot, view)
+        const authority = slot.accounting!
+        const inputs = await readAppliedCallAccounting(core.domain, { sessionID: SESSION, revision: view.revision }, { afterRevision: bound.revision!, view })
+        const transition: AppliedCallAccountingView["calls"][number]["transitions"][number] = inputs.calls.find((call) => call.callID === callID)!.transitions.find((item) => item.revision === grown.revision)!
+        assert.equal(transition.deltaStale, true, "the original transaction remains stale even after a correction")
+        const prices = priceAppliedInputs(authority, inputs, bound, counter)
+        const restore = restorationPricer({ facts: authority, pending: [], inputs: prices, counter, reading: bound, covered: new Set([author]) })
+        const shown = tool(full); shown.info.id = author; (shown.parts[0] as any).callID = callID
+        const debt = restore([shown]), credit = creditAfterReading(authority, bound, counter.kind).pre
+        assert.equal(debt, correction === "same" ? 0 : 1000, `${correction} ${cold ? "cold" : "warm"}`)
+        if (correction === "same") assert.equal(10000 - credit + debt, 11000, "the corrected growth is charged exactly once")
+        if (correction === "none" || correction === "wrong-counter" || correction === "stale") assert.equal(credit, 0)
+        if (correction === "stale") assert.equal(creditAfterReading(authority, bound).pre, 0, "stale corrections cannot grant untyped credit either")
+    }
 })

@@ -7,7 +7,7 @@ import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { defaultConfig } from "../lib/config"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { decodeIcmV2State } from "../lib/host/v2/state"
-import { loadIcmV2State } from "../lib/host/v2/loaded-state"
+import { admitIcmV2Reading, loadIcmV2State } from "../lib/host/v2/loaded-state"
 import { commitIcmV2State, encodeIcmV2StateForSession } from "../lib/host/v2/state-commit"
 import { commitLabelTemplate, icmLabelTemplate, labelTemplateHash,
     observeLabelTemplate, labelTemplateIncluded } from "../lib/host/v2/labels"
@@ -53,6 +53,22 @@ test("R70 enrollment writes labels and their normalized K8 fact in one CAS", asy
     assert.deepEqual(h.entry.ownerState, state)
     assert.equal(labelTemplateIncluded(SESSION, state, template, before.revision), false)
     assert.equal(labelTemplateIncluded(SESSION, state, template, result.revision), true)
+})
+
+test("XR3 transfer preserves reading bindings without a fork, independently of foreign K8 normalization", async () => {
+    const h = await fixture(template)
+    await h.write(off)
+    const stored = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    const foreign = { ...decodeIcmV2State(stored.state), writerSessionID: "ses_transfer_source" as Session.ID }
+    const raw = { ...stored, state: encodeIcmV2StateForSession(foreign.writerSessionID, foreign) }
+    assert.equal(raw.fork, undefined, "transfer does not acquire fork provenance")
+    const loaded = await loadIcmV2State(h.core.domain, SESSION, raw)
+    assert.equal(loaded.state.writerSessionID, SESSION)
+    assert.equal(loaded.state.labelTemplateBase, null, "foreign template proof is a separate R50 concern")
+    const reading: Reading = { assistantMessageID: assistantID, seq: 2, revision: stored.revision, attempt: 3, tokens }
+    assert.strictEqual(admitIcmV2Reading(raw, reading), reading)
+    assert.equal(admitIcmV2Reading(raw, reading)!.revision, stored.revision)
+    assert.equal(admitIcmV2Reading(raw, reading)!.attempt, 3)
 })
 
 test("R70 emit toggle and later state-only write carry the atomic fact unchanged", async () => {
@@ -107,12 +123,14 @@ test("R70 fork is unknown before and after writer normalization, then resolves p
     const advanced = await commitIcmV2State(child.domain, childID, { base: view.revision,
         author: { kind: "preparation" }, state: loaded.state })
     assert.ok(advanced.ok)
-    const id = view.rows.find((row) => row.type === "assistant")!.id as Reading["assistantMessageID"]
+    const id = "msg_label_child_own" as Reading["assistantMessageID"]
+    child.drive.append({ seq: 3, message: decodeRow({ id, type: "assistant", agent: "build", model: facts().model,
+        content: [{ type: "text", text: "child's own answer" }], time: { created: 3, completed: 4 }, tokens }) })
     await child.drive.prepared({ sessionID: childID, assistantMessageID: id, attempt: 1,
         revision: advanced.revision, boundary: facts().model,
         request: { system: [], tools: [], messages: [] } as never })
     child.drive.reading({ assistantMessageID: id, tokens })
-    const [reading] = await child.domain.readings(childID, {})
+    const reading = admitIcmV2Reading(view, (await child.domain.readings(childID, {})).find((reading) => reading.assistantMessageID === id))!
     assert.equal(labelTemplateIncluded(childID, loaded.state, view.template, reading.revision, observation), true)
 })
 
@@ -207,7 +225,7 @@ test("R70 fork regression: a copied parent revision proves neither unknown nor c
         eventID: "evt_label_clock_fork", through: measuredSeq })
     const child = createFake([], { sessionID: childID, snapshot: fork.snapshot })
     const view = await child.domain.view(childID, { presented: false, boundary: "latest" })
-    const reading = (await child.domain.readings(childID, {})).find((entry) => entry.seq === measuredSeq)!
+    const reading = admitIcmV2Reading(view, (await child.domain.readings(childID, {})).find((entry) => entry.seq === measuredSeq))!
     assert.ok(reading)
     const entry = createIcmV2SessionState()
     entry.ownerState = (await loadIcmV2State(child.domain, childID, view)).state

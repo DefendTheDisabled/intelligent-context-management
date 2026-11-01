@@ -452,6 +452,14 @@ export function cloneStateForValuation(state: SessionState): SessionState {
         stagedPrimaryTargets: new Set(state.stagedPrimaryTargets),
         manageableIdMap: new Map(state.manageableIdMap),
         toolParameters: new Map(state.toolParameters),
+        // Real renders settle withholding and report suppression. Those container
+        // mutations belong to the valuation clone, never the caller before accept.
+        overflowWithheldCallIds: new Set(state.overflowWithheldCallIds),
+        overflowWithheldOutputs: new Map([...state.overflowWithheldOutputs].map(([id, entry]) => [id, { ...entry }])),
+        overflowWithheldRegionKeys: new Set(state.overflowWithheldRegionKeys),
+        overflowWithheldRegions: new Map([...state.overflowWithheldRegions].map(([id, entry]) => [id, { ...entry }])),
+        unrenderableBlocksWarned: new Set(state.unrenderableBlocksWarned),
+        pendingUnrenderableBlockIds: [...state.pendingUnrenderableBlockIds],
         // MEASURED: `applyManagement` assigns `state.overflowBoundEffects.suppressionCharge`
         // (`apply-management.ts:160`), so an uncloned reference lets the valuation's own render write
         // through to live state — and it writes to the very record the P valuation is ABOUT, since

@@ -64,6 +64,10 @@ export interface ReconciliationInput {
     isNewTurn: boolean
     /** Core's preRender binds accounting; its row-identified context hook owns policy. */
     deferPhasePolicy?: boolean
+    /** V2's normalized K-8 has a token anchor but no restored live epoch. */
+    resumeUnestablished?: boolean
+    /** Canonical v2 row ordering is authoritative, including inverted timestamps. */
+    positionGrowth?: boolean
     selectedReading?: ProviderReadingSelection | null
     ordinaryCurrency: {
         identity: OrdinaryReadingIdentity
@@ -322,6 +326,8 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
                         baseline,
                         compressionOmittedMessageIds,
                         ordinaryCounter,
+                        false,
+                        input.positionGrowth ? messages.findIndex((message) => message.info.id === baseline.anchorMessageId) : undefined,
                     ),
                 }
             } catch (cause) {
@@ -404,7 +410,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // growth before the release was lost (closure C-M1). The anchor CAPTURES - deferred
     // re-anchor after a reset or compaction, session-start seed - still need a clean total.
     // Precedence: currency reset > resume rebuild > deferred re-anchor > session-start seed.
-    const resetsAccumulation = currencyTransition || establishingCurrency
+    const resetsAccumulation = currencyTransition || (establishingCurrency && !input.resumeUnestablished)
     const derivedThisStep = !resetsAccumulation && state.accumulationNeedsDerive
     let nextCounter = state.accumulationCounter
     let nextAnchor = state.accumulationAnchor

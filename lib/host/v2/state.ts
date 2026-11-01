@@ -40,7 +40,8 @@ export const IcmV2StateSchema = z
         initControlRecord: initControl.nullable(),
         /** Largest issued block label; allocation and lifecycle writes land in C-8/C-9. */
         blockLabelHighWater: ordinal,
-        accumulationEpochStart: ordinal.nullable(),
+        /** R41: effective TOKEN anchor, never a row seq. null is unestablished. */
+        accumulationAnchor: z.number().finite().nonnegative().nullable().default(null),
         /** Last policy-reset compaction, in the writing session's sequence space. */
         compactionProcessedSeq: ordinal.nullable().default(null),
         writerSessionID: z.string().min(1).nullable().default(null),
@@ -82,7 +83,7 @@ export function createIcmV2State(): IcmV2State {
         stats: { manageTokenCounter: 0, totalManageTokens: 0 },
         initControlRecord: null,
         blockLabelHighWater: 0,
-        accumulationEpochStart: null,
+        accumulationAnchor: null,
         compactionProcessedSeq: null,
         writerSessionID: null,
         labelTemplateBase: null,
@@ -103,6 +104,19 @@ export function decodeIcmV2State(value: unknown): IcmV2State {
     return IcmV2StateSchema.parse(envelope.blob)
 }
 
-// C-9's state-only writer is state-commit.ts; callers own event timing.
-// TODO(C-9): restart re-derivation.
-// No file I/O, per-step writes, phases, queue, grants, population or record bodies here.
+/** Bounded port from M2b 38c458f4; same v1 effectiveAccumulationAnchor save rule.
+ * Pending resume derivation retains its stored anchor, not an unrebuilt count. */
+export interface IcmV2AccumulationFacts {
+    readonly accumulationAnchor: number | undefined
+    readonly accumulationCounter: number
+    readonly accumulationNeedsDerive: boolean
+    readonly accumulationAnchorNeedsReset: boolean
+}
+export function accumulationAnchorFor(kernel: IcmV2AccumulationFacts, figure: number | null): number | null {
+    if (kernel.accumulationAnchor === undefined) return null
+    if (kernel.accumulationNeedsDerive || figure === null) return kernel.accumulationAnchor
+    return Math.max(0, figure - kernel.accumulationCounter)
+}
+export function resumeAccumulation(anchor: number | null, figure: number): { counter: number; anchor: number } {
+    return { counter: anchor === null ? 0 : Math.max(0, figure - anchor), anchor: anchor ?? figure }
+}

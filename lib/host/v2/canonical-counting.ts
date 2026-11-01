@@ -20,15 +20,16 @@ export interface CountingView {
 }
 const zero = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
 const tool = (part: any): boolean => part.type === "tool-call" || part.type === "tool-result"
-export function labelSuffix(text: string, template?: LabelTemplate | null): string {
-    if (!template?.emit || !text.endsWith(template.close)) return ""
+export function labelSuffix(text: string, template?: LabelTemplate | null, previous = false): string {
+    if (!template || (!template.emit && !previous) || !text.endsWith(template.close)) return ""
     const start = text.lastIndexOf(template.separator + template.open)
     if (start < 0) return ""
     const value = text.slice(start + template.separator.length + template.open.length, -template.close.length)
     const digits = value.startsWith(template.prefix) ? value.slice(template.prefix.length) : ""
-    return /^\d+$/.test(digits) && digits.length >= template.minDigits ? text.slice(start) : ""
+    return /^\d+$/.test(digits) && (previous || digits.length >= template.minDigits) ? text.slice(start) : ""
 }
 export interface CountingOptions {
+    readonly sessionID?: string
     readonly template?: LabelTemplate | null
     readonly shells?: ReadonlyMap<string, ShellResultSpan>
     readonly reasoning?: ReadonlyMap<string, number>
@@ -104,7 +105,7 @@ export function canonicalCountingView(
     type Call = { message: WithParts; part: any; row: string; addressable: boolean }
     const calls = new Map<string, Call>(), nearest = new Map<string, Call>()
     const canonicalAnchor = resolveAnchor(request.messages, reading)
-    let anchorID: string | undefined
+    let readingUnit: WithParts | undefined
     for (const [index, canonical] of request.messages.entries()) {
         const source = sources?.get(canonical)
         // User/system additions remain distinct even when the converter sources
@@ -120,9 +121,9 @@ export function canonicalCountingView(
             else if (source) message = owners.get(row)
         }
         if (!message) {
-            const id = String(canonical.id ?? (owners.has(row) ? `${row}#unit-${index}` : row))
+            const id = String(canonical.id ?? (owners.has(row) || (source && !shared) ? `${row}#unit-${index}` : row))
             message = {
-                info: { id, role: shared ? "assistant" : "user", sessionID: "", time: { created: index },
+                info: { id, role: shared ? "assistant" : "user", sessionID: options.sessionID ?? "", time: { created: index },
                     tokens: zero, providerID: "", modelID: "" } as any,
                 parts: [],
             }
@@ -136,7 +137,8 @@ export function canonicalCountingView(
             indices.set(id, [])
         }
         indices.get(message.info.id)!.push(index)
-        if (index === canonicalAnchor) anchorID = message.info.id
+        if (reading && canonical.role === "assistant" && canonical.id === reading.assistantMessageID &&
+            (!sources || source?.row === reading.assistantMessageID)) readingUnit = message
         for (const [partIndex, part] of canonical.content.entries()) {
             const value = part as any
             const local = source && canonical.role !== "system" &&
@@ -204,11 +206,14 @@ export function canonicalCountingView(
             }
         }
     }
-    // Mid-unit hook insertions retain their canonical anchor side. Sorting units
-    // by their last member avoids moving such an insertion past the anchor when
-    // a later non-hosted result is paired back into its assistant unit.
-    messages.sort((left, right) => indices.get(left.info.id)!.at(-1)! - indices.get(right.info.id)!.at(-1)!)
-    const anchorIndex = anchorID === undefined ? -1 : messages.findIndex((message) => message.info.id === anchorID)
+    // The canonical last-source position is NOT a measured user anchor. R's
+    // actual assistant/tool unit starts growth; auxiliary messages after its
+    // first member remain post-R even when inserted before its paired result.
+    const anchor = canonicalAnchor >= 0 && readingUnit?.parts.some((part) =>
+        part.type === "tool" || (part.type === "text" && part.text.trim().length > 0)) ? readingUnit : undefined
+    const position = (unit: WithParts) => unit === anchor ? indices.get(unit.info.id)![0] : indices.get(unit.info.id)!.at(-1)!
+    messages.sort((left, right) => position(left) - position(right))
+    const anchorIndex = anchor ? messages.indexOf(anchor) : -1
     for (const message of messages) {
         const evidence = options.evidence?.get(message.info.id)
         if (evidence) {

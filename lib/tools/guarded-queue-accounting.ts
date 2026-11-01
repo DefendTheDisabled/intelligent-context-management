@@ -245,6 +245,7 @@ export function prepareApplicationBaseline(
     effects: AppliedEffectsRecord,
     projected: SessionState,
     messages: WithParts[],
+    positionGrowth = false,
 ): AppliedEffectsRecord {
     const adjustment = effects.removalGuard
     const baseline = projected.contextAwareness.postManagementBaseline
@@ -256,6 +257,8 @@ export function prepareApplicationBaseline(
         baseline,
         omitted,
         activeOrdinaryCounter(projected),
+        false,
+        positionGrowth ? messages.findIndex((message) => message.info.id === baseline.anchorMessageId) : undefined,
     )
     const baselineCount = adjustment.count - growth
     baseline.baselineCount = baselineCount

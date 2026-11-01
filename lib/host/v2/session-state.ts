@@ -3,6 +3,7 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionState } from "../../state/types"
 import { createIcmV2State, type IcmV2State } from "./state"
 import type { AccountingFacts } from "./accounting-facts"
+import type { FloorState } from "./floor"
 
 /** CP-ctx-074 §2.6: the population supplied by Core, never an ICM selector. */
 export interface IcmV2Population {
@@ -47,6 +48,7 @@ export interface IcmV2SessionState<
     policy: SessionState | null
     /** C-11: ICM's own revision-gated commit/carrier authority, never history bodies. */
     accounting: AccountingFacts | null
+    floor: FloorState | null
     /** C-9: decoded K-8; compiler (M1b) and lifecycle (M1c) share its write path. */
     ownerState: IcmV2State
     /** Core enrolls with labels before K-8 exists; our first label write records its fact. */
@@ -69,6 +71,8 @@ export interface IcmV2SessionState<
     forkRemap: ReadonlyArray<readonly [SessionMessage.ID, SessionMessage.ID]> | null
     /** C-10 (M1c): ICM-local repair bookkeeping, not Core's missed-callback delivery flag. */
     reconcilePending: boolean
+    /** CB-4 admission operand: last completed fresh management read, milliseconds. */
+    lastPolicyReadMs: number | null
 }
 
 /** Defaults only; no owner registration, restore, remap or reconciliation. */
@@ -79,6 +83,7 @@ export function createIcmV2SessionState<
     return {
         policy: null,
         accounting: null,
+        floor: null,
         ownerState: createIcmV2State(),
         labelEnrollmentPending: false,
         latestViewRevision: null,
@@ -90,5 +95,6 @@ export function createIcmV2SessionState<
         released: false,
         forkRemap: null,
         reconcilePending: false,
+        lastPolicyReadMs: null,
     }
 }

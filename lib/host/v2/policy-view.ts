@@ -120,8 +120,10 @@ export async function readPolicyView(
     config: PluginConfig,
     logger: Logger,
     boundary?: IcmV2Boundary,
+    current?: () => boolean,
 ) {
     if (!slot.policy) throw new Error("ICM policy state must be initialized by the session owner")
+    const started = performance.now()
     const raw = await core.bodies(sessionID, undefined, { presented: false })
     const bodies = raw as unknown as readonly StoredRow[]
     const newestAssistant = bodies.findLast((row) => row.type === "assistant")
@@ -178,6 +180,7 @@ export async function readPolicyView(
             })
     }
     const projectedRecords = policyRecords(view, await loadContextRuntime())
+    if (current && !current()) throw new Error("ICM policy preparation was superseded")
     let history: RecordGraph, policyGraph: RecordGraph
     try {
         history = readRecordGraph(view, mapped, ownerState.blockLabelHighWater)
@@ -226,6 +229,7 @@ export async function readPolicyView(
                 )
         }
     }
+    if (current && !current()) throw new Error("ICM policy preparation was superseded")
     slot.ownerState = ownerState
     policy.outputAuthority = policyGraph.graph
     policy.manage.regionRevisions = policyGraph.regions
@@ -379,6 +383,7 @@ export async function readPolicyView(
         policyGraph,
     }
     slot.queueBasis = policy.stagedOps.length ? basis : null
+    slot.lastPolicyReadMs = performance.now() - started
     return {
         basis,
         rawMessages: mapped.messages,

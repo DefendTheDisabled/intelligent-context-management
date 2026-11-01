@@ -1573,7 +1573,7 @@ function emptyResult(baseTokens: number, boundary: number): OverflowProtectionRe
     }
 }
 
-function enterOverflowPhase(state: SessionState, projectedAfter: number, logger: Logger): void {
+export function enterOverflowPhase(state: SessionState, projectedAfter: number | null, logger: Logger): void {
     if (state.assessmentCheckpointActive) {
         state.assessmentCheckpointActive = false
         state.assessmentStepCounter = 0
@@ -1585,8 +1585,10 @@ function enterOverflowPhase(state: SessionState, projectedAfter: number, logger:
     state.managementPhaseEntryThisStep = true
     state.phaseReason = "overflow"
     state.accumulationCounter = 0
-    state.accumulationAnchor = projectedAfter
-    state.accumulationNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
+    if (projectedAfter !== null) {
+        state.accumulationAnchor = projectedAfter
+        state.accumulationNeedsDerive = false // CP-ctx-068 R2: a known re-zeroing cancels a pending rebuild
+    }
     state.initManagementUsedThisEpoch = false
     logger.info("Overflow phase entered", {
         projectedTokens: projectedAfter,
@@ -2158,11 +2160,11 @@ function buildOverflowWarnings(outcome: OverflowOutcome): OverflowWarning[] {
 }
 
 function classifyRecoveryTier(
-    tool: string,
+    semantic: string,
     cfg: PluginConfig["contextAwareness"]["overflowProtection"],
 ): OverflowRecoveryTier {
-    if (STORAGE_ONLY_TOOLS.has(storedHostToolView(tool, undefined).tool)) return "storage-only"
-    if (configuredTool(cfg.reRunSafeTools, tool)) return "rerun-safe"
+    if (STORAGE_ONLY_TOOLS.has(semantic)) return "storage-only"
+    if (semanticToolInList(cfg.reRunSafeTools, semantic)) return "rerun-safe"
     return "caution"
 }
 
@@ -2247,7 +2249,7 @@ export function collectCandidates(
                 continue
             }
             const outputTokens = outputAttempt.value
-            const tier = classifyRecoveryTier(p.tool, overflowConfig)
+            const tier = classifyRecoveryTier(storedHostToolView(p.tool, undefined).tool, overflowConfig)
             const noticeAttempt = tryCount(
                 counter,
                 buildOverflowReplacementNotice(p.callID, {

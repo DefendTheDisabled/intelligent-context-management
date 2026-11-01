@@ -137,7 +137,7 @@ function assertReset(entry: IcmV2OwnerSession, seq: number) {
     assert.equal(state.initManagementUsedThisEpoch, false)
     assert.equal(state.capacityManagementOccurred, false)
     assert.equal(state.resetNoticeShown, false)
-    assert.equal(state.accumulationEpochStart, seq)
+    assert.equal(state.accumulationAnchor, null)
     assert.equal(entry.policy!.contextAwareness.managementPhaseActive, false)
     assert.equal(entry.policy!.promotedCallIds.size, 0)
     assert.deepEqual(entry.policy!.stagedOps, [])
@@ -333,7 +333,7 @@ test("R-46: same-session equal marker writes nothing, and an older/vanished comp
     h.core.drive.append(compaction(100))
     const state = policyHistory()
     state.compactionProcessedSeq = 100
-    state.accumulationEpochStart = 100
+    state.accumulationAnchor = 100
     await save(h, state)
     const entry = await start(h)
     warm(entry)
@@ -366,7 +366,7 @@ async function root(earlier = false) {
     )
     const state = policyHistory(rootID)
     state.compactionProcessedSeq = 100
-    state.accumulationEpochStart = 100
+    state.accumulationAnchor = 100
     await save(h, state)
     return h
 }
@@ -669,7 +669,7 @@ test("R-46: completed seq-0 is distinct from running seq-0 and no compaction", a
         )
         const entry = await start(h)
         assert.equal(entry.ownerState.compactionProcessedSeq, completed ? 0 : null)
-        assert.equal(entry.ownerState.accumulationEpochStart, completed ? 0 : null)
+        assert.equal(entry.ownerState.accumulationAnchor, null)
         assert.equal(reads, 1)
     }
 })

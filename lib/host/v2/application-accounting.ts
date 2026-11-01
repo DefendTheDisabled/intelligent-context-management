@@ -10,17 +10,20 @@ import { emptyRemoval, type ScopedRemovalAccounting } from "../../accounting/rem
 import { TOOL_RESULT_OVERHEAD } from "../../messages/overflow-protection"
 import type { RecordApplicationValuation } from "./records/tool-bridge"
 import type { CountingView } from "./canonical-counting"
-import type { AccountingRequest } from "./accounting-contract"
+import type { AccountingRequestData } from "./accounting-contract"
 import type { Reading } from "./owner-contract"
 import { isNativelyCompacted } from "../../shared-utils"
 import { guardRemovalApplication } from "../../accounting/removal-guard"
 import { composeReadingDelta } from "./restoration-pricing"
+import { readRecordGraph, policyRecords } from "./records/read"
+import { loadContextRuntime } from "./capability"
+import type { PolicyBasis } from "./policy-view"
 
 /** Real v1 presentation on invocation-local clones; CP-077 overlays are the
  * bridge's ACTUAL beforeInputs/afterInputs, never a speculative qualification. */
 export function renderApplicationViews(
     input: RecordApplicationValuation, policy: SessionState, config: PluginConfig, logger: Logger,
-): { before: WithParts[]; after: WithParts[] } {
+): { before: WithParts[]; after: WithParts[]; afterState: SessionState } {
     const render = (after: boolean) => {
         const state = cloneStateForValuation(policy)
         state.outputAuthority = after ? structuredClone(input.finished.graph) : structuredClone(input.basis.policyGraph.graph)
@@ -75,9 +78,10 @@ export function renderApplicationViews(
                 if (coreID) message.info.id = `ctx_${coreID}`
             }
         }
-        return messages.filter((message) => !isNativelyCompacted(state, message))
+        return { messages: messages.filter((message) => !isNativelyCompacted(state, message)), state }
     }
-    return { before: render(false), after: render(true) }
+    const before = render(false), after = render(true)
+    return { before: before.messages, after: after.messages, afterState: after.state }
 }
 
 export function applicationPartition(messages: WithParts[], reading?: Pick<Reading, "assistantMessageID" | "revision">, products: WithParts[] = []): ViewSidePartition {
@@ -114,27 +118,38 @@ export function applicationRemoval(before: ReturnType<typeof applicationPrice>, 
 /** One pricer/guard/composition for execute, floor, correction and currency repair. */
 export function priceApplicationChange(state: SessionState, beforeMessages: WithParts[], afterMessages: WithParts[],
     counter: OverflowTokenCounter, partition: ViewSidePartition, restore: (messages: WithParts[]) => number,
-    base: number | null, saved?: { before: { pre: number; post: number }; restorationBefore: number }) {
-    const measured = saved ? null : applicationPrice(state, beforeMessages, counter, partition)
+    base: number | null, saved?: { before?: { pre: number; post: number }; restorationBefore: number }) {
+    const measured = saved?.before ? null : applicationPrice(state, beforeMessages, counter, partition)
     const before = saved?.before ?? measured!, after = applicationPrice(state, afterMessages, counter, partition)
-    const restoreBefore = saved?.restorationBefore ?? restore(beforeMessages), restoreAfter = restore(afterMessages)
+    const restoreBefore = saved?.restorationBefore ?? restore(beforeMessages)
     const raw = { total: before.pre + before.post - after.pre - after.post, pre: before.pre - after.pre, post: before.post - after.post }
     const removal = measured ? applicationRemoval(measured, after) : {
         pre: { removed: { ordinary: before.pre, framing: 0, reasoning: 0 }, added: after.pre },
         post: { removed: { ordinary: before.post, framing: 0, reasoning: 0 }, added: after.post },
     }
     const guard = guardRemovalApplication((base === null ? before.pre : Math.max(0, base)) + restoreBefore, before.post, removal)
-    const delta = composeReadingDelta({ ...raw, pre: guard.preDelta }, beforeMessages, afterMessages, restore)
-    const pre = guard.preDelta + restoreAfter - restoreBefore
-    return { before, after, restoreBefore, removal, guard,
-        delta: { ...delta, raw, pre, post: raw.total - pre, restoration: { before: restoreBefore, after: restoreAfter } } }
+    const delta = composeReadingDelta({ ...raw, pre: guard.preDelta }, beforeMessages, afterMessages, restore, restoreBefore)
+    return { before, after, restoreBefore, removal, guard, delta: { ...delta, raw } }
+}
+
+/** Rebuild ONLY ICM products at a revision on a fresh raw basis. This is a
+ * counterfactual for pricing, not a Core presentation cache or historical raw copy. */
+export async function applicationBasisAt(basis: PolicyBasis, revision: number, highWater: number): Promise<PolicyBasis> {
+    const records = basis.view.records.filter((entry) => entry.createdSeq <= revision).map((entry) => ({
+        ...entry, retired: entry.retired && entry.retired.rev <= revision ? entry.retired : undefined,
+    }))
+    const masked = new Set(records.filter((entry) => !entry.retired).flatMap((entry) => entry.supersedes))
+    const view = { ...basis.view, records: records.map((entry) => ({ ...entry, masked: masked.has(entry.id) })) }
+    const history = readRecordGraph(view, basis.mapped, highWater)
+    const policyGraph = readRecordGraph(view, basis.mapped, highWater, policyRecords(view, await loadContextRuntime()))
+    return { ...basis, view, history, policyGraph }
 }
 
 /** Apply only the ICM counterfactual to the original final request adapter. This
  * retains each surviving candidate's genuine address/canonical coordinates and
  * hook additions. It is not a second Core render or a prediction of co-tenants. */
-export function applicationCountingView(frame: AccountingRequest | undefined, before: WithParts[], after: WithParts[], force = false): CountingView {
-    if (!frame) return { messages: after, anchorIndex: -1, addresses: new Map(), canonicalIndices: new Map() }
+export function applicationCountingView(frame: AccountingRequestData | undefined, before: WithParts[], after: WithParts[], force = false): CountingView {
+    if (!frame?.view) return { messages: after, anchorIndex: -1, addresses: new Map(), canonicalIndices: new Map() }
     const old = new Map(before.map((message) => [message.info.id, message])), next = new Map(after.map((message) => [message.info.id, message]))
     const messages = structuredClone(frame.view.messages).flatMap((message) => {
         const previous = old.get(message.info.id), successor = next.get(message.info.id)
