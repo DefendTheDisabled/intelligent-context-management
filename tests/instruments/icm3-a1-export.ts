@@ -1,5 +1,5 @@
 // Author: Partner-GPT 2026-10-31T16:30-05:00
-// Edited by: Partner-GPT 2026-10-31T21:47-05:00 — C0 v0.26; qualified main-population converts and mapping disclosures; verify once per diagnostic invocation, not per control; M1f gated.
+// Edited by: Partner-GPT 2026-10-31T23:16-05:00 — Preliminary-A1 fixes; freeze raw owner retirement as pending, not a v1 oracle; disclose worktree-ICM expected-path dependencies for the §9 audit.
 // CP-ctx-074 S-71. One instrument, C0's own format; never launches a host/provider.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
@@ -267,7 +267,8 @@ function convertWithV2(jobs: Omit<Conversion, "step">[], prepared = converterSet
         const jobs = JSON.parse(await Bun.stdin.text())
         const outputs = jobs.map((job) => {
             // Native history rebuilds recent text before conversion. Use its real
-            // formatter, but the independently v1-rendered kept population, not raw rows.
+            // formatter over the separately v1-rendered kept population, not raw rows.
+            // That population's state still depends on ICM's reader; see report §9.
             for (const row of job.rows) if (job.kept[row.id]) row.metadata = {
                 ...row.metadata,
                 recent: job.kept[row.id].map(messageToText).filter(Boolean).join("\\n\\n"),
@@ -293,7 +294,18 @@ function convertWithV2(jobs: Omit<Conversion, "step">[], prepared = converterSet
             const result = toLLMMessagesWithSources(job.rows, job.model)
             if (result.messages.length !== result.sources.length) throw new Error(job.name + ": converter source mismatch")
             const last = new Map(result.sources.map((id, index) => [id, index]))
-            const converted = result.messages.map((message, index) => {
+            // Accepted host difference (Core ISC14184; director's preliminary-A1
+            // ruling): remove the whole terminal placeholder suffix, never real
+            // content. V1 instead supplied CP-042's terminal-user backstop.
+            const end = result.messages.findLastIndex((message, index) => {
+                const row = result.sources[index]
+                const label = trailing.get(row)
+                return message.role !== "assistant" || !prelabelled.has(row) ||
+                    last.get(row) !== index || !label || message.content.length !== 1 ||
+                    message.content[0].type !== "text" || message.content[0].text !== label.text
+            })
+            const suppressed = new Set(result.sources.slice(end + 1).map((row) => trailing.get(row)))
+            const converted = result.messages.slice(0, end + 1).map((message, index) => {
                 const row = result.sources[index]
                 let content = message.content.map((part) => {
                     if (part.type !== "tool-result" || part.providerExecuted) return part
@@ -328,7 +340,7 @@ function convertWithV2(jobs: Omit<Conversion, "step">[], prepared = converterSet
                     })),
                 }
             })
-            for (const [label, count] of placements) if (count !== 1)
+            for (const [label, count] of placements) if (count !== (suppressed.has(label) ? 0 : 1))
                 throw new Error(job.name + ": A1 label placement count " + count + ": " + JSON.stringify(label))
             return converted
         })
@@ -363,6 +375,45 @@ function converterProbe() {
     const [probe] = convertWithV2([request], prepared)
     assert.deepEqual(probe, [
         { id: "msg_probe", role: "user", content: [{ type: "text", text: "converter witness" }] },
+    ])
+    const empty = (id: string) => ({ id, type: "assistant", model: request.model, content: [] })
+    const label = (messageID: string) => ({ kind: "trailing", messageID, text: "label" })
+    const [terminal, followed, suffix, meaningful] = convertWithV2(
+        [
+            { ...request, rows: [empty("empty")], labels: [label("empty")] },
+            {
+                ...request,
+                rows: [empty("empty"), ...request.rows],
+                labels: [label("empty")],
+            },
+            {
+                ...request,
+                rows: [...request.rows, empty("empty"), empty("empty2")],
+                labels: [label("empty"), label("empty2")],
+            },
+            {
+                ...request,
+                rows: [{ ...empty("content"), content: [{ type: "text", text: "real content" }] }],
+                labels: [label("content")],
+            },
+        ],
+        prepared,
+    )
+    assert.deepEqual(terminal, [], "a terminal label-only placeholder is not sent")
+    assert.deepEqual(followed, [
+        { id: "empty", role: "assistant", content: [{ type: "text", text: "label" }] },
+        ...probe,
+    ])
+    assert.deepEqual(suffix, probe, "remove the whole empty suffix, not just its last row")
+    assert.deepEqual(meaningful, [
+        {
+            id: "content",
+            role: "assistant",
+            content: [
+                { type: "text", text: "real content" },
+                { type: "text", text: "label" },
+            ],
+        },
     ])
     const refuses = (input: Omit<Conversion, "step">, reason: RegExp) =>
         assert.throws(
@@ -414,7 +465,15 @@ function converterProbe() {
             },
             /A1 unsupported trailing-label form/,
         )
-    console.log(JSON.stringify({ converter: V2, packages: 4, probe, negativeControls: 5 }))
+    console.log(
+        JSON.stringify({
+            converter: V2,
+            packages: 4,
+            probe,
+            positionControls: 4,
+            negativeControls: 5,
+        }),
+    )
 }
 
 const conversionCases = new Set([
@@ -1209,7 +1268,7 @@ class Scenario {
             expectCodes: codes,
         })
     }
-    /** v1 is the renderer. No Core presented body or fake output is read on the expected path. */
+    /** Executes v1 over worktree-ICM mappings/state: conditional rendering, NOT an independent v1 oracle (§9). */
     async projection(boundary?: Boundary, population?: { lo: number; hi: number }): Promise<any> {
         const stored = this.core.drive.snapshot().rows
         let nextOrdinal = 0
@@ -1297,8 +1356,8 @@ class Scenario {
             population ?? (selected && { lo: selected.boundary, hi: Number.MAX_SAFE_INTEGER })
         const skipped = new Set(selected?.skipped ?? [])
         if (interval) {
-            // This is the accepted M1b mapping, not a second applicability implementation.
-            // Its lineage/population is independently differential-tested against C0 in M1b.
+            // Historical reader-selected oracle state. C0 differential agreement does
+            // NOT establish v1 correspondence; report §9 inventories this dependency.
             const domain: RecordCore = population
                 ? {
                       ...this.core.domain,
@@ -1647,6 +1706,10 @@ class Scenario {
         if (this.name.startsWith("label_hosted_"))
             notes.push(
                 "Hosted labels follow CP-ctx-074 §§2.7/6.4's v2 binding of v1's rule: provider-executed parts are filtered only from the v1 tagger's binding view. This checks Core's adopted binding, not raw-v1 placement on the same supplied hosted parts; whether v1's host stored that part shape is unverified.",
+            )
+        if (this.name === "hidden_raw_tail")
+            notes.push(
+                "Accepted host difference after preliminary real-Core A1 (Core ISC14184; ICM director ruling): convert drops a label-only placeholder suffix only when it would end the sent request, avoiding assistant-prefill rejection. Nonterminal placeholders stay. V1 used CP-042's terminal-user backstop instead. Raw rows, present labels and ordinals do not change.",
             )
         return {
             name: this.name,
@@ -2408,19 +2471,39 @@ export async function generate(): Promise<Export> {
         keep(d)
     }
     for (const variant of ["visible", "hidden", "owner-retired", "consuming"]) {
-        const name = `kept_cut_${variant}`,
-            d = await new Scenario(
-                name,
-                oracle,
-                "M1",
-                "Joint D26: fixture steps show the record-aware kept population. On real Core, additionally assert keepID is moved until all later hidden unit members still apply, and that cut names the first actually presented text message; the fake has no real withRecentText/cut builder.",
-            ).start(compression(name))
+        const name = `kept_cut_${variant}`
+        if (variant === "owner-retired") {
+            // Director's hold: preserve the old packet, do NOT regenerate this
+            // raw retirement through the defective reader or call it v1 evidence.
+            const pin = "98c58f75669c538dd10d60fb26354d878c4282fe"
+            const held: Export = JSON.parse(
+                execFileSync("git", ["-C", SOURCE, "show", `${pin}:tests/fixtures/icm3-a1.json`], {
+                    maxBuffer: 16 * 1024 * 1024,
+                }).toString(),
+            )
+            const pending = held.cases.find((c) => c.name === name)
+            assert.ok(pending, "the held owner-retired packet must exist at its pin")
+            const rows = held.rows.filter((r) => r.message.id.startsWith(id(`${name}_`)))
+            const ids = new Set(rows.map((r) => r.message.id))
+            assert.ok(pending.rows.every((value) => ids.has(value)))
+            assert.ok(pending.steps.filter((s) => s.op === "append").every((s) => ids.has(s.id)))
+            pending.note =
+                "raw retirement; no v1 operation; expectation pending M1f's corrected mapping. Inputs, steps and expectations are frozen at 98c58f75669c538dd10d60fb26354d878c4282fe; this case reruns neither the compiler nor the oracle. Its historical kept expectation used the defective ICM reader and is NOT independent v1 evidence or a qualified acceptance oracle. After the authorized M1f merge, derive v1's equivalent floor state: the content stays omitted. Actual kept-start/cut proof remains with real Core."
+            cases.push(pending)
+            allRows.push(...rows.map((r) => ({ seq: r.seq, message: decodeRow(r.message) })))
+            continue
+        }
+        const d = await new Scenario(
+            name,
+            oracle,
+            "M1",
+            "Joint D26: fixture steps show the record-aware kept population. On real Core, additionally assert keepID is moved until all later hidden unit members still apply, and that cut names the first actually presented text message; the fake has no real withRecentText/cut builder.",
+        ).start(compression(name))
         await d.exact([id(`${name}_body`)])
         if (variant === "hidden") {
             await d.next(2, 15)
             await d.hide(1)
         }
-        if (variant === "owner-retired") await d.supplement([], [d.carriers.get(1)!])
         if (variant === "consuming") {
             await d.next(2, 15)
             await d.exact([], id(`${name}_goal`), 2, [1])
@@ -2433,13 +2516,7 @@ export async function generate(): Promise<Export> {
                 metadata: { keepID: id(`${name}_body`) },
             }),
         )
-        if (variant !== "owner-retired") await d.present("latest", { lo: 2, hi: 19 })
-        else
-            d.steps.push({
-                op: "view",
-                ids: [d.carriers.get(1)!],
-                expect: { records: [{ id: d.carriers.get(1)!, retired: { reason: "owner" } }] },
-            })
+        await d.present("latest", { lo: 2, hi: 19 })
         await d.present("latest")
         keep(d)
     }
@@ -2748,18 +2825,30 @@ export async function generate(): Promise<Export> {
     }
     for (const mode of ["restart", "fork", "refuse"]) {
         const name = `byte_equality_${mode}`,
-            d = await new Scenario(name, oracle).start(compression(name))
+            d = await new Scenario(
+                name,
+                oracle,
+                "M1",
+                mode === "refuse"
+                    ? "M1 commit/presentation observations only. The refuse preRender passage was split into byte_equality_refuse_runner (M2); these bytes do not prove runner notice-policy passage."
+                    : "",
+            ).start(compression(name))
         await d.exact([id(`${name}_body`)])
         await d.present()
         if (mode === "fork") await d.fork()
         if (mode === "restart") await d.restart()
-        if (mode === "refuse") {
-            const notices: any = { requestOnly: "refuse", source: "user" }
-            d.steps.push({ op: "preRender", notices, expect: notices })
-            await d.core.drive.preRender({ ...facts(), notices })
-        }
         await d.present()
         keep(d)
+        if (mode === "refuse") {
+            const notices = { requestOnly: "refuse", source: "user" }
+            cases.push({
+                name: "byte_equality_refuse_runner",
+                slice: "M2",
+                rows: [...cases.at(-1)!.rows],
+                steps: [{ op: "preRender", notices, expect: notices }],
+                note: "M2-only serving-request refuse-policy passage, split from byte_equality_refuse step 2 after preliminary real-Core A1. Reuses its raw rows, with no management commit in this isolated policy probe. Not M1 acceptance or proof of refuse-byte equality through the completed M2 runner.",
+            })
+        }
     }
     for (const operation of ["prune", "extract-distill"]) {
         const name = `region_${operation}`,
@@ -2838,15 +2927,16 @@ export async function generate(): Promise<Export> {
             commit: BASE,
             note: [
                 `ICM A1; v1=${V1}; C0=${C0}; v2 converter=${V2}.`,
-                "Expected rows/labels from archived v1 applyManagement/stripHallucinations/insertMessageIdContext and real v1 product composers.",
+                "Generated rows/labels execute archived v1 applyManagement/stripHallucinations/insertMessageIdContext and real v1 product composers, but their input mapping and source state still depend on worktree ICM. This is conditional rendering, NOT the independent v1 oracle required by the director's expected-side rule; report §9 lists each affected case.",
                 "convert expectations run v2's own converter, not v1's host converter, over those rows; v1 labels are lowered by source and kept text uses v2's real formatter over v1-derived kept populations.",
                 "CONVERT CONTRACT: role; optional message.id; content parts contain type, text when a string, toolCallId=part.id for tool-call/result, and output=part.result for tool-result.",
                 "Excludes tool input/name, message metadata, and part-level providerExecuted/providerMetadata/media fields; output retains the complete tool result, including nested stored file items. present still compares stored inputs.",
                 "Model is the boundary object or {providerID:test,id:model}. C0 match compares exact arrays and expected keys only.",
-                "Every planned label must be placed exactly once. Future error/refusal, resumed-recovery or only-empty-text/reasoning trailing forms are refused until their mapping is qualified; none is generated here.",
+                "Every planned label must be placed exactly once except a terminal empty-assistant placeholder suffix, omitted under the director-accepted Core host guard (ISC14184). Present labels and ordinals are unchanged; a following user/tail retains the placeholder. V1 used CP-042's terminal-user backstop instead. Future error/refusal, resumed-recovery or only-empty-text/reasoning trailing forms are refused until their mapping is qualified; none is generated here.",
                 "Explicit-population presents are consistency probes and have no convert step.",
                 "CONFIG: stepProtection=0; appliedCallPlaceholders=false for M1 (v1 default is true), explicitly enabled in M2 placeholder cases.",
-                "ALL oracle inputs share M1b mapRows with the compiler; this is not an independent test of mapping meaning. Native selection is the C0 boundary mapping, not v1 native-window logic.",
+                "All regenerated presentation inputs share M1b mapRows/config/source-graph helpers with the compiler. Boundary/kept projections additionally replace oracle graph/regions/evidence with readPolicyView output; native selection uses C0, not v1 native-window logic. These expected-side dependencies require replacement before independent-v1 acceptance; ICM may produce commit steps only.",
+                "kept_cut_owner-retired is held unchanged from export 98c58f75, except its pending note: raw retirement; no v1 operation; expectation pending M1f's corrected mapping. It is neither regenerated nor qualified as v1 evidence. byte_equality_refuse_runner is an M2-only notice-policy contract probe, not a v1 presentation golden.",
                 "C0 v0.26 includes label-only turns and skill-text stripping; skills are included in present expectations.",
                 "The four raw native-compaction cases await the director's M1f merge gate: R-68 declares marker-start a known host-representation difference, not a failure; the other three are exact.",
                 "Record IDs are deterministically renamed opaque handles. Only convert steps are skipped by the fake; their other M1 steps still run.",

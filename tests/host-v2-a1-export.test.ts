@@ -4,7 +4,7 @@ import { test } from "node:test"
 import { fakeRun } from "./instruments/icm3-a1-export"
 import { match } from "../.c0/packages/core/test/acf/context/suite"
 
-test("A1 matches pinned-v1 expectations and catches confusable byte/order/skill errors on C0", async () => {
+test("A1 conditional-render packet validates on C0 and catches confusable byte/order/skill errors", async () => {
     const data = JSON.parse(
         readFileSync(new URL("./fixtures/icm3-a1.json", import.meta.url), "utf8"),
     )
@@ -57,6 +57,48 @@ test("A1 matches pinned-v1 expectations and catches confusable byte/order/skill 
         second.map((r: any) => r.target?.callID),
         ["call_body"],
         "production-normalized prefix must not re-emit call_tail under preparation",
+    )
+    for (const index of [2, 5]) {
+        assert.equal(hidden.steps[index].op, "convert")
+        assert.equal(
+            hidden.steps[index].expect.converted.some(
+                (m: any) => m.id === "msg_a1_hidden_raw_tail_tail",
+            ),
+            false,
+            "accepted host difference: a terminal label-only turn is not sent",
+        )
+    }
+    const hiddenPresents = hidden.steps.filter((s: any) => s.op === "present")
+    for (const present of hiddenPresents.slice(0, 2))
+        assert.ok(present.expect.rows.some((r: any) => r.id === "msg_a1_hidden_raw_tail_tail"))
+    assert.deepEqual(
+        hiddenPresents[0].expect.labels,
+        hiddenPresents[1].expect.labels,
+        "conversion suppression must not renumber or remove presented labels",
+    )
+    const refuse = data.cases.find((c: any) => c.name === "byte_equality_refuse")
+    const refuseRunner = data.cases.find((c: any) => c.name === "byte_equality_refuse_runner")
+    assert.equal(refuse.slice, "M1")
+    assert.deepEqual(
+        refuse.steps.map((s: any) => s.op),
+        ["commit", "present", "present"],
+    )
+    assert.deepEqual(refuse.steps[1].expect, refuse.steps[2].expect)
+    assert.equal(refuseRunner.slice, "M2")
+    assert.deepEqual(refuseRunner.rows, refuse.rows)
+    assert.deepEqual(
+        refuseRunner.steps.map((s: any) => s.op),
+        ["preRender"],
+    )
+    assert.equal(refuseRunner.steps[0].notices.requestOnly, "refuse")
+    assert.deepEqual(refuseRunner.steps[0].expect, refuseRunner.steps[0].notices)
+    assert.ok(baseline.external.includes(refuseRunner.name))
+    const held = data.cases.find((c: any) => c.name === "kept_cut_owner-retired")
+    assert.ok(
+        held.note.startsWith(
+            "raw retirement; no v1 operation; expectation pending M1f's corrected mapping",
+        ),
+        "fake compatibility must not silently qualify the held reader-derived oracle",
     )
     const lineage = data.cases.find((c: any) => c.name === "lineage_revert_tail")
     const presentations = lineage.steps.filter((s: any) => s.op === "present")
