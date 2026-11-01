@@ -279,6 +279,24 @@
         "expect": "killed"
     },
     {
+        "id": "mixed-hide-excludes-retired-target",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "if (retiredCarriers.has(item.record.carrier)) return []",
+        "to": "if (false) return []",
+        "tests": ["tests/host-v2-m1f-summary.test.ts"],
+        "pattern": "mixed multi-hide retirement",
+        "expect": "killed"
+    },
+    {
+        "id": "equivalent-covered-orphan-mask",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "(orphaned(entry) && !entry.masked)",
+        "to": "orphaned(entry)",
+        "tests": ["tests/host-v2-lineage-differential.test.ts"],
+        "pattern": "permanent retirement semantic differential",
+        "expect": "survived"
+    },
+    {
         "id": "equivalent-R73-predicate",
         "file": "lib/host/v2/records/compile.ts",
         "from": "if (!collision && admissible) anchor = following.id as SessionMessage.ID",

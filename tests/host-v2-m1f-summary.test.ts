@@ -49,14 +49,16 @@ type Action =
     | "consume"
     | "remake"
     | "hide"
+    | "hide-both"
     | "P0"
     | "P1"
     | "P2"
     | "P3"
 type Plan = readonly (readonly Action[])[]
+const isPrune = (action: Action) => action === "hide" || action === "hide-both"
 const args = (action: Action) =>
-    action === "hide"
-        ? { ids: ["b1"] }
+    isPrune(action)
+        ? { ids: action === "hide-both" ? ["b1", "b2"] : ["b1"] }
         : {
               topic: action === "B" ? "later" : "summary",
               content: {
@@ -87,7 +89,7 @@ const nativeRef = (value: string) =>
         : value
 function nativeArgs(action: Action) {
     const value: any = structuredClone(args(action))
-    if (action === "hide") return value
+    if (isPrune(action)) return value
     value.content.startId =
         action === "S7" || action === "Uc" ? "msg0001" : nativeRef(value.content.startId)
     value.content.endId = nativeRef(value.content.endId)
@@ -140,7 +142,7 @@ function sourceRows(plan: Plan, placement?: Placement) {
                 call = `call_stage${batch}_${index}`
             rows.push(
                 row(seq++, name, "assistant", {
-                    content: [tool(call, action === "hide" ? "prune" : "compress", args(action))],
+                    content: [tool(call, isPrune(action) ? "prune" : "compress", args(action))],
                 }),
             )
             return { action, name, call }
@@ -424,7 +426,7 @@ async function nativeHarness(rows: StoredRow[], batches: ReturnType<typeof sourc
             const batch = batches[index]
             for (const stage of batch.stages)
                 await (
-                    stage.action === "hide"
+                    isPrune(stage.action)
                         ? prune.createPruneTool(ctx)
                         : compress.createCompressTool(ctx)
                 ).execute(nativeArgs(stage.action), at(stage.name, stage.call))
@@ -527,7 +529,7 @@ async function harness(plan: Plan, labels = true, placement?: Placement) {
                 const batch = batches[index]
                 for (const stage of batch.stages)
                     await (
-                        stage.action === "hide" ? createPruneTool(ctx) : createCompressTool(ctx)
+                        isPrune(stage.action) ? createPruneTool(ctx) : createCompressTool(ctx)
                     ).execute(args(stage.action) as any, at(stage.name, stage.call))
                 await createExecuteTool(ctx).execute({}, at(batch.name, batch.call))
             } finally {
@@ -550,7 +552,7 @@ async function harness(plan: Plan, labels = true, placement?: Placement) {
             const before = writes.length
             for (const stage of batch.stages)
                 await (
-                    stage.action === "hide" ? createPruneTool(ctx) : createCompressTool(ctx)
+                    isPrune(stage.action) ? createPruneTool(ctx) : createCompressTool(ctx)
                 ).execute(args(stage.action) as any, at(stage.name, stage.call))
             assert.equal(
                 writes.length,
@@ -773,6 +775,47 @@ test("R73 B then A: preserve content chronology; only the host wrapper moves", a
             core: result.tokens,
             difference: "host-wrapper position only",
         }),
+    )
+})
+
+test("real v1 prune bN mixed multi-hide retirement groups only the surviving target", async () => {
+    const h = await harness([["A"], ["B"], ["hide-both"]])
+    await h.batch(0)
+    await h.batch(1)
+    const pruned = await h.batch(2)
+    assert.deepEqual(pruned.tokens, ["wrapper"])
+    assert.deepEqual(pruned.tokens, pruned.v1)
+    assert.equal(h.writes[2].records.filter((record) => record.kind === "hideCarrier").length, 2)
+    const before = await h.core.domain.view(SESSION, { presented: false })
+    const retired = await h.core.domain.commit(SESSION, {
+        base: before.revision,
+        author: { kind: "preparation" },
+        records: [],
+        retire: [h.writes[0].records.find((record) => record.kind === "carrier")!.id],
+    })
+    assert.equal(retired.ok, true)
+    let seen!: Awaited<ReturnType<typeof h.observe>>
+    await assert.doesNotReject(async () => {
+        seen = await h.observe()
+    }, "a grouped hide must not try to consume an already retired target")
+    assert.deepEqual(seen.tokens, ["wrapper"])
+    assert.deepEqual(seen.tokens, seen.v1)
+    assert.deepEqual(seen.read.basis.policyGraph.graph.legacyCompressedMessageIds, [
+        mid("checkpoint"),
+    ])
+    assert.deepEqual(
+        seen.read.basis.policyGraph.graph.records.map((outer) => {
+            const record = outer.kind === "recorded-v6-exact-compress" ? outer.record : outer
+            return [
+                record.kind,
+                record.createdBlockId,
+                (record.consumedBlocks ?? []).map((edge) => edge.blockId),
+            ]
+        }),
+        [
+            ["exact-compress", 2, []],
+            ["block-removal", 3, [2]],
+        ],
     )
 })
 
