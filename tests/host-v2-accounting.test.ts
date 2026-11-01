@@ -13,6 +13,7 @@ import {
     pruneAccountingFacts, refreshAccountingFacts,
 } from "../lib/host/v2/accounting-facts"
 import type { Reading } from "../lib/host/v2/owner-contract"
+import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorations"
 
 const reading = (seq: number, input: number, revision?: number): Reading => ({
     assistantMessageID: `msg_${seq}` as Reading["assistantMessageID"],
@@ -184,4 +185,48 @@ test("T-ACC pending facts: queries are read-only; explicit pruning guards a read
     assert.equal(value.accounting!.prunedThrough, undefined)
     assert.deepEqual(value.accounting!.restorations, [])
     assert.doesNotThrow(() => creditAfterReading(value.accounting!, reading(10, 100, 1)))
+})
+
+test("T-ACC M2c consumer contract: pinned heads and all transitions replace the local event interface", async () => {
+    const source = fixtureRows().find((row) => row.message.type === "assistant" &&
+        row.message.content.some((item) => item.type === "tool" && !item.executed && item.state.status === "completed"))!
+    assert.ok(source)
+    if (source.message.type !== "assistant") throw new Error("fixture")
+    const tool = source.message.content.find((item) => item.type === "tool" && !item.executed && item.state.status === "completed")!
+    if (tool.type !== "tool") throw new Error("fixture")
+    const core = createFake([source, fixtureRows().findLast((row) => row.seq > source.seq)!], { sessionID: SESSION })
+    await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
+    await core.drive.enroll(facts())
+    const base = (await core.domain.view(SESSION, { presented: false })).revision
+    const placeholder = { value: "[applied]" }, target = { messageID: source.message.id, callID: tool.id }
+    const first = await core.domain.commit(SESSION, { base, author: { kind: "operator" }, records: [
+        { id: "input-1", kind: "replace", target, field: "tool.input", value: placeholder, meta: { kind: "applied-call" } },
+    ] })
+    assert.ok(first.ok)
+    const restored = await core.domain.commit(SESSION, { base: first.revision, author: { kind: "operator" }, records: [],
+        retire: ["input-1"], delta: { total: 0, pre: 0, post: 0 } })
+    assert.ok(restored.ok)
+    const hiddenAgain = await core.domain.commit(SESSION, { base: restored.revision, author: { kind: "operator" }, records: [
+        { id: "input-2", kind: "replace", target, field: "tool.input", value: placeholder, meta: { kind: "applied-call" } },
+    ] }) // Deliberately no supersede edge: a birth must still be visible to accounting.
+    assert.ok(hiddenAgain.ok)
+    const input = await readAppliedCallAccounting(core.domain, { sessionID: SESSION, revision: hiddenAgain.revision },
+        { afterRevision: first.revision })
+    assert.equal(input.revision, hiddenAgain.revision)
+    assert.equal(input.afterRevision, first.revision)
+    assert.equal(input.calls.length, 1)
+    const call = input.calls[0]
+    assert.equal(call.messageID, source.message.id)
+    assert.equal(call.seq, source.seq)
+    assert.equal(call.callID, tool.id)
+    assert.deepEqual(call.full, tool.state.input)
+    assert.deepEqual(call.atReading?.value, placeholder)
+    assert.deepEqual(call.current?.value, placeholder)
+    assert.equal(call.atReading?.recordID, "input-1")
+    assert.equal(call.current?.recordID, "input-2")
+    assert.deepEqual(call.transitions.map((transition) => [transition.revision, transition.hasDelta, transition.deltaStale]),
+        [[restored.revision, true, false], [hiddenAgain.revision, false, false]])
+    await assert.rejects(readAppliedCallAccounting(core.domain, { sessionID: SESSION, revision: restored.revision }), /revision/)
+    // This checks the REAL pull contract, not a pricer, a valid numeric delta,
+    // provider binding, or an end-to-end M2a request. Notifications are not used.
 })

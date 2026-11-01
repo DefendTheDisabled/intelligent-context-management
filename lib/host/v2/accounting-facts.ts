@@ -1,4 +1,3 @@
-import type { Session } from "@opencode/schema/session"
 import type { CommitResult, ContextDomain, PreRenderFacts, Reading, View } from "./owner-contract"
 import type { SessionState } from "../../state/types"
 import type { RetirementRestoration } from "./restoration-facts"
@@ -174,33 +173,3 @@ export function creditAfterReading(facts: AccountingFacts, reading: Reading | un
     }
     return result
 }
-
-/** Local consuming requirements, NOT the provisional M2c event accessor. Values
- * live only in the current invocation. before is the head at the supplied bound
- * reading (null when unknown), after is the actually installed current head.
- * A pending restoration's after is still its placeholder, never its desired full
- * input. Application provenance identifies any signed effect already in commits. */
-export interface AppliedInputHead {
-    readonly input: Readonly<Record<string, unknown>>
-    readonly kind: "raw" | "placeholder" | "restored"
-    readonly revision?: number
-}
-export interface AppliedInputRestoration {
-    readonly fullInput: Readonly<Record<string, unknown>>
-    readonly placeholder: Readonly<Record<string, unknown>>
-    readonly messageID: string
-    readonly callID: string
-    readonly seq: number
-    readonly revision: number
-    readonly before: AppliedInputHead | null
-    readonly after: AppliedInputHead
-    readonly pending: boolean
-    readonly applicationDeltas: readonly {
-        readonly revision: number
-        readonly delta: AccountingDelta | null
-        readonly counter: string | null
-    }[]
-}
-export type AppliedInputRestorations = (
-    sessionID: Session.ID, reading?: Reading,
-) => readonly AppliedInputRestoration[]
