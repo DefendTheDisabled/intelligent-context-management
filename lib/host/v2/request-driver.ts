@@ -13,6 +13,8 @@ import { storePreparedNotice, type PreparedIcmNotice } from "../../messages/stor
 import { observePreparedPopulation } from "./policy-view"
 import type { IcmV2OwnerSession } from "./owner"
 import type { OwnerHooks, PreRenderFacts } from "./owner-contract"
+import type { createAppliedCallReconciler } from "./applied-calls"
+import { observeManagementTools } from "./management-capabilities"
 
 /** The ACF additions are structural: published stock SDK declarations omit them. */
 export interface IcmV2ContextEvent {
@@ -21,6 +23,7 @@ export interface IcmV2ContextEvent {
     readonly agent: Agent.ID
     readonly model: Model.Ref
     readonly notices?: PreRenderFacts["notices"]
+    readonly tools: Parameters<typeof observeManagementTools>[0]["tools"]
     messages: Message[]
     system: SystemPart[]
     tail?: Message[]
@@ -85,6 +88,8 @@ export function createIcmV2RequestDriver(options: {
         entry: IcmV2OwnerSession,
     ) => Promise<IcmV2PolicyRender>
     accounting: Pick<OwnerHooks, "project" | "floor" | "prepared">
+    /** Same reconciler/selector as the application bridge; activation owns its jobs. */
+    appliedCalls: Pick<ReturnType<typeof createAppliedCallReconciler>, "preRender">
     persist: (
         sessionID: Session.ID,
         entry: IcmV2OwnerSession,
@@ -231,6 +236,7 @@ export function createIcmV2RequestDriver(options: {
             servingModel: { providerID: event.model.providerID, modelID: event.model.id },
             requestOnly: event.notices?.requestOnly,
         }
+        observeManagementTools(event, state, options.config)
         const appendSystem = () => {
             const system = renderIcmSystemPrompt(state, options.config)
             if (system !== undefined) event.system.push({ type: "text", text: system })
@@ -302,6 +308,27 @@ export function createIcmV2RequestDriver(options: {
             const entry = entryFor(facts.sessionID)
             if (!entry || factsBySession.get(facts.sessionID) !== facts) return
             entry.boundary = facts.model
+            try {
+                await options.appliedCalls.preRender(facts, entry)
+            } catch (error) {
+                // The reconciler contains its known restoration-defect path.
+                // An unexpected failure must not veto peer accounting/floor work.
+                logger(facts.sessionID).error(
+                    "ICM applied-call preparation failed; peer work continues",
+                    {
+                        error: String(error),
+                    },
+                )
+                try {
+                    await options.warn(
+                        "ICM applied-call preparation failed; existing input may remain. See the session log.",
+                    )
+                } catch (warning) {
+                    logger(facts.sessionID).error("ICM applied-call operator warning failed", {
+                        error: String(warning),
+                    })
+                }
+            }
         },
         async project(input) {
             const entry = entryFor(input.sessionID)

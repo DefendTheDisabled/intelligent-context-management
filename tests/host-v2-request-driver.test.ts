@@ -22,9 +22,20 @@ import type { IcmV2OwnerSession } from "../lib/host/v2/owner"
 import type { OwnerHooks, PreRenderFacts } from "../lib/host/v2/owner-contract"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { facts, fixtureRows, SESSION } from "../.c0/packages/core/test/acf/context/suite"
+import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
+import { resolveManagementCapabilities } from "../lib/state/reset-eligibility"
 
 type Prepared = Parameters<OwnerHooks["prepared"]>[0]
 type Project = Parameters<OwnerHooks["project"]>[0]
+const offered = (...names: string[]): IcmV2ContextEvent["tools"] =>
+    Object.fromEntries(
+        names.map((name) => [
+            name,
+            { description: "fixture offer", input: { type: "object" as const } },
+        ]),
+    )
+const allOffered = () => offered("prune", "extract-distill", "compress", "execute-management")
 
 async function harness(
     options: {
@@ -118,9 +129,20 @@ async function harness(
     let rejectProjection = false
     let policyWrites = 0
     const persist = createPolicyEventWriter(core.domain, log)
+    const tracked: Promise<void>[] = []
+    const appliedCalls = createAppliedCallReconciler({
+        core: core.domain,
+        config,
+        select: recordTestPolicy.select,
+        track: (job) => tracked.push(job),
+        restored: () => {},
+        log: (message, data) => log.debug(message, data),
+        warn: (_id, message, data) => log.warn(message, data),
+    })
     const driver = createIcmV2RequestDriver({
         config,
         logger: log,
+        appliedCalls,
         getSlot: (id) => (id === SESSION ? entry : undefined),
         synthetic: async (input) => {
             writes++
@@ -194,6 +216,7 @@ async function harness(
             policy?: "allow" | "refuse" | "absent"
             tail?: boolean
             deferPrepared?: boolean
+            tools?: IcmV2ContextEvent["tools"]
         } = {},
     ) => {
         if (row !== previousRow) {
@@ -235,6 +258,7 @@ async function harness(
             assistantMessageID: row as any,
             agent: f.agent,
             model: f.model,
+            tools: input.tools ?? allOffered(),
             messages: [message, ...promoted],
             system: [originalSystem],
             ...(policy === "absent" ? {} : { notices: currentFacts.notices }),
@@ -284,6 +308,8 @@ async function harness(
         logs,
         log,
         snapshots,
+        appliedCalls,
+        tracked,
         notices,
         run,
         persist,
@@ -295,6 +321,147 @@ async function harness(
         },
     }
 }
+
+test("M2b CP077: the actual reconciler receives current facts and the owned slot before policy", async () => {
+    const h = await harness()
+    const real = h.appliedCalls.preRender
+    let seen: unknown, slot: unknown, before: number | undefined
+    h.appliedCalls.preRender = async (facts, entry) => {
+        seen = facts
+        slot = entry
+        before = h.counts().captures
+        await real(facts, entry)
+    }
+    const current = { ...h.f, apiModelID: "current-serving-model" }
+    h.driver.observeFacts(current)
+    await h.driver.hooks.preRender(current)
+    assert.equal(seen, current)
+    assert.equal(slot, h.entry)
+    assert.equal(before, 0)
+    assert.equal(h.appliedCalls.status(SESSION).blocked, false)
+    await Promise.all(h.tracked)
+})
+
+test("M2b CP077: required restoration finishes before context policy starts", async () => {
+    const h = await harness()
+    const real = h.appliedCalls.preRender
+    let enter!: () => void, release!: () => void
+    const entered = new Promise<void>((resolve) => {
+        enter = resolve
+    })
+    const gate = new Promise<void>((resolve) => {
+        release = resolve
+    })
+    h.appliedCalls.preRender = async (...args) => {
+        enter()
+        await gate
+        await real(...args)
+    }
+    const running = h.run("msg_ordered_restore")
+    await entered
+    try {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        assert.equal(h.counts().captures, 0, "policy cannot price inputs before restoration")
+    } finally {
+        release()
+    }
+    await running
+    assert.equal(h.counts().captures, 1)
+    await Promise.all(h.tracked)
+})
+
+test("M2b CP077: the real contained restore defect leaves its input but never vetoes peer work", async () => {
+    const h = await harness()
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    const installed = await h.core.domain.commit(SESSION, {
+        base: view.revision,
+        author: { kind: "preparation" },
+        records: [
+            {
+                id: "applied_head",
+                kind: "replace",
+                field: "tool.input",
+                target: { messageID: "msg_tools" as any, callID: "c1" },
+                value: { path: "head" },
+                meta: { v: 1, kind: "applied-call", counter: "fixture-characters", basis: "token" },
+            },
+        ],
+    })
+    assert.equal(installed.ok, true)
+    h.config.tools.settings.appliedCallPlaceholders = false
+    const commit = h.core.domain.commit
+    let refusals = 0
+    ;(h.core.domain as any).commit = async (id: any, batch: any) => {
+        if (batch.retire?.includes("applied_head")) {
+            refusals++
+            return {
+                ok: false,
+                rejected: [{ code: "schema", detail: "injected restoration defect" }],
+            }
+        }
+        return commit(id, batch)
+    }
+    await assert.doesNotReject(h.run("msg_restore_defect"))
+    await assert.doesNotReject(h.run("msg_restore_defect", { attempt: 1 }))
+    assert.equal(refusals, 1, "blocked work waits for a raising event")
+    assert.equal(h.appliedCalls.status(SESSION).blocked, true)
+    assert.equal(h.counts().captures, 1)
+    assert.equal(
+        h.logs.filter((line) => line.message.includes("applied-call write rejected")).length,
+        2,
+        "the fixture receives both the defect log and operator warning",
+    )
+    assert.equal(
+        (await h.core.domain.view(SESSION, { presented: false })).records.find(
+            (record) => record.id === "applied_head",
+        )?.retired,
+        undefined,
+    )
+    ;(h.core.domain as any).commit = commit
+    h.appliedCalls.invalidate(SESSION, "reconcile")
+    await h.run("msg_restore_recovered")
+    assert.equal(h.appliedCalls.status(SESSION).blocked, false)
+    assert.ok(
+        (await h.core.domain.view(SESSION, { presented: false })).records.find(
+            (record) => record.id === "applied_head",
+        )?.retired,
+    )
+    await Promise.all(h.tracked)
+})
+
+test("M2b CP077: an unexpected failure and warning rejection are isolated from peer work", async () => {
+    const h = await harness({ failWarning: true })
+    h.appliedCalls.preRender = async () => {
+        throw new Error("injected selection failure")
+    }
+    await assert.doesNotReject(h.run("msg_unexpected_restore"))
+    assert.equal(h.counts().captures, 1)
+    assert.equal(h.counts().warnings, 1)
+    assert.ok(
+        h.logs.some(
+            (line) => line.message === "ICM applied-call preparation failed; peer work continues",
+        ),
+    )
+    assert.ok(h.logs.some((line) => line.message === "ICM applied-call operator warning failed"))
+})
+
+test("M2b offered tools: the current offer survives request-context construction and precedes guidance", async () => {
+    const h = await harness()
+    h.config.hostPermissions.agentToolPermissions.set(h.f.agent, {
+        deny: ["prune", "extract-distill", "compress", "execute-management"],
+    })
+    const first = await h.run("msg_offer", { tools: offered("prune", "execute-management") })
+    assert.equal(resolveManagementCapabilities(h.state, h.config).prune, true)
+    assert.equal(resolveManagementCapabilities(h.state, h.config).compress, false)
+    assert.equal(resolveManagementCapabilities(h.state, h.config).execute, true)
+    assert.equal(first.event.system.length, 2, "a usable offer renders ICM's own system part")
+    const retry = await h.run("msg_offer", { tools: {}, attempt: 1 })
+    assert.equal(resolveManagementCapabilities(h.state, h.config).anyStageTool, false)
+    assert.equal(resolveManagementCapabilities(h.state, h.config).execute, false)
+    assert.equal(retry.event.system.length, 1, "an empty offer suppresses unavailable guidance")
+    assert.equal(h.counts().captures, 1, "offer observation never recomposes a repeated row")
+    await Promise.all(h.tracked)
+})
 
 test("M2b row clock: start-snapshot failure plus provider rejection spends one row, not three attempts", async () => {
     const h = await harness({ checkpoint: true })
@@ -598,6 +765,7 @@ test("M2b context admission: missing bookkeeping skips capture without failing t
         assistantMessageID: "msg_guard" as any,
         agent: h.f.agent,
         model: h.f.model,
+        tools: allOffered(),
         messages: [],
         system: [],
         tail: [],

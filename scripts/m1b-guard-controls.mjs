@@ -40,9 +40,17 @@ function sitesOf(text, item) {
     const sites = []
     // Git may check a sibling's LF inventory out beside CRLF source. Match
     // only newline spellings, keeping the actual span and all original bytes.
-    const variants = new Set([item.from, item.from.replace(/\r?\n/g, "\n"), item.from.replace(/\r?\n/g, "\r\n")])
+    const variants = new Set([
+        item.from,
+        item.from.replace(/\r?\n/g, "\n"),
+        item.from.replace(/\r?\n/g, "\r\n"),
+    ])
     for (const from of variants) {
-        for (let index = text.indexOf(from); index >= 0; index = text.indexOf(from, index + from.length))
+        for (
+            let index = text.indexOf(from);
+            index >= 0;
+            index = text.indexOf(from, index + from.length)
+        )
             sites.push({ index, length: from.length })
     }
     sites.sort((a, b) => a.index - b.index)
