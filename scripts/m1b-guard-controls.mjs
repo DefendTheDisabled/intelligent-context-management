@@ -1,4 +1,4 @@
-// M1b's physical controls run in an owned, dependency-isolated copy, never in the builder tree.
+// Physical controls run in an owned, dependency-isolated copy, never in the builder tree.
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
@@ -19,7 +19,8 @@ const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const specPath = process.argv[2]
-assert.ok(specPath, "supply the exact M1b control-spec JSON path")
+assert.ok(specPath, "supply the exact control-spec JSON path")
+const campaign = process.argv.includes("--m2c") ? "M2c" : "M1b"
 assert.ok(lstatSync(parent).isDirectory())
 const cases = JSON.parse(readFileSync(resolve(specPath), "utf8"))
 assert.ok(Array.isArray(cases) && cases.length > 0)
@@ -71,12 +72,15 @@ if (process.argv.includes("--preflight")) {
     console.log(`${cases.length} exact physical sites verified`)
     process.exit(0)
 }
-const root = mkdtempSync(join(parent, "icm3-m1b-guards-"))
+const root = mkdtempSync(join(parent, `icm3-${campaign.toLowerCase()}-guards-`))
 const receipts = join(root, "receipts")
 mkdirSync(receipts)
 const marker = {
-    owner: "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u",
-    purpose: "CP-ctx-074 M1b physical guard controls; retain receipts; no disposal granted",
+    owner:
+        campaign === "M2c"
+            ? "Partner-GPT@context-management:ses_e6c4fdd14ffeRfkIHsWAqYUmvx"
+            : "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u",
+    purpose: `CP-ctx-074 ${campaign} physical guard controls; retain receipts; no disposal granted`,
     source,
     specSha256: sha(readFileSync(resolve(specPath))),
     phase: "copying",

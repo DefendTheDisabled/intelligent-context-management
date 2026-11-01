@@ -5,6 +5,7 @@ import type { AsyncRegionJournal, AsyncRegionRevision } from "./async-task-retur
 import type { OverflowTokenCounter } from "../token-utils"
 
 import type {
+    AuthoredMutationKey,
     ActiveOutput,
     ActivePruneRepr,
     ActiveRepresentationTable,
@@ -75,9 +76,23 @@ export const APPLIED_DISTILLATION_PLACEHOLDER = "[Applied to this target; distil
 export const appliedSummaryPlaceholder = (blockId: number): string =>
     `[Applied as block b${blockId}; summary text omitted]`
 
+/** The historical evidence this index actually reads. The record reader can project
+ * it without loading omitted source bodies or constructing a second policy graph. */
+export interface AppliedCallGraph {
+    readonly records: readonly (
+        | { readonly kind: "exact-compress"; readonly authoredKey?: AuthoredMutationKey;
+            readonly createdBlockId: number; readonly commit: CommitBoundary }
+        | { readonly kind: "legacy-compress" | "block-removal" }
+        | { readonly kind: "recorded-v6-exact-compress";
+            readonly record: { readonly kind: "exact-compress"; readonly authoredKey?: AuthoredMutationKey;
+                readonly createdBlockId: number; readonly commit: CommitBoundary } }
+    )[]
+    readonly outputs: { readonly revisions: Readonly<Record<string, { readonly revisions: readonly (ToolRevision | { source: "migration-barrier" })[] }>> }
+}
+
 /** CP-ctx-077: historical application evidence, not current product visibility or refs. */
 export function deriveAppliedCallIndex(
-    graph: OutputAuthorityCandidateGraph,
+    graph: AppliedCallGraph,
     regions: AsyncRegionJournal,
     survives: (commit: CommitBoundary) => boolean,
 ): AppliedCallIndex {

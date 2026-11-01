@@ -516,7 +516,10 @@ export const isUserAuthoredMessage = (message: WithParts): boolean => {
  */
 export const isProtectedUserMessage = (message: WithParts): boolean =>
     isUserAuthoredMessage(message) ||
-    (message.info.role === "user" && !isIcmGeneratedMessage(message) && isContextNoticeMessage(message))
+    (message.info.role === "user" && !isIcmGeneratedMessage(message) &&
+        (isContextNoticeMessage(message) ||
+            (message.host?.row.type === "synthetic" &&
+                Array.isArray((message.host.row.metadata?.instruction as any)?.paths))))
 
 /**
  * CP-040 §4.1 — the GUARD-SCOPED selector: which message is *the instruction being executed*?

@@ -1,0 +1,296 @@
+import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
+import { stableCanonicalJson } from "../../state/fingerprints"
+import type { PreRenderFacts } from "./owner-contract"
+import type { CoreCommit, CoreRecord, CoreRecordView, CoreView, RecordCore } from "./records/types"
+
+type InputRecord = Extract<CoreRecord, { field: "tool.input" }>
+export interface AppliedCallRestoredInput {
+    readonly messageID: SessionMessage.ID
+    readonly seq: number
+    readonly callID: string
+    readonly full: Readonly<Record<string, unknown>>
+    readonly previous: Readonly<Record<string, unknown>>
+}
+export interface AppliedCallRestore {
+    readonly revision: number
+    readonly authorKind: CoreView["commits"][number]["authorKind"]
+    readonly hasDelta: boolean
+    readonly inputs: readonly AppliedCallRestoredInput[]
+}
+const applied = (entry: CoreRecordView) =>
+    (entry.meta as { kind?: string })?.kind === "applied-call"
+const same = (a: unknown, b: unknown): boolean =>
+    a === b ||
+    (a !== undefined && b !== undefined && stableCanonicalJson(a) === stableCanonicalJson(b))
+
+/** Restoration detection, not a second qualification policy: did any replaced
+ * value become its raw value again? A basis-only supersession is pricing-neutral. */
+export function restoresInput(previous: unknown, next: unknown, full: unknown): boolean {
+    if (same(previous, full)) return false
+    if (same(next, full)) return true
+    if (
+        !previous ||
+        !next ||
+        !full ||
+        typeof previous !== "object" ||
+        typeof next !== "object" ||
+        typeof full !== "object"
+    )
+        return false
+    return Object.keys(full).some((key) =>
+        restoresInput((previous as any)[key], (next as any)[key], (full as any)[key]),
+    )
+}
+
+interface Transition {
+    revision: number
+    before: CoreRecordView
+    after?: InputRecord
+}
+async function inputsFor(
+    core: RecordCore,
+    sessionID: Session.ID,
+    view: CoreView,
+    transitions: readonly Transition[],
+) {
+    const ids = [...new Set(transitions.flatMap(({ before }) => before.targets))]
+    if (!ids.length) return []
+    const rows = await core.bodies(sessionID, ids, { presented: false })
+    const byID = new Map(rows.map((row) => [row.id, row]))
+    const seqs = new Map(view.rows.map((row) => [row.id, row.seq]))
+    return transitions.flatMap(({ revision, before, after }) => {
+        const record = before.record
+        if (record?.kind !== "replace" || record.field !== "tool.input")
+            throw new Error(`ICM restoration input record unavailable: ${before.id}`)
+        const row = byID.get(record.target.messageID)
+        // A removed row/call has no input in the request to charge.
+        const part =
+            row?.type === "assistant"
+                ? row.content.find(
+                      (item) => item.type === "tool" && item.id === record.target.callID,
+                  )
+                : undefined
+        if (part?.type !== "tool") return []
+        const full = part.state.input
+        if (!full || typeof full !== "object" || Array.isArray(full))
+            throw new Error(`ICM restoration raw input malformed: ${before.id}`)
+        if (after && !restoresInput(record.value, after.value, full)) return []
+        const seq = seqs.get(record.target.messageID)
+        if (seq === undefined) throw new Error(`ICM restoration row seq unavailable: ${before.id}`)
+        return [
+            {
+                revision,
+                input: {
+                    messageID: record.target.messageID,
+                    seq,
+                    callID: record.target.callID,
+                    full: structuredClone(full),
+                    previous: structuredClone(record.value),
+                } satisfies AppliedCallRestoredInput,
+            },
+        ]
+    })
+}
+
+/** Prepare facts from the SAME before-view as a CAS-bound write. Nothing is
+ * emitted until Core accepts; all four writers use this one detector. */
+export async function prepareAppliedCallRestore(
+    core: RecordCore,
+    sessionID: Session.ID,
+    view: CoreView,
+    batch: Pick<CoreCommit, "records" | "retire" | "supersede">,
+): Promise<readonly AppliedCallRestoredInput[]> {
+    const retire = new Set(batch.retire),
+        replacements = new Map(batch.records.map((record) => [record.id, record]))
+    const edges = new Map(
+        (batch.supersede ?? []).flatMap((edge) => edge.ids.map((id) => [id, edge.by] as const)),
+    )
+    const candidates = view.records.filter(
+        (entry) =>
+            applied(entry) &&
+            !entry.retired &&
+            !entry.masked &&
+            (retire.has(entry.id) || edges.has(entry.id)),
+    )
+    if (!candidates.length) return []
+    // A metadata-only view is sufficient until an actual restoration/supersession needs its old value.
+    const full = candidates.every((entry) => entry.record)
+        ? view
+        : await core.view(sessionID, { presented: false, bodies: true })
+    const byID = new Map(full.records.map((entry) => [entry.id, entry]))
+    const transitions = candidates.map((candidate): Transition => {
+        const before = byID.get(candidate.id)
+        if (!before) throw new Error(`ICM restoration predecessor unavailable: ${candidate.id}`)
+        const next = replacements.get(edges.get(candidate.id) ?? "")
+        return {
+            revision: 0,
+            before,
+            ...(!retire.has(candidate.id) && next?.kind === "replace" && next.field === "tool.input"
+                ? { after: next }
+                : {}),
+        }
+    })
+    return (await inputsFor(core, sessionID, full, transitions)).map((item) => item.input)
+}
+
+export function acceptedAppliedCallRestore(
+    revision: number,
+    inputs: readonly AppliedCallRestoredInput[],
+    batch: Pick<CoreCommit, "author" | "delta">,
+): AppliedCallRestore | undefined {
+    return inputs.length
+        ? { revision, authorKind: batch.author.kind, hasDelta: batch.delta !== undefined, inputs }
+        : undefined
+}
+
+export interface AppliedCallHead {
+    readonly recordID: string
+    readonly createdRevision: number
+    readonly value: Readonly<Record<string, unknown>>
+}
+export interface AppliedCallHeadTransition {
+    readonly revision: number
+    /** null is raw input. The predecessor's creation revision is carried by before. */
+    readonly before: AppliedCallHead | null
+    readonly after: AppliedCallHead | null
+    /** null identifies a native retirement, not an invented owner commit. */
+    readonly authorKind: CoreView["commits"][number]["authorKind"] | null
+    readonly hasDelta: boolean
+    readonly deltaStale: boolean
+}
+export interface AppliedCallAccountingView {
+    readonly revision: number
+    readonly afterRevision: number
+    readonly calls: readonly {
+        readonly messageID: SessionMessage.ID
+        readonly seq: number
+        readonly callID: string
+        readonly full: Readonly<Record<string, unknown>>
+        readonly atReading: AppliedCallHead | null
+        readonly current: AppliedCallHead | null
+        readonly transitions: readonly AppliedCallHeadTransition[]
+    }[]
+}
+
+/** M2a's authoritative, fresh C0 pull. Push restoration facts are notifications,
+ * NOT a charge ledger. Includes births (including a re-hide without supersede),
+ * supersessions and retirements; vanished commits/rows disappear with Core undo.
+ * M2a owns population filtering, the reading and delta-priced assumed presentation,
+ * positive current-minus-assumed growth, and v1's conservative whole-row overlap.
+ * No pricing, durable duplicate, request cache or raw-history load lives here. */
+export async function readAppliedCallAccounting(
+    core: RecordCore,
+    facts: Pick<PreRenderFacts, "sessionID" | "revision">,
+    options: { readonly afterRevision?: number; readonly view?: CoreView } = {},
+): Promise<AppliedCallAccountingView> {
+    let view = options.view ?? (await core.view(facts.sessionID, { presented: false }))
+    if (view.revision !== facts.revision)
+        throw new Error("ICM applied-call view revision differs from the request")
+    const afterRevision = options.afterRevision ?? 0
+    if (!Number.isSafeInteger(afterRevision) || afterRevision < 0 || afterRevision > view.revision)
+        throw new Error("ICM applied-call reading revision is outside the current view")
+    // Ordinary requests only scan the metadata the view already returns. Unchanged
+    // calls need no raw input or record bodies. A changed row can hold several calls;
+    // their individual transitions are filtered below after the by-ID read.
+    const changedRows = new Set(
+        view.records
+            .filter(
+                (entry) =>
+                    applied(entry) &&
+                    ((entry.createdSeq > afterRevision && entry.createdSeq <= facts.revision) ||
+                        (entry.retired &&
+                            entry.retired.rev > afterRevision &&
+                            entry.retired.rev <= facts.revision)),
+            )
+            .flatMap((entry) => entry.targets),
+    )
+    if (!changedRows.size) return { revision: view.revision, afterRevision, calls: [] }
+    if (view.records.some((entry) => applied(entry) && !entry.record))
+        view = await core.view(facts.sessionID, { presented: false, bodies: true })
+    if (view.revision !== facts.revision)
+        throw new Error("ICM applied-call view revision moved while reading bodies")
+    const groups = new Map<string, CoreRecordView[]>()
+    for (const entry of view.records.filter(applied)) {
+        if (!entry.targets.some((id) => changedRows.has(id))) continue
+        const record = entry.record
+        if (record?.kind !== "replace" || record.field !== "tool.input")
+            throw new Error(`ICM accounting input record unavailable: ${entry.id}`)
+        const key = `${record.target.messageID}\0${record.target.callID}`
+        const group = groups.get(key) ?? []
+        group.push(entry)
+        groups.set(key, group)
+    }
+    const ids = [...new Set([...groups.values()].flatMap((entries) => entries[0].targets))]
+    const rows = ids.length ? await core.bodies(facts.sessionID, ids, { presented: false }) : []
+    const byID = new Map(rows.map((row) => [row.id, row])),
+        seqs = new Map(view.rows.map((row) => [row.id, row.seq]))
+    const commits = new Map(view.commits.map((commit) => [commit.revision, commit]))
+    const head = (entries: readonly CoreRecordView[], at: number): AppliedCallHead | null => {
+        const live = entries.filter(
+            (entry) => entry.createdSeq <= at && (!entry.retired || entry.retired.rev > at),
+        )
+        const masked = new Set(live.flatMap((entry) => entry.supersedes))
+        const heads = live.filter((entry) => !masked.has(entry.id))
+        if (heads.length > 1) throw new Error("ICM accounting found competing input heads")
+        const entry = heads[0],
+            record = entry?.record as InputRecord | undefined
+        return entry
+            ? {
+                  recordID: entry.id,
+                  createdRevision: entry.createdSeq,
+                  value: structuredClone(record!.value),
+              }
+            : null
+    }
+    const calls: AppliedCallAccountingView["calls"][number][] = []
+    for (const entries of groups.values()) {
+        const target = (entries[0].record as InputRecord).target,
+            row = byID.get(target.messageID)
+        const part =
+            row?.type === "assistant"
+                ? row.content.find((item) => item.type === "tool" && item.id === target.callID)
+                : undefined
+        if (part?.type !== "tool") continue // A removed call is not presented or charged.
+        const full = part.state.input,
+            seq = seqs.get(target.messageID)
+        if (!full || typeof full !== "object" || Array.isArray(full) || seq === undefined)
+            throw new Error("ICM accounting raw input or row sequence unavailable")
+        const revisions = [
+            ...new Set(
+                entries.flatMap((entry) => [
+                    entry.createdSeq,
+                    ...(entry.retired ? [entry.retired.rev] : []),
+                ]),
+            ),
+        ]
+            .filter((revision) => revision > afterRevision && revision <= view.revision)
+            .sort((a, b) => a - b)
+        const transitions = revisions.flatMap((revision): AppliedCallHeadTransition[] => {
+            const before = head(entries, revision - 1),
+                after = head(entries, revision)
+            if (before?.recordID === after?.recordID) return []
+            const commit = commits.get(revision)
+            return [
+                {
+                    revision,
+                    before,
+                    after,
+                    authorKind: commit?.authorKind ?? null,
+                    hasDelta: commit?.delta !== undefined,
+                    deltaStale: commit?.deltaStale ?? false,
+                },
+            ]
+        })
+        if (!transitions.length) continue
+        calls.push({
+            ...target,
+            seq,
+            full: structuredClone(full),
+            atReading: head(entries, afterRevision),
+            current: head(entries, view.revision),
+            transitions,
+        })
+    }
+    return { revision: view.revision, afterRevision, calls }
+}

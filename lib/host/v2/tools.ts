@@ -9,13 +9,12 @@ export interface CoreTool {
     args: z.ZodRawShape
     execute(args: any, context: ToolContext): Promise<string>
 }
-type ToolHost = Pick<Context, "tool" | "location">
+type ToolHost = Pick<Context, "tool" | "location" | "permission">
 
 /**
- * CP-ctx-074 §2.5 "Permission policy" (Revision 5, registration only): ICM `deny` means the
- * tool is not registered; ICM `ask` behaves as `allow` (CP-ctx-075). ICM writes no agent rules
- * and asserts no per-invocation permission: per-agent effects are the host's, through its
- * tool snapshot, which drops a tool whose last matching rule is a wildcard deny.
+ * C-29: config deny leaves a tool unregistered; legacy ask registers like allow.
+ * Every invocation asks Core, never an ICM classifier. K-13 defaults follow global
+ * wildcards, precede per-agent rules, and yield to named globals/session narrowing.
  */
 export function registeredEffect(effect: ToolEffect): boolean {
     return effect !== "deny"
@@ -37,6 +36,16 @@ export async function registerManagementTools(
                 options: { codemode: false },
                 execute: async (args: unknown, native: NativeToolContext) => {
                     if (!active()) throw new Error("ICM activation is closed")
+                    // Outside the session lock: a user prompt can outlive activation.
+                    await host.permission.assert({
+                        sessionID: native.sessionID,
+                        agent: native.agent,
+                        action: name,
+                        resources: ["*"],
+                        save: ["*"],
+                        source: { type: "tool", messageID: native.messageID, id: native.id },
+                    })
+                    if (!active()) throw new Error("ICM activation is closed")
                     const context = {
                         sessionID: native.sessionID,
                         messageID: native.messageID,
@@ -50,7 +59,7 @@ export async function registerManagementTools(
                             // unhandled rejection. Core tool output remains the final content.
                             void native.progress(input.metadata ?? {}).catch(() => {})
                         },
-                        // Registration is the whole policy: a core consent petition is granted.
+                        // The host assert already decided; a retained v1 petition adds no prompt.
                         ask: async () => {},
                     }
                     const execute = () => tool.execute(args, context)
