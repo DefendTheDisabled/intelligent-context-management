@@ -50,7 +50,7 @@ import {
     callbackEnvelopeSuffix,
     taskStartStubPrefix,
 } from "../lib/messages/async-task-return"
-import { RecordMeta } from "../lib/host/v2/records/meta"
+import { CarrierMeta, RecordMeta } from "../lib/host/v2/records/meta"
 import { policyRecords } from "../lib/host/v2/records/read"
 import { CoreRecordReadRefusal } from "../lib/host/v2/records/errors"
 
@@ -380,7 +380,7 @@ const spanRecord = (meta: Record<string, unknown> = {}) => ({
     field: "text",
     value: userHead + "kept findings" + TAIL,
     meta: {
-        v: 1,
+        v: 2,
         kind: "tool",
         source: "extract-distill",
         form: "extract-distill",
@@ -1043,13 +1043,14 @@ test("M1b-B8 mixed merge: legacy rows keep legacy results, native rows get V2 re
 /* ================================================================== C. RecordMeta schema (pure) */
 
 const FULL: any = {
-    v: 1,
+    v: 2,
     kind: "exact-compress",
     blockId: 1,
     authored: { seq: 2, callId: "call_a" },
     executor: "call_e",
     edgeOrder: 0,
     range: { startSeq: 1, endSeq: 3 },
+    direct: [[1, 3]],
     preserve: [{ callId: "call_p", parentSeq: 1, reason: "authored-preserve" }],
     effects: [
         {
@@ -1100,7 +1101,7 @@ test("M1b-C1 RecordMeta: version, strict at every strict object, and every enum 
         { ok: FULL },
         "control: the full otherwise-valid meta parses unchanged",
     )
-    for (const v of [2, 0, "1"])
+    for (const v of [1, 0, "2"])
         assert.deepEqual(
             metaOutcome({ ...fresh(), v }),
             { issues: [["invalid_value", "v", undefined]] },
@@ -1234,6 +1235,49 @@ test("M1b-C2 RecordMeta bounds: seq fields are non-negative safe integers and id
                 `${path.join(".")} refuses ${JSON.stringify(value)}`,
             )
     }
+})
+
+test("R-78 carrier meta requires canonical direct row-seq intervals, including explicit empty D", () => {
+    for (const direct of [
+        [],
+        [[0, 0]],
+        [
+            [0, 2],
+            [4, 7],
+        ],
+        [[Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]],
+    ])
+        assert.deepEqual(CarrierMeta.parse({ ...fresh(), direct }).direct, direct)
+    for (const direct of [
+        undefined,
+        [[2, 1]],
+        [
+            [0, 2],
+            [2, 4],
+        ],
+        [
+            [0, 2],
+            [3, 4],
+        ],
+        [
+            [4, 5],
+            [0, 2],
+        ],
+        [[-1, 2]],
+        [[0.5, 2]],
+        [[0, Number.MAX_SAFE_INTEGER + 1]],
+        [[0]],
+        [[0, 2, 3]],
+    ])
+        assert.equal(
+            CarrierMeta.safeParse({ ...fresh(), direct }).success,
+            false,
+            JSON.stringify(direct),
+        )
+    const missing = fresh()
+    delete missing.direct
+    assert.equal(CarrierMeta.safeParse(missing).success, false)
+    assert.equal(RecordMeta.safeParse({ v: 2, kind: "floor" }).success, true)
 })
 
 /* ================================================================== E. policyRecords (ICM metadata only) */
