@@ -14,6 +14,7 @@ import type {
     PreRenderFacts,
     RegisterInput,
     View,
+    LifecycleEvent,
 } from "./owner-contract"
 import { ICM_HOOK_BUDGETS } from "./owner-contract"
 import type { IcmV2SessionState } from "./session-state"
@@ -37,6 +38,8 @@ export function createIcmV2Owner(
         enrollmentReady: () => boolean
         isSubagent: (sessionID: Session.ID) => Promise<boolean>
         reader: IcmV2LifecycleReader<IcmV2OwnerSession>
+        observe?: (sessionID: Session.ID, entry: IcmV2OwnerSession, view: View) => Promise<void>
+        observeLifecycle?: (event: LifecycleEvent) => void | (() => void)
         hooks: IcmV2RequestHooks
         /** Request-driver assembly supplies its synchronous observer here, so a
          * cold restore/label timeout cannot leave context with stale facts. */
@@ -159,10 +162,13 @@ export function createIcmV2Owner(
             })
             if (cold) {
                 coldPreparations.set(facts.sessionID, call)
-                void call.finally(() => {
+                // A context event can arrive AFTER rejection and its cleanup microtask.
+                // Keep that rejected receipt until a new preparation replaces it, so the
+                // bridge still knows to render only its known system part (N3).
+                void call.then(() => {
                     if (coldPreparations.get(facts.sessionID) === call)
                         coldPreparations.delete(facts.sessionID)
-                }).catch(() => {})
+                }, () => {})
             }
             return call
         },
@@ -184,7 +190,9 @@ export function createIcmV2Owner(
         lifecycle: (event) =>
             timed("lifecycle", async () => {
                 ready()
+                const complete = options.observeLifecycle?.(event)
                 await controller.lifecycle(event)
+                if (typeof complete === "function") complete()
             }),
     }
     const registration: RegisterInput = {

@@ -15,6 +15,10 @@ import type { IcmV2OwnerSession } from "./owner"
 import type { OwnerHooks, PreRenderFacts } from "./owner-contract"
 import type { createAppliedCallReconciler } from "./applied-calls"
 import { observeManagementTools } from "./management-capabilities"
+import { rearmStoredNoticeKeys } from "../../state/notice-delivery"
+import { markPersistPending } from "../../state/persistence"
+import { accumulationAnchorFor } from "./state"
+import type { LifecycleEvent } from "./owner-contract"
 
 /** The ACF additions are structural: published stock SDK declarations omit them. */
 export interface IcmV2ContextEvent {
@@ -37,9 +41,10 @@ export interface IcmV2PolicyRender {
     topology?: PolicyRender[7]
     /** Explicitly reported by the actual accumulation-zeroing path. */
     accumulationReset?: boolean
-    /** The reconciler owns this epoch cursor's restart semantics. The driver
-     * does not infer it from a CAS view or equate a reading with the whole load. */
-    epochStart: number | null
+    /** The token anchor that zeroing wrote (`accumulationAnchorFor`), in the policy figure's
+     * currency; null is the deferred anchor, seeded by the next governing figure. The reconciler
+     * owns it: the driver never derives it from a CAS view, a reading or a row position. */
+    accumulationAnchor: number | null
 }
 interface RowDraft {
     readonly id: SessionMessage.ID
@@ -53,8 +58,15 @@ interface RowDraft {
 let absentToastShown = false
 
 /** Keep only the bounded first-sight/cadence dependencies, never a notice log. */
-export function retainNoticeReceiptRows(
-    rows: Map<string, string>,
+export interface NoticeReceipt {
+    id: string
+    kind: "waiting" | "stored" | "unknown"
+}
+export interface RevertReceiptEvidence {
+    deletedRows: readonly string[]
+}
+export function retainNoticeReceiptRows<T>(
+    rows: Map<string, T>,
     notice: SessionState["noticeDelivery"],
 ) {
     const keep = new Set([
@@ -78,7 +90,7 @@ export function createIcmV2RequestDriver(options: {
         sessionID: Session.ID
         text: string
         metadata: { stored_notice: { producer: string; key: string; kind?: string } }
-    }) => Promise<{ readonly id: string }>
+    }) => Promise<{ readonly id: string; readonly kind?: "waiting" | "stored" }>
     warn: (message: string) => Promise<void>
     /** Once per NEW row, over this event's messages. M2a supplies the figure at
      * this boundary; M2b's policy uses it before v1's producers capture the draft. */
@@ -93,7 +105,7 @@ export function createIcmV2RequestDriver(options: {
     persist: (
         sessionID: Session.ID,
         entry: IcmV2OwnerSession,
-        epochStart?: number | null,
+        accumulationAnchor?: number | null,
     ) => Promise<boolean>
 }) {
     const factsBySession = new Map<Session.ID, PreRenderFacts>()
@@ -101,13 +113,17 @@ export function createIcmV2RequestDriver(options: {
         IcmV2OwnerSession,
         { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft }
     >()
-    // A failed state write retains only its irreducible epoch fact. It is tried
-    // once on the next NEW row, never repeatedly on the failed row's retries.
-    const pendingEpoch = new WeakMap<
+    // A failed state write retains only its irreducible anchor fact, as first captured. It is tried
+    // once on the next NEW row, never repeatedly on the failed row's retries, and a later zeroing
+    // replaces it. `previous` and `marker` are the durable anchor and compaction marker it was
+    // captured against: a changed anchor, or a newer reset's marker (which can leave the anchor
+    // unchanged, null both times), makes it stale.
+    const pendingAnchor = new WeakMap<
         IcmV2OwnerSession,
-        { start: number | null; previous: number | null }
+        { anchor: number | null; previous: number | null; marker: number | null }
     >()
-    const noticeRows = new WeakMap<IcmV2OwnerSession, Map<string, string>>()
+    const zeroings = new WeakMap<IcmV2OwnerSession, number>()
+    const noticeRows = new WeakMap<IcmV2OwnerSession, Map<string, NoticeReceipt>>()
     const probes = new WeakMap<object, { row: string; attempt: number; keys: Set<string> }>()
     const absentLogged = new Set<Session.ID>()
     const logger = (id: Session.ID) => options.logger.forSession(id)
@@ -145,9 +161,9 @@ export function createIcmV2RequestDriver(options: {
                 },
             })
             if (typeof receipt?.id !== "string" || !receipt.id) return "refused"
-            const rows = noticeRows.get(entry) ?? new Map<string, string>()
+            const rows = noticeRows.get(entry) ?? new Map<string, NoticeReceipt>()
             const existing = rows.has(input.key)
-            rows.set(input.key, receipt.id)
+            rows.set(input.key, { id: receipt.id, kind: receipt.kind ?? "unknown" })
             noticeRows.set(entry, rows)
             return existing ? "existing" : "stored"
         }
@@ -168,6 +184,7 @@ export function createIcmV2RequestDriver(options: {
         const length = messages.length
         const snapshot = shouldSaveContextSnapshot(options.config.snapshots, state)
         const resetCount = state.resetCount
+        const nativeTail: string[] = []
         const notice = insertManagementContext(
             state,
             options.config,
@@ -177,18 +194,25 @@ export function createIcmV2RequestDriver(options: {
             rendered.regionEvidenceReadFailed,
             rendered.active,
             rendered.topology,
+            (texts) => nativeTail.push(...texts),
         )
-        if (rendered.accumulationReset || state.resetCount !== resetCount)
-            pendingEpoch.set(entry, {
-                start: rendered.epochStart,
-                previous: entry.ownerState.accumulationEpochStart,
+        const serial = state.accumulationZeroing?.serial ?? 0
+        if (rendered.accumulationReset || serial !== (zeroings.get(entry) ?? 0) || state.resetCount !== resetCount)
+            pendingAnchor.set(entry, {
+                // Site-(b) settlement occurs inside inject, after the supplied render.
+                anchor: state.resetCount !== resetCount
+                    ? accumulationAnchorFor(state, state.contextAwareness.lastTokenCount)
+                    : rendered.accumulationAnchor,
+                previous: entry.ownerState.accumulationAnchor,
+                marker: entry.ownerState.compactionProcessedSeq,
             })
-        const tailText = messages.slice(length).map((message) =>
+        zeroings.set(entry, serial)
+        const tailText = [...nativeTail, ...messages.slice(length).map((message) =>
             message.parts
                 .filter((part) => part.type === "text")
                 .map((part) => part.text)
                 .join("\n"),
-        )
+        )]
         const textMessage = (text: string): Message => ({
             role: "user",
             content: [{ type: "text", text }],
@@ -228,13 +252,15 @@ export function createIcmV2RequestDriver(options: {
         const id = event.assistantMessageID
         const state = entry.policy!
         const facts = factsBySession.get(event.sessionID)
-        state.requestContext = {
+        Object.assign(state.requestContext, {
             sessionID: event.sessionID,
             responseID: id,
             purpose: "prompt",
             servingModel: { providerID: event.model.providerID, modelID: event.model.id },
             requestOnly: event.notices?.requestOnly,
-        }
+            store: undefined,
+            declare: undefined,
+        })
         observeManagementTools(event, state, options.config)
         const appendSystem = () => {
             const system = renderIcmSystemPrompt(state, options.config)
@@ -290,12 +316,16 @@ export function createIcmV2RequestDriver(options: {
         } else event.tail!.push(...draft.tail)
         if (!draft.persistAttempted) {
             draft.persistAttempted = true
-            const epoch = pendingEpoch.get(entry)
-            if (epoch && epoch.previous !== entry.ownerState.accumulationEpochStart)
-                pendingEpoch.delete(entry)
+            const pending = pendingAnchor.get(entry)
+            if (
+                pending &&
+                (pending.previous !== entry.ownerState.accumulationAnchor ||
+                    pending.marker !== entry.ownerState.compactionProcessedSeq)
+            )
+                pendingAnchor.delete(entry)
             try {
-                if (await options.persist(event.sessionID, entry, pendingEpoch.get(entry)?.start))
-                    pendingEpoch.delete(entry)
+                if (await options.persist(event.sessionID, entry, pendingAnchor.get(entry)?.anchor))
+                    pendingAnchor.delete(entry)
             } catch (error) {
                 logger(event.sessionID).error("ICM policy event deferred", { error: String(error) })
             }
@@ -337,13 +367,10 @@ export function createIcmV2RequestDriver(options: {
             const entry = entryFor(input.sessionID)
             if (entry) {
                 const pending = new Map<string, string>()
-                for (const lifetime of [
-                    entry.policy!.noticeDelivery.checkpoint,
-                    entry.policy!.noticeDelivery.management,
-                ]) {
-                    const row = lifetime?.key && noticeRows.get(entry)?.get(lifetime.key)
-                    if (lifetime && !lifetime.firstResponseID && lifetime.key && row)
-                        pending.set(row, lifetime.key)
+                for (const lifetime of [entry.policy!.noticeDelivery.checkpoint, entry.policy!.noticeDelivery.management]) {
+                    const receipt = lifetime?.key && noticeRows.get(entry)?.get(lifetime.key)
+                    if (lifetime && !lifetime.firstResponseID && lifetime.key && receipt)
+                        pending.set(receipt.id, lifetime.key)
                 }
                 const keys = new Set<string>()
                 if (pending.size) {
@@ -392,6 +419,11 @@ export function createIcmV2RequestDriver(options: {
             const state = entry.policy!
             const probe = probes.get(input.request)
             probes.delete(input.request)
+            if (probe?.row === input.assistantMessageID && probe.attempt === input.attempt)
+                for (const key of probe.keys) {
+                    const receipt = noticeRows.get(entry)?.get(key)
+                    if (receipt) receipt.kind = "stored" // presentation proves a stored row; an ack does not
+                }
             for (const lifetime of [
                 state.noticeDelivery.checkpoint,
                 state.noticeDelivery.management,
@@ -417,5 +449,56 @@ export function createIcmV2RequestDriver(options: {
             // addendum would lose v1's phase/figure/topology/footer carrier.
         },
     }
-    return { context, hooks, observeFacts, dispose: () => factsBySession.clear() }
+    return {
+        context, hooks, observeFacts,
+        /** Stored-row deletion evidence still needs its Core adapter. Waiting drops use the
+         * required Q-AJ2 field, never raw absence or guessed enqueue arithmetic. */
+        revert(event: Extract<LifecycleEvent, { type: "revert" }>, evidence: RevertReceiptEvidence) {
+            const dropped = Array.isArray(event.droppedSyntheticIDs) ? new Set<string>(event.droppedSyntheticIDs) : null
+            if (dropped === null)
+                logger(event.sessionID).warn("ICM revert lacks droppedSyntheticIDs; re-arming unobserved notice receipts", { boundary: event.boundary })
+            const entry = entryFor(event.sessionID)
+            const rows = entry && noticeRows.get(entry)
+            if (!entry || !rows) return
+            const deleted = new Set(evidence.deletedRows)
+            const keys = new Set<string>()
+            for (const [key, receipt] of rows) if (deleted.has(receipt.id) ||
+                (receipt.kind !== "stored" && (dropped === null || dropped.has(receipt.id)))) {
+                keys.add(key)
+                rows.delete(key)
+            }
+            if (rearmStoredNoticeKeys(entry.policy!, keys))
+                markPersistPending(entry.policy!, "removed-stored-reset-availability")
+        },
+        /** Capture bounded receipt/cadence metadata now, never the parent's draft or text;
+         * apply after the child's normalized entry is published. */
+        fork(event: Extract<LifecycleEvent, { type: "fork" }>) {
+            const parent = entryFor(event.parentID)
+            const receipts = [...(parent && noticeRows.get(parent) || [])].map(([key, receipt]) => [key, { ...receipt }] as const)
+            const keys = { ...parent?.policy?.noticeDelivery.successfulKeys }
+            return () => {
+                const child = entryFor(event.sessionID)
+                if (!child) return
+                const remap = new Map<string, string>(event.rows)
+                const copied = new Map<string, NoticeReceipt>()
+                const missing = new Set<string>()
+                for (const [key, receipt] of receipts) {
+                    const id = remap.get(receipt.id)
+                    if (id) copied.set(key, { id, kind: "stored" })
+                    else missing.add(key) // typed fork pairs, not raw absence, prove non-copy
+                }
+                Object.assign(child.policy!.noticeDelivery.successfulKeys, keys)
+                noticeRows.set(child, copied)
+                if (rearmStoredNoticeKeys(child.policy!, missing))
+                    markPersistPending(child.policy!, "fork-stored-reset-availability-not-copied")
+            }
+        },
+        /** Metadata for the Core-supplied liveness adapter; no captured text is exposed. */
+        receipts(id: Session.ID): readonly NoticeReceipt[] {
+            const entry = entryFor(id)
+            return [...(entry && noticeRows.get(entry)?.values() || [])].map((receipt) => ({ ...receipt }))
+        },
+        forget(id: Session.ID) { factsBySession.delete(id) },
+        dispose: () => factsBySession.clear(),
+    }
 }

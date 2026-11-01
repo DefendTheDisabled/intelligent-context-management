@@ -35,6 +35,13 @@ export function restorePolicyHistory(state: IcmV2State, sessionID: Session.ID): 
     const policy = createSessionState()
     policy.sessionId = sessionID
     applyPolicyHistory(policy, state)
+    // R41: a stored token anchor is rebuilt against the first governing figure, v1's resume
+    // rebuild (`resumeAccumulation`); the counter itself is never restored. A null anchor is v1's
+    // never-saved session: nothing to derive, the first clean figure seeds it.
+    if (state.accumulationAnchor !== null) {
+        policy.accumulationAnchor = state.accumulationAnchor
+        policy.accumulationNeedsDerive = true
+    }
     return policy
 }
 
@@ -51,7 +58,9 @@ const canonical = (value: unknown) =>
 /** Durable history into the kernel. `held` is what memory last held of K-8 (absent for a new
  * entry: everything applies). A kernel slot that differs from it was moved by a warm writer
  * that has not stored it yet: newer than this read, so it stays. Phases, grants and the queue
- * are never touched. Without `held`, EVERY history slot is rewritten, `stats` included. */
+ * are never touched, and neither is the kernel's live accumulation anchor and counter: K-8's
+ * `accumulationAnchor` only rebuilds them after a restart (`restorePolicyHistory`).
+ * Without `held`, EVERY history slot is rewritten, `stats` included. */
 export function applyPolicyHistory(
     policy: SessionState,
     state: IcmV2State,
@@ -114,6 +123,7 @@ export function createIcmV2Lifecycle<
     context: ContextDomain
     sessions: Map<Session.ID, IcmV2SessionState<Basis, Span>>
     reader: IcmV2LifecycleReader<IcmV2SessionState<Basis, Span>>
+    observe?: (sessionID: Session.ID, entry: IcmV2SessionState<Basis, Span>, view: View) => Promise<void>
     invalidatePlaceholders: (sessionID: Session.ID) => void
     queueDropped: (sessionID: Session.ID, count: number) => void
     log: LifecycleLog
@@ -280,6 +290,7 @@ export function createIcmV2Lifecycle<
         entry.policy = restorePolicyHistory(entry.ownerState, sessionID)
         if (resetOwed) resetCompactedPolicy(entry.policy)
         await reader.restore(sessionID, entry, view)
+        await options.observe?.(sessionID, entry, view)
         return entry
     }
     const restore = async (sessionID: Session.ID, view: View): Promise<Entry | null> => {
@@ -354,6 +365,7 @@ export function createIcmV2Lifecycle<
             // later await, so a writer composing from memory never sees a half-applied repair.
             let advanced = false
             let held: IcmV2State | undefined
+            const cold = !entry || event.type === "import"
             if (!entry || event.type === "import")
                 entry = await newEntry(sessionID, view, next, revision, resetOwed)
             else {
@@ -381,6 +393,7 @@ export function createIcmV2Lifecycle<
                 await dropDeadQueue(sessionID, entry, view)
             }
             dropPopulation(entry)
+            if (!cold) await options.observe?.(sessionID, entry, view)
             entry.reconcilePending = false
             sessions.set(sessionID, entry)
             options.invalidatePlaceholders(sessionID)

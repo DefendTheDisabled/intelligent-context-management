@@ -198,7 +198,7 @@ interface PreparedInput {
 }
 export type LifecycleEvent =
     | { readonly type: "fork"; readonly sessionID: Session.ID; readonly parentID: Session.ID; readonly rows: ReadonlyArray<readonly [SessionMessage.ID, SessionMessage.ID]> }
-    | { readonly type: "revert"; readonly sessionID: Session.ID; readonly boundary: number; readonly deletedAssistantIDs: readonly SessionMessage.ID[] }
+    | { readonly type: "revert"; readonly sessionID: Session.ID; readonly boundary: number; readonly deletedAssistantIDs: readonly SessionMessage.ID[]; readonly droppedSyntheticIDs: readonly SessionMessage.ID[] }
     | { readonly type: "compaction"; readonly sessionID: Session.ID; readonly boundary: number }
     | { readonly type: "retired"; readonly sessionID: Session.ID; readonly ids: readonly string[]; readonly reason: "content-changed" }
     | { readonly type: "release"; readonly sessionID: Session.ID }

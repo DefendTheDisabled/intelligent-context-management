@@ -87,6 +87,53 @@ function responseEvidence(lifetime: NoticeLifetime | null, responseID?: string):
     return !!lifetime?.firstResponseID && lifetime.firstResponseID !== responseID
 }
 
+/** Cadence repair after the caller has proved deletion. v1 supplies complete raw-history
+ * evidence; v2 supplies ONLY a typed revert naming the receipt's own stored row. */
+export function rearmStoredNoticeKeys(state: SessionState, keys: ReadonlySet<string>): boolean {
+    const notice = state.noticeDelivery
+    let changed = false
+    for (const [slot, remembered] of Object.entries(notice.successfulKeys) as [NoticeCacheSlot, SuccessfulNoticeKey][]) {
+        if (!keys.has(remembered.key)) continue
+        delete notice.successfulKeys[slot]
+        switch (slot) {
+            case "phase": notice.phaseLine = null; break
+            case "footer":
+                if (state.contextAwareness.managementPhaseActive) {
+                    notice.footer = undefined
+                    notice.footerStored = false
+                    notice.footerRestatement = true
+                }
+                break
+            case "reset":
+                state.resetNoticeShown = false
+                notice.resetAvailabilityDue = false
+                changed = true
+                break
+            case "checkpoint":
+                if (state.assessmentCheckpointActive) {
+                    notice.checkpoint = null
+                    notice.checkpointRestatement = true
+                    notice.checkpointAnnouncedEpoch = null
+                    state.assessmentStepCounter = 1
+                    notice.phaseLine = null
+                }
+                break
+            case "management":
+                if (state.contextAwareness.managementPhaseActive) {
+                    notice.management = null
+                    notice.managementRestatement = true
+                    state.stepsSinceManagement = 0
+                    state.turnBoundaryExit = false
+                    state.turnBoundaryGeneration = null
+                    state.turnBoundaryVoluntary = false
+                    notice.phaseLine = null
+                }
+                break
+        }
+    }
+    return changed
+}
+
 /** Sample BEFORE accounting. The response preceding first presentation is never eligible. */
 export function beginNoticePreparation(
     state: SessionState,
@@ -123,52 +170,18 @@ export function beginNoticePreparation(
             const marker = readNoticeMarker(message.info)
             if (marker?.producer === "icm") present.add(marker.key)
         }
-        for (const [slot, remembered] of slots) {
+        const removed = new Set<string>()
+        for (const [, remembered] of slots) {
             // A repeated preparation still uses the array loaded before its successful store.
+            // Every writer remembers prep:<responseID>; equal keys therefore share this guard.
             if (
                 remembered.responseID === state.requestContext.responseID ||
                 present.has(remembered.key)
             )
                 continue
-            delete notice.successfulKeys[slot]
-            switch (slot) {
-                case "phase":
-                    notice.phaseLine = null
-                    break
-                case "footer":
-                    if (state.contextAwareness.managementPhaseActive) {
-                        notice.footer = undefined
-                        notice.footerStored = false
-                        notice.footerRestatement = true
-                    }
-                    break
-                case "reset":
-                    state.resetNoticeShown = false
-                    notice.resetAvailabilityDue = false
-                    persistedPresentationChanged = true
-                    break
-                case "checkpoint":
-                    if (state.assessmentCheckpointActive) {
-                        notice.checkpoint = null
-                        notice.checkpointRestatement = true
-                        notice.checkpointAnnouncedEpoch = null
-                        state.assessmentStepCounter = 1
-                        notice.phaseLine = null
-                    }
-                    break
-                case "management":
-                    if (state.contextAwareness.managementPhaseActive) {
-                        notice.management = null
-                        notice.managementRestatement = true
-                        state.stepsSinceManagement = 0
-                        state.turnBoundaryExit = false
-                        state.turnBoundaryGeneration = null
-                        state.turnBoundaryVoluntary = false
-                        notice.phaseLine = null
-                    }
-                    break
-            }
+            removed.add(remembered.key)
         }
+        persistedPresentationChanged = rearmStoredNoticeKeys(state, removed)
     }
     // No successful store means no notice-bound lifetime (A2). The one writing preparation and
     // a just-entered phase are guarded in reconciliation; subsequent clocks remain ordinary.

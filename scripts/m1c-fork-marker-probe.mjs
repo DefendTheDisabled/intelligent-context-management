@@ -39,7 +39,7 @@ async function root(withEarlierCompaction) {
     const view = await core.domain.view(rootID, { presented: false })
     // C0 deliberately treats the blob as opaque. New fields here are the proposed
     // decision inputs, not a claim that the production ICM codec implements them.
-    const state = { ...createIcmV2State(), accumulationEpochStart: 100, compactionProcessedSeq: 100, writerSessionID: rootID }
+    const state = { ...createIcmV2State(), compactionProcessedSeq: 100, writerSessionID: rootID }
     assert.equal((await core.domain.commit(rootID, {
         base: view.revision, records: [], author: { kind: "operator" }, state: { version: 1, blob: state },
     })).ok, true)

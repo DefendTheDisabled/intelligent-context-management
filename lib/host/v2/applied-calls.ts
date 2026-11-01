@@ -383,6 +383,8 @@ export function createAppliedCallReconciler(options: {
         result.rejected.every((item) => item.code === "stale-base")
     const commit = async (id: Session.ID, state: Work, view: CoreView, batch: CoreCommit) => {
         const inputs = await prepareAppliedCallRestore(options.core, id, view, batch)
+        if (work.get(id) !== state || options.active?.() === false)
+            throw new Error("ICM applied-call work ended before commit")
         const result = await options.core.commit(id, batch)
         if (!result.ok) {
             if (!stale(result))
@@ -541,7 +543,7 @@ export function createAppliedCallReconciler(options: {
                 return view
             }
             const accepted = (batch: CoreCommit, revision: number) => {
-                slot.latestViewRevision = revision
+                slot.latestViewRevision = Math.max(slot.latestViewRevision ?? revision, revision)
                 view = undefined // Never pair old records with a new revision.
                 for (const key of [
                     ...(batch.retire ?? []),
@@ -964,6 +966,7 @@ export function createAppliedCallReconciler(options: {
                     }
                 }
             } catch (error) {
+                if (work.get(id) !== state || options.active?.() === false) return
                 defect(id, state, "ICM applied-call preparation failed; existing input remains", {
                     error: String(error),
                 })

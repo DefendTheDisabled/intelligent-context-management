@@ -132,16 +132,18 @@ export type IcmV2RebasedWrite =
  * const view = await context.view(sessionID, { presented: false, boundary: "latest" })
  * const { state, resetOwed } = await loadIcmV2State(context, sessionID, view) // the load path
  * if (resetOwed) return // the compaction reaction applies it first; recompose at the next row
- * state.checkpointEpoch += 1
- * state.accumulationEpochStart = rowSeq // only the slots this writer owns
+ * const anchor = accumulationAnchorFor(policy, figure) // the zeroing's token anchor, or null
+ * const epoch = state.checkpointEpoch + 1
+ * state.checkpointEpoch = epoch
+ * state.accumulationAnchor = anchor // only the slots this writer owns
  * const out = await commitIcmV2StateRebased(context, sessionID, {
  *     base: view.revision,
  *     author: { kind: "preparation" },
  *     state,
  *     rebase: ({ state: fresh }) => {
- *         if ((fresh.accumulationEpochStart ?? -1) >= rowSeq) return null // already recorded
- *         fresh.checkpointEpoch += 1
- *         fresh.accumulationEpochStart = rowSeq
+ *         if (fresh.checkpointEpoch >= epoch) return null // already recorded
+ *         fresh.checkpointEpoch = epoch
+ *         fresh.accumulationAnchor = anchor
  *         return fresh
  *     },
  * })

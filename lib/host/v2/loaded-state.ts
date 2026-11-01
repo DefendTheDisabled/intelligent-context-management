@@ -63,7 +63,10 @@ export async function loadIcmV2State(
         state.initManagementUsedThisEpoch = false
         state.capacityManagementOccurred = false
         state.resetNoticeShown = false
-        state.accumulationEpochStart = latest
+        // No governing figure exists on this path, so nothing is re-anchored from a row position or a
+        // stale reading: the anchor is unestablished and the next governing figure seeds it with
+        // counter 0 (v1's deferred clean-count re-anchor; a Phase B binding condition).
+        state.accumulationAnchor = null
         state.compactionProcessedSeq = latest
     }
     // Memory is ready for a compiler batch as its first real write. When no reset

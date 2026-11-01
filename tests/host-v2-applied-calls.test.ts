@@ -339,6 +339,50 @@ test("T-077 feature off restores before the first load; on re-hides; full-input 
     assert.equal((await f.live()).length, 1)
 })
 
+test("M2b CP077 lifetime: forgotten or closed preparation work cannot commit after its body await", async () => {
+    for (const close of [false, true]) {
+        const f = await fixture()
+        await f.quiesce()
+        f.cfg.tools.settings.appliedCallPlaceholders = false
+        f.restart()
+        let release!: () => void, entered!: () => void
+        const waiting = new Promise<void>((done) => release = done)
+        const reached = new Promise<void>((done) => entered = done)
+        f.setBodyBarrier(async () => { entered(); await waiting })
+        const before = f.batches.length
+        const warnings = f.warnings.length
+        const preparation = f.pre()
+        await reached
+        if (close) f.close()
+        else f.driver.forget(SESSION)
+        release()
+        await preparation
+        assert.equal(f.batches.length, before)
+        assert.equal(f.warnings.length, warnings)
+    }
+})
+
+test("M2b CP077 lifetime: an accepted restoration cannot lower a newer published revision", async () => {
+    const f = await fixture()
+    await f.quiesce()
+    f.cfg.tools.settings.appliedCallPlaceholders = false
+    f.restart()
+    const commit = f.domain.commit
+    let newer = -1
+    f.domain.commit = async (...args) => {
+        const accepted = await commit(...args)
+        if (accepted.ok) {
+            const raced = await f.core.domain.commit(SESSION, { base: accepted.revision, author: { kind: "preparation" }, records: [], state: encodeIcmV2State(f.entry.ownerState) })
+            assert.equal(raced.ok, true)
+            if (raced.ok) { newer = raced.revision; f.entry.latestViewRevision = newer }
+        }
+        return accepted
+    }
+    await f.pre()
+    assert.ok(newer >= 0)
+    assert.equal(f.entry.latestViewRevision, newer)
+})
+
 test("T-077 counter A to B restores synchronously, then A re-hides", async () => {
     const f = await fixture()
     await f.quiesce()

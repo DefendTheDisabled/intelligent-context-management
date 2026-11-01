@@ -334,7 +334,7 @@ test("K-8 round trip includes companion proof, control and epoch totals, with no
         capacityManagementOccurred: true,
         initManagementUsedThisEpoch: true,
         blockLabelHighWater: 9,
-        accumulationEpochStart: 15,
+        accumulationAnchor: 1234.5,
         initControlRecord: {
             messageID: "msg_control",
             seq: 21,

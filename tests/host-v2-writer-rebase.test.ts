@@ -175,7 +175,7 @@ test("W-HELPER: one lost CAS rebases once; the callback recomputes its slot, eve
                 state.stats = { manageTokenCounter: 41, totalManageTokens: 99 }
                 state.blockLabelHighWater = 90
                 state.compactionProcessedSeq = 7
-                state.accumulationEpochStart = 5
+                state.accumulationAnchor = 5000
             })
     })
     const view = await core.domain.view(SESSION, { presented: false, boundary: "latest" })
@@ -215,7 +215,7 @@ test("W-HELPER: one lost CAS rebases once; the callback recomputes its slot, eve
     assert.deepEqual(durable.stats, { manageTokenCounter: 41, totalManageTokens: 99 })
     assert.equal(durable.blockLabelHighWater, 90)
     assert.equal(durable.compactionProcessedSeq, 7)
-    assert.equal(durable.accumulationEpochStart, 5)
+    assert.equal(durable.accumulationAnchor, 5000)
 })
 
 test("W-HELPER: a second lost CAS is final: no third attempt, nothing of the writer's is stored", async () => {
@@ -308,7 +308,11 @@ test("W-HELPER: a callback that declines, a released session and an owed reset e
     // 1. The callback declines: the fresh state already holds the intent.
     let competing = -1
     const declined = spy(core, async (n) => {
-        if (n === 1) competing = await write(core, (state) => void (state.checkpointEpoch = 5))
+        if (n === 1)
+            competing = await write(core, (state) => {
+                state.checkpointEpoch = 5
+                state.accumulationAnchor = 3000 // stored, so the owed reset below has one to clear
+            })
     })
     let out!: Awaited<ReturnType<typeof commitIcmV2StateRebased>>
     await assert.doesNotReject(async () => {
@@ -383,7 +387,11 @@ test("W-HELPER: a callback that declines, a released session and an owed reset e
     )
     assert.equal(resetSeen?.resetOwed, true, "the owner of resets is handed the owed reset")
     assert.equal(resetSeen?.state.compactionProcessedSeq, 20)
-    assert.equal(resetSeen?.state.accumulationEpochStart, 20)
+    assert.equal(
+        resetSeen?.state.accumulationAnchor,
+        null,
+        "the owed reset cleared the stored 3000",
+    )
     assert.equal(applied.status, "rejected", "the stub never reached Core a second time")
 })
 
@@ -539,7 +547,7 @@ function settled(sessionID = SESSION): Partial<IcmV2State> {
         },
         stats: { manageTokenCounter: 17, totalManageTokens: 81 },
         compactionProcessedSeq: 20,
-        accumulationEpochStart: 20,
+        accumulationAnchor: 8000,
     }
 }
 async function warm(patch: (state: IcmV2State) => void = () => {}) {
@@ -563,7 +571,7 @@ test("W-LIFE: a lost CAS rebases once; the repair is recomputed on fresh K-8 and
             state.stats = { manageTokenCounter: 41, totalManageTokens: 99 }
             state.managementCycleCount = 14
             state.blockLabelHighWater = 90
-            state.accumulationEpochStart = 25
+            state.accumulationAnchor = 2500
             state.resetCount = 5
         })
     }
@@ -577,7 +585,7 @@ test("W-LIFE: a lost CAS rebases once; the repair is recomputed on fresh K-8 and
     assert.deepEqual(durable.stats, { manageTokenCounter: 41, totalManageTokens: 99 })
     assert.equal(durable.managementCycleCount, 14)
     assert.equal(durable.blockLabelHighWater, 90)
-    assert.equal(durable.accumulationEpochStart, 25)
+    assert.equal(durable.accumulationAnchor, 2500)
     assert.equal(durable.resetCount, 5)
     assert.equal(durable.compactionProcessedSeq, 20)
     assert.equal(durable.writerSessionID, SESSION)
@@ -830,7 +838,7 @@ test("W-LIFE: a compaction reset another writer already stored is still applied 
         if (n === 1)
             await write(h.core, (state) => {
                 state.compactionProcessedSeq = 30
-                state.accumulationEpochStart = 30
+                state.accumulationAnchor = null
                 state.initControlRecord = null
                 state.initManagementUsedThisEpoch = false
                 state.capacityManagementOccurred = false
@@ -869,7 +877,7 @@ test("W-LIFE: a compaction landing between the first read and the rebase is rese
     assert.equal(h.attempts.length, 2)
     const durable = await stored(h.core)
     assert.equal(durable.compactionProcessedSeq, 30, "the rebased write advanced the marker")
-    assert.equal(durable.accumulationEpochStart, 30)
+    assert.equal(durable.accumulationAnchor, null, "and cleared the stored 8000")
     assert.equal(durable.initControlRecord, null)
     assert.equal(
         entry.policy!.contextAwareness.managementPhaseActive,
@@ -1031,7 +1039,7 @@ function assertReset(entry: IcmV2OwnerSession, seq: number) {
     assert.equal(state.initManagementUsedThisEpoch, false)
     assert.equal(state.capacityManagementOccurred, false)
     assert.equal(state.resetNoticeShown, false)
-    assert.equal(state.accumulationEpochStart, seq)
+    assert.equal(state.accumulationAnchor, null, "the stored 8000 is cleared, none fabricated")
 }
 async function coldOwingReset() {
     const source = await enroll(fixture())
@@ -1039,7 +1047,6 @@ async function coldOwingReset() {
         Object.assign(state, {
             ...settled(),
             compactionProcessedSeq: 5,
-            accumulationEpochStart: 5,
         }),
     )
     return fixture(createFake([], { sessionID: SESSION, snapshot: source.core.drive.snapshot() }))
@@ -1105,7 +1112,6 @@ async function unrewritten(world: "A" | "B", conflict: boolean) {
                     used: false,
                 },
                 compactionProcessedSeq: 100,
-                accumulationEpochStart: 100,
             }),
         rootID,
     )

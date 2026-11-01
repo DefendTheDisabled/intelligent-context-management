@@ -16,7 +16,12 @@ import {
 import { setHostToolBinding, V1_HOST_BINDING, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import { TASK_FOLD_LINE } from "../lib/messages/task-fold-line"
 import { createPolicyEventWriter } from "../lib/host/v2/policy-event"
-import { createIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
+import {
+    accumulationAnchorFor,
+    createIcmV2State,
+    decodeIcmV2State,
+    encodeIcmV2State,
+} from "../lib/host/v2/state"
 import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
 import type { IcmV2OwnerSession } from "../lib/host/v2/owner"
 import type { OwnerHooks, PreRenderFacts } from "../lib/host/v2/owner-contract"
@@ -25,6 +30,7 @@ import { facts, fixtureRows, SESSION } from "../.c0/packages/core/test/acf/conte
 import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
 import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { resolveManagementCapabilities } from "../lib/state/reset-eligibility"
+import { recordAccumulationZeroing } from "../lib/state/accumulation-zeroing"
 
 type Prepared = Parameters<OwnerHooks["prepared"]>[0]
 type Project = Parameters<OwnerHooks["project"]>[0]
@@ -46,9 +52,12 @@ async function harness(
         failCapture?: boolean
         failPrepared?: boolean
         readingSeq?: number
+        /** The policy figure every row reports; `setFigure` moves it between rows. */
+        figure?: number
         deferPolicyWrites?: number
         failWarning?: boolean
         warning?: () => Promise<void>
+        receiptKind?: "waiting" | "stored"
     } = {},
 ) {
     const config = deepCloneConfig(defaultConfig)
@@ -66,6 +75,7 @@ async function harness(
     const entry = createIcmV2SessionState() as IcmV2OwnerSession
     entry.policy = createSessionState()
     const state = entry.policy
+    const slots = new Map<string, IcmV2OwnerSession>([[SESSION, entry]])
     state.sessionId = SESSION
     const f: PreRenderFacts = {
         ...facts(),
@@ -123,12 +133,16 @@ async function harness(
         },
     } as unknown as Logger
     const notices = new Map<string, { id: string; text: string; row: string; promoted: boolean }>()
+    const droppedLists: string[][] = []
+    let noticeSequence = 0
     let captures = 0,
         writes = 0,
         warnings = 0,
         previousRow: string | undefined
     let rejectProjection = false
     let policyWrites = 0
+    let figure = options.figure ?? 1000
+    let reported: { anchor: number | null } | undefined
     const persist = createPolicyEventWriter(core.domain, log)
     const tracked: Promise<void>[] = []
     const appliedCalls = createAppliedCallReconciler({
@@ -144,7 +158,7 @@ async function harness(
         config,
         logger: log,
         appliedCalls,
-        getSlot: (id) => (id === SESSION ? entry : undefined),
+        getSlot: (id) => slots.get(id),
         synthetic: async (input) => {
             writes++
             if (options.failStore) throw new Error("injected store failure")
@@ -153,10 +167,11 @@ async function harness(
             const existing = notices.get(key)
             if (existing) return existing
             const notice = {
-                id: `msg_notice_${notices.size + 1}`,
+                id: `msg_notice_${++noticeSequence}`,
                 text: input.text,
                 row: state.requestContext.responseID!,
                 promoted: false,
+                ...(options.receiptKind ? { kind: options.receiptKind } : {}),
             }
             notices.set(key, notice)
             return notice
@@ -170,7 +185,7 @@ async function harness(
             captures++
             beginNoticePreparation(state, [base], false)
             setContextCount(state, {
-                count: 1000,
+                count: figure,
                 usagePct: 0.1,
                 provenance: "measured",
                 basis: { kind: "establish", removalGuard: null },
@@ -181,10 +196,14 @@ async function harness(
                 resetsAccumulation: false,
             })
             if (options.failCapture) throw new Error("capture failed after the clock")
+            // The fixture's counter never grows between rows, so on a row with no zeroing this is
+            // the CURRENT figure, not the anchor: only the zeroing row's value may ever be stored.
+            const zeroing = reported
+            reported = undefined
             return {
                 messages: [base],
-                epochStart: f.reading?.seq ?? null,
-                accumulationReset: !!(next?.checkpointFired || next?.capacityEntered),
+                accumulationAnchor: zeroing ? zeroing.anchor : accumulationAnchorFor(state, figure),
+                accumulationReset: !!zeroing || !!(next?.checkpointFired || next?.capacityEntered),
             }
         },
         accounting: {
@@ -207,7 +226,12 @@ async function harness(
         owner: "icm",
         api: 1,
         owns: async () => true,
-        hooks: { ...driver.hooks, lifecycle: async () => {} },
+        hooks: { ...driver.hooks, lifecycle: async (event) => {
+            if (event.type !== "revert") return
+            droppedLists.push([...event.droppedSyntheticIDs])
+            for (const [key, notice] of notices) if (event.droppedSyntheticIDs.includes(notice.id as any)) notices.delete(key)
+            driver.revert(event, { deletedRows: [] })
+        } },
     })
     assert.equal(await core.drive.enroll(f), true)
     entry.latestViewRevision = (await core.domain.view(SESSION, { presented: false })).revision
@@ -306,6 +330,7 @@ async function harness(
         driver,
         state,
         entry,
+        slots,
         config,
         logs,
         log,
@@ -313,6 +338,7 @@ async function harness(
         appliedCalls,
         tracked,
         notices,
+        droppedLists,
         run,
         persist,
         f,
@@ -320,6 +346,14 @@ async function harness(
         policyWrites: () => policyWrites,
         rejectProjection: () => {
             rejectProjection = true
+        },
+        setFigure: (value: number) => {
+            figure = value
+        },
+        /** The next row's actual zeroing path reports this anchor (a zeroing the kernel fixture
+         * cannot repeat while its first checkpoint is still open). */
+        reportZeroing: (anchor: number | null) => {
+            reported = { anchor }
         },
     }
 }
@@ -468,6 +502,7 @@ test("M2b receipt: a waiting acknowledgement is not raw-history evidence", async
     await h.run("msg_waiting_ack")
     assert.equal(h.counts().writes, 1)
     assert.equal(h.state.historyHoldsNotice, false)
+    assert.equal(h.driver.receipts(SESSION)[0].kind, "unknown")
 })
 
 test("M2b offered tools: the current offer survives request-context construction and precedes guidance", async () => {
@@ -648,7 +683,7 @@ test("M2b C9: ordinary unchanged rows do not write K8", async () => {
     for (let row = 0; row < 200; row++) await h.run(`msg_quiet_${row}`)
     const after = (await h.core.domain.view(SESSION, { presented: false })).revision
     assert.equal(after, before)
-    assert.equal(h.entry.ownerState.accumulationEpochStart, null)
+    assert.equal(h.entry.ownerState.accumulationAnchor, null)
     assert.equal(h.counts().writes, 0)
 })
 
@@ -679,7 +714,7 @@ test("M2b C9: an event merges only its changed slots and installs the accepted h
     h.state.contextAwareness.activated = true
     h.state.persistPending = true
     h.state.persistPendingReason = "checkpoint-fire"
-    await h.persist(SESSION, h.entry, 2)
+    await h.persist(SESSION, h.entry, 2000)
     assert.equal(h.entry.ownerState.checkpointEpoch, 6)
     assert.equal(h.state.checkpointEpoch, 6, "a later row must not undo the rebased increment")
     assert.deepEqual(h.entry.ownerState.stats, newer.stats)
@@ -688,12 +723,12 @@ test("M2b C9: an event merges only its changed slots and installs the accepted h
     assert.equal(h.state.resetNoticeShown, true)
     assert.equal(h.state.outputAuthority.nextCompressBlockId, 10)
     assert.equal(
-        h.entry.ownerState.accumulationEpochStart,
-        2,
-        "future CAS-view rows do not move this preparation's watermark",
+        h.entry.ownerState.accumulationAnchor,
+        2000,
+        "the zeroing's own anchor is stored; the CAS view's rows and revision never move it",
     )
     const revision = (await h.core.domain.view(SESSION, { presented: false })).revision
-    await h.persist(SESSION, h.entry, 2)
+    await h.persist(SESSION, h.entry, 2000)
     assert.equal((await h.core.domain.view(SESSION, { presented: false })).revision, revision)
 })
 
@@ -816,6 +851,140 @@ test("M2b context admission: missing bookkeeping skips capture without failing t
     )
 })
 
+test("M2b liveness: stored-row and dropped-waiting proofs rearm only the receipt id and compose fresh", async () => {
+    for (const waiting of [true, false]) {
+        const h = await harness({ checkpoint: true, receiptKind: "waiting" })
+        await h.run("msg_liveness", { deferPrepared: true })
+        const first = h.driver.receipts(SESSION)[0]
+        assert.equal(first.kind, "waiting")
+        assert.equal(h.state.noticeDelivery.checkpoint?.key, "prep:msg_liveness")
+        if (!waiting) {
+            await h.run("msg_seen")
+            assert.equal(h.driver.receipts(SESSION).find((receipt) => receipt.id === first.id)?.kind, "stored")
+        }
+        const revert: any = { type: "revert", sessionID: SESSION, boundary: 8, deletedAssistantIDs: ["msg_liveness"], droppedSyntheticIDs: [] }
+        h.driver.revert(revert, { deletedRows: ["msg_liveness"] })
+        assert.equal(h.state.noticeDelivery.checkpoint?.key, "prep:msg_liveness", "the composing assistant is not the receipt row")
+        const writes = h.counts().writes
+        h.driver.revert({ ...revert, droppedSyntheticIDs: waiting ? [first.id] : [] }, { deletedRows: waiting ? [] : [first.id] })
+        assert.equal(h.state.noticeDelivery.checkpoint, null)
+        assert.equal(h.state.noticeDelivery.checkpointRestatement, true)
+        assert.equal(h.counts().writes, writes, "proof clears cadence, never sends the old draft")
+        h.setFigure(900_000)
+        await h.run("msg_recomposed")
+        assert.ok(h.notices.has("prep:msg_recomposed"))
+        assert.notEqual(h.notices.get("prep:msg_recomposed")!.text, h.notices.get("prep:msg_liveness")!.text)
+        assert.equal(h.driver.receipts(SESSION).some((receipt) => receipt.id === first.id), false)
+    }
+})
+
+test("M2b liveness: fork pairs copy stored receipt identities and rearm non-copied content only in the child", async () => {
+    const h = await harness({ checkpoint: true })
+    await h.run("msg_parent", { deferPrepared: true })
+    const receipt = h.driver.receipts(SESSION)[0]
+    h.state.resetNoticeShown = true
+    rememberNoticeKey(h.state, "reset", "prep:msg_parent", "msg_parent")
+    const child = (name: string) => {
+        const slot = createIcmV2SessionState() as IcmV2OwnerSession
+        slot.policy = createSessionState()
+        slot.policy.resetNoticeShown = true
+        h.slots.set(name, slot)
+        return slot
+    }
+    const missing = child("ses_missing")
+    const writes = h.counts().writes
+    const finish = h.driver.fork({ type: "fork", sessionID: "ses_missing", parentID: SESSION, rows: [] } as any)
+    rememberNoticeKey(h.state, "reset", "later-parent-key", "later-row")
+    finish()
+    assert.equal(missing.policy!.resetNoticeShown, false)
+    assert.equal(h.state.resetNoticeShown, true)
+    assert.equal(h.counts().writes, writes)
+    rememberNoticeKey(h.state, "reset", "prep:msg_parent", "msg_parent")
+    const copied = child("ses_copied")
+    h.driver.fork({ type: "fork", sessionID: "ses_copied", parentID: SESSION, rows: [[receipt.id, "msg_child_notice"]] } as any)()
+    assert.equal(copied.policy!.resetNoticeShown, true)
+    assert.deepEqual(h.driver.receipts("ses_copied" as any), [{ id: "msg_child_notice", kind: "stored" }])
+    h.driver.revert({ type: "revert", sessionID: "ses_copied", boundary: 1, deletedAssistantIDs: [], droppedSyntheticIDs: [] } as any,
+        { deletedRows: ["msg_child_notice"] })
+    assert.equal(copied.policy!.resetNoticeShown, false)
+    assert.equal(h.counts().writes, writes)
+})
+
+for (const scenario of [
+    { name: "own notice at the boundary", own: 8, rearm: true },
+    { name: "foreign producer only", foreign: 9, rearm: false },
+    { name: "required empty list", rearm: false },
+    { name: "own survivor before the boundary", own: 7, rearm: false },
+    { name: "mixed producers and an own survivor", own: 8, foreign: 9, mixed: true, rearm: true },
+]) test(`Q-AJ2 waiting: ${scenario.name}`, async () => {
+    const h = await harness({ checkpoint: true })
+    await h.run("msg_waiting_drop", { deferPrepared: true })
+    const first = h.driver.receipts(SESSION)[0]
+    let survivor: string | undefined
+    if (scenario.mixed) {
+        h.state.noticeDelivery.phaseLine = null
+        await h.run("msg_second_waiting", { deferPrepared: true })
+        survivor = h.driver.receipts(SESSION).find((receipt) => receipt.id !== first.id)!.id
+    }
+    h.state.resetNoticeShown = true
+    rememberNoticeKey(h.state, "reset", "prep:msg_waiting_drop", "msg_waiting_drop")
+    const waiting: Array<{ id: any; type: "synthetic" | "user"; enqueuedSeq: number }> = []
+    if (scenario.own !== undefined) waiting.push({ id: first.id, type: "synthetic", enqueuedSeq: scenario.own })
+    if (scenario.foreign !== undefined) waiting.push({ id: "msg_sams_notice", type: "synthetic", enqueuedSeq: scenario.foreign })
+    if (survivor) {
+        waiting.push({ id: survivor, type: "synthetic", enqueuedSeq: 7 })
+        waiting.push({ id: "msg_user_inbox", type: "user", enqueuedSeq: 10 })
+    }
+    const writes = h.counts().writes
+    await h.core.drive.revert(8, waiting)
+    assert.deepEqual(h.droppedLists, [[...(scenario.own !== undefined && scenario.own >= 8 ? [first.id] : []),
+        ...(scenario.foreign !== undefined ? ["msg_sams_notice"] : [])]])
+    assert.equal(h.state.resetNoticeShown, !scenario.rearm)
+    assert.equal(h.driver.receipts(SESSION).some((receipt) => receipt.id === first.id), !scenario.rearm)
+    if (survivor) assert.ok(h.driver.receipts(SESSION).some((receipt) => receipt.id === survivor))
+    assert.equal(h.counts().writes, writes, "the lifecycle only clears cadence, never sends old text")
+    assert.equal(h.logs.some((line) => line.message.includes("lacks droppedSyntheticIDs")), false)
+    if (scenario.rearm) {
+        h.setFigure(900_000)
+        await h.run("msg_after_revert")
+        assert.ok(h.notices.has("prep:msg_after_revert"))
+        assert.equal(h.counts().writes, writes + 1)
+    }
+})
+
+test("Q-AJ2 missing list: rearm unobserved waiting or unknown receipts, never an observed stored row", async () => {
+    for (const kind of ["unknown", "waiting", "stored"] as const) {
+        const h = await harness({ checkpoint: true, ...(kind === "waiting" ? { receiptKind: "waiting" as const } : {}) })
+        await h.run("msg_mismatch", { deferPrepared: true })
+        const first = h.driver.receipts(SESSION)[0]
+        if (kind === "stored") await h.run("msg_observed")
+        assert.equal(h.driver.receipts(SESSION).find((receipt) => receipt.id === first.id)!.kind, kind)
+        h.state.resetNoticeShown = true
+        rememberNoticeKey(h.state, "reset", "prep:msg_mismatch", "msg_mismatch")
+        const writes = h.counts().writes
+        h.driver.revert({ type: "revert", sessionID: SESSION, boundary: 8, deletedAssistantIDs: [] } as any, { deletedRows: [] })
+        assert.equal(h.state.resetNoticeShown, kind === "stored")
+        assert.equal(h.counts().writes, writes)
+        assert.equal(h.logs.filter((line) => line.message.includes("lacks droppedSyntheticIDs")).length, 1)
+    }
+})
+
+test("M2b zeroing consumer: an external source fact is captured once and request context is updated in place", async () => {
+    const h = await harness()
+    h.state.accumulationAnchor = 1000
+    recordAccumulationZeroing(h.state, "reset-settlement")
+    const context = h.state.requestContext
+    context.declare = () => { throw new Error("old declaration must be cleared") }
+    await h.run("msg_fact")
+    assert.ok(h.state.requestContext === context)
+    assert.equal(context.declare, undefined)
+    assert.equal(h.entry.ownerState.accumulationAnchor, 1000)
+    h.setFigure(2000)
+    await h.run("msg_no_new_fact")
+    assert.equal(h.entry.ownerState.accumulationAnchor, 1000)
+    assert.ok(h.state.requestContext === context)
+})
+
 test("M2b receipt retention: five cadence slots retain their rows, stale rows are evicted", () => {
     const state = createSessionState()
     const rows = new Map<string, string>([["stale", "msg_stale"]])
@@ -914,14 +1083,14 @@ test("M2b inject binding: a native subagent hold suppresses the task-fold sugges
     }
 })
 
-test("M2b epoch: checkpoint plus E12 uses the explicit zeroing fact, never the overwritten reason", async () => {
-    const h = await harness({ checkpoint: true, readingSeq: 2 })
+test("M2b anchor: checkpoint plus E12 uses the explicit zeroing fact, never the overwritten reason", async () => {
+    const h = await harness({ checkpoint: true, figure: 1500 })
     h.state.capacityManagementOccurred = true
     h.state.contextAwareness.activated = true
     await h.run("msg_e12", { policy: "allow" })
     assert.ok(h.logs.some((line) => line.message === "Reset availability notice injected (E.12)"))
     assert.equal(h.entry.ownerState.resetNoticeShown, true)
-    assert.equal(h.entry.ownerState.accumulationEpochStart, 2)
+    assert.equal(h.entry.ownerState.accumulationAnchor, 1500, "the figure at the checkpoint fire")
     assert.equal(h.policyWrites(), 1, "phase and shown fields commit at one ordinary call site")
     const revision = h.entry.latestViewRevision
     h.state.persistPending = true
@@ -930,22 +1099,34 @@ test("M2b epoch: checkpoint plus E12 uses the explicit zeroing fact, never the o
     assert.equal(
         h.entry.latestViewRevision,
         revision,
-        "a stale diagnostic reason cannot move the epoch",
+        "a stale diagnostic reason cannot move the anchor",
     )
 })
 
-test("M2b epoch: a dropped write keeps its scalar fact for the next new row, not a retry", async () => {
-    const h = await harness({ checkpoint: true, readingSeq: 2, deferPolicyWrites: 1 })
+test("M2b anchor: a dropped write keeps its first anchor for the next new row, not a retry", async () => {
+    const h = await harness({ checkpoint: true, figure: 1500, deferPolicyWrites: 1 })
     await h.run("msg_deferred")
-    assert.equal(h.entry.ownerState.accumulationEpochStart, null)
+    assert.equal(h.entry.ownerState.accumulationAnchor, null)
     await h.run("msg_deferred", { attempt: 1 })
     assert.equal(h.policyWrites(), 1)
+    h.setFigure(1900) // a later row reports another figure, but no zeroing happened on it
     await h.run("msg_next")
-    assert.equal(h.entry.ownerState.accumulationEpochStart, 2)
+    assert.equal(h.entry.ownerState.accumulationAnchor, 1500, "the zeroing's anchor, not 1900")
     assert.equal(h.policyWrites(), 2)
     const revision = h.entry.latestViewRevision
     await h.run("msg_later")
     assert.equal(h.entry.latestViewRevision, revision)
+})
+
+test("M2b anchor: a genuinely new zeroing replaces a dropped older anchor", async () => {
+    const h = await harness({ checkpoint: true, figure: 1500, deferPolicyWrites: 2 })
+    await h.run("msg_first_zeroing")
+    h.reportZeroing(2100)
+    await h.run("msg_second_zeroing")
+    assert.equal(h.entry.ownerState.accumulationAnchor, null, "both writes were dropped")
+    await h.run("msg_after")
+    assert.equal(h.entry.ownerState.accumulationAnchor, 2100, "the latest zeroing, not the first")
+    assert.equal(h.policyWrites(), 3)
 })
 
 test("M2b capture failure: a possibly spent clock is consumed and no cached rejection breaks retries", async () => {
@@ -1035,10 +1216,10 @@ test("M2b first sight incremental: no pending opener scans nothing; an anchor bo
     await assert.doesNotReject(h.driver.hooks.project({ ...step.project, request: shown, sources }))
 })
 
-test("M2b epoch: a newer durable epoch supersedes a dropped older fact", async () => {
-    const h = await harness({ checkpoint: true, readingSeq: 2, deferPolicyWrites: 1 })
-    await h.run("msg_old_epoch")
-    const newer = { ...h.entry.ownerState, writerSessionID: SESSION, accumulationEpochStart: 5 }
+test("M2b anchor: a newer durable anchor supersedes a dropped older fact", async () => {
+    const h = await harness({ checkpoint: true, figure: 1500, deferPolicyWrites: 1 })
+    await h.run("msg_old_anchor")
+    const newer = { ...h.entry.ownerState, writerSessionID: SESSION, accumulationAnchor: 700 }
     const view = await h.core.domain.view(SESSION, { presented: false })
     assert.equal(
         (
@@ -1052,15 +1233,50 @@ test("M2b epoch: a newer durable epoch supersedes a dropped older fact", async (
         true,
     )
     h.entry.ownerState = newer
-    await h.run("msg_new_epoch")
-    assert.equal(h.entry.ownerState.accumulationEpochStart, 5)
+    await h.run("msg_new_anchor")
+    assert.equal(h.entry.ownerState.accumulationAnchor, 700)
 })
 
-test("M2b epoch: the writer's fresh CAS read cannot rewind another writer's newer epoch", async () => {
+test("M2b anchor: a newer compaction reset supersedes a dropped pre-compaction anchor, though both anchors are null", async () => {
+    const h = await harness({ checkpoint: true, figure: 1500, deferPolicyWrites: 1 })
+    await h.run("msg_pre_compaction") // captured against a null anchor and marker; its write is dropped
+    assert.equal(h.entry.ownerState.accumulationAnchor, null)
+    // The reset a compaction reaction applied meanwhile: the marker advanced, the anchor is null
+    // again, so comparing the anchor alone cannot tell the pending 1500 is from before it.
+    const reset = {
+        ...h.entry.ownerState,
+        writerSessionID: SESSION,
+        compactionProcessedSeq: 4,
+        accumulationAnchor: null,
+    }
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal(
+        (
+            await h.core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "preparation" },
+                records: [],
+                state: encodeIcmV2State(reset),
+            })
+        ).ok,
+        true,
+    )
+    h.entry.ownerState = reset
+    await h.run("msg_post_compaction")
+    assert.equal(h.entry.ownerState.accumulationAnchor, null, "the stale anchor is dropped")
+    const durable = decodeIcmV2State(
+        (await h.core.domain.view(SESSION, { presented: false })).state,
+    )
+    assert.equal(durable.accumulationAnchor, null, "and never written")
+    assert.equal(durable.compactionProcessedSeq, 4)
+    assert.equal(durable.checkpointEpoch, 1, "the flags and counters still recompose from policy")
+})
+
+test("M2b anchor: the writer's fresh CAS read cannot rewind another writer's newer anchor", async () => {
     const h = await harness()
     h.state.checkpointEpoch = 1
     const view = await h.core.domain.view(SESSION, { presented: false })
-    const newer = { ...h.entry.ownerState, writerSessionID: SESSION, accumulationEpochStart: 5 }
+    const newer = { ...h.entry.ownerState, writerSessionID: SESSION, accumulationAnchor: 700 }
     assert.equal(
         (
             await h.core.domain.commit(SESSION, {
@@ -1072,8 +1288,44 @@ test("M2b epoch: the writer's fresh CAS read cannot rewind another writer's newe
         ).ok,
         true,
     )
-    await h.persist(SESSION, h.entry, 2)
-    assert.equal(h.entry.ownerState.accumulationEpochStart, 5)
+    await h.persist(SESSION, h.entry, 2000)
+    assert.equal(h.entry.ownerState.accumulationAnchor, 700)
+})
+
+test("M2b anchor: the writer applies no anchor over a newer compaction reset, though the held and durable anchors are equal", async () => {
+    const h = await harness()
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    // Durable: a reset already applied by the compaction reaction (marker 4, anchor null).
+    // Memory has not installed it yet, so it still holds marker null: the writer's `before`.
+    const reset = { ...h.entry.ownerState, writerSessionID: SESSION, compactionProcessedSeq: 4 }
+    assert.equal(
+        (
+            await h.core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "preparation" },
+                records: [],
+                state: encodeIcmV2State(reset),
+            })
+        ).ok,
+        true,
+    )
+    assert.equal(h.entry.ownerState.compactionProcessedSeq, null)
+    assert.equal(await h.persist(SESSION, h.entry, 2000), true)
+    assert.equal(h.entry.ownerState.accumulationAnchor, null, "a pre-reset anchor is not applied")
+    assert.equal(h.entry.ownerState.compactionProcessedSeq, 4)
+})
+
+test("M2b anchor: a deferred null anchor replaces a stored one; an identical anchor writes nothing", async () => {
+    const h = await harness()
+    await h.persist(SESSION, h.entry, 1500)
+    assert.equal(h.entry.ownerState.accumulationAnchor, 1500)
+    const stored = (await h.core.domain.view(SESSION, { presented: false })).revision
+    await h.persist(SESSION, h.entry, 1500)
+    await h.persist(SESSION, h.entry, undefined)
+    assert.equal((await h.core.domain.view(SESSION, { presented: false })).revision, stored)
+    await h.persist(SESSION, h.entry, null)
+    assert.equal(h.entry.ownerState.accumulationAnchor, null, "deferred: the next figure seeds it")
+    assert.equal((await h.core.domain.view(SESSION, { presented: false })).revision, stored + 1)
 })
 
 test("M2b C9: reset cycle zero is intentional, and a new pending writer reason is not cleared", async () => {

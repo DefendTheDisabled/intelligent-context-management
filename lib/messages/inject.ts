@@ -1029,6 +1029,9 @@ export const insertManagementContext = (
      * caller already holds would move the pipeline-point knowledge to the wrong module.
      */
     topologyBlock?: string,
+    /** Native v2 owns the tail carrier; this callback receives only the unchanged U1/U2 text.
+     * It avoids inventing a stored user row merely to donate v1's carrier metadata. */
+    nativeTail?: (text: readonly string[]) => void,
 ): PreparedIcmNotice | undefined => {
     const delivery = effectiveDelivery(state.requestContext)
     const storedDelivery = delivery === "refuse"
@@ -1785,6 +1788,12 @@ export const insertManagementContext = (
     // streams flow through exactly the same U1/U2 order without special cases.
     if (storedDelivery) {
         return composeStoredNotice(state, u1Parts, u2Parts, shown)
+    }
+
+    if (nativeTail) {
+        nativeTail([u1Parts, u2Parts].filter((parts) => parts.length).map((parts) => "\n" + parts.join("\n")))
+        recordRequestOnlyPresentation(state)
+        return
     }
 
     // Capture the base ONCE, before appending anything — so it resolves the real last user

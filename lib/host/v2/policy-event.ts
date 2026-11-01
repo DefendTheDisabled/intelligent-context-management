@@ -27,12 +27,14 @@ const history = (policy: SessionState) => ({
 /** One context-hook call site for C-9. The irreducible policy fields are a small
  * event patch; stats, import provenance, label high-water and the normalized
  * compaction marker belong to their other writers and are never transplanted.
- * A normal row changes none of these fields and performs no read or write. */
+ * A normal row changes none of these fields and performs no read or write.
+ * `accumulationAnchor` is the zeroing's token anchor (`accumulationAnchorFor`): undefined is no
+ * event, null the deferred anchor, a number the figure-currency anchor. */
 export function createPolicyEventWriter(core: ContextDomain, logger: Logger) {
     return async (
         sessionID: Session.ID,
         entry: IcmV2OwnerSession,
-        epochStart?: number | null,
+        accumulationAnchor?: number | null,
     ): Promise<boolean> => {
         const policy = entry.policy!
         const pendingReason = policy.persistPendingReason
@@ -41,9 +43,10 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger) {
         const changedFlags = flags.filter((key) => wanted[key] !== before[key])
         const changedCounters = counters.filter((key) => wanted[key] !== before[key])
         // The producer supplies the actual zeroing event, not a last-writer-wins
-        // diagnostic reason. Undefined means no event; null is the empty-history epoch.
-        const epochEvent = epochStart !== undefined && epochStart !== before.accumulationEpochStart
-        if (!changedFlags.length && !changedCounters.length && !epochEvent) return true
+        // diagnostic reason. Undefined means no event; null is the deferred anchor.
+        const anchorEvent =
+            accumulationAnchor !== undefined && accumulationAnchor !== before.accumulationAnchor
+        if (!changedFlags.length && !changedCounters.length && !anchorEvent) return true
         const view = await core.view(sessionID, { presented: false, boundary: "latest" })
         if (view.released) {
             entry.released = true
@@ -68,10 +71,15 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger) {
                     key === "managementCycleCount" && wanted[key] === 0
                         ? 0
                         : Math.max(0, state[key] + Math.max(0, wanted[key] - before[key]))
-            // The preparation's reading watermark, NOT the fresh CAS view's
-            // newest row: a concurrent append may not have been in this load.
-            if (epochEvent && state.accumulationEpochStart === before.accumulationEpochStart)
-                next.accumulationEpochStart = epochStart
+            // The zeroing's own anchor, applied only while the durable slot is still what memory held
+            // AND no newer compaction reset advanced the marker: after a reset the anchor is
+            // null, which can equal the held value, so only the marker proves a pre-reset anchor stale.
+            if (
+                anchorEvent &&
+                state.accumulationAnchor === before.accumulationAnchor &&
+                state.compactionProcessedSeq === before.compactionProcessedSeq
+            )
+                next.accumulationAnchor = accumulationAnchor
             if (next.initControlRecord && next.initControlRecord.epoch !== next.checkpointEpoch)
                 next.initControlRecord = null
             return next
