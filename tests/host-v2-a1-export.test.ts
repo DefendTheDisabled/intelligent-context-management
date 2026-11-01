@@ -4,24 +4,34 @@ import { test } from "node:test"
 import { fakeRun } from "./instruments/icm3-a1-export"
 import { match } from "../.c0/packages/core/test/acf/context/suite"
 
-test("A1 preserves known v1 differences and catches confusable byte/order errors on C0", async (t) => {
+test("A1 matches pinned-v1 expectations and catches confusable byte/order/skill errors on C0", async () => {
     const data = JSON.parse(
         readFileSync(new URL("./fixtures/icm3-a1.json", import.meta.url), "utf8"),
     )
     const baseline = await fakeRun(data)
-    assert.deepEqual(
-        baseline.failures.map((f) => f.name),
-        ["drop_empty", "hidden_raw_tail"],
-    )
-    for (const failure of baseline.failures) assert.match(failure.error, /present\.rows\.length/)
-    t.diagnostic(
-        "A1 is NOT READY: two unwaived v1 label-only-row differences remain RED; this test verifies their preservation, not acceptance.",
-    )
+    assert.deepEqual(baseline.failures, [])
     assert.equal(
         baseline.passed.length + baseline.failures.length,
         data.cases.filter((c: any) => c.slice === "M1").length,
     )
     assert.equal(baseline.external.length, data.cases.filter((c: any) => c.slice !== "M1").length)
+    const realCoreOnly = data.cases.flatMap((c: any) => {
+        const steps = c.steps.flatMap((s: any, index: number) =>
+            s.op === "convert" ? [index] : [],
+        )
+        return steps.length ? [{ name: c.name, steps }] : []
+    })
+    assert.deepEqual(baseline.realCoreOnly, realCoreOnly)
+    assert.ok(realCoreOnly.length > 0)
+    for (const item of realCoreOnly)
+        assert.ok(baseline.passed.includes(item.name), "convert must not skip a whole M1 case")
+    for (const fixture of data.cases)
+        for (const step of fixture.steps)
+            if (step.op === "convert")
+                assert.equal(step.population, undefined, "convert must represent a real request")
+    console.info(
+        `A1 fake: ${baseline.passed.length} passed, ${baseline.failures.length} failed, ${baseline.external.length} external; real-Core-only: ${realCoreOnly.length} cases, ${realCoreOnly.reduce((sum: number, item: any) => sum + item.steps.length, 0)} converts`,
+    )
     // Format/presentation qualification only: these never become M1 acceptance.
     const external = await fakeRun(
         { ...data, cases: data.cases.filter((c: any) => c.slice !== "M1") },
@@ -31,6 +41,17 @@ test("A1 preserves known v1 differences and catches confusable byte/order errors
     assert.equal(external.passed.length, baseline.external.length)
     assert.equal(data.cases.filter((c: any) => c.name.startsWith("cs2_")).length, 13)
     const hidden = data.cases.find((c: any) => c.name === "hidden_raw_tail")
+    const storedStage = data.rows
+        .find((r: any) => r.message.id === "msg_a1_hidden_raw_tail_body")
+        .message.content.find((p: any) => p.id === "call_stage1")
+    assert.deepEqual(
+        hidden.steps
+            .find((s: any) => s.op === "present")
+            .expect.rows.find((r: any) => r.id === "msg_a1_hidden_raw_tail_body")
+            .tools.find((p: any) => p.id === "call_stage1").input,
+        storedStage.state.input,
+        "I-3: the first observation must use the final exported staging input",
+    )
     const second = hidden.steps.filter((s: any) => s.op === "commit")[1].input.records
     assert.deepEqual(
         second.map((r: any) => r.target?.callID),
@@ -84,6 +105,98 @@ test("A1 preserves known v1 differences and catches confusable byte/order errors
     const orderResult = await fakeRun(wrongOrder)
     assert.equal(orderResult.failures.length, 1)
     assert.match(orderResult.failures[0].error, /present\.rows/)
+
+    for (const name of ["strip_labels", "strip_deny"]) {
+        const skillCase = data.cases.find((c: any) => c.name === name)
+        const actual = skillCase.steps
+            .find((s: any) => s.op === "present")
+            .expect.rows.find((r: any) => r.id === `msg_a1_${name}_goal`).skills
+        const raw = data.rows.find((r: any) => r.message.id === `msg_a1_${name}_goal`).message
+            .skills[0].text
+        assert.equal(actual[0].text, "inline skill ")
+        assert.notEqual(raw, actual[0].text, "the source must contain a real echo to strip")
+        const wrongSkill = structuredClone(data)
+        wrongSkill.cases = [wrongSkill.cases.find((c: any) => c.name === name)]
+        wrongSkill.cases[0].steps
+            .find((s: any) => s.op === "present")
+            .expect.rows.find((r: any) => r.id === `msg_a1_${name}_goal`).skills[0].text = raw
+        const skillResult = await fakeRun(wrongSkill)
+        assert.equal(skillResult.failures.length, 1)
+        assert.match(skillResult.failures[0].error, /present\.rows.*skills.*text/)
+    }
+
+    const converted = (name: string) =>
+        data.cases.find((c: any) => c.name === name).steps.find((s: any) => s.op === "convert")
+            .expect.converted
+    for (const [name, id] of [
+        ["drop_empty", "msg_a1_drop_empty_body"],
+        ["converter_original_empty", "msg_a1_converter_original_empty_empty"],
+    ]) {
+        const turn = converted(name).find((m: any) => m.id === id)
+        assert.equal(turn.role, "assistant")
+        assert.equal(turn.content.length, 1)
+        assert.equal(turn.content[0].type, "text")
+        assert.notEqual(
+            turn.content[0].text,
+            "",
+            "v1's labelled empty turn must survive conversion",
+        )
+    }
+    const pair = converted("cs2_tool-pair-adjacent-edge")
+    assert.ok(
+        pair.some(
+            (m: any) =>
+                m.role === "assistant" &&
+                m.content.some((p: any) => p.type === "tool-call" && p.toolCallId === "call_3"),
+        ),
+    )
+    assert.ok(
+        pair.some(
+            (m: any) =>
+                m.role === "tool" &&
+                m.content.some((p: any) => p.type === "tool-result" && p.toolCallId === "call_3"),
+        ),
+    )
+    assert.ok(
+        converted("cs2_native-inside-omission").some((m: any) =>
+            m.content.some((p: any) => p.text === "NATIVE WINDOW"),
+        ),
+    )
+    assert.ok(
+        converted("cs2_compaction-edge-and-kept-text").some((m: any) =>
+            m.content.some((p: any) => p.text?.includes("[User]: kept before boundary")),
+        ),
+    )
+    for (const name of ["label_hosted_only", "label_hosted_last"]) {
+        const row = data.rows.find((r: any) => r.message.id === `msg_a1_${name}_body`).message
+        const hosted = row.content.find((p: any) => p.type === "tool" && p.executed)
+        assert.ok(hosted, "the hosted conversion control needs a provider-executed call")
+        const messages = converted(name)
+        assert.ok(
+            messages.some(
+                (m: any) =>
+                    m.role === "assistant" &&
+                    m.content.some(
+                        (p: any) => p.type === "tool-result" && p.toolCallId === hosted.id,
+                    ),
+            ),
+            "a hosted result must remain inside its assistant turn",
+        )
+        assert.equal(
+            messages.some(
+                (m: any) =>
+                    m.role === "tool" && m.content.some((p: any) => p.toolCallId === hosted.id),
+            ),
+            false,
+        )
+    }
+    const wrongConverted = structuredClone(pair)
+    const text = wrongConverted
+        .flatMap((m: any) => m.content)
+        .find((p: any) => typeof p.text === "string")
+    text.text += "!"
+    match(pair, structuredClone(pair), "positive converted projection")
+    assert.throws(() => match(pair, wrongConverted, "negative converted projection"))
 
     match({ field: undefined }, { field: "absent" }, "positive absent")
     assert.throws(() => match({ field: "absent" }, { field: "absent" }, "negative absent"))

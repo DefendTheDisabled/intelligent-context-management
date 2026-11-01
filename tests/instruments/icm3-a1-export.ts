@@ -1,4 +1,5 @@
 // Author: Partner-GPT 2026-10-31T16:30-05:00
+// Edited by: Partner-GPT 2026-10-31T21:47-05:00 — C0 v0.26; qualified main-population converts and mapping disclosures; verify once per diagnostic invocation, not per control; M1f gated.
 // CP-ctx-074 S-71. One instrument, C0's own format; never launches a host/provider.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
@@ -53,8 +54,12 @@ const OUTPUT = join(ROOT, "tests/fixtures/icm3-a1.json")
 const ORACLE = "C:/Users/Sean/AppData/Local/Temp/opencode/icm3-a1-oracle"
 const V1 = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
 const BASE = "a0dc1ecbcc081da1dac81465e8636fea4e124c86"
-const C0 = "0d3f82b62ed0b4251a15df09e65ecda86ba37770"
+const C0 = "db902cbb716001a9fe8cc6ba1e9cf4c6c5d1b025"
 const SOURCE = "C:/ai-work/DTD/context-management/intelligent-context-management"
+const HOST = "C:/ai-work/DTD/opencode-pr/opencode_main"
+const CONVERTER = "C:/Users/Sean/AppData/Local/Temp/opencode/icm3-a1-converter"
+const V2 = "56e72bb8c8"
+const BUN = "C:/ai-work/testing/runtime/bun-1.4.2/bun.exe"
 const sha = (value: Buffer | string) => createHash("sha256").update(value).digest("hex")
 const json = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 const logger: any = {
@@ -88,10 +93,351 @@ type Export = {
     rows: any[]
     cases: Case[]
 }
+type Conversion = {
+    name: string
+    step: Step
+    rows: any[]
+    labels: any[]
+    model: { providerID: string; id: string }
+    kept: Record<string, any[]>
+}
 type Fake = ReturnType<typeof createFake>
 type Oracle = Record<string, any>
 type Author = CoreAuthor | { kind: "import"; anchor: Row["message"]["id"] }
 let oracleRun = 0
+
+/** An independent scratch install; none of the archived host source is patched. */
+function converterSetup() {
+    const owner = JSON.parse(readFileSync(join(CONVERTER, "owner.json"), "utf8"))
+    assert.equal(owner.commit, V2)
+    assert.equal(owner.owner, "Partner-GPT@context-management:ses_e6c24ddf3ffeiaSl8y02b25GdT")
+    const env: NodeJS.ProcessEnv = {
+        SystemRoot: process.env.SystemRoot,
+        ComSpec: process.env.ComSpec,
+        PATH: `${dirname(BUN)};${process.env.SystemRoot}/System32`,
+        HOME: join(CONVERTER, "runtime/home"),
+        USERPROFILE: join(CONVERTER, "runtime/home"),
+        APPDATA: join(CONVERTER, "runtime/appdata"),
+        LOCALAPPDATA: join(CONVERTER, "runtime/localappdata"),
+        TEMP: join(CONVERTER, "runtime/tmp"),
+        TMP: join(CONVERTER, "runtime/tmp"),
+        TMPDIR: join(CONVERTER, "runtime/tmp"),
+        OPENCODE_TEST_HOME: join(CONVERTER, "runtime/home"),
+        XDG_CONFIG_HOME: join(CONVERTER, "runtime/config"),
+        XDG_CACHE_HOME: join(CONVERTER, "runtime/cache"),
+        XDG_STATE_HOME: join(CONVERTER, "runtime/state"),
+        XDG_DATA_HOME: join(CONVERTER, "runtime/data"),
+        BUN_INSTALL_CACHE_DIR: join(CONVERTER, "install-cache"),
+        NODE_ENV: "test",
+        CI: "true",
+    }
+    for (const key of [
+        "HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "XDG_DATA_HOME",
+    ])
+        mkdirSync(env[key]!, { recursive: true })
+    assert.equal(execFileSync(BUN, ["--version"], { env, encoding: "utf8" }).trim(), "1.4.2")
+    const packages = ["core", "ai", "schema", "util"]
+    const paths = [
+        "package.json",
+        "bun.lock",
+        "patches",
+        ...packages.flatMap((name) => [`packages/${name}/package.json`, `packages/${name}/src`]),
+    ]
+    const archive = execFileSync(
+        "git",
+        ["-C", HOST, "-c", "core.autocrlf=false", "archive", V2, "--", ...paths],
+        { maxBuffer: 128 * 1024 * 1024 },
+    )
+    const names = execFileSync("tar", ["-tf", "-"], {
+        input: archive,
+        encoding: "utf8",
+        maxBuffer: 8 * 1024 * 1024,
+    })
+        .trim()
+        .split(/\r?\n/)
+        .filter((name) => !name.endsWith("/"))
+    for (const name of names)
+        assert.ok(
+            !name.split("/").some((part) => !part || part === ".." || part.startsWith(".env")),
+            `unsafe archive path: ${name}`,
+        )
+    const source = join(CONVERTER, "source")
+    const marker = join(CONVERTER, "archive-sha256.json")
+    if (!existsSync(marker)) {
+        assert.equal(existsSync(source), false, "refuse pre-existing unverified converter source")
+        mkdirSync(source)
+        execFileSync("tar", ["-xf", "-", "-C", source], { input: archive })
+        writeFileSync(marker, JSON.stringify({ commit: V2, archive: sha(archive) }) + "\n")
+    }
+    assert.equal(JSON.parse(readFileSync(marker, "utf8")).archive, sha(archive))
+    for (const name of names)
+        assert.equal(
+            sha(readFileSync(join(source, name))),
+            sha(
+                execFileSync("git", ["-C", HOST, "show", `${V2}:${name}`], {
+                    maxBuffer: 64 * 1024 * 1024,
+                }),
+            ),
+            `converter source changed: ${name}`,
+        )
+    const root = JSON.parse(readFileSync(join(source, "package.json"), "utf8"))
+    const dependencies: Record<string, string> = {}
+    for (const name of packages) {
+        const manifest = JSON.parse(
+            readFileSync(join(source, `packages/${name}/package.json`), "utf8"),
+        )
+        for (const [pkg, version] of Object.entries(manifest.dependencies ?? {}) as [
+            string,
+            string,
+        ][]) {
+            if (version.startsWith("workspace:")) continue
+            const resolved = version === "catalog:" ? root.workspaces.catalog[pkg] : version
+            assert.equal(typeof resolved, "string", `unresolved converter dependency: ${pkg}`)
+            if (dependencies[pkg]) assert.equal(dependencies[pkg], resolved)
+            dependencies[pkg] = resolved
+        }
+    }
+    const resolveCatalog = (value: string, name: string) =>
+        value === "catalog:" ? root.workspaces.catalog[name] : value
+    const manifest = {
+        name: "icm3-a1-isolated-converter",
+        private: true,
+        type: "module",
+        dependencies,
+        overrides: Object.fromEntries(
+            Object.entries(root.overrides ?? {}).map(([name, value]) => [
+                name,
+                resolveCatalog(value as string, name),
+            ]),
+        ),
+        patchedDependencies: Object.fromEntries(
+            Object.entries(root.patchedDependencies ?? {}).map(([name, value]) => [
+                name,
+                `source/${value}`,
+            ]),
+        ),
+    }
+    const manifestBytes = JSON.stringify(manifest, null, 2) + "\n"
+    const manifestPath = join(CONVERTER, "package.json")
+    if (existsSync(manifestPath)) assert.equal(readFileSync(manifestPath, "utf8"), manifestBytes)
+    else writeFileSync(manifestPath, manifestBytes)
+    const aliases = Object.fromEntries(
+        packages.flatMap((name) => [
+            [`@opencode/${name}/*`, [`./source/packages/${name}/src/*`]],
+            ...(["ai", "schema"].includes(name)
+                ? [[`@opencode/${name}`, [`./source/packages/${name}/src/index.ts`]]]
+                : []),
+        ]),
+    )
+    const aliasPath = join(CONVERTER, "tsconfig.json")
+    const aliasBytes = JSON.stringify({ compilerOptions: { paths: aliases } }) + "\n"
+    if (existsSync(aliasPath)) assert.equal(readFileSync(aliasPath, "utf8"), aliasBytes)
+    else writeFileSync(aliasPath, aliasBytes)
+    if (!existsSync(join(CONVERTER, "node_modules")))
+        execFileSync(BUN, ["install", "--ignore-scripts", "--backend=copyfile", "--no-env-file"], {
+            cwd: CONVERTER,
+            env,
+            stdio: "inherit",
+            timeout: 10 * 60 * 1000,
+        })
+    return { env, source }
+}
+
+/** Batch the pure converter; only the C0 projection, never host/service startup, leaves this child. */
+function convertWithV2(jobs: Omit<Conversion, "step">[], prepared = converterSetup()): any[][] {
+    const { env, source } = prepared
+    const entry = pathToFileURL(
+        join(source, "packages/core/src/session/runner/to-llm-message.ts"),
+    ).href
+    const recent = pathToFileURL(join(source, "packages/core/src/session/recent-text.ts")).href
+    const program = `
+        const blocked = () => { throw new Error("A1 pure converter attempted network/process work") }
+        globalThis.fetch = blocked
+        Bun.spawn = blocked
+        Bun.spawnSync = blocked
+        const { toLLMMessagesWithSources } = await import(${JSON.stringify(entry)})
+        const { messageToText } = await import(${JSON.stringify(recent)})
+        const jobs = JSON.parse(await Bun.stdin.text())
+        const outputs = jobs.map((job) => {
+            // Native history rebuilds recent text before conversion. Use its real
+            // formatter, but the independently v1-rendered kept population, not raw rows.
+            for (const row of job.rows) if (job.kept[row.id]) row.metadata = {
+                ...row.metadata,
+                recent: job.kept[row.id].map(messageToText).filter(Boolean).join("\\n\\n"),
+            }
+            const trailing = new Map(job.labels.filter((p) => p.kind === "trailing").map((p) => [p.messageID, p]))
+            const tools = new Map(job.labels.filter((p) => p.kind === "tool").map((p) => [p.messageID + "\\0" + p.callID, p]))
+            const placements = new Map(job.labels.map((label) => [label, 0]))
+            const placed = (label) => placements.set(label, placements.get(label) + 1)
+            const prelabelled = new Set()
+            for (const row of job.rows) if (row.type === "assistant" && trailing.has(row.id)) {
+                // These forms are absent from this export. Refuse a future unqualified
+                // mapping instead of silently inventing error/refusal or recovery policy.
+                if (row.error !== undefined || row.finish === "content-filter" || row.snapshotNotice?.resumed ||
+                    (row.content.length > 0 && row.content.every((p) => ["text", "reasoning"].includes(p.type) && p.text === "")))
+                    throw new Error(job.name + ": A1 unsupported trailing-label form: " + row.id)
+                if (row.content.length === 0) {
+                    // This text is v1's actual tagger output. Retain its label-only turn
+                    // before the baseline v2 converter would otherwise omit an empty row.
+                    row.content.push({ type: "text", text: trailing.get(row.id).text })
+                    prelabelled.add(row.id)
+                }
+            }
+            const result = toLLMMessagesWithSources(job.rows, job.model)
+            if (result.messages.length !== result.sources.length) throw new Error(job.name + ": converter source mismatch")
+            const last = new Map(result.sources.map((id, index) => [id, index]))
+            const converted = result.messages.map((message, index) => {
+                const row = result.sources[index]
+                let content = message.content.map((part) => {
+                    if (part.type !== "tool-result" || part.providerExecuted) return part
+                    const label = tools.get(row + "\\0" + part.id)
+                    if (!label) return part
+                    if (part.result.type === "text") {
+                        placed(label)
+                        return { ...part, result: { ...part.result, value: part.result.value + label.text } }
+                    }
+                    if (part.result.type === "content") {
+                        placed(label)
+                        return { ...part, result: { ...part.result, value: [...part.result.value, { type: "text", text: label.text }] } }
+                    }
+                    return part
+                })
+                if (trailing.has(row) && last.get(row) === index) {
+                    const label = trailing.get(row)
+                    if (prelabelled.has(row)) {
+                        if (!content.some((p) => p.type === "text" && p.text === label.text))
+                            throw new Error(job.name + ": A1 label-only bridge lost its text: " + row)
+                    } else content.push({ type: "text", text: label.text })
+                    placed(label)
+                }
+                return {
+                    ...(message.id === undefined ? {} : { id: message.id }),
+                    role: message.role,
+                    content: content.map((part) => ({
+                        type: part.type,
+                        ...(typeof part.text === "string" ? { text: part.text } : {}),
+                        ...(["tool-call", "tool-result"].includes(part.type) ? { toolCallId: part.id } : {}),
+                        ...(part.type === "tool-result" ? { output: part.result } : {}),
+                    })),
+                }
+            })
+            for (const [label, count] of placements) if (count !== 1)
+                throw new Error(job.name + ": A1 label placement count " + count + ": " + JSON.stringify(label))
+            return converted
+        })
+        console.log(JSON.stringify(outputs))
+    `
+    const result = JSON.parse(
+        execFileSync(BUN, ["--no-env-file", "--no-install", "--eval", program], {
+            cwd: CONVERTER,
+            env,
+            input: JSON.stringify(jobs),
+            encoding: "utf8",
+            stdio: ["pipe", "pipe", "pipe"],
+            maxBuffer: 32 * 1024 * 1024,
+            timeout: 120000,
+        }),
+    )
+    assert.equal(result.length, jobs.length)
+    return result
+}
+
+function converterProbe() {
+    // The archive is immutable within this invocation. Avoid re-verifying every
+    // source blob for each guard control; ordinary generation still verifies once.
+    const prepared = converterSetup()
+    const request = {
+        name: "probe",
+        rows: [{ id: "msg_probe", type: "user", text: "converter witness" }],
+        labels: [] as any[],
+        model: { providerID: "test", id: "model" },
+        kept: {},
+    }
+    const [probe] = convertWithV2([request], prepared)
+    assert.deepEqual(probe, [
+        { id: "msg_probe", role: "user", content: [{ type: "text", text: "converter witness" }] },
+    ])
+    const refuses = (input: Omit<Conversion, "step">, reason: RegExp) =>
+        assert.throws(
+            () => convertWithV2([input], prepared),
+            (error: any) => error.status !== 0 && reason.test(String(error.stderr)),
+        )
+    refuses(
+        {
+            ...request,
+            labels: [
+                { kind: "tool", messageID: "msg_probe", callID: "call_absent", text: "label" },
+            ],
+        },
+        /A1 label placement count 0/,
+    )
+    refuses(
+        {
+            ...request,
+            rows: [
+                {
+                    id: "msg_probe",
+                    type: "assistant",
+                    model: request.model,
+                    content: [{ type: "text", text: "" }],
+                },
+            ],
+            labels: [{ kind: "trailing", messageID: "msg_probe", text: "label" }],
+        },
+        /A1 unsupported trailing-label form/,
+    )
+    for (const fields of [
+        { error: { type: "provider.internal", message: "probe error" } },
+        { finish: "content-filter" },
+        { snapshotNotice: { resumed: true } },
+    ])
+        refuses(
+            {
+                ...request,
+                rows: [
+                    {
+                        id: "msg_probe",
+                        type: "assistant",
+                        model: request.model,
+                        content: [],
+                        ...fields,
+                    },
+                ],
+                labels: [{ kind: "trailing", messageID: "msg_probe", text: "label" }],
+            },
+            /A1 unsupported trailing-label form/,
+        )
+    console.log(JSON.stringify({ converter: V2, packages: 4, probe, negativeControls: 5 }))
+}
+
+const conversionCases = new Set([
+    "drop_empty",
+    "hidden_raw_tail",
+    "converter_original_empty",
+    "strip_labels",
+    "strip_deny",
+    "label_hosted_only",
+    "label_hosted_last",
+    "carrier_checkpoint_order",
+    "carrier_after_checkpoint",
+    "cs2_multiple-parts-tool-row-omitted",
+    "cs2_tool-pair-adjacent-edge",
+    "cs2_compaction-edge-and-kept-text",
+    "cs2_compaction-anchor-omitted",
+    "cs2_native-inside-omission",
+    "cs2_native-adjacent-omission",
+    "cs2_malformed-native-omitted-reexpands",
+    "cs2_local-reader-skips-native",
+    "cs2_foreign-native-retirement-while-omitted",
+    "cs2_all-rows-omitted",
+])
 
 /** Archive code never changes. node_modules is an independent lockfile install, not a junction. */
 async function loadOracle(): Promise<Oracle> {
@@ -277,6 +623,7 @@ const stateSlot = (): RecordsSession => {
 
 class Scenario {
     readonly steps: Step[] = []
+    readonly conversions: Conversion[] = []
     readonly rows: Row[] = []
     readonly cfg = config()
     readonly slot = stateSlot()
@@ -863,7 +1210,7 @@ class Scenario {
         })
     }
     /** v1 is the renderer. No Core presented body or fake output is read on the expected path. */
-    async expected(boundary?: Boundary, population?: { lo: number; hi: number }): Promise<any> {
+    async projection(boundary?: Boundary, population?: { lo: number; hi: number }): Promise<any> {
         const stored = this.core.drive.snapshot().rows
         let nextOrdinal = 0
         const metadata = stored.map((r) => ({
@@ -1112,8 +1459,8 @@ class Scenario {
                         }
                         return [value]
                     })
-                    // Do not erase a known difference: v1's tagger adds a label-only
-                    // text part to an emptied assistant; Core currently drops that row.
+                    // V1's tagger adds a label-only turn to an emptied assistant.
+                    // C0 v0.25 now preserves this row and its trailing-label plan.
                 } else if (out.type === "compaction" && out.status === "completed")
                     out.summary = textParts.map((p) => p.text).join("")
                 else if ("text" in out) {
@@ -1210,10 +1557,21 @@ class Scenario {
                 projected.push({ seq: r.seq, message: json(r.message) })
         // Mapped order is v1's order; host-only controls are inserted at their raw seq seam.
         projected.sort((a, b) => a.seq - b.seq)
-        return json({ rows: projected.map((r) => summarize(r.message)), labels })
+        return json({ rows: projected, labels })
+    }
+    async expected(boundary?: Boundary, population?: { lo: number; hi: number }) {
+        const projection = await this.projection(boundary, population)
+        return json({
+            rows: projection.rows.map((r: any) => summarize(r.message)),
+            labels: projection.labels,
+        })
     }
     async present(boundary?: Boundary, population?: { lo: number; hi: number }, ids?: string[]) {
-        const expected = await this.expected(boundary, population)
+        const projection = await this.projection(boundary, population)
+        const expected = {
+            rows: projection.rows.map((r: any) => summarize(r.message)),
+            labels: projection.labels,
+        }
         if (ids) {
             expected.rows = expected.rows.filter((r: any) => ids.includes(r.id))
             expected.labels = expected.labels.filter((r: any) => ids.includes(r.messageID))
@@ -1225,6 +1583,48 @@ class Scenario {
             ...(ids ? { ids } : {}),
             expect: expected,
         })
+        if (
+            !ids &&
+            !population &&
+            (conversionCases.has(this.name) ||
+                this.name.startsWith("attachments_") ||
+                this.name.startsWith("kept_cut_") ||
+                this.name.startsWith("compaction_"))
+        ) {
+            const kept: Record<string, any[]> = {}
+            const stored = this.core.drive.snapshot().rows
+            for (const row of projection.rows) {
+                const message = row.message
+                if (
+                    message.type !== "compaction" ||
+                    message.status !== "completed" ||
+                    message.native?.messages !== undefined
+                )
+                    continue
+                const start = stored.find((r) => r.message.id === message.metadata?.keepID)
+                if (!start || start.seq >= row.seq) continue
+                const historical = await this.projection(undefined, {
+                    lo: start.seq,
+                    hi: row.seq - 1,
+                })
+                kept[message.id] = historical.rows.map((r: any) => r.message)
+            }
+            const step: Step = {
+                op: "convert",
+                ...(boundary === undefined ? {} : { boundary }),
+                expect: { converted: [] },
+            }
+            this.steps.push(step)
+            this.conversions.push({
+                name: this.name,
+                step,
+                rows: projection.rows.map((r: any) => r.message),
+                labels: projection.labels,
+                model:
+                    typeof boundary === "object" ? boundary : { providerID: "test", id: "model" },
+                kept,
+            })
+        }
     }
     async revert(boundary: number) {
         await this.core.drive.revert(boundary)
@@ -1232,13 +1632,21 @@ class Scenario {
     }
     finish(): Case {
         const notes = [this.note]
-        if (["drop_empty", "hidden_raw_tail"].includes(this.name))
-            notes.push(
-                "KNOWN UNWAIVED V1 DIFFERENCE: an emptied assistant still emits a label-only v1 turn, while Core drops it. The expected side keeps the v1 row; this case is intentionally RED until the director resolves the difference.",
-            )
         if (this.skillProjections.size)
             notes.push(
-                `C0 summarize does not compare skills. Actual v1-derived skill text (NOT strip-scope acceptance): ${JSON.stringify([...this.skillProjections])}`,
+                `C0 summarize compares user skills. The present expectation includes actual v1-derived stripped skill bytes: ${JSON.stringify([...this.skillProjections])}`,
+            )
+        if (this.conversions.length)
+            notes.push(
+                `convert steps are real-Core-only. Expectations run archived v2 toLLMMessagesWithSources at ${V2} over v1-derived presented rows, then lower v1 label plans. V1's label-only turns are retained before conversion. Kept text uses v2's actual formatter over v1-derived kept-population rows; actual kept-start/cut selection remains a real-Core obligation.`,
+            )
+        if (this.name.startsWith("attachments_"))
+            notes.push(
+                "Structured-output label placement is CP-ctx-074 §2.7's v2 extension: a separate final text item, unlike v1's tag inside the first text item before media. convert checks Core-rule conformance, not v1 host-byte equality.",
+            )
+        if (this.name.startsWith("label_hosted_"))
+            notes.push(
+                "Hosted labels follow CP-ctx-074 §§2.7/6.4's v2 binding of v1's rule: provider-executed parts are filtered only from the v1 tagger's binding view. This checks Core's adopted binding, not raw-v1 placement on the same supplied hosted parts; whether v1's host stored that part shape is unverified.",
             )
         return {
             name: this.name,
@@ -1259,16 +1667,19 @@ export async function fakeRun(data: Export, runExternal = false) {
     const saved = packs.map((p) => p.rows)
     const passed: string[] = [],
         failures: { name: string; error: string }[] = [],
-        external: string[] = []
+        external: string[] = [],
+        realCoreOnly: { name: string; steps: number[] }[] = []
     try {
         packs.forEach((p, n) => {
             p.rows = n === 0 ? data.rows : []
         })
         for (const fixture of data.cases) {
-            if (
-                (!runExternal && fixture.slice !== "M1") ||
-                fixture.steps.some((step) => step.op === "convert")
-            ) {
+            const conversionSteps = fixture.steps.flatMap((step, index) =>
+                step.op === "convert" ? [index] : [],
+            )
+            if (conversionSteps.length)
+                realCoreOnly.push({ name: fixture.name, steps: conversionSteps })
+            if (!runExternal && fixture.slice !== "M1") {
                 external.push(fixture.name)
                 continue
             }
@@ -1339,7 +1750,11 @@ export async function fakeRun(data: Export, runExternal = false) {
                 return host
             }
             try {
-                await runContracts(adapter, undefined, [fixture])
+                // convert is observational. Keep every supported step of its case
+                // on the unchanged C0 dispatcher, rather than skipping the whole case.
+                await runContracts(adapter, undefined, [
+                    { ...fixture, steps: fixture.steps.filter((step) => step.op !== "convert") },
+                ])
                 passed.push(fixture.name)
             } catch (error) {
                 failures.push({ name: fixture.name, error: String(error) })
@@ -1350,7 +1765,7 @@ export async function fakeRun(data: Export, runExternal = false) {
             p.rows = saved[n]
         })
     }
-    return { passed, failures, external }
+    return { passed, failures, external, realCoreOnly }
 }
 
 function cs2Rows(): { name: string; rows: Row[]; omit: number[][]; boundary?: Boundary }[] {
@@ -1492,10 +1907,12 @@ export async function generate(): Promise<Export> {
     assert.equal(process.env.ICM_TEST_XDG_ISOLATED, "1", "run with tests/xdg-isolate.mjs")
     const oracle = await loadOracle()
     const cases: Case[] = [],
-        allRows: Row[] = []
+        allRows: Row[] = [],
+        conversions: Conversion[] = []
     const keep = (s: Scenario) => {
         cases.push(s.finish())
         allRows.push(...s.rows)
+        conversions.push(...s.conversions)
     }
     for (const name of ["read", "question", "edit", "write"])
         for (const status of ["completed", "error"])
@@ -1535,6 +1952,21 @@ export async function generate(): Promise<Export> {
     await s.output({ kind: "prune" })
     await s.present()
     keep(s)
+    {
+        const name = "converter_original_empty"
+        const d = await new Scenario(
+            name,
+            oracle,
+            "M1",
+            "Accepted v0.26 N-1 conversion control: real v1's tagger emits a label-only assistant even when it was originally empty, not dropItem-emptied. The baseline v2 converter omits it; a real Core without N-1's bridge must go red. This row has no error; no aborted/non-abort-error oracle case is generated here. Judge request messages, not the label plan alone.",
+        ).start([
+            row(1, `${name}_goal`, "user", { text: "goal" }),
+            row(2, `${name}_empty`, "assistant", { content: [] }),
+            row(3, `${name}_after`, "user", { text: "after" }),
+        ])
+        await d.present()
+        keep(d)
+    }
     // DS §1.4: actual v1 replay, never expected-from-record-readback after undo.
     for (const number of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15]) {
         const name = `ds${String(number).padStart(2, "0")}`
@@ -1689,6 +2121,9 @@ export async function generate(): Promise<Export> {
                 }),
                 row(2, `${name}_tail`, "assistant", { content: [tool("call_tail", "edit")] }),
             ])
+        // The file contains final stored call bytes at every observation, including
+        // the operator-only observation before preparation applies this prune (I-3).
+        await d.stageInput(1, "prune", { ids: ["msg0001-body"] })
         await d.output({ kind: "prune" }, 1, "call_tail", { kind: "operator" })
         await d.present()
         await d.output({ kind: "prune" }, 1, "call_body", { kind: "preparation" })
@@ -2394,10 +2829,29 @@ export async function generate(): Promise<Export> {
         await d.present()
         keep(d)
     }
+    const converted = convertWithV2(conversions.map(({ step, ...request }) => request))
+    conversions.forEach((request, index) => {
+        request.step.expect.converted = converted[index]
+    })
     return {
         source: {
             commit: BASE,
-            note: `ICM A1; v1=${V1}; C0=${C0}. Expected rows/labels from archived v1 applyManagement/stripHallucinations/insertMessageIdContext and real v1 product composers. CONFIG: stepProtection=0; appliedCallPlaceholders=false for M1 (v1 default is true), explicitly enabled in M2 placeholder cases. ALL oracle inputs share M1b mapRows with the compiler; this is not an independent test of mapping meaning. Native selection is the C0 boundary mapping, not v1 native-window logic. Known unwaived label-only-row differences are intentionally RED; skill bytes are recorded in case notes because summarize omits skills. Native-compaction summary compressibility remains a separately reproduced gap. Record IDs are deterministically renamed opaque handles. M2/M3 are external, never M1 acceptance. Generated by tests/instruments/icm3-a1-export.ts.`,
+            note: [
+                `ICM A1; v1=${V1}; C0=${C0}; v2 converter=${V2}.`,
+                "Expected rows/labels from archived v1 applyManagement/stripHallucinations/insertMessageIdContext and real v1 product composers.",
+                "convert expectations run v2's own converter, not v1's host converter, over those rows; v1 labels are lowered by source and kept text uses v2's real formatter over v1-derived kept populations.",
+                "CONVERT CONTRACT: role; optional message.id; content parts contain type, text when a string, toolCallId=part.id for tool-call/result, and output=part.result for tool-result.",
+                "Excludes tool input/name, message metadata, and part-level providerExecuted/providerMetadata/media fields; output retains the complete tool result, including nested stored file items. present still compares stored inputs.",
+                "Model is the boundary object or {providerID:test,id:model}. C0 match compares exact arrays and expected keys only.",
+                "Every planned label must be placed exactly once. Future error/refusal, resumed-recovery or only-empty-text/reasoning trailing forms are refused until their mapping is qualified; none is generated here.",
+                "Explicit-population presents are consistency probes and have no convert step.",
+                "CONFIG: stepProtection=0; appliedCallPlaceholders=false for M1 (v1 default is true), explicitly enabled in M2 placeholder cases.",
+                "ALL oracle inputs share M1b mapRows with the compiler; this is not an independent test of mapping meaning. Native selection is the C0 boundary mapping, not v1 native-window logic.",
+                "C0 v0.26 includes label-only turns and skill-text stripping; skills are included in present expectations.",
+                "The four raw native-compaction cases await the director's M1f merge gate: R-68 declares marker-start a known host-representation difference, not a failure; the other three are exact.",
+                "Record IDs are deterministically renamed opaque handles. Only convert steps are skipped by the fake; their other M1 steps still run.",
+                "M2/M3 are external, never M1 acceptance. Generated by tests/instruments/icm3-a1-export.ts.",
+            ].join(" "),
         },
         template,
         rows: allRows.map((r) => ({
@@ -2409,6 +2863,7 @@ export async function generate(): Promise<Export> {
 }
 
 async function main() {
+    if (process.argv.includes("--converter-probe")) return converterProbe()
     const data = await generate()
     mkdirSync(dirname(OUTPUT), { recursive: true })
     const bytes = JSON.stringify(data, null, 2) + "\n"
