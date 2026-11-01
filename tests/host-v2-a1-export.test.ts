@@ -1,4 +1,4 @@
-// Edited by: Partner-GPT 2026-11-01T01:49-05:00 — retain historical packet checks and add independent handler/import-boundary witnesses.
+// Edited by: Partner-GPT 2026-11-01T07:35-06:00 — qualify the regenerated independent packet after M1g; retain discrimination and actual-handler witnesses.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -15,11 +15,15 @@ import {
     expectedRoots,
 } from "./instruments/icm3-a1-import-guard"
 
-test("Historical cab58 conditional packet remains frozen; this is NOT independent rebuild clearance", async () => {
+test("A1 independent packet validates all compiled cases and catches confusable expectation errors", async () => {
     const data = JSON.parse(
         readFileSync(new URL("./fixtures/icm3-a1.json", import.meta.url), "utf8"),
     )
     const baseline = await fakeRun(data)
+    assert.equal(data.cases.length, 103)
+    assert.equal(data.cases.filter((c: any) => c.note.startsWith("v1-parity:")).length, 67)
+    assert.equal(data.cases.filter((c: any) => c.note.startsWith("contract-only:")).length, 36)
+    assert.equal(baseline.passed.length, 91)
     assert.deepEqual(baseline.failures, [])
     assert.equal(
         baseline.passed.length + baseline.failures.length,
@@ -96,7 +100,12 @@ test("Historical cab58 conditional packet remains frozen; this is NOT independen
     )
     assert.deepEqual(refuse.steps[1].expect, refuse.steps[2].expect)
     assert.equal(refuseRunner.slice, "M2")
-    assert.deepEqual(refuseRunner.rows, refuse.rows)
+    assert.deepEqual(
+        refuseRunner.rows,
+        refuse.rows.map((id: string) =>
+            id.replace("byte_equality_refuse_", "byte_equality_refuse_runner_"),
+        ),
+    )
     assert.deepEqual(
         refuseRunner.steps.map((s: any) => s.op),
         ["preRender"],
@@ -104,13 +113,50 @@ test("Historical cab58 conditional packet remains frozen; this is NOT independen
     assert.equal(refuseRunner.steps[0].notices.requestOnly, "refuse")
     assert.deepEqual(refuseRunner.steps[0].expect, refuseRunner.steps[0].notices)
     assert.ok(baseline.external.includes(refuseRunner.name))
-    const held = data.cases.find((c: any) => c.name === "kept_cut_owner-retired")
+    const owner = data.cases.find((c: any) => c.name === "kept_cut_owner-retired")
     assert.ok(
-        held.note.startsWith(
-            "raw retirement; no v1 operation; expectation pending M1f's corrected mapping",
-        ),
-        "fake compatibility must not silently qualify the held reader-derived oracle",
+        owner.note.startsWith("contract-only:") &&
+            owner.note.includes("real compress/execute then prune b1/execute"),
+        "the native floor substory is executable; Core-only kept selection is not whole-case v1 parity",
     )
+    assert.ok(
+        owner.steps.some((step: any) =>
+            step.input?.records?.some((record: any) => record.kind === "hideCarrier"),
+        ),
+        "ordinary prune b1 must remain a hideCarrier, not raw owner retirement",
+    )
+    for (const [name, restored] of [
+        ["ds02", 2],
+        ["ds03", 1],
+    ] as const) {
+        const presentations = data.cases
+            .find((c: any) => c.name === name)
+            .steps.filter((s: any) => s.op === "present")
+        assert.ok(presentations[2].expect.rows.some((row: any) => row.id === `ctx_a1_${name}_b3`))
+        assert.ok(
+            presentations[3].expect.rows.some(
+                (row: any) => row.id === `ctx_a1_${name}_b${restored}`,
+            ),
+        )
+    }
+    for (const fixture of data.cases.filter((c: any) => c.name.startsWith("compaction_"))) {
+        assert.ok(fixture.note.includes("real use gated on Core D-1"))
+        assert.equal(
+            fixture.note.startsWith("contract-only:"),
+            fixture.name === "compaction_marker_start",
+        )
+        const converted = fixture.steps.findLast((s: any) => s.op === "convert").expect.converted
+        const checkpoint = data.rows.find(
+            (row: any) =>
+                fixture.rows.includes(row.message.id) && row.message.type === "compaction",
+        ).message.id
+        assert.ok(
+            converted
+                .find((message: any) => message.id === checkpoint)
+                .content.some((part: any) => part.type === "text" && part.text.trim().length > 0),
+            "empty summary still produces a nonempty host wrapper",
+        )
+    }
     const lineage = data.cases.find((c: any) => c.name === "lineage_revert_tail")
     const presentations = lineage.steps.filter((s: any) => s.op === "present")
     assert.equal(presentations.length, 6, "P, consumed P/U, reverted P: both models at each point")

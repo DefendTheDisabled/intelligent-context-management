@@ -1,5 +1,5 @@
 // Author: Partner-GPT 2026-10-31T16:30-05:00
-// Edited by: Partner-GPT 2026-11-01T01:49-05:00 — reviewed independent producer; fail closed on incomplete compiler input, with no partial fixture publication.
+// Edited by: Partner-GPT 2026-11-01T07:35-06:00 — integrate M1g under the independent expected producer and accepted C0 v0.32 pin.
 // ONE instrument / ONE CaseSpec / C0's unchanged external fixture format.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
@@ -35,8 +35,8 @@ import {
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const OUTPUT = join(ROOT, "tests/fixtures/icm3-a1.json")
-const BASE = "cc8e637666985e64dc63c89fee8eb50eea9ebe4f"
-const C0 = "db902cbb716001a9fe8cc6ba1e9cf4c6c5d1b025"
+const BASE = "6a1737e6c2c5c6b8e5234d71e1e816a2f6181c05"
+const C0 = "87b2780bdae35da835973af379dcb9a4fffe8a6f"
 type Step = Record<string, any> & { op: string }
 export type A1Export = {
     source: { commit: string; note: string }
