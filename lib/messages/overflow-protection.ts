@@ -80,6 +80,7 @@ import {
     type OverflowTokenCounter,
 } from "../token-utils"
 import { markPersistPending } from "../state/persistence"
+import { hostToolView as storedHostToolView, configuredTool, semanticToolInList } from "../host/tool-binding"
 
 export const TOOL_RESULT_OVERHEAD = 65
 /**
@@ -1511,7 +1512,7 @@ export function projectOverflow(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter?: OverflowTokenCounter,
-    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number; actualPresentation?: boolean } = {},
+    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number; actualPresentation?: boolean; anchorIndex?: number } = {},
 ): OverflowProjection | null {
     observeAppliedCallFirstTransform(state, config)
     const cfg = getOverflowConfig(config)
@@ -1539,6 +1540,7 @@ export function projectOverflow(
         compressionOmittedMessageIds,
         baseTokens,
         overflowCounter,
+        appliedCalls.anchorIndex,
     )
     // CP-ctx-074 R-69: v2 prices labels and the allow tail already present in
     // the canonical request. Only their two v1 stand-ins disappear; framing,
@@ -1929,8 +1931,9 @@ function estimateCurrentProjection(
     compressionOmittedMessageIds: ReadonlySet<string>,
     baseTokens: number,
     counter: OverflowTokenCounter,
+    anchorIndex?: number,
 ): ProjectionComponents {
-    const anchorIdx = resolveOverflowAnchorIndex(state, messages)
+    const anchorIdx = anchorIndex ?? resolveOverflowAnchorIndex(state, messages)
     const {
         tokens: postReadingGrowth,
         imageMediaTokens,
@@ -2158,8 +2161,8 @@ function classifyRecoveryTier(
     tool: string,
     cfg: PluginConfig["contextAwareness"]["overflowProtection"],
 ): OverflowRecoveryTier {
-    if (STORAGE_ONLY_TOOLS.has(tool)) return "storage-only"
-    if (cfg.reRunSafeTools.includes(tool)) return "rerun-safe"
+    if (STORAGE_ONLY_TOOLS.has(storedHostToolView(tool, undefined).tool)) return "storage-only"
+    if (configuredTool(cfg.reRunSafeTools, tool)) return "rerun-safe"
     return "caution"
 }
 
@@ -2174,7 +2177,6 @@ export function collectCandidates(
 ): OverflowCandidate[] {
     const out: OverflowCandidate[] = []
     const overflowConfig = getOverflowConfig(config)
-    const excluded = new Set(overflowConfig.excludedTools)
     const transaction = state.overflowBoundEffects?.transaction
     const floorIdx = findReachFloorIndex(
         state,
@@ -2199,7 +2201,7 @@ export function collectCandidates(
     // Still paid only when `task` can actually be withheld, and only inside candidacy, which runs
     // only after the projection has already crossed the trigger. Where the caller supplies the
     // verdict this costs nothing; where it does not, the resolver classifies at most once.
-    const classifications = excluded.has(ASYNC_REGION_LOGICAL_TOOL)
+    const classifications = semanticToolInList(overflowConfig.excludedTools, ASYNC_REGION_LOGICAL_TOOL)
         ? undefined
         : resolveClassifications()
     for (let i = floorIdx; i < messages.length; i++) {
@@ -2227,7 +2229,7 @@ export function collectCandidates(
             if (state.overflowWithheldCallIds.has(p.callID)) continue
             const form = resolveActive().get(p.callID)
             if (!form || !candidateOverflowRecoverable(form)) continue
-            if (excluded.has(p.tool) || hasAttachmentOutput(p)) continue
+            if (configuredTool(overflowConfig.excludedTools, p.tool) || hasAttachmentOutput(p)) continue
             // §8 side (b): count BOTH the candidate output AND its replacement notice with the
             // SAME provider counter — they form netSaved = output − notice, subtracted directly from
             // the projection (also provider-counted), so a tokenizer mismatch would make the

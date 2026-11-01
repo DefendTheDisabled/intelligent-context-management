@@ -5,18 +5,19 @@ import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { defaultConfig } from "../lib/config"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
-import { commitLabelTemplate, icmLabelTemplate } from "../lib/host/v2/labels"
-import { createIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
+import { commitLabelTemplate, icmLabelTemplate, labelTemplateIncluded } from "../lib/host/v2/labels"
+import { decodeIcmV2State } from "../lib/host/v2/state"
+import { encodeIcmV2StateForSession } from "../lib/host/v2/state-commit"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import type { Reading } from "../lib/host/v2/owner-contract"
 
 const sourceID = "msg_label_source" as Reading["assistantMessageID"]
 const readingID = "msg_label_reading" as Reading["assistantMessageID"]
 const tokens = { input: 9_999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
 
-/** C0-accepted owner histories, not a native provider replay. Provider totals are
- * aggregate supplied facts: neither they nor raw rows record which labels an old
- * request contained. This probes ONLY the frozen public read contract, not what
- * a future real Core could expose from an additional durable source. */
+/** The two old marker-less histories were indistinguishable. R-70's atomic ICM
+ * write now distinguishes them in existing K-8, without another Core field.
+ * Supplied usage and binding exercise the fake contract, not a native provider. */
 async function history(labelsBeforeReading: boolean) {
     const template = icmLabelTemplate(defaultConfig)
     const suffix = (ordinal: number) => template.separator + template.open + template.prefix +
@@ -30,11 +31,13 @@ async function history(labelsBeforeReading: boolean) {
     const core = createFake(rows, { sessionID: SESSION })
     await core.domain.register({ ...FOUNDATION_OWNER, labels: { ...template, emit: false }, owns: async () => true })
     await core.drive.enroll(facts())
+    const entry = createIcmV2SessionState()
+    entry.ownerState.writerSessionID = SESSION // the normalized-entry caller contract
     const write = async (labels: boolean) => {
         const view = await core.domain.view(SESSION, { presented: false })
-        const result = labels ? await commitLabelTemplate(core.domain, SESSION, view, template) :
+        const result = labels ? await commitLabelTemplate(core.domain, SESSION, view, template, entry) :
             await core.domain.commit(SESSION, { base: view.revision, author: { kind: "preparation" },
-                records: [], state: encodeIcmV2State(createIcmV2State()) })
+                records: [], state: encodeIcmV2StateForSession(SESSION, entry.ownerState) })
         assert.ok(result?.ok)
         return result.revision
     }
@@ -56,13 +59,17 @@ async function history(labelsBeforeReading: boolean) {
     }
 }
 
-test("R70 C0 probe: current view and reading cannot identify the old measured template", async () => {
+test("R70 C0 probe: atomic K8 fact distinguishes the two template histories", async () => {
     const covered = await history(true), pending = await history(false)
-    assert.deepEqual(covered.view, pending.view)
+    assert.deepEqual(covered.view.commits, pending.view.commits)
+    assert.notDeepEqual(covered.view.state, pending.view.state)
     assert.deepEqual(covered.readings, pending.readings)
     assert.deepEqual(covered.raw, pending.raw)
     assert.deepEqual(covered.presented, pending.presented)
     assert.notDeepEqual(covered.preparedRequest, pending.preparedRequest)
     assert.equal(covered.neededPreAnchorLabelGrowth, 0)
     assert.ok(pending.neededPreAnchorLabelGrowth > 0)
+    for (const [value, included] of [[covered, true], [pending, false]] as const)
+        assert.equal(labelTemplateIncluded(SESSION, decodeIcmV2State(value.view.state),
+            value.view.template, value.readings[0].revision), included)
 })

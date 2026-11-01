@@ -49,6 +49,8 @@ export interface IcmV2SessionState<
     accounting: AccountingFacts | null
     /** C-9: decoded K-8; compiler (M1b) and lifecycle (M1c) share its write path. */
     ownerState: IcmV2State
+    /** Core enrolls with labels before K-8 exists; our first label write records its fact. */
+    labelEnrollmentPending: boolean
     /** C-6 (M1b), M1-0 brief: last observed revision, never a cached view or a fresh commit base. */
     latestViewRevision: number | null
     /** C-6 (M1b): serving-model boundary for policy reads (§2.6). */
@@ -78,6 +80,7 @@ export function createIcmV2SessionState<
         policy: null,
         accounting: null,
         ownerState: createIcmV2State(),
+        labelEnrollmentPending: false,
         latestViewRevision: null,
         boundary: null,
         population: null,

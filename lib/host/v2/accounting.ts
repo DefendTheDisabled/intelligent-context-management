@@ -30,6 +30,8 @@ import { readPolicyView, type RecordsSession, type PolicyBasis } from "./policy-
 import { mapRow, type StoredRow } from "./evidence"
 import { dropsReasoning } from "./replay"
 import { shellResultSpan, USER_SHELL_PREFIX } from "./shell-rows"
+import { labelTemplateIncluded } from "./labels"
+import { anchorPartSide } from "../../state/utils"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, Reading, View, LabelTemplate } from "./owner-contract"
 import type { AccountingRequest, ValueIcmApplication, ApplicationCountingObservation } from "./accounting-contract"
 import type { RecordApplicationValuation, RecordApplicationValued } from "./records/tool-bridge"
@@ -100,8 +102,8 @@ export function createIcmV2Accounting(options: {
         const old = slot.accounting
         refreshAccountingFacts(slot, view)
         slot.accounting!.reasoning = old?.reasoning
-        slot.accounting!.templateChanges = old?.templateChanges
-        observeAccountingTemplate(slot.accounting!, view.template, view.revision)
+        slot.accounting!.template = old?.template
+        observeAccountingTemplate(slot.accounting!, view.template, view.revision, view.state)
         await restoreRetirementFacts(slot.accounting!, view, reading)
     }
     const inputs = async (slot: RecordsSession, prep: Preparation, view?: View) => {
@@ -180,9 +182,9 @@ export function createIcmV2Accounting(options: {
         valuation.modelContextLimit ??= Infinity
         const transaction = valuation.overflowBoundEffects.transaction
         if (transaction) transaction.base = Math.max(0, readingCount(reading) - credit.pre)
-        valuation.overflowBoundEffects = { ...valuation.overflowBoundEffects, fullProjectionRequired: true,
+        valuation.overflowBoundEffects = { ...valuation.overflowBoundEffects,
             growthCharge: charge(view.messages), suppressionCharge: 0 }
-        const suffix = view.anchorIndex < 0 ? [...view.messages] : view.messages.slice(view.anchorIndex + 1)
+        const shown = [...view.messages]
         // New or inherited carriers before the anchor were not in D. Presence in
         // THIS view, not metadata masking, is their final membership authority.
         if (view.anchorIndex >= 0) for (const carrier of slot.accounting!.carriers.values()) {
@@ -190,25 +192,32 @@ export function createIcmV2Accounting(options: {
             const priced = pricedAccountingCommit(slot.accounting!, carrier.revision, counter.kind)
             if (priced && (!priced.scopes || priced.scopes.some((scope) => scope.assistantMessageID === reading.assistantMessageID && scope.revision === reading.revision))) continue
             const message = view.messages.slice(0, view.anchorIndex + 1).find((message) => message.info.id === `ctx_${carrier.id}`)
-            if (message) suffix.push(message)
+            if (message) {
+                const a = applicationPrice(valuation, [message], counter, applicationPartition([]))
+                valuation.overflowBoundEffects.growthCharge += a.pre + a.post
+            }
         }
         // Template-only positive growth; shortening/off is never a forward credit.
-        const changes = (slot.accounting!.templateChanges ?? []).filter((change) => reading.revision === undefined || reading.revision < change.revision)
-        if (changes.length) {
-            const old = changes[0].before, currentTemplate = changes.at(-1)!.after
-            for (const message of view.messages.slice(0, Math.max(0, view.anchorIndex + 1))) for (const part of message.parts) {
+        const facts = slot.accounting!, template = facts.template?.template
+        const included = labelTemplateIncluded(prep.facts.sessionID, facts.labelState ?? slot.ownerState,
+            template ?? null, reading.revision, facts.template)
+        if (view.anchorIndex >= 0) {
+            for (const message of view.messages.slice(0, view.anchorIndex + 1)) for (const part of message.parts) {
+                const atReading = message.info.id === reading.assistantMessageID
+                // The final step's tools (and their labels) are already growth. R's
+                // trailing TEXT label, in contrast, was appended after generation.
+                if (atReading && part.type === "tool" && anchorPartSide(message, part) !== "pre") continue
+                if (included && !(atReading && part.type === "text")) continue
                 const text = part.type === "text" ? part.text : part.type === "tool" && part.state.status === "completed" ? part.state.output : ""
-                const current = labelSuffix(text, currentTemplate)
+                const current = labelSuffix(text, template)
                 if (!current) continue
-                const ordinal = Number(current.slice(currentTemplate!.separator.length + currentTemplate!.open.length + currentTemplate!.prefix.length, -currentTemplate!.close.length))
-                const before = old?.emit ? old.separator + old.open + old.prefix + String(ordinal).padStart(old.minDigits, "0") + old.close : ""
-                const a = tryCount(counter, current), b = tryCount(counter, before)
-                valuation.overflowBoundEffects.growthCharge += Math.max(0, (a.ok ? a.value : Buffer.byteLength(current)) - (b.ok ? b.value : 0))
+                const a = tryCount(counter, current)
+                valuation.overflowBoundEffects.growthCharge += a.ok ? a.value : Buffer.byteLength(current)
             }
         }
         const projection = projectOverflow(valuation, { ...config, compactionAuto: prep.facts.capacity.auto,
             contextAwareness: { ...config.contextAwareness, overflowProtection: { ...config.contextAwareness.overflowProtection, enabled: true } } },
-            suffix, new Set(), counter, { offCharge: 0, actualPresentation: true })
+            shown, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex: view.anchorIndex })
         return { counter, restoration: charge, figure: projection?.projected ?? 0, projection }
     }
     const counting = async (slot: RecordsSession, prep: Preparation, request: LLMRequest, sources: Sources | undefined, transport: boolean) => {
@@ -229,11 +238,11 @@ export function createIcmV2Accounting(options: {
                 evidence.set(row.id, mapped)
             }
         }
-        const template = slot.accounting?.templateChanges?.at(-1)?.after
+        if (prep.selected) evidence.set(prep.selected.info.id, prep.selected.message)
+        const template = slot.accounting?.template?.template
         const view = canonicalCountingView(request, prep.facts.reading, transport ? transportAnchor(sources!) : policyAnchor, sources, {
             shells, template, evidence, reasoning: slot.accounting?.reasoning, model: policy(slot).replayedRequestModel ?? undefined,
         })
-        if (prep.facts.reading?.revision === undefined) return { ...view, anchorIndex: -1 }
         return view
     }
     const project: OwnerHooks["project"] = async (input) => {
@@ -429,7 +438,7 @@ export function createIcmV2Accounting(options: {
                     slot.accounting.effects?.set(record.id, { revision: result.revision, target: { ...record.target,
                         field: record.kind === "dropItem" ? "item" : record.field } })
             }
-            if ("labels" in batch && slot.accounting) observeAccountingTemplate(slot.accounting, batch.labels ?? null, result.revision)
+            if ("labels" in batch && slot.accounting) observeAccountingTemplate(slot.accounting, batch.labels ?? null, batch.base, batch.state)
         },
         /** Use as the reconciler/bridge's activity notification, never as a charge ledger. */
         applied(sessionID: Session.ID) { const prep = preparations.get(getSlot(sessionID)); if (prep) prep.inputs = undefined },

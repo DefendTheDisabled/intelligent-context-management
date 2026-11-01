@@ -12,8 +12,9 @@ import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { createIcmV2Accounting } from "../lib/host/v2/accounting"
 import { mapRow } from "../lib/host/v2/evidence"
 import type { RecordsSession } from "../lib/host/v2/policy-view"
-import type { Reading } from "../lib/host/v2/owner-contract"
-import { icmLabelTemplate } from "../lib/host/v2/labels"
+import type { Reading, ContextDomain } from "../lib/host/v2/owner-contract"
+import { icmLabelTemplate, commitLabelTemplate } from "../lib/host/v2/labels"
+import { loadIcmV2State } from "../lib/host/v2/loaded-state"
 
 const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
 const rowID = "msg_m2a_anchor" as Reading["assistantMessageID"]
@@ -160,9 +161,14 @@ test("A2 unbound reading: known anchor remains usable without inventing removal 
 test("A2 restart: an unchanged template already covered by the reading is not a new change", async () => {
     const t = await sample(false, "an earlier measured result")
     const template = icmLabelTemplate(t.config)
-    const batch = { base: t.f.revision, author: { kind: "preparation" as const }, records: [], labels: template }
-    const labelled = await t.core.domain.commit(SESSION, batch)
-    assert.ok(labelled.ok)
+    const before = await t.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    t.slot.ownerState = (await loadIcmV2State(t.core.domain, SESSION, before)).state
+    let batch!: Parameters<ContextDomain["commit"]>[1]
+    const labelled = await commitLabelTemplate({ commit: (sessionID, input) => {
+        batch = input
+        return t.core.domain.commit(sessionID, input)
+    } }, SESSION, before, template, t.slot)
+    assert.ok(labelled?.ok)
     t.accounting.observeCommit(SESSION, batch, labelled, t.f.reading.seq)
     const suffix = (ordinal: number) => template.separator + template.open + template.prefix +
         String(ordinal).padStart(template.minDigits, "0") + template.close
@@ -183,6 +189,8 @@ test("A2 restart: an unchanged template already covered by the reading is not a 
         assistantMessageID: "msg_m2a_next" as any, attempt: 0, request: shown, sources: t.sources })
     const slot = createIcmV2SessionState() as RecordsSession
     slot.policy = createSessionState(); slot.policy.sessionId = SESSION; slot.policy.agentName = "build"
+    slot.ownerState = (await loadIcmV2State(t.core.domain, SESSION,
+        await t.core.domain.view(SESSION, { presented: false, boundary: "latest" }))).state
     const cold = createIcmV2Accounting({ context: t.core.domain, getSlot: () => slot, config: t.config, logger })
     await cold.preRender({ ...t.f, revision: later.revision, reading })
     const actual = await cold.project({ ...t.f, revision: later.revision, reading,

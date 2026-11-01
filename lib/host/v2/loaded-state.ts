@@ -51,6 +51,10 @@ export async function loadIcmV2State(
         // Policy history is not undone: a vanished/older compaction never lowers M.
         resetOwed = latest !== null && latest > old
     } else {
+        // R-70: R-50's writer stamp cannot promote a foreign template fact into
+        // our revision space. Its next real write carries the unknown forward.
+        state.labelTemplateBase = null
+        state.labelTemplateHash = null
         // Exact for an immediate writer-parent. A multi-hop or otherwise unknown
         // origin uses -1, deliberately accepting the full policy reset in World A.
         const horizon =

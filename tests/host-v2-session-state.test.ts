@@ -10,6 +10,7 @@ test("shared session record has only named defaults, with no lifecycle or policy
         policy: null,
         accounting: null,
         ownerState: createIcmV2State(),
+        labelEnrollmentPending: false,
         latestViewRevision: null,
         boundary: null,
         population: null,

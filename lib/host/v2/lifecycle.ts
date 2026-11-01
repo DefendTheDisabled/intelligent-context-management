@@ -154,6 +154,7 @@ export function createIcmV2Lifecycle<
     const newEntry = async (sessionID: Session.ID, view: View, state: IcmV2State, revision: number, resetOwed: boolean): Promise<Entry> => {
         const entry = createIcmV2SessionState<Basis, Span>()
         entry.ownerState = state
+        entry.labelEnrollmentPending = view.state === undefined
         entry.latestViewRevision = revision
         entry.policy = restorePolicyHistory(entry.ownerState, sessionID)
         if (resetOwed) resetCompactedPolicy(entry.policy)

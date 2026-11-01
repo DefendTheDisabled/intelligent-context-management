@@ -44,6 +44,9 @@ export const IcmV2StateSchema = z
         /** Last policy-reset compaction, in the writing session's sequence space. */
         compactionProcessedSeq: ordinal.nullable().default(null),
         writerSessionID: z.string().min(1).nullable().default(null),
+        /** R-70: the CAS base and identity of our last atomic template write. */
+        labelTemplateBase: ordinal.nullable().default(null),
+        labelTemplateHash: z.string().min(1).nullable().default(null),
         importProvenance: z
             .object({
                 icmVersion: z.string().min(1),
@@ -82,6 +85,8 @@ export function createIcmV2State(): IcmV2State {
         accumulationEpochStart: null,
         compactionProcessedSeq: null,
         writerSessionID: null,
+        labelTemplateBase: null,
+        labelTemplateHash: null,
         importedCompanions: [],
     }
 }

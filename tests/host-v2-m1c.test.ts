@@ -421,11 +421,12 @@ test("T-LAB: template update is exactly one CAS commit; no-op writes nothing, re
     }
     const view = await h.core.domain.view(SESSION, { presented: false })
     const changed = { ...label(), emit: false }
-    assert.equal((await commitLabelTemplate(context, SESSION, view, changed))?.ok, true)
+    const entry = h.owner.sessions.get(SESSION)!
+    assert.equal((await commitLabelTemplate(context, SESSION, view, changed, entry))?.ok, true)
     const current = await h.core.domain.view(SESSION, { presented: false })
-    assert.equal(await commitLabelTemplate(context, SESSION, current, changed), null)
+    assert.equal(await commitLabelTemplate(context, SESSION, current, changed, entry), null)
     assert.equal(calls, 1)
-    assert.deepEqual(await commitLabelTemplate(context, SESSION, view, changed), {
+    assert.deepEqual(await commitLabelTemplate(context, SESSION, view, changed, entry), {
         ok: false,
         rejected: [{ code: "stale-base" }],
     })

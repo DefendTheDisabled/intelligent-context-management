@@ -3,6 +3,8 @@ import type { SessionState } from "../../state/types"
 import type { RetirementRestoration, RestoredTarget } from "./restoration-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { guardRemovalApplication, type ScopedRemovalAccounting } from "../../accounting/removal-guard"
+import { observeLabelTemplate, type LabelTemplateObservation } from "./labels"
+import { decodeIcmV2State, type IcmV2State } from "./state"
 
 type Commit = View["commits"][number]
 export type AccountingCommitFact = Pick<Commit, "revision" | "authorSeq" | "delta" | "deltaStale">
@@ -21,8 +23,11 @@ export interface AccountingFacts {
     prunedThrough?: number
     /** Numeric usage, shared with C9's one restart query; never message bodies. */
     reasoning?: Map<string, number>
-    templateChanges?: { revision: number; before: LabelTemplate | null; after: LabelTemplate | null }[]
+    template?: LabelTemplateObservation
+    labelState?: Pick<IcmV2State, "writerSessionID" | "labelTemplateBase" | "labelTemplateHash">
     effects?: Map<string, { readonly revision: number; readonly target: RestoredTarget }>
+    /** Admission hint only. The authoritative pull supplies every head/transition. */
+    appliedRevision?: number
 }
 export interface AccountingSlot {
     accounting: AccountingFacts | null
@@ -31,10 +36,12 @@ export interface AccountingSlot {
 }
 export type AccountingCore = Pick<ContextDomain, "view" | "readings">
 export const knownWindow = (value: number): boolean => Number.isFinite(value) && value > 0
-export function observeAccountingTemplate(facts: AccountingFacts, template: LabelTemplate | null, revision: number): void {
-    const changes = facts.templateChanges ??= []
-    if (!changes.length || JSON.stringify(changes.at(-1)!.after) !== JSON.stringify(template))
-        changes.push({ revision, before: changes.at(-1)?.after ?? null, after: template })
+export function observeAccountingTemplate(facts: AccountingFacts, template: LabelTemplate | null, revision: number, state?: unknown): void {
+    facts.template = observeLabelTemplate(facts.template, template, revision)
+    if (state !== undefined) {
+        const { writerSessionID, labelTemplateBase, labelTemplateHash } = decodeIcmV2State(state)
+        facts.labelState = { writerSessionID, labelTemplateBase, labelTemplateHash }
+    }
 }
 
 /** Core resolves percentage buffers; both sentinels remain unknown, never zero capacity. */
@@ -76,6 +83,8 @@ export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
             }] as const] : [])),
         retired: new Set(view.records.filter((record) => record.retired).map((record) => record.id)),
         restorations: [],
+        appliedRevision: Math.max(0, ...view.records.filter((entry) => (entry.meta as any)?.kind === "applied-call")
+            .flatMap((entry) => [entry.createdSeq, entry.retired?.rev ?? 0])),
         effects: new Map(view.records.flatMap((entry) => {
             const record = entry.record
             if (entry.retired || entry.masked || (entry.meta as any)?.kind === "applied-call" ||
@@ -104,9 +113,8 @@ export async function ensureAccountingFacts(
     })
     refreshAccountingFacts(slot, view)
     slot.accounting!.reasoning = old?.reasoning
-    slot.accounting!.templateChanges = old?.templateChanges ??
-        []
-    observeAccountingTemplate(slot.accounting!, view.template, view.revision)
+    slot.accounting!.template = old?.template
+    observeAccountingTemplate(slot.accounting!, view.template, view.revision, view.state)
     await restoreRetirementFacts(slot.accounting!, view, facts.reading)
     if (old) debug("ICM accounting revision refresh", {
         expected: old.expectedRevision, observed: facts.revision, loaded: view.revision,

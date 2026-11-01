@@ -127,6 +127,11 @@ export function canonicalCountingView(
                 parts: [],
             }
             messages.push(message)
+            // A native v2 assistant row is one step (mapRow uses this same delimiter).
+            // The reading row's tools were generated AFTER its measured input; retaining
+            // this evidence also makes application valuation use v1's part-side rule.
+            if (canonical.role === "assistant" && canonical.id === reading?.assistantMessageID)
+                message.parts.push({ id: `${id}#step-start`, type: "step-start" } as any)
             if (shared) owners.set(row, message)
             indices.set(id, [])
         }

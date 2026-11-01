@@ -4,7 +4,8 @@ import type { Logger } from "../../logger"
 import type { OverflowTokenCounter } from "../../token-utils"
 import { applyManagement } from "../../messages/apply-management"
 import { stripIcmMessageIdTags, generateStableId } from "../../messages/utils"
-import { cloneStateForValuation, priceDetailedProjectionView, type ViewSidePartition } from "../../tools/projection-queue-valuation"
+import { cloneStateForValuation, priceDetailedProjectionView, viewSideOf, type ViewSidePartition } from "../../tools/projection-queue-valuation"
+import { anchorPartSide } from "../../state/utils"
 import { emptyRemoval, type ScopedRemovalAccounting } from "../../accounting/removal-guard"
 import { TOOL_RESULT_OVERHEAD } from "../../messages/overflow-protection"
 import type { RecordApplicationValuation } from "./records/tool-bridge"
@@ -12,6 +13,8 @@ import type { CountingView } from "./canonical-counting"
 import type { AccountingRequest } from "./accounting-contract"
 import type { Reading } from "./owner-contract"
 import { isNativelyCompacted } from "../../shared-utils"
+import { guardRemovalApplication } from "../../accounting/removal-guard"
+import { composeReadingDelta } from "./restoration-pricing"
 
 /** Real v1 presentation on invocation-local clones; CP-077 overlays are the
  * bridge's ACTUAL beforeInputs/afterInputs, never a speculative qualification. */
@@ -78,11 +81,11 @@ export function renderApplicationViews(
 }
 
 export function applicationPartition(messages: WithParts[], reading?: Pick<Reading, "assistantMessageID" | "revision">, products: WithParts[] = []): ViewSidePartition {
-    const index = reading?.revision === undefined ? -1 : messages.findIndex((message) => message.info.id === reading.assistantMessageID)
+    const index = reading ? messages.findIndex((message) => message.info.id === reading.assistantMessageID) : -1
     const pre = new Set(index < 0 ? [] : messages.slice(0, index + 1).map((message) => message.info.id))
     const summaries = new Set([...pre].map((id) => generateStableId("msg_icm_summary", id)))
     for (const message of [...messages, ...products]) if (pre.has((message.info as any).icmAnchorID)) summaries.add(message.info.id)
-    return { preAnchorMessageIds: pre, preAnchorSummaryCarrierIds: summaries, anchorMessageId: null }
+    return { preAnchorMessageIds: pre, preAnchorSummaryCarrierIds: summaries, anchorMessageId: index < 0 ? null : reading!.assistantMessageID }
 }
 
 /** The v1 pricer is the definition of body/media/reasoning/message mass. Add its
@@ -90,8 +93,8 @@ export function applicationPartition(messages: WithParts[], reading?: Pick<Readi
 export function applicationPrice(state: SessionState, messages: WithParts[], counter: OverflowTokenCounter, partition: ViewSidePartition) {
     const detail = priceDetailedProjectionView(state, messages, counter, partition, "after"), total = detail.totals
     for (const message of messages) {
-        const side = partition.preAnchorMessageIds.has(message.info.id) ? "pre" : "post"
         for (const part of message.parts) if (part.type === "tool" && !(part.state as any).metadata?.icmCounted) {
+            const side = (message.info.id === partition.anchorMessageId ? anchorPartSide(message, part) : null) ?? viewSideOf(message.info.id, partition)
             total[side] += TOOL_RESULT_OVERHEAD
             detail.entries.set(`${message.info.id}:${part.id}:tool-framing`, { side, kind: "framing", tokens: TOOL_RESULT_OVERHEAD })
         }
@@ -106,6 +109,25 @@ export function applicationRemoval(before: ReturnType<typeof applicationPrice>, 
     }
     for (const [key, entry] of after.entries) if (!before.entries.has(key)) result[entry.side].added += entry.tokens
     return result
+}
+
+/** One pricer/guard/composition for execute, floor, correction and currency repair. */
+export function priceApplicationChange(state: SessionState, beforeMessages: WithParts[], afterMessages: WithParts[],
+    counter: OverflowTokenCounter, partition: ViewSidePartition, restore: (messages: WithParts[]) => number,
+    base: number | null, saved?: { before: { pre: number; post: number }; restorationBefore: number }) {
+    const measured = saved ? null : applicationPrice(state, beforeMessages, counter, partition)
+    const before = saved?.before ?? measured!, after = applicationPrice(state, afterMessages, counter, partition)
+    const restoreBefore = saved?.restorationBefore ?? restore(beforeMessages), restoreAfter = restore(afterMessages)
+    const raw = { total: before.pre + before.post - after.pre - after.post, pre: before.pre - after.pre, post: before.post - after.post }
+    const removal = measured ? applicationRemoval(measured, after) : {
+        pre: { removed: { ordinary: before.pre, framing: 0, reasoning: 0 }, added: after.pre },
+        post: { removed: { ordinary: before.post, framing: 0, reasoning: 0 }, added: after.post },
+    }
+    const guard = guardRemovalApplication((base === null ? before.pre : Math.max(0, base)) + restoreBefore, before.post, removal)
+    const delta = composeReadingDelta({ ...raw, pre: guard.preDelta }, beforeMessages, afterMessages, restore)
+    const pre = guard.preDelta + restoreAfter - restoreBefore
+    return { before, after, restoreBefore, removal, guard,
+        delta: { ...delta, raw, pre, post: raw.total - pre, restoration: { before: restoreBefore, after: restoreAfter } } }
 }
 
 /** Apply only the ICM counterfactual to the original final request adapter. This

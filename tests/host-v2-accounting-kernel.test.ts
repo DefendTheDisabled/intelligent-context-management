@@ -90,7 +90,8 @@ test("T-ACC kernel: missing source anchor full-projects; unbound reading earns n
     assert.equal(t.accounting.getFrame(SESSION)!.view.anchorIndex, -1)
     await t.accounting.preRender({ ...t.f, reading: { ...t.reading, revision: undefined } })
     const inherited = await t.project([t.a, t.b, t.r], t.sources, { reading: { ...t.reading, revision: undefined } })
-    assert.equal(inherited.figure, missing.figure)
+    assert.equal(inherited.figure, ordinary.figure)
+    assert.ok(t.accounting.getFrame(SESSION)!.view.anchorIndex >= 0)
 })
 
 test("T-ACC no-base: before first reading AND after native compaction, not an empty estimate", async () => {

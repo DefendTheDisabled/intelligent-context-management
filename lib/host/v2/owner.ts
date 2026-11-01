@@ -76,7 +76,7 @@ export function createIcmV2Owner(activation: { readonly context: ContextDomain }
             }
             if (!checkedTemplates.has(entry)) {
                 view ??= await context.view(facts.sessionID, { presented: false, boundary: "latest" })
-                const result = await commitLabelTemplate(context, facts.sessionID, view, labels)
+                const result = await commitLabelTemplate(context, facts.sessionID, view, labels, entry)
                 if (result && !result.ok) options.log("ICM label commit rejected; will check again", { rejections: result.rejected })
                 else checkedTemplates.add(entry)
             }
