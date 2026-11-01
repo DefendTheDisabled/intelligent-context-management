@@ -2080,7 +2080,7 @@ function estimatePostReadingGrowthForOverflow(
             if (contribution.kind !== "tool" && !includeAllParts) continue
             contents.push(...contribution.texts)
             imageMediaTokens += contribution.mediaTokens
-            if (contribution.kind === "tool") toolCount++
+            if (contribution.kind === "tool" && !(part as any).state?.metadata?.icmCounted) toolCount++
             countedThisMessage = true
         }
         if (countedThisMessage && !hadCoveredPart) messageCount++

@@ -1,4 +1,4 @@
-// M1b's physical controls run in an owned, dependency-isolated copy, never in the builder tree.
+// Physical controls run in an owned, dependency-isolated copy, never in the builder tree.
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
@@ -18,8 +18,9 @@ import { controlOutcome } from "./m1b-control-outcome.mjs"
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
-const specPaths = process.argv.slice(2).filter((arg) => arg !== "--preflight")
+const specPaths = process.argv.slice(2).filter((arg) => arg !== "--preflight" && arg !== "--m2c")
 assert.ok(specPaths.length, "supply exact control-spec JSON paths")
+const campaign = process.argv.includes("--m2c") ? "M2c" : "M1b"
 assert.ok(lstatSync(parent).isDirectory())
 const specs = specPaths.map((path) => ({ path: resolve(path), bytes: readFileSync(resolve(path)) }))
 const cases = specs.flatMap((spec) => JSON.parse(spec.bytes.toString("utf8")))
@@ -37,12 +38,14 @@ for (const item of cases) {
 }
 function sitesOf(text, item) {
     const sites = []
-    for (
-        let index = text.indexOf(item.from);
-        index >= 0;
-        index = text.indexOf(item.from, index + item.from.length)
-    )
-        sites.push(index)
+    // Git may check a sibling's LF inventory out beside CRLF source. Match
+    // only newline spellings, keeping the actual span and all original bytes.
+    const variants = new Set([item.from, item.from.replace(/\r?\n/g, "\n"), item.from.replace(/\r?\n/g, "\r\n")])
+    for (const from of variants) {
+        for (let index = text.indexOf(from); index >= 0; index = text.indexOf(from, index + from.length))
+            sites.push({ index, length: from.length })
+    }
+    sites.sort((a, b) => a.index - b.index)
     assert.equal(
         sites.length,
         item.count ?? 1,
@@ -72,16 +75,18 @@ if (process.argv.includes("--preflight")) {
     console.log(`${cases.length} exact physical sites verified`)
     process.exit(0)
 }
-const root = mkdtempSync(join(parent, "icm3-m1b-guards-"))
+const root = mkdtempSync(join(parent, `icm3-${campaign.toLowerCase()}-guards-`))
 const receipts = join(root, "receipts")
 mkdirSync(receipts)
 const marker = {
     owner:
         process.env.ICM_CONTROL_OWNER ??
-        "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u",
+        (campaign === "M2c"
+            ? "Partner-GPT@context-management:ses_e6c4fdd14ffeRfkIHsWAqYUmvx"
+            : "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u"),
     purpose:
         process.env.ICM_CONTROL_PURPOSE ??
-        "CP-ctx-074 M1b physical guard controls; retain receipts; no disposal granted",
+        `CP-ctx-074 ${campaign} physical guard controls; retain receipts; no disposal granted`,
     source,
     specSha256: sha(Buffer.concat(specs.map((spec) => spec.bytes))),
     specs: specs.map((spec) => ({ path: spec.path, sha256: sha(spec.bytes) })),
@@ -89,6 +94,7 @@ const marker = {
 }
 const mark = () => writeFileSync(join(root, "owner.json"), JSON.stringify(marker, null, 2) + "\n")
 mark()
+console.log(JSON.stringify({ root, cases: cases.length, phase: marker.phase }))
 const manifest = []
 function copy(relative) {
     // The exclusion precedes even lstat/read. No secret-bearing fixture is opened or copied.
@@ -177,7 +183,7 @@ for (const item of cases) {
     const target = join(root, item.file),
         original = readFileSync(target)
     const text = original.toString("utf8"),
-        index = sitesOf(text, item)
+        { index, length } = sitesOf(text, item)
     const baselineKey = JSON.stringify([item.tests, item.pattern])
     let baseline = baselines.get(baselineKey)
     if (!baseline) {
@@ -192,7 +198,7 @@ for (const item of cases) {
     )
     let mutant
     try {
-        writeFileSync(target, text.slice(0, index) + item.to + text.slice(index + item.from.length))
+        writeFileSync(target, text.slice(0, index) + item.to + text.slice(index + length))
         mutant = test(item, `${item.id}-mutant.tap`)
     } finally {
         writeFileSync(target, original)

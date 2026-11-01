@@ -1,0 +1,639 @@
+[
+    {
+        "id": "F1-feature-off-restore",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "!enabled(options.config) ||",
+        "to": "false ||",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 feature off restores before the first load",
+        "expect": "killed"
+    },
+    {
+        "id": "F1-counter-restore",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "(entry.meta as IcmRecordMeta).counter !== counter.kind",
+        "to": "false",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 counter A to B restores synchronously",
+        "expect": "killed"
+    },
+    {
+        "id": "F1-history-refusal-safe-restore",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "retire: full.records\n                                            .filter(isApplied)\n                                            .map((entry) => entry.id),",
+        "to": "retire: [],",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 metadata-mandatory restoration precedes optional evidence refusal",
+        "expect": "killed"
+    },
+    {
+        "id": "F1-cold-restart-check-history",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "if (state.checkHistory && enabled(options.config))",
+        "to": "if (false && enabled(options.config))",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 failed evidence after a restart cannot retain stale hiding",
+        "expect": "killed"
+    },
+    {
+        "id": "F2-compiler-app-restore-fact",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "options.appliedCalls?.accepted(result.revision, restoration)",
+        "to": "options.appliedCalls?.accepted(result.revision, undefined)",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 an application restoration emits a fact",
+        "expect": "killed"
+    },
+    {
+        "id": "F2-reconciler-commit-restore-fact",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "if (fact)",
+        "to": "if (false)",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 background ready retirements emit the full previous/row/revision fact",
+        "expect": "killed"
+    },
+    {
+        "id": "F2-applied-restore-fact-forwarding",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "if (restoration) options.restored(sessionID, restoration)",
+        "to": "if (false) options.restored(sessionID, restoration)",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 an application restoration emits a fact",
+        "expect": "killed"
+    },
+    {
+        "id": "F2-prepare-restore-candidates-filter",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "(retire.has(entry.id) || edges.has(entry.id))",
+        "to": "false",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 background ready retirements emit the full previous/row/revision fact",
+        "expect": "killed"
+    },
+    {
+        "id": "F2-accepted-restore-inputs-guard",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "return inputs.length",
+        "to": "return (inputs.length && false)",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 a deferred stale recompile emits its restoring fact",
+        "expect": "killed"
+    },
+    {
+        "id": "CAL-fact-emission-inputs-length-boolean",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "return inputs.length",
+        "to": "return inputs.length > 0",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 background ready retirements emit the full previous/row/revision fact",
+        "expect": "survived"
+    },
+    {
+        "id": "F3-unsettled-waiting-counter",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "if (unsettledKeys.has(key)) waiting++",
+        "to": "waiting++",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 application emits earlier-call placeholders in one batch",
+        "expect": "killed"
+    },
+    {
+        "id": "F3-ready-waiting-completion-guard",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "if (!waiting) state.completed = ready.generation",
+        "to": "state.completed = ready.generation",
+        "count": 2,
+        "occurrence": 0,
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 deferred targets still unsettled are retried, not committed as a defect",
+        "expect": "killed"
+    },
+    {
+        "id": "F4-same-row-tool-call-deferral",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "(author.kind === \"tool-call\" && author.messageID === message.info.id)",
+        "to": "false",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 application emits earlier-call placeholders in one batch",
+        "expect": "killed"
+    },
+    {
+        "id": "F4-ready-deferred-settlement-filter",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "settled.has(record.target.messageID)",
+        "to": "false",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 Q-Z2 crash: first preRender cannot target the row; Step.Started settles it; request two lands",
+        "expect": "killed"
+    },
+    {
+        "id": "F4-deferred-unsettled-retry-guard",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "row.type === \"assistant\" && row.time.completed === undefined",
+        "to": "false",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 deferred targets still unsettled are retried, not committed as a defect",
+        "expect": "killed"
+    },
+    {
+        "id": "F5-stale-cas-nonempty-rejected",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "result.rejected.length > 0 &&",
+        "to": "",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 a mixed or empty rejection is a defect",
+        "expect": "killed"
+    },
+    {
+        "id": "F5-stale-cas-pure-rejection",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "result.rejected.every((item) => item.code === \"stale-base\")",
+        "to": "result.rejected.some((item) => item.code === \"stale-base\")",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 a mixed or empty rejection is a defect",
+        "expect": "killed"
+    },
+    {
+        "id": "F5-stale-cas-bounded-retry",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "for (let attempt = 0; attempt < 2; attempt++)",
+        "to": "for (let attempt = 0; attempt < 1; attempt++)",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 one real CAS race rereads metadata and restores inside the same preparation",
+        "expect": "killed"
+    },
+    {
+        "id": "F5-cas-race-restore-pending",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "state.restorePending = true",
+        "to": "state.restorePending = false",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 a stale required restore can retry",
+        "expect": "killed"
+    },
+    {
+        "id": "F6-defect-blocks-generation",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "state.blocked = state.generation",
+        "to": "state.blocked = 0",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 a rejected required restore is visible, contained, and not resubmitted until a trigger",
+        "expect": "killed"
+    },
+    {
+        "id": "F6-defect-preRender-early-return",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "if (state.blocked === state.generation) return",
+        "to": "if (false) return",
+        "count": 2,
+        "occurrence": 0,
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 a rejected required restore is visible, contained, and not resubmitted until a trigger",
+        "expect": "killed"
+    },
+    {
+        "id": "F7-slice-timeout-all-failed-preservation",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "if (succeeded.size) {",
+        "to": "if (true) {",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 bounded fallback slice: all-failed keeps every item",
+        "expect": "killed"
+    },
+    {
+        "id": "F7-recovered-slice-retires-untried",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "for (const untried of retry.slice(n))\n                                                    retire.add(untried.id)",
+        "to": "for (const untried of retry.slice(n)) {}",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 bounded fallback slice: all-failed keeps every item",
+        "expect": "killed"
+    },
+    {
+        "id": "F7-masked-predecessor-retire-walk",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "retire.add(old.id)",
+        "to": "void old.id",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 recovery retires the fallback head and its masked token predecessor",
+        "expect": "killed"
+    },
+    {
+        "id": "F8-job-forgotten-guard",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "work.get(id) !== state ||",
+        "to": "",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 failed jobs from stale, forgotten and closed work cannot warn or block new work",
+        "expect": "killed"
+    },
+    {
+        "id": "F8-job-generation-stale-guard",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "state.generation === generation &&",
+        "to": "",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 a paused job never holds the request, and stale/forgotten/closed jobs cannot publish",
+        "expect": "killed"
+    },
+    {
+        "id": "F8-job-closed-guard",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "options.active?.() !== false",
+        "to": "true",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 a paused job never holds the request, and stale/forgotten/closed jobs cannot publish",
+        "expect": "killed"
+    },
+    {
+        "id": "F9-text-span-source-envelope-prefix",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "!record.value.startsWith(rawText.slice(0, span.bodyStart)) ||",
+        "to": "false ||",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 native callback without childID: compiler freezes its proven body span; projection equals the full reader",
+        "expect": "killed"
+    },
+    {
+        "id": "F9-text-span-source-envelope-suffix",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "!record.value.endsWith(rawText.slice(span.bodyEnd))",
+        "to": "false",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 native callback without childID: compiler freezes its proven body span; projection equals the full reader",
+        "expect": "killed"
+    },
+    {
+        "id": "F9-text-span-boundary-order",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "span.bodyEnd < span.bodyStart ||",
+        "to": "false ||",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 native callback without childID: compiler freezes its proven body span; projection equals the full reader",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-accounting-reading-revision-boundary",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "afterRevision > view.revision",
+        "to": "false",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 accounting view rejects impossible anchors, competing heads and missing bodies; removed calls are absent",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-accounting-competing-heads-guard",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "if (heads.length > 1) throw new Error(\"ICM accounting found competing input heads\")",
+        "to": "if (false) throw new Error(\"ICM accounting found competing input heads\")",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 accounting view rejects impossible anchors, competing heads and missing bodies; removed calls are absent",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-transition-has-delta-provenance",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "hasDelta: commit?.delta !== undefined,",
+        "to": "hasDelta: false,",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 application-delta provenance lets a consumer fold assumed input without double growth or forward credit",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-transition-author-kind-provenance",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "authorKind: commit?.authorKind ?? null,",
+        "to": "authorKind: null,",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 application-delta provenance lets a consumer fold assumed input without double growth or forward credit",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-accepted-restore-has-delta-provenance",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "hasDelta: batch.delta !== undefined,",
+        "to": "hasDelta: true,",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 application-delta provenance lets a consumer fold assumed input without double growth or forward credit",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-reading-head-capture",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "atReading: head(entries, afterRevision),",
+        "to": "atReading: null,",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 accounting view includes identical re-hides, repeated flips and the reading head, not summed restoration events",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-current-head-capture",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "current: head(entries, view.revision),",
+        "to": "current: null,",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 accounting view includes identical re-hides, repeated flips and the reading head, not summed restoration events",
+        "expect": "killed"
+    },
+    {
+        "id": "F11-request-context-unobserved",
+        "file": "lib/request-context.ts",
+        "from": "hostToolBinding().host === \"v2\" ? { kind: \"unobserved\" } : { kind: \"config\" }",
+        "to": "{ kind: \"config\" }",
+        "tests": ["tests/host-v2-management-capabilities.test.ts"],
+        "pattern": "^C-29 unobserved v2, including reset, never consults the v1 permission view",
+        "expect": "killed"
+    },
+    {
+        "id": "F11-reset-unobserved-deny-guard",
+        "file": "lib/state/reset-eligibility.ts",
+        "from": ": view.kind === \"unobserved\" || (agentPerms?.deny?.includes(toolName) ?? false)",
+        "to": ": (agentPerms?.deny?.includes(toolName) ?? false)",
+        "tests": ["tests/host-v2-management-capabilities.test.ts"],
+        "pattern": "^C-29 unobserved v2, including reset, never consults the v1 permission view",
+        "expect": "killed"
+    },
+    {
+        "id": "F12-every-tool-permission-assert",
+        "file": "lib/host/v2/tools.ts",
+        "from": "await host.permission.assert({\n                        sessionID: native.sessionID,\n                        agent: native.agent,\n                        action: name,\n                        resources: [\"*\"],\n                        save: [\"*\"],\n                        source: { type: \"tool\", messageID: native.messageID, id: native.id },\n                    })",
+        "to": "/* omit host.permission.assert */",
+        "tests": ["tests/host-v2-tool-permission.test.ts"],
+        "pattern": "^C-29 every invocation asserts once, with native identity, before its body",
+        "expect": "killed"
+    },
+    {
+        "id": "F12-active-after-ask-guard",
+        "file": "lib/host/v2/tools.ts",
+        "from": "if (!active()) throw new Error(\"ICM activation is closed\")",
+        "to": "if (false) throw new Error(\"ICM activation is closed\")",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-tool-permission.test.ts"],
+        "pattern": "^C-29 a pending host ask holds no session lock",
+        "expect": "killed"
+    },
+    {
+        "id": "CAL-tool-active-parentheses",
+        "file": "lib/host/v2/tools.ts",
+        "from": "if (!active()) throw new Error(\"ICM activation is closed\")",
+        "to": "if (!(active())) throw new Error(\"ICM activation is closed\")",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-tool-permission.test.ts"],
+        "pattern": "^C-29 a pending host ask holds no session lock",
+        "expect": "survived"
+    },
+    {
+        "id": "F13-counted-shell-splice",
+        "file": "lib/token-utils.ts",
+        "from": "if (counted && part.state?.status === \"completed\")",
+        "to": "if (false)",
+        "tests": ["tests/host-v2-shell-hold.test.ts"],
+        "pattern": "^T-SHELL long command is one counted string; native tool retains input and cycle overhead",
+        "expect": "killed"
+    },
+    {
+        "id": "F14-ud6-synthetic-instruction-paths",
+        "file": "lib/messages/utils.ts",
+        "from": "Array.isArray((message.host.row.metadata?.instruction as any)?.paths)",
+        "to": "false",
+        "tests": ["tests/host-v2-shell-hold.test.ts"],
+        "pattern": "^UD-6 path-scoped instructions join the configurable user hold",
+        "expect": "killed"
+    },
+    {
+        "id": "F3-nonqualifying-calls-never-wait",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "if (!record) continue",
+        "to": "if (!record) { if (unsettled) waiting++; continue }",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 waiting counts desired writes only, not every indexed unsettled call",
+        "expect": "killed"
+    },
+    {
+        "id": "F7-fallback-independent-of-generations",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "if (state.fallback.size) {",
+        "to": "if (false) {",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 fallback survives a no-op generation and repeated failures",
+        "expect": "killed"
+    },
+    {
+        "id": "F8-stale-error-discard",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "state.generation !== generation ||",
+        "to": "false ||",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 failed jobs from stale, forgotten and closed work cannot warn or block new work",
+        "expect": "killed"
+    },
+    {
+        "id": "F8-closed-error-discard",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "state.generation !== generation ||\n                        options.active?.() === false",
+        "to": "state.generation !== generation || false",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 failed jobs from stale, forgotten and closed work cannot warn or block new work",
+        "expect": "killed"
+    },
+    {
+        "id": "F9-text-span-upper-bound",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "span.bodyEnd > rawText.length ||",
+        "to": "false ||",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 native callback without childID",
+        "expect": "killed"
+    },
+    {
+        "id": "F9-full-reader-proven-start",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "meta.bodyStart !== classification.value.bodyStart)",
+        "to": "false)",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 native callback without childID",
+        "expect": "killed"
+    },
+    {
+        "id": "F9-full-reader-proven-end",
+        "file": "lib/host/v2/records/read.ts",
+        "from": "meta.bodyEnd !== classification.value.bodyEnd)",
+        "to": "false)",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 native callback without childID",
+        "expect": "killed"
+    },
+    {
+        "id": "F9-compiler-freezes-proven-span",
+        "file": "lib/host/v2/records/compile.ts",
+        "from": "bodyStart: classification.value.bodyStart,",
+        "to": "",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 native callback without childID",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-no-body-load-for-unchanged-window",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "if (!changedRows.size) return",
+        "to": "if (false) return",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 accounting unchanged metadata exits before bodies",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-request-revision-exact",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "if (view.revision !== facts.revision)",
+        "to": "if (false)",
+        "count": 2,
+        "occurrence": 0,
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 accounting unchanged metadata exits before bodies",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-body-read-revision-exact",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "if (view.revision !== facts.revision)",
+        "to": "if (false)",
+        "count": 2,
+        "occurrence": 1,
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 accounting unchanged metadata exits before bodies",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-created-window-is-after-reading",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "entry.createdSeq > afterRevision",
+        "to": "entry.createdSeq >= afterRevision",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 accounting unchanged metadata exits before bodies",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-retired-window-is-after-reading",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "entry.retired.rev > afterRevision",
+        "to": "entry.retired.rev >= afterRevision",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 accounting unchanged metadata exits before bodies",
+        "expect": "killed"
+    },
+    {
+        "id": "F10-rehide-birth-transition-is-included",
+        "file": "lib/host/v2/applied-call-restorations.ts",
+        "from": "entries.flatMap((entry) => [\n                    entry.createdSeq,",
+        "to": "entries.flatMap((entry) => [",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 accounting view includes identical re-hides",
+        "expect": "killed"
+    },
+    {
+        "id": "F13-overflow-does-not-double-count-shell-cycle",
+        "file": "lib/messages/overflow-protection.ts",
+        "from": "contribution.kind === \"tool\" && !(part as any).state?.metadata?.icmCounted",
+        "to": "contribution.kind === \"tool\"",
+        "tests": ["tests/host-v2-shell-hold.test.ts"],
+        "pattern": "^T-SHELL long command is one counted string",
+        "expect": "killed"
+    },
+    {
+        "id": "F15-serving-facts-are-forwarded",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "options.select(id, { kind: \"preparation\", facts })",
+        "to": "options.select(id, { kind: \"preparation\", facts: { ...facts } })",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 preparation selection receives the exact current Core facts",
+        "expect": "killed"
+    },
+    {
+        "id": "F15-equal-products-retain-multiplicity",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "remaining.set(key, (remaining.get(key) ?? 0) + 1)",
+        "to": "remaining.set(key, 1)",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 application historical evidence retains repeated equal products",
+        "expect": "killed"
+    },
+    {
+        "id": "F15-historical-multiplicity-is-not-a-set",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "const merged = [...before]",
+        "to": "const merged = [...new Map(before.map((item) => [revisionKey(item), item])).values()]",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 application historical evidence retains repeated equal products",
+        "expect": "killed"
+    },
+    {
+        "id": "F15-new-equal-occurrences-are-not-dropped",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "else merged.push(item)",
+        "to": "else void item",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 application historical evidence retains repeated equal products",
+        "expect": "killed"
+    },
+    {
+        "id": "CAL-F7-equivalent-id-string",
+        "file": "lib/host/v2/applied-calls.ts",
+        "from": "retire.add(old.id)",
+        "to": "retire.add(String(old.id))",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 recovery retires the fallback head and its masked token predecessor",
+        "expect": "survived"
+    },
+    {
+        "id": "K-application-gets-finished-projection",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "projected: input.projected,",
+        "to": "projected: slot.policy!,",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 the real bridge supplies actual before/after inputs",
+        "expect": "killed"
+    },
+    {
+        "id": "K-application-gets-own-basis",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "                    basis,",
+        "to": "                    basis: { ...basis, revision: -1 },",
+        "count": 4,
+        "occurrence": 0,
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 the real bridge supplies actual before/after inputs",
+        "expect": "killed"
+    },
+    {
+        "id": "K-deferred-input-is-not-priced-yet",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "...plan.records,",
+        "to": "...plan.records, ...plan.deferred,",
+        "tests": ["tests/host-v2-applied-calls.test.ts"],
+        "pattern": "^T-077 the real bridge supplies actual before/after inputs",
+        "expect": "killed"
+    },
+    {
+        "id": "K-absent-kernel-refuses-retire-only",
+        "file": "lib/host/v2/records/tool-bridge.ts",
+        "from": "if (plan.records.length || plan.retire.length)",
+        "to": "if (plan.records.length)",
+        "tests": ["tests/host-v2-kernel-effects.test.ts"],
+        "pattern": "^valuer absent: a nonempty application refuses before any write",
+        "expect": "killed"
+    },
+    {
+        "id": "CAL-ud6-paths-boolean-calibration",
+        "file": "lib/messages/utils.ts",
+        "from": "Array.isArray((message.host.row.metadata?.instruction as any)?.paths)",
+        "to": "Boolean(Array.isArray((message.host.row.metadata?.instruction as any)?.paths))",
+        "tests": ["tests/host-v2-shell-hold.test.ts"],
+        "pattern": "^UD-6 path-scoped instructions join the configurable user hold",
+        "expect": "survived"
+    }
+]
