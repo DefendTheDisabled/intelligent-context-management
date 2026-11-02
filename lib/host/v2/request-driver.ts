@@ -5,6 +5,7 @@ import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
+import { deriveEffectiveProtection } from "../../effective-protection"
 import type { SessionState } from "../../state/types"
 import { resolveRequestMode } from "../../request-mode"
 import { renderIcmSystemPrompt, shouldSaveContextSnapshot } from "../../hooks"
@@ -19,6 +20,7 @@ import { rearmStoredNoticeKeys } from "../../state/notice-delivery"
 import { markPersistPending } from "../../state/persistence"
 import { accumulationAnchorFor } from "./state"
 import type { LifecycleEvent } from "./owner-contract"
+import type { FloorFacts, FloorReceipt } from "./floor"
 
 /** The ACF additions are structural: published stock SDK declarations omit them. */
 export interface IcmV2ContextEvent {
@@ -98,7 +100,16 @@ export function createIcmV2RequestDriver(options: {
         facts: PreRenderFacts,
         entry: IcmV2OwnerSession,
     ) => Promise<IcmV2PolicyRender>
-    accounting: Pick<OwnerHooks, "project" | "floor" | "prepared">
+    accounting: Pick<OwnerHooks, "project" | "floor" | "prepared"> & Partial<Pick<OwnerHooks, "preRender">>
+    /** Already proved by floor.preRender, never proposals, a figure, or prepared.floor. */
+    floorFacts?: (sessionID: string) => FloorFacts | undefined
+    /** Current figure/render only, including real withholding metadata from its one fresh
+     * management read. MUST NOT run beginNoticePreparation or the semantic phase clock. */
+    reconcileAfterFloor?: (
+        event: IcmV2ContextEvent,
+        facts: PreRenderFacts,
+        entry: IcmV2OwnerSession,
+    ) => Promise<IcmV2PolicyRender>
     /** Same reconciler/selector as the application bridge; activation owns its jobs. */
     appliedCalls: Pick<ReturnType<typeof createAppliedCallReconciler>, "preRender"> &
         Partial<Pick<ReturnType<typeof createAppliedCallReconciler>, "observePrepared">>
@@ -111,8 +122,11 @@ export function createIcmV2RequestDriver(options: {
     const factsBySession = new Map<Session.ID, PreRenderFacts>()
     const drafts = new WeakMap<
         IcmV2OwnerSession,
-        { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft }
+        { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft; suffix?: Promise<RowDraft> }
     >()
+    // A receipt is an event, not a perpetual reason to publish. Only this numeric watermark
+    // crosses rows; the floor owns the bounded proof metadata and no request is retained here.
+    const consumedFloor = new WeakMap<IcmV2OwnerSession, number>()
     // A failed state write retains only its irreducible anchor fact, as first captured. It is tried
     // once on the next NEW row, never repeatedly on the failed row's retries, and a later zeroing
     // replaces it. `previous` and `marker` are the durable anchor and compaction marker it was
@@ -199,25 +213,33 @@ export function createIcmV2RequestDriver(options: {
         event: IcmV2ContextEvent,
         facts: PreRenderFacts,
         entry: IcmV2OwnerSession,
+        afterFloor = false,
     ) => {
         const state = entry.policy!
-        const rendered = await options.reconcile(event, facts, entry)
+        const rendered = await (afterFloor ? options.reconcileAfterFloor! : options.reconcile)(event, facts, entry)
         const messages = [...rendered.messages]
         const length = messages.length
         const snapshot = shouldSaveContextSnapshot(options.config.snapshots, state)
         const resetCount = state.resetCount
         const nativeTail: string[] = []
-        const notice = insertManagementContext(
-            state,
-            options.config,
-            logger(event.sessionID),
-            messages,
-            rendered.regions,
-            rendered.regionEvidenceReadFailed,
-            rendered.active,
-            rendered.topology,
-            (texts) => nativeTail.push(...texts),
-        )
+        const key = `prep:${event.assistantMessageID}${afterFloor ? ":floor" : ""}`
+        let notice: PreparedIcmNotice | undefined
+        // Only the key changes. The actual response identity stays the row for both the
+        // deferred shown closures and v1's later-row/first-sight clocks.
+        state.requestContext.noticeKey = afterFloor ? key : undefined
+        try {
+            notice = insertManagementContext(
+                state,
+                options.config,
+                logger(event.sessionID),
+                messages,
+                rendered.regions,
+                rendered.regionEvidenceReadFailed,
+                rendered.active,
+                rendered.topology,
+                (texts) => nativeTail.push(...texts),
+            )
+        } finally { state.requestContext.noticeKey = undefined }
         const serial = state.accumulationZeroing?.serial ?? 0
         if (rendered.accumulationReset || serial !== (zeroings.get(entry) ?? 0) || state.resetCount !== resetCount)
             pendingAnchor.set(entry, {
@@ -247,7 +269,7 @@ export function createIcmV2RequestDriver(options: {
             (tail.length
                 ? {
                       text: tailText.join("\n"),
-                      key: `prep:${event.assistantMessageID}`,
+                      key,
                       shown: [],
                   }
                 : undefined)
@@ -268,15 +290,57 @@ export function createIcmV2RequestDriver(options: {
             persistAttempted: false,
         }
     }
+    const consumeFloor = (entry: IcmV2OwnerSession, receipts: readonly FloorReceipt[]) => {
+        if (!receipts.length) return
+        const state = entry.policy!
+        consumedFloor.set(entry, Math.max(...receipts.map((receipt) => receipt.revision)))
+        state.overflowEventThisStep = true
+        const queues = receipts.flatMap((receipt) => receipt.queueApplied ? [receipt.queueApplied] : [])
+        state.overflowQueueAppliedThisStep = queues.length ? {
+            opCount: queues.reduce((n, queue) => n + queue.opCount, 0),
+            totalDelta: queues.reduce((n, queue) => n + queue.totalDelta, 0),
+            completedReset: queues.some((queue) => queue.completedReset),
+            guardedRemoval: queues.some((queue) => queue.guardedRemoval),
+        } : undefined
+        // This is the complete v1 event composition, not a directive-only addendum. Make its
+        // phase/footer part of this carrier even when the overflow nested in an existing phase;
+        // status and topology already use the ordinary applied-transformation predicate.
+        state.noticeDelivery.phaseLine = null
+        state.noticeDelivery.footer = undefined
+    }
+    const captureFailed = (event: IcmV2ContextEvent, entry: IcmV2OwnerSession, afterFloor = false) => (error: unknown): RowDraft => {
+        logger(event.sessionID).error("ICM row capture failed; row consumed", {
+            error: String(error), afterFloor,
+        })
+        return { id: event.assistantMessageID!, tail: [],
+            snapshot: shouldSaveContextSnapshot(options.config.snapshots, entry.policy!),
+            storedAttempted: true, persistAttempted: true }
+    }
     const context = async (event: IcmV2ContextEvent) => {
         const entry = entryFor(event.sessionID)
         if (!entry) return
         const id = event.assistantMessageID
         const state = entry.policy!
+        if (!state.protectionConfigLogged) {
+            const protection = deriveEffectiveProtection(options.config)
+            logger(event.sessionID).debug("Protection (effective)", {
+                settingsProtectedTools: protection.settingsProtectedTools.join(", "),
+                compressProtectedTools: protection.compressProtectedTools.join(", "),
+                commandsProtectedTools: protection.commandsProtectedTools.join(", "),
+                protectedUserMessages: protection.protectedUserMessages,
+                protectedCompressedBlocks: protection.protectedCompressedBlocks,
+                protectedDistilledOutputs: protection.protectedDistilledOutputs,
+                filePatterns: protection.protectedFilePatterns.length,
+                stepHold: protection.stepHoldLog,
+                promotionEnabled: protection.promotionEnabled,
+            })
+            state.protectionConfigLogged = true
+        }
         const facts = factsBySession.get(event.sessionID)
         Object.assign(state.requestContext, {
             sessionID: event.sessionID,
             responseID: id,
+            noticeKey: undefined,
             purpose: "prompt",
             servingModel: { providerID: event.model.providerID, modelID: event.model.id },
             requestOnly: event.notices?.requestOnly,
@@ -306,38 +370,50 @@ export function createIcmV2RequestDriver(options: {
         // Mode has already read the actual policy. Producer clocks read the
         // actual carrier (stored on either absence path), never assume compact.
         state.requestContext.requestOnly = stored ? "refuse" : "allow"
+        const freshFloor = () => options.floorFacts?.(event.sessionID)?.acceptedReceipts.filter((receipt) =>
+            receipt.revision <= facts.revision && receipt.revision > (consumedFloor.get(entry) ?? -1)) ?? []
         let row = drafts.get(entry)
         if (row?.id !== id) {
+            // Presentation freshness, not a policy step. Invalidate before any capture
+            // await can fail; retries and accepted-floor suffixes keep this generation.
+            state.transformGeneration++
+            state.observationSpine = null
+            state.overflowEventThisStep = false
+            state.overflowQueueAppliedThisStep = undefined
+            // A late accept causes a NEW row. Its complete event belongs in the ordinary
+            // prep:<newRow> draft, not a suffix or a made-up response identity.
+            consumeFloor(entry, freshFloor())
             // Reconcile may have spent a clock before failing. Without proof of
             // the contrary, consume this row rather than double-spend on retry.
             row = {
                 id,
-                value: capture(event, facts, entry).catch((error): RowDraft => {
-                    logger(event.sessionID).error("ICM row capture failed; row consumed", {
-                        error: String(error),
-                    })
-                    return {
-                        id,
-                        tail: [],
-                        snapshot: shouldSaveContextSnapshot(options.config.snapshots, state),
-                        storedAttempted: true,
-                        persistAttempted: true,
-                    }
-                }),
+                value: capture(event, facts, entry).catch(captureFailed(event, entry)),
             }
             drafts.set(entry, row)
         }
         const draft = await row.value
         row.captured = draft
-        if (stored) {
+        const prepareReceipts = freshFloor().filter((receipt) => receipt.mode === "prepare" && receipt.assistantMessageID === id)
+        if (!row.suffix && prepareReceipts.length && options.reconcileAfterFloor) {
+            consumeFloor(entry, prepareReceipts)
+            // Accepted records changed the presentation. A failed suffix must not
+            // leave its prior observation usable; this is still the SAME row/clock.
+            state.presentationCoordinate = null
+            state.observationSpine = null
+            // A second context after acceptance reuses ordinary policy/text, adding just this
+            // once-captured event. A retry after P10 failure consumes the same suffix too.
+            row.suffix = capture(event, facts, entry, true).catch(captureFailed(event, entry, true))
+        }
+        const parts = [draft, ...(row.suffix ? [await row.suffix] : [])]
+        for (const part of parts) if (stored) {
             // P10 consumes even a refused/failed write. A retry never resends it.
-            if (!draft.storedAttempted) {
-                draft.storedAttempted = true
-                await store(event.sessionID, entry, draft.notice)
+            if (!part.storedAttempted) {
+                part.storedAttempted = true
+                await store(event.sessionID, entry, part.notice)
             }
-        } else event.tail!.push(...draft.tail)
-        if (!draft.persistAttempted) {
-            draft.persistAttempted = true
+        } else event.tail!.push(...part.tail)
+        for (const part of parts) if (!part.persistAttempted) {
+            part.persistAttempted = true
             const pending = pendingAnchor.get(entry)
             if (
                 pending &&
@@ -359,6 +435,7 @@ export function createIcmV2RequestDriver(options: {
             const entry = entryFor(facts.sessionID)
             if (!entry || factsBySession.get(facts.sessionID) !== facts) return
             entry.boundary = facts.model
+            await options.accounting.preRender?.(facts)
             try {
                 await options.appliedCalls.preRender(facts, entry)
             } catch (error) {
@@ -478,8 +555,6 @@ export function createIcmV2RequestDriver(options: {
             observePreparedPopulation(entry, input)
             await options.accounting.prepared(input)
             await snapshot
-            // Post-floor notice assembly is not installed: a directive-only
-            // addendum would lose v1's phase/figure/topology/footer carrier.
         },
     }
     return {

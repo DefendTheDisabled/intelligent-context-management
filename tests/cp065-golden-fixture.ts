@@ -13,7 +13,7 @@ import {
     TEST_REQUEST_OBSERVATION,
     createTestSessionState,
 } from "./ordinary-epoch-fixture.js"
-import { assignMessageRefs } from "../lib/message-ids.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"

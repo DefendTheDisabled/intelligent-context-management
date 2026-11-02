@@ -4,7 +4,7 @@ import { createSessionState as createRawSessionState } from "../lib/state/state.
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { capturePresentationCoordinate, formatPositionHint } from "../lib/messages/utils.js"
 import { handlePromote } from "../lib/commands/promote.js"
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
+import { applyManagement } from "../lib/messages/apply-management.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
@@ -255,8 +255,9 @@ describe("post-excision: applyManagement() unconditional; duplicates/errors rout
         return l
     }
     function driver(state: any, config: any): any {
-        const sessions = new Map<string, any>([[state.sessionId, state]])
-        return createChatMessageTransformHandler({}, sessions, fakeLogger(), config)
+        // R47: these assertions concern the retained renderer, not v1 bootstrap.
+        return async (_input: unknown, output: { messages: any[] }) =>
+            applyManagement(state, fakeLogger(), config, output.messages)
     }
     function workPhaseState(): any {
         const state = createSessionState()

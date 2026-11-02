@@ -31,7 +31,7 @@ import {
 } from "../lib/hooks"
 import { computeReconciliation } from "../lib/messages/sync"
 import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
-import { applyOverflowProtection } from "../lib/messages/overflow-protection"
+import { projectOverflow, enterOverflowPhase } from "../lib/messages/overflow-protection"
 import { insertManagementContext } from "../lib/messages/inject"
 import { handleSweepCommand } from "../lib/commands/sweep"
 import { handleInitManagement } from "../lib/commands/init-management"
@@ -652,7 +652,11 @@ describe("R41 Phase A - v1 accounting records its zeroings from their source eve
             reRunSafeTools: ["read", "grep", "glob", "list"],
             excludedTools: [],
         }
-        const result = applyOverflowProtection(p.state, p.logger, cfg, [...p.msgs], new Set())
+        // R47 retired the v1 request writer. This producer test needs only the real
+        // projection and phase-entry kernel, not withholding or a copied host transform.
+        const projection = projectOverflow(p.state, cfg, [...p.msgs], new Set())
+        const result = { triggered: projection !== null && projection.projected > projection.triggerThreshold }
+        if (result.triggered) enterOverflowPhase(p.state, projection!.projected, p.logger)
         assert.equal(result.triggered, true, "premise: overflow triggered")
         assert.equal(p.state.phaseReason, "overflow", "premise: it entered its phase")
         assert.deepEqual(fact(p.state), zeroing(2, "capacity-entry"))

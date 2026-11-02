@@ -178,8 +178,8 @@ export function createIcmV2Accounting(options: {
         state.agentName = facts.agent
         state.modelLimitsFor = { providerId: facts.model.providerID, modelId: facts.model.id, apiModelId: facts.apiModelID }
         state.replayedRequestModel = { providerID: facts.model.providerID, modelID: facts.model.id }
-        state.requestContext = { ...state.requestContext, sessionID: facts.sessionID,
-            servingModel: state.replayedRequestModel, requestOnly: facts.notices.requestOnly }
+        Object.assign(state.requestContext, { sessionID: facts.sessionID,
+            servingModel: state.replayedRequestModel, requestOnly: facts.notices.requestOnly })
         const selected = await readAccountingReading(context, facts.sessionID, facts.reading)
         check(current); prep.facts = facts; prep.selected = selected
         if (facts.reading) slot.accounting!.reasoning?.set(facts.reading.assistantMessageID, facts.reading.tokens.reasoning)
@@ -411,14 +411,34 @@ export function createIcmV2Accounting(options: {
                         description: typeof (row as StoredRow).description === "string" ? String((row as StoredRow).description) : undefined } }
                     return mapped ? [[row.id, mapped] as const] : []
                 }))
-                const hydrated = correlation.map((message) => {
+                // Admission and its hash belong to raw source evidence, not Core's added
+                // label part. Verify the CURRENT source part separately; raw provenance
+                // cannot certify an in-place co-tenant edit or a managed representation.
+                const outcomes = new Map(classifyAsyncCallbacks(correlation.flatMap((message) => {
                     const source = evidence.get(message.info.id)
-                    return source ? { ...message, host: source.host, parts: message.parts.map((part) => {
-                        const raw = source.parts.find((item) => item.id === part.id)
-                        return raw?.type === "tool" && part.type === "tool" ? { ...part, state: { ...part.state, metadata: (raw.state as any).metadata } } as typeof part : part
-                    }) } : message
-                })
-                return classifyAsyncCallbacks(hydrated)
+                    return source ? [source] : []
+                })))
+                const { stripIcmMessageIdTags } = await import("../../messages/utils")
+                const clean = slot.accounting?.template?.template ? stripIcmMessageIdTags : (text: string) => text
+                const shown = new Map(correlation.map((message) => [message.info.id, message]))
+                for (const [id, outcome] of outcomes) {
+                    if (outcome.kind !== "classified") continue
+                    const rawParts = evidence.get(id)?.parts.filter((part) => part.id === outcome.witness.partId) ?? []
+                    const shownParts = shown.get(id)?.parts.filter((part) => part.id === outcome.witness.partId) ?? []
+                    const rawPart = rawParts[0], shownPart = shownParts[0]
+                    if (rawParts.length !== 1 || shownParts.length !== 1 || rawPart?.type !== "text" ||
+                        shownPart?.type !== "text" || shownPart.text !== clean(rawPart.text)) {
+                        outcomes.set(id, { kind: "not-classified", reason: "callback-presentation-mismatch" })
+                        continue
+                    }
+                    // Core's existing source-only echo cleaning is predicted on a string
+                    // copy, never applied to the request. Labels and other co-parts stay put.
+                    outcomes.set(id, { ...outcome, value: { ...outcome.value,
+                        bodyStart: clean(rawPart.text.slice(0, outcome.value.bodyStart)).length,
+                        bodyEnd: shownPart.text.length - clean(rawPart.text.slice(outcome.value.bodyEnd)).length,
+                    } })
+                }
+                return outcomes
             },
             resolveActive: () => buildManagementActiveView(state, view.messages, snapshot.raw.orderedToolCallIds),
             canWithhold: data.canWithhold }

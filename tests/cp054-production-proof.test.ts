@@ -2,10 +2,11 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { readFile, writeFile } from "node:fs/promises"
 import { readFileSync } from "node:fs"
-import { productionFixture, observe, cold, forkAndCold, toolPart, text } from "./cp054-production-fixture.js"
+import { productionFixture, observe, cold, projectedForkAndCold as forkAndCold, toolPart, text } from "./cp054-production-fixture.js"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/active-representation.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
-import { applyOverflowProtection, projectOverflow } from "../lib/messages/overflow-protection.js"
+import { projectOverflow } from "../lib/messages/overflow-protection.js"
+import { overflowSelectionFixture } from "./overflow-selection-fixture.js"
 import { flushPendingPersistence, getSessionFilePath, snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import { PreserveApplicationError } from "../lib/state/staged-queue.js"
 import type { ExactCompressCommitRecordCandidate } from "../lib/state/types.js"
@@ -152,10 +153,12 @@ for (const path of ["execute", "unresolved-execute", "overflow"] as const) test(
     assert.equal(f.state.persistPending, true)
     assert.equal(f.state.pendingDegradeWarnings, 0)
     if (path === "overflow") {
-        const recovery = applyOverflowProtection(f.state, f.logger, f.config, f.raw, new Set())
-        assert.equal(recovery.triggered, true)
-        assert.ok(recovery.withheldCount > 0)
-        assert.ok(recovery.projectedAfter <= recovery.effectiveBoundary)
+        // R47 retires the v1 request-writer tail, not queue atomicity or recoverability.
+        // Real Core fallback/queue retention is witnessed by host-v2-floor's T0-refusal case.
+        const recovery = overflowSelectionFixture(f.state, f.config, f.raw)
+        assert.ok(recovery.projection.projected > recovery.projection.triggerThreshold)
+        assert.ok(recovery.selected.length > 0)
+        assert.ok(recovery.projection.projected - recovery.netSaved <= recovery.projection.effectiveBoundary)
         assert.deepEqual(f.state.stagedOps, queue)
     }
 })
@@ -496,9 +499,10 @@ for (const path of ["execute", "overflow"] as const) test(`U-T21 A-T8: real ${pa
             assert.equal(f.state.turnHasUnresolvedManagementRetry, true)
             assert.equal(f.state.persistPending, true)
             if (path === "overflow") {
-                const recovery = applyOverflowProtection(f.state, f.logger, f.config, f.raw, new Set())
-                assert.equal(recovery.triggered, true)
-                assert.ok(recovery.withheldCount > 0)
+                // Same R47 split: actual kernel selection, not an in-tree v1 notice writer.
+                const recovery = overflowSelectionFixture(f.state, f.config, f.raw)
+                assert.ok(recovery.projection.projected > recovery.projection.triggerThreshold)
+                assert.ok(recovery.selected.length > 0)
                 assert.deepEqual(f.state.stagedOps, queue)
             }
         }

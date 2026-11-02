@@ -29,8 +29,8 @@ export type IcmV2RequestHooks = Omit<OwnerHooks, "lifecycle">
 /** The caller passes ONLY the ctx of this plugin's activation. No global domain,
  * raw session.context, or captured sibling-plugin context is used by any closure.
  * All request hooks (including C-13's event-time notice handling) must be installed
- * before enrollmentReady can answer true. M1c exercises enrollment on the fake only;
- * server.ts deliberately keeps M1a's non-enrolling stub until M2 is integrated. */
+ * before enrollmentReady can answer true. The operational activation and bounded
+ * fixtures use this same dispatcher and lifecycle-owned session map. */
 export function createIcmV2Owner(
     activation: { readonly context: ContextDomain },
     options: {
@@ -39,6 +39,7 @@ export function createIcmV2Owner(
         isSubagent: (sessionID: Session.ID) => Promise<boolean>
         reader: IcmV2LifecycleReader<IcmV2OwnerSession>
         observe?: (sessionID: Session.ID, entry: IcmV2OwnerSession, view: View) => Promise<void>
+        reconcileResetInvoker?: (event: LifecycleEvent, entry: IcmV2OwnerSession, view: View) => Promise<void>
         observeLifecycle?: (event: LifecycleEvent) => void | (() => void)
         hooks: IcmV2RequestHooks
         /** Request-driver assembly supplies its synchronous observer here, so a

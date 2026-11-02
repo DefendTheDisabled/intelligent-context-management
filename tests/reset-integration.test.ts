@@ -24,7 +24,7 @@ let applyOverflowProtection: any
 let insertManagementContext: any
 let buildOverflowDirectiveText: any
 let createExecuteTool: any
-let createSystemPromptHandler: any
+let renderIcmSystemPrompt: any
 let computeUsableCapacity: any
 // CP-ctx-058 §5.3 step 4 — the two producers `stagePostAnchorAdditiveCompress` must agree with.
 let addCompressedBlockHeader: any
@@ -38,7 +38,7 @@ before(async () => {
     const stateModule = await import("../lib/state/state.js")
     createSessionState = () => establishTestOrdinaryEpoch(stateModule.createSessionState())
     ;({ stageOperation } = await import("../lib/state/staged-queue.js"))
-    ;({ applyQueueOnOverflowPreflight, createSystemPromptHandler } = await import(
+    ;({ applyQueueOnOverflowPreflight, renderIcmSystemPrompt } = await import(
         "../lib/hooks.js"
     ))
     ;({ applyOverflowProtection, buildOverflowDirectiveText } = await import(
@@ -866,54 +866,20 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
  * projection below `boundary - safetyMargin`.
  */
 describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the transform", () => {
-    // Production call order, verified in source: `applyQueueOnOverflowPreflight` (`hooks.ts:1704`)
-    // → `applyOverflowProtection` (`:1751`) → `insertManagementContext` (`:1758`).
-    //
-    // Reachable geometry (D-01): from 200,000, both prunes COMPLETE the reset — 170,000 and
-    // 194,000 are each below the 196,200 management threshold — but only the larger carries the
-    // re-projection below the 190,000 trigger. That is what isolates the linkage: completion is
-    // held constant and only the projection side varies.
-    const RELIEVED_COUNT = U4_COUNT // 200,000 — above trigger, above management threshold
-    const PRUNE = 30_000 // ⇒ 170,000, comfortably under the 190,000 trigger
-    const INSUFFICIENT_PRUNE = 6_000 // ⇒ 194,000: completes, yet still OVER the trigger
-
-    function relievedState(): any {
-        const state = u4State()
-        state.contextAwareness.lastTokenCount = RELIEVED_COUNT
-        stagePreAnchorPrune(state, PRUNE)
-        return state
-    }
-
-    it("the re-projection falls under the trigger and NOTHING re-opens the phase", () => {
-        const state = relievedState()
-        const messages = anchoredMessages(state)
-
-        const applied = applyQueueOnOverflowPreflight(
-            state,
-            makeConfig(),
-            noopLogger,
-            messages,
-            new Set<string>(),
-        )
-        assert.ok(applied, "step 1: the queue applied")
-        assert.equal(applied.preAnchorDelta, PRUNE, "and it was genuinely pre-anchor relief")
-        assert.equal(state.contextAwareness.managementPhaseActive, false, "step 1 closed the phase")
-
-        // Step 2 — the previously unproven middle. The message array is deliberately NOT
-        // re-rendered through `applyManagement` first, which makes this projection an
-        // OVER-estimate of production's; the assertion is therefore conservative.
-        const result = applyOverflowProtection(
-            state,
-            noopLogger,
-            makeConfig(),
-            messages,
-            new Set<string>(),
-        )
-
-        assert.equal(result.triggered, false, "the re-projection is under the trigger")
+    // R47 replacement map: these same three properties now run real C0 floor
+    // acceptance -> receipt proof/adoption -> post-floor phase/render/directive.
+    // host-v2-r47-reset-floor.test.ts independently pins both token-counter arms.
+    // Reset elevation is an input precondition, not CLI/first-presentation proof.
+    const relieved = async () => (await import("./native-reset-floor-fixture")).nativeResetFloor(12000)
+    it("the re-projection falls under the trigger and NOTHING re-opens the phase", async () => {
+        const result = await relieved(), state = result.state
+        assert.equal(result.receipt?.queueApplied?.completedReset, true, "actual accepted queue completed the reset")
+        assert.ok(result.appliedDelta && result.appliedDelta.pre > 0, "genuine bound pre-reading relief")
+        const projection = state.lastOverflowProjection!
+        assert.ok(projection.triggerThreshold !== undefined, "triggerThreshold must be defined")
         assert.ok(
-            result.projectedBefore <= result.triggerThreshold,
-            `projection ${result.projectedBefore} must sit under trigger ${result.triggerThreshold}`,
+            projection.projectedTokens <= projection.triggerThreshold,
+            `projection ${projection.projectedTokens} must sit under trigger ${projection.triggerThreshold}`,
         )
         assert.equal(
             state.contextAwareness.managementPhaseActive,
@@ -923,40 +889,19 @@ describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the t
         assert.equal(state.overflowEventThisStep, true, "the event is still disclosed")
     })
 
-    it("so the directive the agent actually receives makes no licensure claim", () => {
-        // The whole chain end to end, at the surface the agent reads.
-        const state = relievedState()
-        const messages = anchoredMessages(state)
-
-        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages, new Set<string>())
-        applyOverflowProtection(state, noopLogger, makeConfig(), messages, new Set<string>())
-        const text = buildOverflowDirectiveText(state, makeConfig())
-
+    it("so the directive the agent actually receives makes no licensure claim", async () => {
+        const { text, receipt } = await relieved()
+        assert.equal(receipt?.queueApplied?.completedReset, true)
+        assert.match(text, /OVERFLOW-THRESHOLD/)
         assert.ok(!text.includes(LICENSED), "no call is invited against a closed phase")
         assert.ok(text.includes(CLOSED), "and the completion is disclosed instead")
     })
 
-    it("CONTROL: a reduction too small to cross the trigger DOES re-open the phase", () => {
-        // The discriminating half. Without it, "the phase stayed closed" could be a property of
-        // this fixture rather than of falling under the trigger — and it is precisely the
-        // re-opening branch that made the earlier, mis-shaped probe unable to see the linkage.
-        const state = u4State()
-        state.contextAwareness.lastTokenCount = RELIEVED_COUNT
-        stagePreAnchorPrune(state, INSUFFICIENT_PRUNE) // ⇒ 194,000 — still over the trigger
-        const messages = anchoredMessages(state)
-
-        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages, new Set<string>())
-        assert.equal(state.contextAwareness.managementPhaseActive, false, "step 1 still closed it")
-
-        const result = applyOverflowProtection(
-            state,
-            noopLogger,
-            makeConfig(),
-            messages,
-            new Set<string>(),
-        )
-
-        assert.equal(result.triggered, true, "still over the trigger, so withholding runs")
+    it("CONTROL: a reduction too small to cross the trigger DOES re-open the phase", async () => {
+        const result = await (await import("./native-reset-floor-fixture")).nativeResetFloor(9500)
+        const state = result.state
+        assert.equal(result.receipt?.queueApplied?.completedReset, true, "step 1 still completed the reset")
+        assert.ok(result.records.some((record) => (record.meta as any)?.kind === "withholding"), "actual residual withholding")
         assert.equal(
             state.contextAwareness.managementPhaseActive,
             true,
@@ -1306,21 +1251,14 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
         compact: "## Structured Context Renewal",
     }
 
-    const observedModel = (): any => ({
-        modelID: "test-model",
-        limit: { context: 250_000, output: 32_000 },
-    })
-
     async function systemPromptFor(state: any, mode = "optimize"): Promise<string> {
         const config = makeConfig()
         config.contextAwareness.mode = mode
         // Compact needs stored delivery; under request-only delivery it resolves to optimize.
         if (mode === "compact") state.requestContext = { requestOnly: "refuse" }
-        const sessions = new Map<string, any>([["ses_ri", state]])
-        const handler = createSystemPromptHandler(sessions, noopLogger, config)
-        const output = { system: ["base system"] }
-        await handler({ sessionID: "ses_ri", model: observedModel() }, output)
-        return output.system.join("\n")
+        // R47: verify the actual renderer; no v1 model-limit/restore factory.
+        state.resolvedMode = mode
+        return renderIcmSystemPrompt(state, config)!
     }
 
     /** The reset call as the after-hook sees it: the CLI prints the handler's message. */
@@ -1408,10 +1346,8 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
         assert.equal(resetCallResult(state).appended, true, "the episode is live, so the carrier would append")
     })
 
-    it("CONTROL: the handler rendered ICM's prompt at all, so absence is not silence", async () => {
-        // Named check #2. Every assertion above reads a string out of `output.system`; if the
-        // handler had returned early — internal-agent signature, missing sessionID, no stage
-        // tool — the negative would pass vacuously.
+    it("CONTROL: the renderer produced ICM's prompt, so absence is not silence", async () => {
+        // Named check #2: negative reset-method assertions need a nonempty ICM render.
         const state = u4State()
         stagePreAnchorPrune(state, 8_000)
         applyQueueOnOverflowPreflight(
@@ -1424,8 +1360,11 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
 
         const system = await systemPromptFor(state)
 
-        assert.ok(system.length > "base system".length, "ICM appended its own system prompt")
-        assert.ok(system.includes("base system"), "on top of the host's, not replacing it")
+        assert.ok(system.length > "base system".length, "ICM rendered its own system prompt")
+        // R47 retires one v1 host-prefix insertion assertion here, not the non-vacuity
+        // control. Actual v2 prefix preservation is asserted by host-v2-request-driver:
+        // "M2b allow: U1/U2 use only the native tail and the system is its own unchanged part".
+        assert.ok(system.includes("Your context window is your active workspace."))
     })
 })
 

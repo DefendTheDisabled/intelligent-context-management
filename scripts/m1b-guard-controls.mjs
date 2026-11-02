@@ -31,12 +31,16 @@ const campaign = process.argv.includes("--m1g")
         : "M1b"
 assert.ok(lstatSync(parent).isDirectory())
 const specs = specPaths.map((path) => ({ path: resolve(path), bytes: readFileSync(resolve(path)) }))
-const cases = specs.flatMap((spec) => JSON.parse(spec.bytes.toString("utf8")))
+const cases = specs.flatMap((spec) => {
+    const parsed = JSON.parse(spec.bytes.toString("utf8"))
+    assert.ok(Array.isArray(parsed), `Control spec must be a mutation array: ${spec.path}`)
+    return parsed
+})
 assert.ok(Array.isArray(cases) && cases.length > 0)
 assert.equal(new Set(cases.map((item) => item.id)).size, cases.length)
 for (const item of cases) {
     assert.match(item.id, /^[A-Za-z0-9_-]+$/)
-    assert.ok(item.file.startsWith("lib/") && !item.file.split("/").includes(".."))
+    assert.ok((item.file.startsWith("lib/") || item.file === "server.ts") && !item.file.split("/").includes(".."))
     assert.ok(typeof item.from === "string" && item.from.length > 0)
     assert.ok(typeof item.to === "string")
     assert.ok(Array.isArray(item.tests) && item.tests.length > 0)
@@ -116,7 +120,7 @@ console.log(JSON.stringify({ root, cases: cases.length, phase: marker.phase }))
 const manifest = []
 function copy(relative) {
     // The exclusion precedes even lstat/read. No secret-bearing fixture is opened or copied.
-    if (basename(relative).startsWith(".env")) return
+    if (basename(relative).toLowerCase().startsWith(".env")) return
     const input = join(source, relative),
         output = join(root, relative)
     const stat = lstatSync(input)

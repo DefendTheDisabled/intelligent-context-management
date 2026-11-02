@@ -1,0 +1,425 @@
+[
+    {
+        "id": "activation-unsupported-close",
+        "file": "lib/host/v2/activation-services.ts",
+        "from": "} finally {\n            await dispose()\n        }\n        return { dispose }",
+        "to": "} finally {\n            void 0\n        }\n        return { dispose }",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^activation: missing/incompatible Core",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-failed-setup-unwind",
+        "file": "lib/host/v2/activation-services.ts",
+        "from": "await dispose().catch((cleanupError) =>\n            logger.error(\"ICM setup cleanup failed\", { error: String(cleanupError) }),\n        )",
+        "to": "void 0",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^activation: lazy/tool-install failures",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-shared-binding-lifetime",
+        "file": "lib/host/v2/activation-services.ts",
+        "from": "if (--bindingUsers === 0) {",
+        "to": "if (true) {",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^activation: disposing one Location",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-source-policy-liveness",
+        "file": "lib/host/v2/activation-services.ts",
+        "from": "return !activation.closed && !!slot?.policy && !slot.released",
+        "to": "return false",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^activation: real enrollment",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-server-flat-cli",
+        "file": "server.ts",
+        "from": "new URL(\"./cli.js\", import.meta.url)",
+        "to": "new URL(\"./lib/cli.js\", import.meta.url)",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^server producer: actual setup",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-server-adjacent-shim",
+        "file": "server.ts",
+        "from": "new URL(\"./bin/\", import.meta.url)",
+        "to": "new URL(\"../bin/\", import.meta.url)",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^server producer: actual setup",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-call-proof",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "item.type === \"tool\" && item.id === payload.invokerCallId",
+        "to": "item.type === \"tool\"",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native invoker:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-shell-binding",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "v2ToolRow(matches[0].item.name).kind !== \"shell\"",
+        "to": "false",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native invoker:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-session-row-proof",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "if (row.type !== \"shell\" || metadata.type !== \"shell\") throw new Error(unresolved)",
+        "to": "if (false) throw new Error(unresolved)",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native invoker:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-proven-message",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "source: \"tool\",\n            messageID: row.id,",
+        "to": "source: \"tool\",\n            messageID: \"msg_wrong\",",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native init: real handler",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-proven-seq",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "seq: metadata.seq,",
+        "to": "seq: metadata.seq + 1,",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native init: real handler",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-tool-author",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "author:\n                            proof.source === \"tool\"",
+        "to": "author:\n                            proof.source !== \"tool\"",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native init: real handler",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-one-row-fence",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "rows = await context.bodies(id, [payload.messageID as SessionMessage.ID], {",
+        "to": "rows = await context.bodies(id, undefined, {",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^activation: real enrollment",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-arrival-window",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "payload.shellSource === \"session\" && !expected ? 2000 : 0",
+        "to": "payload.shellSource === \"session\" && !expected ? 0 : 0",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native invoker:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-arrival-stop-on-row",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "if (rows.length || now() >= deadline) break",
+        "to": "if (now() >= deadline) break",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native ! shell:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-core-rejection",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "if (result.status !== \"committed\") return false",
+        "to": "if (result.status !== \"committed\") return true",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native init: rejected Core author",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-pure-fresh-rebase",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "rebase: ({ view, state }) => compose(view, state)",
+        "to": "rebase: () => Promise.resolve(state)",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native init: one stale-base rebase",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-preserve-k8-anchor",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "activated: state.activated || awareness.activated!,",
+        "to": "accumulationAnchor: null, activated: state.activated || awareness.activated!,",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native init: real handler",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-reset-earned-credit",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "const delta = command === \"reset\" && phase && applied ? 1 : 0",
+        "to": "const delta = 0",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native reset: real handler",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-reset-retire-control",
+        "file": "lib/host/v2/command-services.ts",
+        "from": "initControlRecord: null,",
+        "to": "initControlRecord: state.initControlRecord,",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native reset: real handler",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-init-candidate-before-live",
+        "file": "lib/commands/init-management.ts",
+        "from": "? await ctx.persistCandidate(candidate)",
+        "to": "? await ctx.persistCandidate((state.contextAwareness.managementPhaseActive = true, candidate))",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native init: real handler",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-init-core-not-legacy-only",
+        "file": "lib/commands/init-management.ts",
+        "from": "(ctx.persistCandidate\n            ? await ctx.persistCandidate(candidate)",
+        "to": "(false\n            ? await ctx.persistCandidate!(candidate)",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native init: real handler",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-reset-candidate-before-live",
+        "file": "lib/commands/reset.ts",
+        "from": "if (!(await ctx.persistCandidate(candidate)))",
+        "to": "if (!(await ctx.persistCandidate((state.resetActive = true, candidate))))",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native reset: failed candidate",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-reset-candidate-required",
+        "file": "lib/commands/reset.ts",
+        "from": "if (ctx.persistCandidate) {",
+        "to": "if (false) {",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native reset: failed candidate",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-shell-only-owned-session",
+        "file": "lib/host/v2/shell.ts",
+        "from": "return enrolled(source.sessionID)",
+        "to": "return true",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native shell environment and CLI:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-shell-call-source-required",
+        "file": "lib/host/v2/shell.ts",
+        "from": "if (source.type === \"tool\" && !source.callID) return false",
+        "to": "if (false) return false",
+        "tests": ["tests/host-v2-scaffold.test.ts"],
+        "pattern": "^CP-ctx-074 architecture-independent scaffold$",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-shell-windows-identity-shadow",
+        "file": "lib/host/v2/shell.ts",
+        "from": "if (names.has(key.toUpperCase())) keys.add(key)",
+        "to": "if (names.has(key)) keys.add(key)",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native shell environment and CLI:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-shell-windows-coordinate-shadow",
+        "file": "lib/host/v2/shell.ts",
+        "from": "if (coordinatesKeys.includes(key.toUpperCase())) reserved.add(key)",
+        "to": "if (coordinatesKeys.includes(key)) reserved.add(key)",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native shell environment and CLI:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-shell-native-ids-after-hook",
+        "file": "lib/host/v2/shell.ts",
+        "from": "event.env.ICM_SESSION_ID = source.sessionID",
+        "to": "event.env.ICM_SESSION_ID = source.sessionID\n        event.env.OPENCODE_SESSION_ID = source.sessionID",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native shell environment and CLI:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-cli-session-source-exception",
+        "file": "lib/host/cli-env.ts",
+        "from": "const sessionID = shellSource === \"session\" ? env.ICM_SESSION_ID : env.OPENCODE_SESSION_ID",
+        "to": "const sessionID = env.OPENCODE_SESSION_ID",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native shell environment and CLI:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-cli-no-unsourced-fallback",
+        "file": "lib/host/cli-env.ts",
+        "from": "const sessionID = shellSource === \"session\" ? env.ICM_SESSION_ID : env.OPENCODE_SESSION_ID",
+        "to": "const sessionID = shellSource === \"session\" ? env.ICM_SESSION_ID : env.OPENCODE_SESSION_ID || env.ICM_SESSION_ID",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native shell environment and CLI:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-cli-native-call-identity",
+        "file": "lib/host/cli-env.ts",
+        "from": "callID: env.OPENCODE_TOOL_CALL_ID || undefined",
+        "to": "callID: env.ICM_CALL_ID || undefined",
+        "tests": ["tests/host-v2-scaffold.test.ts"],
+        "pattern": "^CP-ctx-074 architecture-independent scaffold$",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-cli-message-coordinate",
+        "file": "lib/host/cli-env.ts",
+        "from": "...(env.ICM_MESSAGE_ID ? { messageID: env.ICM_MESSAGE_ID } : {})",
+        "to": "...{}",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native shell environment and CLI:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-cli-source-coordinate",
+        "file": "lib/host/cli-env.ts",
+        "from": "...(shellSource ? { shellSource } : {})",
+        "to": "...{}",
+        "tests": ["tests/host-v2-scaffold.test.ts"],
+        "pattern": "^CP-ctx-074 architecture-independent scaffold$",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-configured-deny-omits",
+        "file": "lib/host/v2/tools.ts",
+        "from": "return effect !== \"deny\"",
+        "to": "return true",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^activation: native permission denial",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-all-denied-no-registrations",
+        "file": "lib/host/v2/tools.ts",
+        "from": "if (!enabled.length) return { dispose }",
+        "to": "if (false) return { dispose }",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^activation: all staging denied",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-k13-no-fake-capability",
+        "file": "lib/host/v2/tools.ts",
+        "from": "if (typeof host.permission.defaults !== \"function\")\n            throw new Error(\"ICM management tools require Core permission defaults\")",
+        "to": "if (typeof host.permission.defaults !== \"function\") return { dispose }",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^activation: a missing K-13 method",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-k13-legacy-ask-is-allow",
+        "file": "lib/host/v2/tools.ts",
+        "from": "effect: effect === \"ask\" ? \"allow\" : effect",
+        "to": "effect",
+        "tests": ["tests/host-v2-tool-permission.test.ts"],
+        "pattern": "^C-29 defaults are producer-installed",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-k13-default-producer",
+        "file": "lib/host/v2/tools.ts",
+        "from": "defaults = await host.permission.defaults(\n            enabled.map(([name, { effect }]) => ({\n                action: name,\n                resource: \"*\",\n                effect: effect === \"ask\" ? \"allow\" : effect,\n            })),\n        )",
+        "to": "defaults = { dispose: async () => {} }",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^activation: real enrollment",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-k13-defaults-before-tools",
+        "file": "lib/host/v2/tools.ts",
+        "from": "defaults = await host.permission.defaults(\n            enabled.map(([name, { effect }]) => ({\n                action: name,\n                resource: \"*\",\n                effect: effect === \"ask\" ? \"allow\" : effect,\n            })),\n        )\n        if (!active()) throw new Error(\"ICM activation is closed\")\n        registration = await host.tool.transform((editor) => {\n            for (const [name, { tool }] of enabled) {\n                editor.add({\n                    name,\n                    description: tool.description,\n                    input: z.object(tool.args),\n                    options: { codemode: false },\n                    execute: async (args: unknown, native: NativeToolContext) => {\n                        if (!active()) throw new Error(\"ICM activation is closed\")\n                        // Outside the session lock: a user prompt can outlive activation.\n                        await host.permission.assert({\n                            sessionID: native.sessionID,\n                            agent: native.agent,\n                            action: name,\n                            resources: [\"*\"],\n                            save: [\"*\"],\n                            source: { type: \"tool\", messageID: native.messageID, id: native.id },\n                        })\n                        if (!active()) throw new Error(\"ICM activation is closed\")\n                        const context = {\n                            sessionID: native.sessionID,\n                            messageID: native.messageID,\n                            callID: native.id,\n                            agent: native.agent,\n                            directory: host.location.directory,\n                            worktree: host.location.directory,\n                            abort: native.signal,\n                            metadata: (input: Parameters<ToolContext[\"metadata\"]>[0]) => {\n                                // v1 ignores the returned Promise; register progress without an\n                                // unhandled rejection. Core tool output remains the final content.\n                                void native.progress(input.metadata ?? {}).catch(() => {})\n                            },\n                            // The host assert already decided; a retained v1 petition adds no prompt.\n                            ask: async () => {},\n                        }\n                        const execute = () => tool.execute(args, context)\n                        return { content: await (run ? run(native.sessionID, execute) : execute()) }\n                    },\n                })\n            }\n        })",
+        "to": "registration = await host.tool.transform((editor) => {\n            for (const [name, { tool }] of enabled) {\n                editor.add({\n                    name,\n                    description: tool.description,\n                    input: z.object(tool.args),\n                    options: { codemode: false },\n                    execute: async (args: unknown, native: NativeToolContext) => {\n                        if (!active()) throw new Error(\"ICM activation is closed\")\n                        await host.permission.assert({\n                            sessionID: native.sessionID,\n                            agent: native.agent,\n                            action: name,\n                            resources: [\"*\"],\n                            save: [\"*\"],\n                            source: { type: \"tool\", messageID: native.messageID, id: native.id },\n                        })\n                        if (!active()) throw new Error(\"ICM activation is closed\")\n                        const context = {\n                            sessionID: native.sessionID,\n                            messageID: native.messageID,\n                            callID: native.id,\n                            agent: native.agent,\n                            directory: host.location.directory,\n                            worktree: host.location.directory,\n                            abort: native.signal,\n                            metadata: (input: Parameters<ToolContext[\"metadata\"]>[0]) => {\n                                void native.progress(input.metadata ?? {}).catch(() => {})\n                            },\n                            ask: async () => {},\n                        }\n                        const execute = () => tool.execute(args, context)\n                        return { content: await (run ? run(native.sessionID, execute) : execute()) }\n                    },\n                })\n            }\n        })\n        if (!active()) throw new Error(\"ICM activation is closed\")\n        defaults = await host.permission.defaults(\n            enabled.map(([name, { effect }]) => ({\n                action: name,\n                resource: \"*\",\n                effect: effect === \"ask\" ? \"allow\" : effect,\n            })),\n        )",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^activation: real enrollment",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-tools-and-defaults-owned",
+        "file": "lib/host/v2/tools.ts",
+        "from": "for (const resource of [registration, defaults])",
+        "to": "for (const resource of [registration])",
+        "tests": ["tests/host-v2-tool-permission.test.ts"],
+        "pattern": "^C-29 composed cleanup",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-every-native-assert",
+        "file": "lib/host/v2/tools.ts",
+        "from": "await host.permission.assert({\n                            sessionID: native.sessionID,\n                            agent: native.agent,\n                            action: name,\n                            resources: [\"*\"],\n                            save: [\"*\"],\n                            source: { type: \"tool\", messageID: native.messageID, id: native.id },\n                        })",
+        "to": "void 0",
+        "tests": ["tests/host-v2-tool-permission.test.ts"],
+        "pattern": "^C-29 every invocation",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-post-ask-active",
+        "file": "lib/host/v2/tools.ts",
+        "from": "})\n                        if (!active()) throw new Error(\"ICM activation is closed\")\n                        const context = {",
+        "to": "})\n                        const context = {",
+        "tests": ["tests/host-v2-tool-permission.test.ts"],
+        "pattern": "^C-29 a pending host ask",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-native-no-dead-reporter",
+        "file": "lib/ipc-server.ts",
+        "from": "(options.native ? undefined : createMaintenanceReporter(client))",
+        "to": "createMaintenanceReporter(client)",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^native activation IPC: missing public host-log sink",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-explicit-reporter-seam",
+        "file": "lib/ipc-server.ts",
+        "from": "options.maintenanceReporter ??",
+        "to": "undefined ??",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^native IPC explicit reporter seam:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-failed-reporter-status",
+        "file": "lib/ipc-server.ts",
+        "from": "reportingFailure: reporter?.failure",
+        "to": "reportingFailure: undefined",
+        "tests": ["tests/host-v2-activation.test.ts"],
+        "pattern": "^native IPC explicit reporter seam:",
+        "expect": "killed"
+    },
+    {
+        "id": "activation-equivalent-source-comparison",
+        "file": "lib/host/cli-env.ts",
+        "from": "source === \"tool\" || source === \"session\"",
+        "to": "\"tool\" === source || \"session\" === source",
+        "tests": ["tests/host-v2-native-commands.test.ts"],
+        "pattern": "^native shell environment and CLI:",
+        "expect": "survived"
+    }
+]

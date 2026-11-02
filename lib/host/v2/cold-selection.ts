@@ -1,0 +1,212 @@
+import type { Session } from "@opencode/schema/session"
+import type { PluginConfig } from "../../config"
+import { ensureEnrolledContextAwarenessPolicy } from "../../config"
+import type { Logger } from "../../logger"
+import type { OrdinaryCounterRegistry } from "../../accounting/ordinary-body-counter"
+import { ordinaryBodyCounterDescriptorsEqual } from "../../accounting/ordinary-body-counter"
+import { activeOrdinaryCounter, prepareOrdinaryDependencies, unwrapCounter } from "../../state/ordinary-accounting"
+import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
+import { computeReconciliation } from "../../messages/sync"
+import { applyContextUsageTransition } from "../../hooks"
+import { applyManagement } from "../../messages/apply-management"
+import { bindCapacity, readingCount, sameAccountingPresentation } from "./accounting-facts"
+import { readAccountingReading } from "./accounting"
+import { mapRows, type StoredRow } from "./evidence"
+import { loadContextRuntime } from "./capability"
+import { admitIcmV2Reading, loadIcmV2State } from "./loaded-state"
+import { applyPolicyHistory, resetCompactedPolicy, restorePolicyHistory } from "./lifecycle"
+import { readPolicyRecordGraph, readRecordHistory, policyRecords } from "./records/read"
+import { CorePreInstallRefusal } from "./records/errors"
+import type { AppliedCallSelection, SelectAppliedCalls } from "./applied-call-policy"
+import type { ContextDomain, PreRenderFacts } from "./owner-contract"
+import type { IcmV2OwnerSession } from "./owner"
+import { observeReadingCurrency } from "../../state/reading-provenance"
+import { isAtOrBeforeAnchor } from "../../state/post-management-baseline"
+
+/** Controlled missing/obsolete preparation evidence, never a successful empty selection. */
+export class IcmV2RestoreSelectionRefusal extends CorePreInstallRefusal {
+    constructor(detail: string) {
+        super(detail)
+        this.name = "IcmV2RestoreSelectionRefusal"
+    }
+}
+
+type Options = {
+    context: ContextDomain
+    config: PluginConfig
+    logger: Logger
+    ordinaryCounters: OrdinaryCounterRegistry
+    getSlot: (id: Session.ID) => IcmV2OwnerSession | undefined
+}
+const tuple = (facts: PreRenderFacts) => JSON.stringify([facts.agent, facts.model.providerID, facts.model.id, facts.apiModelID])
+const noJournal = () => ({ changes: [], postReadingOutputGrowth: 0, postReadingRegionGrowth: 0,
+    compressionUndoGrowth: 0, restoredOutputGrowth: 0 })
+
+/** An executable registry counter, not sessionBoundCounter's closure over the read-model.
+ * Retaining the latter would inadvertently retain its graph and raw policy state. */
+function selection(state: NonNullable<IcmV2OwnerSession["policy"]>): AppliedCallSelection {
+    const counter = unwrapCounter(activeOrdinaryCounter(state))
+    return { counter: { kind: counter.profileId, count: (text) => counter.count(text),
+        countBatch: (texts) => counter.countBatch(texts) }, suppressed: new Set(state.pendingUnrenderableBlockIds) }
+}
+
+/** No owner, publication, getter alias, writer, phase clock or retained raw material. The
+ * local state is a read-model for the SAME public M1b and v1 kernels the real owner uses. */
+async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerSession | undefined,
+    current: () => void): Promise<AppliedCallSelection> {
+    const { context, config, logger } = options
+    const latest = await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
+    current()
+    if (latest.released) throw new IcmV2RestoreSelectionRefusal("ICM restore selection belongs to a released session")
+    const loaded = await loadIcmV2State(context, facts.sessionID, latest)
+    current()
+    const state = warm?.policy ? cloneStateForValuation(warm.policy) : restorePolicyHistory(loaded.state, facts.sessionID)
+    if (warm?.policy) {
+        state.stats = structuredClone(state.stats)
+        state.requestContext = { ...state.requestContext }
+        state.countedProfileIds = new Set(state.countedProfileIds)
+        state.countedProjectionBasisIds = new Set(state.countedProjectionBasisIds)
+        state.ordinaryRequestObservations = new Map(state.ordinaryRequestObservations)
+        applyPolicyHistory(state, loaded.state, warm.ownerState)
+    }
+    if (loaded.resetOwed) resetCompactedPolicy(state)
+    state.ordinaryCounters = options.ordinaryCounters
+    state.agentName = facts.agent
+    state.modelLimitsFor = { providerId: facts.model.providerID, modelId: facts.model.id, apiModelId: facts.apiModelID }
+    state.replayedRequestModel = { providerID: facts.model.providerID, modelID: facts.model.id }
+    Object.assign(state.requestContext, { sessionID: facts.sessionID, servingModel: state.replayedRequestModel,
+        requestOnly: facts.notices.requestOnly })
+    bindCapacity(state, facts.capacity)
+    const policy = ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness,
+        (message, detail) => logger.warn(message, detail))
+    if (!policy) throw new IcmV2RestoreSelectionRefusal("ICM restore selection has no enrolled counting policy")
+    const view = await context.view(facts.sessionID, { presented: false, boundary: facts.model, bodies: true })
+    current()
+    if (view.revision !== latest.revision || view.released)
+        throw new IcmV2RestoreSelectionRefusal("ICM restore selection's Core revision moved during its read")
+    if (!view.population) throw new IcmV2RestoreSelectionRefusal("ICM restore selection requires the serving Core population")
+    const admitted = admitIcmV2Reading(latest, facts.reading)
+    const reading = admitted && admitted.seq >= view.population.boundary && !view.population.skipped.includes(admitted.seq)
+        ? admitted : undefined
+    const selected = await readAccountingReading(context, facts.sessionID, reading)
+    current()
+    if (reading && readingCount(reading) > 0 && !selected)
+        throw new IcmV2RestoreSelectionRefusal("ICM restore selection could not corroborate its current reading row")
+    await prepareOrdinaryDependencies(state, selected)
+    current()
+    const baseline = state.contextAwareness.postManagementBaseline
+    if (selected && (!baseline?.active || !isAtOrBeforeAnchor(selected.info.id,
+        selected.info.time?.created ?? 0, baseline.anchorMessageId, baseline.anchorCreatedAt))) {
+        // The actual ordinary kernel, with M2a's defer/no-journal contract. Only the
+        // unpublished read-model receives this transition; no live clock or grant changes.
+        const currency = observeReadingCurrency(state, [selected.message], selected)
+        if (!currency) throw new IcmV2RestoreSelectionRefusal("ICM restore selection's reading currency is unestablished")
+        const limit = state.modelContextLimit
+        state.modelContextLimit ??= Infinity
+        try {
+            const result = computeReconciliation({ state, config: { ...config,
+                contextAwareness: { ...config.contextAwareness, enabled: true } }, policy, messages: [selected.message],
+                compressionOmittedMessageIds: new Set(), isNewTurn: false, deferPhasePolicy: true,
+                resumeUnestablished: state.accumulationNeedsDerive, selectedReading: selected,
+                ordinaryCurrency: currency, journalReconciliation: noJournal })
+            if (!result.readingUsable)
+                throw new IcmV2RestoreSelectionRefusal("ICM restore selection could not establish the ordinary kernel's currency")
+            applyContextUsageTransition(state, result.transition)
+        } finally { state.modelContextLimit = limit }
+    }
+    // A complete zero-record census proves an empty product graph. On that arm
+    // the read-model's initial empty suppression list is established, not a fallback;
+    // there is no reason to pull full history just to render an observed empty graph.
+    if (view.records.length) {
+        const bodies = await context.bodies(facts.sessionID, undefined, { presented: false })
+        current()
+        const mapped = mapRows(facts.sessionID, bodies as unknown as readonly StoredRow[], view.rows, loaded.state.importedCompanions)
+        // Historical decoding and the population projection remain M1b's; no new codec.
+        readRecordHistory(view, mapped, loaded.state.blockLabelHighWater)
+        const graph = readPolicyRecordGraph(view, mapped, loaded.state.blockLabelHighWater,
+            policyRecords(view, await loadContextRuntime()))
+        current()
+        state.outputAuthority = graph.graph
+        state.manage.regionRevisions = graph.regions
+        state.manage.regionEvidence = graph.evidence
+        state.icmPopulation = { boundary: view.population.boundary, skipped: new Set(view.population.skipped),
+            seqByMessageId: new Map(view.rows.map((row) => [String(row.id), row.seq])) }
+        // M1b's actual renderer supplies the SAME pending suppression operand as the
+        // ordinary selector, including already-warned/pending state on a warm read-model.
+        applyManagement(state, logger, { ...config, tools: { ...config.tools,
+            settings: { ...config.tools.settings, appliedCallPlaceholders: false } } }, structuredClone(mapped.messages))
+    }
+    current()
+    return selection(state)
+}
+
+/** One selection per current facts OBJECT, plus scalar qualification on the real warm slot.
+ * No raw graph/view/body, detached state, completed-job ledger or unbounded preparation list. */
+export function createIcmV2RestoreSelection(options: Options) {
+    interface Prepared { facts: PreRenderFacts; value?: AppliedCallSelection; job?: Promise<void> }
+    const pending = new Map<Session.ID, Prepared>()
+    let warm = new WeakMap<IcmV2OwnerSession, { tuple: string; presentation?: number }>()
+    let closed = false
+    const invalidate = (id: Session.ID) => {
+        pending.delete(id)
+        const slot = options.getSlot(id)
+        if (slot) warm.delete(slot)
+    }
+    const quiet = async (facts: PreRenderFacts, slot: IcmV2OwnerSession | undefined) => {
+        if (!slot?.policy || slot.released || slot.reconcilePending) return
+        const known = warm.get(slot), state = slot.policy
+        if (!known || known.tuple !== tuple(facts) || !sameAccountingPresentation(slot.accounting, facts.revision) ||
+            known.presentation !== slot.accounting.presentationRevision) return
+        const reading = facts.reading
+        if (!reading || readingCount(reading) <= 0) return selection(state) // M2a clears the amount, not its accepted epoch.
+        const saved = state.acceptedReadingBinding
+        const forward = state.ordinaryRequestObservations.get(reading.assistantMessageID)
+        const identity = saved?.reading.messageId === reading.assistantMessageID ? saved.identity : forward
+        if (!identity || identity.providerId !== facts.model.providerID || identity.modelId !== facts.model.id) return
+        if (forward === null || (forward && (forward.providerId !== identity.providerId || forward.modelId !== identity.modelId))) return
+        const identities = [identity, { ...identity, apiModelId: null }]
+        for (const candidate of identities) await options.ordinaryCounters.prepareFor(candidate)
+        const active = unwrapCounter(activeOrdinaryCounter(state))
+        // This is a discrimination proof, not last-request-counter reuse: every possible
+        // same-model API/null reading resolution must choose the actual active arithmetic.
+        if (identities.some((candidate) => !ordinaryBodyCounterDescriptorsEqual(active,
+            options.ordinaryCounters.resolvePreferred(candidate)))) return
+        return selection(state)
+    }
+    return {
+        prepare(facts: PreRenderFacts): Promise<void> {
+            if (options.config.tools.settings.appliedCallPlaceholders === false) return Promise.resolve()
+            if (closed) return Promise.reject(new IcmV2RestoreSelectionRefusal("ICM restore selection activation is closed"))
+            const old = pending.get(facts.sessionID)
+            if (old?.facts === facts && old.job) return old.job
+            const next: Prepared = { facts }
+            pending.set(facts.sessionID, next)
+            const slot = options.getSlot(facts.sessionID)
+            const current = () => {
+                if (closed || pending.get(facts.sessionID) !== next || options.getSlot(facts.sessionID) !== slot)
+                    throw new IcmV2RestoreSelectionRefusal("ICM restore selection was superseded or its lifecycle entry changed")
+            }
+            next.job = (async () => {
+                const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current)
+                current()
+                next.value = value
+            })()
+            return next.job
+        },
+        select: ((id, input) => {
+            if (input.kind !== "preparation") throw new Error("ICM preparation selection received an application")
+            const ready = pending.get(id)
+            if (closed || ready?.facts !== input.facts || !ready.value)
+                throw new IcmV2RestoreSelectionRefusal("ICM applied-call preparation lacks a completed selection for these exact Core facts")
+            return ready.value
+        }) satisfies SelectAppliedCalls,
+        observedWarm(facts: PreRenderFacts) {
+            const slot = options.getSlot(facts.sessionID), prepared = pending.get(facts.sessionID)
+            if (slot?.policy && prepared?.facts === facts && prepared.value)
+                warm.set(slot, { tuple: tuple(facts), presentation: slot.accounting?.presentationRevision })
+        },
+        invalidate,
+        forget: invalidate,
+        dispose() { closed = true; pending.clear(); warm = new WeakMap() },
+    }
+}

@@ -22,7 +22,6 @@ import {
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
-import { createSessionForkedHandler } from "../lib/fork.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import {
     A,
@@ -191,9 +190,15 @@ describe("CP-ctx-065 epoch compatibility: BODY family is not the arithmetic era"
 })
 
 describe("CP-ctx-065 fork keeps the source arithmetic revision", () => {
+    // R47 removed this live v1 custody producer. Keep its legacy HOLD/carry
+    // obligations explicit rather than pretending Native R76 copies bound readings.
+    // Resolve it only in these four cases so the independent real epoch/restore
+    // kernel tests run. This is not a fallback, skip or historical runtime loader:
+    // these cases still fail until their owning legacy-conversion disposition exists.
     for (const kind of KINDS) {
         for (const revision of REVISIONS) {
             it(`${kind} BODY / ${revision}: an active HOLD and carry survive a full fork`, async () => {
+                const { createSessionForkedHandler } = await import("../lib/fork.js")
                 const f = await heldState(kind, revision)
                 const targetSessionID = `${f.sid}-child`
                 const copy = forkCopy(f.raw, targetSessionID)

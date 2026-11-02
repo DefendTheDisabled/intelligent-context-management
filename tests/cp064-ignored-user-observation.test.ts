@@ -14,7 +14,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { sendIgnoredMessage } from "../lib/ui/notification.js"
-import { assignMessageRefs } from "../lib/message-ids.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 import { createSessionState } from "../lib/state/state.js"
 import { censusComposition, decideObservationCounter } from "../lib/messages/context-observation.js"
 import { buildObservationSpine } from "../lib/messages/observation-spine.js"

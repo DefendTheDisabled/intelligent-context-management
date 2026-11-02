@@ -7,10 +7,11 @@ import {
     establishExactAcceptedReading,
     establishExactOwningCurrency,
 } from "./ordinary-epoch-fixture.js"
-import { snapshotPersistedSessionState, saveCandidateSessionState, savePersistedSessionState, loadAllSessionStats } from "../lib/state/persistence"
-import { remapCurrentForkedState } from "../lib/fork"
+import { snapshotPersistedSessionState, saveCandidateSessionState, loadAllSessionStats } from "../lib/state/persistence"
+import { projectGraphAndCold } from "./cp054-projected-fork-fixture.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
+import { overflowSelectionFixture } from "./overflow-selection-fixture.js"
 import { handleSweepCommand } from "../lib/commands/sweep"
-import { applyOverflowProtection } from "../lib/messages/overflow-protection"
 import { applyManagement } from "../lib/messages/apply-management"
 import { buildManagementActiveView } from "../lib/messages/target-classification"
 import { defaultConfig } from "../lib/config"
@@ -105,6 +106,7 @@ for (const priorDistill of [false, true]) for (const exact of [true, false]) for
         config, logger, workingDirectory: "", getState: () => state,
     } as unknown as ManageToolContext
     const compress = createCompressTool(ctx)
+    assignMessageRefs(state, raw) // R47: the standalone fixture, not production, supplies addresses.
     await compress.execute({ topic: "control", content: { startId: "msg0001", endId: "msg0001", summary: "SUMMARY" } }, {
         sessionID: state.sessionId, messageID: "author", callID: "call-compress", ask: async () => {},
         agent: "test", directory: "", worktree: "", abort: new AbortController().signal, metadata() {},
@@ -122,25 +124,8 @@ for (const priorDistill of [false, true]) for (const exact of [true, false]) for
     applyManagement(state, logger, config, managed)
     assert.equal(JSON.stringify(managed).includes("RAW BODY"), false)
     assert.equal(buildManagementActiveView(state, raw, ["call-read"]).get("call-read")?.kind, retainedParent ? "journal-prune" : "external-bodyless")
-    const childRaw = structuredClone(raw)
-    const messageIDMap: Record<string, string> = {}
-    const partIDMap: Record<string, string> = {}
-    for (const message of childRaw) {
-        messageIDMap[message.info.id] = `child-${message.info.id}`
-        message.info.id = messageIDMap[message.info.id]
-        for (const part of message.parts) {
-            partIDMap[part.id] = `child-${part.id}`
-            part.id = partIDMap[part.id]
-        }
-    }
-    const childId = `${state.sessionId}-child`
-    const childEnvelope = remapCurrentForkedState(snapshotPersistedSessionState(state), raw, {
-        sourceSessionID: state.sessionId, targetSessionID: childId, messageIDMap, partIDMap,
-        copiedCallIDs: raw.flatMap((message) => message.parts.flatMap((part) => part.type === "tool" ? [part.callID] : [])),
-    }, childRaw)
-    assert.equal(await savePersistedSessionState(childId, childEnvelope, logger, { raw: childRaw, backupExisting: true }), true)
-    const child = createSessionState()
-    await restoreFromPersistence(child, childId, logger, childRaw)
+    // R47: all assertions below concern graph/body replay, not host custody/backup publication.
+    const { state: child, raw: childRaw } = await projectGraphAndCold({ state, config, logger }, raw)
     const childModel = structuredClone(childRaw)
     applyManagement(child, logger, config, childModel)
     assert.equal(JSON.stringify(childModel).includes("RAW BODY"), false)
@@ -214,7 +199,7 @@ test("aggregate statistics replay current streams and do not count dead revision
     assert.equal(dead.totalTools, 0)
 })
 
-test("overflow recovery follows active form: a live revision excludes its raw body, death makes raw recoverable", () => {
+test("overflow kernel selection follows active form: a live revision excludes raw, death makes raw recoverable", () => {
     const state = createSessionState()
     state.agentName = "test"
     state.modelContextLimit = 2000
@@ -236,12 +221,15 @@ test("overflow recovery follows active form: a live revision excludes its raw bo
     }] }
     const live = structuredClone(raw)
     const liveView = applyManagement(state, logger, config, live)
-    applyOverflowProtection(state, logger, config, live, liveView.view.omittedMessageIds)
-    assert.equal(state.overflowWithheldCallIds.has("call-read"), false)
+    const liveSelection = overflowSelectionFixture(state, config, live, liveView.view.omittedMessageIds)
+    assert.equal(liveSelection.candidates.some((candidate) => candidate.kind === "tool-output" && candidate.callID === "call-read"), false)
     const dead = structuredClone(raw.slice(0, 1))
     const deadView = applyManagement(state, logger, config, dead)
-    const result = applyOverflowProtection(state, logger, config, dead, deadView.view.omittedMessageIds)
-    assert.equal(result.triggered, true)
-    assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
+    // R47: the old host writer's applied-withheld Set is not an operational v2 result.
+    // Preserve the recoverability predicate through its actual collector/selector; accepted
+    // Core replacement/envelope behavior is separately witnessed in host-v2-floor.
+    const result = overflowSelectionFixture(state, config, dead, deadView.view.omittedMessageIds)
+    assert.ok(result.projection.projected > result.projection.triggerThreshold)
+    assert.equal(result.selected.some((candidate) => candidate.kind === "tool-output" && candidate.callID === "call-read"), true)
     assert.equal(JSON.stringify(raw).includes("RAW RECOVERY BODY"), true)
 })

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { createChatMessageTransformHandler, updateContextUsage } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
+import { readTransformInput } from "../lib/request-context.js"
+import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation.js"
 import { buildTopologyView } from "../lib/messages/topology-adapter.js"
 import { projectOverflow } from "../lib/messages/overflow-protection.js"
@@ -89,8 +91,7 @@ function fixture(selected: typeof generated, serving: typeof generated | undefin
         post,
         async transform(requestOverride?: Record<string, unknown>) {
             const output = { messages: structuredClone(f.raw) }
-            await handler(
-                requestOverride ??
+            const request = requestOverride ??
                     (serving
                         ? {
                               sessionID: f.state.sessionId,
@@ -98,9 +99,12 @@ function fixture(selected: typeof generated, serving: typeof generated | undefin
                               purpose: "prompt",
                               notices: { requestOnly: "refuse", store: async () => "stored" },
                           }
-                        : {}),
-                output,
-            )
+                        : {})
+            // Explicit catalog facts for this fixture, not retired host hydration.
+            // Both model aliases above declare their API id equal to the alias.
+            const tuple = selectReplayedRequestModel(f.raw, readTransformInput(request).servingModel)!
+            f.state.modelLimitsFor = { providerId: tuple.providerID, modelId: tuple.modelID, apiModelId: tuple.modelID }
+            await handler(request, output)
             return output.messages
         },
     }
@@ -157,7 +161,7 @@ describe("CP-ctx-065 audit M1 — one serving-model replay boundary", () => {
                 protectedDistilledOutputs: false,
                 protectedCompressedBlocks: false,
             })
-            assert.equal(topology.spine.kind, "available")
+            assert.equal(topology.spine.kind, "available", JSON.stringify(topology.spine))
             if (topology.spine.kind !== "available") return
             const component = topology.spine.messages.find((m) => m.messageId === f.post.info.id)!
             assert.ok(component)

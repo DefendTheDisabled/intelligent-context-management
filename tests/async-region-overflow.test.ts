@@ -21,10 +21,11 @@ import { dirname, join } from "node:path"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import {
-    applyOverflowProtection,
     buildOverflowDirectiveText,
     buildOverflowRegionReplacementNotice,
+    enterOverflowPhase,
 } from "../lib/messages/overflow-protection.js"
+import * as overflowApi from "../lib/messages/overflow-protection.js"
 import {
     asyncRegionKey,
     asyncRegionTargetFor,
@@ -37,8 +38,17 @@ import { buildAsyncRegionContext, materializeRegionRef } from "../lib/messages/t
 import { classifyAsyncRegionOperation } from "../lib/messages/async-task-return.js"
 import { snapshotPersistedSessionState, PERSISTED_VERSION } from "../lib/state/persistence.js"
 import { validatePersistedV4 } from "../lib/state/migration.js"
-import { remapCurrentForkedState } from "../lib/fork.js"
 import { decodeCandidateV7 } from "../lib/state/output-authority-transaction-candidate.js"
+import { overflowSelectionFixture } from "./overflow-selection-fixture"
+import { nativeRegionFloor } from "./native-region-floor-fixture"
+import { readPolicyView } from "../lib/host/v2/policy-view.js"
+
+// R47 removes the v1 request writer, not the independent validator/body kernels.
+// Namespace lookup defers the unresolved producer to its actual call sites. There
+// is deliberately no shim/fallback; its cases still fail, never pass or skip on
+// absence. Native callback floor metadata is separately covered by the completed
+// services guard, not claimed as a substitute for all the predicates below.
+const applyOverflowProtection = overflowApi.applyOverflowProtection
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURE = JSON.parse(
@@ -236,20 +246,21 @@ const callbackText = (msgs: any[], callbackId = "cb1"): string =>
  * A. Candidacy, selection and application — the routing itself
  * ============================================================================================= */
 describe("CP-040 §4.7 — a classified callback region is an overflow candidate", () => {
-    it("withholds a large region and preserves the envelope byte-for-byte", () => {
+    it("KERNEL selects a large region whose priced replacement preserves the envelope byte-for-byte", () => {
         const state = makeState(46_000, 50_000)
         const s = scene(bigBody(2_000))
         const msgs = s.render()
         const rawText = s.rawText
         const key = s.key
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
-
-        assert.equal(result.triggered, true)
-        assert.equal(result.withheldCount, 1, "the region is the withheld item")
-        assert.equal(state.overflowWithheldRegionKeys.has(key), true)
-
-        const entry = state.overflowWithheldRegions.get(key)
+        const result = overflowSelectionFixture(state, makeConfig(), msgs)
+        assert.ok(result.projection.projected > result.projection.triggerThreshold)
+        assert.equal(result.selected.length, 1, "the region is the selected item")
+        const selected = result.selected[0]
+        assert.equal(selected.kind, "async-region")
+        if (selected.kind !== "async-region") assert.fail("selected a tool, not the region")
+        assert.equal(selected.regionKey, key)
+        const entry = selected.entry
         assert.ok(entry, "the withholding record is stored beside the key")
         assert.equal(entry.parentSessionId, SESSION)
         assert.equal(entry.parentMessageId, "cb1")
@@ -257,7 +268,10 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         assert.equal(entry.region, "task_result")
 
         // DR-7: "replaces only that region's interior and preserves the exact envelope".
-        const after = callbackText(msgs)
+        // R47 retires the v1 part writer/registry here. Assert the actual value
+        // priced by the retained selector. Core application + metadata reconstruction
+        // are independently exercised by the real callback floor services guard.
+        const after = selected.replacementText
         const prefix = callbackEnvelopePrefix(CHILD, "completed")
         const suffix = callbackEnvelopeSuffix("completed")
         assert.ok(after.startsWith(prefix), "the <task id=…> header survives verbatim")
@@ -265,24 +279,27 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         assert.notEqual(after, rawText, "and the interior actually changed")
         assert.ok(!after.includes("async return body"), "no raw body byte remains in the request")
 
-        // The phase opens, exactly as the CallID path opens one.
+        // The retained phase kernel is also real; this is not a claim that a
+        // selection alone proves Core accepted a batch.
+        enterOverflowPhase(state, result.projection.projected, noopLogger)
         assert.equal(state.contextAwareness.managementPhaseActive, true)
         assert.equal(state.phaseReason, "overflow")
     })
 
-    it("writes DR-7's template verbatim — an explicit prompt ruling, so the whole string", () => {
+    it("KERNEL prices DR-7's template verbatim — an explicit prompt ruling, so the whole string", () => {
         const state = makeState(46_000, 50_000)
         const s = scene(bigBody(2_000))
         const msgs = s.render()
         const key = s.key
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
-
-        const entry = state.overflowWithheldRegions.get(key)
+        const result = overflowSelectionFixture(state, makeConfig(), msgs)
+        const selected = result.selected.find((candidate) => candidate.kind === "async-region" && candidate.regionKey === key)
+        assert.ok(selected?.kind === "async-region")
+        const entry = selected.entry
         const notice = buildOverflowRegionReplacementNotice(entry)
         const expected =
             callbackEnvelopePrefix(CHILD, "completed") + notice + callbackEnvelopeSuffix("completed")
-        assert.equal(callbackText(msgs), expected, "what was measured is exactly what was written")
+        assert.equal(selected.replacementText, expected, "the actual selector's priced replacement is exactly the builder's bytes")
 
         // The distinct opener is the ruling; `this tool output` would be the drift it forbids.
         assert.ok(notice.startsWith("[ICM withheld this task return —"))
@@ -291,32 +308,32 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         assert.ok(notice.includes(`Task transcript: ${CHILD}`))
     })
 
-    it("honours excludedTools:[\"task\"] — and withholds the identical scene without it", () => {
+    it("KERNEL selection honours excludedTools:[\"task\"] — and selects the identical scene without it", () => {
         const excluded = makeState(46_000, 50_000)
         const excludedScene = scene(bigBody(2_000))
         const excludedMsgs = excludedScene.render()
         const excludedKey = excludedScene.key
         const excludedRaw = excludedScene.rawText
 
-        applyOverflowProtection(
+        const excludedSelection = overflowSelectionFixture(
             excluded,
-            noopLogger,
             makeConfig({ overflowProtection: { ...makeConfig().contextAwareness.overflowProtection, excludedTools: ["task"] } }),
             excludedMsgs,
             new Set<string>(),
         )
 
-        assert.equal(excluded.overflowWithheldRegionKeys.has(excludedKey), false)
+        assert.equal(excludedSelection.selected.some((candidate) => candidate.kind === "async-region" && candidate.regionKey === excludedKey), false)
         assert.equal(callbackText(excludedMsgs), excludedRaw, "the body is untouched")
 
         // POSITIVE CONTROL — same scene, exclusion removed.
         const allowed = makeState(46_000, 50_000)
         const allowedMsgs = scene(bigBody(2_000)).render()
-        applyOverflowProtection(allowed, noopLogger, makeConfig(), allowedMsgs, new Set<string>())
-        assert.equal(allowed.overflowWithheldRegionKeys.size, 1, "without the exclusion it IS withheld")
+        const allowedSelection = overflowSelectionFixture(allowed, makeConfig(), allowedMsgs)
+        assert.equal(allowedSelection.selected.filter((candidate) => candidate.kind === "async-region").length, 1,
+            "without the exclusion the actual selector DOES choose the region")
     })
 
-    it("skips a region that is already ordinarily managed — and takes it when it is not", () => {
+    it("KERNEL selection skips a region that is already ordinarily managed — and takes it when it is not", () => {
         const managed = makeState(46_000, 50_000)
         const managedScene = scene(bigBody(2_000))
         const managedMsgs = managedScene.render()
@@ -327,16 +344,17 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         // bytes the model was never shown.
         managed.manage.regionRevisions[managedKey] = [{ any: "revision" } as any]
 
-        applyOverflowProtection(managed, noopLogger, makeConfig(), managedMsgs, new Set<string>())
+        const managedSelection = overflowSelectionFixture(managed, makeConfig(), managedMsgs)
 
-        assert.equal(managed.overflowWithheldRegionKeys.has(managedKey), false)
+        assert.equal(managedSelection.selected.some((candidate) => candidate.kind === "async-region" && candidate.regionKey === managedKey), false)
         assert.equal(callbackText(managedMsgs), managedRaw)
 
         // POSITIVE CONTROL — identical scene, no journal entry.
         const unmanaged = makeState(46_000, 50_000)
         const unmanagedMsgs = scene(bigBody(2_000)).render()
-        applyOverflowProtection(unmanaged, noopLogger, makeConfig(), unmanagedMsgs, new Set<string>())
-        assert.equal(unmanaged.overflowWithheldRegionKeys.size, 1, "with no revision it IS withheld")
+        const unmanagedSelection = overflowSelectionFixture(unmanaged, makeConfig(), unmanagedMsgs)
+        assert.equal(unmanagedSelection.selected.filter((candidate) => candidate.kind === "async-region").length, 1,
+            "with no revision the actual selector DOES choose it")
     })
 
     it("does not re-select a region it has already withheld", () => {
@@ -384,23 +402,22 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
      * against this file's usual 46,000. Raising it makes "R1 alone suffices" arithmetically
      * unreachable and the assertion below impossible to satisfy, whatever the product does.
      */
-    it("exhausts R1 before reaching the R3 region, and reaches it when R1 cannot cover the need", () => {
+    it("KERNEL selection exhausts R1 before reaching R3, and reaches it when R1 cannot cover the need", () => {
         // R1 SUFFICIENT: the read alone closes the gap, so the region is never considered.
         const sufficient = makeState(38_000, 50_000)
         const sufficientScene = scene(bigBody(600), [
             toolPart("call-read", "read", "read output ".repeat(4_000)),
         ])
-        applyOverflowProtection(
+        const sufficientSelection = overflowSelectionFixture(
             sufficient,
-            noopLogger,
             makeConfig(),
             sufficientScene.render(),
             new Set<string>(),
         )
 
-        assert.equal(sufficient.overflowWithheldCallIds.has("call-read"), true, "R1 goes first")
+        assert.equal(sufficientSelection.selected.some((candidate) => candidate.kind === "tool-output" && candidate.callID === "call-read"), true, "R1 goes first")
         assert.equal(
-            sufficient.overflowWithheldRegionKeys.has(sufficientScene.key),
+            sufficientSelection.selected.some((candidate) => candidate.kind === "async-region" && candidate.regionKey === sufficientScene.key),
             false,
             "and R3 is not entered at all once R1 covered the need",
         )
@@ -412,17 +429,16 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         const insufficientScene = scene(bigBody(1_200), [
             toolPart("call-read", "read", "read output ".repeat(3_000)),
         ])
-        applyOverflowProtection(
+        const insufficientSelection = overflowSelectionFixture(
             insufficient,
-            noopLogger,
             makeConfig(),
             insufficientScene.render(),
             new Set<string>(),
         )
 
-        assert.equal(insufficient.overflowWithheldCallIds.has("call-read"), true, "R1 still first")
+        assert.equal(insufficientSelection.selected.some((candidate) => candidate.kind === "tool-output" && candidate.callID === "call-read"), true, "R1 still first")
         assert.equal(
-            insufficient.overflowWithheldRegionKeys.has(insufficientScene.key),
+            insufficientSelection.selected.some((candidate) => candidate.kind === "async-region" && candidate.regionKey === insufficientScene.key),
             true,
             "and R3 is reached only because the reproducible tier was exhausted",
         )
@@ -433,7 +449,24 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
  * B. Reapply and clear — the overlay is re-derived every transform
  * ============================================================================================= */
 describe("CP-040 §4.7 — region notices reapply and clear", () => {
-    it("re-composes the notice byte-identically over the next step's raw bytes", () => {
+    it("Native Core re-presents the same accepted region notice byte-identically on the next step", async () => {
+        const actual = await nativeRegionFloor()
+        try {
+            assert.equal(actual.outcome.floor.accepted, "commit")
+            assert.ok(actual.entry, "actual proved Core record reconstructed the locator")
+            assert.ok(actual.shown.startsWith(actual.prefix) && actual.shown.endsWith(actual.suffix))
+            assert.ok(!actual.shown.includes("async return body"))
+            await actual.h.prepare("msg_region_next")
+            const next = await readPolicyView(actual.h.context, actual.h.sid, actual.h.entry(), actual.h.config, actual.h.toolContext.logger)
+            const part = next.messages.find((message) => message.info.id === actual.callback)!.parts.find((part) => part.type === "text")!
+            assert.ok(part.type === "text")
+            assert.equal(part.text, actual.shown, "Core replay keeps exactly the accepted notice/envelope bytes")
+            const raw = await actual.h.core.domain.bodies(actual.h.sid, [actual.callback as any], { presented: false })
+            assert.equal((raw[0] as any).text, actual.rawText, "replay never overwrote raw callback evidence")
+        } finally { await actual.h.close() }
+    })
+
+    it("legacy overlay re-composes the notice byte-identically over the next step's raw bytes", () => {
         const state = makeState(46_000, 50_000)
         const s = scene(bigBody(2_000))
         const first = s.render()
@@ -1139,7 +1172,8 @@ describe("CP-040 §4.7 — region withholding survives a fork", () => {
         return { src, child, source, payload }
     }
 
-    it("recomputes the key from remapped ids — and drops it when the callback was not copied", () => {
+    it("recomputes the key from remapped ids — and drops it when the callback was not copied", async () => {
+        const { remapCurrentForkedState } = await import("../lib/fork.js")
         const { src, child, source, payload } = forkFixture()
 
         const remapped: any = remapCurrentForkedState(source, src.render(), payload, child.render()).session
@@ -1168,7 +1202,8 @@ describe("CP-040 §4.7 — region withholding survives a fork", () => {
         assert.deepEqual(dropped.overflowWithheldRegions, {})
     })
 
-    it("fails the fork closed when a record still names a SOURCE message", () => {
+    it("fails the fork closed when a record still names a SOURCE message", async () => {
+        const { remapCurrentForkedState } = await import("../lib/fork.js")
         const { src, child, source, payload } = forkFixture()
         const envelope = remapCurrentForkedState(source, src.render(), payload, child.render())
         const remapped: any = envelope.session

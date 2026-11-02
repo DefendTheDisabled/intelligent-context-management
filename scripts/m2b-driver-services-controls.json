@@ -1,0 +1,551 @@
+[
+    {
+        "id": "ds-select-exact-facts-object",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "if (closed || ready?.facts !== input.facts || !ready.value)",
+        "to": "if (closed || !ready?.value)",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: actual cold GPT selection precedes publication, writes no K8, equals the real warm same-view selector$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-reject-obsolete-selection-generation",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "pending.get(facts.sessionID) !== next",
+        "to": "false",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: feature-off preparation does no selection read; obsolete async facts and defects are not successful fallbacks$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-forget-clears-prepared-metadata",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "pending.delete(id)",
+        "to": "void id",
+        "tests": ["tests/host-v2-driver-services.test.ts", "tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^(Phase B R77: enabled quiet warm preparations add no Core IO, while facts and invalidation remain qualified|Phase B guard: in-flight slot replacement, invalidate, forget and dispose cannot publish stale selection)$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-invalidation-retires-warm-proof",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "if (slot) warm.delete(slot)",
+        "to": "void slot",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: enabled quiet warm preparations add no Core IO, while facts and invalidation remain qualified$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-invalidation-api-is-wired",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "invalidateSelection: restoreSelection.invalidate,",
+        "to": "invalidateSelection: (_id) => {},",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: enabled quiet warm preparations add no Core IO, while facts and invalidation remain qualified$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-forget-api-is-wired",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "restoreSelection.forget(id)",
+        "to": "void id",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: enabled quiet warm preparations add no Core IO, while facts and invalidation remain qualified$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-dispose-selection-api-is-wired",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "dispose() { restoreSelection.dispose(); resetDelivery.dispose() }",
+        "to": "dispose() { resetDelivery.dispose() }",
+        "tests": ["tests/host-v2-driver-services.test.ts", "tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^(Phase B R77: feature-off preparation does no selection read; obsolete async facts and defects are not successful fallbacks|Phase B guard: in-flight slot replacement, invalidate, forget and dispose cannot publish stale selection)$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-real-owner-activation-registry",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "entry.policy.ordinaryCounters = options.ordinaryCounters",
+        "to": "void options.ordinaryCounters",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: a qualified GPT reading uses the real activation registry, not lifecycle's legacy default$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-detached-activation-registry",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "state.ordinaryCounters = options.ordinaryCounters",
+        "to": "void options.ordinaryCounters",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: actual cold GPT selection precedes publication, writes no K8, equals the real warm same-view selector$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-selection-never-guesses-legacy",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "const counter = unwrapCounter(activeOrdinaryCounter(state))",
+        "to": "const counter = state.ordinaryCounters!.legacy",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: actual cold GPT selection precedes publication, writes no K8, equals the real warm same-view selector$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-no-last-request-warm-counter-shortcut",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current)",
+        "to": "const value = slot?.policy ? selection(slot.policy) : await derive(options, facts, slot, current)",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: a warm counter switch derives from current facts without mutating the live kernel early$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-quiet-warm-zero-extra-core-io",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current)",
+        "to": "const value = await derive(options, facts, slot, current)",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: enabled quiet warm preparations add no Core IO, while facts and invalidation remain qualified$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-new-bound-reading-uses-forward-proof",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "const identity = saved?.reading.messageId === reading.assistantMessageID ? saved.identity : forward",
+        "to": "const identity = saved?.reading.messageId === reading.assistantMessageID ? saved.identity : undefined",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: enabled quiet warm preparations add no Core IO, while facts and invalidation remain qualified$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-feature-off-skips-selection-io",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "if (options.config.tools.settings.appliedCallPlaceholders === false) return Promise.resolve()",
+        "to": "if (false) return Promise.resolve()",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: feature-off preparation does no selection read; obsolete async facts and defects are not successful fallbacks$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-no-record-census-avoids-full-bodies",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "if (view.records.length) {",
+        "to": "if (true) {",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: actual cold GPT selection precedes publication, writes no K8, equals the real warm same-view selector$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-records-never-become-guessed-empty-suppression",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "if (view.records.length) {",
+        "to": "if (false) {",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: consumed/population graphs match the warm selector; suppression failures never become empty cold success$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-policy-certification-is-not-historical-decoding",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "const graph = readPolicyRecordGraph(view, mapped, loaded.state.blockLabelHighWater,\n            policyRecords(view, await loadContextRuntime()))",
+        "to": "const graph = readRecordHistory(view, mapped, loaded.state.blockLabelHighWater)",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: consumed/population graphs match the warm selector; suppression failures never become empty cold success$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-detached-model-never-mutates-live-policy",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "const state = warm?.policy ? cloneStateForValuation(warm.policy) : restorePolicyHistory(loaded.state, facts.sessionID)",
+        "to": "const state = warm?.policy ? warm.policy : restorePolicyHistory(loaded.state, facts.sessionID)",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: a warm counter switch derives from current facts without mutating the live kernel early$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-pure-selection-never-writes-k8",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "    current()\n    return selection(state)\n}",
+        "to": "    current()\n    if (latest.state !== undefined) await context.commit(facts.sessionID, { base: view.revision, author: { kind: \"preparation\" }, records: [], state: latest.state })\n    return selection(state)\n}",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: actual cold GPT selection precedes publication, writes no K8, equals the real warm same-view selector$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-unknown-defects-never-become-legacy-success",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current)",
+        "to": "const value = await (async () => { try { return await quiet(facts, slot) ?? await derive(options, facts, slot, current) } catch (error) { if (error instanceof CorePreInstallRefusal) throw error; const counter = options.ordinaryCounters.legacy; return { counter: { kind: counter.profileId, count: (text: string) => counter.count(text), countBatch: (texts: readonly string[]) => counter.countBatch(texts) }, suppressed: new Set<number>() } } })()",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: feature-off preparation does no selection read; obsolete async facts and defects are not successful fallbacks$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-one-management-view-not-two",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "const view = await readPolicyView(context, event.sessionID, entry, config, log)",
+        "to": "await readPolicyView(context, event.sessionID, entry, config, log)\n            const view = await readPolicyView(context, event.sessionID, entry, config, log)",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: every management render reads fresh once; post-floor render spends no phase clock$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-no-cross-render-policy-view-cache",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "const view = await readPolicyView(context, event.sessionID, entry, config, log)",
+        "to": "const view = Reflect.get(render, \"m2bControlCachedView\") ?? await readPolicyView(context, event.sessionID, entry, config, log)\n            Reflect.set(render, \"m2bControlCachedView\", view)",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: every management render reads fresh once; post-floor render spends no phase clock$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-checkpoint-topology-only-on-opening",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "const checkpoint = !management && checkpointOpened && config.contextAwareness.topologyAtCheckpoint",
+        "to": "const checkpoint = !management && config.contextAwareness.topologyAtCheckpoint",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: checkpoint topology uses genuine reading growth, only on opening and only when configured$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-checkpoint-topology-respects-config",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "const checkpoint = !management && checkpointOpened && config.contextAwareness.topologyAtCheckpoint",
+        "to": "const checkpoint = !management && checkpointOpened",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: checkpoint topology uses genuine reading growth, only on opening and only when configured$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-checkpoint-never-publishes-authority-spine",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "if (management) policy.observationSpine = topology.spine",
+        "to": "policy.observationSpine = topology.spine",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: checkpoint topology uses genuine reading growth, only on opening and only when configured$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-post-floor-actual-tool-name",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "outputs.set(callID, { tool: part.tool, tier: meta.tier, estimatedTokens })",
+        "to": "outputs.set(callID, { tool: \"unknown\", tier: meta.tier, estimatedTokens })",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: floor proof precedes accounting adoption; reported outcomes alone grant nothing$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-post-floor-stored-token-metadata",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "outputs.set(callID, { tool: part.tool, tier: meta.tier, estimatedTokens })",
+        "to": "outputs.set(callID, { tool: part.tool, tier: meta.tier, estimatedTokens: 0 })",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: floor proof precedes accounting adoption; reported outcomes alone grant nothing$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-post-floor-proved-recovery-tier",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "outputs.set(callID, { tool: part.tool, tier: meta.tier, estimatedTokens })",
+        "to": "outputs.set(callID, { tool: part.tool, tier: \"storage-only\", estimatedTokens })",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: floor proof precedes accounting adoption; reported outcomes alone grant nothing$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-post-floor-refreshes-real-kernel-figure",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "renderFigure = await kernel.policyFigure(event.sessionID, {\n                messages: event.messages, system: event.system, tools: event.tools,\n            } as unknown as LLMRequest)",
+        "to": "renderFigure = policy.nextRequestEstimate?.count ?? null",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: floor proof precedes accounting adoption; reported outcomes alone grant nothing$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-post-floor-never-spends-phase-clock",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "renderAfterFloor: (event, facts, entry) => render(event, facts, entry, false, true),",
+        "to": "renderAfterFloor: async (event, facts, entry) => { reconcileIcmV2Phases(entry.policy!, config, logger.forSession(event.sessionID), { isNewTurn: false, freezeOrdinaryDecisions: false, resetsAccumulation: false }); return render(event, facts, entry, false, true) },",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: every management render reads fresh once; post-floor render spends no phase clock$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-ordinary-figure-is-real-kernel-projection",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "const figure = await kernel.policyFigure(event.sessionID, {\n                messages: event.messages, system: event.system, tools: event.tools,\n            } as unknown as LLMRequest)",
+        "to": "const figure = entry.policy!.contextAwareness.lastTokenCount",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: C0 lifecycle entry, R58 same-view policy/transport figure, D stays the anchor currency$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-ordinary-anchor-uses-d-not-projection",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "accumulationAnchor: accumulationAnchorFor(policy, policy.contextAwareness.lastTokenCount),",
+        "to": "accumulationAnchor: accumulationAnchorFor(policy, policy.nextRequestEstimate?.count ?? null),",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: C0 lifecycle entry, R58 same-view policy/transport figure, D stays the anchor currency$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-post-floor-anchor-keeps-d-currency",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "result.accumulationAnchor = accumulationAnchorFor(policy, policy.contextAwareness.lastTokenCount)",
+        "to": "result.accumulationAnchor = accumulationAnchorFor(policy, policy.nextRequestEstimate?.count ?? null)",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: floor proof precedes accounting adoption; reported outcomes alone grant nothing$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-actual-phase-kernel-is-wired",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "if (config.contextAwareness.enabled)\n                reconcileIcmV2Phases",
+        "to": "if (false)\n                reconcileIcmV2Phases",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: checkpoint topology uses genuine reading growth, only on opening and only when configured$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-currency-zeroing-not-reemitted",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "resetsAccumulation: false,",
+        "to": "resetsAccumulation: true,",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: ordinary warm reads are bounded; request driver admits one actual policy step per assistant ID$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-retained-application-uses-real-valuer",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied,",
+        "to": "select, revalue: kernel.revalue, applied,",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: retained tools commit the real valuer's delta/state/effects, without a fixture valuation$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-valuer-effects-are-not-rewritten",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied,",
+        "to": "select, valueApplication: async (...args) => { const value = await kernel.valueApplication(...args); return { ...value, effects: { ...value.effects, totalDelta: value.effects.totalDelta + 1 } } }, revalue: kernel.revalue, applied,",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: retained tools commit the real valuer's delta/state/effects, without a fixture valuation$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-cold-restoration-never-needs-live-kernel-slot",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "if (!entry?.policy || entry.released) return",
+        "to": "if (false) return",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: unprepared/foreign facts refuse; accepted cold facts do not call the slot-requiring kernel$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-queued-target-must-actually-exist",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "return !!target && present(target.parentMessageId)",
+        "to": "return true",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: actual lifecycle reader removes dead queue targets, retains live identities$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-queued-target-in-current-population",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "row.seq >= population.boundary &&",
+        "to": "true &&",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: actual lifecycle reader removes dead queue targets, retains live identities$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-application-selection-uses-live-kernel",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "const select: SelectAppliedCalls = (id, input) => input.kind === \"preparation\"",
+        "to": "const select: SelectAppliedCalls = (id, input) => true",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: retained tools commit the real valuer's delta/state/effects, without a fixture valuation$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-equivalent-current-generation-identity",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "pending.get(facts.sessionID) !== next",
+        "to": "next !== pending.get(facts.sessionID)",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77:",
+        "expect": "survived"
+    },
+    {
+        "id": "ds-equivalent-render-entry-identity",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "if (getSlot(event.sessionID) !== entry) throw new Error(\"ICM render entry was replaced\")",
+        "to": "if (entry !== getSlot(event.sessionID)) throw new Error(\"ICM render entry was replaced\")",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B real services: every management render reads fresh once; post-floor render spends no phase clock$",
+        "expect": "survived"
+    },
+    {
+        "id": "ds-selection-unwrap-does-not-retain-read-model",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "const counter = unwrapCounter(activeOrdinaryCounter(state))",
+        "to": "const counter = activeOrdinaryCounter(state)",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: selected counters use the actual unwrapped registry engine, not a retained read-model$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-same-facts-promise-deduplication",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "if (old?.facts === facts && old.job) return old.job",
+        "to": "void old",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: same-facts selection promises deduplicate in flight and after completion$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-inflight-lifecycle-entry-identity",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": " || options.getSlot(facts.sessionID) !== slot",
+        "to": "",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: in-flight slot replacement, invalidate, forget and dispose cannot publish stale selection$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-dispose-closes-future-selection",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "dispose() { closed = true; pending.clear(); warm = new WeakMap() }",
+        "to": "dispose() { pending.clear(); warm = new WeakMap() }",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: in-flight slot replacement, invalidate, forget and dispose cannot publish stale selection$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-closed-preparation-refuses-before-core-io",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "if (closed) return Promise.reject(new IcmV2RestoreSelectionRefusal(\"ICM restore selection activation is closed\"))",
+        "to": "void closed",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: in-flight slot replacement, invalidate, forget and dispose cannot publish stale selection$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-cold-getter-never-exposes-selection-as-policy",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "const getState = (id: string) => getSlot(id).policy!",
+        "to": "const getState = (id: string) => options.getSlot(id as Session.ID)?.policy ?? ({} as NonNullable<IcmV2OwnerSession[\"policy\"]>)",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: cold metadata never becomes getState authority or an early K8 publication$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-api-reference-qualifies-warm-tuple",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "JSON.stringify([facts.agent, facts.model.providerID, facts.model.id, facts.apiModelID])",
+        "to": "JSON.stringify([facts.agent, facts.model.providerID, facts.model.id])",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: API-only facts cannot borrow an earlier same-model warm qualification$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-same-model-preferred-descriptor-proof",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "if (identities.some((candidate) => !ordinaryBodyCounterDescriptorsEqual(active,\n            options.ordinaryCounters.resolvePreferred(candidate)))) return",
+        "to": "void active",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: real same-model forward API provenance changes preferred arithmetic without early live mutation$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-warm-proof-keeps-presentation-revision",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "if (!known || known.tuple !== tuple(facts) || !sameAccountingPresentation(slot.accounting, facts.revision) ||\n            known.presentation !== slot.accounting.presentationRevision) return",
+        "to": "if (!known || known.tuple !== tuple(facts) || !sameAccountingPresentation(slot.accounting, facts.revision)) return",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: a changed real accounting presentation retires an otherwise same-tuple warm proof$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-preparation-view-revision-coherence",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "if (view.revision !== latest.revision || view.released)",
+        "to": "if (view.released)",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: a real Core revision change between preparation views is a typed no-selection refusal$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-whole-post-floor-metadata-publisher",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "overflowMetadata(policy, view)",
+        "to": "void view",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: the actual post-floor publisher installs metadata before any dereference$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-callback-withholding-metadata-publisher",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "regions.set(key, { parentSessionId: state.sessionId!, parentMessageId: record.target.messageID,\n                partId: callback.witness.partId, region: callback.value.regionTag,\n                childSessionId: callback.value.childSessionId, estimatedTokens })",
+        "to": "void key",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: real native callback floor reconstructs its region locator and token metadata$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-callback-withholding-source-part",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "partId: callback.witness.partId, region: callback.value.regionTag,\n                childSessionId:",
+        "to": "partId: \"wrong_part\", region: callback.value.regionTag,\n                childSessionId:",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: real native callback floor reconstructs its region locator and token metadata$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-callback-withholding-child-identity",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "childSessionId: callback.value.childSessionId, estimatedTokens })",
+        "to": "childSessionId: \"ses_wrong_child\", estimatedTokens })",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: real native callback floor reconstructs its region locator and token metadata$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-callback-withholding-token-metadata",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "childSessionId: callback.value.childSessionId, estimatedTokens })",
+        "to": "childSessionId: callback.value.childSessionId, estimatedTokens: 0 })",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: real native callback floor reconstructs its region locator and token metadata$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-factory-never-rewrites-valued-state",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied,",
+        "to": "select, valueApplication: async (...args) => { const value = await kernel.valueApplication(...args); return { ...value, state: { ...value.state, stats: { ...value.state.stats, totalManageTokens: value.state.stats.totalManageTokens + 1 } } } }, revalue: kernel.revalue, applied,",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: the original real valuer tuple is committed and adopted without rewriting state or effects$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-ordinary-row-has-one-semantic-phase-step",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "const wasCheckpoint = policy.assessmentCheckpointActive",
+        "to": "reconcileIcmV2Phases(policy, config, logger.forSession(event.sessionID), { ...observation, freezeOrdinaryDecisions, resetsAccumulation: false }); const wasCheckpoint = policy.assessmentCheckpointActive",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: ordinary new rows spend one semantic step and post-floor rendering spends none$",
+        "expect": "killed"
+    },
+    {
+        "id": "ds-post-floor-never-rearms-managed-notice-lifetime",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "overflowMetadata(policy, view)",
+        "to": "overflowMetadata(policy, view); if (refreshFigure) (await import(\"../../state/notice-delivery\")).beginNoticePreparation(policy, view.messages)",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: a post-floor render cannot rearm real stored-notice lifetimes from a managed view$",
+        "expect": "killed"
+    }
+]

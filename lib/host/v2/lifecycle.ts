@@ -124,6 +124,8 @@ export function createIcmV2Lifecycle<
     sessions: Map<Session.ID, IcmV2SessionState<Basis, Span>>
     reader: IcmV2LifecycleReader<IcmV2SessionState<Basis, Span>>
     observe?: (sessionID: Session.ID, entry: IcmV2SessionState<Basis, Span>, view: View) => Promise<void>
+    /** QF4's warm reset check precedes the init-control repair on the same raw read. */
+    reconcileResetInvoker?: (event: LifecycleEvent, entry: IcmV2SessionState<Basis, Span>, view: View) => Promise<void>
     invalidatePlaceholders: (sessionID: Session.ID) => void
     queueDropped: (sessionID: Session.ID, count: number) => void
     log: LifecycleLog
@@ -338,6 +340,10 @@ export function createIcmV2Lifecycle<
                 release(sessionID)
                 return
             }
+            const reconcileReset = async (current: View) => {
+                if (entry) await options.reconcileResetInvoker?.(event, entry, current)
+            }
+            await reconcileReset(view)
             // The value and base belong to the same fresh read. A current base
             // must never authorize overwriting newer K-8 with stale memory.
             const loaded = await loadIcmV2State(context, sessionID, view)
@@ -356,9 +362,10 @@ export function createIcmV2Lifecycle<
             let wrote = false
             let rebased = false
             if (derived.changed) {
-                const written = await writeOwned(sessionID, view, derived, (fresh) =>
-                    derive(event, sessionID, fresh.view, fresh),
-                )
+                const written = await writeOwned(sessionID, view, derived, async (fresh) => {
+                    await reconcileReset(fresh.view)
+                    return derive(event, sessionID, fresh.view, fresh)
+                })
                 if (!written) {
                     release(sessionID)
                     return

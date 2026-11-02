@@ -7,7 +7,7 @@ import ts from "typescript"
 import { resolve, dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { applyDeclarations } from "./cp065-barrier-replica"
-import { cold, forkAndCold, toolPart } from "./cp054-production-fixture"
+import { cold, projectedForkAndCold as forkAndCold, toolPart } from "./cp054-production-fixture"
 import { fixture, render, compress, distill, execute, findTool, SUMMARY, DISTILLATION, appendText, appendExecute } from "./cp077-fixture"
 import { appliedCallKey, deriveAppliedCallIndex, withAppliedCallPlaceholders, applyAppliedCallPlaceholders,
     appliedSummaryPlaceholder, APPLIED_DISTILLATION_PLACEHOLDER, buildRawMessageIndex,
@@ -18,7 +18,7 @@ import { applyManagement } from "../lib/messages/apply-management"
 import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation"
 import { resolveRemovedMassRepresentation, computeLiveRemoved } from "../lib/tools/compress"
-import { applyQueueOnOverflowPreflight, createSystemPromptHandler, createChatMessageTransformHandler } from "../lib/hooks"
+import { applyQueueOnOverflowPreflight, renderIcmSystemPrompt } from "../lib/hooks"
 import { resolveOverflowTokenCounter } from "../lib/token-utils"
 import { appliedCallCountingFor } from "../lib/messages/overflow-currency"
 import { resolveStepOverflowCounter } from "../lib/messages/overflow-protection"
@@ -286,15 +286,17 @@ describe("CP077 E1 — application and presentation", () => {
         assert.ok(after.some((m) => m.info.id === "R1"))
     })
 
-    it("T-11 real fork remaps author IDs; reduced carry renders compress calls full", async () => {
+    it("T-11 graph projection remaps author IDs; Core reduced-carry replacement is separately mapped", async () => {
+        // R47: normal arm is pure graph/cold. The deleted sidecar reduced-carry ARM
+        // is replaced by "R47 Core partial-unit negative" in host-v2-r47-fork-units:
+        // actual Core fork/lifecycle/read drops whole units without a phantom graph.
+        // R76 accounting tests cover copied-binding normalization/own credit. No
+        // claim that this projector is Core custody or that M3 degraded loss is waived.
         const f = fixture()
         await compress(f); await execute(f)
         const forked = await forkAndCold(f, f.raw)
         assert.equal(input(render(forked, forked.raw)).content.summary, cp)
         assert.equal((forked.state.outputAuthority.records[0] as any).authoredKey.partId, "child-p-compress-call")
-        const reduced = await forkAndCold(f, f.raw.filter((m) => m.info.id !== "R1"))
-        assert.equal(reduced.state.outputAuthority.records.length, 0)
-        assert.equal(input(render(reduced, reduced.raw)).content.summary, SUMMARY)
     })
 
     it("T-12 keyless legacy and degraded evidence cannot identify an author", async () => {
@@ -523,7 +525,7 @@ describe("CP077 E1 — application and presentation", () => {
         assert.ok(on.tools < off.tools, `on=${on.tools} off=${off.tools}`)
     })
 
-    it("T-16 prompt conditional renders both/each/neither and feature-off; production hooks supply the flag", async () => {
+    it("T-16 prompt conditional renders both/each/neither and feature-off; production renderer supplies the flag", async () => {
         for (const [compress, distill, enabled, expected] of [
             [true, true, true, "summary or distillation"], [true, false, true, "summary"],
             [false, true, true, "distillation"], [false, false, true, null], [true, true, false, null],
@@ -552,15 +554,12 @@ describe("CP077 E1 — application and presentation", () => {
                 assert.ok(prompt.includes(sentence), "exact shipped §6.2 sentence, including one-tool variants")
                 assert.equal(prompt.split(sentence).length - 1, 1)
             }
-            const sessions = new Map([[f.state.sessionId!, f.state]])
-            const output = { system: [] as string[] }
-            const hostClient: any = { session: { get: async () => ({ data: { id: f.state.sessionId } }),
-                messages: async () => ({ data: f.raw }) } }
-            await createSystemPromptHandler(sessions, f.logger, f.config, hostClient)(
-                { sessionID: f.state.sessionId!, model: { id: "gpt-5.5", providerID: "openai", limit: { context: 20_000, output: 1000 } } } as any, output)
-            assert.equal(output.system.join("\n").includes("Once applied, a "), expected !== null)
+            // R47: policy/flag assertions call the actual shared renderer, not v1 bootstrap.
+            f.state.resolvedMode = "optimize"
+            const output = renderIcmSystemPrompt(f.state, f.config)
+            assert.equal((output ?? "").includes("Once applied, a "), expected !== null)
             if (!enabled) {
-                await compressCallAndRenderOff(f, sessions, hostClient)
+                await compressCallAndRenderOff(f)
             }
         }
     })
@@ -722,10 +721,9 @@ describe("CP077 E1 — application and presentation", () => {
     })
 })
 
-async function compressCallAndRenderOff(f: ReturnType<typeof fixture>, sessions: any, hostClient: any) {
+async function compressCallAndRenderOff(f: ReturnType<typeof fixture>) {
     await compress(f); await execute(f)
-    f.config.snapshots = "off"
-    const output = { messages: structuredClone(f.raw) }
-    await createChatMessageTransformHandler(hostClient, sessions, f.logger, f.config)({}, output)
-    assert.equal(input(output.messages).content.summary, SUMMARY)
+    // The off-policy property belongs to applyManagement, which render() invokes directly.
+    // Core's composed presentation is separately witnessed in host-v2-applied-calls.
+    assert.equal(input(render(f, f.raw)).content.summary, SUMMARY)
 }

@@ -33,7 +33,6 @@ import { stepChronology } from "../lib/state/utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { regionGrantKey } from "../lib/messages/utils.js"
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import {
     asyncRegionKey,
     asyncRegionTargetFor,

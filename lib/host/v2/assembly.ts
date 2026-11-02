@@ -3,6 +3,7 @@ import type { Session } from "@opencode/schema/session"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
 import { createSessionState } from "../../state/state"
+import type { SessionState } from "../../state/types"
 import { applyEnrollmentContextAwarenessPolicy } from "../../enrollment"
 import { resolveRequestMode } from "../../request-mode"
 import { renderIcmSystemPrompt } from "../../hooks"
@@ -10,7 +11,7 @@ import { observeManagementTools } from "./management-capabilities"
 import { createActivationWarning } from "./operator"
 import type { ToastMessage } from "../notifications"
 import type { Activation } from "./activation"
-import type { ContextDomain, OwnerHooks, PreRenderFacts } from "./owner-contract"
+import type { ContextDomain, OwnerHooks, PreRenderFacts, LifecycleEvent, View } from "./owner-contract"
 import { createIcmV2Owner, type IcmV2OwnerSession } from "./owner"
 import type { IcmV2LifecycleReader } from "./lifecycle"
 import { createIcmV2RequestDriver, type IcmV2ContextEvent, type IcmV2PolicyRender } from "./request-driver"
@@ -21,13 +22,14 @@ import type { SelectAppliedCalls } from "./applied-call-policy"
 import { registerCompactDeliveryDefault } from "./model-defaults"
 import { subscribeOwnerEvents } from "./owner-events"
 import type { loadContextRuntime } from "./capability"
+import type { FloorFacts } from "./floor"
 
-/** The still-unbound Phase B services are required, not no-op production defaults. The
+/** Phase B services are required, not no-op production defaults. The
  * reconciler installs the transform-time figure, applies v1 policy and makes the one fresh
  * policy-view read on a management/checkpoint render. The floor counts the final request. */
 export interface IcmV2DriverServices {
     reader: IcmV2LifecycleReader<IcmV2OwnerSession>
-    accounting: Pick<OwnerHooks, "project" | "floor" | "prepared">
+    accounting: Pick<OwnerHooks, "project" | "floor" | "prepared"> & Partial<Pick<OwnerHooks, "preRender">>
     /** Preparation selection must resolve from current Core facts even before a cold
      * entry is published. No invented counter or empty suppression fallback. */
     select: SelectAppliedCalls
@@ -35,10 +37,21 @@ export interface IcmV2DriverServices {
     reconcile: (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession,
         observation: { isNewTurn: boolean }) => Promise<IcmV2PolicyRender>
     queueDropped: (sessionID: Session.ID, count: number) => void
+    floorFacts?: (sessionID: string) => FloorFacts | undefined
+    renderAfterFloor?: (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession) => Promise<IcmV2PolicyRender>
+    /** Derive the current preparation's counter/suppression operands before entry publication.
+     * The reconciler's measurement/lifetime is captured before this awaited work. */
+    prepareRestoreSelection?: (facts: PreRenderFacts) => Promise<void>
+    invalidateSelection?: (sessionID: Session.ID) => void
+    resetDelivery?: {
+        lifecycle: (event: LifecycleEvent, view: View, state: SessionState) => Promise<unknown>
+    }
+    forget?: (sessionID: Session.ID) => void
+    dispose?: () => void
 }
 
-/** Composition skeleton only: server.ts DOES NOT call this yet. Tests supply the missing
- * accounting/work-figure services. Every Core call uses this activation's plugin-bound ctx. */
+/** Operational composition, also used by the bounded fake fixtures. Every Core call uses
+ * this activation's plugin-bound context; tests must identify any substituted services. */
 export async function assembleIcmV2Driver(
     ctx: Pick<Context, "session" | "model" | "event"> & { readonly context: ContextDomain },
     activation: Activation,
@@ -88,6 +101,8 @@ export async function assembleIcmV2Driver(
         config, logger, getSlot, warn,
         synthetic: (input) => ctx.session.synthetic(input),
         accounting: services.accounting,
+        floorFacts: services.floorFacts,
+        reconcileAfterFloor: services.renderAfterFloor,
         appliedCalls: {
             preRender(facts, entry) {
                 return queueAppliedPreparation(facts, async () => {
@@ -107,16 +122,24 @@ export async function assembleIcmV2Driver(
             // Capture the measurement/lifetime before the CP-077 lane can wait.
             // The getter is resolved only for a successful watermark publication.
             const restore = appliedCalls.prepareRestore(facts, () => getSlot(facts.sessionID), cold)
-            return queueAppliedPreparation(facts, restore)
+            return queueAppliedPreparation(facts, async () => {
+                await services.prepareRestoreSelection?.(facts)
+                await restore()
+            })
         },
         observe: observation.seed,
+        reconcileResetInvoker: async (event, entry, view) => {
+            if (entry.policy) await services.resetDelivery?.lifecycle(event, view, entry.policy)
+        },
         observeLifecycle(event) {
             const entry = getSlot(event.sessionID)
             if (event.type === "release") {
                 appliedCalls.forget(event.sessionID)
                 driver.forget(event.sessionID)
+                services.forget?.(event.sessionID)
                 if (entry) observation.forget(entry)
             } else {
+                services.invalidateSelection?.(event.sessionID)
                 appliedCalls.invalidate(event.sessionID, event.type)
                 if (event.type === "revert") {
                     if (entry) driver.revert(event)
@@ -144,6 +167,7 @@ export async function assembleIcmV2Driver(
         appliedCalls.dispose()
         observation.dispose()
         preparations.clear()
+        services.dispose?.()
         const failed = outcomes.find((item) => item.status === "rejected")
         if (failed?.status === "rejected") throw failed.reason
     })()

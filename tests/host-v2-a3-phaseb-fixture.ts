@@ -1,0 +1,319 @@
+/** A3/C14 fixture, deliberately not a general host framework. Actual C0 presentation and
+ * assembly/service factory; the inbox/runner scheduling is a source-bounded simulation. */
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import type { Message, LLMRequest } from "@opencode/ai/effect"
+import { DateTime } from "effect"
+import { createFake, type Snapshot } from "../.c0/packages/core/test/acf/context/fake"
+import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { defaultConfig, deepCloneConfig } from "../lib/config"
+import { Activation } from "../lib/host/v2/activation"
+import { assembleIcmV2Driver } from "../lib/host/v2/assembly"
+import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
+import type { IcmV2ContextEvent } from "../lib/host/v2/request-driver"
+import type { ContextDomain, PreRenderFacts, Reading } from "../lib/host/v2/owner-contract"
+import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
+import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
+import { creditAfterReading } from "../lib/host/v2/accounting-facts"
+import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
+import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
+import { createCompressTool } from "../lib/tools/compress"
+import { createExecuteTool } from "../lib/tools/execute"
+import type { ManageToolContext } from "../lib/tools/types"
+import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
+
+export type Mode = "optimize" | "cyclic" | "compact"
+export type Carrier = "allow" | "refuse"
+export const model = facts().model
+export const usage = (total = 10000, reasoning = 0) => ({ input: total - 1, output: 1, reasoning,
+    cache: { read: 0, write: 0 } })
+export const tool = (id: string, text: string, name = "read", input: object = { path: "evidence.ts" }) => ({
+    type: "tool", id, name, state: { status: "completed", input, content: [{ type: "text", text }] },
+    time: { created: 200, completed: 201 },
+})
+export const initialInputs = () => [
+    { id: "msg_goal", type: "user", text: "Investigate the evidence", time: { created: 100 } },
+    { id: "msg_body", type: "assistant", agent: "build", model,
+        content: [{ type: "text", text: "Read primary evidence" }, tool("call_body", "primary recoverable evidence ".repeat(500))],
+        time: { created: 200, completed: 201 }, finish: "tool-calls" },
+    { id: "msg_spare", type: "assistant", agent: "build", model,
+        content: [tool("call_spare", "secondary recoverable evidence ".repeat(600))],
+        time: { created: 300, completed: 301 }, finish: "tool-calls" },
+    { id: "msg_reading", type: "assistant", agent: "build", model, content: [{ type: "text", text: "findings" }],
+        time: { created: 400, completed: 401 }, tokens: usage(), finish: "tool-calls" },
+]
+
+/** Independent v1-shaped INPUT encoder, never a policy oracle or v2-request adapter. The
+ * descriptors are chosen before either runtime runs. IDs/parts match v1's own vocabulary. */
+export function v1Input(input: any) {
+    if (["user", "synthetic"].includes(input.type)) return {
+        info: { id: input.id, sessionID: SESSION, role: "user", time: { ...input.time }, agent: "build",
+            model: { providerID: model.providerID, modelID: model.id },
+            ...(input.metadata?.stored_notice ? { notice: input.metadata.stored_notice } : {}) },
+        parts: [{ id: `prt_${input.id}`, type: "text", text: input.text,
+            ...(input.type === "synthetic" ? { synthetic: true } : {}) }],
+    }
+    assert.equal(input.type, "assistant", "the independent input encoder rejects unsupported kinds")
+    return { info: { id: input.id, sessionID: SESSION, role: "assistant", time: { ...input.time },
+        providerID: model.providerID, modelID: model.id, agent: "build", mode: "build",
+        ...(input.tokens ? { tokens: structuredClone(input.tokens) } : {}),
+        ...(input.finish ? { finish: input.finish } : {}), ...(input.error ? { error: input.error } : {}) },
+        parts: [{ id: `${input.id}#step-start`, type: "step-start" }, ...input.content.map((item: any, index: number) =>
+            item.type !== "tool" ? { id: `prt_${input.id}_${index}`, type: item.type, text: item.text } : {
+                id: `prt_${input.id}_${index}`, type: "tool", tool: item.name, callID: item.id, state: {
+                    status: item.state.status, input: structuredClone(item.state.input),
+                    output: item.state.content?.map((part: any) => part.text).join("\n\n") ?? "",
+                    title: "", metadata: item.state.metadata, time: { start: input.time.created, end: input.time.completed },
+                },
+            }), ...(input.time.completed === undefined ? [] : [{ id: `${input.id}#step-finish`, type: "step-finish",
+                reason: input.finish ?? "", tokens: input.tokens ?? { ...usage(1), output: 0 } }])] }
+}
+
+export function phaseTrace(state: any) {
+    return structuredClone({ mode: state.resolvedMode, activated: state.contextAwareness.activated,
+        checkpoint: state.assessmentCheckpointActive, checkpointSteps: state.assessmentStepCounter,
+        epoch: state.checkpointEpoch, management: state.contextAwareness.managementPhaseActive,
+        steps: state.stepsSinceManagement, cycles: state.contextAwareness.managementCycleCount,
+        reason: state.phaseReason, exit: state.lastExitTier, counter: state.accumulationCounter,
+        resets: state.resetCount, reset: state.resetActive, allPromoted: state.allPromoted,
+        checkpointLifetime: state.noticeDelivery.checkpoint, managementLifetime: state.noticeDelivery.management,
+        checkpointEvidence: state.noticeDelivery.checkpointEvidence, managementEvidence: state.noticeDelivery.managementEvidence })
+}
+export const texts = (messages: readonly Message[]) => messages.flatMap((message) => message.content
+    .flatMap((part) => part.type === "text" ? [part.text] : []))
+export const hash = (value: unknown) => createHash("sha256")
+    .update(typeof value === "string" || value instanceof Uint8Array ? value : JSON.stringify(value)).digest("hex")
+
+export async function createA3Fixture(options: {
+    mode?: Mode; carrier?: Carrier; sessionID?: typeof SESSION; snapshot?: Snapshot
+    initialTotal?: number
+    model?: PreRenderFacts["model"]
+    writeFault?: "throw" | "refuse"; floorFault?: "both" | "commit"
+    change?: (config: ReturnType<typeof deepCloneConfig>) => void
+} = {}) {
+    const model = options.model ?? facts().model
+    const config = deepCloneConfig(defaultConfig), sid = options.sessionID ?? SESSION
+    config.snapshots = "off"
+    config.compactionAuto = false
+    config.manageNotification = "off"
+    config.contextAwareness.mode = options.mode ?? "optimize"
+    config.contextAwareness.modelModes = {}
+    config.contextAwareness.accumulationInterval = { optimize: 3000, cyclic: 0, compact: 3000 }
+    config.contextAwareness.assessmentStepLimit = 3
+    config.contextAwareness.thresholds = { advisory: 0, managementPhase: 80, critical: 0 }
+    config.contextAwareness.stepProtection = 0
+    config.stepProtection.enabled = false
+    config.tools.settings.appliedCallPlaceholders = false
+    options.change?.(config)
+    const restoreBinding = setHostToolBinding(V2_HOST_BINDING)
+    const host = loadA3HostConversion()
+    const inputs: any[] = initialInputs().map((input) => input.type === "assistant" ? { ...input, model } : input)
+    if (options.initialTotal !== undefined) inputs[3] = { ...inputs[3], tokens: usage(options.initialTotal) }
+    const core = createFake(inputs.map((input, index) => ({ seq: index + 1, message: decodeRow(input) })),
+        { sessionID: sid, snapshot: options.snapshot,
+            budgets: { preRender: 2000, project: 2000, prepared: 2000, floor: 2000, lifecycle: 2000 } })
+    const calls = { view: 0, bodies: 0, allBodies: 0, readings: 0, reconcile: 0, afterFloor: 0 }
+    const logs: Array<{ level: string; message: string; data: any }> = [], commits: any[] = []
+    const logger: any = { forSession: () => logger, savePreparedRequest: async () => {},
+        ...Object.fromEntries(["info", "debug", "warn", "error"].map((level) => [level,
+            (message: string, data: any) => logs.push({ level, message, data })])) }
+    const poison = (batch: any) => ({ ...batch, records: [...batch.records, { id: `invalid_${batch.records[0]?.id}`,
+        kind: "replace", field: "tool.output", target: { messageID: "msg_absent", callID: "absent" }, value: "bad" }] })
+    const context: ContextDomain = { ...core.domain,
+        view: async (...args) => { calls.view++; return core.domain.view(...args) },
+        bodies: async (...args) => { calls.bodies++; if (args[1] === undefined) calls.allBodies++; return core.domain.bodies(...args) },
+        readings: async (...args) => { calls.readings++; return core.domain.readings(...args) },
+        commit: async (...args) => { commits.push(args[1]); return core.domain.commit(...args) },
+        register: async (input) => core.domain.register(!options.floorFault ? input : { ...input, hooks: {
+            ...input.hooks!, floor: async (f) => {
+                const offered = await input.hooks!.floor(f)
+                return { ...offered, ...(offered.commit ? { commit: poison(offered.commit) } : {}),
+                    ...(offered.fallback && options.floorFault === "both" ? { fallback: poison(offered.fallback) } : {}) }
+            },
+        } }),
+    }
+    const writes: Array<{ key: string; text: string; row?: string }> = []
+    const inbox = new Map<string, { id: string; text: string; promoted: boolean }>()
+    const hooks = new Map<string, (event: any) => Promise<void>>()
+    let services!: ReturnType<typeof createIcmV2DriverServices>
+    let runtime!: NonNullable<Awaited<ReturnType<typeof assembleIcmV2Driver>>>
+    const ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
+    const activation = new Activation()
+    runtime = (await assembleIcmV2Driver({ context, session: {
+        hook: async (name: string, callback: any) => { hooks.set(name, callback); return { async dispose() {} } },
+        synthetic: async (input: any) => {
+            const key = input.metadata.stored_notice.key
+            writes.push({ key, text: input.text, row: runtime?.owner.sessions.get(sid)?.policy?.requestContext.responseID })
+            if (options.writeFault === "throw") throw new Error("injected synthetic writer failure")
+            if (options.writeFault === "refuse") return { id: "" }
+            const prior = inbox.get(key)
+            if (prior) return { id: prior.id, kind: prior.promoted ? "stored" : "waiting" }
+            const item = { id: `msg_a3_notice_${core.drive.snapshot().clock}_${writes.length}`, text: input.text, promoted: false }
+            inbox.set(key, item)
+            return { id: item.id, kind: "waiting" }
+        },
+    } as any, model: { transform: async () => ({ async dispose() {} }) } as any,
+    event: { subscribe: ({ signal }: { signal: AbortSignal }) => (async function* () {
+        await new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }))
+    })() } as any }, activation, { config, logger, toast: async () => {}, isSubagent: async () => false,
+        services: (getSlot) => {
+            services = createIcmV2DriverServices({ context, getSlot, config, logger, ordinaryCounters,
+                applied: (session, plan, revision, restoration) => {
+                    if (plan && revision !== undefined) runtime.appliedCalls.applied(session, plan, revision, restoration)
+                }, queueDropped: (_session, count) => logger.info("A3 queue dropped", { count }) })
+            return { ...services,
+                reconcile: (...args) => { calls.reconcile++; return services.reconcile(...args) },
+                renderAfterFloor: (...args) => { calls.afterFloor++; return services.renderAfterFloor(...args) } }
+        },
+    }))!
+    assert.ok(runtime, "real assembly must install; missing assembly cannot pass")
+    let carrier = options.carrier ?? "refuse", inputLimit = 1_000_000, previous: string | undefined
+    const baseFacts = (): PreRenderFacts => ({ ...facts(core.drive.snapshot().revision), sessionID: sid, model,
+        apiModelID: model.id, notices: { requestOnly: carrier, source: "user" },
+        capacity: { context: 1_000_000, input: inputLimit, output: 0, auto: false, buffer: 0, ceiling: inputLimit } })
+    await core.drive.enroll(baseFacts())
+    if (!options.snapshot) {
+        await core.drive.prepared({ sessionID: sid, assistantMessageID: "msg_reading" as any, attempt: 0,
+            revision: core.drive.snapshot().revision, boundary: model, request: { system: [], messages: [], tools: [] } as any })
+        // A genuine forward preparation after publication establishes the API identity too.
+        // Otherwise alias:null -> observed API is a legitimate currency-zeroing event, not
+        // lost checkpoint growth. This is the same producer path as ordinary later rows.
+        const initialReading = (await core.domain.readings(sid, {})).at(-1)!
+        await core.drive.preRender({ ...baseFacts(), reading: initialReading })
+        await core.drive.prepared({ sessionID: sid, assistantMessageID: "msg_reading" as any, attempt: 0,
+            revision: core.drive.snapshot().revision, boundary: model, request: { system: [], messages: [], tools: [] } as any })
+    }
+    const append = (input: any) => {
+        const seq = core.drive.snapshot().clock + 1
+        const row = { seq, message: decodeRow({ time: { created: seq * 100 }, ...input }) }
+        core.drive.append(row)
+        return row
+    }
+    const promote = () => {
+        for (const [key, item] of inbox) if (!item.promoted) {
+            append({ id: item.id, type: "synthetic", text: item.text,
+                metadata: { stored_notice: { producer: "icm", key, kind: "event" } } })
+            item.promoted = true
+        }
+    }
+    const reading = async () => (await core.domain.readings(sid, {})).at(-1)
+    const prepare = async (id: string, attempt = 0, extra: {
+        promote?: boolean; reading?: Reading | null; finish?: boolean
+        mutate?: (request: Omit<LLMRequest, "messages"> & { messages: Message[] }, sources: Map<Message, any>) => void
+        preparedIdentity?: { row?: string; attempt?: number }
+    } = {}) => {
+        if (extra.promote ?? previous !== id) promote()
+        previous = id
+        const f = { ...baseFacts(), reading: extra.reading === null ? undefined : extra.reading ?? await reading() }
+        await core.drive.preRender(f)
+        assert.equal(core.drive.status(), "active", `real C0 preRender failed: ${JSON.stringify(logs.slice(-3))}`)
+        const presented = core.drive.present({}, model)
+        const converted = host.convert(presented.rows.map((row) => row.message), core.drive.snapshot().rows.map((row) => row.message),
+            presented.labels, model)
+        const peer = { type: "text" as const, text: "Core instructions", metadata: {
+            experimental: { instructions: [{ key: "core", text: "Core instructions" }] } } }
+        const event: IcmV2ContextEvent = { sessionID: sid, assistantMessageID: id as any, agent: f.agent, model,
+            notices: f.notices, tools: Object.fromEntries(["prune", "compress", "extract-distill", "execute-management"]
+                .map((name) => [name, { description: name, input: { type: "object" as const } }])),
+            messages: converted.messages, system: [peer], tail: [] }
+        const identities = [...event.messages], before = JSON.stringify(event.messages)
+        await hooks.get("context")!(event)
+        assert.equal(JSON.stringify(event.messages), before, "ICM does not mutate/re-convert the peer's canonical objects")
+        event.messages.forEach((message, index) => assert.equal(message, identities[index]))
+        assert.equal(event.system[0], peer)
+        assert.equal(event.system.length, 2, "actual system prompt appended once")
+        if (carrier === "refuse") assert.deepEqual(event.tail, [])
+        const final = host.finish([...event.messages, ...event.tail!], presented.labels, converted.sources)
+        const request = { system: event.system, messages: final.messages, tools: [] } as unknown as Omit<LLMRequest, "messages"> & { messages: Message[] }
+        extra.mutate?.(request, final.sources)
+        // Core exposes ONLY surviving canonical identities, never a ghost map after another hook.
+        const sources = new Map(request.messages.flatMap((message) => {
+            const source = final.sources.get(message); return source ? [[message, source] as const] : []
+        }))
+        const input = { ...f, revision: core.drive.snapshot().revision, assistantMessageID: id as any, attempt, request, sources }
+        const projection = await core.drive.project(input)
+        assert.ok(projection, `actual project failed: ${JSON.stringify(logs.slice(-3))}`)
+        const preparedInput = { sessionID: sid, assistantMessageID: (extra.preparedIdentity?.row ?? id) as any,
+            attempt: extra.preparedIdentity?.attempt ?? attempt, revision: core.drive.snapshot().revision,
+            boundary: model, request }
+        const prepared = extra.finish === false ? undefined : await core.drive.prepared(preparedInput)
+        if (extra.finish !== false) assert.ok(prepared)
+        assert.equal(core.drive.status(), "active", `actual prepared failed: ${JSON.stringify(logs.slice(-3))}`)
+        return { event, f, request, sources, projection, prepared, preparedInput, labels: presented.labels,
+            rows: presented.rows, tail: texts(event.tail!), trace: phaseTrace(runtime.owner.sessions.get(sid)!.policy!) }
+    }
+    const state = () => services.getState(sid)
+    const entry = () => runtime.owner.sessions.get(sid)!
+    const invocation = (messageID: string, callID: string) => ({ sessionID: sid, messageID, callID,
+        agent: "build", abort: new AbortController().signal, metadata() {}, ask: async () => {} } as any)
+    const toolContext: ManageToolContext = { config, logger, workingDirectory: "", getState: services.getState,
+        client: { session: { messages: async () => { throw new Error("A3 forbids the v1 SDK on the actual side") } },
+            tui: { showToast: async () => {} } } as any,
+        readPolicyView: services.toolBridge.readPolicyView, commitPolicyGraph: services.toolBridge.commitPolicyGraph }
+    return { core, context, runtime, services, config, calls, commits, logs, writes, inbox, host, sid, state, entry, activation,
+        append, promote, reading, prepare, invocation, toolContext,
+        carrier: (value: Carrier) => { carrier = value }, window: (value: number) => { inputLimit = value },
+        /** Diagnostic metadata only. Public Core facts are sampled independently of
+         * the live accounting cache, so a cold-seed omission cannot hide in the latter. */
+        async accountingWitness() {
+            const view = await core.domain.view(sid, { presented: false, bodies: true, boundary: model })
+            const readings = await core.domain.readings(sid, {})
+            const slot = runtime.owner.sessions.get(sid), live = slot?.policy, facts = slot?.accounting
+            const frame = slot?.policy ? services.accounting.getFrame(sid) : undefined
+            const currencies = live?.ordinaryCounterEpoch ? [activeOrdinaryCounter(live).profileId, frame?.counter.kind]
+                .filter((kind, index, values) => kind && values.indexOf(kind) === index) as string[] : []
+            return structuredClone({
+                public: { snapshot: core.drive.snapshot(), readings, view },
+                accounting: facts ? { expectedRevision: facts.expectedRevision, presentationRevision: facts.presentationRevision,
+                    prunedThrough: facts.prunedThrough, commits: [...facts.commits.values()],
+                    credits: currencies.map((counter) => ({ counter,
+                        value: creditAfterReading(facts, readings.at(-1), counter) })) } : null,
+                policy: live ? { D: live.contextAwareness.lastTokenCount, counter: live.accumulationCounter,
+                    anchor: live.accumulationAnchor, needsDerive: live.accumulationNeedsDerive,
+                    provenance: live.contextAwareness.lastTokenCountProvenance,
+                    heldBaseline: live.contextAwareness.postManagementBaseline,
+                    ordinaryIdentity: live.ordinaryReadingIdentity, epoch: live.ordinaryCounterEpoch,
+                    acceptedBinding: live.acceptedReadingBinding } : null,
+                frame: frame ? { reading: frame.reading, anchorIndex: frame.view.anchorIndex,
+                    figure: frame.figure, counter: frame.counter.kind, projection: frame.projection } : null,
+            })
+        },
+        async complete(id: string, total?: number, content: any[] = [{ type: "text", text: "processed" }], extra: any = {}) {
+            const prior = core.drive.snapshot().rows.find((row) => row.message.id === id)
+            const created = prior ? DateTime.toEpochMillis(prior.message.time.created) : (core.drive.snapshot().clock + 1) * 100
+            const input = { id, type: "assistant", agent: "build", model, content, finish: "tool-calls",
+                time: { created, completed: Math.max(created + 1, (core.drive.snapshot().clock + 1) * 100 + 1) },
+                ...extra, ...(total === undefined ? {} : { tokens: usage(total) }) }
+            if (prior) Object.assign(prior.message, decodeRow(input))
+            else append(input)
+            return input
+        },
+        async stage(summary = "The primary evidence establishes the needed facts.", target = "msg0001", suffix = "") {
+            const args = { topic: "primary evidence", content: { startId: target, endId: target, summary } }
+            const id = `msg_stage${suffix}`, call = `call_stage${suffix}`
+            await prepare(id) // the invoking row earns real prepared-model provenance before its tool runs
+            append({ id, type: "assistant", agent: "build", model,
+                time: { created: (core.drive.snapshot().clock + 1) * 100, completed: (core.drive.snapshot().clock + 1) * 100 + 1 },
+                content: [tool(call, "staged", "compress", args)], finish: "tool-calls" })
+            const result = await createCompressTool(toolContext).execute(args, invocation(id, call))
+            assert.equal(state().stagedOps.length, 1, `real staging did not admit work: ${result}`)
+            return { args, result, operation: state().stagedOps[0] }
+        },
+        async execute(suffix = "") {
+            const id = `msg_execute${suffix}`, call = `call_execute${suffix}`
+            await prepare(id)
+            append({ id, type: "assistant", agent: "build", model,
+                content: [{ type: "tool", id: call, name: "execute-management",
+                    state: { status: "running", input: {}, metadata: {} }, time: { created: (core.drive.snapshot().clock + 1) * 100 } }] })
+            return createExecuteTool(toolContext).execute({}, invocation(id, call))
+        },
+        async floor(step: Awaited<ReturnType<typeof prepare>>, mode: "prepare" | "late" = "prepare") {
+            return core.drive.floor({ sessionID: sid, revision: core.drive.snapshot().revision, projected: step.projection.figure,
+                tailSeq: core.drive.snapshot().rows.at(-1)!.seq,
+                ...(mode === "late" ? { mode, target: step.projection.figure, rejected: { message: "fixture provider rejection" } } : { mode }) })
+        },
+        close: async () => { try { await runtime.dispose() } finally { restoreBinding() } },
+    }
+}
+
+export type A3Fixture = Awaited<ReturnType<typeof createA3Fixture>>

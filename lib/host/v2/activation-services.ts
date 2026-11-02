@@ -1,0 +1,256 @@
+import type { Context } from "@opencode-v2/plugin"
+import type { Session } from "@opencode/schema/session"
+import type { PluginConfig } from "../../config"
+import { hostToolPermissions } from "../../config"
+import type { Logger } from "../../logger"
+import type { WithParts } from "../../state/types"
+import {
+    createPruneTool,
+    createDistillTool,
+    createCompressTool,
+    createExecuteTool,
+} from "../../tools"
+import { createIcmIpcServer } from "../../ipc-server"
+import { createOrdinaryCounterRegistry } from "../../accounting/registry"
+import { LEGACY_BODY_COUNTER } from "../../accounting/legacy-body-counter"
+import { setHostToolBinding, V2_HOST_BINDING } from "../tool-binding"
+import type { NotificationSink, ToastMessage } from "../notifications"
+import type { Activation } from "./activation"
+import type { ContextDomain } from "./owner-contract"
+import { INACTIVE_REPORT, type loadContextRuntime } from "./capability"
+import { assembleIcmV2Driver } from "./assembly"
+import { createIcmV2DriverServices, type IcmV2ComposedDriverServices } from "./driver-services"
+import { createIcmV2CommandServices } from "./command-services"
+import { createOperatorOutput } from "./operator"
+import { registerManagementTools } from "./tools"
+import { createShellEnvironment, shellMayReceiveIpc } from "./shell"
+
+// Multiple Location activations share this semantic table. Restore only after the last
+// operational activation drains; importing the module changes no binding.
+let bindingUsers = 0
+let restoreBinding: (() => void) | undefined
+function acquireBinding() {
+    if (bindingUsers++ === 0) restoreBinding = setHostToolBinding(V2_HOST_BINDING)
+    let released = false
+    return () => {
+        if (released) return
+        released = true
+        if (--bindingUsers === 0) {
+            restoreBinding?.()
+            restoreBinding = undefined
+        }
+    }
+}
+
+/** Only methods retained tools/notifications consume. No v1 SDK, hydration or sidecar. */
+export interface IcmV2KernelClient {
+    notifications: NotificationSink
+    session: {
+        messages(input: { path: { id: string } }): Promise<WithParts[]>
+        prompt(input: {
+            path: { id: string }
+            body: { parts: Array<{ type: string; text?: string; ignored?: boolean }> }
+        }): Promise<void>
+    }
+    tui: { showToast(input: { body: ToastMessage }): Promise<void> }
+}
+
+/** One real owner registration, then native tools/IPC. Test injection replaces ONLY the
+ * constructor, never an operational counter or no-op bridge in server.ts. */
+export async function activateIcmV2Services(
+    ctx: Context,
+    options: {
+        activation: Activation
+        config: PluginConfig
+        logger: Logger
+        cli: string
+        shim: string
+        reportInactive(message: string): Promise<void>
+        toast(body: ToastMessage): Promise<void>
+        createServices?: typeof createIcmV2DriverServices
+        loadRuntime?: typeof loadContextRuntime
+    },
+) {
+    const { activation, config, logger } = options
+    let assembly: Awaited<ReturnType<typeof assembleIcmV2Driver>>
+    let services: IcmV2ComposedDriverServices | undefined
+    let output: Awaited<ReturnType<typeof createOperatorOutput>> | undefined
+    let ipc: ReturnType<typeof createIcmIpcServer> | undefined
+    let tools: Awaited<ReturnType<typeof registerManagementTools>> | undefined
+    let shell: { dispose(): Promise<void> } | undefined
+    let releaseBinding: (() => void) | undefined
+    let closing: Promise<void> | undefined
+    const dispose = () =>
+        (closing ??= (async () => {
+            activation.close()
+            const errors: unknown[] = []
+            for (const resource of [tools, shell]) {
+                try {
+                    await resource?.dispose()
+                } catch (error) {
+                    errors.push(error)
+                }
+            }
+            try {
+                ipc?.stop()
+            } catch (error) {
+                errors.push(error)
+            }
+            try {
+                if (assembly) await assembly.dispose()
+                else await activation.dispose()
+            } catch (error) {
+                errors.push(error)
+            } finally {
+                releaseBinding?.()
+                try {
+                    await output?.dispose()
+                } catch (error) {
+                    errors.push(error)
+                }
+            }
+            if (errors.length) throw errors[0]
+        })())
+    if (!config.enabled) {
+        await dispose()
+        return { dispose }
+    }
+    const context = (ctx as Context & { context?: ContextDomain }).context
+    if (typeof context?.register !== "function") {
+        try {
+            await options.reportInactive(INACTIVE_REPORT)
+        } finally {
+            await dispose()
+        }
+        return { dispose }
+    }
+    try {
+        const ordinaryCounters = await createOrdinaryCounterRegistry({
+            legacyCounter: LEGACY_BODY_COUNTER,
+            logger,
+        })
+        assembly = await assembleIcmV2Driver({ ...ctx, context }, activation, {
+            config,
+            logger,
+            toast: options.toast,
+            loadRuntime: options.loadRuntime,
+            isSubagent: async (sessionID) => !!(await ctx.session.get({ sessionID })).parentID,
+            services: (getSlot) => {
+                services = (options.createServices ?? createIcmV2DriverServices)({
+                    context,
+                    getSlot,
+                    config,
+                    logger,
+                    ordinaryCounters,
+                    applied: (id, plan, revision, restoration) => {
+                        // A kernel-only accounting adoption has no CP-077 plan to reconcile.
+                        if (!plan || revision === undefined) return
+                        if (!assembly)
+                            throw new Error("ICM application reconciler is not installed")
+                        assembly.appliedCalls.applied(id, plan, revision, restoration)
+                    },
+                    queueDropped: (sessionID, count) =>
+                        logger
+                            .forSession(sessionID)
+                            .warn("Queue discarded on lifecycle reconciliation", { count }),
+                })
+                return services
+            },
+        })
+        if (!assembly || !services) throw new Error("ICM operational services were not assembled")
+        releaseBinding = acquireBinding()
+        output = await createOperatorOutput(ctx)
+        const native = createIcmV2CommandServices({
+            context,
+            getSlot: (id) => assembly!.owner.sessions.get(id),
+            config,
+            logger,
+            activation,
+        })
+        const client: IcmV2KernelClient = {
+            notifications: output.notices,
+            session: {
+                messages: ({ path }) => native.readMessages(path.id),
+                // Retained ignored notification output is operator-only, not session input.
+                prompt: async ({ path, body }) => {
+                    if (body.parts.some((part) => part.type !== "text" || part.ignored !== true))
+                        throw new Error("ICM operator report received non-notification content")
+                    await output!.notices.report(
+                        path.id,
+                        body.parts.map((part) => part.text ?? "").join("\n"),
+                    )
+                },
+            },
+            tui: { showToast: ({ body }) => output!.notices.toast(null, body) },
+        }
+        const toolContext = {
+            client,
+            getState: (id: string) => services!.getState(id),
+            config,
+            logger,
+            workingDirectory: ctx.location.directory,
+            ...services.toolBridge,
+        }
+        tools = await registerManagementTools(
+            ctx,
+            {
+                prune: {
+                    effect: config.tools.prune.permission,
+                    tool: createPruneTool(toolContext),
+                },
+                "extract-distill": {
+                    effect: config.tools.distill.permission,
+                    tool: createDistillTool(toolContext),
+                },
+                compress: {
+                    effect: config.tools.compress.permission,
+                    tool: createCompressTool(toolContext),
+                },
+                "execute-management": {
+                    effect: hostToolPermissions(config.tools)["execute-management"] ?? "deny",
+                    tool: createExecuteTool(toolContext),
+                },
+            },
+            () => !activation.closed,
+            (_id, work) => activation.track(work()),
+        )
+        ipc = createIcmIpcServer({
+            client,
+            config,
+            logger,
+            activation,
+            native,
+            runSession: (_id, work) => activation.track(work()),
+        })
+        const env = createShellEnvironment(
+            {
+                url: ipc.url,
+                token: ipc.token,
+                runtime: process.execPath,
+                cli: options.cli,
+                shim: options.shim,
+            },
+            (event) =>
+                shellMayReceiveIpc(event, (id) => {
+                    const slot = assembly!.owner.sessions.get(id as Session.ID)
+                    return !activation.closed && !!slot?.policy && !slot.released
+                }),
+        )
+        shell = await ctx.shell.hook("create.before", env)
+        return { dispose, assembly, services, client, ipc }
+    } catch (error) {
+        await dispose().catch((cleanupError) =>
+            logger.error("ICM setup cleanup failed", { error: String(cleanupError) }),
+        )
+        if (
+            error &&
+            typeof error === "object" &&
+            "_tag" in error &&
+            error._tag === "ContextApiIncompatible"
+        ) {
+            await options.reportInactive(INACTIVE_REPORT)
+            return { dispose }
+        }
+        throw error
+    }
+}

@@ -4,7 +4,7 @@
  */
 import { registerHooks } from "node:module"
 import { readFileSync } from "node:fs"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { relative, resolve } from "node:path"
 import { execFileSync } from "node:child_process"
 import ts from "typescript"
@@ -71,6 +71,20 @@ if (mode === "v6") {
 }
 let hits = 0
 registerHooks({
+    // R47 deletes current host modules. The independent old producer still resolves its
+    // own pinned paths; no on-disk compatibility runtime or current-source fallback.
+    resolve(specifier, context, nextResolve) {
+        if (mode !== "v6" || !specifier.startsWith(".") || !context.parentURL?.startsWith("file:")) {
+            return nextResolve(specifier, context)
+        }
+        const path = fileURLToPath(new URL(specifier, context.parentURL))
+        const rel = relative(root, path).replaceAll("\\", "/").replace(/\.js$/, ".ts")
+        const historical = rel.endsWith(".ts") ? rel : `${rel}.ts`
+        if (historicalPaths.has(historical)) {
+            return { url: pathToFileURL(resolve(root, historical)).href, shortCircuit: true }
+        }
+        return nextResolve(specifier, context)
+    },
     load(url, context, nextLoad) {
         if (!url.startsWith("file:")) return nextLoad(url, context)
         const path = fileURLToPath(url)

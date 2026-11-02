@@ -20,7 +20,8 @@ import {
     injectedModernRegistry,
     INJECTED_OPUS_IDENTITY as IDENTITY,
 } from "./cp058-injected-modern-registry.js"
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
+import { harness, row, id } from "./host-v2-services-fixture"
+import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 
 const lengthCounter: any = {
     profileId: "test-length",
@@ -287,10 +288,14 @@ describe("CP-ctx-067 T23 — fixed survives a real restore through the existing 
         assert.doesNotMatch(system, /unavailable/)
         assert.match(system, /5K tokens/)
     })
-    it("T23: the real transform routes the withheld-tier line to the session logger", async () => {
-        const f = productionFixture()
+    it("T23: actual v2 services route the withheld-tier line to the session logger", async () => {
+        const h = await harness()
+        try {
+        await h.prepare()
+        await h.driver.context(h.event("warm-logger"))
         const root: string[] = [],
             scoped: string[] = []
+        const sessions: string[] = []
         const scope: any = {
             debug: (m: string) => scoped.push(m),
             info: (m: string) => scoped.push(m),
@@ -298,35 +303,35 @@ describe("CP-ctx-067 T23 — fixed survives a real restore through the existing 
             error: (m: string) => scoped.push(m),
             forSession: () => scope,
         }
-        const logger: any = {
+        Object.assign(h.logger, {
             debug: (m: string) => root.push(m),
             info: (m: string) => root.push(m),
             warn: (m: string) => root.push(m),
             error: (m: string) => root.push(m),
-            forSession: () => scope,
-        }
-        const earlier = message("first-reading", 1.5, [text("first-text", "reply")])
-        ;(earlier.info as any).modelID = "different-model"
-        ;(earlier.info as any).tokens = {
+            forSession: (session: string) => { sessions.push(session); return scope },
+        })
+        // An earlier usage-bearing row has no Core preparation binding. Actual
+        // fixed-tier screening must withhold it, rather than assume its basis.
+        h.core.drive.append(row(1.5, "first-reading", "assistant", { content: [{ type: "text", text: "earlier reply" }], tokens: {
             input: 5000,
             output: 100,
             reasoning: 0,
             cache: { read: 0, write: 0 },
-        }
-        f.raw.splice(1, 0, earlier)
-        f.state.managementPhaseActiveLastStep = true
-        f.config.snapshots = "off"
-        await createChatMessageTransformHandler(
-            f.context.client,
-            new Map([[f.state.sessionId!, f.state]]),
-            logger,
-            f.config,
-        )({}, { messages: structuredClone(f.raw) })
-        assert.ok(
-            scoped.includes("Context usage updated"),
-            "positive control: this transform used the session logger",
-        )
+        } }))
+        const state = h.owner.sessions.get(SESSION)!.policy!
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseActiveLastStep = true
+        state.contextAwareness.managementPhaseShown = true
+        await h.prepare()
+        const event = h.event("native-logger")
+        event.messages.splice(1, 0, { id: id("first-reading"), role: "assistant", content: [{ type: "text", text: "earlier reply" }] })
+        await h.driver.context(event)
+        // R47 retired the v1 transform's "Context usage updated" positive control.
+        // Native replacement is the real driver-services.ts render producer and
+        // its actual forSession call, not a copied logger statement in a helper.
+        assert.ok(sessions.includes(SESSION), "actual native producer requested the session logger")
         assert.ok(scoped.includes("Topology fixed tier withheld"))
         assert.ok(!root.includes("Topology fixed tier withheld"))
+        } finally { await h.close() }
     })
 })

@@ -12,7 +12,6 @@ export interface V2Source {
         description?: string
         metadata?: Record<string, unknown>
         nativeWindow?: boolean
-        reasoningAsText?: boolean
         reasoningDropped?: boolean
         textPartID?: string
     }

@@ -1,13 +1,12 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { hostSessionClient } from "./host-session-fixture.js"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 
 import { loadPrompt, renderSystemPrompt, type ToolFlags } from "../lib/prompts/index.js"
 import { defaultConfig } from "../lib/config.js"
-import { createSystemPromptHandler } from "../lib/hooks.js"
+import { renderIcmSystemPrompt } from "../lib/hooks.js"
 import { createSessionState } from "../lib/state/state.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
@@ -154,8 +153,8 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
         assert.equal(rendered.includes("Only compound refs in this list are valid"), false)
     })
 
-    it("derives the flags at the production hook by Task membership, not C-list non-emptiness", async () => {
-        const renderThroughHook = async (
+    it("derives the flags at the production renderer by Task membership, not C-list non-emptiness", async () => {
+        const renderThroughKernel = async (
             compressProtectedTools: string[],
             promotionEnabled: boolean,
         ): Promise<string> => {
@@ -165,36 +164,12 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
             const state: any = createSessionState()
             state.agentName = "test-agent"
             state.modelId = "test-model"
-            const logger: any = {
-                info() {},
-                debug() {},
-                warn() {},
-                error() {},
-                forSession() {
-                    return this
-                },
-            }
-            const output = { system: ["ordinary base system"] }
-            await createSystemPromptHandler(
-                new Map([["ses_l7a", state]]),
-                logger,
-                config,
-                hostSessionClient([]),
-            )(
-                {
-                    sessionID: "ses_l7a",
-                    model: {
-                        id: "test-model",
-                        providerID: "test-provider",
-                        limit: { context: 200_000, output: 16_000 },
-                    },
-                },
-                output,
-            )
-            return output.system.join("\n")
+            // R47: flag derivation is the renderer's contract, not v1 hydration.
+            state.resolvedMode = "optimize"
+            return renderIcmSystemPrompt(state, config)!
         }
 
-        const customOnly = await renderThroughHook(["custom"], false)
+        const customOnly = await renderThroughKernel(["custom"], false)
         assert.equal(customOnly.includes(TASK_ANCHOR_SENTENCE), false)
         assert.equal(customOnly.includes(TASK_PROMOTE_SENTENCE), false)
         assert.equal(
@@ -204,14 +179,14 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
             false,
         )
 
-        const taskProtected = await renderThroughHook(["custom", "task"], true)
+        const taskProtected = await renderThroughKernel(["custom", "task"], true)
         assert.ok(
             taskProtected.includes(TASK_ANCHOR_SENTENCE),
             "membership is the positive control",
         )
         assert.ok(taskProtected.includes(TASK_PROMOTE_SENTENCE), "E=true is the positive control")
 
-        const taskProtectedPromotionDisabled = await renderThroughHook(["task"], false)
+        const taskProtectedPromotionDisabled = await renderThroughKernel(["task"], false)
         assert.ok(
             taskProtectedPromotionDisabled.includes(TASK_ANCHOR_SENTENCE),
             "C and E are derived independently",

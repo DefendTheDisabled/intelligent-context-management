@@ -1,0 +1,200 @@
+[
+    {
+        "id": "native-repair-new-row-presentation-generation",
+        "file": "lib/host/v2/request-driver.ts",
+        "from": "state.transformGeneration++",
+        "to": "void state.transformGeneration",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: failed new-row capture retires coordinates and enumeration, while retries spend no generation or step$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-new-row-retires-stale-observation",
+        "file": "lib/host/v2/request-driver.ts",
+        "from": "state.transformGeneration++\n            state.observationSpine = null",
+        "to": "state.transformGeneration++\n            void state.observationSpine",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: failed new-row capture retires coordinates and enumeration, while retries spend no generation or step$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-protection-once-per-live-entry",
+        "file": "lib/host/v2/request-driver.ts",
+        "from": "if (!state.protectionConfigLogged) {",
+        "to": "if (true) {",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: first-use effective protection is session-routed and quiet requests do not republish it$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-protection-record-consumes-live-latch",
+        "file": "lib/host/v2/request-driver.ts",
+        "from": "state.protectionConfigLogged = true",
+        "to": "void state.protectionConfigLogged",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: first-use effective protection is session-routed and quiet requests do not republish it$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-protection-session-routing",
+        "file": "lib/host/v2/request-driver.ts",
+        "from": "logger(event.sessionID).debug(\"Protection (effective)\", {",
+        "to": "options.logger.debug(\"Protection (effective)\", {",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: first-use effective protection is session-routed and quiet requests do not republish it$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-flat-projection-publisher",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "logger.forSession(input.sessionID).debug(\"Overflow projection\", {",
+        "to": "void ({",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: flat overflow diagnostics describe the already-computed current frame, not an earlier request$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-projection-presence-before-log",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "if (frame?.request === input.request && frame.projection) {\n            const projection = frame.projection",
+        "to": "if (frame?.request === input.request) {\n            const projection = frame.projection!",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: flat overflow diagnostics describe the already-computed current frame, not an earlier request$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-projection-components-are-flat",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "...projection.components,",
+        "to": "components: projection.components,",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: flat overflow diagnostics describe the already-computed current frame, not an earlier request$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-projection-logs-current-N-not-base",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "nextRequestEstimate: frame.figure,",
+        "to": "nextRequestEstimate: projection.components.baseTokens,",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: flat overflow diagnostics describe the already-computed current frame, not an earlier request$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-projection-session-routing",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "logger.forSession(input.sessionID).debug(\"Overflow projection\", {",
+        "to": "logger.debug(\"Overflow projection\", {",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: flat overflow diagnostics describe the already-computed current frame, not an earlier request$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-floor-suffix-retires-coordinate",
+        "file": "lib/host/v2/request-driver.ts",
+        "from": "state.presentationCoordinate = null",
+        "to": "void state.presentationCoordinate",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: failed accepted-floor suffix retires the old observation without advancing the row generation$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-floor-suffix-retires-observation",
+        "file": "lib/host/v2/request-driver.ts",
+        "from": "state.presentationCoordinate = null\n            state.observationSpine = null",
+        "to": "state.presentationCoordinate = null\n            void state.observationSpine",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: failed accepted-floor suffix retires the old observation without advancing the row generation$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-admission-uses-raw-evidence",
+        "file": "lib/host/v2/accounting.ts",
+        "from": "return source ? [source] : []",
+        "to": "return source ? [{ ...message, host: source.host }] : []",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: actual converted Core-labelled callback reaches the floor without weakening raw source admission$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-raw-proof-does-not-certify-current-edit",
+        "file": "lib/host/v2/accounting.ts",
+        "from": "shownPart.text !== clean(rawPart.text)",
+        "to": "false",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: raw callback provenance rejects a co-tenant body edit and a later raw-source change$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-source-echo-prediction",
+        "file": "lib/host/v2/accounting.ts",
+        "from": "const clean = slot.accounting?.template?.template ? stripIcmMessageIdTags : (text: string) => text",
+        "to": "const clean = (text: string) => text",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: actual converted Core-labelled callback reaches the floor without weakening raw source admission$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-current-span-not-raw-offset",
+        "file": "lib/host/v2/accounting.ts",
+        "from": "bodyEnd: shownPart.text.length - clean(rawPart.text.slice(outcome.value.bodyEnd)).length,",
+        "to": "bodyEnd: outcome.value.bodyEnd,",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: actual converted Core-labelled callback reaches the floor without weakening raw source admission$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-census-forwards-native-row-evidence",
+        "file": "lib/messages/context-observation.ts",
+        "from": "matchCallbackEnvelope(text, verdict.childSessionId, verdict.state as any, message.host?.row)",
+        "to": "matchCallbackEnvelope(text, verdict.childSessionId, verdict.state as any)",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: actual Native callback census owns its body, while the legacy-only matcher stays negative$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-census-native-adapter-dispatch",
+        "file": "lib/messages/async-task-return.ts",
+        "from": "return nativeCallbackSpan({\n            ...row,\n            description: typeof row.description === \"string\" ? stripIcmMessageIdTags(row.description) : row.description,\n            metadata: { ...row.metadata, childID: childSessionId },\n        }, text)",
+        "to": "return null",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: the optional census row adapts only matching Native evidence and leaves the legacy grammar intact$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-census-shown-description-echo-projection",
+        "file": "lib/messages/async-task-return.ts",
+        "from": "description: typeof row.description === \"string\" ? stripIcmMessageIdTags(row.description) : row.description,",
+        "to": "description: row.description,",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: shown census projects echo-bearing descriptions without changing raw evidence$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-census-child-agrees-with-classification",
+        "file": "lib/messages/async-task-return.ts",
+        "from": "(row.metadata.childID !== undefined && row.metadata.childID !== childSessionId)",
+        "to": "false",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: the optional census row adapts only matching Native evidence and leaves the legacy grammar intact$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-census-state-agrees-with-classification",
+        "file": "lib/messages/async-task-return.ts",
+        "from": "row.metadata.state !== state ||",
+        "to": "false ||",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: the optional census row adapts only matching Native evidence and leaves the legacy grammar intact$",
+        "expect": "killed"
+    },
+    {
+        "id": "native-repair-callback-hash-remains-raw",
+        "file": "lib/host/v2/accounting.ts",
+        "from": "outcomes.set(id, { ...outcome, value: { ...outcome.value,",
+        "to": "outcomes.set(id, { ...outcome, witness: { ...outcome.witness, canonicalTextSha256: (await import(\"../../messages/async-task-return\")).canonicalCallbackTextSha256(shownPart.text) }, value: { ...outcome.value,",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: actual converted Core-labelled callback reaches the floor without weakening raw source admission$",
+        "expect": "killed"
+    }
+]

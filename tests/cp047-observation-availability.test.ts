@@ -92,7 +92,7 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import { rm } from "node:fs/promises"
 
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
+import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { createSessionState } from "../lib/state/state.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { insertManagementContext } from "../lib/messages/inject.js"

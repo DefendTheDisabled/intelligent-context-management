@@ -2,8 +2,8 @@
  * Source/child gate is identical; per-record remapping reuses the earlier candidate engine.
  */
 import type { ForkLineageHop, ToolRevisionStreamJournal, WithParts } from "./types"
-import type { SessionForkInfo } from "../fork"
-import { remapAuthoredKey, remapCommitBoundary, remapRevision } from "../fork"
+import type { SessionForkInfo } from "./ref-remap"
+import { remapAuthoredKey, remapCommitBoundary, remapRevision } from "./ref-remap"
 import { buildRawMessageIndex } from "../messages/active-representation"
 import { commitIdentityKey } from "./compress-journal"
 import { computeForkMappingFingerprint, computeOrderedPartIdsFingerprint } from "./fingerprints"

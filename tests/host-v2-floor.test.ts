@@ -134,7 +134,7 @@ test("late arithmetic: native margin precedes ratio; provider/effective limit ou
     assert.equal(floorNeed(late(100000, 100000, 200000), c), 16000)
 })
 
-test("real v1 T0 + withholding: accept before second projection, queue waits for matching prepared", async () => {
+test("real v1 T0 + withholding: proved adoption clears its queue snapshot before second projection", async () => {
     const t = await setup(), op = await t.stage(), before = t.accounting.getFrame(SESSION)!
     const outcome = await t.core.drive.floor(await t.inputFor())
     assert.equal(outcome.floor.accepted, "commit", JSON.stringify(t.logs))
@@ -142,7 +142,7 @@ test("real v1 T0 + withholding: accept before second projection, queue waits for
     const sent = await t.project()
     const facts = t.floor.facts(SESSION)!
     assert.ok(facts.recordIDs.length >= 2)
-    assert.equal(t.slot.policy!.stagedOps[0], op, "adoption is not the prepared queue-clear gate")
+    assert.equal(t.slot.policy!.stagedOps.length, 0, "own-ID proof adopts the accepted objects before context composition")
     const view = await t.core.domain.view(SESSION, { presented: false, bodies: true })
     const delta = decodeAccountingDelta(view.commits.at(-1)!.delta, t.accounting.getFrame(SESSION)!.counter.kind)!
     assert.ok(delta.raw!.total > 1000)

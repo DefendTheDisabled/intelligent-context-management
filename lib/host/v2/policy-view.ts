@@ -62,7 +62,7 @@ function cleanSources(messages: WithParts[], enabled: boolean): void {
         for (const part of message.parts) {
             const row = message.host?.row
             const sourceText =
-                row && row.type !== "location-switched" && !row.nativeWindow && !row.reasoningAsText
+                row && row.type !== "location-switched" && !row.nativeWindow
             if (part.type === "text" && sourceText) part.text = stripIcmMessageIdTags(part.text)
             if (
                 part.type === "tool" &&

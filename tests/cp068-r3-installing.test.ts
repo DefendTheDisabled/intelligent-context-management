@@ -12,7 +12,6 @@ import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { handleInitManagement } from "../lib/commands/init-management.js"
 import { createChatMessageEnrollmentHandler } from "../lib/enrollment.js"
 import { createCommandExecuteHandler, createSystemPromptHandler } from "../lib/hooks.js"
-import { createSessionForkedHandler } from "../lib/fork.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { establishExactAcceptedReading } from "./ordinary-epoch-fixture.js"
 import { hostSessionClient } from "./host-session-fixture.js"
@@ -85,6 +84,10 @@ function forkCopy(raw: readonly WithParts[], throughId?: string) {
 }
 
 async function fork(source: SessionState, sourceRaw: WithParts[], logger: any, throughId?: string, live = true) {
+    // R47 removed v1 custody. Defer only this unresolved legacy producer, not
+    // the independent real sweep/restart/compaction kernel tests below. No fallback
+    // runtime is loaded and these fork cases remain ordinary failing tests.
+    const { createSessionForkedHandler } = await import("../lib/fork.js")
     const targetSessionID = `${source.sessionId}-child`
     const copy = forkCopy(sourceRaw, throughId)
     const sessions = new Map<string, SessionState>(live ? [[source.sessionId!, source]] : [])

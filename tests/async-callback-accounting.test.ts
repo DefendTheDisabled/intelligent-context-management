@@ -39,7 +39,7 @@ import { dirname, join } from "node:path"
 import { analyzeTokens } from "../lib/commands/context.js"
 import { createSessionState } from "../lib/state/state.js"
 import { countTokens } from "../lib/token-utils.js"
-import { assignMessageRefs, insertMessageIdContext } from "../lib/message-ids.js"
+import { assignMessageRefs, insertMessageIdContext } from "./message-refs-fixture.js"
 import { projectOverflow } from "../lib/messages/overflow-protection.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 

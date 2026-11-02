@@ -3,8 +3,7 @@ import assert from "node:assert/strict"
 
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { handleContextCommand } from "../lib/commands/context.js"
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
-import { remapCurrentForkedState } from "../lib/fork.js"
+import { createA3Fixture } from "./host-v2-a3-phaseb-fixture"
 import { createSessionState, resetSessionState } from "../lib/state/state.js"
 import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
 
@@ -216,24 +215,21 @@ describe("CP-ctx-054 L7b effective-protection enrollment log", () => {
         value.contextAwareness.stepProtection = 5
         value.contextAwareness.promotion.enabled = false
 
-        const first: any = createSessionState()
-        first.sessionId = "ses_log_first"
-        const second: any = createSessionState()
-        second.sessionId = "ses_log_second"
-        const sessions = new Map<string, any>([
-            [first.sessionId, first],
-            [second.sessionId, second],
-        ])
-        const logger = captureLogger()
-        const handler = createChatMessageTransformHandler({}, sessions, logger, value)
-
-        await handler({}, { messages: transcript(first.sessionId) })
-        await handler({}, { messages: transcript(first.sessionId) })
-        await handler({}, { messages: transcript(second.sessionId) })
-
-        assert.equal(protectionEntries(logger, first.sessionId).length, 1)
-        assert.equal(protectionEntries(logger, second.sessionId).length, 1)
-        assert.deepEqual(protectionEntries(logger, first.sessionId)[0]?.details, {
+        // R47: actual independent Native session registrations and driver calls,
+        // not a test helper inventing the retired transform's debug publisher.
+        const first = await createA3Fixture({ carrier: "allow", sessionID: "ses_log_first" as any,
+            change: (config) => Object.assign(config, value) })
+        const second = await createA3Fixture({ carrier: "allow", sessionID: "ses_log_second" as any,
+            change: (config) => Object.assign(config, value) })
+        try {
+        await first.prepare("msg_log_first1")
+        await first.prepare("msg_log_first2")
+        await second.prepare("msg_log_second1")
+        assert.ok(first.calls.reconcile >= 2 && second.calls.reconcile >= 1, "actual native producers ran")
+        const entries = (h: typeof first) => h.logs.filter((entry) => entry.message === "Protection (effective)")
+        assert.equal(entries(first).length, 1)
+        assert.equal(entries(second).length, 1)
+        assert.deepEqual(entries(first)[0]?.data, {
             settingsProtectedTools: "read",
             compressProtectedTools: "",
             commandsProtectedTools: "write",
@@ -244,8 +240,9 @@ describe("CP-ctx-054 L7b effective-protection enrollment log", () => {
             stepHold: "5 (contextAwareness.stepProtection)",
             promotionEnabled: false,
         })
-        assert.equal(first.protectionConfigLogged, true)
-        assert.equal(second.protectionConfigLogged, true)
+        assert.equal(first.state().protectionConfigLogged, true)
+        assert.equal(second.state().protectionConfigLogged, true)
+        } finally { await second.close(); await first.close() }
     })
 
     it("uses the top-level step source in the record when context awareness is disabled", async () => {
@@ -253,69 +250,55 @@ describe("CP-ctx-054 L7b effective-protection enrollment log", () => {
         value.contextAwareness.enabled = false
         value.stepProtection.enabled = true
         value.stepProtection.steps = 9
-        const state: any = createSessionState()
-        state.sessionId = "ses_log_top_level"
-        const logger = captureLogger()
-        const handler = createChatMessageTransformHandler(
-            {},
-            new Map([[state.sessionId, state]]),
-            logger,
-            value,
-        )
-
-        await handler({}, { messages: transcript(state.sessionId) })
+        const h = await createA3Fixture({ carrier: "allow", change: (config) => Object.assign(config, value) })
+        try {
+        await h.prepare("msg_log_disabled")
+        assert.ok(h.calls.reconcile > 0)
         assert.equal(
-            protectionEntries(logger, state.sessionId)[0]?.details.stepHold,
+            h.logs.find((entry) => entry.message === "Protection (effective)")?.data.stepHold,
             "9 (stepProtection, top-level)",
         )
+        } finally { await h.close() }
     })
 
     it("keeps the latch process-local: whole-state reset and a cold same-session state both re-log", async () => {
         const value = config()
-        const sessionID = "ses_log_restart"
-        const live: any = createSessionState()
-        live.sessionId = sessionID
-        assert.equal(live.protectionConfigLogged, false)
-        const logger = captureLogger()
-        const sessions = new Map([[sessionID, live]])
-        const handler = createChatMessageTransformHandler({}, sessions, logger, value)
-
-        await handler({}, { messages: transcript(sessionID) })
-        assert.equal(protectionEntries(logger, sessionID).length, 1)
-
-        resetSessionState(live)
-        live.sessionId = sessionID
-        assert.equal(live.protectionConfigLogged, false)
-        await handler({}, { messages: transcript(sessionID) })
-        assert.equal(protectionEntries(logger, sessionID).length, 2)
-
-        const cold: any = createSessionState()
-        cold.sessionId = sessionID
-        sessions.set(sessionID, cold)
-        await handler({}, { messages: transcript(sessionID) })
-        assert.equal(protectionEntries(logger, sessionID).length, 3)
+        const h = await createA3Fixture({ carrier: "allow", change: (config) => Object.assign(config, value) })
+        try {
+        assert.equal(h.state().protectionConfigLogged, false)
+        const entries = () => h.logs.filter((entry) => entry.message === "Protection (effective)")
+        await h.prepare("msg_log_restart1")
+        assert.equal(entries().length, 1)
+        resetSessionState(h.state())
+        h.state().sessionId = h.sid
+        assert.equal(h.state().protectionConfigLogged, false)
+        await h.prepare("msg_log_restart2")
+        assert.equal(entries().length, 2)
+        h.runtime.owner.sessions.clear()
+        await h.runtime.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: h.sid })
+        await h.prepare("msg_log_restart3")
+        assert.equal(entries().length, 3)
+        } finally { await h.close() }
     })
 
-    it("never writes or fork-remaps the process-local latch", () => {
+    it("never writes or Core-copies the process-local latch", async () => {
         const live: any = createSessionState()
         live.protectionConfigLogged = true
         const persisted: any = snapshotPersistedSessionState(live)
         assert.equal("protectionConfigLogged" in persisted, false)
         assert.doesNotMatch(JSON.stringify(persisted), /protectionConfigLogged/)
 
-        const forked = remapCurrentForkedState(
-            persisted,
-            [],
-            {
-                sourceSessionID: "source",
-                targetSessionID: "target",
-                messageIDMap: {},
-                partIDMap: {},
-                copiedCallIDs: [],
-            },
-            [],
-        )
-        assert.equal("protectionConfigLogged" in forked, false)
+        const h = await createA3Fixture({ carrier: "allow" })
+        try {
+            h.state().protectionConfigLogged = true // process-only INPUT, not a claimed log event
+            await h.prepare("msg_log_snapshot")
+            const view = await h.core.domain.view(h.sid, { presented: false })
+            assert.ok(view.state, "real event writer has published state")
+            assert.doesNotMatch(JSON.stringify(view.state), /protectionConfigLogged/)
+            const forked = h.core.drive.fork({ sessionID: "ses_log_child" as any,
+                eventID: "evt_log_child", through: h.core.drive.snapshot().clock })
+            assert.doesNotMatch(JSON.stringify(forked.snapshot), /protectionConfigLogged/)
+        } finally { await h.close() }
         assert.equal(createSessionState().protectionConfigLogged, false)
     })
 })

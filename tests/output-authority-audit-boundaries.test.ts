@@ -10,7 +10,7 @@ import { seedCurrentLegacyBlocks, seedCurrentOutputRepresentation, historicalV6S
 import { candidateIntegrity, validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
 import { deriveExactCandidateTopology, buildValidatedExactCandidateRecord } from "../lib/state/exact-candidate-topology.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
-import { createSessionForkedHandler } from "../lib/fork.js"
+import { witnessNativeForkUnit } from "./host-v2-fork-unit-fixture.js"
 import { CandidateSidecarTransaction } from "../lib/state/output-authority-transaction-candidate.js"
 import { serializeCandidateV7 } from "../lib/state/output-authority-transaction-candidate.js"
 
@@ -92,21 +92,11 @@ it("actual old migration retains a missing-anchor legacy record; malformed struc
     assert.equal(cold.outputAuthority.records.length, 0)
 })
 
-it("actual fork of a missing-anchor source uses existing reduced carry and replaces opaque target", async () => {
-    const source = createSessionState()
-    source.sessionId = "ses_audit_fork_source"
-    source.stats.totalManageTokens = 321
-    seedCurrentLegacyBlocks(source, [{ blockId: 1, anchorMessageId: "gone", summary: "old summary" }])
-    const targetId = "ses_audit_fork_target"
-    await put(targetId, "{opaque target")
-    const client = { session: { messages: async ({ path }: any) => ({ data: [message(path.id === source.sessionId ? "present" : "target")] }) } }
-    await createSessionForkedHandler(client, new Map([[source.sessionId, source]]), logger)({ sourceSessionID: source.sessionId, targetSessionID: targetId, messageIDMap: { present: "target" }, partIDMap: { p_present: "p_target" }, copiedCallIDs: [] })
-    assert.notEqual(await fs.readFile(getSessionFilePath(targetId), "utf8"), "{opaque target", JSON.stringify(logEvents))
-    const target = await loadSessionState(targetId, logger, [message("target")])
-    assert.ok(target)
-    assert.equal((target.session.stats as { totalManageTokens: number }).totalManageTokens, 321)
-    assert.equal(target.graph.records.length, 0, "existing reduced carry, not invented anchor remapping")
-    assert.equal(source.outputAuthority.records.length, 1)
+// R47 retires the v1 fork publisher's opaque-sidecar replacement/stats-transfer contract.
+// Native replacement: host-v2-r47-fork-units' partial-unit negative uses actual Core fork,
+// lifecycle and warm/cold reads; the independent backup/transaction assertions below remain.
+it("actual Core partial-unit fork carries no phantom graph and leaves source authority intact", async () => {
+    await witnessNativeForkUnit(true, false)
 })
 
 for (const fault of ["backup", "publish", "source-change", "new-invalid"] as const) {

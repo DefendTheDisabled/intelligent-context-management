@@ -1,0 +1,536 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { deepCloneConfig, defaultConfig } from "../lib/config"
+import { createSessionState } from "../lib/state/state"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state"
+import { createIcmV2State, encodeIcmV2State, decodeIcmV2State } from "../lib/host/v2/state"
+import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
+import { handleInitManagement } from "../lib/commands/init-management"
+import { handleReset } from "../lib/commands/reset"
+import { cliIdentity } from "../lib/host/cli-env"
+import {
+    createShellEnvironment,
+    SHADOWED_IDENTITIES,
+    shellMayReceiveIpc,
+} from "../lib/host/v2/shell"
+import { observeManagementTools } from "../lib/host/v2/management-capabilities"
+import { applyEnrollmentContextAwarenessPolicy } from "../lib/enrollment"
+import { runLocalMutation } from "../lib/state/mutation-lane"
+import type { ContextDomain } from "../lib/host/v2/owner-contract"
+import type { IcmV2OwnerSession } from "../lib/host/v2/owner"
+import type { IpcPayload } from "../lib/ipc-server"
+
+const mid = "msg_native_shell" as any
+const call = "call_native_shell"
+const log: any = { forSession: () => log, warn() {}, info() {}, error() {}, debug() {} }
+const shellRow = () => ({
+    seq: 2,
+    message: decodeRow({
+        id: mid,
+        type: "shell",
+        command: "icm-cmd init-management",
+        shellID: "sh_123456789abc",
+        status: "running",
+        time: { created: 2 },
+    }),
+})
+const toolRow = (name = "shell") => ({
+    seq: 2,
+    message: decodeRow({
+        id: mid,
+        type: "assistant",
+        agent: "build",
+        model: facts().model,
+        content: [
+            {
+                type: "tool",
+                id: call,
+                name,
+                state: {
+                    status: "running",
+                    input: { command: "icm-cmd init-management" },
+                    metadata: {},
+                },
+                time: { created: 2, ran: 2 },
+            },
+        ],
+        time: { created: 2 },
+    }),
+})
+
+async function harness(
+    options: {
+        session?: boolean
+        name?: string
+        reject?: boolean
+        absent?: boolean
+        stale?: boolean
+        arriveAt?: number
+    } = {},
+) {
+    const rows = [
+        {
+            seq: 1,
+            message: decodeRow({
+                id: "msg_goal",
+                type: "user",
+                text: "goal",
+                time: { created: 1 },
+            }),
+        },
+        ...(!options.absent ? [options.session ? shellRow() : toolRow(options.name)] : []),
+    ]
+    const core = createFake(rows, { sessionID: SESSION })
+    const config = deepCloneConfig(defaultConfig)
+    config.snapshots = "off"
+    const state = createSessionState()
+    state.sessionId = SESSION
+    applyEnrollmentContextAwarenessPolicy(state, config.contextAwareness, {
+        sessionID: SESSION,
+        isSubAgent: false,
+        agentName: "build",
+        modelId: facts().model.id,
+        variant: undefined,
+    })
+    state.resolvedMode = "compact"
+    const ownerState = createIcmV2State()
+    ownerState.writerSessionID = SESSION
+    ownerState.stats = { manageTokenCounter: 4, totalManageTokens: 8 }
+    ownerState.accumulationAnchor = 123.5
+    ownerState.labelTemplateBase = 0
+    ownerState.labelTemplateHash = "held-template"
+    const entry = createIcmV2SessionState() as IcmV2OwnerSession
+    entry.ownerState = ownerState
+    entry.policy = state
+    const registration = await core.domain.register({
+        owner: "icm",
+        api: 1,
+        owns: async () => true,
+        labels: null,
+        hooks: {
+            preRender: async () => {},
+            project: async () => ({ figure: 0, overTrigger: false }),
+            floor: async () => ({}),
+            prepared: async () => {},
+            lifecycle: async () => {},
+        },
+    })
+    await core.drive.enroll(facts())
+    const initial = await core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    const seed = await core.domain.commit(SESSION, {
+        base: initial.revision,
+        author: { kind: "operator" },
+        records: [],
+        state: encodeIcmV2State(ownerState),
+    })
+    assert.equal(seed.ok, true)
+    const commits: any[] = [],
+        reads: Array<readonly string[] | undefined> = []
+    let tick = 0,
+        delays = 0
+    let first = true
+    const context: ContextDomain = {
+        ...core.domain,
+        bodies: async (...args) => {
+            reads.push(args[1])
+            return core.domain.bodies(...args)
+        },
+        commit: async (id, input) => {
+            commits.push(input)
+            if (payload.command === "init-management") {
+                assert.equal(
+                    state.contextAwareness.managementPhaseActive,
+                    false,
+                    "candidate must precede phase install",
+                )
+                assert.equal(state.initManagementUsedThisEpoch, false)
+            } else
+                assert.equal(
+                    state.resetActive,
+                    false,
+                    "reset candidate must precede transient elevation",
+                )
+            if (options.reject)
+                return {
+                    ok: false,
+                    rejected: [{ code: "unknown-author", message: "control" }],
+                } as any
+            if (options.stale && first) {
+                first = false
+                const current = await core.domain.view(id, { presented: false, boundary: "latest" })
+                const fresh = decodeIcmV2State(current.state)
+                fresh.stats.totalManageTokens = 99
+                assert.equal(
+                    (
+                        await core.domain.commit(id, {
+                            base: current.revision,
+                            author: { kind: "operator" },
+                            records: [],
+                            state: encodeIcmV2State(fresh),
+                        })
+                    ).ok,
+                    true,
+                )
+                return { ok: false, rejected: [{ code: "stale-base", message: "control" }] } as any
+            }
+            return core.domain.commit(id, input)
+        },
+    }
+    const adapter = createIcmV2CommandServices({
+        context,
+        config,
+        logger: log,
+        activation: { closed: false },
+        getSlot: () => entry,
+        now: () => tick,
+        sleep: async (ms) => {
+            tick += ms
+            delays++
+            if (options.arriveAt === tick) core.drive.append(shellRow())
+        },
+    })
+    const payload: IpcPayload = {
+        command: "init-management",
+        args: [],
+        sessionId: SESSION,
+        messageID: mid,
+        shellSource: options.session ? "session" : "tool",
+        ...(!options.session ? { invokerCallId: call } : {}),
+    }
+    const init = async () => {
+        const authority = await adapter.authorize(payload)
+        return runLocalMutation(SESSION, () =>
+            handleInitManagement({
+                client: {},
+                state,
+                config,
+                logger: log,
+                sessionId: SESSION,
+                messages: [],
+                invoker: authority.invoker,
+                persistCandidate: (candidate) =>
+                    authority.persistCandidate("init-management", candidate),
+            }),
+        )
+    }
+    return {
+        core,
+        state,
+        config,
+        entry,
+        adapter,
+        payload,
+        init,
+        reads,
+        commits,
+        delays: () => delays,
+        dispose: registration.dispose,
+    }
+}
+
+test("native init: real handler commits exact source/seq/epoch before install and preserves unrelated K8", async () => {
+    for (const session of [false, true]) {
+        const h = await harness({ session })
+        try {
+            const outcome = await h.init().catch((error) => assert.fail(`a valid native invoker must authorize: ${String(error)}`))
+            assert.equal(outcome.success, true, JSON.stringify({ outcome, commits: h.commits }))
+            assert.equal(h.state.contextAwareness.managementPhaseActive, true)
+            assert.equal(h.state.initManagementUsedThisEpoch, true)
+            assert.equal(h.commits.length, 1)
+            const write = h.commits[0]
+            assert.deepEqual(write.records, [])
+            assert.deepEqual(
+                write.author,
+                session
+                    ? { kind: "operator" }
+                    : { kind: "tool-call", messageID: mid, callID: call },
+            )
+            const stored = decodeIcmV2State(write.state)
+            assert.deepEqual(stored.initControlRecord, {
+                messageID: mid,
+                seq: 2,
+                source: session ? "session" : "tool",
+                epoch: 0,
+                used: false,
+                ...(!session ? { callID: call } : {}),
+            })
+            assert.equal(stored.accumulationAnchor, 123.5)
+            assert.equal(stored.stats.totalManageTokens, 8)
+            assert.equal(stored.labelTemplateHash, "held-template")
+            assert.equal(stored.writerSessionID, SESSION)
+            assert.ok(
+                h.reads.every((ids) => ids?.length === 1 && ids[0] === mid),
+                "fence must not scan raw history",
+            )
+        } finally {
+            await h.dispose()
+        }
+    }
+})
+
+test("native init: rejected Core author installs neither phase nor consumed opportunity", async () => {
+    const h = await harness({ reject: true })
+    try {
+        const outcome = await h.init()
+        assert.equal(outcome.success, false)
+        assert.match(outcome.message, /could not durably record/)
+        assert.equal(h.commits.length, 1)
+        assert.equal(h.state.contextAwareness.managementPhaseActive, false)
+        assert.equal(h.state.initManagementUsedThisEpoch, false)
+        assert.equal(h.entry.ownerState.initControlRecord, null)
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("native init: one stale-base rebase keeps concurrent stats instead of transplanting the first candidate", async () => {
+    const h = await harness({ stale: true })
+    try {
+        const outcome = await h.init()
+        assert.equal(outcome.success, true, JSON.stringify({ outcome, commits: h.commits }))
+        assert.equal(h.commits.length, 2)
+        assert.equal(decodeIcmV2State(h.commits[1].state).stats.totalManageTokens, 99)
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("native invoker: missing/forged/wrong-source/non-native calls refuse; absent ! row waits only the bounded interval", async () => {
+    const h = await harness()
+    try {
+        await assert.rejects(
+            h.adapter.authorize({ ...h.payload, invokerCallId: undefined }),
+            /no invoking native shell/,
+        )
+        await assert.rejects(
+            h.adapter.authorize({ ...h.payload, invokerCallId: "wrong" }),
+            /could not be resolved/,
+        )
+        await assert.rejects(
+            h.adapter.authorize({ ...h.payload, messageID: "msg_wrong" }),
+            /could not be resolved/,
+        )
+        await assert.rejects(
+            h.adapter.authorize({ ...h.payload, shellSource: "session", invokerCallId: undefined }),
+            /could not be resolved/,
+        )
+        assert.equal(h.commits.length, 0)
+    } finally {
+        await h.dispose()
+    }
+    const other = await harness({ name: "bash" })
+    try {
+        await assert.rejects(other.adapter.authorize(other.payload), /could not be resolved/)
+    } finally {
+        await other.dispose()
+    }
+    const absent = await harness({ session: true, absent: true })
+    try {
+        await assert.rejects(absent.adapter.authorize(absent.payload), /could not be resolved/)
+        assert.equal(absent.delays(), 40)
+        assert.equal(absent.commits.length, 0)
+    } finally {
+        await absent.dispose()
+    }
+})
+
+test("native ! shell: a genuine row arriving during the bounded wait authorizes the operator commit", async () => {
+    const h = await harness({ session: true, absent: true, arriveAt: 100 })
+    try {
+        const outcome = await h.init()
+        assert.equal(outcome.success, true, outcome.message)
+        assert.equal(h.delays(), 2)
+        assert.equal(h.commits[0].author.kind, "operator")
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("native reset: failed candidate changes nothing; accepted candidate settles credit before transient reset", async () => {
+    const h = await harness()
+    try {
+        h.state.contextAwareness.activated = true
+        h.state.capacityManagementOccurred = true
+        h.config.contextAwareness.reset.enabled = true
+        observeManagementTools(
+            { tools: { prune: {}, "execute-management": {} } } as any,
+            h.state,
+            h.config,
+        )
+        let persisted = 0
+        const base = {
+            client: {},
+            state: h.state,
+            config: h.config,
+            logger: log,
+            sessionId: SESSION,
+            messages: [],
+        }
+        await assert.rejects(
+            handleReset({
+                ...base,
+                persistCandidate: async () => {
+                    persisted++
+                    return false
+                },
+            }),
+            /could not be persisted/,
+        )
+        assert.equal(persisted, 1)
+        assert.equal(h.state.resetActive, false)
+        assert.equal(h.state.allPromoted, false)
+        assert.equal(h.state.contextAwareness.managementPhaseActive, false)
+        h.state.contextAwareness.managementPhaseActive = true
+        h.state.phaseHadManagementTool = true
+        assert.equal(
+            (
+                await handleReset({
+                    ...base,
+                    persistCandidate: async (candidate) => {
+                        assert.equal(h.state.resetActive, false)
+                        assert.equal(h.state.contextAwareness.managementCycleCount, 0)
+                        assert.equal(
+                            (candidate.session.contextAwareness as any).managementCycleCount,
+                            1,
+                        )
+                        return true
+                    },
+                })
+            ).success,
+            true,
+        )
+        assert.equal(h.state.contextAwareness.managementCycleCount, 1)
+        assert.equal(h.state.resetActive, true)
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("native reset: real handler and Core writer retire the control and settle only earned cycle history", async () => {
+    const h = await harness()
+    try {
+        h.payload.command = "reset"
+        const current = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+        const stored = decodeIcmV2State(current.state)
+        stored.activated = true
+        stored.capacityManagementOccurred = true
+        stored.initControlRecord = {
+            source: "tool",
+            messageID: mid,
+            seq: 2,
+            callID: call,
+            epoch: 0,
+            used: false,
+        }
+        const seed = await h.core.domain.commit(SESSION, {
+            base: current.revision,
+            author: { kind: "operator" },
+            records: [],
+            state: encodeIcmV2State(stored),
+        })
+        assert.equal(seed.ok, true)
+        h.entry.ownerState = stored
+        h.state.contextAwareness.activated = true
+        h.state.capacityManagementOccurred = true
+        h.state.contextAwareness.managementPhaseActive = true
+        h.state.phaseHadManagementTool = true
+        h.config.contextAwareness.reset.enabled = true
+        observeManagementTools(
+            { tools: { prune: {}, "execute-management": {} } } as any,
+            h.state,
+            h.config,
+        )
+        const authority = await h.adapter.authorize(h.payload)
+        const outcome = await runLocalMutation(SESSION, () =>
+            handleReset({
+                client: {},
+                state: h.state,
+                config: h.config,
+                logger: log,
+                sessionId: SESSION,
+                messages: [],
+                invoker: authority.invoker,
+                persistCandidate: (candidate) => authority.persistCandidate("reset", candidate),
+            }),
+        )
+        assert.equal(outcome.success, true)
+        assert.equal(h.state.resetActive, true)
+        const after = decodeIcmV2State(h.commits[0].state)
+        assert.equal(after.initControlRecord, null)
+        assert.equal(after.managementCycleCount, 1)
+        assert.equal(after.capacityManagementOccurred, true)
+        assert.equal(after.accumulationAnchor, 123.5)
+        assert.deepEqual(after.stats, stored.stats)
+        assert.equal(after.labelTemplateHash, stored.labelTemplateHash)
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("native shell environment and CLI: exact source only, inherited variants cleared, v1 default unchanged", () => {
+    const coords = {
+        url: "http://127.0.0.1:1",
+        token: "owned-token",
+        runtime: "bun",
+        cli: "v2-cli.js",
+        shim: "bin",
+    }
+    const inherited = {
+        opencode_session_id: "foreign",
+        Icm_Ipc_Token: "foreign",
+        ICM_RUNTIME: "foreign",
+    }
+    const hook = createShellEnvironment(
+        coords,
+        (event) => shellMayReceiveIpc(event, (id) => id === SESSION),
+        "win32",
+        inherited,
+    )
+    for (const source of [
+        undefined,
+        { type: "tool", sessionID: "other", messageID: mid, callID: call },
+    ]) {
+        const event: any = { env: { Path: "native", ...inherited }, source }
+        hook(event)
+        assert.equal(event.env.ICM_IPC_TOKEN, "")
+        assert.equal(event.env.Icm_Ipc_Token, "")
+        assert.equal(event.env.Path, "native")
+    }
+    for (const type of ["tool", "session"] as const) {
+        const event: any = {
+            env: { Path: "native", ...inherited },
+            source: {
+                type,
+                sessionID: SESSION,
+                messageID: mid,
+                ...(type === "tool" ? { callID: call } : {}),
+            },
+        }
+        hook(event)
+        assert.equal(event.env.ICM_IPC_TOKEN, coords.token)
+        assert.equal(event.env.ICM_MESSAGE_ID, mid)
+        assert.equal(event.env.ICM_SHELL_SOURCE, type)
+        assert.equal(event.env.ICM_SESSION_ID, SESSION)
+        assert.equal(
+            event.env.OPENCODE_SESSION_ID,
+            "",
+            "Core tool callback, not this hook, sets native IDs",
+        )
+        assert.equal(event.env.opencode_session_id, "")
+        assert.ok(SHADOWED_IDENTITIES.every((key) => key in event.env))
+        if (type === "tool") {
+            event.env.OPENCODE_SESSION_ID = SESSION
+            event.env.OPENCODE_TOOL_CALL_ID = call
+        }
+        assert.equal(cliIdentity(event.env, "v2").sessionID, SESSION)
+        assert.equal(cliIdentity(event.env, "v2").messageID, mid)
+        assert.equal(event.env.Path, "bin;native")
+    }
+    assert.equal(cliIdentity({ ICM_SESSION_ID: "foreign" }, "v2").sessionID, undefined)
+    assert.deepEqual(cliIdentity({ ICM_SESSION_ID: "old", ICM_CALL_ID: "call-old" }), {
+        sessionID: "old",
+        callID: "call-old",
+    })
+})

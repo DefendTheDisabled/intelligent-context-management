@@ -858,7 +858,7 @@ export function censusComposition(input: CensusInput): CensusComposition {
             const verdict = partId ? callbackByPart.get(callbackKey(messageId, partId)) : undefined
             if (verdict) {
                 const text: string = typeof part.text === "string" ? part.text : ""
-                const span = matchCallbackEnvelope(text, verdict.childSessionId, verdict.state as any)
+                const span = matchCallbackEnvelope(text, verdict.childSessionId, verdict.state as any, message.host?.row)
                 if (!span) {
                     unattributed.push({
                         messageId,

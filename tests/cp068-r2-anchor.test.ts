@@ -13,9 +13,8 @@ import assert from "node:assert/strict"
 import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import { settleAppliedReset } from "../lib/state/phase-lifecycle.js"
-import { applyOverflowProtection } from "../lib/messages/overflow-protection.js"
-import { createChatMessageTransformHandler, preflightOverflowAccounting, updateContextUsage } from "../lib/hooks.js"
-import { createSessionForkedHandler } from "../lib/fork.js"
+import { enterOverflowPhase, projectOverflow } from "../lib/messages/overflow-protection.js"
+import { enterCapacityPhaseOnFigure, preflightOverflowAccounting, updateContextUsage } from "../lib/hooks.js"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { LEGACY_BODY_PROFILE_ID } from "../lib/state/ordinary-counter-epoch.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
@@ -240,12 +239,16 @@ describe("CP-ctx-068 R2 - re-zeroing cancels the rebuild (T9d, T9f)", () => {
         overflowConfig.contextAwareness.overflowProtection = { enabled: true, safetyMargin: 2_000, operationalRoom: 4_000,
             deprioritizeBelowTokens: 100, maxWithheldOutputs: 16, reRunSafeTools: ["read", "grep", "glob", "list"],
             excludedTools: [] }
-        const result = applyOverflowProtection(fresh, p.logger, overflowConfig, [...p.msgs], new Set())
-        assert.equal(result.triggered, true, "premise: overflow triggered")
+        // R47: this is the retained entry/anchor KERNEL, not a v1 request writer.
+        // Actual Native floor/proof/directive joins are exercised separately by
+        // host-v2-r47-reset-floor; do not fabricate an O writeback here.
+        const projection = projectOverflow(fresh, overflowConfig, [...p.msgs], new Set())!
+        assert.ok(projection.projected > projection.triggerThreshold, "premise: overflow triggered")
+        enterOverflowPhase(fresh, projection.projected, p.logger)
         assert.equal(fresh.phaseReason, "overflow", "premise: overflow entered its phase")
         assert.equal(fresh.accumulationNeedsDerive, false)
         assert.equal(fresh.accumulationCounter, 0)
-        assert.equal(fresh.accumulationAnchor, result.projectedAfter)
+        assert.equal(fresh.accumulationAnchor, projection.projected)
         assert.equal(savedAnchor(fresh), fresh.contextAwareness.lastTokenCount,
             "the save follows the zeroed counter, not the restored 30,011")
     })
@@ -314,6 +317,9 @@ describe("CP-ctx-068 R2 - frozen steps (T9g)", () => {
 
 describe("CP-ctx-068 R2 - declined first step and overflow writeback (T9h boundary)", () => {
     it("T9h: a declined first step in an open phase, an overflow writeback, then a counted step - difference recorded", async () => {
+        // The old O-writeback producer is not replaced by a manual scalar write.
+        // Keep this boundary explicit while independent restart kernels execute.
+        const { applyOverflowProtection } = await import("../lib/messages/overflow-protection.js")
         // A step whose HOLD walk cannot count declines (`sync.ts` readingUsable:false), writes no
         // count and so postpones the rebuild. Overflow then writes its projection as the count and,
         // with a phase already open, does not re-zero. The running process counts from that
@@ -368,7 +374,7 @@ describe("CP-ctx-068 R2 - declined first step and overflow writeback (T9h bounda
 })
 
 describe("CP-ctx-068 R2 - late capacity entry over a pending rebuild (T9f)", () => {
-    it("T9f: the transform's late capacity entry clears a pending rebuild; the save follows the zeroed counter", async () => {
+    it("T9f: retained late capacity entry clears a pending rebuild; the save follows the zeroed counter", async () => {
         // The late entry (`enterCapacityPhaseOnFigure`) fires on the next-request figure N after
         // accounting. Accounting reaches the rebuild on any counted step, so the rebuild is still
         // pending at the entry only when the step declined: here, a HOLD walk that cannot count.
@@ -401,16 +407,19 @@ describe("CP-ctx-068 R2 - late capacity entry over a pending rebuild (T9f)", () 
         c.contextAwareness.thresholds = { advisory: 0, managementPhase: 90, critical: 99 }
         c.contextAwareness.overflowProtection = { enabled: true, safetyMargin: 2_000, operationalRoom: 4_000,
             deprioritizeBelowTokens: 100, maxWithheldOutputs: 16, reRunSafeTools: ["read"], excludedTools: ["read"] }
-        const client: any = {
-            session: { messages: async () => ({ data: p.msgs }), prompt: async () => {}, get: async () => ({ data: {} }) },
-            tui: { showToast: async () => {} },
-            config: { providers: async () => ({ data: { default: {}, providers: [{ id: A.providerId, models: {
-                [A.modelId]: { id: A.modelId, providerID: A.providerId, api: { id: A.apiModelId },
-                    limit: { context: LIMIT, input: LIMIT, output: 1_000 } } } }] } }) },
-        }
         failing = true
-        await createChatMessageTransformHandler(client, new Map([[p.sid, fresh]]), p.logger, c)({},
-            { messages: structuredClone(p.msgs) })
+        accept(fresh, p.logger, [...p.msgs])
+        assert.equal(fresh.accumulationNeedsDerive, true, "the real declined accounting step leaves entry work to do")
+        const projection = projectOverflow(fresh, c, [...p.msgs], new Set())!
+        const figure = projection.projected - projection.components.futureIcmInjection - projection.components.messageIdTags
+        assert.ok(figure >= LIMIT * .9 && projection.projected <= projection.triggerThreshold,
+            "the actual projection crosses capacity, not overflow")
+        // Explicit input to the RETAINED ENTRY KERNEL, not a Native N publisher
+        // or an O-count adoption. Native publication is separately exercised in
+        // cp067-capacity-figure's actual A3/Core projections.
+        fresh.nextRequestEstimate = { count: figure, currency: "r2-entry-kernel-fixture",
+            requiresPValuation: false, imageMediaTokens: projection.components.imageMediaTokens }
+        enterCapacityPhaseOnFigure(fresh, c, p.logger, false)
         const entry = p.logger.events.find((e: any) => e.message === "Management cycle entered")
         assert.equal(entry?.fields.source, "capacity-figure", "premise: the LATE entry fired, not accounting's")
         assert.equal(fresh.contextAwareness.lastTokenCount, 100_019, "premise: the declined step wrote no count")
@@ -469,6 +478,7 @@ function forkCopy(raw: readonly WithParts[]) {
 describe("CP-ctx-068 Fork (T19)", () => {
     for (const kind of KINDS) {
         it(`T19 (${kind}): a full fork transfers an active hold and its reasoning carry; the child restores both`, async () => {
+            const { createSessionForkedHandler } = await import("../lib/fork.js")
             const p = await start(kind, [50_003, 100_011])
             p.state.contextAwareness.overflowReasoningCarry = 321
             armPostManagementBaseline(p.state, p.msgs, 90_017, 9)
