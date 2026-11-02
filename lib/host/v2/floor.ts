@@ -27,7 +27,7 @@ import type { CoreRecord } from "./records/types"
 import { ICM_RECORD_META_VERSION } from "./records/meta"
 import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, type AccountingDelta } from "./accounting-facts"
 import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
-import { encodeIcmV2StateForSession } from "./state-commit"
+import { encodeIcmV2StateForSession, assertIcmReady, beginIcmApplication, commitIcmV2State, type IcmV2Application } from "./state-commit"
 import { decodeIcmV2State } from "./state"
 
 type Input = Parameters<OwnerHooks["floor"]>[0]
@@ -63,7 +63,7 @@ export interface FloorFacts {
 /** At most late + its new preparation. Only own products and numeric receipts survive floor(). */
 export interface FloorState { offers: Offer[]; facts?: FloorFacts }
 export interface IcmV2Floor extends Pick<OwnerHooks, "floor" | "preRender" | "prepared"> { facts(sessionID: string): FloorFacts | undefined }
-type Accounting = Pick<IcmV2Accounting, "request" | "getFrame" | "quote" | "tokenQuote" | "readBasis" | "valueFloorApplication" | "select" | "applied" | "finishFloor" | "adoptFloor" | "observeCommit">
+type Accounting = Pick<IcmV2Accounting, "request" | "getFrame" | "quote" | "tokenQuote" | "readBasis" | "valueFloorApplication" | "select" | "applied" | "finishFloor" | "adoptFloor" | "observeCommit" | "revalue">
 const positive = (n: number | undefined): n is number => typeof n === "number" && Number.isFinite(n) && n > 0
 const equal = (a: unknown, b: unknown) => {
     try { return a === b || (a !== undefined && b !== undefined && stableCanonicalJson(JSON.parse(JSON.stringify(a))) === stableCanonicalJson(JSON.parse(JSON.stringify(b)))) }
@@ -164,6 +164,7 @@ export function createIcmV2Floor(options: Accounting & {
     const floor: OwnerHooks["floor"] = async (input) => {
         if (!config.contextAwareness.overflowProtection.enabled) return {}
         const start = clock(), slot = getSlot(input.sessionID), live = policy(slot), data = options.request(slot)
+        assertIcmReady(options.context, input.sessionID, slot)
         const base = slot.accounting?.expectedRevision ?? input.revision
         const head = Math.max(base, slot.latestViewRevision ?? 0)
         const ops = [...live.stagedOps]
@@ -251,7 +252,10 @@ export function createIcmV2Floor(options: Accounting & {
                 try { return [replacement(candidate, view, recovery, local)] } catch { return [] }
             })
             const initial = tier0 ? decodeAccountingDelta(valued!.delta, recovery.kind)! : undefined
-            const selected = selectCandidates(replacements.map((r) => r.candidate), Math.max(0, need - (initial?.raw?.total ?? initial?.total ?? 0)), config.contextAwareness.overflowProtection)
+            const afterFigure = scopes.get(recovery.kind)!.figure
+            const relief = !tier0 ? 0 : unknown ? initial?.raw?.total ?? initial?.total ?? 0 :
+                data.figure !== undefined && afterFigure !== undefined ? data.figure - afterFigure : 0
+            const selected = selectCandidates(replacements.map((r) => r.candidate), Math.max(0, need - relief), config.contextAwareness.overflowProtection)
             const chosen = replacements.filter((r) => selected.includes(r.candidate)), after = replaceIn(view, chosen)
             if (!tier0 && !chosen.length) return
             const composed = counters.map((counter) => composition(local, quotes.get(counter.kind)!, scopes.get(counter.kind)!, after,
@@ -283,6 +287,7 @@ export function createIcmV2Floor(options: Accounting & {
     }
     const observe = async (sessionID: string, revision: number) => {
         const slot = getSlot(sessionID), s = state(slot), offers = s.offers
+        assertIcmReady(options.context, sessionID, slot)
         const head = () => Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0)
         const guard = (known: number) => () => getSlot(sessionID) === slot && (options.state ? state(slot) : slot.floor) === s && s.offers === offers && head() === known
         const known = head(), pending = offers.filter((o) => o.base < revision && o.batches.every((b) => b.accepted === undefined))
@@ -302,23 +307,46 @@ export function createIcmV2Floor(options: Accounting & {
         for (const match of matches.sort((a, b) => a.commit.revision - b.commit.revision)) {
             if (matches.filter((other) => other.commit.revision === match.commit.revision).length !== 1) continue
             const { batch, commit } = match, live = policy(slot)
+            let actual: Awaited<ReturnType<Accounting["revalue"]>> | undefined, repaired: Awaited<ReturnType<ContextDomain["commit"]>> | undefined
+            let operation: IcmV2Application | undefined
+            if (commit.normalized?.length) {
+                operation = beginIcmApplication(options.context, sessionID, slot)
+                if (view.records.some((r) => r.createdSeq > commit.revision || (r.retired?.rev ?? 0) > commit.revision))
+                    throw new Error("ICM normalized floor has newer presentation; installation requires reconciliation")
+                actual = await options.revalue(sessionID, view, commit.revision)
+                operation.check(); if (!guard(known)()) { operation.finish(); return }
+                const delta = { correctsRevision: commit.revision, value: actual.delta }
+                repaired = await commitIcmV2State(options.context, sessionID as any, { base: view.revision,
+                    author: { kind: "preparation" }, state: actual.state, delta }, operation)
+                if (!repaired.ok) throw new Error("ICM accepted floor remains unsettled: correction CAS rejected")
+                operation.check(); if (!guard(known)()) { operation.finish(); return }
+            }
             batch.accepted = commit.revision
-            const installable = !commit.deltaStale && !view.records.some((record) => record.createdSeq > commit.revision || (record.retired?.rev ?? 0) > commit.revision)
+            const installable = (!!actual || !commit.deltaStale) && !view.records.some((record) => record.createdSeq > commit.revision || (record.retired?.rev ?? 0) > commit.revision)
             options.observeCommit(sessionID, { ...batch.batch, author: { kind: "preparation" } }, { ok: true, revision: commit.revision,
                 normalized: commit.normalized, closure: view.records.filter((r) => r.retired?.reason === "closure" && r.retired.rev === commit.revision).map((r) => r.id) }, commit.authorSeq,
-                new Map(batch.batch.records.flatMap((r) => r.kind === "carrier" ? [[r.id, view.records.find((v) => v.id === r.id)?.anchorSeq!]] : [])))
+                 new Map(batch.batch.records.flatMap((r) => r.kind === "carrier" ? [[r.id, view.records.find((v) => v.id === r.id)?.anchorSeq!]] : [])))
+            if (actual && repaired?.ok) {
+                options.observeCommit(sessionID, { base: view.revision, records: [], author: { kind: "preparation" },
+                    state: encodeIcmV2StateForSession(sessionID as any, actual.state), delta: { correctsRevision: commit.revision, value: actual.delta } },
+                repaired, commit.authorSeq)
+                slot.latestViewRevision = repaired.revision
+            }
             if (batch.products) {
                 slot.queueBasis = null; live.queueApplicationGeneration++; live.managementAppliedSinceNotice = true
                 live.phaseHadManagementTool = true; live.turnHasUnresolvedManagementRetry = false
                 live.lastManagementSucceeded = false // Autonomous recovery is not successful agent tool use.
-                if (installable) { live.outputAuthority = batch.products.graph; live.manage.regionRevisions = batch.products.regions
+                if (installable && actual?.effects.acceptedProducts) {
+                    Object.assign(live, actual.effects.acceptedProducts); live.stats = structuredClone(actual.state.stats)
+                } else if (installable) { live.outputAuthority = batch.products.graph; live.manage.regionRevisions = batch.products.regions
                     for (const [key, delta] of Object.entries(batch.stats)) (live.stats as any)[key] = Math.max(0, (live.stats as any)[key] + delta) }
             }
             options.applied(sessionID as any, batch.plan, commit.revision)
-            options.adoptFloor(sessionID, installable ? batch.installation : undefined, commit.delta, commit.revision)
-            if (view.state) { const stored = decodeIcmV2State(view.state); if (stored.writerSessionID === sessionID) slot.ownerState = stored }
+            options.adoptFloor(sessionID, installable ? actual?.effects.acceptedInstallation ?? batch.installation : undefined, actual?.delta ?? commit.delta, commit.revision)
+            if (view.state) { const stored = actual?.state ?? decodeIcmV2State(view.state); if (stored.writerSessionID === sessionID) slot.ownerState = stored }
             s.facts = { revisions: [...s.facts?.revisions ?? [], commit.revision], recordIDs: [...s.facts?.recordIDs ?? [], ...batch.batch.records.map((r) => r.id)],
                 retiredIDs: [...s.facts?.retiredIDs ?? [], ...batch.batch.retire ?? []] }
+            operation?.finish()
         }
         slot.latestViewRevision = Math.max(slot.latestViewRevision ?? 0, view.revision)
         return guard(head())

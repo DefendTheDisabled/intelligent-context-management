@@ -252,7 +252,7 @@ export function pruneAccountingFacts(facts: AccountingFacts, reading: Reading | 
     facts.prunedThrough = reading.revision
 }
 /** Corrections replace the original valuation at its revision; never add a second credit. */
-export function creditAfterReading(facts: AccountingFacts, reading: Reading | undefined, counter?: string, afterRevision?: number, base?: number): AccountingDelta {
+export function creditAfterReading(facts: AccountingFacts, reading: Reading | undefined, counter?: string, afterRevision?: number, base?: number, exceptRevision?: number): AccountingDelta {
     assertAccountingReading(facts, reading)
     const result = { total: 0, pre: 0, post: 0 }
     if (reading?.revision === undefined) return result
@@ -263,7 +263,7 @@ export function creditAfterReading(facts: AccountingFacts, reading: Reading | un
             if (value) corrections.set(commit.delta.correctsRevision, value)
         }
     for (const commit of [...facts.commits.values()].sort((a, b) => a.revision - b.revision)) {
-        if (commit.revision <= Math.max(reading.revision, afterRevision ?? 0)) continue
+        if (commit.revision === exceptRevision || commit.revision <= Math.max(reading.revision, afterRevision ?? 0)) continue
         const value = counter === undefined ? corrections.get(commit.revision) ??
             (commit.deltaStale ? null : accountingDelta(commit.delta)) : pricedAccountingCommit(facts, commit.revision, counter)
         if (!value) continue // An unvalued/stale effect never earns invented credit.

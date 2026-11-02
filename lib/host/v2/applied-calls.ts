@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import type { Session } from "@opencode/schema/session"
+import { assertIcmReady, IcmV2ReadinessDeclined } from "./state-commit"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { ToolPart } from "@opencode-ai/sdk/v2"
 import type { PluginConfig } from "../../config"
@@ -400,7 +401,9 @@ export function createAppliedCallReconciler(options: {
         result.rejected.length > 0 &&
         result.rejected.every((item) => item.code === "stale-base")
     const commit = async (id: Session.ID, state: Work, view: CoreView, batch: CoreCommit) => {
+        assertIcmReady(options.core, id)
         const inputs = await prepareAppliedCallRestore(options.core, id, view, batch)
+        assertIcmReady(options.core, id)
         const result = await options.core.commit(id, batch)
         if (!result.ok) {
             if (!stale(result))
@@ -982,6 +985,7 @@ export function createAppliedCallReconciler(options: {
                     }
                 }
             } catch (error) {
+                if (error instanceof IcmV2ReadinessDeclined) return
                 defect(id, state, "ICM applied-call preparation failed; existing input remains", {
                     error: String(error),
                 })

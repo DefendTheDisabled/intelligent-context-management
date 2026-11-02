@@ -250,9 +250,10 @@ export function rekeyOrdinaryEpochState(
     state.ordinaryCounterEpoch = toEpoch
 }
 
-/** Reset/stamp numeric totals only immediately before a positive credit. */
-export function prepareStatsForPositiveCredit(state: SessionState, credit: number): boolean {
-    if (credit <= 0) return false
+/** Reset/stamp before positive credit, or retain the epoch an accepted correction already installed. */
+export function prepareStatsForPositiveCredit(state: SessionState, credit: number, acceptedEpoch?: string): boolean {
+    if (credit <= 0 && (acceptedEpoch === undefined || acceptedEpoch === state.stats.counterEpoch)) return false
+    if (acceptedEpoch !== undefined && acceptedEpoch !== state.ordinaryCounterEpoch) throw new Error("Accepted statistics epoch changed before installation")
     const epoch = state.ordinaryCounterEpoch
     if (epoch === null) throw new Error("Ordinary counter epoch is not established")
     if (state.stats.counterEpoch === epoch) return false

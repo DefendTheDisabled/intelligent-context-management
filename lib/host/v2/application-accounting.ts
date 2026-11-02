@@ -18,7 +18,7 @@ import { guardRemovalApplication } from "../../accounting/removal-guard"
 import { composeReadingDelta } from "./restoration-pricing"
 import { readRecordHistory, readPolicyRecordGraph, policyRecords, selectWithholdingHeads } from "./records/read"
 import { loadContextRuntime } from "./capability"
-import type { PolicyBasis } from "./policy-view"
+import { applyFrozen, type PolicyBasis } from "./policy-view"
 
 /** Real v1 presentation on invocation-local clones; CP-077 overlays are the
  * bridge's ACTUAL beforeInputs/afterInputs, never a speculative qualification. */
@@ -44,30 +44,10 @@ export function renderApplicationViews(
         applyManagement(state, logger, { ...config, tools: { ...config.tools, settings: {
             ...config.tools.settings, appliedCallPlaceholders: false,
         } } }, messages, { overflowCounter: input.counter })
+        // Accepted record presentation is independent of v1's proposed registry clearing.
+        applyFrozen(selectWithholdingHeads(input.basis.policyGraph.withholding), messages)
+        applyFrozen((after ? input.afterInputs : input.beforeInputs).map((record) => ({ record })), messages)
         const byID = new Map(messages.map((message) => [message.info.id, message]))
-        for (const entry of selectWithholdingHeads(input.basis.policyGraph.withholding)) {
-            const record = entry.record
-            if (entry.masked || entry.retired || record?.kind !== "replace") continue
-            const message = byID.get(record.target.messageID)
-            if (record.field === "tool.output" && state.overflowWithheldCallIds.has(record.target.callID)) {
-                const part = message?.parts.find((part) => part.type === "tool" && part.callID === record.target.callID)
-                if (part?.type === "tool" && part.state.status === "completed") part.state.output = record.value
-            } else if (record.field === "text" && message) {
-                const part = message.parts.find((part) => part.type === "text" && (record.target.ordinal === undefined || part.id === `${message.info.id}#${record.target.ordinal}`))
-                const raw = input.basis.mapped.messages.find((item) => item.info.id === message.info.id)?.parts.find((item) => item.id === part?.id)
-                if (part?.type === "text" && raw?.type === "text" && part.text === stripIcmMessageIdTags(raw.text)) part.text = record.value
-                const shell = message.parts.find((part) => part.type === "tool" && (part.state as any).metadata?.icmCounted)
-                if (shell?.type === "tool" && shell.state.status === "completed" && state.overflowWithheldCallIds.has(shell.callID)) {
-                    const counted = shell.state.metadata.icmCounted as { head: string; tail: string }
-                    shell.state.output = record.value.slice(counted.head.length, record.value.length - counted.tail.length)
-                }
-            }
-        }
-        for (const record of after ? input.afterInputs : input.beforeInputs) {
-            if (record.kind !== "replace" || record.field !== "tool.input") continue
-            const part = byID.get(record.target.messageID)?.parts.find((part) => part.type === "tool" && part.callID === record.target.callID)
-            if (part?.type === "tool") part.state.input = structuredClone(record.value)
-        }
         // V1 stable carrier IDs become their existing Core identities. New products
         // have no target address until committed, and may safely keep the v1 ID here.
         for (const record of state.outputAuthority.records) {
@@ -150,8 +130,9 @@ export function priceApplicationChange(state: SessionState, beforeMessages: With
 
 /** Rebuild ONLY ICM products at a revision on a fresh raw basis. This is a
  * counterfactual for pricing, not a Core presentation cache or historical raw copy. */
-export async function applicationBasisAt(basis: PolicyBasis, revision: number, highWater: number): Promise<PolicyBasis> {
-    const records = basis.view.records.filter((entry) => entry.createdSeq <= revision).map((entry) => ({
+export async function applicationBasisAt(basis: PolicyBasis, revision: number, highWater: number, withoutNewWithholding?: number): Promise<PolicyBasis> {
+    const records = basis.view.records.filter((entry) => entry.createdSeq <= revision &&
+        !(entry.createdSeq === withoutNewWithholding && (entry.meta as any)?.kind === "withholding")).map((entry) => ({
         ...entry, retired: entry.retired && entry.retired.rev <= revision ? entry.retired : undefined,
     }))
     const masked = new Set(records.filter((entry) => !entry.retired).flatMap((entry) => entry.supersedes))

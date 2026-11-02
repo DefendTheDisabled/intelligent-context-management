@@ -4,7 +4,7 @@ import { MESSAGE_REF_MIN_WIDTH } from "../../ref-grammar"
 import type { ContextDomain, LabelTemplate, View, CommitResult } from "./owner-contract"
 import { createHash } from "node:crypto"
 import { stableCanonicalJson } from "../../state/fingerprints"
-import { encodeIcmV2StateForSession } from "./state-commit"
+import { encodeIcmV2StateForSession, assertIcmReady } from "./state-commit"
 import { decodeIcmV2State, type IcmV2State } from "./state"
 import type { IcmV2SessionState } from "./session-state"
 
@@ -63,6 +63,7 @@ export async function commitLabelTemplate(
     labels: LabelTemplate,
     entry: Pick<IcmV2SessionState, "ownerState" | "latestViewRevision" | "labelEnrollmentPending">,
 ): Promise<CommitResult | null> {
+    assertIcmReady(context, sessionID, entry)
     if (sameLabelTemplate(view.template, labels) && !entry.labelEnrollmentPending) return null
     if (entry.ownerState.writerSessionID !== sessionID)
         throw new Error("ICM label write requires the normalized session state")

@@ -32,7 +32,9 @@ import {
 import { createIcmV2State, encodeIcmV2State, decodeIcmV2State } from "../lib/host/v2/state"
 import { registerTextCompletion, type CompletedText } from "../lib/host/v2/text"
 import { subscribeOwnerEvents } from "../lib/host/v2/owner-events"
-import { IcmV2CommitRejected } from "../lib/host/v2/lifecycle"
+import { IcmV2CommitRejected, restorePolicyHistory } from "../lib/host/v2/lifecycle"
+import { readPolicyView } from "../lib/host/v2/policy-view"
+import { commitIcmV2State } from "../lib/host/v2/state-commit"
 import type { StagedOperation } from "../lib/state/types"
 import { stripIcmMessageIdTags } from "../lib/messages/utils"
 import * as Local from "../lib/host/v2/owner-contract"
@@ -1479,6 +1481,87 @@ test("R-1: per-session lifecycle serialization and no duplicate preRender reconc
     await Promise.all([first, second])
     assert.equal(probes, 2)
     assert.equal(entry.reconcilePending, false)
+})
+
+// A one-shot await gate over the existing harness, not a second lifecycle lane.
+function r62ReadingsGate(core: ReturnType<typeof createFake>) {
+    let entered!: () => void, resume!: () => void, armed = false
+    const reached = new Promise<void>((resolve) => { entered = resolve })
+    const held = new Promise<void>((resolve) => { resume = resolve })
+    const context: ContextDomain = {
+        ...core.domain,
+        async readings(...args) {
+            const readings = await core.domain.readings(...args)
+            if (armed) { armed = false; entered(); await held }
+            return readings
+        },
+    }
+    return { context, reached, resume, arm: () => { armed = true } }
+}
+
+for (const newer of [false, true]) test(`R62: no-write reconcile ${newer ? "preserves a newer Core-reader adoption" : "adopts an unchanged captured head"}`, async (t) => {
+    const core = createFake(nativeRows(), { sessionID: SESSION }), gate = r62ReadingsGate(core)
+    const h = await enrolled(harness(core, { context: gate.context }))
+    const entry = h.owner.sessions.get(SESSION)!, before = await core.domain.view(SESSION, { presented: false })
+    // Opaque history markers, not a claimed management application or arithmetic epoch.
+    const marker = { ...entry.ownerState, checkpointEpoch: entry.ownerState.checkpointEpoch + 1,
+        stats: { ...entry.ownerState.stats, totalManageTokens: entry.ownerState.stats.totalManageTokens + 17 } }
+    const write = () => commitIcmV2State(gate.context, SESSION, { base: before.revision, author: { kind: "operator" }, state: marker })
+    let accepted: Awaited<ReturnType<typeof write>> | undefined
+    if (!newer) { accepted = await write(); assert.ok(accepted.ok) }
+    gate.arm()
+    const pending = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    await gate.reached // react has already captured and decoded its view.
+    try {
+        if (newer) {
+            accepted = await write()
+            assert.ok(accepted.ok)
+            const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
+            await readPolicyView(gate.context, SESSION, entry, config(), logger)
+            // The actual exported K8 policy restorer; no hand-written revision/stat adoption.
+            entry.policy = restorePolicyHistory(entry.ownerState, SESSION)
+            assert.equal(entry.latestViewRevision, accepted.revision)
+            assert.equal(entry.policy.checkpointEpoch, marker.checkpointEpoch)
+            assert.equal(entry.policy.stats.totalManageTokens, marker.stats.totalManageTokens)
+        }
+    } finally { gate.resume() }
+    const [reaction] = await Promise.allSettled([pending])
+    const durable = await core.domain.view(SESSION, { presented: false })
+    const saved = decodeIcmV2State(durable.state)
+    const actual = { revision: entry.latestViewRevision, checkpoint: entry.ownerState.checkpointEpoch,
+        total: entry.ownerState.stats.totalManageTokens, policyCheckpoint: entry.policy!.checkpointEpoch,
+        policyTotal: entry.policy!.stats.totalManageTokens }
+    const expected = { revision: durable.revision, checkpoint: saved.checkpointEpoch,
+        total: saved.stats.totalManageTokens, policyCheckpoint: saved.checkpointEpoch,
+        policyTotal: saved.stats.totalManageTokens }
+    t.diagnostic(JSON.stringify({ newer, reaction, actual, expected }))
+    assert.ok(accepted?.ok)
+    assert.equal(durable.revision, accepted.revision, "the held reaction must remain state-write-free")
+    assert.equal(saved.checkpointEpoch, marker.checkpointEpoch)
+    if (!newer) assert.equal(reaction.status, "fulfilled", "an unchanged head remains adoptable")
+    assert.deepEqual(actual, expected, "an old no-write continuation must not roll back accepted Core-derived state")
+})
+
+for (const mode of ["release", "dispose"] as const) test(`R62: ${mode} during a held no-write reconcile cannot republish`, async (t) => {
+    const core = createFake(nativeRows(), { sessionID: SESSION }), gate = r62ReadingsGate(core)
+    const h = await enrolled(harness(core, { context: gate.context }))
+    gate.arm()
+    const pending = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    await gate.reached
+    const invalidations = h.invalidations.length
+    const stopping = mode === "release" ? core.domain.release(SESSION) : h.registrationHandle.dispose()
+    let released = false
+    try {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        released = (await core.domain.view(SESSION, { presented: false })).released
+    } finally { gate.resume() }
+    const results = await Promise.allSettled([pending, stopping])
+    const published = h.invalidations.length - invalidations
+    t.diagnostic(JSON.stringify({ mode, released, results, published, retained: h.owner.sessions.has(SESSION) }))
+    if (mode === "release") assert.equal(released, true, "the real Core release precedes resuming the old read")
+    assert.equal(results[1].status, "fulfilled")
+    assert.equal(h.owner.sessions.has(SESSION), false)
+    assert.equal(published, 0, "even publication subsequently erased by release/disposal is forbidden")
 })
 
 test("R-3: queue staging during a lifecycle reader await is preserved by identity", async () => {

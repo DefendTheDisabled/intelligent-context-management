@@ -30,6 +30,7 @@ import type { ShellResultSpan } from "./shell-rows"
 import { CoreRecordReadRefusal } from "./records/errors"
 import { loadContextRuntime } from "./capability"
 import { isSummaryCompaction } from "./source"
+import { assertIcmReady, type IcmV2Application } from "./state-commit"
 
 const reportedReadRefusals = new Set<string>()
 
@@ -71,7 +72,7 @@ function cleanSources(messages: WithParts[], enabled: boolean): void {
                 part.state.output = stripIcmMessageIdTags(part.state.output)
         }
 }
-function applyFrozen(entries: readonly CoreRecordView[], messages: WithParts[]): void {
+export function applyFrozen(entries: readonly (Pick<CoreRecordView, "record"> & Partial<Pick<CoreRecordView, "masked" | "retired">>)[], messages: WithParts[]): void {
     const byID = new Map(messages.map((message) => [message.info.id, message]))
     for (const entry of entries) {
         if (entry.masked || entry.retired || entry.record?.kind !== "replace") continue
@@ -128,7 +129,10 @@ export async function readPolicyView(
     logger: Logger,
     boundary?: IcmV2Boundary,
     current?: () => boolean,
+    operation?: IcmV2Application,
 ) {
+    const ready = () => operation ? operation.check() : assertIcmReady(core, sessionID, slot)
+    ready()
     if (!slot.policy) throw new Error("ICM policy state must be initialized by the session owner")
     const started = performance.now()
     const raw = await core.bodies(sessionID, undefined, { presented: false })
@@ -238,6 +242,7 @@ export async function readPolicyView(
         }
     }
     if (current && !current()) throw new Error("ICM policy preparation was superseded")
+    ready()
     slot.ownerState = ownerState
     policy.outputAuthority = policyGraph.graph
     policy.manage.regionRevisions = policyGraph.regions

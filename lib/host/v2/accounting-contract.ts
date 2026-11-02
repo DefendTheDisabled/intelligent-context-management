@@ -58,6 +58,8 @@ export interface AccountingInstallation {
 /** Observable from the SAME valuation, not a second render or a prediction of
  * co-tenants' next hook invocation. Core's second project is authoritative. */
 export interface ApplicationCountingObservation {
+    /** Same bound P kernel on this after-view, before any later E/HOLD rebind. */
+    readonly figure?: number
     readonly view: CountingView
     readonly restoration: AccountingRequest["restoration"]
     readonly delta: AccountingDelta & { readonly counter: string }

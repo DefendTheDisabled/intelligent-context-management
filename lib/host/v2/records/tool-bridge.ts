@@ -19,6 +19,7 @@ import type { OverflowTokenCounter } from "../../../token-utils"
 import type { PolicyBasis } from "../policy-view"
 import type { FinishedGraph } from "./compile"
 import type { CoreRecord } from "./types"
+import { beginIcmApplication, type IcmV2Application } from "../state-commit"
 
 /** The accounting kernel prices the whole G/G' views with these ACTUAL input
  * overlays, not by re-running render-time CP-077 during its hiding lag. */
@@ -83,6 +84,12 @@ async function beforeWrite<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /** C-5/M2 elects when to install these hooks; no registration, binding switch or dispatch here. */
+async function applying<T>(core: RecordCore, sessionID: string, slot: RecordsSession, work: (operation: IcmV2Application) => Promise<T>): Promise<T> {
+    const operation = beginIcmApplication(core, sessionID, slot)
+    try { return await work(operation) }
+    catch (error) { if (!operation.dispatched) operation.finish(); throw error }
+}
+
 export function recordsToolBridge(
     core: RecordCore,
     getSlot: (sessionID: string) => RecordsSession,
@@ -95,7 +102,7 @@ export function recordsToolBridge(
             sessionID: string,
             view: CoreView,
             revision: number,
-        ) => Promise<{ state: IcmV2State; delta: unknown }>
+        ) => Promise<{ state: IcmV2State; delta: unknown; effects?: AppliedEffectsRecord }>
         valueApplication?: (input: RecordApplicationValuation) => Promise<RecordApplicationValued>
         applied?: (
             sessionID: Session.ID,
@@ -116,7 +123,7 @@ export function recordsToolBridge(
                 },
             }
         },
-        async commitPolicyGraph(input) {
+        commitPolicyGraph: (input) => applying(core, input.sessionID, getSlot(input.sessionID), async (operation) => {
             const slot = getSlot(input.sessionID),
                 basis = input.basis
             if (!basis)
@@ -184,7 +191,7 @@ export function recordsToolBridge(
                     effects: valued.effects,
                 }
             })
-            const { result, correction, normalizationError, notificationError } =
+            const { result, correction, normalizationError, notificationError, effects: acceptedEffects } =
                 await commitFinishedGraph(
                     core,
                     input.sessionID as Session.ID,
@@ -193,6 +200,7 @@ export function recordsToolBridge(
                     committed,
                     author,
                     {
+                        operation,
                         revalue: (view, revision) => options.revalue(input.sessionID, view, revision),
                         appliedCalls: {
                             plan,
@@ -222,7 +230,14 @@ export function recordsToolBridge(
                 logger.warn("ICM application notification failed; the commit is applied", {
                     error: String(notificationError),
                 })
-            return { effects }
-        },
+            if (result.normalized?.length && (!correction?.ok || !acceptedEffects))
+                throw new Error("ICM application is durable but normalization is unsettled; live installation was withheld")
+            return { beforeInstall: () => { operation.check()
+                if (getSlot(input.sessionID) !== slot || Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0) > (correction?.ok ? correction.revision : result.revision))
+                    throw new Error("ICM accepted application lost authority before live installation")
+            }, installed: operation.finish, effects: acceptedEffects ? { ...effects, ...acceptedEffects,
+                perIntentSummaryAfter: new Map([...effects.perIntentSummaryAfter, ...acceptedEffects.perIntentSummaryAfter]),
+                perIntentSiblingDelta: effects.perIntentSiblingDelta } : effects }
+        }),
     }
 }

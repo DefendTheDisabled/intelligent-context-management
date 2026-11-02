@@ -4,6 +4,32 @@ import { loadIcmV2State } from "./loaded-state"
 import type { CommitResult, ContextDomain, View } from "./owner-contract"
 import { encodeIcmV2State, type EncodedIcmV2State, type IcmV2State } from "./state"
 
+export interface IcmV2Application { dispatched: boolean; check(): void; finish(): void }
+const applications = new WeakMap<object, Map<string, IcmV2Application>>()
+const applyingEntries = new WeakMap<object, IcmV2Application>()
+export class IcmV2ReadinessDeclined extends Error {}
+export function assertIcmReady(context: object, sessionID: string, entry?: object): void {
+    if (applications.get(context)?.has(sessionID) || (entry && applyingEntries.has(entry)))
+        throw new IcmV2ReadinessDeclined("ICM application settlement is pending; this contribution was declined before publication")
+}
+export function beginIcmApplication(context: object, sessionID: string, entry: { released: boolean }): IcmV2Application {
+    assertIcmReady(context, sessionID, entry)
+    const active = applications.get(context) ?? new Map<string, IcmV2Application>()
+    const operation: IcmV2Application = {
+        dispatched: false,
+        check() { if (entry.released || active.get(sessionID) !== operation || applyingEntries.get(entry) !== operation)
+            throw new Error("ICM application lost its session authority") },
+        finish() { if (active.get(sessionID) === operation) active.delete(sessionID)
+            if (applyingEntries.get(entry) === operation) applyingEntries.delete(entry) },
+    }
+    applications.set(context, active); active.set(sessionID, operation); applyingEntries.set(entry, operation)
+    return operation
+}
+export const icmApplication = (entry: object) => applyingEntries.get(entry)
+export function releaseIcmApplication(context: object, sessionID: string, entry?: object): void {
+    ((entry && applyingEntries.get(entry)) || applications.get(context)?.get(sessionID))?.finish()
+}
+
 /**
  * C-9 / §2.12–§2.14: tool-shell authority commands name their invoking call;
  * user !-shell commands and /icm use operator; preRender/repair use preparation.
@@ -57,7 +83,10 @@ export async function commitIcmV2State<Result>(
         readonly state: IcmV2State
         readonly delta?: unknown
     },
+    operation?: IcmV2Application,
 ): Promise<Result> {
+    if (operation) operation.check()
+    else assertIcmReady(context, sessionID)
     return context.commit(sessionID, {
         base: input.base,
         author: input.author,

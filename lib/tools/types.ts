@@ -16,5 +16,6 @@ export interface ManageToolContext {
      * the prepared effects for the live install and the execute report; a void result leaves them in force.
      */
     commitPolicyGraph?: (input: { sessionID: string; projected: SessionState; authorMessageID: string; callID: string;
-        basis?: import("../host/v2/policy-view").PolicyBasis; effects: import("../state/types").AppliedEffectsRecord }) => Promise<void | { readonly effects: import("../state/types").AppliedEffectsRecord }>
+        basis?: import("../host/v2/policy-view").PolicyBasis; effects: import("../state/types").AppliedEffectsRecord }) => Promise<void | {
+            readonly effects: import("../state/types").AppliedEffectsRecord; beforeInstall?: () => void; installed?: () => void }>
 }

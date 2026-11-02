@@ -201,7 +201,7 @@ export function armPostManagementBaseline(
         // absent from this baseline's SOURCE reading — from the live carry. It travels WITH the
         // baseline so a HOLD can restore R_prev (the sticky-baseline growth math cannot). A repeat
         // management before RELEASE copies the already-accumulated carry, so reasoning can't fall out.
-        overflowReasoningCarry: state.contextAwareness.overflowReasoningCarry,
+        overflowReasoningCarry: removalGuard?.baselineReasoningCarry ?? state.contextAwareness.overflowReasoningCarry,
         ...(guard ? { removalGuard: guard } : {}),
     }
     markPersistPending(state, "post-management-baseline")

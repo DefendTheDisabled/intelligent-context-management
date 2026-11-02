@@ -55,6 +55,7 @@ import {
 const EXECUTE_MANAGEMENT_DESCRIPTION = loadPrompt("execute-management-tool-spec")
 
 interface ExplicitQueueCandidate {
+    accepted?: Exclude<Awaited<ReturnType<NonNullable<ManageToolContext["commitPolicyGraph"]>>>, void>
     authorCallID?: string
     now: number
     prepared: CommitReadyQueueApplication
@@ -441,7 +442,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             // The v2 accounting kernel valued the application Core ACCEPTED. `install` reads
                             // `candidate.effects` after this returns, so the live state and the report carry
                             // that valuation, not the prepared one. A void result (v1 mocks) leaves it alone.
-                            if (committed) candidate.effects = committed.effects
+                            if (committed) { candidate.effects = committed.effects; candidate.accepted = committed }
                             return
                         }
                         // `saveSessionState` never rejects, so its boolean IS the signal — but
@@ -467,7 +468,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             throw new QueuePersistFailedError(sessionId)
                         }
                     },
-                    install: ({ prepared, bound, now, effects }: ExplicitQueueCandidate) => {
+                    install: ({ prepared, bound, now, effects, accepted }: ExplicitQueueCandidate) => {
+                        accepted?.beforeInstall?.()
                         // CP-037 B-1F — `effectiveOps`, and Gate C re-audit 4 moved WHERE it
                         // matters. This used to be load-bearing because the degrade branch
                         // subtracted subsumed intents at this seam, so the disposition had to
@@ -567,6 +569,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         if (completesReset) {
                             completeAppliedReset(state, now)
                         }
+                        accepted?.installed?.()
                         return { applied, approx, completedReset: completesReset }
                     },
                 }

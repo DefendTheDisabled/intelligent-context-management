@@ -38,15 +38,23 @@ export function createIcmV2Owner(activation: { readonly context: ContextDomain }
     const checkedTemplates = new WeakSet<IcmV2OwnerSession>()
     const initializedPolicies = new WeakSet<IcmV2OwnerSession>()
     const disabled = normalizeDisabledAgentNames(options.config.contextAwareness.disabledAgents)
-    const controller = createIcmV2Lifecycle({ context, sessions, ...options })
+    let active = true
+    const calls = new Set<Promise<unknown>>()
+    const controller = createIcmV2Lifecycle({ context, sessions, ...options, active: () => active })
     const now = options.now ?? (() => performance.now())
-    const timed = async <T>(hook: keyof OwnerHooks, callback: () => Promise<T>): Promise<T> => {
-        const start = now()
-        try { return await callback() }
-        finally {
-            const milliseconds = now() - start
-            if (milliseconds > ICM_HOOK_BUDGETS[hook]) options.log("ICM hook budget exceeded", { hook, milliseconds, budget: ICM_HOOK_BUDGETS[hook] })
-        }
+    const timed = <T>(hook: keyof OwnerHooks, callback: () => Promise<T>): Promise<T> => {
+        const call = (async () => {
+            if (!active) throw new Error("ICM owner is disposing")
+            const start = now()
+            try { return await callback() }
+            finally {
+                const milliseconds = now() - start
+                if (milliseconds > ICM_HOOK_BUDGETS[hook]) options.log("ICM hook budget exceeded", { hook, milliseconds, budget: ICM_HOOK_BUDGETS[hook] })
+            }
+        })()
+        calls.add(call)
+        void call.finally(() => calls.delete(call)).catch(() => {})
+        return call
     }
     const owns = async (sessionID: Session.ID, agent: Agent.ID, _model: Model.Ref) => {
         // Pure enrollment predicate. Core owns released/foreign-owner gating;
@@ -74,13 +82,13 @@ export function createIcmV2Owner(activation: { readonly context: ContextDomain }
                 })
                 initializedPolicies.add(entry)
             }
+            await options.hooks.preRender(facts)
             if (!checkedTemplates.has(entry)) {
                 view ??= await context.view(facts.sessionID, { presented: false, boundary: "latest" })
                 const result = await commitLabelTemplate(context, facts.sessionID, view, labels, entry)
                 if (result && !result.ok) options.log("ICM label commit rejected; will check again", { rejections: result.rejected })
                 else checkedTemplates.add(entry)
             }
-            await options.hooks.preRender(facts)
         }),
         project: (input) => timed("project", () => options.hooks.project(input)),
         floor: (input) => timed("floor", () => options.hooks.floor(input)),
@@ -99,7 +107,14 @@ export function createIcmV2Owner(activation: { readonly context: ContextDomain }
             registered = true
             const handle = await context.register(registration)
             options.log("Owner registered", { owner: "icm", api: ICM_CONTEXT_API_VERSION })
-            return { dispose: async () => { await handle.dispose(); sessions.clear() } }
+            return { dispose: async () => {
+                active = false
+                try { await handle.dispose() }
+                finally {
+                    await Promise.allSettled([...calls])
+                    for (const id of sessions.keys()) controller.release(id)
+                }
+            } }
         },
         async reenroll(sessionID: Session.ID) {
             const result = await context.reenroll(sessionID) // Core enforces released-only, N4.

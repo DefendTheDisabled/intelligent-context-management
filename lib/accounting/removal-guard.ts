@@ -17,6 +17,7 @@ export interface ScopedRemovalAccounting {
 
 export interface RemovalAdjustment {
     readonly baselineCount?: number
+    readonly baselineReasoningCarry?: number
     readonly structureRevision: typeof GUARDED_STRUCTURE_REVISION
     readonly preCount: number
     readonly postCount: number

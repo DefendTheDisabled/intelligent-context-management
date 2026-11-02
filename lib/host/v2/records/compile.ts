@@ -15,7 +15,7 @@ import { validateOutputAuthorityCandidateGraph } from "../../../state/output-aut
 import type { AuthoredMutationKey, ToolRevision, WithParts } from "../../../state/types"
 import type { PolicyBasis, RecordsSession } from "../policy-view"
 import { decodeIcmV2State, type IcmV2State } from "../state"
-import { commitIcmV2State, encodeIcmV2StateForSession } from "../state-commit"
+import { commitIcmV2State, encodeIcmV2StateForSession, beginIcmApplication, type IcmV2Application } from "../state-commit"
 import { spliceShellBody } from "../shell-rows"
 import { isSummaryCompaction } from "../source"
 import type { CoreAuthor, CoreCommit, CoreRecord, CoreResult, CoreView, RecordCore } from "./types"
@@ -561,7 +561,18 @@ export function compileRecordChange(
     }
 }
 
-export async function commitFinishedGraph(
+export async function commitFinishedGraph(...args: Parameters<typeof writeFinishedGraph>) {
+    const [core, sessionID, slot, basis, finished, author, options] = args
+    const operation = options.operation ?? beginIcmApplication(core, sessionID, slot)
+    let settled = false
+    try {
+        const result = await writeFinishedGraph(core, sessionID, slot, basis, finished, author, { ...options, operation })
+        settled = !result.result.ok || !result.result.normalized?.length || result.correction?.ok === true
+        return result
+    } finally { if (!options.operation && (settled || !operation.dispatched)) operation.finish() }
+}
+
+async function writeFinishedGraph(
     core: RecordCore,
     sessionID: Session.ID,
     slot: RecordsSession,
@@ -569,7 +580,8 @@ export async function commitFinishedGraph(
     finished: FinishedGraph,
     author: CoreAuthor,
     options: {
-        revalue: (view: CoreView, revision: number) => Promise<{ state: IcmV2State; delta: unknown }>
+        operation?: IcmV2Application
+        revalue: (view: CoreView, revision: number) => Promise<{ state: IcmV2State; delta: unknown; effects?: import("../../../state/types").AppliedEffectsRecord }>
         /** C-17: the plan already included in this application's whole-view price. */
         appliedCalls?: {
             plan: AppliedCallPlan
@@ -579,11 +591,13 @@ export async function commitFinishedGraph(
 ): Promise<{
     result: CoreResult
     correction?: CoreResult
+    effects?: import("../../../state/types").AppliedEffectsRecord
     normalizationError?: unknown
     notificationError?: unknown
     restoration?: AppliedCallRestore
     compiled: CompiledRecords
 }> {
+    const operation = options.operation!
     let compiled: CompiledRecords
     let batch: CoreCommit
     let restoredInputs: readonly AppliedCallRestoredInput[]
@@ -602,25 +616,25 @@ export async function commitFinishedGraph(
     } catch (error) {
         throw new CorePreInstallRefusal(`ICM record compilation: ${String(error)}`)
     }
+    operation.check()
+    operation.dispatched = true
     const result = await core.commit(sessionID, batch)
-    if (!result.ok) return { result, compiled } // Neither queue nor policy state is touched.
+    operation.check()
+    if (!result.ok) { operation.dispatched = false; return { result, compiled } } // Neither queue nor policy state is touched.
     slot.ownerState = decodeIcmV2State(batch.state)
     slot.latestViewRevision = result.revision
     slot.queueBasis = null
     const restoration = acceptedAppliedCallRestore(result.revision, restoredInputs, batch)
-    let notificationError: unknown
-    try {
-        options.appliedCalls?.accepted(result.revision, restoration)
-    } catch (error) {
-        notificationError = error
+    const notify = () => {
+        try { options.appliedCalls?.accepted(result.revision, restoration); return {} }
+        catch (notificationError) { return { notificationError } }
     }
     const accepted = {
         result,
         compiled,
         ...(restoration ? { restoration } : {}),
-        ...(notificationError ? { notificationError } : {}),
     }
-    if (!result.normalized?.length) return accepted
+    if (!result.normalized?.length) return { ...accepted, ...notify() }
     try {
         const view = await core.view(sessionID, {
             presented: false,
@@ -633,12 +647,13 @@ export async function commitFinishedGraph(
             author,
             state: valued.state,
             delta: { correctsRevision: result.revision, value: valued.delta },
-        })
+        }, operation)
         if (correction.ok) {
+            operation.check()
             slot.ownerState = decodeIcmV2State(encodeIcmV2StateForSession(sessionID, valued.state))
             slot.latestViewRevision = correction.revision
         }
-        return { ...accepted, correction }
+        return { ...accepted, correction, ...(correction.ok ? { effects: valued.effects, ...notify() } : {}) }
     } catch (normalizationError) {
         // The first commit has applied. A later failure cannot become a pre-install refusal.
         return { ...accepted, normalizationError }

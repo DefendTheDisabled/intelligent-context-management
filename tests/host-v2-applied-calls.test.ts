@@ -34,6 +34,7 @@ import {
 } from "../lib/host/v2/records/tool-bridge"
 import { encodeIcmV2State } from "../lib/host/v2/state"
 import type { AppliedCallSelectionContext } from "../lib/host/v2/applied-call-policy"
+import { beginIcmApplication } from "../lib/host/v2/state-commit"
 
 const logger: any = { info() {}, debug() {}, error() {}, warn() {}, forSession: () => logger }
 // Tests use the current request; production passes Core's pinned project/floor facts.
@@ -1366,7 +1367,11 @@ test("T-077 the real bridge supplies actual before/after inputs, excludes deferr
                 f.driver.applied(id, plan, revision, restoration)
             },
         })
-        await bridge.commitPolicyGraph(commit)
+        const accepted = await bridge.commitPolicyGraph(commit)
+        assert.ok(accepted?.beforeInstall && accepted.installed)
+        accepted.beforeInstall()
+        // This boundary test acknowledges its consumer. The public execute tests exercise the actual live installer.
+        accepted.installed()
         assert.equal(valued, 1)
         assert.equal(notified, 1)
         assert.ok(selection?.kind === "application")
@@ -1748,4 +1753,80 @@ test("T-077 accounting view rejects impossible anchors, competing heads and miss
         (await readAppliedCallAccounting({ ...f.domain, bodies: async () => [] }, facts())).calls,
         [],
     )
+})
+
+test("R62: AP temporary pre-dispatch settlement refusal leaves same-generation work retryable", async (t) => {
+    const f = await fixture()
+    await f.pre()
+    await f.drain()
+    assert.equal(f.driver.status(SESSION).ready, true, "a genuine background plan is ready")
+    let entered!: () => void, resume!: () => void, once = true
+    const reached = new Promise<void>((resolve) => { entered = resolve })
+    const held = new Promise<void>((resolve) => { resume = resolve })
+    const view = f.domain.view
+    f.domain.view = async (...args) => {
+        const captured = await view(...args)
+        if (once) { once = false; entered(); await held }
+        return captured
+    }
+    const pending = f.pre()
+    await reached
+    const operation = beginIcmApplication(f.domain, SESSION, f.entry)
+    const before = f.batches.length
+    try {
+        resume()
+        await pending // The actual ready-batch commit guard and preparation catch run here.
+        assert.equal(operation.dispatched, false)
+        assert.equal(f.batches.length, before, "neither application nor AP reached Core.commit")
+        t.diagnostic(JSON.stringify({ atRefusal: f.driver.status(SESSION), logs: f.logs }))
+    } finally {
+        operation.finish() // A real pre-dispatch abandonment, with no accepted notification.
+        f.domain.view = view
+        resume()
+    }
+    // No invalidate/applied/counter switch: rebuild and consume in the SAME generation.
+    await f.pre()
+    await f.drain()
+    await f.pre()
+    const actual = { ...f.driver.status(SESSION), live: (await f.live()).length,
+        writes: f.batches.length - before }
+    t.diagnostic(JSON.stringify({ afterRetry: actual, logs: f.logs }))
+    assert.equal(actual.blocked, false, "temporary readiness is not a generation-poisoning defect")
+    assert.equal(actual.live, 1, "the owed placeholder is eventually committed without a raising event")
+    assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+})
+
+test("R62: AP hard Core duplicate-id refusal stays blocked until a real invalidation", async (t) => {
+    const f = await fixture()
+    await f.pre()
+    await f.drain()
+    assert.equal(f.driver.status(SESSION).ready, true)
+    const commit = f.domain.commit
+    let refusal: CoreResult | undefined
+    // Inject a writer defect into the genuine AP plan; actual Core validation,
+    // not a fabricated rejection result or unrelated callback exception, refuses it.
+    f.domain.commit = async (id, batch) => {
+        assert.equal(batch.records.length, 1)
+        refusal = await commit(id, { ...batch, records: [...batch.records, ...batch.records] })
+        return refusal
+    }
+    await f.pre()
+    assert.ok(refusal && !refusal.ok)
+    assert.ok(refusal.rejected.some((item) => item.code === "duplicate-id"))
+    const attempts = f.batches.length
+    assert.equal(f.driver.status(SESSION).blocked, true)
+    assert.equal((await f.live()).length, 0)
+    await f.pre()
+    await f.drain()
+    await f.pre()
+    assert.equal(f.batches.length, attempts, "a real hard defect must not retry in the same generation")
+    assert.equal(f.driver.status(SESSION).blocked, true)
+    t.diagnostic(JSON.stringify({ refusal, attempts, blocked: f.driver.status(SESSION), logs: f.logs }))
+    f.domain.commit = commit
+    f.driver.invalidate(SESSION, "reconcile")
+    await f.pre()
+    await f.drain()
+    await f.pre()
+    assert.equal(f.driver.status(SESSION).blocked, false)
+    assert.equal((await f.live()).length, 1, "the public invalidation legitimately raises a new generation")
 })

@@ -55,7 +55,7 @@ import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { CoreRecordReadRefusal, CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import { recordTestPolicy } from "./host-v2-record-test-policy"
-import { commitIcmV2State } from "../lib/host/v2/state-commit"
+import { commitIcmV2State, icmApplication } from "../lib/host/v2/state-commit"
 import {
     classifyAsyncCallbacks,
     callbackEnvelopePrefix,
@@ -1244,7 +1244,7 @@ test("T-COMP-6/7 fresh state-only base and invocation-local basis; explicit refu
         outputAuthority: finished.graph,
         manage: { ...state.policy!.manage, regionRevisions: {} },
     }
-    await bridge.commitPolicyGraph({
+    const outcome = await bridge.commitPolicyGraph({
         sessionID: SESSION,
         basis: fresh.basis,
         projected,
@@ -1252,6 +1252,22 @@ test("T-COMP-6/7 fresh state-only base and invocation-local basis; explicit refu
         callID: "call_EXECUTE",
         effects: { totalDelta: 12, preAnchorDelta: 10, postAnchorDelta: 2 } as any,
     })
+    assert.ok(outcome)
+    assert.equal(typeof outcome.beforeInstall, "function")
+    assert.equal(typeof outcome.installed, "function")
+    outcome.beforeInstall!()
+    const operation = icmApplication(state)
+    assert.ok(operation)
+    // This boundary consumer adopts real Core readback, not queue/HOLD effects;
+    // the public execute tests exercise the retained accounting installer.
+    await readPolicyView(core.domain, SESSION, state, config(), logger, undefined, undefined, operation)
+    assert.equal(state.policy!.outputAuthority.outputs.revisions.call_body_123.revisions.at(-1)!.representation.kind, "prune")
+    assert.equal(state.ownerState.checkpointEpoch, 2)
+    assert.equal(state.policy!.stagedOps, retained)
+    assert.equal(icmApplication(state), operation)
+    outcome.beforeInstall!()
+    outcome.installed!()
+    assert.equal(icmApplication(state), undefined)
     assert.ok(
         (await core.domain.view(SESSION, { presented: false })).records.some(
             (entry) => entry.kind === "replace",
@@ -1273,6 +1289,8 @@ test("T-COMP-6/7 fresh state-only base and invocation-local basis; explicit refu
         }),
         CorePreInstallRefusal,
     )
+    assert.equal(state.policy!.stagedOps, retained)
+    assert.equal((await core.domain.view(SESSION, { presented: false })).commits.length, saved.commits.length)
 })
 
 test("C-7 real normalization: correction identifies the applied revision; post-acceptance failures stay accepted", async () => {

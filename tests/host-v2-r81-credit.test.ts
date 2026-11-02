@@ -11,7 +11,8 @@ import type { View } from "../lib/host/v2/owner-contract"
 
 const original: AccountingDelta = { counter: "E", total: 1500, pre: 1500, post: 0,
     raw: { total: 1500, pre: 1500, post: 0 }, management: { total: 1000, epoch: null } }
-const actual = (total: number, counter = "E"): AccountingDelta => ({ counter, total, pre: total, post: 0 })
+const actual = (total: number, counter = "E", management = total - 500, epoch: string | null = null): AccountingDelta =>
+    ({ counter, total, pre: total, post: 0, management: { total: management, epoch } })
 const state = () => ({ ...createIcmV2State(), stats: { manageTokenCounter: 0, totalManageTokens: 11000 } })
 
 test("R81 credit: mixed T0+WH debits management only, keeps prior lifetime credit, repeated adoption is inert", () => {
@@ -37,7 +38,7 @@ test("R81 credit: cold never raises, P cannot buy E credit, absent prices do not
 test("R81 credit: correction changes its own statistics epoch, not today's totals or another epoch", () => {
     const source = { ...state(), stats: { counterEpoch: "current", manageTokenCounter: 123, totalManageTokens: 777,
         epochTotals: { old: { manageTokenCounter: 0, totalManageTokens: 11000 }, other: { manageTokenCounter: 30, totalManageTokens: 444 } } } }
-    const fixed = correctedManagementState(source, { ...original, management: { total: 1000, epoch: "old" } }, actual(470), 9, true, [])
+    const fixed = correctedManagementState(source, { ...original, management: { total: 1000, epoch: "old" } }, actual(470, "E", -30, "old"), 9, true, [])
     assert.deepEqual(fixed.stats, { ...source.stats, epochTotals: { ...source.stats.epochTotals,
         old: { manageTokenCounter: 0, totalManageTokens: 10000 } } })
     assert.equal(source.stats.epochTotals.old.totalManageTokens, 11000)

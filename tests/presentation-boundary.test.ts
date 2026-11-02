@@ -96,6 +96,8 @@ const COUNTING_VALUATION = [
     "lib/host/v2/application-accounting.ts#applicationCountingView",
     "lib/host/v2/accounting.ts#project",
     "lib/host/v2/accounting.ts#value",
+    // Actual accepted-revision products remain detached; host-v2-floor's R81 writable-input witness.
+    "lib/host/v2/accounting.ts#revalue",
     // Withholding valuation writes only cloneView's detached message/part tree.
     "lib/host/v2/floor.ts#replaceIn",
 ]
@@ -277,9 +279,10 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
         assert.deepEqual(tally(scan(findMutationsInSource)), [
             // --- detached counting/valuation, not provider-presentation authorities ---
             "lib/host/v2/accounting.ts#project×1",
+            "lib/host/v2/accounting.ts#revalue×1",
             "lib/host/v2/accounting.ts#value×1",
             "lib/host/v2/application-accounting.ts#applicationCountingView×1",
-            "lib/host/v2/application-accounting.ts#render×5",
+            "lib/host/v2/application-accounting.ts#render×2",
             "lib/host/v2/canonical-counting.ts#canonicalCountingView×8",
             "lib/host/v2/evidence.ts#mapRows×2",
             "lib/host/v2/evidence.ts#mapRow×3",

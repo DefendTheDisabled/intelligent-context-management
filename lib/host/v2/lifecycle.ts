@@ -10,7 +10,7 @@ import type { IcmV2SessionState, IcmV2QueueBasis, IcmV2ShellResultSpan } from ".
 import { createIcmV2SessionState } from "./session-state"
 import { encodeIcmV2State, type IcmV2State } from "./state"
 import { admitIcmV2Reading, loadIcmV2State } from "./loaded-state"
-import { commitIcmV2State } from "./state-commit"
+import { commitIcmV2State, assertIcmReady, releaseIcmApplication } from "./state-commit"
 import type { ContextDomain, LifecycleEvent, View, CommitResult, Reading } from "./owner-contract"
 
 /** M1b supplies these operations over its own reader. Lifecycle knows neither its
@@ -77,6 +77,7 @@ export function createIcmV2Lifecycle<
     invalidatePlaceholders: (sessionID: Session.ID) => void
     queueDropped: (sessionID: Session.ID, count: number) => void
     log: LifecycleLog
+    active?: () => boolean
 }) {
     type Entry = IcmV2SessionState<Basis, Span>
     const { context, sessions, reader } = options
@@ -89,22 +90,37 @@ export function createIcmV2Lifecycle<
     const release = (sessionID: Session.ID) => {
         const entry = sessions.get(sessionID)
         if (entry) entry.released = true
+        releaseIcmApplication(context, sessionID, entry)
         sessions.delete(sessionID)
     }
-    const write = async (sessionID: Session.ID, view: View, next: IcmV2State) => {
+    const assertPublication = (sessionID: Session.ID, previous: Entry | undefined, entry: Entry | undefined, revision: number, head: View) => {
+        assertIcmReady(context, sessionID, entry)
+        if (options.active?.() === false || sessions.get(sessionID) !== previous || previous?.released || entry?.released ||
+            head.released || head.revision !== revision || (previous?.latestViewRevision ?? 0) > revision ||
+            (entry?.latestViewRevision ?? 0) > revision)
+            throw new Error("ICM lifecycle observation lost authority before publication")
+    }
+    const write = async (sessionID: Session.ID, view: View, next: IcmV2State, previous: Entry | undefined) => {
+        assertPublication(sessionID, previous, previous, view.revision, view)
         const result = await commitIcmV2State(context, sessionID, {
             base: view.revision, author: { kind: "preparation" }, state: next,
         })
         if (!result.ok) throw new IcmV2CommitRejected(result)
         return result.revision
     }
-    const dropDeadQueue = async (sessionID: Session.ID, entry: Entry, view: View) => {
+    const findDeadQueue = async (sessionID: Session.ID, entry: Entry, view: View) => {
         const policy = entry.policy
         if (!policy || !policy.stagedOps.length) return
         const dead = new Set<StagedOperation>()
         for (const op of [...policy.stagedOps]) {
             if (!(await reader.operationSurvives(sessionID, op, view))) dead.add(op)
         }
+        return dead
+    }
+    const dropDeadQueue = (sessionID: Session.ID, entry: Entry, dead: Set<StagedOperation> | undefined) => {
+        const policy = entry.policy
+        if (!policy || !dead?.size) return
+        assertIcmReady(context, sessionID, entry)
         // Staging/IPC may have changed the queue during the reader awaits. Only
         // remove the exact dead objects still present, never transplant an old list.
         const kept = policy.stagedOps.filter((op) => !dead.has(op))
@@ -164,20 +180,26 @@ export function createIcmV2Lifecycle<
         return entry
     }
     const restore = async (sessionID: Session.ID, view: View): Promise<Entry | null> => {
+        const previous = sessions.get(sessionID)
         if (view.released) { release(sessionID); return null }
+        assertPublication(sessionID, previous, previous, view.revision, view)
         const loaded = await loadIcmV2State(context, sessionID, view)
-        const revision = loaded.resetOwed ? await write(sessionID, view, loaded.state) : view.revision
+        const revision = loaded.resetOwed ? await write(sessionID, view, loaded.state, previous) : view.revision
         // Do not publish a half-restored cold entry. A rejected first preRender
         // can retry this same load path next time, without relying on a Core flag.
         const entry = await newEntry(sessionID, view, loaded.state, revision, loaded.resetOwed)
+        const head = await context.view(sessionID, { presented: false, boundary: "latest" })
+        assertPublication(sessionID, previous, entry, revision, head)
         sessions.set(sessionID, entry)
         return entry
     }
     const react = async (event: LifecycleEvent): Promise<void> => {
         const sessionID = event.sessionID
         if (event.type === "release") { release(sessionID); return }
-        let entry = sessions.get(sessionID)
+        const previous = sessions.get(sessionID)
+        let entry = previous
         try {
+            assertIcmReady(context, sessionID, entry)
             const view = await context.view(sessionID, { presented: false, boundary: "latest" })
             if (view.released) { release(sessionID); return }
             // The value and base belong to the same fresh read. A current base
@@ -203,19 +225,25 @@ export function createIcmV2Lifecycle<
             // Normalization alone is memory-only. A reset, invoker repair or remap
             // is a real write, carrying the normalized marker and current writer.
             const changed = loaded.resetOwed || JSON.stringify(encodeIcmV2State(next)) !== baseline
-            const revision = changed ? await write(sessionID, view, next) : view.revision
+            const revision = changed ? await write(sessionID, view, next, previous) : view.revision
+            assertIcmReady(context, sessionID, entry)
             if (!entry || event.type === "import") entry = await newEntry(sessionID, view, next, revision, loaded.resetOwed)
-            else if (loaded.resetOwed && entry.policy) resetCompactedPolicy(entry.policy)
+            const endCheckpoint = !loaded.resetOwed && invoker === "boundary-gone" && entry.policy?.contextAwareness.managementPhaseActive &&
+                entry.policy.phaseReason === "optimization-checkpoint"
+            const dead = !loaded.resetOwed && !endCheckpoint &&
+                (event.type === "revert" || event.type === "retired" || event.type === "reconcile")
+                ? await findDeadQueue(sessionID, entry, view) : undefined
+            // Last await before any live state/queue publication; this is not a Core lease.
+            const head = await context.view(sessionID, { presented: false, boundary: "latest" })
+            assertPublication(sessionID, previous, entry, revision, head)
+            if (entry === previous && loaded.resetOwed && entry.policy) resetCompactedPolicy(entry.policy)
             entry.latestViewRevision = revision
-            if (invoker === "boundary-gone" && entry.policy?.contextAwareness.managementPhaseActive &&
-                entry.policy.phaseReason === "optimization-checkpoint") {
+            if (endCheckpoint && entry.policy) {
                 const dropped = entry.policy.stagedOps.length
                 exitManagementPhase(entry.policy)
                 if (dropped) options.queueDropped(sessionID, dropped)
             }
-            if (event.type === "revert" || event.type === "retired" || event.type === "reconcile") {
-                await dropDeadQueue(sessionID, entry, view)
-            }
+            dropDeadQueue(sessionID, entry, dead)
             entry.ownerState = next
             if (entry.policy) applyPolicyHistory(entry.policy, next)
             dropPopulation(entry)
@@ -224,7 +252,7 @@ export function createIcmV2Lifecycle<
             options.invalidatePlaceholders(sessionID)
             options.log("Lifecycle reconcile", { sessionID, type: event.type, stateChanged: changed })
         } catch (error) {
-            if (entry) entry.reconcilePending = true
+            if (previous && sessions.get(sessionID) === previous) previous.reconcilePending = true
             throw error // Core owns missed-callback reconciliation; never swallow a failed write.
         } finally {
             if (entry) entry.forkRemap = null // current reaction only, never deferred work

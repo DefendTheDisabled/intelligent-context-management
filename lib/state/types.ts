@@ -2833,6 +2833,11 @@ export interface StagedApplicationEffects {
  * (`state.stats.manageTokenCounter`) always was.
  */
 export interface AppliedEffectsRecord extends StagedApplicationEffects {
+    /** Accepted host products replace, never mutate/reseal, the original bound candidate. */
+    readonly acceptedProducts?: Pick<SessionState, "outputAuthority" | "manage" | "accumulationAnchor">
+    readonly acceptedStatsEpoch?: string
+    readonly acceptedInstallation?: import("../host/v2/accounting-contract").AccountingInstallation
+    readonly perIntentBefore?: ReadonlyMap<number, number>
     readonly removalAccounting?: import("../accounting/removal-guard").ScopedRemovalAccounting
     readonly removalGuard?: import("../accounting/removal-guard").RemovalAdjustment
     /** Ordinary lifetime credit, under the ONE rule above. Never the placeholder plan. */

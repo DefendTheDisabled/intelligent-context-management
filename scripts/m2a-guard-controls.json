@@ -47,8 +47,8 @@
   {
     "id": "ABSENT_ANCHOR_FULL_FALLBACK_HAS_NO_PRE_DEBIT",
     "file": "lib/host/v2/accounting.ts",
-    "from": "if (view.anchorIndex >= 0 && transaction?.base !== null && transaction?.base !== undefined) transaction.base = Math.max(0, transaction.base - credit.pre)",
-    "to": "if (transaction?.base !== null && transaction?.base !== undefined) transaction.base = Math.max(0, transaction.base - credit.pre)",
+    "from": "if (view.anchorIndex >= 0) transaction.base = Math.max(0, transaction.base - credit.pre - (change?.delta.pre ?? 0))",
+    "to": "if (true) transaction.base = Math.max(0, transaction.base - credit.pre - (change?.delta.pre ?? 0))",
     "tests": ["tests/host-v2-accounting-kernel.test.ts"],
     "pattern": "^T-ACC missing-anchor fallback retains v1's full-view recount WITHOUT pre-anchor debit$",
     "expect": "killed"
@@ -227,8 +227,8 @@
   {
     "id": "T0_SIGNED_GROWTH_INCREASES_RESIDUAL_NEED",
     "file": "lib/host/v2/floor.ts",
-    "from": "Math.max(0, need - (initial?.raw?.total ?? initial?.total ?? 0))",
-    "to": "Math.max(0, need - Math.max(0, initial?.raw?.total ?? initial?.total ?? 0))",
+    "from": "data.figure - afterFigure",
+    "to": "Math.max(0, data.figure - afterFigure)",
     "tests": ["tests/host-v2-floor.test.ts"],
     "pattern": "^A2 growth-heavy actual tier zero increases residual withholding need instead of clamping away growth$",
     "expect": "killed"
@@ -290,7 +290,7 @@
   {
     "id": "OLD_ACCEPTED_BIRTH_CANNOT_REINSTALL_OBSOLETE_PRODUCTS",
     "file": "lib/host/v2/floor.ts",
-    "from": "const installable = !commit.deltaStale && !view.records.some((record) => record.createdSeq > commit.revision || (record.retired?.rev ?? 0) > commit.revision)",
+    "from": "const installable = (!!actual || !commit.deltaStale) && !view.records.some((record) => record.createdSeq > commit.revision || (record.retired?.rev ?? 0) > commit.revision)",
     "to": "const installable = true",
     "tests": ["tests/host-v2-floor.test.ts"],
     "pattern": "^birth still proves a subsequently retired accepted record, but cannot reinstall its obsolete graph/HOLD$",
@@ -825,6 +825,51 @@
     "to": "true",
     "tests": ["tests/host-v2-m1f-summary.test.ts"],
     "pattern": "^Q-AF As-only:",
+    "expect": "killed"
+  },
+  {
+    "id": "HOLD_ABSORPTION_USES_WHOLE_COUNT_NOT_TAIL_OFFSET",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "absorbed.adjustment.count - absorbed.adjustment.postCount",
+    "to": "baseline.baselineCount - absorbed.adjustment.postCount",
+    "tests": ["tests/host-v2-held-projection.test.ts"],
+    "pattern": "^HOLD tail discriminator: same stored user tail before installation$",
+    "expect": "killed"
+  },
+  {
+    "id": "ZERO_CREDIT_ACCEPTS_RETAINED_STATISTICS_EPOCH",
+    "file": "lib/state/ordinary-counter-epoch.ts",
+    "from": "acceptedEpoch === undefined || acceptedEpoch === state.stats.counterEpoch",
+    "to": "acceptedEpoch === undefined",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^PUBLIC stats epoch discriminator: normalized zero credit retains A after genuine B transition$",
+    "expect": "killed"
+  },
+  {
+    "id": "AFTER_FIGURE_INCLUDES_OWN_PLANNED_INSTALLATION_BASE",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "else if (change?.installedBase !== undefined) transaction.base = change.installedBase",
+    "to": "else if (false) transaction.base = change!.installedBase!",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F3 composed after-figure: removed R keeps full-fallback restoration EXTRA$",
+    "expect": "killed"
+  },
+  {
+    "id": "AFTER_FIGURE_DOES_NOT_INVENT_A_ZERO_INSTALLATION",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "else if (change?.installedBase !== undefined) transaction.base = change.installedBase",
+    "to": "else transaction.base = change?.installedBase ?? 0",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-ACC kernel: missing source anchor full-projects; unbound reading earns no credit$",
+    "expect": "killed"
+  },
+  {
+    "id": "AFTER_FIGURE_USES_AFTER_ANCHOR_RESTORATION_COVERAGE",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "covered: afterView.anchorIndex < 0 ? null :\n                                new Set([...afterPartition.preAnchorMessageIds, ...afterPartition.preAnchorSummaryCarrierIds])",
+    "to": "covered: scope.covered",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F3 composed after-figure: removed R keeps full-fallback restoration EXTRA$",
     "expect": "killed"
   }
 ]
